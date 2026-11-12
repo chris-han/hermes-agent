@@ -1,9 +1,70 @@
+import { EventEmitter } from 'node:events'
+
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ownedPreviewGuest, PreviewFrameAccess, registerPreviewFramesIpc } from './preview-frame-access'
 import { PreviewFrames } from './preview-frames'
 
 afterEach(() => vi.restoreAllMocks())
+
+it('recovers through IPC after a transient debugger attachment failure', async () => {
+  let handler: any
+  let attached = false
+  const partition = {} as never
+  const sender = { mainFrame: {} }
+  const debugger_ = Object.assign(new EventEmitter(), {
+    isAttached: vi.fn(() => attached),
+    attach: vi
+      .fn(() => {
+        attached = true
+      })
+      .mockImplementationOnce(() => {
+        throw new Error('target closed')
+      }),
+    detach: vi.fn(() => {
+      attached = false
+    }),
+    sendCommand: vi.fn()
+  })
+  const guest = {
+    id: 781235,
+    debugger: debugger_,
+    hostWebContents: sender,
+    session: partition,
+    isDestroyed: () => false,
+    getType: () => 'webview',
+    once: vi.fn()
+  }
+  vi.spyOn(PreviewFrames.prototype, 'mapPoint').mockResolvedValue({ visible: true, x: 0, y: 0 })
+  vi.mocked(debugger_.sendCommand).mockImplementation(async (method: string) => {
+    if (method === 'Runtime.enable') {
+      debugger_.emit(
+        'message',
+        {},
+        'Runtime.executionContextCreated',
+        { context: { id: 1, uniqueId: 'ctx', auxData: { frameId: 'root', isDefault: true } } },
+        ''
+      )
+    }
+    return method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'root', loaderId: 'loader' } } } : {}
+  })
+  registerPreviewFramesIpc(
+    {
+      handle: (_name: string, callback: unknown) => {
+        handler = callback
+      }
+    } as never,
+    () => guest as never,
+    () => partition
+  )
+  const request = { sender, senderFrame: sender.mainFrame }
+  await expect(handler(request, { webContentsId: guest.id, operation: 'list' })).rejects.toThrow(
+    'PREVIEW_FRAME_UNAVAILABLE'
+  )
+  expect(debugger_.attach).toHaveBeenCalledOnce()
+  await expect(handler(request, { webContentsId: guest.id, operation: 'list' })).resolves.toHaveLength(1)
+  expect(debugger_.attach).toHaveBeenCalledTimes(2)
+})
 
 describe('preview frame ownership', () => {
   it('accepts only a live preview guest owned by the requesting renderer and partition', () => {
