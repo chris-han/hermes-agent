@@ -817,7 +817,7 @@ def reload_skills() -> dict[str, Any]:
         _skill_commands_by_key.clear()
     from tools.skills_tool import clear_skills_cache
     from agent.prompt_builder import clear_skills_system_prompt_cache
-    clear_skills_system_prompt_cache()
+    clear_skills_system_prompt_cache(clear_snapshot=True)
     clear_skills_cache()  # the scan reads the shared catalog; an explicit reload must not hit its TTL
     invalidate_plugin_skill_commands()
     new_commands = scan_skill_commands()

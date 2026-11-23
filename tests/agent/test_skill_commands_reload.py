@@ -88,8 +88,8 @@ class TestReloadSkillsHelper:
 
 
 
-    def test_does_not_invalidate_prompt_cache_snapshot(self, hermes_home):
-        """Explicit reload invalidates the index cache, not the persisted prompt bytes."""
+    def test_invalidates_discovery_snapshot_on_reload(self, hermes_home):
+        """Explicit reload also drops the cold discovery snapshot so metadata is reread."""
         from agent.prompt_builder import _skills_prompt_snapshot_path
         from agent.skill_commands import reload_skills
 
@@ -99,7 +99,7 @@ class TestReloadSkillsHelper:
         assert snapshot.exists()
 
         reload_skills()
-        assert snapshot.exists()
+        assert not snapshot.exists()
 
     def test_reload_refreshes_warm_index_after_external_edit(self, hermes_home):
         from agent import prompt_builder as pb
