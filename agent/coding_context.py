@@ -408,7 +408,11 @@ def coding_system_prompt_parts(
 
 def coding_compact_skill_categories(*, platform: Optional[str] = None, cwd: Optional[str | Path] = None, config: Optional[dict[str, Any]] = None) -> frozenset[str]:
     """Skill categories the active posture demotes to names-only (empty outside ``focus``)."""
-    return resolve_runtime_mode(platform=platform, cwd=cwd, config=config).compact_skill_categories()
+    mode = _coding_mode(config)
+    if mode != "focus":
+        return frozenset()
+    profile = _detect_profile(mode, (platform or "").strip().lower(), _resolve_cwd(cwd))
+    return frozenset(profile.compact_skill_categories)
 
 
 # ── git/workspace probe ─────────────────────────────────────────────────────

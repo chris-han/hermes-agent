@@ -91,6 +91,35 @@ class TestCodingSelection:
 
 
 
+def test_skill_compaction_without_focus_does_not_inspect_workspace():
+    class UnavailableWorkspace(os.PathLike):
+        def __fspath__(self):
+            raise OSError("workspace unavailable")
+
+    for mode in ("auto", "on", "off"):
+        assert cc.coding_compact_skill_categories(
+            platform="desktop", cwd=UnavailableWorkspace(),
+            config={"agent": {"coding_context": mode}},
+        ) == frozenset()
+
+
+def test_skill_compaction_observes_focus_config_and_workspace_changes(tmp_path):
+    from hermes_cli.config import get_config_path
+
+    config_path = get_config_path()
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text("agent:\n  coding_context: auto\n")
+    assert not cc.coding_compact_skill_categories(platform="desktop", cwd=tmp_path)
+
+    config_path.write_text("agent:\n  coding_context: strict\n")
+    assert not cc.coding_compact_skill_categories(platform="desktop", cwd=tmp_path)
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'example'\n")
+    assert "cooking" in cc.coding_compact_skill_categories(platform="desktop", cwd=tmp_path)
+
+    config_path.write_text("agent:\n  coding_context: off\n")
+    assert not cc.coding_compact_skill_categories(platform="desktop", cwd=tmp_path)
+
+
 # ── git/workspace probe ─────────────────────────────────────────────────────
 
 class TestWorkspaceBlock:
