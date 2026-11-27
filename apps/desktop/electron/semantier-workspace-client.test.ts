@@ -272,3 +272,16 @@ it('resumes the requested Tutor plan with its exact source entry', async () => {
   expect(options).toMatchObject({credentials: 'include', redirect: 'error'})
   await expect(client.tutorProgress(project, plan)).rejects.toThrow('Tutor plan mismatch')
 })
+
+it('reads the origin-owned Billing state without forwarding a caller-selected payer', async () => {
+  const transport = vi.fn().mockResolvedValue(Response.json({ schema_version: 'semantier.billing.v2' }))
+  const client = createSemantierWorkspaceClient('https://localhost:19443', transport)
+
+  await expect(workspaceDesktopRead(client, '/api/billing/commerce/state', 'default'))
+    .resolves.toMatchObject({ schema_version: 'semantier.billing.v2' })
+  expect(transport).toHaveBeenCalledWith('https://localhost:19443/api/billing/commerce/state',
+    expect.objectContaining({ method: 'GET', credentials: 'include' }))
+  await expect(workspaceDesktopRead(client, '/api/billing/commerce/state?account_id=foreign', 'default'))
+    .rejects.toMatchObject({ statusCode: 404 })
+  expect(transport).toHaveBeenCalledTimes(1)
+})

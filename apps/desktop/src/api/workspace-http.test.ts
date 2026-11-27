@@ -449,3 +449,25 @@ it('refuses a recovered foreign Main binding before Native admission', async () 
     expect(sendNative).not.toHaveBeenCalled()
   } finally {gateway.close()}
 })
+
+it('reads Billing state through the selected signed Workspace route', async () => {
+  const api = vi.fn().mockResolvedValue({ schema_version: 'semantier.billing.v2' })
+  Object.defineProperty(window, 'hermesDesktop', {
+    configurable: true, value: { api, workspace: { identity: vi.fn().mockResolvedValue(identity) } }
+  })
+  const gateway = new HermesGateway()
+
+  await gateway.connectWorkspace('https://localhost:19443', scope, 'local-docker')
+
+  try {
+    await gateway.request('billing.state', { schema_version: 'semantier.billing.v2' })
+    expect(api).toHaveBeenCalledWith(expect.objectContaining({
+      connectionId: 'local-docker', workspaceScope: scope, path: '/api/billing/commerce/state'
+    }))
+    await expect(gateway.request('billing.state', { schema_version: 'semantier.billing.v2', account_id: 'other' }))
+      .rejects.toThrow(/Billing state/)
+  } finally {
+    gateway.close()
+    forgetWorkspaceReadScope('local-docker')
+  }
+})

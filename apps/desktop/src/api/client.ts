@@ -286,6 +286,22 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const pendingKey = JSON.stringify([new URL(connection.origin).origin, connection.scope.userId,
       connection.scope.workspaceId, connection.scope.organizationId, sessionId])
 
+    if (method === 'billing.state') {
+      const schema = params.schema_version
+
+      if (Object.keys(params).some(key => key !== 'schema_version') ||
+          (schema !== 'semantier.billing.v1' && schema !== 'semantier.billing.v2')) {
+        throw new Error('Billing state requires a supported schema for the active Workspace.')
+      }
+
+      const path = schema === 'semantier.billing.v2' ? '/api/billing/commerce/state' : '/api/billing/state'
+
+      const result = await hermesApiAs<T>({ connectionId: connection.connectionId || null, profile: 'default' }, { path })
+      this.requireConnectionGeneration(generation)
+
+      return result
+    }
+
     if (method === 'model.options') {
       if (params.query_only !== true || typeof params.query_scope !== 'string' || !params.query_scope.trim()) {
         throw new Error('Cloud model discovery requires the query-only source contract.')

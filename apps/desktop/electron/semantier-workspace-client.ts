@@ -358,6 +358,9 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
       return { sessionKey: result.sessionKey }
     },
+    async billingState(commerce: boolean) {
+      return (await request(commerce ? '/api/billing/commerce/state' : '/api/billing/state')).json()
+    },
     async auxiliaryModels() {
       const data = await (await request('/api/hermes-config')).json()
       const main = data.config?.model || {}
@@ -600,6 +603,11 @@ export async function workspaceDesktopRead(
   const url = new URL(path, 'https://desktop.invalid')
   const pathname = url.pathname
   const profile = routeProfile && routeProfile !== 'default' ? routeProfile : url.searchParams.get('profile')
+
+  if ((pathname === '/api/billing/state' || pathname === '/api/billing/commerce/state') &&
+      (!profile || profile === 'default') && !url.search) {
+    return client.billingState(pathname === '/api/billing/commerce/state')
+  }
 
   if (pathname === '/api/model/auxiliary' && (!profile || profile === 'default')) {
     return client.auxiliaryModels()
