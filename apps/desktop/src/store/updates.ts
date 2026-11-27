@@ -1386,7 +1386,6 @@ export function startUpdatePoller(): void {
   pollerStarted = true
   deliverySourceUnsub = bridge.onDeliverySourceChanged?.(value => { ingestDeliverySource(value, true) }) ?? null
   runPassiveChecks()
-  void refreshDesktopVersion()
   bridge.onProgress(ingestProgress)
 
   // The poller starts at mount, before the gateway connects — so the first
@@ -1401,6 +1400,7 @@ export function startUpdatePoller(): void {
     }
 
     lastConnectionKey = key
+    void refreshDesktopVersion()
 
     if (conn?.mode === 'remote') {
       void checkBackendUpdates()

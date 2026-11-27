@@ -1648,6 +1648,22 @@ describe('startUpdatePoller', () => {
     expect($updateStatus.get()?.behind).toBe(5)
   })
 
+  it('refreshes version metadata when the startup connection resolves', async () => {
+    setRemote(false)
+    $desktopVersion.set(null)
+    let completeCheck!: (value: Awaited<ReturnType<NonNullable<typeof window.hermesDesktop>['updates']['check']>>) => void
+    checkMock.mockImplementation(() => new Promise(resolve => { completeCheck = resolve }))
+    const getVersion = vi.fn().mockResolvedValue({ appVersion: '4.5.6' })
+    window.hermesDesktop = { ...window.hermesDesktop, getVersion }
+    startUpdatePoller()
+    setRemote(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect($desktopVersion.get()?.appVersion).toBe('4.5.6')
+    completeCheck({ supported: true, behind: 0, fetchedAt: 0 })
+    await vi.advanceTimersByTimeAsync(0)
+    $desktopVersion.set(null)
+  })
+
   it('polls once per day and never forces past the caches', async () => {
     startUpdatePoller()
     await vi.advanceTimersByTimeAsync(0)
