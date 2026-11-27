@@ -35,7 +35,7 @@ import {
   togglePanesFlipped,
   toggleRightSide
 } from '@/store/layout'
-import { openBrowserAddress } from '@/store/preview'
+import { $contextualBrowserPaneId, openBrowserAddress, switchBrowserInspector } from '@/store/preview'
 import { openRouteTile } from '@/store/route-tiles'
 import { $unreadSessionCount } from '@/store/session-dot-state'
 import { $titlebarAppActionsSide, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-app-actions'
@@ -151,6 +151,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   const location = useLocation()
   const chatPath = useRef(NEW_CHAT_ROUTE)
   const asimov = useContext(AsimovIconContext)
+  const contextualBrowserPaneId = useStore($contextualBrowserPaneId)
   const modHeld = useModifierHeld()
   const fileBrowserOpen = useStore($fileBrowserOpen)
   const leftSideOpen = useStore($leftSideOpen)
@@ -344,7 +345,17 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           {systemTools.filter(tool => tool.id === 'settings').map(tool => (
             <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
           ))}
-          {visibleTool(browserTool) && <TitlebarToolButton navigate={navigate} tool={browserTool} />}
+          {visibleTool(browserTool) && (
+            <TitlebarToolButton
+              navigate={navigate}
+              tool={{
+                ...browserTool,
+                active: Boolean(contextualBrowserPaneId),
+                label: contextualBrowserPaneId ? t.sidebar.files : browserTool.label,
+                onSelect: switchBrowserInspector
+              }}
+            />
+          )}
           {visibleTool(rightSidebarTool) && <TitlebarToolButton navigate={navigate} tool={rightSidebarTool} />}
         </div>
       </header>

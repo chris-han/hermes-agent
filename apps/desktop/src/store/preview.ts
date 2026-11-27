@@ -1,6 +1,14 @@
 import { atom, computed, map } from 'nanostores'
 
-import { dismissTreePane, isPaneVisible } from '@/components/pane-shell/tree/store'
+import { findGroupOfPane } from '@/components/pane-shell/tree/model'
+import {
+  $hiddenTreePanes,
+  $layoutTree,
+  dismissTreePane,
+  isPaneVisible,
+  revealTreePane,
+  setTreePaneHidden
+} from '@/components/pane-shell/tree/store'
 import {
   capturePreviewAnnotateDestination,
   clearPreviewAnnotateDestination,
@@ -1063,6 +1071,41 @@ export function toggleBrowserTab() {
   }
 
   openBrowserTab()
+}
+
+/** The globe's contextual selection follows the docked layout, including when
+ * the window's visibility toggle has folded that layout group. */
+export const $contextualBrowserPaneId = computed(
+  [$dockedVisiblePreviewTabs, $rightRailActiveTabId, $layoutTree, $hiddenTreePanes],
+  (tabs, activeTab, tree, hidden) => {
+    const selected = tabs.find(tab => tab.id === activeTab)
+
+    if (!tree || selected?.target.kind !== 'url') {return null}
+
+    const paneId = `${PREVIEW_TILE_PREFIX}:${selected.id}`
+
+    return !hidden.has(paneId) && findGroupOfPane(tree, paneId)?.active === paneId ? paneId : null
+  }
+)
+
+/** Switch the contextual surface while the existing pane lifecycle keeps the
+ * browser guest mounted. Native file/review and browser commands still own
+ * explicit opens, closes, and any independently docked work objects. */
+export function switchBrowserInspector() {
+  const browserPaneId = $contextualBrowserPaneId.get()
+
+  if (browserPaneId) {
+    setTreePaneHidden(browserPaneId, true)
+    revealTreePane('files')
+
+    return
+  }
+
+  const id = openBrowserTab()
+
+  if (id && $dockedVisiblePreviewTabs.get().some(tab => tab.id === id)) {
+    setTreePaneHidden('files', true)
+  }
 }
 
 /** Another Browser, always — the strip's "+". */
