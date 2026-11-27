@@ -68,22 +68,6 @@ it('uses scoped Billing for inference readiness and signed Identity for ping', a
   gateway.close()
 })
 
-it('exposes composer model controls only where the connection supports them', async () => {
-  Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: {
-    workspace: { identity: vi.fn().mockResolvedValue(identity) }
-  } })
-  const main = new HermesGateway()
-  const bot = new HermesGateway()
-  expect(main.supportsComposerModelControls()).toBe(true)
-  await main.connectWorkspace('https://cloud.example', scope, 'cloud-a', 'default')
-  await bot.connectWorkspace('https://cloud.example', scope, 'cloud-a', 'winman-a')
-  expect(main.supportsComposerModelControls()).toBe(true)
-  expect(bot.supportsComposerModelControls()).toBe(false)
-  expect(main.supportsComposerModelControls('winman-a')).toBe(false)
-  main.close()
-  bot.close()
-})
-
 it('reads the Native Winman roster through the explicit account-scoped HTTP owner', async () => {
   const roster = { profiles: [{ name: 'winman-a', runtime_bot_id: 'bot-a',
     canonical_session: { id: 'canonical-a' } }], bot_mode_protocol: true }

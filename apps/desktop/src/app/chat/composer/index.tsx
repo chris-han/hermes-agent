@@ -1142,7 +1142,7 @@ export function ChatBar({
       disabled={disabled}
       foldVoice={foldVoice}
       hasComposerPayload={hasComposerPayload}
-      hideModelPill={guidedChat || gateway?.supportsComposerModelControls(profile || undefined) === false}
+      hideModelPill={guidedChat}
       minimal={minimal || chatOnboardingSolo}
       onDictate={dictate}
       onQueue={queueDraft}
