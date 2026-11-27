@@ -267,6 +267,13 @@ export function ChatRuntimeBoundary({
     ? getSessionOwnerHint(storedId, connectionId ? { connectionId, profile: activeProfile } : undefined)
     : undefined
 
+  const hostedOwner = storedId && connection?.transport === 'semantier-workspace-http'
+    ? getSessionOwnerHint(storedId)
+    : undefined
+
+  const composerOwner = ownerRoute ?? (hostedOwner?.connectionId === connectionId ? hostedOwner : undefined)
+  const composerConnection = composerOwner?.connectionId
+  const composerProfile = composerOwner?.targetProfile || composerOwner?.profile
   const ownerConnection = ownerRoute?.connectionId
   const ownerProfile = ownerRoute?.targetProfile || ownerRoute?.profile
 
@@ -283,10 +290,10 @@ export function ChatRuntimeBoundary({
 
   const composerScope = useMemo(
     () =>
-      parentScope.profile || !ownerProfile
+      parentScope.profile || !composerProfile
         ? parentScope
-        : { ...parentScope, connectionId: ownerConnection || undefined, profile: ownerProfile },
-    [ownerConnection, ownerProfile, parentScope]
+        : { ...parentScope, connectionId: composerConnection, profile: composerProfile },
+    [composerConnection, composerProfile, parentScope]
   )
 
   const history = useHistoryWindow({
