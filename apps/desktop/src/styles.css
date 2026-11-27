@@ -4183,3 +4183,7 @@ html[data-hud-window] [data-slot='popover-content'] {
   0%, 28%, 100% { background-color: color-mix(in srgb, currentColor 12%, transparent); }
   8% { background-color: currentColor; }
 }
+
+[data-contrib-shell][data-asimov-header='true'] {
+  padding-top: 56px;
+}

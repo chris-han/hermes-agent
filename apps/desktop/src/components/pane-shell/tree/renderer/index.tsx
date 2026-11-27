@@ -35,7 +35,7 @@ import { KeepAlivePanes } from './keep-alive-panes'
 import { NarrowOverlays } from './narrow-overlays'
 import { TreeNode } from './tree-node'
 
-export function LayoutTreeRoot({ children, titlebar = false }: { children?: ReactNode; titlebar?: boolean }) {
+export function LayoutTreeRoot({ children, globalHeader = false, titlebar = false }: { children?: ReactNode; globalHeader?: boolean; titlebar?: boolean }) {
   const tree = useStore($layoutTree)
 
   useLayoutEditHotkey(true)
@@ -77,7 +77,7 @@ export function LayoutTreeRoot({ children, titlebar = false }: { children?: Reac
             rightEdge={titlebar}
             root
             rootRow={tree.type === 'split' && tree.orientation === 'row'}
-            topEdge={titlebar}
+            topEdge={titlebar && !globalHeader}
           />
         )}
         {tree && <NarrowOverlays />}

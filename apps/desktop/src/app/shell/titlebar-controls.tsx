@@ -1,24 +1,28 @@
 import { compactNumber } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, type MouseEvent, type ReactNode, useEffect, useState } from 'react'
+import { type ComponentProps, type MouseEvent, type ReactNode, useContext, useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { hudTargetSessionId } from '@/app/hud/handoff'
+import { AsimovIconMenu } from '@/components/asimov/asimov-icon-menu'
+import { OrganizationBrand } from '@/components/organization-brand'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
 import { resetLayoutTree } from '@/components/pane-shell/tree/store'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { Slot } from '@/contrib/react/slot'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
 import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
 import { triggerHaptic } from '@/lib/haptics'
+import { AsimovIconContext } from '@/lib/icons'
 import { formatModifierToken } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 import { recordAction } from '@/store/desktop-metrics'
 import { toggleHud } from '@/store/hud'
-import { $interfaceMode, shownInMode, type Tiered } from '@/store/interface-mode'
+import { $interfaceMode, setInterfaceMode, shownInMode, type Tiered } from '@/store/interface-mode'
 import {
   $fileBrowserOpen,
   $leftSideOpen,
@@ -31,7 +35,7 @@ import { openBrowserAddress } from '@/store/preview'
 import { $unreadSessionCount } from '@/store/session-dot-state'
 import { $titlebarAppActionsSide, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-app-actions'
 
-import { appViewForPath, hidesFixedTitlebarClusters, isOverlayView } from '../routes'
+import { appViewForPath, hidesFixedTitlebarClusters, isOverlayView, SETTINGS_ROUTE } from '../routes'
 
 import {
   TITLEBAR_CHROME_CHANGED_EVENT,
@@ -140,6 +144,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   const { locale, t } = useI18n()
   const navigate = useNavigate()
   const location = useLocation()
+  const asimov = useContext(AsimovIconContext)
   const modHeld = useModifierHeld()
   const fileBrowserOpen = useStore($fileBrowserOpen)
   const leftSideOpen = useStore($leftSideOpen)
@@ -277,6 +282,68 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
     return null
   }
 
+  const browserTool: TitlebarTool = {
+    hidden: view !== 'chat',
+    icon: <TitlebarIcon name="globe" />,
+    id: 'browser',
+    label: t.titlebar.openBrowserPane,
+    onSelect: openBrowserAddress,
+    tour: 'open-browser-pane'
+  }
+
+  if (asimov) {
+    const resetLabel = locale === 'zh' ? '重置布局' : locale === 'zh-hant' ? '重設版面' : 'Reset layout'
+
+    return (
+      <header
+        className="fixed inset-x-0 top-0 z-60 flex h-14 items-center gap-2 border-b border-border bg-(--ui-bg-chrome) pl-(--titlebar-controls-left) pr-(--titlebar-tools-right) [-webkit-app-region:drag]"
+        data-asimov-global-header=""
+      >
+        <OrganizationBrand compact markClassName="size-8" markOnly />
+        <div className="flex shrink-0 items-center [-webkit-app-region:no-drag]">
+          <TitlebarToolButton navigate={navigate} tool={sidebarTool} />
+          {[...leftTools].filter(visibleTool).map(tool => (
+            <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
+          ))}
+          <Slot area="titleBar.left" />
+        </div>
+        <span aria-hidden="true" className="h-3 w-px shrink-0 bg-border" />
+        <div className="min-w-0 flex-1 [-webkit-app-region:no-drag]">
+          <Slot area="titleBar.center" />
+        </div>
+        <span aria-hidden="true" className="h-3 w-px shrink-0 bg-border" />
+        <div className="flex shrink-0 items-center [-webkit-app-region:no-drag]">
+          <Slot area="titleBar.right" />
+          {tools.filter(visibleTool).map(tool => (
+            <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
+          ))}
+          {systemTools.filter(tool => tool.id === 'hud' && visibleTool(tool)).map(tool => (
+            <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
+          ))}
+          <AsimovIconMenu icon={<TitlebarIcon name="layout" />} label={t.titlebar.layoutEditor}>
+            <DropdownMenuItem onSelect={() => toggleLayoutEditMode()}>{t.titlebar.layoutEditor}</DropdownMenuItem>
+            {visibleTool(flipTool) && (
+              <DropdownMenuItem onSelect={() => flipTool.onSelect?.()}>{flipTool.label}</DropdownMenuItem>
+            )}
+            <DropdownMenuItem onSelect={() => resetLayoutTree()}>{resetLabel}</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => navigate(`${SETTINGS_ROUTE}?tab=config:appearance`)}>
+              {t.settings.sections.appearance}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => setInterfaceMode(interfaceMode === 'simple' ? 'advanced' : 'simple')}>
+              {t.interfaceMode[interfaceMode === 'simple' ? 'advanced' : 'simple'].label}
+            </DropdownMenuItem>
+          </AsimovIconMenu>
+          {systemTools.filter(tool => tool.id === 'settings').map(tool => (
+            <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
+          ))}
+          {visibleTool(browserTool) && <TitlebarToolButton navigate={navigate} tool={browserTool} />}
+          {visibleTool(rightSidebarTool) && <TitlebarToolButton navigate={navigate} tool={rightSidebarTool} />}
+        </div>
+      </header>
+    )
+  }
+
   const leftClusterClass = cn(
     titlebarToolClusterClass,
     'left-(--titlebar-controls-left) top-(--titlebar-controls-top) translate-y-(--titlebar-controls-y-nudge)'
@@ -316,15 +383,6 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
 
   const visibleSystemTools = appActionsSide === 'right' ? systemTools.filter(visibleTool) : []
   const visiblePaneTools = tools.filter(visibleTool)
-
-  const browserTool: TitlebarTool = {
-    hidden: view !== 'chat',
-    icon: <TitlebarIcon name="globe" />,
-    id: 'browser',
-    label: t.titlebar.openBrowserPane,
-    onSelect: openBrowserAddress,
-    tour: 'open-browser-pane'
-  }
 
   const visibleRightFixedTools = [flipTool, browserTool, rightSidebarTool].filter(visibleTool)
 
