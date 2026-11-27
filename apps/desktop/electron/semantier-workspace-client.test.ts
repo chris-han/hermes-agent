@@ -46,7 +46,7 @@ it('projects server conversation and message IDs without replacement or precisio
   const client = createSemantierWorkspaceClient('https://cloud.example', transport)
   const page = await workspaceDesktopRead(client, '/api/sessions/session_original/messages?order=latest')
   expect(page).toMatchObject({ session_id: 'session_original', total: 2 })
-  await expect(workspaceDesktopRead(client, '/api/config')).rejects.toMatchObject({ statusCode: 404 })
+  await expect(workspaceDesktopRead(client, '/api/config/private')).rejects.toMatchObject({ statusCode: 404 })
 })
 
 it('requires the actual completed SSE terminal and rejects failed or uncertain outcomes', async () => {
@@ -284,4 +284,27 @@ it('reads the origin-owned Billing state without forwarding a caller-selected pa
   await expect(workspaceDesktopRead(client, '/api/billing/commerce/state?account_id=foreign', 'default'))
     .rejects.toMatchObject({ statusCode: 404 })
   expect(transport).toHaveBeenCalledTimes(1)
+})
+
+it('reads persisted managed model selection from the signed catalog when the Workspace file config is empty', async () => {
+  const model = { id: 'qwen3.5-plus', account_id: 'payer', revision: 'pin', context_window: 128000, capabilities: { reasoning: true } }
+
+  const catalog = { object: 'list', data: [model], assignments: { main: {
+    provider: 'semantier-cloud', model: model.id, account_id: model.account_id, revision: model.revision
+  } } }
+
+  const transport = vi.fn<typeof fetch>().mockImplementation(async path => {
+    if (String(path).endsWith('/api/hermes-config')) {
+      return Response.json({ config: { agent: { reasoning_effort: 'medium' } }, activeModel: '', activeProvider: '' })
+    }
+
+    return Response.json(catalog)
+  })
+
+  const client = createSemantierWorkspaceClient('https://localhost:19443', transport)
+
+  await expect(workspaceDesktopRead(client, '/api/model/info', 'default')).resolves.toMatchObject({
+    model: model.id, provider: 'semantier-cloud', effective_context_length: 128000, cloud_profile: model
+  })
+  await expect(workspaceDesktopRead(client, '/api/config', 'default')).resolves.toEqual({ agent: { reasoning_effort: 'medium' } })
 })

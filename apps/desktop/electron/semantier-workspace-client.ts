@@ -358,6 +358,37 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
       return { sessionKey: result.sessionKey }
     },
+    async composerConfig() {
+      const data = await (await request('/api/hermes-config')).json()
+
+      return data.config
+    },
+    async modelInfo() {
+      const [config, catalog] = await Promise.all([
+        request('/api/hermes-config').then(r => r.json()),
+        request('/api/hermes-proxy/api/cloud-provider/catalog').then(r => r.json())
+      ])
+
+      const selection = catalog.assignments?.main
+
+      if (selection?.provider !== 'semantier-cloud' || typeof selection.model !== 'string' || !selection.model) {
+        return { model: config.activeModel || '', provider: config.activeProvider || '' }
+      }
+
+      const profile = catalog.data?.find((entry: { id?: string; account_id?: string; revision?: string }) =>
+        entry.id === selection.model && entry.account_id === selection.account_id && entry.revision === selection.revision
+      )
+
+      return {
+        model: selection.model,
+        provider: selection.provider,
+        ...(profile ? {
+          effective_context_length: profile.context_window,
+          capabilities: profile.capabilities,
+          cloud_profile: profile
+        } : {})
+      }
+    },
     async billingState(commerce: boolean) {
       return (await request(commerce ? '/api/billing/commerce/state' : '/api/billing/state')).json()
     },
@@ -391,7 +422,8 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       const managed = catalog.data
 
       return { discovery_contract: 'provider-query-v1',
-        provider: config.activeProvider || '', model: config.activeModel || '',
+        provider: catalog.assignments?.main?.provider || config.activeProvider || '',
+        model: catalog.assignments?.main?.model || config.activeModel || '',
         providers: [...inventory.providers, {slug:'semantier-cloud', name:'Semantier Model Provider',
           authenticated:catalog.discovery_state !== 'error', models:managed.map((r: any)=>r.id), eligible_models:managed.map((r: any)=>r.id),
           model_profiles:Object.fromEntries(managed.map((r: any)=>[r.id,r])),
@@ -580,6 +612,7 @@ async function optionalNativeProfiles(client: ReturnType<typeof createSemantierW
   } catch (error) {
     // Cloud can omit the optional Winman route while still serving signed Main.
     const status = (error as { statusCode?: number }).statusCode
+
     if (status !== 404 && status !== 503) { throw error }
 
     return { profiles: [], unavailable: true }
@@ -607,6 +640,12 @@ export async function workspaceDesktopRead(
   if ((pathname === '/api/billing/state' || pathname === '/api/billing/commerce/state') &&
       (!profile || profile === 'default') && !url.search) {
     return client.billingState(pathname === '/api/billing/commerce/state')
+  }
+
+  if ((!profile || profile === 'default') && !url.search) {
+    if (pathname === '/api/model/info') {return client.modelInfo()}
+
+    if (pathname === '/api/config') {return client.composerConfig()}
   }
 
   if (pathname === '/api/model/auxiliary' && (!profile || profile === 'default')) {
