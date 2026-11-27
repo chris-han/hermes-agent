@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { onComposerAttachImagesRequest } from '@/app/chat/composer/focus'
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { setTreePaneParked } from '@/components/pane-shell/tree/parked-panes'
-import { $previewTabs, closeRightRail, openPreview, previewTabId } from '@/store/preview'
+import { $previewNavigationStatus, $previewTabs, closeRightRail, openPreview, previewTabId } from '@/store/preview'
 import { $activeSessionId, $connection, $selectedStoredSessionId } from '@/store/session'
 
 import { PreviewTilePane } from './preview'
@@ -534,6 +534,7 @@ describe('PreviewPane console state', () => {
     await act(async () => {
       rendered = render(
         <PreviewPane
+          tabId="browser-navigation-status"
           target={{ kind: 'url', label: 'Preview', source: 'http://localhost:5173', url: 'http://localhost:5173' }}
         />
       )
@@ -541,6 +542,11 @@ describe('PreviewPane console state', () => {
 
     const webview = rendered.container.querySelector('webview') as HTMLElement
 
+    expect($previewNavigationStatus.get()['browser-navigation-status']).toBe('loading')
+    await act(async () => {
+      webview.dispatchEvent(new Event('did-stop-loading'))
+    })
+    expect($previewNavigationStatus.get()['browser-navigation-status']).toBe('ready')
     await act(async () => {
       webview.dispatchEvent(
         Object.assign(new Event('did-fail-load'), {
@@ -554,6 +560,9 @@ describe('PreviewPane console state', () => {
 
     await waitFor(() => expect(rendered.container.textContent).toContain('ERR_CONNECTION_REFUSED'))
     expect(rendered.container.textContent).not.toContain('machine running your agent')
+    expect($previewNavigationStatus.get()['browser-navigation-status']).toBe('failed')
+    rendered.unmount()
+    expect($previewNavigationStatus.get()['browser-navigation-status']).toBeUndefined()
   })
 
   // A public host fails for ordinary reasons; the remote-vs-local distinction

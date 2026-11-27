@@ -1,4 +1,4 @@
-import { atom, computed } from 'nanostores'
+import { atom, computed, map } from 'nanostores'
 
 import { dismissTreePane, isPaneVisible } from '@/components/pane-shell/tree/store'
 import {
@@ -255,6 +255,12 @@ function persistTabs() {
 // changing, so this has to follow the rename or the persist subscriber below
 // would resurrect the bucket the rename just deleted.
 let viewKey = 'default'
+
+export type PreviewNavigationStatus = 'loading' | 'ready' | 'failed'
+
+/** Renderer-only status from each mounted WebContents. Preview ownership and
+ * selection still come from the existing scoped tab store. */
+export const $previewNavigationStatus = map<Partial<Record<string, PreviewNavigationStatus>>>({})
 
 export const $previewTabs = atom<PreviewTab[]>([])
 

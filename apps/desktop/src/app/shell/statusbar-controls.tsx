@@ -1,7 +1,8 @@
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, memo, type ReactNode, useMemo, useState } from 'react'
+import { type ComponentProps, memo, type ReactNode, useContext, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 
+import { AsimovProgressRail } from '@/components/asimov/asimov-progress-rail'
 import {
   ContextMenu,
   ContextMenuCheckboxItem,
@@ -15,8 +16,11 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Tip, TipKeybindLabel, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { ContribRender } from '@/contrib/react/boundary'
 import { useI18n } from '@/i18n'
+import { AsimovIconContext } from '@/lib/icons'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { cn } from '@/lib/utils'
+import { $rightRailActiveTabId } from '@/store/layout'
+import { $previewNavigationStatus, $visiblePreviewTabs } from '@/store/preview'
 import {
   $statusbarHiddenIds,
   isStatusbarLayoutDefault,
@@ -91,6 +95,8 @@ interface StatusbarControlsProps extends ComponentProps<'footer'> {
 
 export function StatusbarControls({ className, leftItems = [], items = [], ...props }: StatusbarControlsProps) {
   const navigate = useNavigate()
+  const asimov = useContext(AsimovIconContext)
+  const clientVersion = asimov ? items.find(item => item.id === 'version-client' && !item.hidden) : undefined
   const hiddenIds = useStore($statusbarHiddenIds)
 
   const visible = (item: StatusbarItem) =>
@@ -102,6 +108,7 @@ export function StatusbarControls({ className, leftItems = [], items = [], ...pr
         <footer
           className={cn(
             'flex h-5 shrink-0 items-stretch justify-between gap-2 bg-(--ui-sidebar-surface-background) px-1 py-0 text-(--ui-text-tertiary) [-webkit-app-region:no-drag]',
+            asimov && 'h-8 gap-1 px-2',
             className
           )}
           data-slot="statusbar"
@@ -117,14 +124,48 @@ export function StatusbarControls({ className, leftItems = [], items = [], ...pr
             ))}
           </div>
           <div className="flex min-w-0 items-stretch gap-0.5 overflow-x-clip">
-            {items.filter(visible).map(item => (
+            {items.filter(item => visible(item) && item !== clientVersion).map(item => (
               <StatusbarItemView item={item} key={`right:${item.id}`} navigate={navigate} />
             ))}
           </div>
+          {asimov && <AsimovBrowserStatus />}
+          {clientVersion && (
+            <div className="flex shrink-0 items-center gap-1">
+              <span aria-hidden="true" className="h-3 w-px bg-border" />
+              <StatusbarItemView item={clientVersion} navigate={navigate} />
+            </div>
+          )}
         </footer>
       </ContextMenuTrigger>
       <StatusbarVisibilityMenu hiddenIds={hiddenIds} items={items} leftItems={leftItems} />
     </ContextMenu>
+  )
+}
+
+function AsimovBrowserStatus() {
+  const { t } = useI18n()
+  const activeId = useStore($rightRailActiveTabId)
+  const tabs = useStore($visiblePreviewTabs)
+  const navigation = useStore($previewNavigationStatus)
+
+  const tab = tabs.find(item => item.id === activeId && item.target.kind === 'url')
+    ?? tabs.find(item => item.target.kind === 'url')
+
+  const status = tab ? navigation[tab.id] : undefined
+
+  const statusText = status === 'loading' ? t.preview.loading
+    : status === 'failed' ? t.preview.web.failedToLoad
+    : status === 'ready' ? tab?.target.label : undefined
+
+  return (
+    <div className="ml-auto flex min-w-0 items-center gap-2">
+      {statusText && <span aria-live="polite" className="truncate" title={statusText}>{statusText}</span>}
+      <AsimovProgressRail
+        className="shrink-0"
+        label={t.preview.loading}
+        state={status === 'loading' ? 'active' : 'idle'}
+      />
+    </div>
   )
 }
 

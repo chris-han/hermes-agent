@@ -35,6 +35,7 @@ import { cn } from '@/lib/utils'
 import { notify, notifyError } from '@/store/notifications'
 import {
   $browserPages,
+  $previewNavigationStatus,
   $previewServerRestart,
   $visiblePreviewTabs,
   closeRightRailTab,
@@ -284,11 +285,14 @@ function usePreviewPageReader(isWebPreview: boolean, tabId: string | undefined, 
         if (typeof webContentsId !== 'number') { throw new Error('PANE_UNAVAILABLE') }
         const timeout = Symbol('frame read timeout')
         let timer: ReturnType<typeof setTimeout> | undefined
+
         try {
           const deadline = new Promise<typeof timeout>(resolve => {
             timer = setTimeout(() => resolve(timeout), 2000)
           })
+
           text = await Promise.race([readPreviewFrameText(createPreviewFrameRunner(() => webviewRef.current, bridge)), deadline])
+
           if (text === timeout) {
             text = await bridge({ operation: 'readTopText', webContentsId })
           }
@@ -364,6 +368,18 @@ export function PreviewPane({
   // webview.
   const isWebPreview =
     target.kind !== 'artifact' && (target.kind === 'url' || (target.previewKind === 'html' && renderMode !== 'source'))
+
+  useEffect(() => {
+    if (!tabId || target.kind !== 'url') {return}
+    const status = loading ? 'loading' : loadError ? 'failed' : 'ready'
+    $previewNavigationStatus.setKey(tabId, status)
+  }, [loadError, loading, tabId, target.kind])
+
+  useEffect(() => {
+    if (!tabId || target.kind !== 'url') {return}
+
+    return () => $previewNavigationStatus.setKey(tabId, undefined)
+  }, [tabId, target.kind])
 
   const isRemoteHtmlTarget =
     target.kind === 'file' && target.previewKind === 'html' && Boolean(target.dataUrl || target.transient)
