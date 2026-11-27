@@ -33,7 +33,6 @@ import { draftRetry } from '@/store/composer-draft-retry'
 import { browseBackward, browseForward, deriveUserHistory, isBrowsingHistory } from '@/store/composer-input-history'
 import { POPOUT_WIDTH_REM } from '@/store/composer-popout'
 import { parkQueuedPrompts } from '@/store/composer-queue'
-import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $hudMode } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
@@ -164,13 +163,6 @@ export function ChatBar({
   // Which live composer this instance IS (main | tile) — its attachment set,
   // focus-bus key, and awaiting-input edge. Main scope = the legacy globals.
   const scope = useComposerScope()
-  const registry = useStore($connectionsRegistry)
-
-  // An in-place Bot Chat can retain Main as the active gateway and profile.
-  const hostedBot = Boolean(scope.profile && scope.profile !== 'default' && registry?.connections.some(
-    connection => connection.id === scope.connectionId && connection.transport === 'semantier-workspace-http'
-  ))
-
   const attachments = useStore(scope.attachments.$attachments)
   const compacting = useStore(useMemo(() => sessionCompacting(sessionId ?? null), [sessionId]))
   const surfaceId = useComposerSurfaceId()
@@ -1150,7 +1142,7 @@ export function ChatBar({
       disabled={disabled}
       foldVoice={foldVoice}
       hasComposerPayload={hasComposerPayload}
-      hideModelPill={guidedChat || hostedBot}
+      hideModelPill={guidedChat}
       minimal={minimal || chatOnboardingSolo}
       onDictate={dictate}
       onQueue={queueDraft}
