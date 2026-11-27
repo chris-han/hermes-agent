@@ -432,6 +432,38 @@ describe('default-route profile adoption', () => {
     }
   )
 
+  it('restores the signed last-used Workspace ahead of an unscoped default profile', async () => {
+    const base = fakeDesktop()
+    const origin = 'https://localhost:19443'
+    const connectionId = 'local-docker-workspace'
+    const scope = { userId: 'actor-a', workspaceId: 'workspace-a', organizationId: 'org-a' }
+
+    const desktop = {
+      ...base,
+      connections: { list: vi.fn(async () => ({
+        launchMode: 'last-used',
+        lastUsed: connectionId,
+        connections: [{ id: connectionId, transport: 'semantier-workspace-http', url: origin }]
+      })) },
+      getConnectionFor: vi.fn(async () => ({
+        ...remotePrimaryConn, baseUrl: origin, connectionId, registryScoped: true,
+        transport: 'semantier-workspace-http', workspaceScope: scope
+      })),
+      profile: { ...base.profile, getDefault: vi.fn(async () => ({ connectionId: null, profile: 'default' })) },
+      workspace: { identity: vi.fn(async () => ({ authenticated: true, user: { user_id: scope.userId },
+        workspace: { id: scope.workspaceId }, organization_id: scope.organizationId })) }
+    }
+
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+    render(<Harness />)
+    await flushAsync()
+
+    expect(desktop.getConnectionFor).toHaveBeenCalledWith({ connectionId, profile: 'default' })
+    expect(desktop.getConnection).not.toHaveBeenCalled()
+    expect($connection.get()).toMatchObject({ baseUrl: origin, workspaceScope: scope })
+    expect($gatewayState.get()).toBe('open')
+  })
+
   it('adopts the resolved backend profile rather than the old last-used preference', async () => {
     const desktop = fakeDesktop()
     desktop.getConnection.mockResolvedValue({ ...primaryConn, profile: 'research' })

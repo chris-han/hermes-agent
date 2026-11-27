@@ -741,6 +741,22 @@ export function useGatewayBoot({
         return desktop.getConnectionFor(route)
       }
 
+      // A source-less default profile supplies a profile name, not a
+      // Workspace origin. Restore the exact last-used HTTP owner before local
+      // boot can open a standalone route and consume the restored session.
+      if (startup && !peer && !profile && normalizeProfileKey(route?.profile) === 'default' &&
+          desktop.getConnectionFor && desktop.connections?.list) {
+        const registry = await desktop.connections.list().catch(() => null)
+
+        const workspace = registry?.launchMode === 'last-used'
+          ? registry.connections.find(entry => entry.id === registry.lastUsed && entry.transport === 'semantier-workspace-http')
+          : undefined
+
+        if (workspace) {
+          return desktop.getConnectionFor({ connectionId: workspace.id, profile: 'default' })
+        }
+      }
+
       return desktop.getConnection(route?.profile ?? undefined)
     }
 
