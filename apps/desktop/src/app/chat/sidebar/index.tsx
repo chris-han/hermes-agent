@@ -1473,6 +1473,20 @@ export function ChatSidebar({
       })
     )
 
+  const sessionSearch = showSessionSections || asimov ? (
+    <SearchField
+      aria-label={s.searchAria}
+      containerClassName={asimov ? 'h-6 flex-1 rounded-[3px] px-1.5 opacity-100' : undefined}
+      inputClassName={asimov ? 'h-6' : undefined}
+      inputRef={searchInputRef}
+      onChange={setSearchQuery}
+      placeholder={s.searchPlaceholder}
+      value={searchQuery}
+    />
+  ) : null
+
+  const hasNewSessionAction = navItems.some(item => item.id === 'new-session')
+
   return (
     <Sidebar
       className={cn(
@@ -1496,6 +1510,7 @@ export function ChatSidebar({
               </div>
             )}
             <SidebarMenu className="gap-px">
+              {asimov && !hasNewSessionAction && sessionSearch && <SidebarMenuItem>{sessionSearch}</SidebarMenuItem>}
               {navItems.filter(item => !asimov || !item.route).map(item => {
                 const isInteractive = Boolean(item.action) || Boolean(item.route)
 
@@ -1512,6 +1527,7 @@ export function ChatSidebar({
                 const button = (
                   <SidebarMenuButton
                     aria-disabled={!isInteractive}
+                    aria-label={asimov && isNewSession ? s.nav['new-session'] : undefined}
                     className={cn(
                       // no-drag: these rows sit directly under the titlebar's
                       // [-webkit-app-region:drag] strips (app-shell.tsx), with only
@@ -1521,6 +1537,7 @@ export function ChatSidebar({
                       // top rows. Same carve-out as USER_BUBBLE_BASE_CLASS in
                       // thread.tsx.
                       'flex h-7 w-full justify-start gap-2 rounded-md border border-transparent px-2 text-left text-[0.8125rem] font-medium text-(--ui-text-secondary) transition-colors duration-100 ease-out [-webkit-app-region:no-drag] hover:bg-(--ui-control-hover-background) hover:text-foreground hover:transition-none',
+                      asimov && isNewSession && 'size-6 shrink-0 justify-center rounded-[3px] p-0',
                       active &&
                         'border-(--ui-stroke-tertiary) bg-(--ui-control-active-background) text-foreground shadow-none hover:border-(--ui-stroke-tertiary)!',
                       !isInteractive &&
@@ -1574,7 +1591,11 @@ export function ChatSidebar({
                     }
                     type="button"
                   >
-                    <item.icon className="size-4 shrink-0 text-[color-mix(in_srgb,currentColor_72%,transparent)]" />
+                    {asimov && isNewSession ? (
+                      <Codicon name="add" size="0.875rem" />
+                    ) : (
+                      <item.icon className="size-4 shrink-0 text-[color-mix(in_srgb,currentColor_72%,transparent)]" />
+                    )}
                     {/* Shrink-to-fit, not flex-1: the label carries the row's
                         `data-tour` handle, and anything anchored to it should
                         land at the end of the WORD, not out at the sidebar's
@@ -1584,10 +1605,10 @@ export function ChatSidebar({
                         `flex-1` looked like it was for.
                         Its own `sidebar-nav-` namespace: the overlay nav owns
                         `nav-<id>`, and both are on screen with Settings open. */}
-                    <span className="min-w-0 truncate" data-tip-arrow-only="" data-tour={`sidebar-nav-${item.id}`}>
+                    <span className={asimov && isNewSession ? 'sr-only' : 'min-w-0 truncate'} data-tip-arrow-only="" data-tour={`sidebar-nav-${item.id}`}>
                       {s.nav[item.id] ?? item.label}
                     </span>
-                    {isNewSession && (
+                    {isNewSession && !asimov && (
                       <KbdGroup
                         className={cn('ml-auto opacity-55', newSessionKbdFlash && 'opacity-100!')}
                         keys={newSessionKbd}
@@ -1600,7 +1621,11 @@ export function ChatSidebar({
                 // New session + route-backed pages can open in a split —
                 // right-click for the directional "Open in split" submenu.
                 return (
-                  <SidebarMenuItem key={item.id}>
+                  <SidebarMenuItem
+                    className={asimov && isNewSession ? 'flex min-w-0 items-center gap-1' : undefined}
+                    key={item.id}
+                  >
+                    {asimov && isNewSession && sessionSearch}
                     {isNewSession || item.route ? (
                       <ContextMenu>
                         <ContextMenuTrigger asChild>{button}</ContextMenuTrigger>
@@ -1630,16 +1655,8 @@ export function ChatSidebar({
 
         <SidebarStorageCorruptNotice />
 
-        {showSessionSections && (
-          <div className="shrink-0 px-2 pb-1 pt-1">
-            <SearchField
-              aria-label={s.searchAria}
-              inputRef={searchInputRef}
-              onChange={setSearchQuery}
-              placeholder={s.searchPlaceholder}
-              value={searchQuery}
-            />
-          </div>
+        {!asimov && sessionSearch && (
+          <div className="shrink-0 px-2 pb-1 pt-1">{sessionSearch}</div>
         )}
 
         {showSessionSections && (
@@ -1833,27 +1850,29 @@ export function ChatSidebar({
                             the project-drag variant: a drop opens the SAME
                             project dialog, and the created project starts at
                             the dropped spot. */}
-                        <SidebarSectionAddButton
-                          ariaLabel={agentsGrouped ? s.projects.newButton : s.nav['new-session']}
-                          onNewProjectDrag={
-                            agentsGrouped
-                              ? {
-                                  // Dragging the "New project" + arms WHERE the
-                                  // project should start; the dialog flow consumes
-                                  // it on create (see $newProjectDropPlacement).
-                                  onArm: placement => $newProjectDropPlacement.set(placement)
-                                }
-                              : undefined
-                          }
-                          onNewSessionSplit={agentsGrouped ? undefined : onNewSessionSplit}
-                          onPlainClick={() => {
-                            if (agentsGrouped) {
-                              openProjectCreate()
-                            } else {
-                              onNewSessionInWorkspace(null)
+                        {(!asimov || agentsGrouped || !hasNewSessionAction) && (
+                          <SidebarSectionAddButton
+                            ariaLabel={agentsGrouped ? s.projects.newButton : s.nav['new-session']}
+                            onNewProjectDrag={
+                              agentsGrouped
+                                ? {
+                                    // Dragging the "New project" + arms WHERE the
+                                    // project should start; the dialog flow consumes
+                                    // it on create (see $newProjectDropPlacement).
+                                    onArm: placement => $newProjectDropPlacement.set(placement)
+                                  }
+                                : undefined
                             }
-                          }}
-                        />
+                            onNewSessionSplit={agentsGrouped ? undefined : onNewSessionSplit}
+                            onPlainClick={() => {
+                              if (agentsGrouped) {
+                                openProjectCreate()
+                              } else {
+                                onNewSessionInWorkspace(null)
+                              }
+                            }}
+                          />
+                        )}
                         <div className="grid size-6 place-items-center">
                           <SidebarFilterMenu className={HEADER_NAV_BTN} />
                         </div>

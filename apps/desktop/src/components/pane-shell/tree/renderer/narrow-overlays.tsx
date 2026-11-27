@@ -50,7 +50,7 @@ export function narrowOverlayWidth(ctx: TrackContext, tree: LayoutNode | null, r
   return track ?? paneChrome(revealed).width ?? '18rem'
 }
 
-export function NarrowOverlays() {
+export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolean } = {}) {
   const { t } = useI18n()
   const narrow = useStore($narrowViewport)
   const solo = useStore($chatOnboardingSolo)
@@ -67,7 +67,7 @@ export function NarrowOverlays() {
   // the same way a docked zone does (TreeGroup's wcOverlap -> paddingTop plus
   // an absolute drag-region spacer so the band stays a window-drag target).
   const overlayRef = useRef<HTMLDivElement>(null)
-  const wcOverlap = useWindowControlsOverlap(overlayRef, reveal !== null)
+  const wcOverlap = useWindowControlsOverlap(overlayRef, !globalHeader && reveal !== null)
 
   const onMouseLeave = useCallback<MouseEventHandler<HTMLDivElement>>(event => {
     // The overlay's chrome and its stable guest are DOM siblings, but one
@@ -190,7 +190,9 @@ export function NarrowOverlays() {
 
     return shown.length > 0 ? shown : [revealed]
   })()
-  const showSessionsHeader = zonePanes.some(pane => pane.id === 'sessions')
+
+  const hasSessions = zonePanes.some(pane => pane.id === 'sessions')
+  const showSessionsHeader = hasSessions && !globalHeader
   // The branded row must clear the fixed app controls even when the native
   // controls do not overlap the sidebar.
   const topInset = Math.max(wcOverlap ? wcOverlap.y + wcOverlap.height : 0, showSessionsHeader ? TITLEBAR_HEIGHT : 0)
@@ -261,7 +263,7 @@ export function NarrowOverlays() {
           {/* Zone-mates share the overlay through the zone's own tab strip
               (SESSIONS | BOTS) — a lone pane keeps the stripless form. */}
           {zonePanes.length > 1 && (
-            <PaneTabStrip>
+            <PaneTabStrip data-sessions-rail-tabs={hasSessions || undefined}>
               {zonePanes.map(pane => (
                 <PaneTab
                   active={pane.id === revealed.id}

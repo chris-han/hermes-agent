@@ -80,7 +80,7 @@ export function LayoutTreeRoot({ children, globalHeader = false, titlebar = fals
             topEdge={titlebar && !globalHeader}
           />
         )}
-        {tree && <NarrowOverlays />}
+        {tree && <NarrowOverlays globalHeader={globalHeader} />}
       </KeepAlivePanes>
       {tree && (
         <>
