@@ -1,4 +1,5 @@
 import { useStore } from '@nanostores/react'
+import { useContext, useId, useState } from 'react'
 
 import { FileDiffPanel } from '@/components/chat/diff-lines'
 import { DiffSkeleton, TreeSkeleton } from '@/components/chat/skeletons'
@@ -10,6 +11,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useDelayedTrue } from '@/hooks/use-delayed-true'
 import { useI18n } from '@/i18n'
 import { displayPath } from '@/lib/display-path'
+import { AsimovIconContext } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { $panesFlipped } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
@@ -48,6 +50,9 @@ const ACTION_BTN = 'size-5'
 export function ReviewPane() {
   const { t } = useI18n()
   const c = t.statusStack.coding
+  const asimov = useContext(AsimovIconContext)
+  const [collapsedDiffPath, setCollapsedDiffPath] = useState<null | string>(null)
+  const diffId = useId()
   const panesFlipped = useStore($panesFlipped)
   const files = useStore($reviewFiles)
   const loading = useStore($reviewLoading)
@@ -63,6 +68,7 @@ export function ReviewPane() {
   const isUncommitted = scope === 'uncommitted'
 
   const selectedFile = files.find(file => file.path === selectedPath)
+  const diffExpanded = selectedPath !== collapsedDiffPath
   const hasFiles = files.length > 0
   // A repo (or a load that may reveal one) gets the header + scope chrome.
   const showChrome = loading || isRepo
@@ -83,93 +89,120 @@ export function ReviewPane() {
           : 'border-l shadow-[inset_0.0625rem_0_0_color-mix(in_srgb,white_18%,transparent)]'
       )}
     >
-      {showChrome && (
-        <RightSidebarSectionHeader data-suppress-pane-reveal-side="">
-          <div className="flex min-w-0 flex-1">
-            {/* Pure self-naming label — redundant under a zone tab that already
-                says "review", so the zone header hides it (styles.css). */}
-            <SidebarPanelLabel data-pane-self-label="">{c.review}</SidebarPanelLabel>
-          </div>
-          <Tip label={treeMode === 'tree' ? c.viewAsList : c.viewAsTree}>
-            <Button
-              aria-label={treeMode === 'tree' ? c.viewAsList : c.viewAsTree}
-              className={ACTION_BTN}
-              disabled={!hasFiles}
-              onClick={toggleReviewTreeMode}
-              size="icon-xs"
-              variant="ghost"
-            >
-              <Codicon name={treeMode === 'tree' ? 'list-flat' : 'list-tree'} size="0.8125rem" />
+      <div
+        className={asimov ? 'm-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card' : 'contents'}
+        data-asimov-inspector-card={asimov || undefined}
+      >
+        {showChrome && (
+          <RightSidebarSectionHeader data-suppress-pane-reveal-side="">
+            <div className="flex min-w-0 flex-1">
+              {/* Pure self-naming label — redundant under a zone tab that already
+                  says "review", so the zone header hides it (styles.css). */}
+              <SidebarPanelLabel data-pane-self-label="">{c.review}</SidebarPanelLabel>
+            </div>
+            <Tip label={treeMode === 'tree' ? c.viewAsList : c.viewAsTree}>
+              <Button
+                aria-label={treeMode === 'tree' ? c.viewAsList : c.viewAsTree}
+                className={ACTION_BTN}
+                disabled={!hasFiles}
+                onClick={toggleReviewTreeMode}
+                size="icon-xs"
+                variant="ghost"
+              >
+                <Codicon name={treeMode === 'tree' ? 'list-flat' : 'list-tree'} size="0.8125rem" />
+              </Button>
+            </Tip>
+            <Tip label={c.stageAll}>
+              <Button
+                aria-label={c.stageAll}
+                className={ACTION_BTN}
+                disabled={!hasFiles || !isUncommitted}
+                onClick={() => void stageReviewFile(null).catch(err => notifyError(err, c.stageAll))}
+                size="icon-xs"
+                variant="ghost"
+              >
+                <Codicon name="add" size="0.8125rem" />
+              </Button>
+            </Tip>
+            <Tip label={c.revertAll}>
+              <Button
+                aria-label={c.revertAll}
+                className={ACTION_BTN}
+                disabled={!hasFiles || !isUncommitted}
+                onClick={() => requestRevert(null)}
+                size="icon-xs"
+                variant="ghost"
+              >
+                <Codicon name="discard" size="0.8125rem" />
+              </Button>
+            </Tip>
+            <Tip label={t.rightSidebar.refreshTree}>
+              <Button
+                aria-label={t.rightSidebar.refreshTree}
+                className={ACTION_BTN}
+                onClick={() => void refreshReview()}
+                size="icon-xs"
+                variant="ghost"
+              >
+                <Codicon name="refresh" size="0.8125rem" spinning={loading} />
+              </Button>
+            </Tip>
+            <Button aria-label={c.close} className={ACTION_BTN} onClick={closeReview} size="icon-xs" variant="ghost">
+              <Codicon name="close" size="0.8125rem" />
             </Button>
-          </Tip>
-          <Tip label={c.stageAll}>
-            <Button
-              aria-label={c.stageAll}
-              className={ACTION_BTN}
-              disabled={!hasFiles || !isUncommitted}
-              onClick={() => void stageReviewFile(null).catch(err => notifyError(err, c.stageAll))}
-              size="icon-xs"
-              variant="ghost"
-            >
-              <Codicon name="add" size="0.8125rem" />
-            </Button>
-          </Tip>
-          <Tip label={c.revertAll}>
-            <Button
-              aria-label={c.revertAll}
-              className={ACTION_BTN}
-              disabled={!hasFiles || !isUncommitted}
-              onClick={() => requestRevert(null)}
-              size="icon-xs"
-              variant="ghost"
-            >
-              <Codicon name="discard" size="0.8125rem" />
-            </Button>
-          </Tip>
-          <Tip label={t.rightSidebar.refreshTree}>
-            <Button
-              aria-label={t.rightSidebar.refreshTree}
-              className={ACTION_BTN}
-              onClick={() => void refreshReview()}
-              size="icon-xs"
-              variant="ghost"
-            >
-              <Codicon name="refresh" size="0.8125rem" spinning={loading} />
-            </Button>
-          </Tip>
-          <Button aria-label={c.close} className={ACTION_BTN} onClick={closeReview} size="icon-xs" variant="ghost">
-            <Codicon name="close" size="0.8125rem" />
-          </Button>
-        </RightSidebarSectionHeader>
-      )}
+          </RightSidebarSectionHeader>
+        )}
 
-      {showChrome && <ReviewScopeRow />}
+        {showChrome && <ReviewScopeRow />}
 
-      {showChrome ? (
-        hasFiles ? (
-          <ReviewFileTree />
-        ) : showTreeSkeleton ? (
-          <TreeSkeleton />
-        ) : loading ? (
-          <div className="min-h-0 flex-1" />
+        {showChrome ? (
+          hasFiles ? (
+            <ReviewFileTree />
+          ) : showTreeSkeleton ? (
+            <TreeSkeleton />
+          ) : loading ? (
+            <div className="min-h-0 flex-1" />
+          ) : (
+            <PaneEmptyState label={t.rightSidebar.noDiffs} />
+          )
         ) : (
+          // No repo at all → same terse empty state, just without the chrome.
           <PaneEmptyState label={t.rightSidebar.noDiffs} />
-        )
-      ) : (
-        // No repo at all → same terse empty state, just without the chrome.
-        <PaneEmptyState label={t.rightSidebar.noDiffs} />
-      )}
+        )}
+
+      </div>
 
       {/* Selected file's diff — reuses the shiki-highlighted FileDiffPanel. */}
       {selectedFile && (
-        <div className="flex max-h-[55%] shrink-0 flex-col border-t border-(--ui-stroke-secondary)">
+        <div
+          className={cn(
+            'flex max-h-[55%] shrink-0 flex-col',
+            asimov ? 'mx-2 mb-2 overflow-hidden rounded-lg border border-border bg-card' : 'border-t border-(--ui-stroke-secondary)'
+          )}
+          data-asimov-inspector-card={asimov || undefined}
+        >
           <div className="flex items-center gap-1 px-2.5 py-1.5" data-suppress-pane-reveal-side="">
-            <span
-              className="min-w-0 flex-1 truncate font-mono text-[0.66rem] text-(--ui-text-secondary)"
-              title={displayPath(selectedFile.path)}
-            >
-              {displayPath(selectedFile.path)}
-            </span>
+            {asimov ? (
+              <Button
+                aria-controls={diffId}
+                aria-expanded={diffExpanded}
+                className="h-7 min-w-0 flex-1 justify-start gap-1 px-0 text-xs hover:bg-transparent!"
+                onClick={() => setCollapsedDiffPath(diffExpanded ? selectedFile.path : null)}
+                size="xs"
+                title={displayPath(selectedFile.path)}
+                variant="ghost"
+              >
+                <Codicon aria-hidden name={diffExpanded ? 'chevron-down' : 'chevron-right'} size="0.8125rem" />
+                <span className="truncate font-mono">{displayPath(selectedFile.path)}</span>
+              </Button>
+            ) : (
+              <span
+                className="min-w-0 flex-1 truncate font-mono text-[0.66rem] text-(--ui-text-secondary)"
+                title={displayPath(selectedFile.path)}
+              >
+                {displayPath(selectedFile.path)}
+              </span>
+            )}
             <DiffCount added={selectedFile.added} className="text-[0.64rem] leading-4" removed={selectedFile.removed} />
             {isUncommitted && (
               <Tip label={selectedFile.staged ? c.unstage : c.stage}>
@@ -198,7 +231,7 @@ export function ReviewPane() {
               <Codicon name="close" size="0.8rem" />
             </Button>
           </div>
-          <div className="min-h-0 flex-1 overflow-auto px-1 pb-1">
+          <div className="min-h-0 flex-1 overflow-auto px-1 pb-1" hidden={asimov && !diffExpanded} id={diffId}>
             {diffLoading ? (
               showDiffSkeleton ? (
                 <DiffSkeleton />

@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import type { HermesReviewFile } from '@/global'
 import { I18nProvider } from '@/i18n'
+import { AsimovIconContext } from '@/lib/icons'
 import { $panesFlipped } from '@/store/layout'
 import {
   $reviewDiff,
@@ -25,10 +26,12 @@ beforeAll(() => {
   Element.prototype.scrollIntoView ??= () => undefined
 })
 
-function renderPane() {
+function renderPane(asimov = false) {
   return render(
     <I18nProvider configClient={null} initialLocale="en">
-      <ReviewPane />
+      <AsimovIconContext.Provider value={asimov}>
+        <ReviewPane />
+      </AsimovIconContext.Provider>
     </I18nProvider>
   )
 }
@@ -76,6 +79,21 @@ describe('ReviewPane header gating', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Branch', pressed: false }))
 
     expect($reviewScope.get()).toBe('branch')
+  })
+
+  it('folds the Asimov diff without clearing the selected review file', () => {
+    $reviewSelectedPath.set('a.ts')
+    const { container } = renderPane(true)
+    const heading = screen.getByRole('button', { name: 'a.ts', expanded: true })
+    const body = heading.ownerDocument.getElementById(heading.getAttribute('aria-controls')!)
+
+    expect(container.querySelectorAll('[data-asimov-inspector-card]')).toHaveLength(2)
+    fireEvent.click(heading)
+    expect(heading.getAttribute('aria-expanded')).toBe('false')
+    expect(body?.hidden).toBe(true)
+    expect($reviewSelectedPath.get()).toBe('a.ts')
+    fireEvent.click(heading)
+    expect(body?.hidden).toBe(false)
   })
 
   it('narrow-pane dropdown names the active scope and switches it', () => {
