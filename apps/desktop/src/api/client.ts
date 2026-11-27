@@ -187,6 +187,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
+  supportsComposerModelControls(profile = this.workspaceConnection?.profile): boolean {
+    // The signed Workspace transport exposes model controls for Main only.
+    return !this.workspaceConnection || !profile || profile === 'default'
+  }
+
   override get connectionState(): ConnectionState {
     return this.workspaceConnection ? this.workspaceState : super.connectionState
   }
