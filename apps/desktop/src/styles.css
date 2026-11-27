@@ -4272,6 +4272,7 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 [data-contrib-shell][data-asimov-header='true'] [data-slot='composer-dock']:not([data-popped-out])
   [data-slot='composer-root'] {
+  --composer-control-primary-size: var(--composer-control-size);
   --composer-fill: var(--theme-card-seed);
   padding-top: 4px;
   border-radius: 0;
