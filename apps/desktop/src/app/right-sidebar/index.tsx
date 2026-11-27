@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, useCallback, useEffect } from 'react'
+import { type ComponentProps, useCallback, useContext, useEffect, useId, useState } from 'react'
 
 import { TreeSkeleton } from '@/components/chat/skeletons'
 import { ErrorBoundary } from '@/components/error-boundary'
@@ -8,6 +8,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useDelayedTrue } from '@/hooks/use-delayed-true'
 import { useI18n } from '@/i18n'
+import { AsimovIconContext } from '@/lib/icons'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { cn } from '@/lib/utils'
 import { refreshRepoStatus, registerRepoStatusCwd } from '@/store/coding-status'
@@ -163,6 +164,10 @@ function FilesystemTab({
 }: FilesystemTabProps) {
   const { t } = useI18n()
   const r = t.rightSidebar
+  const asimov = useContext(AsimovIconContext)
+  const [expanded, setExpanded] = useState(true)
+  const treeId = useId()
+  const collapsed = asimov && !expanded
 
   // No working directory (a bare/detached chat) → no tree, but keep a way back
   // into a folder (#53004): the projects paradigm removed the old folder picker,
@@ -172,7 +177,10 @@ function FilesystemTab({
   // folder — entirely decoupled from $currentCwd.
   if (!hasWorkspace) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 text-center">
+      <div className={cn(
+        'flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 text-center',
+        asimov && 'm-2 flex-none rounded-lg border border-border bg-card py-3'
+      )}>
         <SidebarPanelLabel className="pl-0 text-(--ui-text-quaternary)">{r.noProjectOpen}</SidebarPanelLabel>
         <Button className="h-7 gap-1.5 text-xs" onClick={() => void openFolderAsProject()} size="sm" variant="outline">
           <Codicon name="folder-opened" size="0.8125rem" />
@@ -183,11 +191,29 @@ function FilesystemTab({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <section className={cn(
+      'flex min-h-0 flex-1 flex-col',
+      asimov && 'm-2 rounded-lg border border-border bg-card',
+      collapsed && 'flex-none'
+    )} data-asimov-inspector-card={asimov || undefined}>
       <RightSidebarSectionHeader>
-        <div className="flex min-w-0 flex-1">
-          <SidebarPanelLabel>{cwdName}</SidebarPanelLabel>
-        </div>
+        {asimov ? (
+          <Button
+            aria-controls={treeId}
+            aria-expanded={expanded}
+            className="h-7 min-w-0 flex-1 justify-start gap-1 px-0 text-xs hover:bg-transparent!"
+            onClick={() => setExpanded(current => !current)}
+            size="xs"
+            variant="ghost"
+          >
+            <Codicon aria-hidden name={expanded ? 'chevron-down' : 'chevron-right'} size="0.8125rem" />
+            <span className="truncate">{cwdName || r.aria}</span>
+          </Button>
+        ) : (
+          <div className="flex min-w-0 flex-1">
+            <SidebarPanelLabel>{cwdName}</SidebarPanelLabel>
+          </div>
+        )}
         <Tip label={showIgnored ? r.hideIgnored : r.showIgnored}>
           <Button
             aria-label={showIgnored ? r.hideIgnored : r.showIgnored}
@@ -227,21 +253,23 @@ function FilesystemTab({
           </Button>
         </Tip>
       </RightSidebarSectionHeader>
-      <FileTreeBody
-        collapseNonce={collapseNonce}
-        cwd={cwd}
-        data={data}
-        error={error}
-        loading={loading}
-        onActivateFile={onActivateFile}
-        onActivateFolder={onActivateFolder}
-        onLoadChildren={onLoadChildren}
-        onNodeOpenChange={onNodeOpenChange}
-        onPreviewFile={onPreviewFile}
-        onRetry={onRefresh}
-        openState={openState}
-      />
-    </div>
+      <div className={cn('flex min-h-0 flex-1 flex-col overflow-hidden', collapsed && 'hidden')} id={treeId}>
+        <FileTreeBody
+          collapseNonce={collapseNonce}
+          cwd={cwd}
+          data={data}
+          error={error}
+          loading={loading}
+          onActivateFile={onActivateFile}
+          onActivateFolder={onActivateFolder}
+          onLoadChildren={onLoadChildren}
+          onNodeOpenChange={onNodeOpenChange}
+          onPreviewFile={onPreviewFile}
+          onRetry={onRefresh}
+          openState={openState}
+        />
+      </div>
+    </section>
   )
 }
 

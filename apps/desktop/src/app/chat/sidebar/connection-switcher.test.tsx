@@ -113,6 +113,19 @@ describe('ConnectionSwitcher', () => {
     expect(selectConnection).toHaveBeenCalledTimes(1)
   })
 
+  it('shows the selected Workspace origin even when both saved labels are generic', () => {
+    const first = { ...connection('local-docker', 'Workspace'), transport: 'semantier-workspace-http' as const, url: 'https://127.0.0.1:9443' }
+    const second = { ...connection('cloud', 'Workspace'), transport: 'semantier-workspace-http' as const, url: 'https://cloud.semantier.cn' }
+    $connectionsRegistry.set(registry([first, second]))
+    $activeConnectionId.set(first.id)
+    render(<ConnectionSwitcher onConnect={onConnect} showOrigin />)
+
+    expect(screen.getByRole('button', { name: /127\.0\.0\.1:9443/ })).toBeTruthy()
+    act(() => $activeConnectionId.set(second.id))
+    expect(screen.getByRole('button', { name: /cloud\.semantier\.cn/ })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /127\.0\.0\.1:9443/ })).toBeNull()
+  })
+
   it('keeps source controls stable while a remote is opening', () => {
     $connectionsRegistry.set(registry([connection('local', 'This device', 'local'), connection('homelab', 'Homelab')]))
     $pendingConnectionId.set('homelab')

@@ -4262,3 +4262,9 @@ html[data-hud-window] [data-slot='popover-content'] {
   border-inline-width: 0;
   border-bottom-width: 0;
 }
+
+[data-asimov-inspector-card='true'] [data-project-tree] [aria-selected='true'] {
+  border-color: var(--ui-stroke-tertiary);
+  border-radius: 4px;
+  background: var(--ui-control-active-background);
+}

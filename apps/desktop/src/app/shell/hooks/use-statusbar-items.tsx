@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useMemo } from 'react'
+import { useCallback, useContext, useMemo } from 'react'
 import { useNavigate } from 'react-router'
 
 import { ConnectionSwitcher } from '@/app/chat/sidebar/connection-switcher'
@@ -22,6 +22,7 @@ import { statusBarGatewayHealth } from '@/lib/gateway-health-pill'
 import {
   Activity,
   AlertCircle,
+  AsimovIconContext,
   Clock,
   Command,
   FolderOpen,
@@ -147,6 +148,7 @@ export function useStatusbarItems({
   // minimized zone, which lit the button for a pane the user couldn't see.
   const terminalShowing = useStore($paneVisible('terminal'))
   const sessionsShowing = useStore($paneVisible('sessions'))
+  const asimov = useContext(AsimovIconContext)
   const profileRailVisible = useStore($profileRailVisible)
   const botsShowing = useStore($paneVisible('hermes-bots:pane'))
   const primaryBusy = useStore($busy)
@@ -481,13 +483,14 @@ export function useStatusbarItems({
         variant: 'action'
       },
       {
-        hidden: !sessionsShowing,
+        hidden: !asimov && !sessionsShowing,
         id: 'gateway-switcher',
         lockedVisible: true,
         render: () => (
           <StatusbarGatewaySwitcher
             onDiagnostics={() => openCommandCenterSection('system')}
             readiness={window.hermesDesktop?.semantierProduct ? gatewayHealth.detail : undefined}
+            showOrigin={asimov}
           />
         )
       },
@@ -648,6 +651,7 @@ export function useStatusbarItems({
       offerLocalReveal,
       freeTier?.model,
       freeTierSignInOpen,
+      asimov,
       gatewayMenuContent,
       gatewayClassName,
       gatewayHealth,
@@ -775,7 +779,7 @@ export function useStatusbarItems({
   return { leftStatusbarItems, statusbarItems }
 }
 
-function StatusbarGatewaySwitcher({ readiness, onDiagnostics }: { readiness?: string; onDiagnostics: () => void }) {
+function StatusbarGatewaySwitcher({ readiness, onDiagnostics, showOrigin }: { readiness?: string; onDiagnostics: () => void; showOrigin: boolean }) {
   const navigate = useNavigate()
 
   return (
@@ -784,6 +788,7 @@ function StatusbarGatewaySwitcher({ readiness, onDiagnostics }: { readiness?: st
       onConnect={() => navigate(`${SETTINGS_ROUTE}?tab=connections`)}
       onDiagnostics={readiness ? onDiagnostics : undefined}
       readiness={readiness}
+      showOrigin={showOrigin}
     />
   )
 }

@@ -38,12 +38,14 @@ export function ConnectionSwitcher({
   compact = false,
   onConnect,
   onDiagnostics,
-  readiness
+  readiness,
+  showOrigin = false
 }: {
   compact?: boolean
   onConnect: () => void
   onDiagnostics?: () => void
   readiness?: string
+  showOrigin?: boolean
 }) {
   const { locale, t } = useI18n()
   const cloudCopy = semantierWorkspaceCopy(locale)
@@ -194,6 +196,7 @@ export function ConnectionSwitcher({
             localLabel={readiness ? cloudCopy.thisDevice : undefined}
             pending={signingIn || pendingConnectionId !== null}
             readiness={readiness}
+            showOrigin={showOrigin}
             title={title}
           />
         </DropdownMenuTrigger>
@@ -303,6 +306,7 @@ interface ConnectionMenuProps {
   localLabel?: string
   pending: boolean
   readiness?: string
+  showOrigin: boolean
   title: string
 }
 
@@ -312,13 +316,22 @@ function ConnectionSwitcherTrigger({
   localLabel,
   pending,
   readiness,
+  showOrigin,
   title,
   ...triggerProps
 }: ConnectionMenuProps & React.ComponentProps<'button'>) {
+  const url = activeConnection?.url
+
+  const host = showOrigin && activeConnection?.transport === 'semantier-workspace-http' && url && URL.canParse(url)
+    ? new URL(url).host
+    : undefined
+
+  const label = activeConnection?.kind === 'local' ? localLabel ?? activeConnection.label : host ?? activeConnection?.label
+
   return (
     <Button
       {...triggerProps}
-      aria-label={activeConnection ? `${title}: ${activeConnection.kind === 'local' ? localLabel ?? activeConnection.label : activeConnection.label}${readiness ? ` · ${readiness}` : ''}` : title}
+      aria-label={activeConnection ? `${title}: ${label}${readiness ? ` · ${readiness}` : ''}` : title}
       className={cn(
         'w-full min-w-0 justify-between overflow-hidden px-1 text-(--ui-text-secondary) data-[state=open]:bg-(--ui-control-active-background) data-[state=open]:text-foreground',
         compact && 'h-full min-h-0 rounded-none px-1.5 text-[0.6875rem] font-normal',
@@ -331,7 +344,7 @@ function ConnectionSwitcherTrigger({
       <span className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
         {pending && <Loader2 aria-hidden="true" className="size-3 shrink-0 animate-spin" />}
         {activeConnection ? (
-          <ConnectionLabel connection={activeConnection} localLabel={localLabel} />
+          <ConnectionLabel connection={activeConnection} label={host} localLabel={localLabel} />
         ) : (
           <span className="truncate">{title}</span>
         )}
@@ -351,11 +364,11 @@ function ManageGatewaysLabel({ label }: { label: string }) {
   )
 }
 
-function ConnectionLabel({ connection, localLabel }: { connection: DesktopRegistryConnection; localLabel?: string }) {
+function ConnectionLabel({ connection, label, localLabel }: { connection: DesktopRegistryConnection; label?: string; localLabel?: string }) {
   return (
     <span className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden" title={connectionTooltip(connection)}>
       <ConnectionGlyph connection={connection} />
-      <span className="truncate">{connection.kind === 'local' ? localLabel ?? connection.label : connection.label}</span>
+      <span className="truncate">{connection.kind === 'local' ? localLabel ?? connection.label : label ?? connection.label}</span>
     </span>
   )
 }
