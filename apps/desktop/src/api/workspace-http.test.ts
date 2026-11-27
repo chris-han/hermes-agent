@@ -47,15 +47,24 @@ it('pins REST reads to the identity that actually opened the Cloud connection', 
   gateway.close()
 })
 
-it('uses server-owned Cloud admission for readiness and a real context read for ping', async () => {
-  const read = vi.fn().mockResolvedValue({ ...identity, account_provisioning: { inference_ready: true } })
-  Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { workspace: { identity: read } } })
+it('uses scoped Billing for inference readiness and signed Identity for ping', async () => {
+  const read = vi.fn().mockResolvedValue({ ...identity, account_provisioning: {
+    inference_ready: false, reason: 'ROUTE_UNAVAILABLE'
+  } })
+
+  const api = vi.fn().mockResolvedValue({ account_provisioning: { inference_ready: true } })
+  Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { api, workspace: { identity: read } } })
   const gateway = new HermesGateway()
-  await gateway.connectWorkspace('https://cloud.example', scope)
+  await gateway.connectWorkspace('https://cloud.example', scope, 'cloud-a')
   await expect(gateway.request('ping')).resolves.toEqual({ ok: true })
+  expect(api).not.toHaveBeenCalled()
   await expect(gateway.request('setup.runtime_check')).resolves.toMatchObject({ ok: true })
-  read.mockResolvedValue({ ...identity, account_provisioning: { inference_ready: false, reason: 'admission revoked' } })
+  expect(api).toHaveBeenCalledWith(expect.objectContaining({
+    connectionId: 'cloud-a', workspaceScope: scope, profile: 'default', path: '/api/billing/state'
+  }))
+  api.mockResolvedValue({ account_provisioning: { inference_ready: false, reason: 'admission revoked' } })
   await expect(gateway.request('setup.runtime_check')).resolves.toEqual({ ok: false, error: 'admission revoked' })
+  await expect(gateway.request('setup.status')).resolves.toEqual({ ready: false, provider_configured: false })
   gateway.close()
 })
 

@@ -411,19 +411,30 @@ export class HermesGateway extends JsonRpcGatewayClient {
       return { sessions: canonical ? [{ ...canonical, session_id: canonical.resolved_id || canonical.id }] : [], scope: 'stored' } as T
     }
 
-    if (method === 'ping' || method === 'setup.status' || method === 'setup.runtime_check') {
+    if (method === 'ping') {
       const identity = await bridge.identity(connection.origin)
       this.requireConnectionGeneration(generation)
       assertWorkspaceScope(identity, connection.scope)
 
-      if (method === 'ping') { return { ok: true } as T }
-      const ready = identity.account_provisioning?.inference_ready
+      return { ok: true } as T
+    }
 
-      if (typeof ready !== 'boolean') { throw new Error('Cloud inference readiness is unavailable.') }
+    if (method === 'setup.status' || method === 'setup.runtime_check') {
+      if (!connection.connectionId) { throw new Error('Inference readiness requires an explicit Workspace connection.') }
+
+      const billing = await hermesApiAs<{ account_provisioning?: { inference_ready?: boolean; reason?: string | null } }>(
+        { connectionId: connection.connectionId, profile: 'default' }, { path: '/api/billing/state' })
+
+      this.requireConnectionGeneration(generation)
+      signal?.throwIfAborted()
+      const provisioning = billing.account_provisioning
+      const ready = provisioning?.inference_ready
+
+      if (typeof ready !== 'boolean') { throw new Error('Workspace inference readiness is unavailable.') }
 
       return (method === 'setup.status'
         ? { ready, provider_configured: ready }
-        : { ok: ready, error: ready ? undefined : identity.account_provisioning?.reason }) as T
+        : { ok: ready, error: ready ? undefined : provisioning?.reason }) as T
     }
 
     if (method === 'session.resume' || method === 'session.activate') {
