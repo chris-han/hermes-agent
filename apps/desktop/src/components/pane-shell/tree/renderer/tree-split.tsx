@@ -448,6 +448,7 @@ export function TreeSplit({
       // Suppress :root geometry-var writes for the gesture (see geometry.ts —
       // each one restyles the whole document; they republish on release).
       beginSashDrag()
+      container.dataset.sashDragging = 'true'
 
       // pointermove outpaces 60fps and each write relayouts the whole pane tree,
       // so coalesce to one apply per frame (rafCoalesce commits on cleanup).
@@ -509,6 +510,7 @@ export function TreeSplit({
         } finally {
           // Geometry vars re-enable AFTER the final store commit above, so the
           // release publishes exactly one fresh measurement.
+          delete container.dataset.sashDragging
           endSashDrag()
           releaseGuests()
           document.body.style.cursor = restoreCursor
@@ -742,13 +744,18 @@ export function TreeSplit({
         const partner = collapsed ? -1 : seamPartner(i)
         const absorbs = i === absorberIndex
 
+        const sideTrack = horizontal && rootRow && !editMode && !narrow &&
+          paneRootSide(allPaneIds(child)[0]) !== null
+
         return (
           <div
             className="relative flex min-h-0 min-w-0"
+            data-asimov-side-track={sideTrack || undefined}
+            inert={collapsed || undefined}
             key={child.id}
             style={
               collapsed
-                ? { display: 'none' }
+                ? { display: 'none', flexBasis: 0 }
                 : minimized
                   ? { flex: `0 0 ${horizontal ? MINIMIZED_TRACK : 'auto'}` }
                   : {
