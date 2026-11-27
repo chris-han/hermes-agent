@@ -1,15 +1,19 @@
 import { compactNumber } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, type MouseEvent, type ReactNode, useContext, useEffect, useState } from 'react'
+import { type ComponentProps, type MouseEvent, type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
+import { CONTEXT_SPLIT_KIT, SplitSubmenu } from '@/app/chat/sidebar/split-submenu'
+import { useSidebarNavigation } from '@/app/chat/sidebar/use-sidebar-navigation'
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { AsimovIconMenu } from '@/components/asimov/asimov-icon-menu'
+import { AsimovResponsiveOptionSwitch } from '@/components/asimov/asimov-responsive-option-switch'
 import { OrganizationBrand } from '@/components/organization-brand'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
 import { resetLayoutTree } from '@/components/pane-shell/tree/store'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { Slot } from '@/contrib/react/slot'
@@ -32,10 +36,11 @@ import {
   toggleRightSide
 } from '@/store/layout'
 import { openBrowserAddress } from '@/store/preview'
+import { openRouteTile } from '@/store/route-tiles'
 import { $unreadSessionCount } from '@/store/session-dot-state'
 import { $titlebarAppActionsSide, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-app-actions'
 
-import { appViewForPath, hidesFixedTitlebarClusters, isOverlayView, SETTINGS_ROUTE } from '../routes'
+import { appViewForPath, hidesFixedTitlebarClusters, isOverlayView, navigateToWorkspacePage, NEW_CHAT_ROUTE, routePathname, SETTINGS_ROUTE } from '../routes'
 
 import {
   TITLEBAR_CHROME_CHANGED_EVENT,
@@ -144,6 +149,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   const { locale, t } = useI18n()
   const navigate = useNavigate()
   const location = useLocation()
+  const chatPath = useRef(NEW_CHAT_ROUTE)
   const asimov = useContext(AsimovIconContext)
   const modHeld = useModifierHeld()
   const fileBrowserOpen = useStore($fileBrowserOpen)
@@ -309,6 +315,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
         </div>
         <span aria-hidden="true" className="h-3 w-px shrink-0 bg-border" />
         <div className="min-w-0 flex-1 [-webkit-app-region:no-drag]">
+          <AsimovFunctionalNavigation chatPath={chatPath} />
           <Slot area="titleBar.center" />
         </div>
         <span aria-hidden="true" className="h-3 w-px shrink-0 bg-border" />
@@ -424,6 +431,60 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
         <Slot area="titleBar.right" />
       </div>
     </>
+  )
+}
+
+function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string } }) {
+  const { t } = useI18n()
+  const { pathname, search } = useLocation()
+  const navigate = useNavigate()
+  const interfaceMode = useStore($interfaceMode)
+  const items = useSidebarNavigation(interfaceMode)
+  const chat = appViewForPath(pathname) === 'chat'
+
+  const destinations = items.flatMap(item => item.route
+    ? [{ value: item.route, label: t.sidebar.nav[item.id] ?? item.label }]
+    : [])
+
+  const value = chat ? NEW_CHAT_ROUTE
+    : destinations.find(option => routePathname(option.value) === pathname)?.value ?? ''
+
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <div className="min-w-0">
+          <AsimovResponsiveOptionSwitch
+            label={t.keybinds.categories.navigation}
+            onValueChange={next => {
+              if (chat) {
+                chatPath.current = pathname + search
+              }
+
+              const action = items.find(item => item.route === next)?.keybindActionId
+
+              if (action) {
+                recordAction(action, 'click')
+              }
+
+
+              navigateToWorkspacePage(navigate, next === NEW_CHAT_ROUTE ? chatPath.current : next)
+            }}
+            options={[{ value: NEW_CHAT_ROUTE, label: t.settings.sections.chat }, ...destinations]}
+            value={value}
+          />
+        </div>
+      </ContextMenuTrigger>
+      <ContextMenuContent aria-label={t.keybinds.categories.navigation}>
+        {destinations.map(option => (
+          <SplitSubmenu
+            key={option.value}
+            kit={CONTEXT_SPLIT_KIT}
+            label={`${option.label} · ${t.sidebar.row.openInSplit}`}
+            onSplit={direction => openRouteTile(option.value, direction)}
+          />
+        ))}
+      </ContextMenuContent>
+    </ContextMenu>
   )
 }
 
