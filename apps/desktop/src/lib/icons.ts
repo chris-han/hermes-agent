@@ -105,6 +105,7 @@ import {
   Sun as AsimovSun,
   TerminalWindow as AsimovTerminalWindow,
   TextAa as AsimovTextAa,
+  Translate as AsimovTranslate,
   Trash as AsimovTrash,
   UploadSimple as AsimovUploadSimple,
   Users as AsimovUsers,
@@ -191,6 +192,7 @@ export const GitBranchIcon = themedIcon(Legacy.IconGitBranch, AsimovGitBranch)
 export const GitFork = themedIcon(Legacy.IconGitFork, AsimovGitFork)
 export const GitForkIcon = themedIcon(Legacy.IconGitFork, AsimovGitFork)
 export const Globe = themedIcon(Legacy.IconGlobe, AsimovGlobe)
+export const Translate = themedIcon(Legacy.IconLanguage, AsimovTranslate)
 export const Hash = themedIcon(Legacy.IconHash, AsimovHash)
 export const HelpCircle = themedIcon(Legacy.IconHelpCircle, AsimovQuestion)
 export const ImageIcon = themedIcon(Legacy.IconPhoto, AsimovImage)

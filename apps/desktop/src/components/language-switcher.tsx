@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useMemo, useState } from 'react'
+import { type ReactNode, useMemo, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -24,6 +24,7 @@ export interface LanguageSwitcherProps {
   className?: string
   collapsed?: boolean
   dropUp?: boolean
+  icon?: ReactNode
 }
 
 interface LanguageCommandProps {
@@ -38,7 +39,7 @@ interface LanguageCommandProps {
   variant?: 'default' | 'menu'
 }
 
-export function LanguageSwitcher({ className, collapsed = false, dropUp = false }: LanguageSwitcherProps) {
+export function LanguageSwitcher({ className, collapsed = false, dropUp = false, icon }: LanguageSwitcherProps) {
   const { isSavingLocale, locale, setLocale, t } = useI18n()
   const [open, setOpen] = useState(false)
   const isMobile = useIsMobile()
@@ -84,7 +85,7 @@ export function LanguageSwitcher({ className, collapsed = false, dropUp = false 
       variant="outline"
     >
       <span className="inline-flex min-w-0 items-center gap-2">
-        <Globe className="size-3.5 shrink-0" />
+        {icon ?? <Globe className="size-3.5 shrink-0" />}
         {!collapsed && <span className="truncate">{current.endonym}</span>}
       </span>
       {!collapsed && <ChevronDown className="size-3 shrink-0 opacity-70" />}

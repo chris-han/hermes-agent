@@ -8,6 +8,7 @@ import { useSidebarNavigation } from '@/app/chat/sidebar/use-sidebar-navigation'
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { AsimovIconMenu } from '@/components/asimov/asimov-icon-menu'
 import { AsimovResponsiveOptionSwitch } from '@/components/asimov/asimov-responsive-option-switch'
+import { LanguageSwitcher } from '@/components/language-switcher'
 import { OrganizationBrand } from '@/components/organization-brand'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
 import { resetLayoutTree } from '@/components/pane-shell/tree/store'
@@ -21,7 +22,7 @@ import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
 import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
 import { triggerHaptic } from '@/lib/haptics'
-import { AsimovIconContext } from '@/lib/icons'
+import { AsimovIconContext, Translate } from '@/lib/icons'
 import { formatModifierToken } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 import { recordAction } from '@/store/desktop-metrics'
@@ -307,7 +308,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
         className="fixed inset-x-0 top-0 z-60 flex h-14 items-center gap-2 border-b border-border bg-(--ui-bg-chrome) pl-(--titlebar-controls-left) pr-(--titlebar-tools-right) [-webkit-app-region:drag]"
         data-asimov-global-header=""
       >
-        <OrganizationBrand compact markClassName="size-8" markOnly />
+        <OrganizationBrand compact markClassName="size-8" />
         <div className="flex shrink-0 items-center [-webkit-app-region:no-drag]">
           <TitlebarToolButton navigate={navigate} tool={sidebarTool} />
           {[...leftTools].filter(visibleTool).map(tool => (
@@ -331,6 +332,11 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           {tools.filter(visibleTool).map(tool => (
             <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
           ))}
+          <LanguageSwitcher
+            className="size-6 justify-center border-transparent bg-transparent p-0"
+            collapsed
+            icon={<Translate aria-hidden className="size-3.5" />}
+          />
           {systemTools.filter(tool => tool.id === 'hud' && visibleTool(tool)).map(tool => (
             <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
           ))}
@@ -351,18 +357,18 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           {systemTools.filter(tool => tool.id === 'settings').map(tool => (
             <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
           ))}
-          {visibleTool(browserTool) && (
-            <TitlebarToolButton
-              navigate={navigate}
-              tool={{
-                ...browserTool,
-                active: Boolean(contextualBrowserPaneId),
-                label: contextualBrowserPaneId ? t.sidebar.files : browserTool.label,
-                onSelect: switchBrowserInspector
-              }}
-            />
-          )}
-          {visibleTool(rightSidebarTool) && <TitlebarToolButton navigate={navigate} tool={rightSidebarTool} />}
+          <TitlebarToolButton
+            navigate={navigate}
+            tool={{
+              ...browserTool,
+              active: Boolean(contextualBrowserPaneId),
+              disabled: browserTool.hidden,
+              label: contextualBrowserPaneId ? t.sidebar.files : browserTool.label,
+              onSelect: switchBrowserInspector
+            }}
+          />
+          <TitlebarToolButton navigate={navigate} tool={rightSidebarTool} />
+          <span aria-hidden="true" className="mx-2 h-3 w-px shrink-0 bg-border" />
         </div>
       </header>
     )

@@ -10,7 +10,7 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type CSSProperties, Fragment, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, Fragment, type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from 'react'
 
 import { ShellMenuItems } from '@/app/context-menu/shell-menu-items'
 import { TITLEBAR_DRAG_HANDLE_WIDTH, TITLEBAR_HEIGHT } from '@/app/shell/titlebar'
@@ -33,11 +33,13 @@ import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
+import { AsimovIconContext } from '@/lib/icons'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { isWindowsPlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { $leftSideOpen, toggleLeftSide } from '@/store/layout'
 import { closeAllOpenSessionTiles, setZoneParkedTiles } from '@/store/session-states'
+import { effectiveTabStripMode } from '@/store/tabstrip-prefs'
 
 import { $layoutEditMode, $layoutEditRevealsHidden } from '../../edit-mode'
 import { useWindowControlsOverlap } from '../../geometry'
@@ -278,6 +280,7 @@ export function TreeGroup({
   // overlay, not every zone's header/body (and not the menuDirections walk).
   const dragging = useStore($treeDragging)
   const editMode = useStore($layoutEditMode)
+  const asimov = useContext(AsimovIconContext)
   const revealsHidden = useStore($layoutEditRevealsHidden)
   const wcOverlap = useWindowControlsOverlap(ref, !topEdge)
 
@@ -410,8 +413,11 @@ export function TreeGroup({
   const verticalCollapse = Boolean(node.minimized) && parentAxis === 'row' && !isEmpty
 
   // A minimized group IS its header, so it shows one regardless.
+  const loneChat = asimov && !editMode && shown.length === 1 && shown[0] === 'workspace' &&
+    effectiveTabStripMode(node.tabStrip) !== 'always'
+
   const headerVisible =
-    !isEmpty && !verticalCollapse && (Boolean(node.minimized) || stripVisible || Boolean(pageHeader))
+    !isEmpty && !verticalCollapse && (Boolean(node.minimized) || (!loneChat && stripVisible) || Boolean(pageHeader))
 
   // Only suppress the ordinary titlebar control when the compact strip really
   // renders its replacement; hidden strips and page headers need the fallback.

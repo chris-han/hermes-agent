@@ -48,7 +48,7 @@ export function LayoutTreeRoot({ children, globalHeader = false, titlebar = fals
   useEffect(publishWorkspaceGeometry, [])
 
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1">
+    <div className="relative flex min-h-0 min-w-0 flex-1" data-asimov-layout={globalHeader || undefined}>
       {/* THE SEAM INVARIANT: boundaries are drawn by the tree (one sash
           hairline per seam) — content mounted in a zone must not paint its
           own edge chrome. App components (asides, the shadcn sidebar) carry
