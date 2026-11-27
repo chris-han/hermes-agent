@@ -265,7 +265,7 @@ function persistTabs() {
 // would resurrect the bucket the rename just deleted.
 let viewKey = 'default'
 
-export type PreviewNavigationStatus = 'loading' | 'ready' | 'failed'
+export type PreviewNavigationStatus = { state: 'loading' | 'ready' | 'failed'; host: string }
 
 /** Renderer-only status from each mounted WebContents. Preview ownership and
  * selection still come from the existing scoped tab store. */

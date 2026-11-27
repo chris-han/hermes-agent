@@ -542,11 +542,12 @@ describe('PreviewPane console state', () => {
 
     const webview = rendered.container.querySelector('webview') as HTMLElement
 
-    expect($previewNavigationStatus.get()['browser-navigation-status']).toBe('loading')
+    expect($previewNavigationStatus.get()['browser-navigation-status']).toEqual({ state: 'loading', host: 'localhost:5173' })
     await act(async () => {
+      webview.dispatchEvent(Object.assign(new Event('did-navigate'), { url: 'http://localhost:5174/redirected' }))
       webview.dispatchEvent(new Event('did-stop-loading'))
     })
-    expect($previewNavigationStatus.get()['browser-navigation-status']).toBe('ready')
+    expect($previewNavigationStatus.get()['browser-navigation-status']).toEqual({ state: 'ready', host: 'localhost:5174' })
     await act(async () => {
       webview.dispatchEvent(
         Object.assign(new Event('did-fail-load'), {
@@ -560,7 +561,7 @@ describe('PreviewPane console state', () => {
 
     await waitFor(() => expect(rendered.container.textContent).toContain('ERR_CONNECTION_REFUSED'))
     expect(rendered.container.textContent).not.toContain('machine running your agent')
-    expect($previewNavigationStatus.get()['browser-navigation-status']).toBe('failed')
+    expect($previewNavigationStatus.get()['browser-navigation-status']).toMatchObject({ state: 'failed' })
     rendered.unmount()
     expect($previewNavigationStatus.get()['browser-navigation-status']).toBeUndefined()
   })

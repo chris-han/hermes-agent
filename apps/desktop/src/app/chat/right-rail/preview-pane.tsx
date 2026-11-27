@@ -372,8 +372,10 @@ export function PreviewPane({
   useEffect(() => {
     if (!tabId || target.kind !== 'url') {return}
     const status = loading ? 'loading' : loadError ? 'failed' : 'ready'
-    $previewNavigationStatus.setKey(tabId, status)
-  }, [loadError, loading, tabId, target.kind])
+    const host = URL.canParse(currentUrl) ? new URL(currentUrl).host : ''
+
+    $previewNavigationStatus.setKey(tabId, { state: status, host })
+  }, [currentUrl, loadError, loading, tabId, target.kind])
 
   useEffect(() => {
     if (!tabId || target.kind !== 'url') {return}

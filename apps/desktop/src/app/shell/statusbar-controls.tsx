@@ -151,11 +151,12 @@ function AsimovBrowserStatus() {
   const tab = tabs.find(item => item.id === activeId && item.target.kind === 'url')
     ?? tabs.find(item => item.target.kind === 'url')
 
-  const status = tab ? navigation[tab.id] : undefined
+  const browser = tab ? navigation[tab.id] : undefined
+  const status = browser?.state
 
   const statusText = status === 'loading' ? t.preview.loading
     : status === 'failed' ? t.preview.web.failedToLoad
-    : status === 'ready' ? tab?.target.label : undefined
+    : status === 'ready' ? browser?.host : undefined
 
   return (
     <div className="ml-auto flex min-w-0 items-center gap-2">
