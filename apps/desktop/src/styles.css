@@ -4169,3 +4169,17 @@ html[data-hud-window] [data-slot='popover-content'] {
   [data-capability-inventory][data-detail-open="false"] [data-master-detail-grid] > :nth-child(2) { display: none; }
   [data-capability-inventory][data-detail-open="true"] [data-master-detail-grid] > :first-child { display: none; }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-slot='asimov-progress-rail'] [data-indeterminate='true'] > [data-slot='led-progress-segment'] {
+    animation-name: asimov-led-scan;
+    animation-duration: 1.5s;
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
+  }
+}
+
+@keyframes asimov-led-scan {
+  0%, 28%, 100% { background-color: color-mix(in srgb, currentColor 12%, transparent); }
+  8% { background-color: currentColor; }
+}
