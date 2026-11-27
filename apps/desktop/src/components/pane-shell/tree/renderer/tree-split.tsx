@@ -15,6 +15,7 @@ import { guardGuestPointers } from '@/lib/guest-pointer-guard'
 import { rafCoalesce } from '@/lib/raf-coalesce'
 import { cn } from '@/lib/utils'
 import { $paneStates, type PaneStateSnapshot, setPaneHeightOverride, setPaneWidthOverride } from '@/store/panes'
+import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 
 import { $layoutEditMode, $layoutEditRevealsHidden } from '../../edit-mode'
 import type { LayoutNode, SplitNode } from '../model'
@@ -745,7 +746,8 @@ export function TreeSplit({
         const absorbs = i === absorberIndex
 
         const sideTrack = horizontal && rootRow && !editMode && !narrow &&
-          paneRootSide(allPaneIds(child)[0]) !== null
+          (paneRootSide(allPaneIds(child)[0]) !== null ||
+            (child.type === 'group' && child.active?.startsWith(`${PREVIEW_TILE_PREFIX}:url:`)))
 
         return (
           <div

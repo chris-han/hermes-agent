@@ -1,12 +1,13 @@
 import { atom, computed, map } from 'nanostores'
 
-import { findGroupOfPane } from '@/components/pane-shell/tree/model'
+import { allPaneIds, findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $hiddenTreePanes,
   $layoutTree,
   dismissTreePane,
   isPaneVisible,
   revealTreePane,
+  rootRow,
   setTreePaneHidden
 } from '@/components/pane-shell/tree/store'
 import {
@@ -1085,6 +1086,31 @@ export const $contextualBrowserPaneId = computed(
     const paneId = `${PREVIEW_TILE_PREFIX}:${selected.id}`
 
     return !hidden.has(paneId) && findGroupOfPane(tree, paneId)?.active === paneId ? paneId : null
+  }
+)
+
+/** Only dedicated browser columns participate in the physical rail toggles. */
+export const $contextualBrowserRail = computed(
+  [$contextualBrowserPaneId, $layoutTree],
+  paneId => {
+    if (!paneId) {
+      return null
+    }
+
+    const row = rootRow()
+    const workspaceIndex = row?.children.findIndex(child => allPaneIds(child).includes('workspace')) ?? -1
+    const browserIndex = row?.children.findIndex(child => allPaneIds(child).includes(paneId)) ?? -1
+    const group = row?.children[browserIndex]
+
+    if (workspaceIndex < 0 || workspaceIndex === browserIndex || group?.type !== 'group') {
+      return null
+    }
+
+    return {
+      side: browserIndex < workspaceIndex ? 'left' : 'right',
+      groupId: group.id,
+      open: !group.minimized
+    } as const
   }
 )
 

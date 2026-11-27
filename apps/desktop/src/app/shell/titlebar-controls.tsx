@@ -11,7 +11,7 @@ import { AsimovResponsiveOptionSwitch } from '@/components/asimov/asimov-respons
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { OrganizationBrand } from '@/components/organization-brand'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
-import { resetLayoutTree } from '@/components/pane-shell/tree/store'
+import { resetLayoutTree, setTreeGroupMinimized } from '@/components/pane-shell/tree/store'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
@@ -36,7 +36,7 @@ import {
   togglePanesFlipped,
   toggleRightSide
 } from '@/store/layout'
-import { $contextualBrowserPaneId, openBrowserAddress, switchBrowserInspector } from '@/store/preview'
+import { $contextualBrowserPaneId, $contextualBrowserRail, openBrowserAddress, switchBrowserInspector } from '@/store/preview'
 import { openRouteTile } from '@/store/route-tiles'
 import { $unreadSessionCount } from '@/store/session-dot-state'
 import { $titlebarAppActionsSide, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-app-actions'
@@ -154,6 +154,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   const chatPath = useRef(NEW_CHAT_ROUTE)
   const asimov = useContext(AsimovIconContext)
   const contextualBrowserPaneId = useStore($contextualBrowserPaneId)
+  const browserRail = useStore($contextualBrowserRail)
   const modHeld = useModifierHeld()
   const fileBrowserOpen = useStore($fileBrowserOpen)
   const leftSideOpen = useStore($leftSideOpen)
@@ -180,8 +181,18 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   // from the live tree (see toggleLeftSide / toggleRightSide) — the browser
   // column, the sessions column, whatever is physically left / right. Never an
   // active highlight — plain show/hide affordances.
-  const leftEdge = { open: leftSideOpen, toggle: toggleLeftSide }
-  const rightEdge = { open: fileBrowserOpen, toggle: toggleRightSide }
+  const browserEdge = asimov && browserRail
+    ? { open: browserRail.open, toggle: () => setTreeGroupMinimized(browserRail.groupId, browserRail.open) }
+    : null
+
+  const leftEdge = browserEdge && browserRail?.side === 'left'
+    ? browserEdge
+    : { open: leftSideOpen, toggle: toggleLeftSide }
+
+  const rightEdge = browserEdge && browserRail?.side === 'right'
+    ? browserEdge
+    : { open: fileBrowserOpen, toggle: toggleRightSide }
+
   const leftLabel = leftEdge.open ? t.titlebar.hideSidebar : t.titlebar.showSidebar
   const rightLabel = rightEdge.open ? t.titlebar.hideRightSidebar : t.titlebar.showRightSidebar
 

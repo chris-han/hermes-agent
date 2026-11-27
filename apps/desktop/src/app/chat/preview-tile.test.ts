@@ -239,6 +239,23 @@ describe('preview tiles mirror the visible session tabs', () => {
 
   const browserTarget = (url: string) => ({ kind: 'url', label: url, source: url, url }) as const
 
+  it('keeps the dedicated browser column as the rail target while it is minimized', async () => {
+    const { preview, session, tree } = await setup()
+
+    session.$selectedStoredSessionId.set('sess-1')
+    preview.openPreview(browserTarget('https://a.example'))
+
+    const rail = preview.$contextualBrowserRail.get()!
+
+    expect(rail).toMatchObject({ side: 'right', open: true })
+    tree.setTreeGroupMinimized(rail.groupId, true)
+    expect(preview.$contextualBrowserRail.get()).toEqual({ ...rail, open: false })
+    tree.setTreeGroupMinimized(rail.groupId, false)
+    expect(preview.$contextualBrowserRail.get()).toEqual(rail)
+    tree.mirrorLayoutTree()
+    expect(preview.$contextualBrowserRail.get()).toEqual({ ...rail, side: 'left' })
+  })
+
   it('unmounts only the longest-hidden live page past the cap, and reopens it on return', async () => {
     const { preview, session, tree } = await setup()
     const { registry } = await import('@/contrib/registry')
