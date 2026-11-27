@@ -4,6 +4,7 @@
 export const OTHER_SUBPAGES: Record<string, { id: string; labelKey: string }[]> = {
   gateway: [
     { id: 'connection', labelKey: 'gatewayConnection' },
+    { id: 'workspace-projects', labelKey: 'workspaceProjects' },
     { id: 'devices', labelKey: 'gatewayDevices' },
     { id: 'managed-updates', labelKey: 'gatewayManagedUpdates' }
   ],

@@ -42,6 +42,7 @@ import { $titlebarAppActionsSide, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-
 
 import { appViewForPath, hidesFixedTitlebarClusters, isOverlayView, navigateToWorkspacePage, NEW_CHAT_ROUTE, routePathname, SETTINGS_ROUTE } from '../routes'
 
+import { AsimovProjectSelector } from './asimov-project-selector'
 import {
   TITLEBAR_CHROME_CHANGED_EVENT,
   TITLEBAR_ICON_BADGE_SCALE,
@@ -315,9 +316,14 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           <Slot area="titleBar.left" />
         </div>
         <span aria-hidden="true" className="h-3 w-px shrink-0 bg-border" />
-        <div className="min-w-0 flex-1 [-webkit-app-region:no-drag]">
-          <AsimovFunctionalNavigation chatPath={chatPath} />
-          <Slot area="titleBar.center" />
+        <div className="flex min-w-0 flex-1 items-center gap-2 [-webkit-app-region:no-drag]">
+          <div className="w-36 min-w-16 shrink">
+            <AsimovProjectSelector />
+          </div>
+          <div className="min-w-0 flex-1">
+            <AsimovFunctionalNavigation chatPath={chatPath} />
+            <Slot area="titleBar.center" />
+          </div>
         </div>
         <span aria-hidden="true" className="h-3 w-px shrink-0 bg-border" />
         <div className="flex shrink-0 items-center [-webkit-app-region:no-drag]">

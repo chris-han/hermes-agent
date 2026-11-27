@@ -186,11 +186,40 @@ export function GatewaySettings({ embedded = false, subpage }: GatewaySettingsPr
     )
   }
 
+  if (!embedded && subpage === 'workspace-projects') {
+    return <GatewayWorkspaceProjects />
+  }
+
   if (!embedded && subpage === 'managed-updates') {
     return <GatewayManagedUpdates />
   }
 
   return <GatewayConnectionSettings embedded={embedded} standalone={subpage !== undefined} />
+}
+
+function GatewayWorkspaceProjects() {
+  const { locale } = useI18n()
+  const registry = useStore($connectionsRegistry)
+  const activeId = useStore($activeConnectionId)
+
+  const connection = registry?.connections.find(
+    item => item.id === activeId && item.transport === 'semantier-workspace-http'
+  )
+
+  return (
+    <SettingsContent>
+      {connection?.url ? (
+        <SemantierWorkspaceSettings
+          connections={[connection]}
+          fixedOrigin={connection.url}
+          key={`${connection.id}:${connection.url}`}
+          projectsOnly
+        />
+      ) : (
+        <p className="text-xs text-muted-foreground">{semantierWorkspaceCopy(locale).description}</p>
+      )}
+    </SettingsContent>
+  )
 }
 
 function GatewayManagedUpdates() {
@@ -283,6 +312,10 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
   const registry = useStore($connectionsRegistry)
   const activeConnectionId = useStore($activeConnectionId)
   const savedCloudConnections = registry?.connections.filter(connection => connection.kind === 'cloud') ?? []
+
+  const activeWorkspace = savedCloudConnections.find(
+    connection => connection.id === activeConnectionId && connection.transport === 'semantier-workspace-http'
+  )
 
   useEffect(() => {
     void refreshConnectionsRegistry().catch(err => notifyError(err, g.failedLoad))
@@ -1131,7 +1164,12 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
       )}
       {state.mode === 'cloud' && !state.envOverride ? (
         <div className="mt-5 grid gap-1">
-          <SemantierWorkspaceSettings connections={savedCloudConnections} onConnect={selectConnection} />
+          <SemantierWorkspaceSettings
+            connections={savedCloudConnections}
+            initialOrigin={activeWorkspace?.url}
+            key={activeWorkspace?.id}
+            onConnect={selectConnection}
+          />
           <details>
             <summary className="cursor-pointer py-2 text-xs text-muted-foreground">
               {semantierWorkspaceCopy(locale).other}

@@ -21,7 +21,7 @@ export function AsimovSelect({
   return (
     <Select onValueChange={onValueChange} value={value}>
       <SelectTrigger aria-label={label} className="asimov-native-select max-w-full">
-        <SelectValue placeholder={label} />
+        <SelectValue className="min-w-0 truncate" placeholder={label} />
       </SelectTrigger>
       <SelectContent align="start" sideOffset={0}>
         {options.map(option => (

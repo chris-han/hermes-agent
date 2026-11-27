@@ -93,7 +93,8 @@ it('does not save or open a workspace when hosted sign-in is cancelled', async (
   )
 })
 
-it('signs into Project continuity while leaving the local connection alone', async () => {
+it('reads project continuity through the selected origin without switching connections', async () => {
+  const origin = 'https://127.0.0.1:9443'
   const save = vi.fn()
   const onConnect = vi.fn()
   const projects = vi.fn().mockResolvedValue([])
@@ -112,10 +113,11 @@ it('signs into Project continuity while leaving the local connection alone', asy
       connections: { save }
     }
   })
-  render(<SemantierWorkspaceSettings connections={[]} onConnect={onConnect} projectsOnly />)
+  render(<SemantierWorkspaceSettings connections={[]} fixedOrigin={origin} onConnect={onConnect} projectsOnly />)
+  expect((screen.getByDisplayValue(origin) as HTMLInputElement).readOnly).toBe(true)
   fireEvent.click(await screen.findByRole('button', { name: 'Sign in to Workspace' }))
   expect(await screen.findByText('No admitted project context is available.')).toBeTruthy()
-  expect(projects).toHaveBeenCalledWith('https://cloud.semantier.cn', { userId: 'a', workspaceId: 'wa', organizationId: 'org' })
+  expect(projects).toHaveBeenCalledWith(origin, { userId: 'a', workspaceId: 'wa', organizationId: 'org' })
   expect(save).not.toHaveBeenCalled()
   expect(onConnect).not.toHaveBeenCalled()
 })

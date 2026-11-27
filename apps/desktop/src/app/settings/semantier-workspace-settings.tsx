@@ -16,10 +16,14 @@ import { SemantierPersonalSync } from './semantier-personal-sync'
 
 export function SemantierWorkspaceSettings({
   connections,
+  fixedOrigin,
+  initialOrigin,
   onConnect,
   projectsOnly = false
 }: {
   connections: DesktopRegistryConnection[]
+  fixedOrigin?: string
+  initialOrigin?: string
   onConnect?: (id: string) => Promise<void> | void
   projectsOnly?: boolean
 }) {
@@ -27,7 +31,7 @@ export function SemantierWorkspaceSettings({
   const copy = semantierWorkspaceCopy(locale)
 
   const [origin, setOrigin] = useState(
-    () => connections.find(c => c.transport === 'semantier-workspace-http')?.url || DEFAULT_SEMANTIER_WORKSPACE_ORIGIN
+    () => fixedOrigin ?? initialOrigin ?? DEFAULT_SEMANTIER_WORKSPACE_ORIGIN
   )
 
   const [identity, setIdentity] = useState<WorkspaceIdentity | null>(null)
@@ -128,6 +132,7 @@ export function SemantierWorkspaceSettings({
           disabled={busy}
           id={addressId}
           onChange={event => setOrigin(event.target.value)}
+          readOnly={Boolean(fixedOrigin)}
           required
           type="url"
           value={origin}
