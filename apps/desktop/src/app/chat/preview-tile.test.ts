@@ -11,7 +11,7 @@ vi.mock('./right-rail/preview-console-store', () => ({
 import { findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, constrainAsimovLayout, isPaneVisible, setTreePaneHidden } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
-import { $previewTabs, closeRightRail, closeRightRailTab, noteBrowserPage, openPreview } from '@/store/preview'
+import { $contextualBrowserRail, $previewTabs, closeRightRail, closeRightRailTab, noteBrowserPage, openPreview } from '@/store/preview'
 
 import { browserTabExternalUrl, browserTabLabel, watchPreviewTiles } from './preview-tile'
 
@@ -144,6 +144,13 @@ describe('preview tiles stack, not split (#93610)', () => {
       assertStack()
       expect(isPaneVisible(paneId)).toBe(true)
       expect(isPaneVisible('files')).toBe(false)
+
+      const current = $layoutTree.get()!
+      const workspace = findGroupOfPane(current, 'workspace')!
+      const context = findGroupOfPane(current, 'sessions')!
+      const inspector = findGroupOfPane(current, 'files')!
+      $layoutTree.set(split('row', [context, workspace, split('column', [inspector, group(['terminal'])])]))
+      expect($contextualBrowserRail.get()).toEqual({ groupId: inspector.id, open: true, side: 'right' })
 
       closeRightRailTab(browser.id)
       expect(isPaneVisible('files')).toBe(!hidden)
