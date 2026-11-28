@@ -200,6 +200,25 @@ describe('PreviewBrowserBar', () => {
     expect(address(rendered).value).toBe('http://localhost:5173')
   })
 
+  it.each([
+    ['example', 'https://example.com'],
+    ['example/path?q=1#here', 'https://example.com/path?q=1#here'],
+    ['example.org/path', 'https://example.org/path'],
+    ['https://example/path', 'https://example/path'],
+    ['localhost:5173/path', 'http://localhost:5173/path'],
+    ['127.0.0.1:8080', 'http://127.0.0.1:8080'],
+    ['example:8080/path', 'https://example:8080/path']
+  ])('completes only an unqualified host on Ctrl+Enter (%s)', (value, expected) => {
+    const onNavigate = vi.fn()
+    const rendered = render(<PreviewBrowserBar {...baseProps} onNavigate={onNavigate} />)
+    const input = address(rendered)
+
+    fireEvent.change(input, { target: { value } })
+    fireEvent.keyDown(input, { ctrlKey: true, key: 'Enter' })
+
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith(expected)
+  })
+
   // A redirect means the address you asked for is no longer the truth.
   it('releases the asked-for address once the page lands somewhere', () => {
     const rendered = render(<PreviewBrowserBar {...baseProps} />)

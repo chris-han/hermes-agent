@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 
+import { AsimovSelect } from '@/components/asimov/asimov-select'
 import { Button } from '@/components/ui/button'
 import { SearchField } from '@/components/ui/search-field'
 import { useI18n } from '@/i18n'
@@ -44,10 +45,10 @@ export function NativePluginCatalog({
   return (
     <section className="grid gap-2 border-t border-(--ui-stroke-secondary) p-3">
       <h2 className="text-sm font-medium">{t.skills.plugins.catalogTitle}</h2>
-      <select aria-label="Plugin catalog source" onChange={event => setProvider(event.target.value)} value={provider}>
-        <option value="nous">Nous Research</option>
-        <option value="semantier">Semantier Plugins</option>
-      </select>
+      <AsimovSelect label="Plugin catalog source" onValueChange={setProvider} options={[
+        { label: 'Nous Research', value: 'nous' },
+        { label: 'Semantier Plugins', value: 'semantier' }
+      ]} value={provider} />
       <SearchField onChange={setQuery} placeholder={t.skills.plugins.catalogTitle} value={query} />
       {catalog.isLoading ? (
         <p role="status">{t.skills.loading}</p>

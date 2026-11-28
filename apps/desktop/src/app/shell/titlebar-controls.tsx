@@ -22,7 +22,7 @@ import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
 import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
 import { triggerHaptic } from '@/lib/haptics'
-import { AsimovIconContext, Translate } from '@/lib/icons'
+import { AsimovIconContext, Moon, Sun, Translate } from '@/lib/icons'
 import { formatModifierToken } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 import { recordAction } from '@/store/desktop-metrics'
@@ -42,6 +42,7 @@ import { $contextualBrowserRail, openBrowserAddress } from '@/store/preview'
 import { openRouteTile } from '@/store/route-tiles'
 import { $unreadSessionCount } from '@/store/session-dot-state'
 import { $titlebarAppActionsSide, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-app-actions'
+import { useTheme } from '@/themes'
 
 import { ASIMOV_TITLEBAR_CSS_HEIGHT } from '../../../electron/window-controls'
 import { appViewForPath, hidesFixedTitlebarClusters, isOverlayView, navigateToWorkspacePage, NEW_CHAT_ROUTE, routePathname, SETTINGS_ROUTE } from '../routes'
@@ -152,6 +153,8 @@ function useModifierHeld(): boolean {
 
 export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }: TitlebarControlsProps) {
   const { locale, t } = useI18n()
+  const { resolvedMode, setMode } = useTheme()
+  const nextMode = resolvedMode === 'light' ? 'dark' : 'light'
   const navigate = useNavigate()
   const location = useLocation()
   const chatPath = useRef(NEW_CHAT_ROUTE)
@@ -324,19 +327,20 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
 
     return (
       <header
-        className="fixed inset-x-0 top-0 z-60 flex items-center gap-2 bg-(--ui-bg-chrome) pl-(--titlebar-controls-left) pr-(--titlebar-tools-right) [-webkit-app-region:drag] after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-px after:bg-border"
+        className="fixed inset-x-0 top-0 z-60 flex cursor-grab select-none items-center gap-2 bg-(--ui-bg-chrome) pl-(--titlebar-controls-left) pr-(--titlebar-tools-right) [-webkit-app-region:drag] after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-px after:bg-border"
         data-asimov-global-header=""
         style={{ height: ASIMOV_TITLEBAR_CSS_HEIGHT }}
       >
         <OrganizationBrand compact markClassName="size-6" wordmarkClassName="truncate text-xs" />
-        <div className="flex shrink-0 items-center [-webkit-app-region:no-drag]">
+        <div className="flex shrink-0 items-center">
           {[...leftTools].filter(visibleTool).map(tool => (
             <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
           ))}
           <Slot area="titleBar.left" />
         </div>
         <span aria-hidden="true" className="h-3 w-px shrink-0 bg-border" />
-        <div className="flex h-full min-w-0 flex-1 items-center gap-2 [-webkit-app-region:no-drag]">
+        {/* The flex allocation is drag chrome; only actual controls opt out. */}
+        <div className="flex h-full min-w-0 flex-1 items-center gap-2">
           <div className="w-[min(260px,19vw)] min-w-16 shrink">
             <AsimovProjectSelector />
           </div>
@@ -346,16 +350,11 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           </div>
         </div>
         <span aria-hidden="true" className="h-3 w-px shrink-0 bg-border" />
-        <div className="flex shrink-0 items-center [-webkit-app-region:no-drag]">
+        <div className="flex shrink-0 items-center">
           <Slot area="titleBar.right" />
           {tools.filter(visibleTool).map(tool => (
             <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
           ))}
-          <LanguageSwitcher
-            className="size-6 justify-center border-transparent bg-transparent p-0"
-            collapsed
-            icon={<Translate aria-hidden className="size-3.5" />}
-          />
           {systemTools.filter(tool => tool.id === 'hud' && visibleTool(tool)).map(tool => (
             <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
           ))}
@@ -373,6 +372,17 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
               {t.interfaceMode[interfaceMode === 'simple' ? 'advanced' : 'simple'].label}
             </DropdownMenuItem>
           </AsimovIconMenu>
+          <LanguageSwitcher
+            className="size-6 justify-center border-transparent bg-transparent p-0"
+            collapsed
+            icon={<Translate aria-hidden className="size-3.5" />}
+          />
+          <TitlebarToolButton navigate={navigate} tool={{
+            id: 'theme',
+            icon: nextMode === 'dark' ? <Moon aria-hidden /> : <Sun aria-hidden />,
+            label: t.settings.modeOptions[nextMode].label,
+            onSelect: () => setMode(nextMode)
+          }} />
           <TitlebarToolButton navigate={navigate} tool={rightSidebarTool} />
           <span aria-hidden="true" className="mx-2 h-3 w-px shrink-0 bg-border" />
         </div>

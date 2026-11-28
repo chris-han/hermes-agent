@@ -106,5 +106,5 @@ export function VoiceFan({ autoSpeak, disabled, state, voiceStatus, onDictate, o
     [autoSpeak, c, disabled, onToggleAutoSpeak, phrase, wakeListening, wakePending]
   )
 
-  return <FanMenu direction="vertical" hub={hub} items={items} label={c.voiceControls} />
+  return <FanMenu direction="vertical" hint={false} hub={hub} items={items} label={c.voiceControls} />
 }

@@ -77,6 +77,7 @@ export function AsimovProjectSelector() {
         { value: CREATE, label: copy.newButton },
         ...(signedWorkspace ? [{ value: WORKSPACE, label: t.settings.subpages.workspaceProjects }] : [])
       ]}
+      placement="adjacent"
       value={scopes.has(scope) ? scope : ALL_PROJECTS}
     />
   )

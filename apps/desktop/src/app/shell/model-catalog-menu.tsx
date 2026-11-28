@@ -691,8 +691,6 @@ export function ModelCatalogMenu({
         value={search}
       />
 
-      {!hideCatalog && <DropdownMenuSeparator className="mx-0" />}
-
       {!hideCatalog && <ModelDiscoveryRefreshStatus ownerKey={ownerKey} profile={profile} />}
 
       {!hideCatalog && providers?.filter(provider => catalogProviderMatches(provider, current.provider)).map(provider => (

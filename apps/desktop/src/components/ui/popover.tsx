@@ -79,6 +79,7 @@ function PopoverContent({
           className
         )}
         collisionPadding={collisionPadding}
+        data-menu-popup={variant === 'menu' ? '' : undefined}
         data-slot="popover-content"
         sideOffset={sideOffset}
         {...props}

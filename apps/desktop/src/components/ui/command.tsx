@@ -3,7 +3,7 @@ import * as React from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { usePointerQuiet } from '@/components/ui/keyboard-first'
-import { menuItemClass } from '@/components/ui/menu'
+import { menuItemClass, menuSearchRowClass } from '@/components/ui/menu'
 import { SearchIcon } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
@@ -43,10 +43,10 @@ function CommandInput({ className, right, ...props }: CommandInputProps) {
   const variant = React.useContext(CommandVariantContext)
 
   if (variant === 'menu') {
-    // Same row as DropdownMenuSearch + its hairline: no icon, no box.
     return (
       <div
-        className="mb-1 flex items-center gap-2 border-b border-(--ui-stroke-tertiary) px-2 py-1.5"
+        className={cn(menuSearchRowClass, 'mb-1 px-2')}
+        data-menu-search-row=""
         data-slot="command-input-wrapper"
       >
         <CommandPrimitive.Input

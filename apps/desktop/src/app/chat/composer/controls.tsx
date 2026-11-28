@@ -152,34 +152,36 @@ export function ComposerControls({
           </Button>
         </Tip>
       ) : null}
-      {showVoicePrimary ? (
-        <StartVoiceButton disabled={disabled} label={c.startVoice} onStart={conversation.onStart} />
-      ) : (
-        <Tip
-          label={
-            showStop ? (
-              <TipKeybindLabel actionId="composer.send" text={c.stop} />
-            ) : (
-              <TipKeybindLabel actionId="composer.send" text={sendLabel} />
-            )
-          }
-          placement="control"
-        >
-          <Button
-            aria-label={showStop ? c.stop : sendLabel}
-            className={PRIMARY_ICON_BTN}
-            disabled={disabled || !canSubmit}
-            onClick={() => recordAction(showStop ? 'composer.cancel' : 'composer.send', 'click')}
-            type="submit"
+      <span className="contents" data-slot="composer-primary-action">
+        {showVoicePrimary ? (
+          <StartVoiceButton disabled={disabled} label={c.startVoice} onStart={conversation.onStart} />
+        ) : (
+          <Tip
+            label={
+              showStop ? (
+                <TipKeybindLabel actionId="composer.send" text={c.stop} />
+              ) : (
+                <TipKeybindLabel actionId="composer.send" text={sendLabel} />
+              )
+            }
+            placement="control"
           >
-            {showStop ? (
-              <span className="block size-2.5 rounded-[0.1875rem] bg-current" />
-            ) : (
-              <Codicon name="arrow-up" size="0.875rem" />
-            )}
-          </Button>
-        </Tip>
-      )}
+            <Button
+              aria-label={showStop ? c.stop : sendLabel}
+              className={PRIMARY_ICON_BTN}
+              disabled={disabled || !canSubmit}
+              onClick={() => recordAction(showStop ? 'composer.cancel' : 'composer.send', 'click')}
+              type="submit"
+            >
+              {showStop ? (
+                <span className="block size-2.5 rounded-[0.1875rem] bg-current" />
+              ) : (
+                <Codicon name="arrow-up" size="0.875rem" />
+              )}
+            </Button>
+          </Tip>
+        )}
+      </span>
       {/* The way out of HUD mode, riding the controls row rather than floating
           above the bar. The old chip lived in a 26px transparent strip reserved
           over the composer (--hud-chip-strip), which under glass is bare

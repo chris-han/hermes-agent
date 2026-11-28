@@ -4146,6 +4146,15 @@ html[data-hud-window] [data-slot='popover-content'] {
   box-shadow: inset 0 -1px var(--ui-text-secondary);
 }
 
+[data-menu-search-row] + [data-slot='dropdown-menu-separator'] {
+  display: none;
+}
+
+/* Search strips in menus and command palettes already own a neutral divider. */
+:root[data-hermes-design='asimov'] :is([data-menu-search-row], [data-slot='command-input-wrapper']) > input:focus-visible {
+  box-shadow: none;
+}
+
 :root[data-hermes-design='asimov']
   :is(input, textarea).desktop-input-chrome:is(:focus, :focus-within),
 :root[data-hermes-design='asimov'] [data-slot='input-group'].desktop-input-chrome:has(input:focus-visible) {
@@ -4256,25 +4265,182 @@ html[data-hud-window] [data-slot='popover-content'] {
   border-radius: var(--dt-radius-control);
   background: var(--ui-control-active-background);
   color: var(--ui-text-primary);
-  font: 12px var(--font-mono);
+  font: 500 12px var(--font-mono);
+  letter-spacing: -0.02em;
 }
 
-/* Workspace AsimovSelect surface and option contract, on the native portal. */
-.asimov-native-select-popup {
-  border: 1px solid var(--ui-focus-ring);
-  border-radius: var(--dt-radius-control);
-  background: var(--ui-bg-card);
+/* The trigger-aligned portal owns one opaque, clipped neutral boundary.
+   The covered trigger must not paint a second accent/focus edge underneath. */
+:root[data-hermes-design='asimov'] .asimov-native-select[data-state='open'] {
+  border-color: var(--ui-stroke-secondary);
+  outline: none;
   box-shadow: none;
 }
 
-.asimov-native-select-option {
-  min-height: 30px;
+:root[data-hermes-design='asimov'] :is(
+  .asimov-native-select-popup,
+  [data-slot='select-content'],
+  [data-slot='dropdown-menu-content'],
+  [data-slot='dropdown-menu-sub-content'],
+  [data-slot='context-menu-content'],
+  [data-slot='context-menu-sub-content'],
+  [data-slot='popover-content'][data-menu-popup]
+) {
+  border: 1px solid var(--ui-stroke-secondary);
   border-radius: var(--dt-radius-control);
+  background: var(--theme-card-seed);
+  background-clip: padding-box;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+:root[data-hermes-design='asimov'] :is(
+  [data-slot='dropdown-menu-content'],
+  [data-slot='dropdown-menu-sub-content'],
+  [data-slot='context-menu-content'],
+  [data-slot='context-menu-sub-content'],
+  [data-slot='popover-content'][data-menu-popup]
+) {
   font: 500 12px var(--font-mono);
 }
 
-.asimov-native-select-popup .asimov-native-select-option[data-highlighted] {
-  background: var(--ui-control-active-background);
+:root[data-hermes-design='asimov'] :is(.asimov-native-select-popup, [data-menu-popup]) {
+  overflow: hidden;
+}
+
+:root[data-hermes-design='asimov'] [data-menu-popup] {
+  max-block-size: var(--radix-popover-content-available-height);
+}
+
+:root[data-hermes-design='asimov'] [data-menu-popup] [data-slot='command'] {
+  max-block-size: inherit;
+}
+
+:root[data-hermes-design='asimov'] [data-menu-popup] [data-slot='command-list'] {
+  min-block-size: 0;
+}
+
+:root[data-hermes-design='asimov'] :is(
+  [data-slot='select-content'] [data-slot='select-item'],
+  [data-slot='dropdown-menu-content'] :is([role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio']),
+  :is([data-slot='dropdown-menu-sub-content'], [data-slot='context-menu-content'], [data-slot='context-menu-sub-content'])
+    :is([role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio']),
+  [data-menu-popup] [data-slot='command-item']
+) {
+  min-block-size: 30px;
+}
+
+:root[data-hermes-design='asimov'] :is([data-slot='select-item'], [data-slot='dropdown-menu-search'] input) {
+  font: 500 12px var(--font-mono);
+}
+
+:root[data-hermes-design='asimov'] .asimov-native-icon-menu-trigger {
+  border: 1px solid transparent;
+  border-radius: var(--dt-radius-control);
+  color: var(--ui-text-secondary);
+}
+
+:root[data-hermes-design='asimov'] .asimov-native-icon-menu-trigger:is(:hover, [data-state='open']) {
+  border-color: var(--ui-stroke-secondary);
+  background: color-mix(in srgb, var(--theme-card-seed) 58%, transparent);
+  color: var(--ui-text-primary);
+}
+
+:root[data-hermes-design='asimov'] .asimov-native-icon-menu-popup[data-slot] {
+  min-inline-size: 184px;
+  padding: 8px 10px;
+  border-radius: var(--dt-radius-panel);
+}
+
+:root[data-hermes-design='asimov'] .asimov-native-icon-menu-popup[data-side='bottom'] {
+  margin-top: calc(-1 * var(--radix-dropdown-menu-trigger-height));
+  padding-top: calc(8px + var(--radix-dropdown-menu-trigger-height));
+  transform-origin: top right;
+}
+
+:root[data-hermes-design='asimov'] .asimov-native-icon-menu-popup[data-side='top'] {
+  margin-bottom: calc(-1 * var(--radix-dropdown-menu-trigger-height));
+  padding-bottom: calc(8px + var(--radix-dropdown-menu-trigger-height));
+  transform-origin: bottom right;
+}
+
+:root[data-hermes-design='asimov'] .asimov-native-icon-menu-popup[data-side='bottom'][data-align='end'] {
+  border-top-right-radius: 0;
+}
+
+:root[data-hermes-design='asimov'] .asimov-native-icon-menu-popup[data-side='top'][data-align='end'] {
+  border-bottom-right-radius: 0;
+}
+
+@keyframes asimov-icon-menu-enter {
+  from { opacity: 0; transform: scale(0.97) translateY(-2px); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes asimov-icon-menu-exit {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.97) translateY(-2px); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-hermes-design='asimov'] .asimov-native-icon-menu-popup[data-state='open'] {
+    animation: asimov-icon-menu-enter 150ms ease both;
+  }
+
+  :root[data-hermes-design='asimov'] .asimov-native-icon-menu-popup[data-state='closed'] {
+    animation: asimov-icon-menu-exit 150ms ease both;
+  }
+}
+
+:root[data-hermes-design='asimov'] :is(
+  [data-slot='dropdown-menu-content'],
+  [data-slot='popover-content'][data-menu-popup]
+):has([data-menu-search-row]) {
+  border-radius: var(--dt-radius-content);
+}
+
+:root[data-hermes-design='asimov'] [data-menu-search-row] {
+  padding: 8px;
+}
+
+:root[data-hermes-design='asimov'] [data-menu-search-row] > input {
+  height: 26px;
+  padding: 4px;
+  font: 400 12px/18px var(--font-mono);
+  letter-spacing: -0.0125em;
+}
+
+:root[data-hermes-design='asimov']
+  [data-slot='dropdown-menu-content']:has([data-menu-search-row])
+  :is([data-slot='dropdown-menu-item'], [data-slot='dropdown-menu-radio-item'], [data-slot='dropdown-menu-sub-trigger']) {
+  width: auto;
+  margin-inline: 4px;
+  padding-inline: 8px;
+  border-radius: var(--dt-radius-control);
+  letter-spacing: -0.02em;
+}
+
+:root[data-hermes-design='asimov'] .asimov-native-select-popup {
+  animation: none;
+  transition: none;
+}
+
+:root[data-hermes-design='asimov'] [data-slot='select-content'] [data-slot='select-item'] {
+  min-block-size: 30px;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 8px;
+  border-radius: var(--dt-radius-control);
+  font: 500 12px var(--font-mono);
+  letter-spacing: -0.02em;
+}
+
+:root[data-hermes-design='asimov'] [data-slot='select-content'] [data-slot='select-indicator'] {
+  position: static;
+  order: 1;
+  flex: none;
+  color: var(--ui-text-primary);
 }
 
 /* Keep the existing base, open, pressed and error states. Hover changes only
@@ -4289,13 +4455,13 @@ html[data-hud-window] [data-slot='popover-content'] {
   color: white;
 }
 
-:root[data-hermes-design='asimov'] :is([role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio'], [data-slot='select-item']):is(:focus, [data-highlighted]):not([data-state='open']) {
-  background-color: transparent;
+:root[data-hermes-design='asimov'] :is([role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio'], [data-slot='select-item']):is(:hover, :focus, [data-highlighted]):not([data-disabled], [aria-disabled='true'], [data-state='open']) {
+  background-color: var(--ui-control-active-background);
   color: var(--ui-text-primary);
 }
 
 :root[data-hermes-design='asimov'] :is([role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio'], [data-slot='select-item']):focus-visible {
-  outline: 1px solid var(--ring);
+  outline: 1px solid var(--dt-input);
   outline-offset: -1px;
 }
 
@@ -4419,6 +4585,16 @@ html[data-hud-window] [data-slot='popover-content'] {
   border-width: 0;
 }
 
+/* Reserve the full voice split-button footprint in every primary-action state.
+   A missing engine chevron is blank space, never a second interactive control. */
+:root[data-hermes-design='asimov'] [data-slot='composer-primary-action'] {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-start;
+  inline-size: calc(var(--composer-control-primary-size, var(--composer-control-size)) + var(--asimov-select-height));
+}
+
 :root[data-hermes-design='asimov'] [data-slot='composer-voice-split'] > button:first-child {
   border-radius: var(--dt-radius-control);
   background: var(--theme-primary);
@@ -4442,6 +4618,42 @@ html[data-hud-window] [data-slot='popover-content'] {
   border-color: var(--ui-stroke-tertiary);
   border-radius: 4px;
   background: var(--ui-control-active-background);
+}
+
+/* Leave blank titlebar space draggable, including the growing navigation
+   allocation. Only actual interactive hit targets are excluded from native drag. */
+[data-asimov-global-header] :is(
+  button, a[href], input, select, textarea, summary, [contenteditable='true'],
+  [role='button'], [role='tab'], [role='combobox'], [role='switch'],
+  [role='menuitem'], [role='menuitemradio'], [role='menuitemcheckbox'],
+  [role='option'], [role='checkbox'], [role='radio'], [role='slider'],
+  [data-titlebar-no-drag]
+) {
+  -webkit-app-region: no-drag;
+}
+
+[data-asimov-global-header] :is(button:disabled, [aria-disabled='true'], [data-titlebar-no-drag]) {
+  cursor: default;
+}
+
+[data-asimov-global-header] :is(a[href], select) {
+  cursor: pointer;
+}
+
+[data-asimov-global-header] :is(input, textarea, [contenteditable='true']) {
+  cursor: text;
+}
+
+/* Native drag hit-testing consumes pointer events before Radix can dismiss
+   an open menu. Temporarily return the header to client hit-testing so an
+   outside press dismisses normally; native drag resumes on the next press. */
+:root[data-hermes-design='asimov']:has(
+  :is([data-slot='select-trigger'], [data-slot='select-content'],
+      [data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'],
+      [data-slot='popover-content'][data-menu-popup])[data-state='open']
+) [data-asimov-global-header] {
+  -webkit-app-region: no-drag;
+  cursor: default;
 }
 
 [data-asimov-global-header] [data-organization-brand] {
@@ -4492,6 +4704,33 @@ html[data-hud-window] [data-slot='popover-content'] {
   margin: 4px;
   border: 1px solid var(--ui-stroke-secondary);
   border-radius: var(--dt-radius-panel);
+}
+
+/* The collapsed Sessions rail sits directly on the workbench shell. */
+[data-asimov-layout='true'] [data-tree-group][data-asimov-sessions-rail]:not([data-pane-host]) {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+[data-asimov-sessions-rail] :is([data-panel-header], [data-zone-tabstrip]) {
+  --pane-tab-active-bg: transparent;
+  background: transparent;
+}
+
+[data-asimov-sessions-rail] [data-zone-tabstrip] [role='tablist'] {
+  margin-block-start: 8px;
+}
+
+[data-asimov-sessions-rail] [data-zone-tabstrip] :is(button, [role='tab']) {
+  width: 100%;
+  height: 36px;
+  flex-shrink: 0;
+}
+
+/* The footer and rail start at the same inset, but their controls are 28px and 36px wide. */
+:root[data-hermes-design='asimov'] .asimov-statusbar-settings .codicon {
+  translate: 4px 0;
 }
 
 /* Review presents its file list and selected diff as peer cards. */

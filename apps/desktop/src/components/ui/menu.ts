@@ -21,3 +21,5 @@ export const menuItemClass =
 export const menuItemFocusClass = 'focus:bg-(--ui-control-active-background) focus:text-foreground'
 
 export const menuLabelClass = 'px-2 py-1 text-xs font-medium text-(--ui-text-tertiary)'
+
+export const menuSearchRowClass = 'flex items-center gap-2 border-b border-(--ui-stroke-tertiary) py-1.5'

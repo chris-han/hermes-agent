@@ -66,7 +66,7 @@ interface PreviewBrowserBarProps {
  * `about:blank` and `file://` — goes through, because this IS a browser and
  * the person typing already owns the machine it runs on.
  */
-export function normalizePreviewAddress(value: string): null | string {
+export function normalizePreviewAddress(value: string, completeHostname = false): null | string {
   const address = value.trim()
 
   if (!address) {
@@ -79,7 +79,10 @@ export function normalizePreviewAddress(value: string): null | string {
   // scheme test before the host guess.
   const scheme = /^(about|blob|chrome|data|devtools|file|ftp|https?|javascript|view-source):/i.exec(address)?.[1]
   const loopback = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(address)
-  const candidate = scheme ? address : `${loopback ? 'http' : 'https'}://${address}`
+  const singleLabel = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?=[/?#]|$)/i.exec(address)?.[0]
+  const complete = completeHostname && singleLabel && !loopback && !/^(?:\d+|0x[\da-f]+)$/i.test(singleLabel)
+  const hostAndPath = complete ? `${singleLabel}.com${address.slice(singleLabel.length)}` : address
+  const candidate = scheme ? address : `${loopback ? 'http' : 'https'}://${hostAndPath}`
 
   // Script-bearing schemes run INSIDE the page the user is looking at (or mint
   // a document with an attacker-chosen body) — that's injection wearing a
@@ -179,8 +182,8 @@ export function PreviewBrowserBar({
   // address supersedes what we asked for.
   useEffect(() => setPending(null), [url])
 
-  const commit = (value: string) => {
-    const address = normalizePreviewAddress(value)
+  const commit = (value: string, completeHostname = false) => {
+    const address = normalizePreviewAddress(value, completeHostname)
 
     if (!address) {
       return
@@ -239,7 +242,8 @@ export function PreviewBrowserBar({
           }}
           onKeyDown={event => {
             if (isSubmitEnter(event)) {
-              commit(event.currentTarget.value)
+              event.preventDefault()
+              commit(event.currentTarget.value, event.ctrlKey)
               event.currentTarget.blur()
             }
 

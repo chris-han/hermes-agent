@@ -8,6 +8,7 @@ import {
   menuItemFocusClass,
   menuLabelClass,
   menuMotionClass,
+  menuSearchRowClass,
   menuSurfaceClass
 } from '@/components/ui/menu'
 import { cn } from '@/lib/utils'
@@ -198,7 +199,7 @@ function DropdownMenuSearch({
   const hoverSubmenus = React.useContext(HoverSubmenusContext)
 
   return (
-    <div className="px-2.5 py-1.5" data-slot="dropdown-menu-search">
+    <div className={cn(menuSearchRowClass, 'px-2.5')} data-menu-search-row="" data-slot="dropdown-menu-search">
       <input
         autoFocus
         className={cn(
@@ -249,9 +250,9 @@ function DropdownMenuContent({
   React.useEffect(() => hoverSubmenus.dispose, [hoverSubmenus])
 
   return (
-    <DropdownMenuPrimitive.Portal container={container}>
-      <MenuPortalContainerContext.Provider value={container}>
-        <HoverSubmenusContext.Provider value={hoverSubmenus}>
+    <MenuPortalContainerContext.Provider value={container}>
+      <HoverSubmenusContext.Provider value={hoverSubmenus}>
+        <DropdownMenuPrimitive.Portal container={container}>
           <DropdownMenuPrimitive.Content
             className={cn(
               menuSurfaceClass,
@@ -266,9 +267,9 @@ function DropdownMenuContent({
             sideOffset={sideOffset}
             {...props}
           />
-        </HoverSubmenusContext.Provider>
-      </MenuPortalContainerContext.Provider>
-    </DropdownMenuPrimitive.Portal>
+        </DropdownMenuPrimitive.Portal>
+      </HoverSubmenusContext.Provider>
+    </MenuPortalContainerContext.Provider>
   )
 }
 

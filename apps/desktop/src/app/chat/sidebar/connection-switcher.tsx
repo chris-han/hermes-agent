@@ -219,34 +219,31 @@ export function ConnectionSwitcher({
           side="top"
         >
           {searchable && (
-            <>
-              <DropdownMenuSearch
-                className="[font-family:inherit] text-xs font-normal leading-4"
-                onKeyDown={event => {
-                  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') {
-                    return
-                  }
+            <DropdownMenuSearch
+              className="[font-family:inherit] text-xs font-normal leading-4"
+              onKeyDown={event => {
+                if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') {
+                  return
+                }
 
-                  const results = connectionListRef.current?.querySelectorAll<HTMLElement>(
-                    '[role="menuitemradio"]:not([data-disabled])'
-                  )
+                const results = connectionListRef.current?.querySelectorAll<HTMLElement>(
+                  '[role="menuitemradio"]:not([data-disabled])'
+                )
 
-                  const target =
-                    event.key === 'ArrowDown' ? results?.item(0) : results?.item((results?.length ?? 1) - 1)
+                const target =
+                  event.key === 'ArrowDown' ? results?.item(0) : results?.item((results?.length ?? 1) - 1)
 
-                  if (target) {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    target.focus()
-                  }
-                }}
-                onValueChange={setSearchQuery}
-                placeholder={t.settings.connections.searchPlaceholder}
-                ref={searchInputRef}
-                value={searchQuery}
-              />
-              <DropdownMenuSeparator className="m-0" />
-            </>
+                if (target) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  target.focus()
+                }
+              }}
+              onValueChange={setSearchQuery}
+              placeholder={t.settings.connections.searchPlaceholder}
+              ref={searchInputRef}
+              value={searchQuery}
+            />
           )}
           <DropdownMenuRadioGroup
             className={

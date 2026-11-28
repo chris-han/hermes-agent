@@ -256,14 +256,14 @@ function ZoneMenu({
 
 function CollapsedSessionsIcon({ paneId }: { paneId: string }) {
   if (paneId === 'sessions') {
-    return <MessageCircle aria-hidden="true" size={18} />
+    return <MessageCircle aria-hidden="true" size={16} />
   }
 
   if (paneId === 'hermes-bots:pane') {
     return (
-      <svg aria-hidden="true" height="24" viewBox="0 0 512 512" width="24" xmlns="http://www.w3.org/2000/svg">
-        <path d="M256 124 L476 310 L366 412 L256 323.4 L146 412 L36 310 Z M256 145 L444.2 304 L364.8 377.7 L256 290 L147.2 377.7 L67.8 304 Z" fill="currentColor" fillRule="evenodd" />
-        <path d="M256 176 Q260 207 289 213 Q260 219 256 250 Q252 219 223 213 Q252 207 256 176 Z" fill="none" stroke="currentColor" strokeLinejoin="round" strokeWidth="10" />
+      <svg aria-hidden="true" height="16" viewBox="0 0 512 512" width="16" xmlns="http://www.w3.org/2000/svg">
+        <path d="M256 124 L476 310 L366 412 L256 323.4 L146 412 L36 310 Z M256 145 L444.2 304 L364.8 377.7 L256 290 L147.2 377.7 L67.8 304 Z" fill="currentColor" fillRule="evenodd" transform="translate(0 72)" />
+        <path d="M256 176 Q260 207 289 213 Q260 219 256 250 Q252 219 223 213 Q252 207 256 176 Z" fill="none" stroke="currentColor" strokeLinejoin="round" strokeWidth="10" transform="translate(0 -143)" />
       </svg>
     )
   }
@@ -550,7 +550,7 @@ export function TreeGroup({
   const sessionsFold = asimovSessionsHeader && (
     <PaneStripGlyph
       expanded={!collapsedSessions}
-      icon={<TitlebarIcon name="layout-sidebar-left" />}
+      icon={<TitlebarIcon name="layout-sidebar-left" size={collapsedSessions ? 16 : undefined} />}
       label={collapsedSessions ? t.titlebar.showSidebar : t.titlebar.hideSidebar}
       onSelect={() => {
         triggerHaptic('tap')

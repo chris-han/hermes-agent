@@ -492,7 +492,7 @@ export function useStatusbarItems({
       asimov ? {
         accessibleLabel: settingsLabel,
         actionId: 'nav.settings',
-        className: 'w-7 justify-center px-0',
+        className: 'asimov-statusbar-settings w-7 justify-center px-0',
         icon: <TitlebarIcon name="settings-gear" />,
         id: 'settings',
         lockedVisible: true,

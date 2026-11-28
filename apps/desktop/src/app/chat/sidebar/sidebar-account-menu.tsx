@@ -108,11 +108,17 @@ export function SidebarAccountMenu({ collapsed, onEditAgent }: {
           align="start"
           compact
           icon={<>
-            <AvatarChip aria-hidden className="size-6 overflow-hidden rounded-full" name={user?.name || ''}>
-              {photo && photo !== failedImage
-                ? <img alt="" className="size-full object-cover" onError={() => setFailedImage(photo)} referrerPolicy="no-referrer" src={photo} />
-                : user?.name?.trim() ? undefined : <Codicon name="account" size={16} />}
-            </AvatarChip>
+            {(photo && photo !== failedImage) || user?.name?.trim() ? (
+              <AvatarChip aria-hidden className="size-6 overflow-hidden rounded-full" name={user?.name || ''}>
+                {photo && photo !== failedImage
+                  ? <img alt="" className="size-full object-cover" onError={() => setFailedImage(photo)} referrerPolicy="no-referrer" src={photo} />
+                  : undefined}
+              </AvatarChip>
+            ) : (
+              <span aria-hidden className="inline-grid size-6 shrink-0 place-items-center">
+                <Codicon name="account" size={20} />
+              </span>
+            )}
             {!collapsed && user && <span className="truncate">{label}</span>}
           </>}
           label={user || collapsed ? label : zh ? '账号菜单' : 'Account menu'}

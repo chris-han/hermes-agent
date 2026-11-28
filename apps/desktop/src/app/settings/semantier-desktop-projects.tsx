@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
+import { AsimovSelect } from '@/components/asimov/asimov-select'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
@@ -101,9 +102,11 @@ export function SemantierDesktopProjects({ origin, scope }: { origin: string; sc
     if (!api) {return}
     let active = true
     const current = { userId, workspaceId, organizationId }
+
     function failRead(error: unknown, stage: 'projects' | 'materials') {
       if (!active) {return}
       const message = error instanceof Error ? error.message : ''
+
       if (/account or workspace changed|\((401|403)\)/i.test(message)) {
         setProjects([])
         setMaterials(null)
@@ -120,8 +123,10 @@ export function SemantierDesktopProjects({ origin, scope }: { origin: string; sc
     void api.projects(origin, current).then(async rows => {
       if (!active) {return}
       setProjects(rows)
+
       try {
         const choices = await api.projectMaterials(origin, current)
+
         if (active) {setMaterials(choices)}
       } catch (error) {
         failRead(error, 'materials')
@@ -219,19 +224,18 @@ export function SemantierDesktopProjects({ origin, scope }: { origin: string; sc
       {materials && !materials.graphs.length && !projects.length && <p className="text-xs">{t('No admitted project context is available.', '没有可用的已接纳项目上下文。')}</p>}
       {projects.length > 0 && <label className="grid gap-1 text-xs">
         {t('Project', '项目')}
-        <select disabled={busy} onChange={event => void run(() => load(event.target.value))} value={selected?.project.project_ref ?? ''}>
-          <option disabled value="">{t('Choose a project', '选择项目')}</option>
-          {projects.map(project => <option key={project.project_ref}>{project.project_ref}</option>)}
-        </select>
+        <AsimovSelect disabled={busy} label={t('Project', '项目')} onValueChange={ref => void run(() => load(ref))}
+          options={projects.map(({ project_ref }) => ({ value: project_ref, label: project_ref }))}
+          placeholder={t('Choose a project', '选择项目')} value={selected?.project.project_ref ?? ''} />
       </label>}
       {!!materials?.graphs.length && <details>
         <summary className="cursor-pointer text-sm">{t('Start a project', '开始项目')}</summary>
         <div className="mt-2 grid gap-2">
           <label className="grid gap-1 text-xs">{t('Admitted context', '已接纳的上下文')}
-            <select disabled={busy} onChange={event => { setGraphRef(event.target.value); setConsent(false) }} value={graphRef}>
-              <option disabled value="">{t('Choose the admitted context', '选择已接纳的上下文')}</option>
-              {materials.graphs.map(item => <option key={item.pin.artifact_ref} value={item.pin.artifact_ref}>{item.label}</option>)}
-            </select>
+            <AsimovSelect disabled={busy} label={t('Admitted context', '已接纳的上下文')}
+              onValueChange={ref => { setGraphRef(ref); setConsent(false) }}
+              options={materials.graphs.map(item => ({ value: item.pin.artifact_ref, label: item.label }))}
+              placeholder={t('Choose the admitted context', '选择已接纳的上下文')} value={graphRef} />
           </label>
           <label className="flex items-center gap-2 text-xs">
             <input checked={consent} disabled={!graphRef || busy} onChange={event => setConsent(event.target.checked)} type="checkbox" />
@@ -261,10 +265,9 @@ export function SemantierDesktopProjects({ origin, scope }: { origin: string; sc
         </div>}
         {!history && <>
           {!head && <label className="grid gap-1 text-xs">{t('Authored Note', '已撰写的笔记')}
-            <select disabled={busy} onChange={event => setNoteRef(event.target.value)} value={noteRef}>
-              <option disabled value="">{t('Choose the Note', '选择笔记')}</option>
-              {materials?.notes.map(item => <option key={item.pin.artifact_ref} value={item.pin.artifact_ref}>{item.label}</option>)}
-            </select>
+            <AsimovSelect disabled={busy} label={t('Authored Note', '已撰写的笔记')} onValueChange={setNoteRef}
+              options={(materials?.notes ?? []).map(item => ({ value: item.pin.artifact_ref, label: item.label }))}
+              placeholder={t('Choose the Note', '选择笔记')} value={noteRef} />
           </label>}
           {fields.map(key => <label className="grid gap-1 text-xs" key={key}>{captions[key]}
             <Input disabled={busy} maxLength={key === 'goal' || key === 'question' ? 2000 : 8000} onChange={event => setDraft({ ...draft, [key]: event.target.value })}
