@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { allFixedAbsorberIndex } from './track-model'
+import { group, split } from '../model'
+
+import { allFixedAbsorberIndex, fixedTrackSize, MINIMIZED_TRACK } from './track-model'
 
 describe('allFixedAbsorberIndex', () => {
   it('picks the last uncapped track', () => {
@@ -32,4 +34,23 @@ describe('allFixedAbsorberIndex', () => {
     // ⌘G alone: only review is visible in the rail — must stay at 237px / max 20rem.
     expect(allFixedAbsorberIndex([0], () => '20rem')).toBe(-1)
   })
+})
+
+it('keeps a Browser and Inspector stack wide above a minimized Terminal', () => {
+  const terminal = group(['terminal'], { minimized: true })
+  const stack = group(['files', 'browser'], { active: 'browser' })
+
+  const ctx = {
+    paneFor: (id: string) => ({
+      area: 'panes',
+      id,
+      data: id === 'files' ? { width: '16rem' } : { placement: id === 'browser' ? 'main' : 'bottom' }
+    }),
+    paneGone: () => false,
+    overrides: {}
+  }
+
+  expect(fixedTrackSize(split('column', [stack, terminal]), 'row', ctx)).toBeNull()
+  expect(fixedTrackSize(split('column', [terminal]), 'row', ctx)).toBe(MINIMIZED_TRACK)
+  expect(fixedTrackSize(terminal, 'column', ctx)).toBe(MINIMIZED_TRACK)
 })

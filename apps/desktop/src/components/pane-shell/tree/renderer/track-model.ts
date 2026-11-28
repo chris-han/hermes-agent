@@ -283,9 +283,10 @@ export function fixedTrackSize(node: LayoutNode, axis: 'row' | 'column', ctx: Tr
   }
 
   const visible = node.children.filter(child => !subtreeGone(child, ctx))
-  const sizes = visible.map(child => fixedTrackSize(child, axis, ctx))
 
   if (node.orientation === axis) {
+    const sizes = visible.map(child => fixedTrackSize(child, axis, ctx))
+
     if (sizes.length === 0 || sizes.some(size => size === null)) {
       return null
     }
@@ -293,8 +294,13 @@ export function fixedTrackSize(node: LayoutNode, axis: 'row' | 'column', ctx: Tr
     return sizes.length === 1 ? sizes[0] : `calc(${sizes.join(' + ')})`
   }
 
-  // Across the axis a flex child just stretches; the fixed ones set the size.
-  return cssMax(sizes) ?? null
+  // A minimized header sets thickness along its own split, never the width
+  // of a neighboring expanded pane across that split. Keep a narrow rail
+  // only when the cross-axis track contains minimized groups alone.
+  const expanded = visible.filter(child => child.type !== 'group' || !child.minimized)
+  const sizingChildren = expanded.length > 0 ? expanded : visible
+
+  return cssMax(sizingChildren.map(child => fixedTrackSize(child, axis, ctx))) ?? null
 }
 
 /**
