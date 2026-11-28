@@ -33,6 +33,8 @@ export interface DesktopWorkspaceApi {
   identity: (origin: string) => Promise<WorkspaceIdentity>
   login: (origin: string) => Promise<WorkspaceIdentity>
   logout: (origin: string) => Promise<void>
+  editAccount: (origin: string, scope: WorkspaceScope) => Promise<void>
+  onIdentityChanged: (callback: (origin: string) => void) => () => void
   winmanCapability: (origin: string, scope: WorkspaceScope, enabled?: boolean) => Promise<WinmanCapability>
   persistentFollowups: (origin: string, scope: WorkspaceScope) => Promise<{ items: PersistentFollowup[] }>
   persistentReminder: (origin: string, scope: WorkspaceScope, workId: string) => Promise<string | null>
@@ -49,6 +51,8 @@ export interface DesktopWorkspaceApi {
   send: (origin: string, scope: WorkspaceScope, sessionId: string, message: string, requestIdentity: string) => Promise<WorkspaceHistory>
 }
 
+const watchedIdentityPartitions = new WeakSet<Electron.Session>()
+
 /** Cookies stay in an origin-owned Chromium jar, never in renderer payloads. */
 export function workspace(origin: string) {
   // Validate before creating a persisted jar; the HTTP client owns origin policy.
@@ -56,6 +60,19 @@ export function workspace(origin: string) {
   const canonicalOrigin = new URL(origin).origin
   const partition = 'persist:semantier-workspace-' + createHash('sha256').update(canonicalOrigin).digest('hex')
   const owned = session.fromPartition(partition)
+
+  if (!watchedIdentityPartitions.has(owned)) {
+    watchedIdentityPartitions.add(owned)
+    owned.cookies?.on('changed', (_event, cookie) => {
+      if (cookie.name !== 'vt_session') {return}
+
+      pendingReadContexts.delete(owned)
+
+      for (const window of BrowserWindow.getAllWindows()) {
+        window.webContents.send('hermes:workspace:identity-changed', canonicalOrigin)
+      }
+    })
+  }
 
   return { owned, origin: canonicalOrigin, client: createSemantierWorkspaceClient(canonicalOrigin, owned.fetch.bind(owned)) }
 }
@@ -82,6 +99,7 @@ function scheduleProtectedRead<T>(partition: object, read: () => Promise<T>): Pr
   void tail.then(() => {
     if (protectedReadTail.get(partition) === tail) {protectedReadTail.delete(partition)}
   })
+
   return result
 }
 
@@ -92,7 +110,9 @@ export function readPendingWorkspaceIdentity(target: ReturnType<typeof workspace
   let current = pendingReadContexts.get(owned)
 
   if (!current) {
-    current = client.identity().finally(() => pendingReadContexts.delete(owned))
+    current = client.identity().finally(() => {
+      if (pendingReadContexts.get(owned) === current) {pendingReadContexts.delete(owned)}
+    })
     pendingReadContexts.set(owned, current)
   }
 
@@ -148,6 +168,7 @@ export async function readScopedWorkspaceDesktop(
   }
 
   if (!protectedRead) {return read()}
+
   if (sessionDetail) {return scheduleProtectedRead(owned, () => read())}
 
   let pending = pendingStartupReads.get(owned)
@@ -289,6 +310,56 @@ return personal}
     await owned.clearCache()
     onAccountChanged?.(new URL(origin).origin, false)
   })
+  ipcMain.handle('hermes:workspace:edit-account', async (_event, origin: string, scope: WorkspaceScope) => {
+    const target = workspace(origin)
+    assertWorkspaceScope(await target.client.identity(), scope)
+
+    const win = new BrowserWindow({
+      width: 940, height: 760, title: 'Semantier Cloud',
+      webPreferences: { session: target.owned, sandbox: true, contextIsolation: true, nodeIntegration: false }
+    })
+
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+
+    const keepOrigin = (event: Electron.Event, url: string) => {
+      if (new URL(url).origin !== target.origin) {event.preventDefault()}
+    }
+
+    win.webContents.on('will-navigate', keepOrigin)
+    win.webContents.on('will-redirect', keepOrigin)
+
+    const accountPath = '/settings/messaging-accounts'
+    let redirected = false
+
+    const checkHostedRoute = (url: string) => {
+      if (new URL(url).pathname === '/tasks') {
+        redirected = true
+
+        if (!win.isDestroyed()) {win.close()}
+      }
+    }
+
+    win.webContents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+      if (isMainFrame) {checkHostedRoute(url)}
+    })
+
+    try {
+      const closed = new Promise<void>(resolve => win.once('closed', resolve))
+
+      try {
+        await win.loadURL(new URL(accountPath, target.origin).href)
+
+        if (!win.isDestroyed()) {checkHostedRoute(win.webContents.getURL())}
+        await closed
+      } catch (error) {
+        if (!redirected) {throw error}
+      }
+
+      if (redirected) {throw new Error('This Cloud deployment does not expose User Accounts.')}
+    } finally {
+      if (!win.isDestroyed()) {win.close()}
+    }
+  })
   ipcMain.handle('hermes:workspace:login', async (_event, origin: string) => {
     await beforeAccountChange?.(new URL(origin).origin)
     const target = workspace(origin)
@@ -313,6 +384,7 @@ return personal}
 
           if (identity.authenticated && !win.isDestroyed()) {
             await target.owned.cookies.flushStore()
+
             if (win.isDestroyed()) { return { authenticated: false } }
             onAccountChanged?.(target.origin, true)
 
@@ -382,6 +454,7 @@ return personal}
   ipcMain.handle('hermes:workspace:history', async (_event, origin: string, scope: WorkspaceScope, sessionId: string, afterId?: string) => {
     const target = workspace(origin)
     const { client } = target
+
     return scheduleProtectedRead(target.owned, async () => {
       assertWorkspaceScope(await readPendingWorkspaceIdentity(target), scope)
       const result = await client.history(sessionId, ...(afterId === undefined ? [] : [afterId]))
@@ -393,6 +466,7 @@ return personal}
   ipcMain.handle('hermes:workspace:native-context', async (_event, origin: string, scope: WorkspaceScope, sessionId: string) => {
     const target = workspace(origin)
     const { client } = target
+
     return scheduleProtectedRead(target.owned, async () => {
       assertWorkspaceScope(await readPendingWorkspaceIdentity(target), scope)
       const result = await client.nativeContext(sessionId)

@@ -354,6 +354,13 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     identity: origin => ipcRenderer.invoke('hermes:workspace:identity', origin),
     login: origin => ipcRenderer.invoke('hermes:workspace:login', origin),
     logout: origin => ipcRenderer.invoke('hermes:workspace:logout', origin),
+    editAccount: (origin, scope) => ipcRenderer.invoke('hermes:workspace:edit-account', origin, scope),
+    onIdentityChanged: callback => {
+      const listener = (_event: Electron.IpcRendererEvent, origin: string) => callback(origin)
+      ipcRenderer.on('hermes:workspace:identity-changed', listener)
+
+      return () => ipcRenderer.removeListener('hermes:workspace:identity-changed', listener)
+    },
     winmanCapability: (origin, scope, enabled) =>
       ipcRenderer.invoke('hermes:workspace:winman-capability', origin, scope, enabled),
     persistentFollowups: (origin, scope) =>

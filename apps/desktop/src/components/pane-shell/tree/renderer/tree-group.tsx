@@ -11,8 +11,10 @@
 
 import { useStore } from '@nanostores/react'
 import { type CSSProperties, Fragment, type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from 'react'
+import type { ComponentType } from 'react'
 
 import { ShellMenuItems } from '@/app/context-menu/shell-menu-items'
+import { SIDEBAR_AGENT_PROFILE_AREA } from '@/app/routes'
 import { TITLEBAR_DRAG_HANDLE_WIDTH, TITLEBAR_HEIGHT } from '@/app/shell/titlebar'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { OrganizationBrand } from '@/components/organization-brand'
@@ -267,6 +269,20 @@ function CollapsedSessionsIcon({ paneId }: { paneId: string }) {
   }
 
   return <Codicon name="layout" size="1rem" />
+}
+
+function SessionsAccount({ collapsed, winman }: { collapsed: boolean; winman: boolean }) {
+  const items = useContributions(SIDEBAR_AGENT_PROFILE_AREA)
+
+  return items.map(item => {
+    const { Account } = (item.data ?? {}) as { Account?: ComponentType<{ collapsed: boolean; winman: boolean }> }
+
+    return Account && (
+      <ContribBoundary id={item.id} key={item.id} variant="chip">
+        <Account collapsed={collapsed} winman={winman} />
+      </ContribBoundary>
+    )
+  })
 }
 
 export function TreeGroup({
@@ -1054,6 +1070,10 @@ export function TreeGroup({
             })
           )}
         </PaneBody>
+      )}
+
+      {asimovSessionsHeader && window.hermesDesktop?.semantierProduct && (
+        <SessionsAccount collapsed={collapsedSessions} winman={activeId === 'hermes-bots:pane'} />
       )}
 
       {/* Edit-mode veil: the BODY is a drag handle for the active pane. It

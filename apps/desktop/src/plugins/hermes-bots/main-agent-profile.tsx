@@ -1,14 +1,19 @@
-import { Button, Codicon, host, useQuery, useValue } from '@hermes/plugin-sdk'
+import { host, SidebarAccountMenu, useQuery, useValue } from '@hermes/plugin-sdk'
 import { useState } from 'react'
 
+import { $openBotChat, $selectedRosterKey, parseRosterKey } from './bot-state'
 import { ensureBotMetadata } from './canonical-chat'
 import { botSelectionKey } from './data'
 import { EditProfileDialog } from './edit-profile-dialog'
 import { useBots } from './i18n'
 import type { RosterRow } from './types'
 
-export function MainAgentProfile() {
-  const owner = useValue(host.state.focusedSessionOwner)
+export function MainAgentProfile({ collapsed, winman }: { collapsed: boolean; winman: boolean }) {
+  const mainOwner = useValue(host.state.focusedSessionOwner)
+  const selected = useValue($selectedRosterKey)
+  const opened = useValue($openBotChat)
+  const selection = parseRosterKey(opened?.key === selected ? selected : null)
+  const owner = winman ? { connectionId: selection.connectionId, profile: selection.name } : mainOwner
 
   const { data: bot, refetch } = useQuery({
     queryKey: ['main-agent-profile', owner?.connectionId, owner?.profile],
@@ -41,29 +46,24 @@ export function MainAgentProfile() {
     }
   })
 
-  return bot ? <MainProfileEdit bot={bot} key={botSelectionKey(bot)} onClose={() => void refetch()} /> : null
+  return <ScopedAccountMenu bot={bot} collapsed={collapsed} onClose={() => void refetch()} />
 }
 
-function MainProfileEdit({ bot, onClose }: { bot: RosterRow; onClose: () => void }) {
-  const [open, setOpen] = useState(false)
+function ScopedAccountMenu({ bot, collapsed, onClose }: { bot?: RosterRow | null; collapsed: boolean; onClose: () => void }) {
+  const [editing, setEditing] = useState<string>()
   const b = useBots()
 
   return (
-    <div className="flex shrink-0 items-center gap-2 px-2.5 py-1" data-main-agent-profile={bot.name}>
-      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-        {bot.title || bot.display_name || bot.name}
-      </span>
-      <Button aria-label={b.bot.editTitle} onClick={() => {
+    <>
+      <SidebarAccountMenu collapsed={collapsed} onEditAgent={bot ? () => {
         void ensureBotMetadata(bot)
-          .then(() => setOpen(true))
+          .then(() => setEditing(botSelectionKey(bot)))
           .catch(error => host.notifyError?.(error, b.bot.loadFailed))
-      }} size="icon-xs" variant="ghost">
-        <Codicon name="edit" />
-      </Button>
-      {open && <EditProfileDialog bot={bot} onClose={() => {
-        setOpen(false)
+      } : undefined} />
+      {bot && editing === botSelectionKey(bot) && <EditProfileDialog bot={bot} onClose={() => {
+        setEditing(undefined)
         onClose()
       }} open />}
-    </div>
+    </>
   )
 }

@@ -452,7 +452,7 @@ export default {
     ctx.register({
       id: 'main-agent-profile',
       area: SIDEBAR_AGENT_PROFILE_AREA,
-      render: () => <MainAgentProfile />
+      data: { Account: MainAgentProfile }
     })
     // Sessions sidebar: each gateway/profile group gets the profile's Screen portal
     // above its sessions, so the bot's computer is reachable from either mode.
