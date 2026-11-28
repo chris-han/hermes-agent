@@ -1,5 +1,5 @@
 import { paletteToggle } from '@/app/command-palette/contrib'
-import { isPaneVisible, togglePaneVisible } from '@/components/pane-shell/tree/store'
+import { isPaneVisible, restoreTreePane, togglePaneVisible } from '@/components/pane-shell/tree/store'
 import { Terminal } from '@/lib/icons'
 import { isFocusWithin } from '@/lib/keybinds/combo'
 import { trackArea } from '@/store/desktop-metrics'
@@ -51,6 +51,12 @@ function scheduleFocusAttempt(attempts: number): void {
  * User toggle of the terminal pane. The reveal direction claims keyboard
  * focus; the hide direction does not.
  */
+export function revealTerminalPane(): void {
+  restoreTreePane('terminal')
+  revealAsimovPaneOnNarrow('terminal')
+  focusRevealedTerminal()
+}
+
 export function toggleTerminalPane(): void {
   const revealed = !isPaneVisible('terminal')
 

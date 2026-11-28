@@ -555,6 +555,8 @@ registry.subscribeArea(WORKSPACE_PAGE_HEADER_AREA, syncWorkspaceTitle)
 registerLayoutResetHandler(() => {
   if (usesAsimovPaneLayout()) {
     setTerminalTakeover(false)
+    setFileBrowserOpen(false)
+    $reviewOpen.set(false)
   }
 
   stackSessionTilesIntoMain()

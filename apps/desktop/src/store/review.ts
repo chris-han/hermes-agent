@@ -2,7 +2,7 @@ import { atom, computed } from 'nanostores'
 
 import { SIDEBAR_COLLAPSE_MEDIA_QUERY } from '@/app/layout-constants'
 import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
-import { isPaneVisible, revealTreePane } from '@/components/pane-shell/tree/store'
+import { closeTreePane, isPaneVisible, revealTreePane, usesAsimovPaneLayout } from '@/components/pane-shell/tree/store'
 import type { HermesReviewFile, HermesReviewScope, HermesReviewShipInfo } from '@/global'
 import { matchesQuery } from '@/hooks/use-media-query'
 import { desktopGit } from '@/lib/desktop-git'
@@ -13,6 +13,7 @@ import { modeBound } from '@/store/interface-mode'
 
 import { refreshRepoStatus, repoStatusForCwd } from './coding-status'
 import { noteAreaClosed, recordFeatureUse } from './desktop-metrics'
+import { revealAsimovPaneOnNarrow } from './layout'
 import { stampSessionPrBranch } from './pull-requests'
 import { $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
 import { $sessionStates } from './session-states'
@@ -390,6 +391,16 @@ export function closeReview(): void {
 }
 
 export function toggleReview(scopeCwd: null | string = null, scopeTarget = 'main'): void {
+  if (usesAsimovPaneLayout()) {
+    if (isPaneVisible(REVIEW_PANE_ID)) {
+      closeTreePane(REVIEW_PANE_ID)
+    } else {
+      revealReview(scopeCwd, scopeTarget)
+    }
+
+    return
+  }
+
   // Narrow width: the pane is a collapsed overlay (like the sidebar under ⌘B).
   // Make sure its data is loaded, then slide it in/out via the forced-reveal pin
   // — never the docked open state, which a 0px track would render invisibly.
@@ -437,6 +448,13 @@ export function revealReview(scopeCwd: null | string = null, scopeTarget = 'main
     // originating composer target alongside the cwd for the agent-ship action.
     $reviewScopeCwd.set(scopeCwd?.trim() || null)
     $reviewScopeTarget.set(target)
+  }
+
+  if (usesAsimovPaneLayout()) {
+    revealTreePane(REVIEW_PANE_ID)
+    revealAsimovPaneOnNarrow(REVIEW_PANE_ID)
+
+    return
   }
 
   if (matchesQuery(SIDEBAR_COLLAPSE_MEDIA_QUERY)) {

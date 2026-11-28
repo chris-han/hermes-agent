@@ -14,7 +14,7 @@ import { asLayoutIntent, type Tiered } from '@/store/interface-mode'
 
 import { allPaneIds, findGroupOfPane, isLayoutNode, type LayoutNode } from './model'
 import { stripPresetLivePanes, stripPresetResting } from './preset-tree'
-import { $dismissedPanes, $hiddenTreePanes, $layoutTree, applyTree, markActivePreset } from './store'
+import { $dismissedPanes, $hiddenTreePanes, $layoutTree, applyTree, asimovDefaultLayout, markActivePreset, resetLayoutTree } from './store'
 
 export const LAYOUTS_AREA = 'layouts'
 
@@ -216,7 +216,17 @@ export const isUserPreset = (id: string) => id in userPresets
  *  or handed straight to this function before a reload healed the store — must
  *  not be able to remount a baked-in session (#94260). `applyTree` adopts the
  *  tiles open right now, so the user's tabs stay where they are. */
+export function resolveLayoutPresetTree(id: string, tree: LayoutNode): LayoutNode {
+  return (id === 'default' && asimovDefaultLayout()) || tree
+}
+
 export function applyLayoutPreset(id: string, tree: LayoutNode) {
+  if (id === 'default' && asimovDefaultLayout()) {
+    asLayoutIntent(resetLayoutTree)
+
+    return
+  }
+
   const geometry = stripPresetLivePanes(structuredClone(tree))
 
   if (!geometry) {

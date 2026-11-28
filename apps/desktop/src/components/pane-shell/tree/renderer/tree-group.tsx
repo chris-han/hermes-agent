@@ -66,6 +66,7 @@ import {
   $treePaneEpochs,
   activateTreePane,
   asimovPaneSide,
+  asimovWorkTabOrder,
   closeAllTreeTabs,
   closeOtherTreeTabs,
   closeTabPane,
@@ -74,6 +75,7 @@ import {
   hideOnlyZoneTabs,
   hostsSessionDropTarget,
   isCollapsePane,
+  isDefaultAsimovWorkGroup,
   isSessionStripPane,
   NEW_SESSION_DRAG,
   noteActiveTreeGroup,
@@ -95,7 +97,7 @@ import {
   toggleTabSelected
 } from '../tab-selection'
 
-import { AsimovWorkTab, asimovWorkTabOrder } from './asimov-work-tabs'
+import { AsimovWorkMenu } from './asimov-work-tabs'
 import { startPaneDrag } from './drag-session'
 import { KeepAlivePaneSlot, useStablePaneHosts } from './keep-alive-panes'
 import { PaneBody } from './pane-body'
@@ -332,7 +334,9 @@ export function TreeGroup({
   const paneShown = (id: string) =>
     Boolean(paneFor(id)) && (revealsHidden || !hiddenPanes.has(id)) && !(narrow && !collapsedSessions && paneChrome(paneFor(id)).collapsible)
 
-  const shown = node.panes.filter(paneShown)
+  const contextualGroup = asimov && isDefaultAsimovWorkGroup(node)
+  const visiblePanes = node.panes.filter(paneShown)
+  const shown = contextualGroup ? asimovWorkTabOrder(visiblePanes) : visiblePanes
   const memoryKey = workspaceScopeKey(workspaceMode, workspaceOwnerKey)
 
   const activeId = shown.includes(node.active)
@@ -340,7 +344,7 @@ export function TreeGroup({
     : (resolveRememberedActivePane(memoryKey, shown) ?? shown[0] ?? '')
 
   const asimovRightCard = asimov && asimovPaneSide(activeId) === 'right'
-  const asimovWorkStrip = asimovRightCard && node.panes.includes('files') && !node.minimized
+  const asimovWorkStrip = asimovRightCard && contextualGroup && !node.minimized
   const active = paneFor(activeId)
   const isEmpty = shown.length === 0
   const sidebarGroup = !node.panes.some(id => id === 'workspace' || paneChrome(paneFor(id)).placement === 'main')
@@ -363,7 +367,7 @@ export function TreeGroup({
       ? { label: t.zones.newSessionTab, onSelect: newSessionTabAction }
       : null) ??
     shown.map(ownNewTab).find(Boolean) ??
-    (asimovWorkStrip ? { label: t.zones.newTab, onSelect: newBrowserTab } : null)
+    (asimovWorkStrip ? { label: t.zones.newTab, onSelect: () => newBrowserTab() } : null)
 
   useEffect(() => {
     if (activeId) {
@@ -563,11 +567,30 @@ export function TreeGroup({
     targetPane
   }
 
+  const addTab = newTab && !node.minimized && !collapsedSessions && (
+    <span
+      className="flex shrink-0 items-center [-webkit-app-region:no-drag]"
+      // The action docks into the FOCUSED chat zone; clicking a
+      // background strip's "+" must make THAT zone the focused one
+      // first, or the tab opens in whichever zone was last clicked.
+      // (pointerdown's own focus tracking would land after the click
+      // handler reads the anchor.)
+      onPointerDownCapture={() => noteActiveTreeGroup(node.id)}
+    >
+      <PaneStripGlyph
+        icon={<Codicon name="add" size="0.8125rem" />}
+        label={newTab.label}
+        onSelect={newTab.onSelect}
+      />
+    </span>
+  )
+
   return (
     <div
       className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--ui-editor-surface-background)"
-      data-asimov-rail-stack={asimov && activeId === 'review' || undefined}
+      data-asimov-rail-stack={asimov && activeId === 'review' && !asimovWorkStrip || undefined}
       data-asimov-sessions-rail={collapsedSessions ? sidebarSide() : undefined}
+      data-asimov-work-card={asimovWorkStrip || undefined}
       data-compact-sessions-header={integratedSessionsHeader || undefined}
       data-tree-group={node.id}
       data-window-top={topEdge || undefined}
@@ -686,7 +709,7 @@ export function TreeGroup({
                 // data-zone-tabstrip: a drop over here STACKS (drag-session reads it).
                 data-sessions-rail-tabs={asimovSessionsHeader && !collapsedSessions || undefined}
                 data-zone-tabstrip={node.id}
-                leading={collapsedSessions && sessionsFold}
+                leading={asimovWorkStrip ? <AsimovWorkMenu panes={shown} /> : collapsedSessions && sessionsFold}
                 listRef={tabsRef}
                 onPointerDown={event => {
                   // Native titlebar gaps move the window; tabs keep their own drag.
@@ -730,16 +753,13 @@ export function TreeGroup({
                         <Codicon name={node.minimized ? 'chevron-up' : 'chevron-down'} size="0.75rem" />
                       </button>
                     )}
+                    {asimovWorkStrip && addTab}
                     <StripDropCaret groupId={node.id} stripRef={stripRef} />
                   </>
                 }
                 vertical={collapsedSessions}
               >
-                {(asimovWorkStrip ? asimovWorkTabOrder(shown) : shown).map(paneId => {
-                  if (!shown.includes(paneId)) {
-                    return <AsimovWorkTab id={paneId} key={paneId} />
-                  }
-
+                {shown.map(paneId => {
                   const index = shown.indexOf(paneId)
                   const isActive = paneId === activeId && (collapsedSessions || !node.minimized)
                   const chrome = paneChrome(paneFor(paneId))
@@ -916,29 +936,7 @@ export function TreeGroup({
                   return <Fragment key={paneId}>{chrome.tabWrap ? chrome.tabWrap(tab) : tab}</Fragment>
                 })}
 
-                {/* Plain "+" after the last tab — it mints another tab of the kind
-                you are LOOKING AT, so a Browser strip makes another Browser
-                and a chat strip makes another session (mirrors ⌘T, via the
-                app-registered action). The pointerdown focuses this zone
-                first, so the tab lands in THIS strip. Hidden when the active
-                pane is one of a kind and the zone holds no session tabs. */}
-                {newTab && !node.minimized && !collapsedSessions && (
-                  <span
-                    className="flex shrink-0 items-center [-webkit-app-region:no-drag]"
-                    // The action docks into the FOCUSED chat zone; clicking a
-                    // background strip's "+" must make THAT zone the focused one
-                    // first, or the tab opens in whichever zone was last clicked.
-                    // (pointerdown's own focus tracking would land after the click
-                    // handler reads the anchor.)
-                    onPointerDownCapture={() => noteActiveTreeGroup(node.id)}
-                  >
-                    <PaneStripGlyph
-                      icon={<Codicon name="add" size="0.8125rem" />}
-                      label={newTab.label}
-                      onSelect={newTab.onSelect}
-                    />
-                  </span>
-                )}
+                {!asimovWorkStrip && addTab}
               </PaneTabStrip>
             </ZoneMenu>
           ) : null}

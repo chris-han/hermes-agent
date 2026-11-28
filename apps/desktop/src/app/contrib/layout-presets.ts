@@ -43,7 +43,7 @@ export const ASIMOV_DEFAULT_TREE = split(
   [
     group(['sessions'], { id: 'grp-sessions' }),
     group(['workspace'], { id: 'grp-main' }),
-    group(['files', 'review'], { active: 'files', id: 'grp-files' })
+    group(['files', 'review'], { id: 'grp-files', tabStrip: 'always' })
   ],
   [1, 3.4, 1.25],
   'spl-root'

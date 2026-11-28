@@ -32,10 +32,10 @@ import { NO_PANE_GROUP } from '../../pane-visibility'
 import { allPaneIds, findGroupOfPane, type LayoutNode } from '../model'
 import {
   $collapsedTreeSides, $hiddenTreePanes, $layoutTree, $narrowPaneReveal, $narrowViewport,
-  activateTreePane, asimovPaneSide, setNarrowPaneReveal as setReveal
+  activateTreePane, asimovPaneSide, asimovWorkTabOrder, closeTabPane, isDefaultAsimovWorkGroup, setNarrowPaneReveal as setReveal
 } from '../store'
 
-import { AsimovWorkTab, asimovWorkTabOrder } from './asimov-work-tabs'
+import { AsimovWorkMenu } from './asimov-work-tabs'
 import { KeepAlivePaneSlot, useStablePaneHosts } from './keep-alive-panes'
 import { fixedTrackSize, paneChrome, type TrackContext } from './track-model'
 
@@ -212,7 +212,7 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
     return shown.length > 0 ? shown : [revealed]
   })()
 
-  const asimovWorkStrip = Boolean(inspectorGroup && revealed && inspectorGroup.panes.includes(revealed.id) &&
+  const asimovWorkStrip = Boolean(isDefaultAsimovWorkGroup(inspectorGroup) && inspectorGroup && revealed && inspectorGroup.panes.includes(revealed.id) &&
     asimovPaneSide(revealed.id) === 'right')
 
   const zonePaneIds = zonePanes.map(pane => pane.id)
@@ -259,14 +259,17 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
               : 'right-0 border-l border-(--ui-stroke-secondary)',
             // Align the overlay's fold cell with the docked rail's outer inset and frame.
             asimovSessionsOverlay && (sideOf(revealed) === 'left' ? 'left-2 border-l' : 'right-2 border-r'),
-            asimovSessionsOverlay && 'top-2 bottom-0 border-t border-(--ui-stroke-secondary)'
+            asimovSessionsOverlay && 'top-2 bottom-0 border-t border-(--ui-stroke-secondary)',
+            asimovWorkStrip && 'top-2 right-2 bottom-0 border border-(--ui-stroke-secondary) rounded-(--dt-radius-panel) shadow-none'
           )}
           data-asimov-sessions-overlay={asimovSessionsOverlay || undefined}
+          data-asimov-work-card={asimovWorkStrip || undefined}
           // Floats OVER the layout, so under glass its surface must mask the
           // panes beneath it — a see-through overlay reads as text bleeding
           // through text. Contract: `[data-glass-opaque]` in styles.css.
           data-glass-opaque=""
           data-narrow-overlay={revealed.id}
+          data-zone-header={asimovWorkStrip || undefined}
           onMouseLeave={onMouseLeave}
           ref={overlayRef}
           // Match the pane's docked width (sessions ~237px, files its rail
@@ -305,7 +308,10 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
           {(zonePanes.length > 1 || asimovWorkStrip || asimovSessionsOverlay) && (
             <PaneTabStrip
               data-sessions-rail-tabs={hasSessions || undefined}
-              trailing={globalHeader && hasSessions && (
+              leading={asimovWorkStrip && <AsimovWorkMenu panes={zonePaneIds} />}
+              trailing={asimovWorkStrip ? (
+                <PaneStripGlyph icon={<Codicon name="add" size="0.8125rem" />} label={t.zones.newTab} onSelect={() => newBrowserTab()} />
+              ) : globalHeader && hasSessions && (
                 <div className="grid size-9 shrink-0 place-items-center">
                   <PaneStripGlyph
                   expanded
@@ -325,7 +331,7 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
                 const pane = zonePanes.find(candidate => candidate.id === id)
 
                 if (!pane) {
-                  return <AsimovWorkTab id={id} key={id} />
+                  return null
                 }
 
                 const select = () => {
@@ -346,6 +352,7 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
                     aria-selected={pane.id === revealed.id}
                     data-narrow-overlay-tab={pane.id}
                     key={pane.id}
+                    onClose={asimovWorkStrip ? () => closeTabPane(pane.id) : undefined}
                     onKeyDown={event => {
                       if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
                         event.preventDefault()
@@ -365,9 +372,6 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
                   </PaneTab>
                 )
               })}
-              {asimovWorkStrip && (
-                <PaneStripGlyph icon={<Codicon name="add" size="0.8125rem" />} label={t.zones.newTab} onSelect={newBrowserTab} />
-              )}
             </PaneTabStrip>
           )}
           {stableHosts && paneChrome(revealed).lifecycleKeepAlive ? (

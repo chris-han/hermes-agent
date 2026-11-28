@@ -6,23 +6,27 @@ import { ChevronDown } from '@/lib/icons'
 
 /** Desktop adapter of the Workspace AsimovIconMenu using the native Radix menu. */
 export function AsimovIconMenu({
+  align = 'end',
   children,
+  compact = false,
   icon,
   label
 }: {
+  align?: 'start' | 'end'
   children: ReactNode
+  compact?: boolean
   icon: ReactNode
   label: string
 }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button aria-label={label} className="asimov-native-select h-6 shrink-0" size="xs" title={label} variant="ghost">
+        <Button aria-label={label} className={compact ? "size-6 shrink-0 p-0" : "asimov-native-select h-6 shrink-0"} size="xs" title={label} variant="ghost">
           {icon}
-          <ChevronDown aria-hidden className="size-2.5 opacity-60" />
+          {!compact && <ChevronDown aria-hidden className="size-2.5 opacity-60" />}
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" sideOffset={0}>
+      <DropdownMenuContent align={align} sideOffset={0}>
         {children}
       </DropdownMenuContent>
     </DropdownMenu>

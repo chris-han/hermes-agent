@@ -16,9 +16,14 @@ import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $activeTreeGroup,
   $collapsedTreeSides,
+  $hiddenTreePanes,
   $layoutTree,
+  $narrowPaneReveal,
+  activateTreePane,
   closeTabPane,
+  defaultAsimovWorkGroup,
   revealTreePane,
+  setNarrowPaneReveal,
   treePanesWithPrefix,
   treeSideOfPane,
   usesAsimovPaneLayout
@@ -261,7 +266,13 @@ export function watchPreviewTiles(): void {
   // un-minimize, un-hide, activate in its zone. Both stores, because re-opening
   // the already-active tab changes only `$previewTabs` (fresh tab object), while
   // switching tabs changes only the active id.
+  let seedingBrowser = false
+
   const reveal = () => {
+    if (seedingBrowser) {
+      return
+    }
+
     const tabId = $rightRailActiveTabId.get()
 
     if (tabId && targetFor(tabId)) {
@@ -331,6 +342,65 @@ export function watchPreviewTiles(): void {
     }
   }
 
+  // Default has a real, session-scoped Browser even on first run or when its
+  // last URL tab closes. Let the contribution mirror settle before inspecting it.
+  let browserCheckQueued = false
+
+  const ensureBrowser = () => {
+    if (browserCheckQueued) {
+      return
+    }
+
+    browserCheckQueued = true
+    queueMicrotask(() => {
+      browserCheckQueued = false
+      const tree = $layoutTree.get()
+      const work = tree && defaultAsimovWorkGroup(tree)
+
+      if (!work) {
+        return
+      }
+
+      const browsers = $dockedVisiblePreviewTabs.get().filter(tab => tab.target.kind === 'url')
+
+      if (browsers.length === 0) {
+        seedingBrowser = true
+
+        try {
+          newBrowserTab({ background: true })
+        } finally {
+          seedingBrowser = false
+        }
+
+        return
+      }
+
+      const docked = browsers.filter(tab => work.panes.includes(previewPaneId(tab.id)))
+      const browser = docked.find(tab => tab.id === $rightRailActiveTabId.get()) ?? docked[0]
+
+      if (!browser) {
+        return
+      }
+
+      const paneId = previewPaneId(browser.id)
+
+      if (!work.panes.includes(work.active) || $hiddenTreePanes.get().has(work.active)) {
+        activateTreePane(work.id, paneId)
+      }
+
+      const overlay = $narrowPaneReveal.get()
+
+      if (overlay?.id.startsWith(`${PREVIEW_TILE_PREFIX}:url:`) &&
+        !treePanesWithPrefix(`${PREVIEW_TILE_PREFIX}:`).includes(overlay.id)) {
+        setNarrowPaneReveal({ ...overlay, id: paneId })
+      }
+    })
+  }
+
+  $dockedVisiblePreviewTabs.listen(ensureBrowser)
+  $layoutTree.listen(ensureBrowser)
+  ensureBrowser()
+
   $layoutTree.listen(follow)
   $activeTreeGroup.listen(follow)
 }
@@ -380,7 +450,7 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   tabTitle: tabId => (targetFor(tabId)?.kind === 'url' ? <BrowserTabLabel tabId={tabId} /> : undefined),
   // A Browser is a vessel, so there can be more of it — a file peek is one of
   // a kind and leaves the strip's "+" to whatever else the zone holds.
-  newTab: tabId => (targetFor(tabId)?.kind === 'url' ? newBrowserTab : undefined),
+  newTab: tabId => (targetFor(tabId)?.kind === 'url' ? () => newBrowserTab() : undefined),
   // Pin/unpin rides the zone tab menu for every preview tab: pinned tabs are
   // the explicit cross-session workspace, everything else belongs to the
   // session that opened it (#73890).

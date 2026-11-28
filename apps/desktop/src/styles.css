@@ -1041,7 +1041,7 @@ body:has([data-collapsed-sessions-rail]) [data-titlebar-cluster='left'] [data-to
 /* A pane's self-naming label ("REVIEW" atop the review pane) is redundant
    when its zone header is showing a tab with the same name — hide it there.
    Headerless zones (and the pane used outside the tree) keep the label. */
-[data-tree-group][data-zone-header] [data-pane-self-label] {
+:is([data-tree-group], [data-asimov-work-card])[data-zone-header] [data-pane-self-label] {
   display: none;
 }
 
@@ -4496,6 +4496,14 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 /* Review presents its file list and selected diff as peer cards. */
 [data-asimov-layout='true'] [data-tree-group][data-asimov-rail-stack]:not([data-pane-host]) {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+/* Git Review's list and diff share the contextual card boundary. Standalone
+   review panes still own their separate rail cards. */
+[data-asimov-work-card='true'] [data-asimov-inspector-card='true'] {
   border: 0;
   border-radius: 0;
   background: transparent;

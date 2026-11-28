@@ -121,3 +121,60 @@ describe('user layout presets stay geometry-only (#94260)', () => {
     expect(window.localStorage.getItem(USER_KEY)).toBe('{}')
   })
 })
+
+describe('Asimov Default layout', () => {
+  it('uses the same three lanes for the preset preview, Apply and Reset', async () => {
+    const { ASIMOV_DEFAULT_TREE, BASIC_TREE, DEFAULT_TREE } = await import('@/app/contrib/layout-presets')
+    const { applyLayoutPreset, resolveLayoutPresetTree } = await import('./presets')
+    const { $layoutTree, declareDefaultTree, resetLayoutTree } = await import('./store')
+
+    document.documentElement.dataset.hermesDesign = 'asimov'
+
+    try {
+      declareDefaultTree(DEFAULT_TREE, BASIC_TREE, ASIMOV_DEFAULT_TREE)
+      expect(resolveLayoutPresetTree('default', DEFAULT_TREE)).toBe(ASIMOV_DEFAULT_TREE)
+      expect(resolveLayoutPresetTree('basic', BASIC_TREE)).toBe(BASIC_TREE)
+
+      applyLayoutPreset('default', DEFAULT_TREE)
+      expect($layoutTree.get()).toEqual(ASIMOV_DEFAULT_TREE)
+      resetLayoutTree()
+      expect($layoutTree.get()).toEqual(ASIMOV_DEFAULT_TREE)
+    } finally {
+      delete document.documentElement.dataset.hermesDesign
+    }
+
+    expect(resolveLayoutPresetTree('default', DEFAULT_TREE)).toBe(DEFAULT_TREE)
+  })
+
+  it('replaces the slot without removing tools or Browser panes from the tree', async () => {
+    const { ASIMOV_DEFAULT_TREE, BASIC_TREE, DEFAULT_TREE } = await import('@/app/contrib/layout-presets')
+    const { $hiddenTreePanes, $layoutTree, closeTreePane, declareDefaultTree, revealTreePane } = await import('./store')
+    const { findGroupOfPane } = await import('./model')
+    const browser = 'preview-tile:url:default-browser'
+    const right = group(['files', 'review', 'terminal', browser], { id: 'grp-files', active: browser })
+
+    document.documentElement.dataset.hermesDesign = 'asimov'
+
+    try {
+      declareDefaultTree(DEFAULT_TREE, BASIC_TREE, ASIMOV_DEFAULT_TREE)
+      $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), right]))
+      $hiddenTreePanes.set(new Set(['files', 'review', 'terminal']))
+
+      for (const [tool, hidden] of [
+        ['files', ['review', 'terminal']],
+        ['terminal', ['files', 'review']],
+        ['review', ['files', 'terminal']]
+      ] as const) {
+        revealTreePane(tool)
+        expect($hiddenTreePanes.get()).toEqual(new Set(hidden))
+        expect(findGroupOfPane($layoutTree.get()!, tool)?.active).toBe(tool)
+      }
+
+      closeTreePane('review')
+      expect($hiddenTreePanes.get()).toEqual(new Set(['files', 'review', 'terminal']))
+      expect(findGroupOfPane($layoutTree.get()!, browser)?.panes).toEqual(right.panes)
+    } finally {
+      delete document.documentElement.dataset.hermesDesign
+    }
+  })
+})

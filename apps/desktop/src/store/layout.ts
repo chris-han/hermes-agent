@@ -10,6 +10,7 @@ import {
   $narrowPaneReveal,
   $narrowViewport,
   asimovPaneSide,
+  isDefaultAsimovWorkGroup,
   isPaneVisible,
   layoutHasRootSide,
   paneRootSide,
@@ -766,6 +767,15 @@ export function toggleAsimovRightLane() {
 }
 
 export function toggleRightSide() {
+  const asimovTrack = usesAsimovPaneLayout() ? asimovRightTrack() : null
+
+  if (asimovTrack?.type === 'group' && isDefaultAsimovWorkGroup(asimovTrack)) {
+    toggleAsimovRightLane()
+
+    return
+  }
+
+
   if (revealNarrowPane(FILE_BROWSER_PANE_ID, 'toggle')) {
     return
   }

@@ -59,15 +59,33 @@ const defaultTrees: Record<InterfaceMode, LayoutNode | null> = { advanced: null,
 let asimovDefaultTree: LayoutNode | undefined
 let asimovDefaultInitialized = modeLayout.has(LAYOUT_KEYS.tree)
 
-function defaultAsimovWorkGroup(tree: LayoutNode) {
+export const ASIMOV_WORK_TOOLS = ['files', 'terminal', 'review'] as const
+
+export function asimovDefaultLayout() {
+  return usesAsimovPaneLayout() ? asimovDefaultTree : undefined
+}
+
+export function defaultAsimovWorkGroup(tree: LayoutNode) {
   if (!usesAsimovPaneLayout() || !asimovDefaultTree) {
     return null
   }
 
   const candidate = findGroupOfPane(tree, 'files')
 
-  return candidate?.id === 'grp-files' && candidate.panes.includes('review') &&
-    !candidate.panes.includes('workspace') ? candidate : null
+  return isDefaultAsimovWorkGroup(candidate) ? candidate : null
+}
+
+export function isDefaultAsimovWorkGroup(candidate: { id: string; panes: readonly string[] } | null) {
+  return Boolean(candidate?.id === 'grp-files' && candidate.panes.includes('review') &&
+    !candidate.panes.includes('workspace'))
+}
+
+export function isAsimovWorkTool(id: string): id is (typeof ASIMOV_WORK_TOOLS)[number] {
+  return ASIMOV_WORK_TOOLS.some(tool => tool === id)
+}
+
+export function asimovWorkTabOrder(shown: readonly string[]) {
+  return [...shown.filter(isAsimovWorkTool), ...shown.filter(id => !isAsimovWorkTool(id))]
 }
 
 function persist(tree: LayoutNode | null) {
@@ -156,6 +174,17 @@ export function setTreePaneHidden(paneId: string, hidden: boolean) {
 
   if (!next) {
     return
+  }
+
+  const tree = $layoutTree.get()
+  const work = tree && defaultAsimovWorkGroup(tree)
+
+  if (!hidden && work?.panes.includes(paneId) && isAsimovWorkTool(paneId)) {
+    for (const tool of ASIMOV_WORK_TOOLS) {
+      if (tool !== paneId && work.panes.includes(tool)) {
+        next.add(tool)
+      }
+    }
   }
 
   $hiddenTreePanes.set(next)
@@ -687,6 +716,13 @@ export function closeFocusedSessionTab(): boolean {
  *  removePane fronts whichever neighbour filled the gap (#79002). */
 export function closeToolPane(paneId: string) {
   const group = paneGroup(paneId)
+
+  if (group && isAsimovWorkTool(paneId) && isDefaultAsimovWorkGroup(group) && usesAsimovPaneLayout()) {
+    closeTreePane(paneId)
+
+    return
+  }
+
   const handoff = group?.active === paneId ? chatZoneHandoff(group, paneId) : null
 
   if (group && handoff) {
@@ -832,12 +868,12 @@ export const $newSessionTabAction = atom<(() => void) | null>(null)
  * the raw array made ⌘2 land on what the strip called tab 1 after a hidden
  * pane sat earlier in the list (classic after-⌘W-shift offset).
  */
-export function shownPanesInGroup(group: { panes: readonly string[] }): string[] {
+export function shownPanesInGroup(group: GroupNode): string[] {
   const hidden = $hiddenTreePanes.get()
   const registered = registry.getArea('panes')
   const paneFor = (id: string) => registered.find(c => c.id === id)
 
-  return group.panes.filter(id => {
+  const shown = group.panes.filter(id => {
     const pane = paneFor(id)
 
     if (!pane) {
@@ -860,6 +896,8 @@ export function shownPanesInGroup(group: { panes: readonly string[] }): string[]
 
     return true
   })
+
+  return usesAsimovPaneLayout() && isDefaultAsimovWorkGroup(group) ? asimovWorkTabOrder(shown) : shown
 }
 
 /** Is this zone showing a tab strip right now? The store's adapter over the
@@ -1042,6 +1080,24 @@ export function dismissTreePane(paneId: string) {
 }
 
 export function closeTreePane(paneId: string) {
+  const tree = $layoutTree.get()
+  const work = tree && defaultAsimovWorkGroup(tree)
+
+  if (work?.panes.includes(paneId) && isAsimovWorkTool(paneId)) {
+    setTreePaneHidden(paneId, true)
+    const browser = shownPanesInGroup(work).find(id => id.startsWith('preview-tile:url:'))
+
+    if (browser && work.active === paneId) {
+      activateTreePane(work.id, browser)
+
+      if ($narrowPaneReveal.get()?.id === paneId) {
+        setNarrowPaneReveal({ id: browser, pinned: true })
+      }
+    }
+
+    return
+  }
+
   const closer = paneClosers[paneId]
 
   if (closer) {
@@ -1433,7 +1489,7 @@ export function declareDefaultTree(tree: LayoutNode, simpleTree: LayoutNode = tr
   asimovDefaultTree = asimovTree
   defaultTrees.advanced = tree
   defaultTrees.simple = simpleTree
-  const defaultTree = defaultTrees[modeLayout.mode]!
+  const defaultTree = asimovDefaultLayout() ?? defaultTrees[modeLayout.mode]!
   const current = $layoutTree.get()
 
   if (!current) {
@@ -1715,10 +1771,13 @@ export function constrainAsimovLayout() {
     return
   }
 
-  if (!asimovDefaultInitialized && asimovDefaultTree) {
+  const legacyDefault = $activePresetId.get() === 'default' && Boolean(findGroup(tree, 'grp-terminal')) &&
+    Boolean(findGroup(tree, 'grp-review'))
+
+  if ((!asimovDefaultInitialized || legacyDefault) && asimovDefaultTree) {
     asimovDefaultInitialized = true
 
-    if ($activePresetId.get() !== 'custom') {
+    if ($activePresetId.get() === 'default' || $activePresetId.get() === 'sidebar-left') {
       resetLayoutTree()
 
       return
@@ -2039,9 +2098,6 @@ export function setPaneCollapsed(paneId: string, collapsed: boolean) {
 
       setTreePaneHidden(paneId, true)
 
-      if (group.active === paneId && shownPanesInGroup(group).length === 0) {
-        revealTreePane('files')
-      }
     } else {
       revealTreePane(paneId)
     }
@@ -2354,7 +2410,8 @@ export function presetSplitWeights(splitId: string, length: number): number[] | 
   const presets = [...registry.getArea('layouts')].sort((a, b) => Number(b.id === activeId) - Number(a.id === activeId))
 
   for (const preset of presets) {
-    const weights = preset.data && isLayoutNode(preset.data) ? findSplitWeights(preset.data, splitId) : null
+    const tree = (preset.id === 'default' && asimovDefaultLayout()) || preset.data
+    const weights = isLayoutNode(tree) ? findSplitWeights(tree, splitId) : null
 
     if (weights && weights.length === length) {
       return [...weights]
@@ -2385,7 +2442,16 @@ export function resetLayoutTree() {
   const asimovDefault = usesAsimovPaneLayout() ? asimovDefaultTree : undefined
 
   $layoutTree.set(asimovDefault ?? defaultTrees[modeLayout.mode])
-  markActivePreset(modeLayout.mode === 'simple' ? 'sidebar-left' : 'default')
+  markActivePreset(!asimovDefault && modeLayout.mode === 'simple' ? 'sidebar-left' : 'default')
+
+  if (asimovDefault) {
+    setNarrowPaneReveal(null)
+
+    for (const tool of ASIMOV_WORK_TOOLS) {
+      setTreePaneHidden(tool, true)
+    }
+  }
+
   // Owners PRE-PLACE their panes into the fresh default (session tiles stack
   // into main as tabs) FIRST, so generic adoption sees them already in-tree
   // and never scatters them to their old edges.
@@ -2400,6 +2466,10 @@ export function resetLayoutTree() {
   for (const side of Object.keys(sideOpeners) as TreeSide[]) {
     if (asimovDefault) {
       setTreeSideCollapsed(side, false)
+
+      if (side === 'right') {
+        continue
+      }
     }
 
     sideOpeners[side]?.(true)

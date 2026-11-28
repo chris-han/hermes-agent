@@ -1,60 +1,40 @@
-import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
-import { PaneTab, PaneTabLabel } from '@/components/ui/pane-tab'
+import { revealTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
+import { AsimovIconMenu } from '@/components/asimov/asimov-icon-menu'
+import { Codicon } from '@/components/ui/codicon'
+import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
-import { setFileBrowserOpen } from '@/store/layout'
-import { openBrowserAddress } from '@/store/preview'
-import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
+import { revealAsimovPaneOnNarrow } from '@/store/layout'
 
-/** A tab can be opened from its strip even when its pane is closed or lazy. */
-export function asimovWorkTabOrder(shown: readonly string[]) {
-  const order = [...shown]
-  const browser = order.findIndex(id => id.startsWith(`${PREVIEW_TILE_PREFIX}:url:`))
+import { ASIMOV_WORK_TOOLS, closeTreePane, isAsimovWorkTool, restoreTreePane } from '../store'
 
-  if (!order.includes('terminal')) {
-    order.splice(browser < 0 ? order.length : browser, 0, 'open:terminal')
-  }
-
-  if (browser < 0) {
-    const terminal = order.findIndex(id => id === 'terminal' || id === 'open:terminal')
-    order.splice(terminal + 1, 0, 'open:browser')
-  }
-
-  if (!order.includes('files')) {
-    order.unshift('open:files')
-  }
-
-  return order
-}
-
-export function AsimovWorkTab({ id }: { id: string }) {
+export function AsimovWorkMenu({ panes }: { panes: readonly string[] }) {
   const { t } = useI18n()
-
-  const tab = {
-    'open:files': { id: 'files', label: t.sidebar.files, open: () => setFileBrowserOpen(true) },
-    'open:terminal': { id: 'terminal', label: t.sidebar.terminal, open: toggleTerminalPane },
-    'open:browser': { id: 'browser', label: 'Browser', open: openBrowserAddress }
-  }[id]
-
-  if (!tab) {
-    return null
-  }
+  const labels = { files: t.sidebar.files, terminal: t.sidebar.terminal, review: 'Git Review' }
+  const tool = panes.find(isAsimovWorkTool)
 
   return (
-    <PaneTab
-      aria-selected={false}
-      data-asimov-open-work-tab={tab.id}
-      onClick={tab.open}
-      onKeyDown={event => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault()
-          tab.open()
-        }
-      }}
-      onPointerDown={event => event.stopPropagation()}
-      role="tab"
-      tabIndex={0}
-    >
-      <PaneTabLabel>{tab.label}</PaneTabLabel>
-    </PaneTab>
+    <div className="shrink-0 self-center [-webkit-app-region:no-drag]" onPointerDown={event => event.stopPropagation()}>
+      <AsimovIconMenu align="start" compact icon={<Codicon name="menu" size="0.875rem" />} label="Contextual tools">
+        {ASIMOV_WORK_TOOLS.map(id => (
+          <DropdownMenuItem key={id} onSelect={() => {
+            if (id === 'terminal') {
+              revealTerminalPane()
+            } else {
+              restoreTreePane(id)
+              revealAsimovPaneOnNarrow(id)
+            }
+          }}>
+            {labels[id]}
+          </DropdownMenuItem>
+        ))}
+        <DropdownMenuItem disabled>Inspector · Unavailable in this preview</DropdownMenuItem>
+        {tool && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => closeTreePane(tool)}>Hide {labels[tool]}</DropdownMenuItem>
+          </>
+        )}
+      </AsimovIconMenu>
+    </div>
   )
 }

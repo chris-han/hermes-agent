@@ -1139,17 +1139,23 @@ export function switchBrowserInspector() {
 }
 
 /** Another Browser, always — the strip's "+". */
-export function newBrowserTab() {
+export function newBrowserTab({ background = false }: { background?: boolean } = {}) {
   const id = mintBrowserTabId()
 
-  recordFeatureUse('browser_pane')
+  if (!background) {
+    recordFeatureUse('browser_pane')
+  }
+
   $previewTabs.set([
     ...$previewTabs.get(),
     { id, pinned: false, sessionId: currentSessionId($focusedStoredSessionId.get()) ?? undefined, target: blankPage() }
   ])
-  noteExplicitPreviewOpen(id)
-  selectRightRailTab(id)
-  revealAsimovPaneOnNarrow(`${PREVIEW_TILE_PREFIX}:${id}`)
+
+  if (!background) {
+    noteExplicitPreviewOpen(id)
+    selectRightRailTab(id)
+    revealAsimovPaneOnNarrow(`${PREVIEW_TILE_PREFIX}:${id}`)
+  }
 }
 
 /** Pin or unpin a preview tab. Pinned tabs render in EVERY session — the

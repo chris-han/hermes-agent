@@ -36,6 +36,7 @@ import {
   layoutPresetResting,
   layoutPresetTier,
   LAYOUTS_AREA,
+  resolveLayoutPresetTree,
   saveCurrentLayoutAs
 } from '../presets'
 import { $activePresetId } from '../store'
@@ -90,7 +91,7 @@ function PickerSectionLabel({ children }: { children: ReactNode }) {
 function PresetCard({ preset }: { preset: Contribution }) {
   const { t } = useI18n()
   const activeId = useStore($activePresetId)
-  const tree = isLayoutNode(preset.data) ? preset.data : null
+  const tree = isLayoutNode(preset.data) ? resolveLayoutPresetTree(preset.id, preset.data) : null
 
   if (!tree) {
     return null
