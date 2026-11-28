@@ -55,6 +55,50 @@
   </head>
   <body>
     <div id="root" class="scrollbar-dt"></div>
+    <div id="startup-mark" aria-hidden="true" hidden
+      style="position:fixed;inset:0;place-content:center;pointer-events:none;text-align:center;font:600 0.64rem monospace;letter-spacing:0.4em;color:CanvasText">SEMANTIER</div>
+    <script data-startup-prepaint>
+      // This independent pre-paint adornment can run while the renderer modules
+      // load. The first React commit replaces it before the next paint.
+      if (!new URLSearchParams(location.search).has('win')) {
+        const root = document.getElementById('root')
+        const mark = document.getElementById('startup-mark')
+        const words = ['SĒMANTIKÓS', 'SÉMANTIQUE', 'SEMANTIER']
+        const glyphs = '/\\|-_=+<>~:*'
+        const wordMs = 1400
+        const tickMs = 45
+        let decodeTimer
+        const observer = new MutationObserver(() => {
+          if (!root.firstChild) return
+          clearTimeout(revealTimer)
+          clearInterval(decodeTimer)
+          observer.disconnect()
+          mark.remove()
+        })
+        observer.observe(root, { childList: true })
+
+        // The reveal threshold avoids a flash on fast starts. It controls
+        // only the mark and imposes no minimum display time once revealed.
+        const revealTimer = setTimeout(() => {
+          mark.hidden = false
+          mark.style.display = 'grid'
+          if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
+
+          const started = performance.now()
+          function decode() {
+            const elapsed = performance.now() - started
+            const phase = Math.min(Math.floor(elapsed / wordMs), words.length - 1)
+            const word = words[phase]
+            const resolved = 4 + Math.floor((elapsed - phase * wordMs) / (2 * tickMs))
+            mark.textContent = word.slice(0, resolved) + Array.from(word.slice(resolved), () =>
+              glyphs[Math.floor(Math.random() * glyphs.length)]).join('')
+            if (phase === words.length - 1 && resolved >= word.length) clearInterval(decodeTimer)
+          }
+          decode()
+          decodeTimer = setInterval(decode, tickMs)
+        }, 120)
+      }
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
