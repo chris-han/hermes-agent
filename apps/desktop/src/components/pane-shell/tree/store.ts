@@ -1657,7 +1657,34 @@ function commit(next: LayoutNode | null) {
 export function constrainAsimovLayout() {
   const tree = $layoutTree.get()
 
-  const constrained = tree && constrainWorkspaceLanes(tree)
+  if (!tree) {
+    return
+  }
+
+  let next = tree
+  const inspector = findGroupOfPane(tree, 'files')
+
+  if (inspector && !inspector.panes.includes('workspace')) {
+    // Recover Browser tabs automatically docked by an older layout.
+    // A deliberate native drag retains its existing placement.
+    for (const paneId of allPaneIds(tree)) {
+      if (!paneId.startsWith('preview-tile:url:') || $userPlacedPanes.get().has(paneId)) {
+        continue
+      }
+
+      const source = findGroupOfPane(next, paneId)
+
+      if (source && source.id !== inspector.id) {
+        const without = removePane(next, paneId)
+
+        if (without) {
+          next = insertAtGroup(without, inspector.id, paneId, 'center', undefined, isPaneVisible(paneId)) ?? next
+        }
+      }
+    }
+  }
+
+  const constrained = constrainWorkspaceLanes(next)
 
   if (constrained !== tree) {
     commit(constrained)

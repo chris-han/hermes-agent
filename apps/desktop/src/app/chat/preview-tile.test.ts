@@ -9,7 +9,7 @@ vi.mock('./right-rail/preview-console-store', () => ({
 }))
 
 import { findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
-import { $layoutTree, isPaneVisible, setTreePaneHidden } from '@/components/pane-shell/tree/store'
+import { $layoutTree, constrainAsimovLayout, isPaneVisible, setTreePaneHidden } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { $previewTabs, closeRightRail, closeRightRailTab, noteBrowserPage, openPreview } from '@/store/preview'
 
@@ -130,9 +130,18 @@ describe('preview tiles stack, not split (#93610)', () => {
       openPreview({ kind: 'url', label: 'Browser', source: 'https://example.com', url: 'https://example.com' })
       const browser = $previewTabs.get().find(tab => tab.target.kind === 'url')!
       const paneId = `preview-tile:${browser.id}`
-      const tree = $layoutTree.get()!
 
-      expect(findGroupOfPane(tree, paneId)?.id).toBe(findGroupOfPane(tree, 'files')?.id)
+      const assertStack = () => {
+        const tree = $layoutTree.get()!
+        expect(findGroupOfPane(tree, paneId)?.id).toBe(findGroupOfPane(tree, 'files')?.id)
+      }
+
+      assertStack()
+
+      // A restored V40 tree can still hold the Browser in its old extra zone.
+      $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), group(['files']), group([paneId])]))
+      constrainAsimovLayout()
+      assertStack()
       expect(isPaneVisible(paneId)).toBe(true)
       expect(isPaneVisible('files')).toBe(false)
 
