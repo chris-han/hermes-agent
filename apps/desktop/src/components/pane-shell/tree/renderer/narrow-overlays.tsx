@@ -20,6 +20,7 @@ import { useI18n } from '@/i18n'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
 import { triggerHaptic } from '@/lib/haptics'
 import { cn } from '@/lib/utils'
+import { sidebarSide } from '@/store/layout'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { $paneStates } from '@/store/panes'
 
@@ -159,7 +160,9 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
     return null
   }
 
-  const sideOf = (c: Contribution) => (paneChrome(c).placement === 'left' ? 'left' : 'right')
+  const sideOf = (c: Contribution) =>
+    globalHeader && c.id === 'sessions' ? sidebarSide() : paneChrome(c).placement === 'left' ? 'left' : 'right'
+
   const revealed = reveal ? collapsibles.find(p => p.id === reveal.id) : undefined
   const sides = [...new Set(collapsibles.map(sideOf))]
 
@@ -193,6 +196,7 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
 
   const hasSessions = zonePanes.some(pane => pane.id === 'sessions')
   const showSessionsHeader = hasSessions && !globalHeader
+  const sessions = globalHeader ? collapsibles.find(p => p.id === 'sessions') : undefined
   // The branded row must clear the fixed app controls even when the native
   // controls do not overlap the sidebar.
   const topInset = Math.max(wcOverlap ? wcOverlap.y + wcOverlap.height : 0, showSessionsHeader ? TITLEBAR_HEIGHT : 0)
@@ -214,6 +218,15 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
         />
       ))}
 
+      {sessions && !hasSessions && (
+        <div className={cn('absolute top-0 z-30 bg-(--ui-bg-sidebar)', sideOf(sessions) === 'left' ? 'left-0' : 'right-0')}>
+          <PaneStripGlyph
+            icon={<TitlebarIcon name="layout-sidebar-left" />}
+            label={t.titlebar.showSidebar}
+            onSelect={() => setReveal({ id: sessions.id, pinned: true })}
+          />
+        </div>
+      )}
       {revealed && (
         <div
           className={cn(
@@ -262,8 +275,17 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
           )}
           {/* Zone-mates share the overlay through the zone's own tab strip
               (SESSIONS | BOTS) — a lone pane keeps the stripless form. */}
-          {zonePanes.length > 1 && (
-            <PaneTabStrip data-sessions-rail-tabs={hasSessions || undefined}>
+          {(zonePanes.length > 1 || (globalHeader && hasSessions)) && (
+            <PaneTabStrip
+              data-sessions-rail-tabs={hasSessions || undefined}
+              trailing={globalHeader && hasSessions && (
+                <PaneStripGlyph
+                  icon={<TitlebarIcon name="layout-sidebar-left" />}
+                  label={t.titlebar.hideSidebar}
+                  onSelect={() => setReveal(null)}
+                />
+              )}
+            >
               {zonePanes.map(pane => (
                 <PaneTab
                   active={pane.id === revealed.id}

@@ -23,6 +23,12 @@
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect } from 'react'
 
+import { TitlebarIcon } from '@/app/shell/titlebar-icon'
+import { PaneStripGlyph } from '@/components/ui/pane-tab'
+import { useI18n } from '@/i18n'
+import { cn } from '@/lib/utils'
+import { $sidebarOpen, setSidebarOpen, sidebarSide } from '@/store/layout'
+
 import { useLayoutEditHotkey } from '../../edit-mode'
 import { publishWorkspaceGeometry } from '../../geometry'
 import { $layoutTree, trackActiveTreeGroup } from '../store'
@@ -37,6 +43,8 @@ import { TreeNode } from './tree-node'
 
 export function LayoutTreeRoot({ children, globalHeader = false, titlebar = false }: { children?: ReactNode; globalHeader?: boolean; titlebar?: boolean }) {
   const tree = useStore($layoutTree)
+  const sidebarOpen = useStore($sidebarOpen)
+  const { t } = useI18n()
 
   useLayoutEditHotkey(true)
   useTabKeyHints()
@@ -69,6 +77,15 @@ export function LayoutTreeRoot({ children, globalHeader = false, titlebar = fals
           display: none;
         }
       `}</style>
+      {globalHeader && !sidebarOpen && (
+        <div className={cn('absolute top-0 z-30 bg-(--ui-bg-sidebar)', sidebarSide() === 'left' ? 'left-0' : 'right-0')}>
+          <PaneStripGlyph
+            icon={<TitlebarIcon name="layout-sidebar-left" />}
+            label={t.titlebar.showSidebar}
+            onSelect={() => setSidebarOpen(true)}
+          />
+        </div>
+      )}
       <KeepAlivePanes>
         {tree && (
           <TreeNode

@@ -1127,11 +1127,7 @@ export function switchBrowserInspector() {
     return
   }
 
-  const id = openBrowserTab()
-
-  if (id && $dockedVisiblePreviewTabs.get().some(tab => tab.id === id)) {
-    setTreePaneHidden('files', true)
-  }
+  openBrowserTab()
 }
 
 /** Another Browser, always — the strip's "+". */

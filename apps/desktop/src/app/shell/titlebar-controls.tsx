@@ -326,7 +326,6 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
       >
         <OrganizationBrand compact markClassName="size-8" />
         <div className="flex shrink-0 items-center [-webkit-app-region:no-drag]">
-          <TitlebarToolButton navigate={navigate} tool={sidebarTool} />
           {[...leftTools].filter(visibleTool).map(tool => (
             <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
           ))}

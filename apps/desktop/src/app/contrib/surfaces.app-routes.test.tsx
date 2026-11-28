@@ -20,6 +20,7 @@ vi.mock('../chat', () => ({ ChatView: () => <div data-testid="chat-view" /> }))
 vi.mock('../capabilities', () => ({ CapabilitiesView: () => null }))
 vi.mock('../messaging', () => ({ MessagingView: () => null }))
 vi.mock('../artifacts', () => ({ ArtifactsView: () => null }))
+vi.mock('../cron', () => ({ CronView: () => <h2>Scheduled jobs</h2> }))
 vi.mock('../chat/sidebar', () => ({ ChatSidebar: () => null }))
 vi.mock('../right-sidebar/terminal/chrome', () => ({ TerminalPaneChrome: () => null }))
 vi.mock('../shell/hooks/use-status-snapshot', () => ({ useStatusSnapshot: () => ({}) }))
@@ -40,6 +41,18 @@ afterEach(cleanup)
 // Overlays are exempt: they are modal cards over whatever the shell shows.
 describe('ChatRoutesSurface and APP_ROUTES', () => {
   const pages = APP_ROUTES.filter(route => route.view !== 'chat' && !isOverlayView(route.view))
+
+  it('renders the scheduled jobs page in the workspace pane', async () => {
+    const actions = { getGateway: () => null } as unknown as WiringActions
+
+    const { container } = render(
+      <MemoryRouter initialEntries={['/cron']}>
+        <ChatRoutesSurface actions={actions} />
+      </MemoryRouter>
+    )
+
+    expect(container.contains(await screen.findByRole('heading', { name: 'Scheduled jobs' }))).toBe(true)
+  })
 
   it.each(pages.map(route => [route.path]))('%s has its own route and never opens as a session', path => {
     const actions = { getGateway: () => null } as unknown as WiringActions

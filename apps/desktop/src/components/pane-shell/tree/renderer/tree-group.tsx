@@ -37,7 +37,7 @@ import { AsimovIconContext } from '@/lib/icons'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { isWindowsPlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
-import { $leftSideOpen, toggleLeftSide } from '@/store/layout'
+import { $leftSideOpen, toggleLeftSide, toggleSidebarOpen } from '@/store/layout'
 import { closeAllOpenSessionTiles, setZoneParkedTiles } from '@/store/session-states'
 import { effectiveTabStripMode } from '@/store/tabstrip-prefs'
 
@@ -416,8 +416,10 @@ export function TreeGroup({
   const loneChat = asimov && !editMode && shown.length === 1 && shown[0] === 'workspace' &&
     effectiveTabStripMode(node.tabStrip) !== 'always'
 
+  const asimovSessionsHeader = asimov && !node.minimized && shown.includes('sessions')
+
   const headerVisible =
-    !isEmpty && !verticalCollapse && (Boolean(node.minimized) || (!loneChat && stripVisible) || Boolean(pageHeader))
+    !isEmpty && !verticalCollapse && (Boolean(node.minimized) || (!loneChat && stripVisible) || asimovSessionsHeader || Boolean(pageHeader))
 
   // Only suppress the ordinary titlebar control when the compact strip really
   // renders its replacement; hidden strips and page headers need the fallback.
@@ -425,7 +427,6 @@ export function TreeGroup({
     isWindowsPlatform() && leftSideOpen && topEdge && railSide === 'left' && sidebarGroup && !narrow && !node.minimized &&
     shown.includes('sessions') && headerVisible && !pageHeader
 
-  const asimovSessionsHeader = asimov && !node.minimized && shown.includes('sessions')
   const tabsBelowControls = topEdge && !integratedSessionsHeader && (sidebarGroup || measuredBelowControls)
   const tabsInTitlebar = topEdge && !tabsBelowControls
 
@@ -636,17 +637,22 @@ export function TreeGroup({
                 titlebar={tabsInTitlebar}
                 trailing={
                   <>
-                    {integratedSessionsHeader && (
+                    {(integratedSessionsHeader || asimovSessionsHeader) && (
                       <PaneStripGlyph
                         icon={<TitlebarIcon name="layout-sidebar-left" />}
                         label={t.titlebar.hideSidebar}
                         onSelect={() => {
                           triggerHaptic('tap')
-                          toggleLeftSide()
+
+                          if (asimovSessionsHeader) {
+                            toggleSidebarOpen()
+                          } else {
+                            toggleLeftSide()
+                          }
                         }}
                       />
                     )}
-                    {minimizable && !integratedSessionsHeader && (
+                    {minimizable && !integratedSessionsHeader && !asimovSessionsHeader && (
                       <button
                         aria-label={node.minimized ? t.zones.restore : minimizeLabel}
                         className="mx-1 grid size-5 shrink-0 place-items-center self-center [-webkit-app-region:no-drag] rounded-md text-(--ui-text-tertiary) opacity-0 transition-opacity hover:bg-(--ui-control-hover-background) hover:text-foreground focus-visible:opacity-100 group-hover/pane-header:opacity-100"

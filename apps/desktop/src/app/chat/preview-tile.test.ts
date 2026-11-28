@@ -8,8 +8,10 @@ vi.mock('./right-rail/preview-console-store', () => ({
   forgetPreviewConsole: () => undefined
 }))
 
+import { findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
+import { $layoutTree, isPaneVisible, setTreePaneHidden } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
-import { $previewTabs, closeRightRail, noteBrowserPage, openPreview } from '@/store/preview'
+import { $previewTabs, closeRightRail, closeRightRailTab, noteBrowserPage, openPreview } from '@/store/preview'
 
 import { browserTabExternalUrl, browserTabLabel, watchPreviewTiles } from './preview-tile'
 
@@ -108,6 +110,42 @@ describe('preview tiles keep a live page alive across Hide', () => {
 })
 
 describe('preview tiles stack, not split (#93610)', () => {
+  it.each([false, true])('shares the Asimov contextual lane and restores Inspector visibility (hidden: %s)', hidden => {
+    const previous = $layoutTree.get()
+
+    const dispose = ['sessions', 'workspace', 'files'].map((id, index) =>
+      registry.register({
+        id,
+        area: 'panes',
+        title: id,
+        data: { placement: ['left', 'main', 'right'][index] },
+        render: () => null
+      })
+    )
+
+    try {
+      document.documentElement.dataset.hermesDesign = 'asimov'
+      $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), group(['files'])]))
+      setTreePaneHidden('files', hidden)
+      openPreview({ kind: 'url', label: 'Browser', source: 'https://example.com', url: 'https://example.com' })
+      const browser = $previewTabs.get().find(tab => tab.target.kind === 'url')!
+      const paneId = `preview-tile:${browser.id}`
+      const tree = $layoutTree.get()!
+
+      expect(findGroupOfPane(tree, paneId)?.id).toBe(findGroupOfPane(tree, 'files')?.id)
+      expect(isPaneVisible(paneId)).toBe(true)
+      expect(isPaneVisible('files')).toBe(false)
+
+      closeRightRailTab(browser.id)
+      expect(isPaneVisible('files')).toBe(!hidden)
+    } finally {
+      delete document.documentElement.dataset.hermesDesign
+      setTreePaneHidden('files', false)
+      dispose.forEach(fn => fn())
+      $layoutTree.set(previous)
+    }
+  })
+
   it('docks the first preview right and stacks the second as a center tab in the same zone', () => {
     openPreview(fileTarget('/tmp/a.ts'))
 

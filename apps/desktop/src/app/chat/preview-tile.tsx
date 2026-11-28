@@ -23,6 +23,7 @@ import {
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { FileTypeIcon } from '@/components/ui/file-type-icon'
 import { ToolIcon } from '@/components/ui/tool-icon'
+import { registry } from '@/contrib/registry'
 import { translateNow } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from '@/store/layout'
@@ -218,6 +219,13 @@ const previewPaneId = (tabId: string) => `${PREVIEW_TILE_PREFIX}:${tabId}`
  *  acyclic; adoption places a pane after an anchor arriving with it (store.ts).
  *  `undefined` means this is the first preview — it opens its own zone. */
 function existingPreviewAnchor(tabId: string): string | undefined {
+  // In Asimov the Inspector and preview tools share a single contextual
+  // stack. Activation replaces its visible body without changing the
+  // Inspector's persisted visibility or unmounting the browser guest.
+  if (document.documentElement.dataset.hermesDesign === 'asimov' && registry.getArea('panes').some(pane => pane.id === 'files')) {
+    return 'files'
+  }
+
   const own = previewPaneId(tabId)
   const inTree = treePanesWithPrefix(`${PREVIEW_TILE_PREFIX}:`).find(id => id !== own)
 
@@ -347,7 +355,7 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   retainLimit: HIDDEN_LIVE_PREVIEW_LIMIT,
   key: tab => tab.id,
   prefix: PREVIEW_TILE_PREFIX,
-  // The FIRST preview still opens its own zone docked beside main (identical
+  // Outside Asimov, the first preview opens its own zone docked beside main (identical
   // to route tiles — NOT anchored to the file tree, so ⌘J can't take it
   // along). Every SUBSEQUENT preview stacks into that zone as a center tab:
   // without the anchor each opened file split a new zone off the right edge
