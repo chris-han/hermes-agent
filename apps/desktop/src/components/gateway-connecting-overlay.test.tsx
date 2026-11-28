@@ -61,6 +61,18 @@ const isRecoveryShown = () =>
   Boolean(screen.queryByText(/use local gateway/i) || screen.queryByText(/retry/i) || screen.queryByText(/sign in/i))
 
 describe('connecting overlay vs recovery surface', () => {
+  it('leaves the shell uncovered during passive startup', async () => {
+    markOnboardingDecided()
+    setGatewayState('connecting')
+    $desktopBoot.set({ ...$desktopBoot.get(), running: true, visible: true, progress: 4 })
+
+    await act(async () => {
+      render(<GatewayConnectingOverlay />)
+    })
+
+    expect(isConnectingShown()).toBe(false)
+  })
+
   it('post-boot socket drops do not re-cover the app with the initial CONNECTING overlay', async () => {
     // 1. Initial boot succeeded: gateway opened, boot completed (no error).
     setGatewayState('open')
@@ -194,11 +206,6 @@ describe('first-run starting screen', () => {
     expect(isConnectingShown()).toBe(true)
 
     await act(async () => $introView.set('intro'))
-
-    // The exit choreography: text out, then the overlay fades.
-    for (let step = 0; step < 3; step += 1) {
-      await act(async () => vi.advanceTimersByTime(1_000))
-    }
 
     expect(isConnectingShown()).toBe(false)
   })
