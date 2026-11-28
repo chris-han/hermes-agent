@@ -3961,7 +3961,8 @@ html[data-hud-window] [data-slot='popover-content'] {
   --ui-row-hover-background: transparent;
   --ui-row-active-background: var(--theme-secondary);
   --ui-row-open-background: var(--dt-muted);
-  --ui-control-hover-background: transparent;
+  --ui-control-hover-background: var(--theme-secondary);
+  --ui-quiet-hover-background: transparent;
   --ui-control-active-background: var(--dt-muted);
   --ui-text-primary: var(--ui-base);
   --ui-text-secondary: var(--theme-muted-foreground);
