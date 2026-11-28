@@ -48,6 +48,7 @@ import { AboutSettings } from './about-settings'
 import { AppearanceSettings } from './appearance-settings'
 import { BILLING_VIEWS, BillingSettings, type BillingSubView } from './billing'
 import { deriveBillingView, useBillingState, useSubscriptionState } from './billing/use-billing-state'
+import { CloudAccountSettings } from './cloud-account-settings'
 import { ConfigSettings } from './config-settings'
 import { SECTIONS } from './constants'
 import { FileSyncSettings } from './file-sync-settings'
@@ -88,6 +89,20 @@ const SETTINGS_VIEWS: readonly SettingsViewId[] = [
   'plugins',
   'about'
 ]
+
+const SETTINGS_NAV_ORDER = [
+  'vault', 'providers', 'config:model', 'billing',
+  'agent-configuration', 'config:workspace', 'file-sync', 'sessions', 'config:chat', 'config:memory', 'config:voice',
+  'config:appearance', 'notifications', 'keybinds',
+  'config:safety', 'config:browser', 'gateway', 'keys', 'config:advanced', 'plugins'
+]
+
+const settingsNavPosition = (id: string) => {
+  if (id === 'about') {return SETTINGS_NAV_ORDER.length + 1}
+  const position = SETTINGS_NAV_ORDER.indexOf(id)
+
+  return position === -1 ? SETTINGS_NAV_ORDER.length : position
+}
 
 // Pages that take nothing but the resolved sub-page.
 const SUBPAGE_VIEWS: Partial<Record<SettingsViewId, ComponentType<{ subpage?: string }>>> = {
@@ -250,34 +265,25 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
     () =>
       (
         [
-          ...SECTIONS.flatMap(s => {
+          ...SECTIONS.map(s => {
             const view = `config:${s.id}` as SettingsViewId
 
-            const entry = {
+            return {
               active: activeView === view,
+              gapBefore: s.id === 'workspace' && !window.hermesDesktop?.semantierProduct || s.id === 'appearance' || s.id === 'safety',
               icon: s.icon,
               id: view,
               label: t.settings.sections[s.id] ?? s.label,
               onSelect: () => setActiveView(view)
             }
-
-            // Credential Vault lives beside the Browser section: it feeds the
-            // browser's model-blind vault fill, so the two are one mental unit.
-            if (s.id === 'browser') {
-              return [
-                entry,
-                {
-                  active: activeView === 'vault',
-                  icon: ShieldLock,
-                  id: 'vault',
-                  label: t.settings.nav.vault,
-                  onSelect: () => setActiveView('vault')
-                }
-              ]
-            }
-
-            return [entry]
           }),
+          {
+            active: activeView === 'vault',
+            icon: ShieldLock,
+            id: 'vault',
+            label: t.settings.nav.vault,
+            onSelect: () => setActiveView('vault')
+          },
           {
             active: activeView === 'notifications',
             icon: Bell,
@@ -337,7 +343,6 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
                 onSelect: () => openProviderView('custom-endpoints')
               }
             ],
-            gapBefore: true,
             icon: Zap,
             id: 'providers',
             label: serviceCopy.title,
@@ -354,6 +359,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
           ...(window.hermesDesktop?.semantierProduct
             ? [{
                 active: false,
+                gapBefore: true,
                 icon: Settings2,
                 id: 'agent-configuration',
                 label: semantierWorkspaceCopy(locale).agentConfiguration,
@@ -400,7 +406,6 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
           {
             active: activeView === 'plugins',
             children: pluginSettingsNavChildren(plugins.entries, plugins.target, plugins.open),
-            gapBefore: true,
             icon: PLUGINS_NAV_ICON,
             id: 'plugins',
             label: t.settings.nav.plugins,
@@ -415,7 +420,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
             onSelect: () => setActiveView('about')
           }
         ] as OverlayNavGroup[]
-      ).map(group => {
+      ).sort((a, b) => settingsNavPosition(a.id) - settingsNavPosition(b.id)).map(group => {
         const view = group.id as SettingsViewId
         const children = settingsSubpages(view)
 
@@ -573,7 +578,9 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
       target={plugins.target}
     />
   ) : activeView === 'vault' ? (
-    <VaultSettings key={vaultOwnerKey(activeConnectionId, scopeProfile)} subpage={subpage} />
+    subpage === 'cloud-account'
+      ? <CloudAccountSettings />
+      : <VaultSettings key={vaultOwnerKey(activeConnectionId, scopeProfile)} subpage={subpage} />
   ) : (
     <SessionsSettings subpage={subpage} />
   )

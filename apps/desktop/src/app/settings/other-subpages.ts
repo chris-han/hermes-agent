@@ -22,6 +22,7 @@ export const OTHER_SUBPAGES: Record<string, { id: string; labelKey: string }[]> 
     { id: 'default-directory', labelKey: 'defaultDirectory' }
   ],
   vault: [
+    { id: 'cloud-account', labelKey: 'vaultCloudAccount' },
     { id: 'credentials', labelKey: 'vaultCredentials' },
     { id: 'sources', labelKey: 'vaultSources' }
   ],

@@ -500,6 +500,7 @@ export const zhOverrides = {
       notificationSounds: '声音',
       archivedSessions: '归档与保留',
       defaultDirectory: '默认项目文件夹',
+      vaultCloudAccount: 'Semantier Cloud 账号',
       vaultCredentials: '已保存的凭据',
       vaultSources: '密码管理器',
       appUpdates: '版本与更新',

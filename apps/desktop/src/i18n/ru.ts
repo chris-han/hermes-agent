@@ -359,6 +359,7 @@ export const ruOverrides = {
       notificationSounds: 'Звуки',
       archivedSessions: 'Архив и хранение',
       defaultDirectory: 'Папка проекта по умолчанию',
+      vaultCloudAccount: 'Аккаунт Semantier Cloud',
       vaultCredentials: 'Сохранённые учётные данные',
       vaultSources: 'Менеджеры паролей',
       appUpdates: 'Версия и обновления',

@@ -688,6 +688,7 @@ export const deOverrides = {
       notificationSounds: 'Töne',
       archivedSessions: 'Archiv & Aufbewahrung',
       defaultDirectory: 'Standard-Projektordner',
+      vaultCloudAccount: 'Semantier Cloud-Konto',
       vaultCredentials: 'Gespeicherte Zugangsdaten',
       vaultSources: 'Passwortmanager',
       appUpdates: 'Version & Updates',

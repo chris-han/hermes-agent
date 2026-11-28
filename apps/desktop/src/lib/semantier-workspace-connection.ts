@@ -1,7 +1,18 @@
 import type { DesktopRegistryConnection } from '@/global'
 import { refreshConnectionsRegistry } from '@/store/connections'
 
+import type { WorkspaceIdentity, WorkspaceScope } from '../../electron/semantier-workspace-client'
+
 export const DEFAULT_SEMANTIER_WORKSPACE_ORIGIN = 'https://cloud.semantier.cn'
+
+export function workspaceAccountScope(identity: WorkspaceIdentity | null): WorkspaceScope | null {
+  const user = identity?.user
+
+  return identity?.authenticated && user?.user_id && identity.workspace?.id && identity.organization_id &&
+    user.workspace_id === identity.workspace.id
+    ? { userId: user.user_id, workspaceId: identity.workspace.id, organizationId: identity.organization_id }
+    : null
+}
 
 export async function authenticateWorkspace(origin: string, isCurrent: () => boolean) {
   const api = window.hermesDesktop.workspace

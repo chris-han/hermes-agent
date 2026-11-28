@@ -58,6 +58,12 @@ export interface DesktopWorkspaceApi {
 
 const watchedIdentityPartitions = new WeakSet<Electron.Session>()
 
+function notifyWorkspaceIdentityChanged(origin: string) {
+  for (const window of BrowserWindow.getAllWindows()) {
+    window.webContents.send('hermes:workspace:identity-changed', origin)
+  }
+}
+
 /** Cookies stay in an origin-owned Chromium jar, never in renderer payloads. */
 export function workspace(origin: string) {
   // Validate before creating a persisted jar; the HTTP client owns origin policy.
@@ -73,9 +79,7 @@ export function workspace(origin: string) {
 
       pendingReadContexts.delete(owned)
 
-      for (const window of BrowserWindow.getAllWindows()) {
-        window.webContents.send('hermes:workspace:identity-changed', canonicalOrigin)
-      }
+      notifyWorkspaceIdentityChanged(canonicalOrigin)
     })
   }
 
@@ -373,6 +377,9 @@ return personal}
     await target.client.saveAccount(scope, displayName)
     const identity = await target.client.identity()
     assertWorkspaceScope(identity, scope)
+
+    pendingReadContexts.delete(target.owned)
+    notifyWorkspaceIdentityChanged(target.origin)
 
     return identity
   })

@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router'
 
+import { SETTINGS_ROUTE } from '@/app/routes'
 import { AsimovIconMenu } from '@/components/asimov/asimov-icon-menu'
 import { AvatarChip } from '@/components/ui/avatar-chip'
 import { Codicon } from '@/components/ui/codicon'
 import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
 import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
-import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin } from '@/lib/semantier-workspace-connection'
+import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin, workspaceAccountScope } from '@/lib/semantier-workspace-connection'
 
 import type { WorkspaceIdentity } from '../../../../electron/semantier-workspace-client'
 
@@ -17,6 +19,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent }: {
   onEditAgent?: () => void
 }) {
   const { locale, t } = useI18n()
+  const navigate = useNavigate()
   const copy = semantierWorkspaceCopy(locale)
   const zh = locale.startsWith('zh')
   const signIn = zh ? '登录' : 'Sign in'
@@ -24,7 +27,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent }: {
   const editAgent = zh ? '编辑智能体配置' : 'Edit agent profile'
   const api = window.hermesDesktop.workspace
   const [identity, setIdentity] = useState<WorkspaceIdentity | null>(null)
-  const [dialog, setDialog] = useState<'login' | 'edit'>()
+  const [dialog, setDialog] = useState(false)
   const [busy, setBusy] = useState(false)
   const [failedImage, setFailedImage] = useState<string>()
   const [error, setError] = useState('')
@@ -42,7 +45,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent }: {
   }, [api])
 
   const closeDialog = useCallback(() => {
-    setDialog(undefined)
+    setDialog(false)
     void refresh()
   }, [refresh])
 
@@ -93,13 +96,10 @@ export function SidebarAccountMenu({ collapsed, onEditAgent }: {
   const user = identity?.user
   const name = user?.name?.trim() || copy.signedIn
   const label = user ? name : zh ? '登录' : 'Login'
-  const openSignIn = () => setDialog('login')
+  const openSignIn = () => setDialog(true)
   const photo = user?.avatar_url && /^https:\/\//i.test(user.avatar_url) ? user.avatar_url : undefined
 
-  const scope = user?.user_id && identity?.workspace?.id && identity.organization_id &&
-    user.workspace_id === identity.workspace.id
-    ? { userId: user.user_id, workspaceId: identity.workspace.id, organizationId: identity.organization_id }
-    : null
+  const scope = workspaceAccountScope(identity)
 
   return (
     <div className={collapsed ? 'grid shrink-0 place-items-center pb-1' : 'shrink-0 px-2 pb-1'} data-sidebar-account="">
@@ -119,7 +119,12 @@ export function SidebarAccountMenu({ collapsed, onEditAgent }: {
           triggerClassName={collapsed ? 'size-9' : user ? 'h-8 w-full justify-start gap-2 px-1' : 'size-8 shrink-0'}
         >
           {user ? (
-            <DropdownMenuItem disabled={!scope || busy} onSelect={() => setDialog('edit')}>{editAccount}</DropdownMenuItem>
+            <>
+              <DropdownMenuItem disabled={!scope || busy || !api} onSelect={() => {
+                if (scope && api) {void run(() => api.openWorkspace(origin, scope))}
+              }}>{zh ? '打开云工作区' : 'Open Cloud Workspace'}</DropdownMenuItem>
+              <DropdownMenuItem disabled={!scope || busy} onSelect={() => navigate(`${SETTINGS_ROUTE}?tab=vault&page=cloud-account`)}>{editAccount}</DropdownMenuItem>
+            </>
           ) : (
             <DropdownMenuItem disabled={busy || !api} onSelect={openSignIn}>{signIn}</DropdownMenuItem>
           )}
@@ -145,10 +150,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent }: {
       {dialog && api && (
         <CloudAccountDialog
           api={api}
-          identity={identity}
-          mode={dialog}
           onClose={closeDialog}
-          scope={scope}
         />
       )}
       {error && <span className={collapsed ? 'sr-only' : 'block text-xs text-destructive'} role="alert">{error}</span>}

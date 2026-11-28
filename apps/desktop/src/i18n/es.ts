@@ -692,6 +692,7 @@ export const esOverrides = {
       notificationSounds: 'Sonidos',
       archivedSessions: 'Archivo y retención',
       defaultDirectory: 'Carpeta de proyecto predeterminada',
+      vaultCloudAccount: 'Cuenta de Semantier Cloud',
       vaultCredentials: 'Credenciales guardadas',
       vaultSources: 'Gestores de contraseñas',
       appUpdates: 'Versión y actualizaciones',

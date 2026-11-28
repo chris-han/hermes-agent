@@ -284,6 +284,7 @@ export const jaOverrides = {
       notificationSounds: 'サウンド',
       archivedSessions: 'アーカイブと保持',
       defaultDirectory: '既定のプロジェクトフォルダー',
+      vaultCloudAccount: 'Semantier Cloud アカウント',
       vaultCredentials: '保存済みの認証情報',
       vaultSources: 'パスワードマネージャー',
       appUpdates: 'バージョンと更新',

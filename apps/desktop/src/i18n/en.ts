@@ -729,6 +729,7 @@ export const en: Translations = {
       notificationSounds: 'Sounds',
       archivedSessions: 'Archive & retention',
       defaultDirectory: 'Default project folder',
+      vaultCloudAccount: 'Semantier Cloud account',
       vaultCredentials: 'Saved credentials',
       vaultSources: 'Password managers',
       appUpdates: 'Version & updates',

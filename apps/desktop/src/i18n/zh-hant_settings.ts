@@ -61,6 +61,7 @@ export const zhHantSettings = {
       notificationSounds: '聲音',
       archivedSessions: '封存與保留',
       defaultDirectory: '預設專案資料夾',
+      vaultCloudAccount: 'Semantier Cloud 帳號',
       vaultCredentials: '已儲存的憑證',
       vaultSources: '密碼管理員',
       appUpdates: '版本與更新',

@@ -59,6 +59,7 @@ export const arSettings = {
       notificationSounds: 'الأصوات',
       archivedSessions: 'الأرشفة والاحتفاظ',
       defaultDirectory: 'مجلد المشروع الافتراضي',
+      vaultCloudAccount: 'حساب Semantier Cloud',
       vaultCredentials: 'بيانات الاعتماد المحفوظة',
       vaultSources: 'مديرو كلمات المرور',
       appUpdates: 'الإصدار والتحديثات',

@@ -689,6 +689,7 @@ export const frOverrides = {
       notificationSounds: 'Sons',
       archivedSessions: 'Archives et conservation',
       defaultDirectory: 'Dossier de projet par défaut',
+      vaultCloudAccount: 'Compte Semantier Cloud',
       vaultCredentials: 'Identifiants enregistrés',
       vaultSources: 'Gestionnaires de mots de passe',
       appUpdates: 'Version et mises à jour',
