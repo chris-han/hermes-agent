@@ -84,7 +84,7 @@ export function LayoutTreeRoot({ children, globalHeader = false, titlebar = fals
         }
       `}</style>
       {globalHeader && !sidebarOpen && (
-        <div className={cn('absolute top-0 z-30 bg-(--ui-bg-sidebar)', sidebarSide() === 'left' ? 'left-0' : 'right-0')}>
+        <div className={cn('absolute top-0 z-30 bg-(--ui-bg-sidebar)', sidebarSide() === 'left' ? 'left-0' : 'right-0')} data-sessions-rail-fallback="">
           <PaneStripGlyph
             icon={<TitlebarIcon name="layout-sidebar-left" />}
             label={t.titlebar.showSidebar}

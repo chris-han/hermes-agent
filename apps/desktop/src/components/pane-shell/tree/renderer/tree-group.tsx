@@ -29,18 +29,20 @@ import {
   PaneTabLabel,
   PaneTabStrip
 } from '@/components/ui/pane-tab'
+import { Tip } from '@/components/ui/tooltip'
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { AsimovIconContext } from '@/lib/icons'
+import { AsimovIconContext, MessageCircle } from '@/lib/icons'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { isWindowsPlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
-import { $leftSideOpen, toggleLeftSide, toggleSidebarOpen } from '@/store/layout'
+import { $leftSideOpen, setSidebarOpen, sidebarSide, toggleLeftSide, toggleSidebarOpen } from '@/store/layout'
 import { closeAllOpenSessionTiles, setZoneParkedTiles } from '@/store/session-states'
 import { effectiveTabStripMode } from '@/store/tabstrip-prefs'
 
+import { PANE_TOGGLE_REVEAL_EVENT } from '../..'
 import { $layoutEditMode, $layoutEditRevealsHidden } from '../../edit-mode'
 import { useWindowControlsOverlap } from '../../geometry'
 import { emptyPaneLifecycleState, reconcilePaneLifecycle } from '../../pane-lifecycle'
@@ -245,12 +247,31 @@ function ZoneMenu({
   )
 }
 
+function CollapsedSessionsIcon({ paneId }: { paneId: string }) {
+  if (paneId === 'sessions') {
+    return <MessageCircle aria-hidden="true" size={18} />
+  }
+
+  if (paneId === 'hermes-bots:pane') {
+    return (
+      <svg aria-hidden="true" className="text-[#4F46E5] dark:text-indigo-400" height="24" viewBox="0 0 512 512" width="24" xmlns="http://www.w3.org/2000/svg">
+        <path d="M256 124 L476 310 L366 412 L256 323.4 L146 412 L36 310 Z M256 145 L444.2 304 L364.8 377.7 L256 290 L147.2 377.7 L67.8 304 Z" fill="currentColor" fillRule="evenodd" />
+        <path d="M256 176 Q260 207 289 213 Q260 219 256 250 Q252 219 223 213 Q252 207 256 176 Z" fill="none" stroke="currentColor" strokeLinejoin="round" strokeWidth="10" />
+      </svg>
+    )
+  }
+
+  return <Codicon name="layout" size="1rem" />
+}
+
 export function TreeGroup({
+  collapsedSessions = false,
   node,
   parentAxis,
   railSide = 'left',
   topEdge = false
 }: {
+  collapsedSessions?: boolean
   node: GroupNode
   parentAxis?: 'column' | 'row'
   railSide?: 'left' | 'right'
@@ -306,7 +327,7 @@ export function TreeGroup({
   // Edit mode (in Advanced) forces toggle-hidden panes visible so they can be
   // rearranged (mirrors tree-split's paneGone) — restores itself on exit.
   const paneShown = (id: string) =>
-    Boolean(paneFor(id)) && (revealsHidden || !hiddenPanes.has(id)) && !(narrow && paneChrome(paneFor(id)).collapsible)
+    Boolean(paneFor(id)) && (revealsHidden || !hiddenPanes.has(id)) && !(narrow && !collapsedSessions && paneChrome(paneFor(id)).collapsible)
 
   const shown = node.panes.filter(paneShown)
   const memoryKey = workspaceScopeKey(workspaceMode, workspaceOwnerKey)
@@ -353,7 +374,7 @@ export function TreeGroup({
   // tabs have no lifecycle entry and do not mount until first activation.
   const lifecycleRef = useRef(emptyPaneLifecycleState())
 
-  if (!node.minimized && !isEmpty) {
+  if (!node.minimized && !collapsedSessions && !isEmpty) {
     lifecycleRef.current = reconcilePaneLifecycle(lifecycleRef.current, {
       activeId,
       keepAlive: id => Boolean(paneChrome(paneFor(id)).lifecycleKeepAlive),
@@ -383,11 +404,11 @@ export function TreeGroup({
   // keep-alive panes mounted (the embedded Browser's <webview> would otherwise
   // be destroyed and rebuilt on restore — fresh document, lost automation
   // target). Every other pane parks on hide exactly as before.
-  const mountedPanes = node.minimized
+  const mountedPanes = narrow && collapsedSessions ? [] : node.minimized
     ? keptPanes.filter(id => Boolean(paneChrome(paneFor(id)).lifecycleKeepAlive))
     : keptPanes
 
-  const hostedPanes = stableHosts ? node.panes.filter(id => paneChrome(paneFor(id)).lifecycleKeepAlive) : []
+  const hostedPanes = stableHosts && !(narrow && collapsedSessions) ? node.panes.filter(id => paneChrome(paneFor(id)).lifecycleKeepAlive) : []
   const inlinePanes = mountedPanes.filter(id => !stableHosts || !paneChrome(paneFor(id)).lifecycleKeepAlive)
 
   // ONE header style: the app's compact pane-header. Whether this zone shows
@@ -410,16 +431,17 @@ export function TreeGroup({
   //
   // Every minimized row group becomes a vertical restore rail. A horizontal
   // multi-tab strip cannot fit in the collapsed 28px track.
-  const verticalCollapse = Boolean(node.minimized) && parentAxis === 'row' && !isEmpty
+  const verticalCollapse = !collapsedSessions && Boolean(node.minimized) && parentAxis === 'row' && !isEmpty
 
   // A minimized group IS its header, so it shows one regardless.
   const loneChat = asimov && !editMode && shown.length === 1 && shown[0] === 'workspace' &&
     effectiveTabStripMode(node.tabStrip) !== 'always'
 
-  const asimovSessionsHeader = asimov && !node.minimized && shown.includes('sessions')
+  const asimovSessionsHeader = asimov && !topEdge && sidebarGroup && node.panes.includes('sessions') &&
+    (collapsedSessions || (!node.minimized && shown.includes('sessions')))
 
   const headerVisible =
-    !isEmpty && !verticalCollapse && (Boolean(node.minimized) || (!loneChat && stripVisible) || asimovSessionsHeader || Boolean(pageHeader))
+    collapsedSessions || (!isEmpty && !verticalCollapse && (Boolean(node.minimized) || (!loneChat && stripVisible) || asimovSessionsHeader || Boolean(pageHeader)))
 
   // Only suppress the ordinary titlebar control when the compact strip really
   // renders its replacement; hidden strips and page headers need the fallback.
@@ -490,6 +512,16 @@ export function TreeGroup({
   // Same menu on the header strip and the edit veil — one prop bag.
   const minimizeLabel = paneChrome(active).lifecycleKeepAlive ? t.preview.hide : t.zones.minimize
 
+  const openNarrowSessions = (paneId: string, focus: 'fold' | 'tab') => {
+    window.dispatchEvent(new CustomEvent(PANE_TOGGLE_REVEAL_EVENT, { detail: { id: paneId, mode: 'open' } }))
+    requestAnimationFrame(() => {
+      const selector = focus === 'fold' ? 'button[aria-expanded="true"]' : `[data-narrow-overlay-tab="${CSS.escape(paneId)}"]`
+
+      ref.current?.closest('[data-asimov-layout]')
+        ?.querySelector<HTMLElement>(`[data-asimov-sessions-overlay] ${selector}`)?.focus()
+    })
+  }
+
   const zoneMenu = {
     closable,
     minimizable,
@@ -504,6 +536,7 @@ export function TreeGroup({
   return (
     <div
       className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--ui-editor-surface-background)"
+      data-asimov-sessions-rail={collapsedSessions ? sidebarSide() : undefined}
       data-compact-sessions-header={integratedSessionsHeader || undefined}
       data-tree-group={node.id}
       data-window-top={topEdge || undefined}
@@ -586,7 +619,10 @@ export function TreeGroup({
           bounds, strip refs, focus ownership and split geometry as the body. */}
       {(headerVisible || (topEdge && !verticalCollapse)) && (
         <div
-          className="relative flex min-w-0 shrink-0 bg-(--ui-sidebar-surface-background)"
+          className={cn(
+            'relative flex min-w-0 shrink-0 bg-(--ui-sidebar-surface-background)',
+            collapsedSessions && 'min-h-0 flex-1'
+          )}
           data-panel-header=""
           style={topEdge ? { height: TITLEBAR_HEIGHT + (tabsBelowControls && headerVisible ? 28 : 0) } : undefined}
         >
@@ -602,7 +638,7 @@ export function TreeGroup({
               <OrganizationBrand compact markClassName="size-6.5" markOnly />
             </div>
           )}
-          {pageHeader && headerVisible ? (
+          {pageHeader && headerVisible && !collapsedSessions ? (
             <div
               className={cn(
                 'flex min-w-0 flex-1 items-stretch overflow-hidden',
@@ -617,12 +653,30 @@ export function TreeGroup({
               <PaneTabStrip
                 className={cn('flex-1', tabsBelowControls && 'absolute inset-x-0 bottom-0')}
                 // data-zone-tabstrip: a drop over here STACKS (drag-session reads it).
-                data-sessions-rail-tabs={asimovSessionsHeader || undefined}
+                data-sessions-rail-tabs={asimovSessionsHeader && !collapsedSessions || undefined}
                 data-zone-tabstrip={node.id}
+                leading={asimovSessionsHeader && (
+                  <PaneStripGlyph
+                    expanded={!collapsedSessions}
+                    icon={<TitlebarIcon name="layout-sidebar-left" />}
+                    label={collapsedSessions ? t.titlebar.showSidebar : t.titlebar.hideSidebar}
+                    onSelect={() => {
+                      triggerHaptic('tap')
+
+                      if (collapsedSessions && narrow && activeId) {
+                        openNarrowSessions(activeId, 'fold')
+                      } else if (collapsedSessions) {
+                        setSidebarOpen(true)
+                      } else {
+                        toggleSidebarOpen()
+                      }
+                    }}
+                  />
+                )}
                 listRef={tabsRef}
                 onPointerDown={event => {
                   // Native titlebar gaps move the window; tabs keep their own drag.
-                  if (!tabsInTitlebar) {
+                  if (!tabsInTitlebar && !collapsedSessions) {
                     startPaneDrag(
                       activeId,
                       event,
@@ -633,22 +687,18 @@ export function TreeGroup({
                   }
                 }}
                 ref={stripRef}
-                style={{ cursor: 'grab', WebkitAppRegion: dragging ? 'no-drag' : undefined } as CSSProperties}
+                style={{ cursor: collapsedSessions ? undefined : 'grab', WebkitAppRegion: dragging ? 'no-drag' : undefined } as CSSProperties}
                 titlebar={tabsInTitlebar}
                 trailing={
                   <>
-                    {(integratedSessionsHeader || asimovSessionsHeader) && (
+                    {integratedSessionsHeader && (
                       <PaneStripGlyph
                         icon={<TitlebarIcon name="layout-sidebar-left" />}
                         label={t.titlebar.hideSidebar}
                         onSelect={() => {
                           triggerHaptic('tap')
 
-                          if (asimovSessionsHeader) {
-                            toggleSidebarOpen()
-                          } else {
-                            toggleLeftSide()
-                          }
+                          toggleLeftSide()
                         }}
                       />
                     )}
@@ -666,9 +716,10 @@ export function TreeGroup({
                     <StripDropCaret groupId={node.id} stripRef={stripRef} />
                   </>
                 }
+                vertical={collapsedSessions}
               >
                 {shown.map((paneId, index) => {
-                  const isActive = paneId === activeId && !node.minimized
+                  const isActive = paneId === activeId && (collapsedSessions || !node.minimized)
                   const chrome = paneChrome(paneFor(paneId))
                   const closeable = closeableTab(paneId)
                   const title = tabText(paneId)
@@ -682,6 +733,61 @@ export function TreeGroup({
                     }
 
                     activateTreePane(node.id, paneId)
+                  }
+
+                  if (collapsedSessions) {
+                    const open = () => {
+                      clearTabSelection()
+
+                      if (narrow) {
+                        activateTreePane(node.id, paneId)
+                        openNarrowSessions(paneId, 'tab')
+
+                        return
+                      }
+
+                      setSidebarOpen(true)
+                      activateTreePane(node.id, paneId)
+                      requestAnimationFrame(() => {
+                        tabsRef.current?.querySelector<HTMLElement>(`[data-tree-tab="${CSS.escape(paneId)}"]`)?.focus()
+                      })
+                    }
+
+                    return (
+                      <Tip key={paneId} label={title} placement={sidebarSide() === 'left' ? 'left-rail' : 'right-rail'}>
+                        <PaneTab
+                          active={isActive}
+                          aria-label={title}
+                          aria-selected={isActive}
+                          className="h-9 cursor-pointer border-0 not-first:border-t-0 [writing-mode:horizontal-tb]"
+                          data-tree-tab={paneId}
+                          onClick={open}
+                          onKeyDown={event => {
+                            if (event.key === 'Enter' || event.key === ' ') {
+                              event.preventDefault()
+                              open()
+
+                              return
+                            }
+
+                            const target = event.key === 'ArrowDown' ? (index + 1) % shown.length
+                              : event.key === 'ArrowUp' ? (index + shown.length - 1) % shown.length
+                              : event.key === 'Home' ? 0 : event.key === 'End' ? shown.length - 1 : null
+
+                            if (target !== null) {
+                              event.preventDefault()
+                              tabsRef.current?.querySelectorAll<HTMLElement>('[role="tab"]')[target]?.focus()
+                            }
+                          }}
+                          role="tab"
+                          side={railSide}
+                          tabIndex={isActive ? 0 : -1}
+                          vertical
+                        >
+                          <CollapsedSessionsIcon paneId={paneId} />
+                        </PaneTab>
+                      </Tip>
+                    )
                   }
 
                   const tab = (
@@ -794,7 +900,7 @@ export function TreeGroup({
                 app-registered action). The pointerdown focuses this zone
                 first, so the tab lands in THIS strip. Hidden when the active
                 pane is one of a kind and the zone holds no session tabs. */}
-                {newTab && !node.minimized && (
+                {newTab && !node.minimized && !collapsedSessions && (
                   <span
                     className="flex shrink-0 items-center [-webkit-app-region:no-drag]"
                     // The action docks into the FOCUSED chat zone; clicking a
@@ -850,7 +956,7 @@ export function TreeGroup({
           (#92500) — same ZoneMenu the strip and the edit veil already serve. */}
       {(!node.minimized || mountedPanes.length > 0 || hostedPanes.length > 0) && (
         <PaneBody
-          hidden={Boolean(node.minimized)}
+          hidden={collapsedSessions || Boolean(node.minimized)}
           wrap={
             !isEmpty
               ? body => (
@@ -873,7 +979,7 @@ export function TreeGroup({
               headerVisible={headerVisible}
               key={paneId}
               paneId={paneId}
-              visible={paneId === activeId && !node.minimized}
+              visible={paneId === activeId && !node.minimized && !collapsedSessions}
             />
           ))}
           {isEmpty ? (
@@ -884,7 +990,7 @@ export function TreeGroup({
           ) : (
             inlinePanes.map(paneId => {
               const pane = paneFor(paneId)
-              const isActive = paneId === activeId && !node.minimized
+              const isActive = paneId === activeId && !node.minimized && !collapsedSessions
 
               return (
                 <div

@@ -238,6 +238,9 @@ interface PaneTabStripProps extends React.ComponentProps<'div'> {
   children: React.ReactNode
   /** Ref on the scroller itself, for `useActiveTabVisible`. */
   listRef?: React.Ref<HTMLDivElement>
+  leading?: React.ReactNode
+  /** Icon-only vertical rail. */
+  vertical?: boolean
   /** Non-scrolling trailing chrome pinned to the right (the minimize chevron). */
   trailing?: React.ReactNode
   /** Top-edge panel header shares the native window-control band. */
@@ -254,7 +257,7 @@ interface PaneTabStripProps extends React.ComponentProps<'div'> {
  * `data-zone-tabstrip`, drop carets) ride on the usual div props.
  */
 export const PaneTabStrip = React.forwardRef<HTMLDivElement, PaneTabStripProps>(function PaneTabStrip(
-  { children, className, listRef, trailing, titlebar = false, ...props },
+  { children, className, leading, listRef, trailing, titlebar = false, vertical = false, ...props },
   ref
 ) {
   return (
@@ -265,13 +268,19 @@ export const PaneTabStrip = React.forwardRef<HTMLDivElement, PaneTabStripProps>(
       className={cn(
         'group/pane-header relative flex min-w-0 shrink-0 select-none bg-(--ui-sidebar-surface-background) [--pane-tab-active-bg:var(--ui-sidebar-surface-background)]',
         titlebar ? 'h-full flex-1 [-webkit-app-region:drag]' : 'h-7 [-webkit-app-region:no-drag]',
+        vertical && 'h-auto flex-1 flex-col',
         className
       )}
       ref={ref}
       {...props}
     >
+      {leading && <div className="grid size-9 shrink-0 place-items-center">{leading}</div>}
       <div
-        className="flex min-w-0 flex-1 overflow-x-auto overflow-y-hidden overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        aria-orientation={vertical ? 'vertical' : undefined}
+        className={cn(
+          'flex min-w-0 flex-1 overflow-x-auto overflow-y-hidden overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
+          vertical && 'min-h-0 flex-col overflow-x-hidden overflow-y-auto overscroll-y-contain'
+        )}
         ref={listRef}
         role="tablist"
       >
@@ -303,10 +312,11 @@ export interface PaneStripTool {
  * Pointerdown is claimed here so a click can never also activate or drag the
  * zone behind the strip.
  */
-export function PaneStripGlyph({ active, disabled, icon, label, onSelect }: Omit<PaneStripTool, 'id'>) {
+export function PaneStripGlyph({ active, disabled, expanded, icon, label, onSelect }: Omit<PaneStripTool, 'id'> & { expanded?: boolean }) {
   return (
     <Tip label={label} placement="toolbar">
       <Button
+        aria-expanded={expanded}
         aria-label={label}
         aria-pressed={active ?? undefined}
         className={cn(

@@ -7,11 +7,12 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type PointerEvent as ReactPointerEvent, useCallback, useMemo, useRef, useSyncExternalStore } from 'react'
+import { type PointerEvent as ReactPointerEvent, useCallback, useContext, useMemo, useRef, useSyncExternalStore } from 'react'
 
 import { beginSashDrag, endSashDrag } from '@/components/pane-shell/geometry'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { guardGuestPointers } from '@/lib/guest-pointer-guard'
+import { AsimovIconContext } from '@/lib/icons'
 import { rafCoalesce } from '@/lib/raf-coalesce'
 import { cn } from '@/lib/utils'
 import { $paneStates, type PaneStateSnapshot, setPaneHeightOverride, setPaneWidthOverride } from '@/store/panes'
@@ -49,6 +50,9 @@ import {
   type TrackContext
 } from './track-model'
 import { TreeNode } from './tree-node'
+
+// A 36px control rail plus the existing 4px lane margin on each edge.
+const SESSIONS_RAIL_TRACK = '44px'
 
 /** The single group id a subtree resolves to, or null when it holds several
  *  zones — the sash can only collapse a boundary that IS exactly one zone. */
@@ -89,6 +93,7 @@ function useSubtreeOverrides(paneIds: readonly string[]): TrackContext['override
 }
 
 export function TreeSplit({
+  collapsedSessions = false,
   node,
   root,
   rootRow,
@@ -96,6 +101,7 @@ export function TreeSplit({
   leftEdge = false,
   rightEdge = false
 }: {
+  collapsedSessions?: boolean
   node: SplitNode
   root?: boolean
   rootRow?: boolean
@@ -114,6 +120,7 @@ export function TreeSplit({
   const editMode = useStore($layoutEditMode)
   const revealsHidden = useStore($layoutEditRevealsHidden)
   const collapsedSides = useStore($collapsedTreeSides)
+  const asimov = useContext(AsimovIconContext)
   const horizontal = node.orientation === 'row'
   const axis = node.orientation
 
@@ -671,14 +678,22 @@ export function TreeSplit({
   // subtree, so resolve them ONCE here instead of per read below.
   const tracks = node.children.map((child, i) => {
     const minimized = isMinimized(child)
-    const collapsed = isCollapsed(child) || sideGone(i)
-    const track = minimized || collapsed ? null : fixedTrackSize(child, axis, trackCtx)
-    const sizing = minimized || collapsed ? null : sizingFor(child, track)
+    const sideCollapsed = sideGone(i)
+
+    const showRail = collapsedSessions ||
+      (asimov && !topEdge && rootRow && horizontal && !editMode && (sideCollapsed || narrow || minimized))
+
+    const ids = showRail ? allPaneIds(child) : []
+    const rail = Boolean(paneFor('sessions')) && ids.includes('sessions') && !ids.includes('workspace')
+
+    const collapsed = !rail && (collapsedSessions || isCollapsed(child) || sideCollapsed)
+    const track = rail || minimized || collapsed ? null : fixedTrackSize(child, axis, trackCtx)
+    const sizing = rail || minimized || collapsed ? null : sizingFor(child, track)
     // Narrow-collapse UNMOUNTS (the edge overlay owns the live instance) — but
     // only for panes the breakpoint collapsed, not ones a chrome toggle hid.
     const narrowCollapsed = narrow && collapsed && allPaneIds(child).some(id => !hiddenPanes.has(id))
 
-    return { child, collapsed, minimized, narrowCollapsed, sizing, track }
+    return { child, collapsed, minimized: rail || minimized, narrowCollapsed, rail, sizing, track }
   })
 
   const growable = tracks.map((_, i) => i).filter(i => !tracks[i].collapsed && !tracks[i].minimized)
@@ -711,6 +726,12 @@ export function TreeSplit({
   const flexTotal = growable.reduce((sum, i) => sum + (tracks[i].track === null ? node.weights[i] : 0), 0)
   const grow = (i: number) => node.weights[i] / (flexTotal || 1)
 
+  // The center gets the width released by the rail before the flex tracks
+  // share their usual space. This also holds a flexible right deck in place.
+  const foldedLane = horizontal && !narrow && !collapsedSessions ? tracks.find(t => t.rail)?.child : undefined
+  const expandedLane = foldedLane?.type === 'group' && foldedLane.minimized ? { ...foldedLane, minimized: false } : foldedLane
+  const expandedLaneWidth = expandedLane && fixedTrackSize(expandedLane, axis, trackCtx)
+
   // The seam partner for a visible child: the nearest VISIBLE previous
   // sibling. Collapsed zones (a hidden pane parked mid-row) are skipped, so
   // their visible neighbors keep a shared, draggable boundary.
@@ -741,9 +762,15 @@ export function TreeSplit({
       data-tree-split={node.id}
       ref={containerRef}
     >
-      {tracks.map(({ child, collapsed, minimized, narrowCollapsed, sizing, track }, i) => {
+      {tracks.map(({ child, collapsed, minimized, narrowCollapsed, rail, sizing, track }, i) => {
         const partner = collapsed ? -1 : seamPartner(i)
         const absorbs = i === absorberIndex
+
+        const centerTrack = asimov && !topEdge && rootRow && horizontal && allPaneIds(child).includes('workspace')
+
+        const centerBasis = expandedLaneWidth && !track && centerTrack
+          ? `max(0px, calc(${expandedLaneWidth} - ${SESSIONS_RAIL_TRACK}))`
+          : '0px'
 
         const sideTrack = horizontal && rootRow && !editMode && !narrow &&
           (paneRootSide(allPaneIds(child)[0]) !== null ||
@@ -752,6 +779,7 @@ export function TreeSplit({
         return (
           <div
             className="relative flex min-h-0 min-w-0"
+            data-asimov-center-track={centerTrack || undefined}
             data-asimov-side-track={sideTrack || undefined}
             inert={collapsed || undefined}
             key={child.id}
@@ -759,7 +787,7 @@ export function TreeSplit({
               collapsed
                 ? { display: 'none', flexBasis: 0 }
                 : minimized
-                  ? { flex: `0 0 ${horizontal ? MINIMIZED_TRACK : 'auto'}` }
+                  ? { flex: rail ? (horizontal ? `0 0 ${SESSIONS_RAIL_TRACK}` : '1 1 0px') : `0 0 ${horizontal ? MINIMIZED_TRACK : 'auto'}` }
                   : {
                       // One flexbox formula for everything: a sized zone is
                       // grow-0 shrink-1 from its preferred basis (it yields
@@ -767,7 +795,7 @@ export function TreeSplit({
                       // everything else splits the leftover by weight. In an
                       // all-fixed run an UNCAPPED last track grows into the
                       // leftover; capped sidebars stay at their declared size.
-                      flex: track ? `${absorbs ? 1 : 0} 1 ${track}` : `${grow(i)} ${grow(i)} 0px`,
+                      flex: track ? `${absorbs ? 1 : 0} 1 ${track}` : `${grow(i)} ${grow(i)} ${centerBasis}`,
                       // Pane-declared clamps apply along THIS split's axis only
                       // (a rail's width clamp shouldn't constrain its height).
                       // The absorber is uncapped by selection, so dropping its
@@ -789,6 +817,7 @@ export function TreeSplit({
             )}
             {!narrowCollapsed && (
               <TreeNode
+                collapsedSessions={rail}
                 leftEdge={leftEdge && (!horizontal || i === visibleOrder[0])}
                 node={child}
                 parentAxis={axis}

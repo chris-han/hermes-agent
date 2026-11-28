@@ -29,7 +29,7 @@ import { PANE_TOGGLE_REVEAL_EVENT } from '../..'
 import { useWindowControlsOverlap } from '../../geometry'
 import { NO_PANE_GROUP } from '../../pane-visibility'
 import { allPaneIds, findGroupOfPane, type LayoutNode } from '../model'
-import { $hiddenTreePanes, $layoutTree, $narrowViewport } from '../store'
+import { $hiddenTreePanes, $layoutTree, $narrowViewport, activateTreePane } from '../store'
 
 import { KeepAlivePaneSlot, useStablePaneHosts } from './keep-alive-panes'
 import { fixedTrackSize, paneChrome, type TrackContext } from './track-model'
@@ -204,6 +204,7 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
   })()
 
   const hasSessions = zonePanes.some(pane => pane.id === 'sessions')
+  const asimovSessionsOverlay = hasSessions && globalHeader
   const showSessionsHeader = hasSessions && !globalHeader
   const sessions = globalHeader ? collapsibles.find(p => p.id === 'sessions') : undefined
   // The branded row must clear the fixed app controls even when the native
@@ -228,7 +229,7 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
       ))}
 
       {sessions && !hasSessions && (
-        <div className={cn('absolute top-0 z-30 bg-(--ui-bg-sidebar)', sideOf(sessions) === 'left' ? 'left-0' : 'right-0')}>
+        <div className={cn('absolute top-0 z-30 bg-(--ui-bg-sidebar)', sideOf(sessions) === 'left' ? 'left-0' : 'right-0')} data-sessions-rail-fallback="">
           <PaneStripGlyph
             icon={<TitlebarIcon name="layout-sidebar-left" />}
             label={t.titlebar.showSidebar}
@@ -242,8 +243,12 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
             'absolute inset-y-0 z-40 flex flex-col overflow-hidden bg-(--ui-sidebar-surface-background) shadow-2xl',
             sideOf(revealed) === 'left'
               ? 'left-0 border-r border-(--ui-stroke-secondary)'
-              : 'right-0 border-l border-(--ui-stroke-secondary)'
+              : 'right-0 border-l border-(--ui-stroke-secondary)',
+            // Align the overlay's fold cell with the docked rail's outer inset and frame.
+            asimovSessionsOverlay && (sideOf(revealed) === 'left' ? 'left-2 border-l' : 'right-2 border-r'),
+            asimovSessionsOverlay && 'top-2 bottom-0 border-t border-(--ui-stroke-secondary)'
           )}
+          data-asimov-sessions-overlay={asimovSessionsOverlay || undefined}
           // Floats OVER the layout, so under glass its surface must mask the
           // panes beneath it — a see-through overlay reads as text bleeding
           // through text. Contract: `[data-glass-opaque]` in styles.css.
@@ -287,38 +292,58 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
           {(zonePanes.length > 1 || (globalHeader && hasSessions)) && (
             <PaneTabStrip
               data-sessions-rail-tabs={hasSessions || undefined}
-              trailing={globalHeader && hasSessions && (
+              leading={globalHeader && hasSessions && (
                 <PaneStripGlyph
+                  expanded
                   icon={<TitlebarIcon name="layout-sidebar-left" />}
                   label={t.titlebar.hideSidebar}
-                  onSelect={() => setReveal(null)}
+                  onSelect={() => {
+                    setReveal(null)
+                    requestAnimationFrame(() => {
+                      document.querySelector<HTMLElement>('[data-asimov-sessions-rail] button[aria-expanded="false"]')?.focus()
+                    })
+                  }}
                 />
               )}
             >
-              {zonePanes.map(pane => (
-                <PaneTab
-                  active={pane.id === revealed.id}
-                  aria-selected={pane.id === revealed.id}
-                  data-narrow-overlay-tab={pane.id}
-                  key={pane.id}
-                  onKeyDown={event => {
-                    if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
-                      event.preventDefault()
-                      setReveal(current => ({ id: pane.id, pinned: current?.pinned ?? false }))
+              {zonePanes.map(pane => {
+                const select = () => {
+                  if (asimovSessionsOverlay && tree) {
+                    const group = findGroupOfPane(tree, pane.id)
+
+                    if (group) {
+                      activateTreePane(group.id, pane.id)
                     }
-                  }}
-                  onPointerDown={event => {
-                    if (event.button === 0) {
-                      event.preventDefault()
-                      setReveal(current => ({ id: pane.id, pinned: current?.pinned ?? false }))
-                    }
-                  }}
-                  role="tab"
-                  tabIndex={0}
-                >
-                  <PaneTabLabel>{paneChrome(pane).tabTitle?.() ?? pane.title ?? pane.id}</PaneTabLabel>
-                </PaneTab>
-              ))}
+                  }
+
+                  setReveal(current => ({ id: pane.id, pinned: current?.pinned ?? false }))
+                }
+
+                return (
+                  <PaneTab
+                    active={pane.id === revealed.id}
+                    aria-selected={pane.id === revealed.id}
+                    data-narrow-overlay-tab={pane.id}
+                    key={pane.id}
+                    onKeyDown={event => {
+                      if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+                        event.preventDefault()
+                        select()
+                      }
+                    }}
+                    onPointerDown={event => {
+                      if (event.button === 0) {
+                        event.preventDefault()
+                        select()
+                      }
+                    }}
+                    role="tab"
+                    tabIndex={0}
+                  >
+                    <PaneTabLabel>{paneChrome(pane).tabTitle?.() ?? pane.title ?? pane.id}</PaneTabLabel>
+                  </PaneTab>
+                )
+              })}
             </PaneTabStrip>
           )}
           {stableHosts && paneChrome(revealed).lifecycleKeepAlive ? (
