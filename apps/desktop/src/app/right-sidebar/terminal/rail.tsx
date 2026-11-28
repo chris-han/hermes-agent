@@ -8,6 +8,7 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger
 } from '@/components/ui/context-menu'
+import { PaneRetreatButton } from '@/components/ui/pane-tab'
 import { Tip, TipHintLabel } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { formatCombo } from '@/lib/keybinds/combo'
@@ -84,16 +85,9 @@ export function TerminalRail() {
       </ul>
 
       <div className="flex shrink-0 flex-col items-center pb-1.5">
-        <Tip label={t.rightSidebar.terminalHide} placement="right-rail">
-          <button
-            aria-label={t.rightSidebar.terminalHide}
-            className={cn(RAIL_ACTION, 'opacity-0 transition-opacity group-hover/rail:opacity-100')}
-            onClick={() => setTerminalTakeover(false)}
-            type="button"
-          >
-            <Codicon name="chevron-down" size="0.8125rem" />
-          </button>
-        </Tip>
+        <div className="opacity-0 transition-opacity focus-within:opacity-100 group-hover/rail:opacity-100">
+          <PaneRetreatButton label={t.rightSidebar.terminalHide} onSelect={() => setTerminalTakeover(false)} />
+        </div>
       </div>
     </div>
   )

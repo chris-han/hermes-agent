@@ -25,6 +25,7 @@ import {
   $collapsedTreeSides,
   $hiddenTreePanes,
   $narrowViewport,
+  asimovPaneSide,
   isCollapsePane,
   paneRootSide,
   persistTree,
@@ -150,7 +151,7 @@ export function TreeSplit({
   // (unregistered) or narrow-collapsed panes stay gone. Restores itself on exit
   // (render-only).
   const paneGone = (id: string) =>
-    !paneFor(id) || (!revealsHidden && hiddenPanes.has(id)) || (narrow && Boolean(paneChrome(paneFor(id)).collapsible))
+    !paneFor(id) || (!revealsHidden && hiddenPanes.has(id)) || (narrow && (Boolean(paneChrome(paneFor(id)).collapsible) || (asimov && asimovPaneSide(id) === 'right')))
 
   const trackCtx: TrackContext = { paneFor, paneGone, overrides }
 
@@ -668,7 +669,8 @@ export function TreeSplit({
       return false
     }
 
-    const side = paneRootSide(allPaneIds(node.children[i])[0])
+    const firstPane = allPaneIds(node.children[i])[0]
+    const side = asimov ? asimovPaneSide(firstPane) : paneRootSide(firstPane)
 
     return side !== null && collapsedSides.has(side)
   }

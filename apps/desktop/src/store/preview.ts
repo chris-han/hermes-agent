@@ -19,7 +19,7 @@ import { readJson, writeKey } from '@/lib/storage'
 import { normalize } from '@/lib/text'
 
 import { recordFeatureUse } from './desktop-metrics'
-import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from './layout'
+import { $rightRailActiveTabId, revealAsimovPaneOnNarrow, type RightRailTabId, selectRightRailTab } from './layout'
 import { clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
 import {
   $pendingRuntimeByTab,
@@ -1045,7 +1045,13 @@ export function openBrowserTab() {
   recordFeatureUse('browser_pane')
   const id = openPreview(current?.target ?? blankPage())
 
-  if (id) { browserSelections.set(`${viewKey}:${id}`, ++browserSelectionSequence) }
+  if (id) {
+    browserSelections.set(`${viewKey}:${id}`, ++browserSelectionSequence)
+    const paneId = `${PREVIEW_TILE_PREFIX}:${id}`
+
+    revealTreePane(paneId)
+    revealAsimovPaneOnNarrow(paneId)
+  }
 
   return id
 }

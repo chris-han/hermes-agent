@@ -4259,6 +4259,24 @@ html[data-hud-window] [data-slot='popover-content'] {
   font: 12px var(--font-mono);
 }
 
+/* Workspace AsimovSelect surface and option contract, on the native portal. */
+.asimov-native-select-popup {
+  border: 1px solid var(--ui-focus-ring);
+  border-radius: var(--dt-radius-control);
+  background: var(--ui-sidebar-surface-background);
+  box-shadow: none;
+}
+
+.asimov-native-select-option {
+  min-height: 30px;
+  border-radius: var(--dt-radius-control);
+  font: 500 12px var(--font-mono);
+}
+
+.asimov-native-select-popup .asimov-native-select-option[data-highlighted] {
+  background: var(--ui-control-active-background);
+}
+
 /* Keep the existing base, open, pressed and error states. Hover changes only
    the foreground for ordinary chrome actions, with a separate focus cue. */
 [data-asimov-caption='true'] button:hover:not(:active) {
@@ -4294,10 +4312,14 @@ html[data-hud-window] [data-slot='popover-content'] {
   box-shadow: none;
 }
 
+:root[data-hermes-design='asimov'] {
+  --asimov-line-tab-indicator-size: 3px;
+}
+
 :root[data-hermes-design='asimov'] .asimov-native-tab[data-state='active']::after {
   position: absolute;
   inset: auto 0 0;
-  height: 4px;
+  height: var(--asimov-line-tab-indicator-size);
   background: var(--asimov-tab-indicator);
   content: '';
 }
@@ -4315,7 +4337,7 @@ html[data-hud-window] [data-slot='popover-content'] {
 }
 
 :root[data-hermes-design='asimov'] [data-slot='pane-tab'][data-active='true']:not([data-vertical]) {
-  box-shadow: inset 0 -4px var(--asimov-tab-indicator);
+  box-shadow: inset 0 calc(-1 * var(--asimov-line-tab-indicator-size)) var(--asimov-tab-indicator);
 }
 
 :root[data-hermes-design='asimov'] [data-slot='pane-tab'][data-selected='true']:not([data-active='true']) {
@@ -4469,4 +4491,13 @@ html[data-hud-window] [data-slot='popover-content'] {
   margin: 4px;
   border: 1px solid var(--ui-stroke-secondary);
   border-radius: 8px;
+}
+
+
+/* The native Browser body is anchored outside the work card to keep the
+   guest alive. Clip that composited surface to the card's inner corners. */
+[data-asimov-layout='true'] [data-pane-host^='preview-tile:url:']:not([data-pane-overlay]) {
+  overflow: hidden;
+  --pane-inner-radius: calc(var(--dt-radius-panel) - 1px);
+  clip-path: inset(0 round 0 0 var(--pane-inner-radius) var(--pane-inner-radius));
 }

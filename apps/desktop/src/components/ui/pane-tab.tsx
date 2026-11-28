@@ -336,6 +336,29 @@ export function PaneStripGlyph({ active, disabled, expanded, icon, label, onSele
   )
 }
 
+/** Shared 24px retreat action for native pane content. */
+export function PaneRetreatButton({ controls, expanded, label, onSelect }: {
+  controls?: string
+  expanded?: boolean
+  label: string
+  onSelect: () => void
+}) {
+  return (
+    <Tip label={label} placement="right-rail">
+      <button
+        aria-controls={controls}
+        aria-expanded={expanded}
+        aria-label={label}
+        className="grid size-6 shrink-0 place-items-center rounded text-(--ui-text-tertiary) transition-colors hover:bg-(--chrome-action-hover) hover:text-foreground focus-visible:bg-(--chrome-action-hover) focus-visible:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring [-webkit-app-region:no-drag]"
+        onClick={onSelect}
+        type="button"
+      >
+        <Codicon name={expanded === false ? 'chevron-up' : 'chevron-down'} size="0.8125rem" />
+      </button>
+    </Tip>
+  )
+}
+
 /** Close-verb enablement for `paneTabCloseItems` — how many tabs each verb hits. */
 export interface PaneTabCloseCounts {
   all: number

@@ -254,7 +254,7 @@ function CollapsedSessionsIcon({ paneId }: { paneId: string }) {
 
   if (paneId === 'hermes-bots:pane') {
     return (
-      <svg aria-hidden="true" className="text-[#4F46E5] dark:text-indigo-400" height="24" viewBox="0 0 512 512" width="24" xmlns="http://www.w3.org/2000/svg">
+      <svg aria-hidden="true" height="24" viewBox="0 0 512 512" width="24" xmlns="http://www.w3.org/2000/svg">
         <path d="M256 124 L476 310 L366 412 L256 323.4 L146 412 L36 310 Z M256 145 L444.2 304 L364.8 377.7 L256 290 L147.2 377.7 L67.8 304 Z" fill="currentColor" fillRule="evenodd" />
         <path d="M256 176 Q260 207 289 213 Q260 219 256 250 Q252 219 223 213 Q252 207 256 176 Z" fill="none" stroke="currentColor" strokeLinejoin="round" strokeWidth="10" />
       </svg>
@@ -522,6 +522,31 @@ export function TreeGroup({
     })
   }
 
+  const sessionsFold = asimovSessionsHeader && (
+    <PaneStripGlyph
+      expanded={!collapsedSessions}
+      icon={<TitlebarIcon name="layout-sidebar-left" />}
+      label={collapsedSessions ? t.titlebar.showSidebar : t.titlebar.hideSidebar}
+      onSelect={() => {
+        triggerHaptic('tap')
+
+        if (collapsedSessions && narrow && activeId) {
+          openNarrowSessions(activeId, 'fold')
+
+          return
+        }
+
+        if (collapsedSessions) {
+          setSidebarOpen(true)
+        } else {
+          toggleSidebarOpen()
+        }
+
+        requestAnimationFrame(() => stripRef.current?.querySelector<HTMLElement>('button[aria-expanded]')?.focus())
+      }}
+    />
+  )
+
   const zoneMenu = {
     closable,
     minimizable,
@@ -655,24 +680,7 @@ export function TreeGroup({
                 // data-zone-tabstrip: a drop over here STACKS (drag-session reads it).
                 data-sessions-rail-tabs={asimovSessionsHeader && !collapsedSessions || undefined}
                 data-zone-tabstrip={node.id}
-                leading={asimovSessionsHeader && (
-                  <PaneStripGlyph
-                    expanded={!collapsedSessions}
-                    icon={<TitlebarIcon name="layout-sidebar-left" />}
-                    label={collapsedSessions ? t.titlebar.showSidebar : t.titlebar.hideSidebar}
-                    onSelect={() => {
-                      triggerHaptic('tap')
-
-                      if (collapsedSessions && narrow && activeId) {
-                        openNarrowSessions(activeId, 'fold')
-                      } else if (collapsedSessions) {
-                        setSidebarOpen(true)
-                      } else {
-                        toggleSidebarOpen()
-                      }
-                    }}
-                  />
-                )}
+                leading={collapsedSessions && sessionsFold}
                 listRef={tabsRef}
                 onPointerDown={event => {
                   // Native titlebar gaps move the window; tabs keep their own drag.
@@ -691,6 +699,9 @@ export function TreeGroup({
                 titlebar={tabsInTitlebar}
                 trailing={
                   <>
+                    {!collapsedSessions && sessionsFold && (
+                      <div className="grid size-9 shrink-0 place-items-center">{sessionsFold}</div>
+                    )}
                     {integratedSessionsHeader && (
                       <PaneStripGlyph
                         icon={<TitlebarIcon name="layout-sidebar-left" />}

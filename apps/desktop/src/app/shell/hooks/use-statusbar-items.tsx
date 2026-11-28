@@ -12,13 +12,16 @@ import { GatewayMenuPanel } from '@/app/shell/gateway-menu-panel'
 import { useChangeWorkspaceItem } from '@/app/shell/hooks/use-change-workspace'
 import { useContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { useFocusedSessionRow } from '@/app/shell/hooks/use-focused-session-row'
+import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { $paneVisible } from '@/components/pane-shell/tree/store'
 import { Badge } from '@/components/ui/badge'
 import { Codicon } from '@/components/ui/codicon'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { useI18n } from '@/i18n'
+import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
 import { displayPath, pathLeaf } from '@/lib/display-path'
 import { statusBarGatewayHealth } from '@/lib/gateway-health-pill'
+import { triggerHaptic } from '@/lib/haptics'
 import {
   Activity,
   AlertCircle,
@@ -139,7 +142,13 @@ export function useStatusbarItems({
   statusSnapshot,
   toggleCommandCenter
 }: StatusbarItemsOptions) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
+  const navigate = useNavigate()
+
+  const settingsLabel = window.hermesDesktop?.semantierProduct
+    ? semantierWorkspaceCopy(locale).configurationCenter
+    : t.titlebar.openSettings
+
   const copy = t.shell.statusbar
   const freeTierCopy = t.freeTier
   const fileMenu = t.fileMenu
@@ -480,7 +489,19 @@ export function useStatusbarItems({
 
   const coreLeftStatusbarItems = useMemo<readonly StatusbarItem[]>(
     () => [
-      {
+      asimov ? {
+        className: 'w-7 justify-center px-0',
+        icon: <TitlebarIcon name="settings-gear" />,
+        id: 'settings',
+        lockedVisible: true,
+        onSelect: () => {
+          triggerHaptic('open')
+          navigate(SETTINGS_ROUTE)
+        },
+        title: settingsLabel,
+        toggleLabel: settingsLabel,
+        variant: 'action'
+      } : {
         className: `w-7 justify-center px-0${commandCenterOpen ? ' bg-accent/55 text-foreground' : ''}`,
         icon: <Command className="size-3.5" />,
         id: 'command-center',
@@ -674,11 +695,13 @@ export function useStatusbarItems({
       gatewayRestarting,
       inferenceReady,
       inferenceStatus?.reason,
+      navigate,
       openAgents,
       openCommandCenterSection,
       profileRailVisible,
       projectName,
       sessionsShowing,
+      settingsLabel,
       subagentsFailed,
       subagentsRunning,
       toggleCommandCenter
@@ -749,7 +772,7 @@ export function useStatusbarItems({
       {
         actionId: 'view.showTerminal',
         className: `w-7 justify-center px-0${terminalShowing ? ' bg-accent/55 text-foreground' : ''}`,
-        hidden: !chatOpen,
+        hidden: asimov || !chatOpen,
         icon: <Terminal className="size-3.5" />,
         id: 'terminal',
         onSelect: () => toggleTerminalPane(),
@@ -762,6 +785,7 @@ export function useStatusbarItems({
     ],
     [
       approvalModeItem,
+      asimov,
       backendVersionItem,
       busy,
       cacheHit,
@@ -802,7 +826,7 @@ function StatusbarGatewaySwitcher({ readiness, onDiagnostics, showOrigin }: { re
     <ConnectionSwitcher
       compact
       onConnect={() => navigate(`${SETTINGS_ROUTE}?tab=connections`)}
-      onDiagnostics={readiness ? onDiagnostics : undefined}
+      onDiagnostics={readiness || showOrigin ? onDiagnostics : undefined}
       readiness={readiness}
       showOrigin={showOrigin}
     />

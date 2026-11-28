@@ -6,12 +6,13 @@ import { useLocation, useNavigate } from 'react-router'
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from '@/app/chat/sidebar/split-submenu'
 import { useSidebarNavigation } from '@/app/chat/sidebar/use-sidebar-navigation'
 import { hudTargetSessionId } from '@/app/hud/handoff'
+import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { AsimovIconMenu } from '@/components/asimov/asimov-icon-menu'
 import { AsimovResponsiveOptionSwitch } from '@/components/asimov/asimov-responsive-option-switch'
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { OrganizationBrand } from '@/components/organization-brand'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
-import { resetLayoutTree, setTreeGroupMinimized } from '@/components/pane-shell/tree/store'
+import { $paneVisible, resetLayoutTree, setTreeGroupMinimized } from '@/components/pane-shell/tree/store'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
@@ -22,21 +23,24 @@ import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
 import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
 import { triggerHaptic } from '@/lib/haptics'
-import { AsimovIconContext, Translate } from '@/lib/icons'
+import { AsimovIconContext, FolderOpen, Terminal, Translate } from '@/lib/icons'
 import { formatModifierToken } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 import { recordAction } from '@/store/desktop-metrics'
 import { toggleHud } from '@/store/hud'
 import { $interfaceMode, setInterfaceMode, shownInMode, type Tiered } from '@/store/interface-mode'
 import {
+  $asimovRightLaneOpen,
   $fileBrowserOpen,
   $leftSideOpen,
   $panesFlipped,
+  toggleAsimovFiles,
+  toggleAsimovRightLane,
   toggleLeftSide,
   togglePanesFlipped,
   toggleRightSide
 } from '@/store/layout'
-import { $contextualBrowserPaneId, $contextualBrowserRail, openBrowserAddress, switchBrowserInspector } from '@/store/preview'
+import { $contextualBrowserPaneId, $contextualBrowserRail, openBrowserAddress } from '@/store/preview'
 import { openRouteTile } from '@/store/route-tiles'
 import { $unreadSessionCount } from '@/store/session-dot-state'
 import { $titlebarAppActionsSide, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-app-actions'
@@ -157,6 +161,9 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   const contextualBrowserPaneId = useStore($contextualBrowserPaneId)
   const browserRail = useStore($contextualBrowserRail)
   const modHeld = useModifierHeld()
+  const contextualLaneOpen = useStore($asimovRightLaneOpen)
+  const filesShowing = useStore($paneVisible('files'))
+  const terminalShowing = useStore($paneVisible('terminal'))
   const fileBrowserOpen = useStore($fileBrowserOpen)
   const leftSideOpen = useStore($leftSideOpen)
   const panesFlipped = useStore($panesFlipped)
@@ -190,7 +197,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
     ? browserEdge
     : { open: leftSideOpen, toggle: toggleLeftSide }
 
-  const rightEdge = browserEdge && browserRail?.side === 'right'
+  const rightEdge = asimov ? { open: contextualLaneOpen, toggle: toggleAsimovRightLane } : browserEdge && browserRail?.side === 'right'
     ? browserEdge
     : { open: fileBrowserOpen, toggle: toggleRightSide }
 
@@ -371,17 +378,37 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
               {t.interfaceMode[interfaceMode === 'simple' ? 'advanced' : 'simple'].label}
             </DropdownMenuItem>
           </AsimovIconMenu>
-          {systemTools.filter(tool => tool.id === 'settings').map(tool => (
-            <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
-          ))}
           <TitlebarToolButton
             navigate={navigate}
             tool={{
               ...browserTool,
-              active: Boolean(contextualBrowserPaneId),
+              active: Boolean(contextualBrowserPaneId && contextualLaneOpen),
               disabled: browserTool.hidden,
-              label: contextualBrowserPaneId ? t.sidebar.files : browserTool.label,
-              onSelect: switchBrowserInspector
+              onSelect: openBrowserAddress
+            }}
+          />
+          <TitlebarToolButton
+            navigate={navigate}
+            tool={{
+              actionId: 'view.showTerminal',
+              active: terminalShowing,
+              disabled: view !== 'chat',
+              icon: <Terminal aria-hidden className="size-3.5" />,
+              id: 'terminal',
+              label: terminalShowing ? t.shell.statusbar.hideTerminal : t.shell.statusbar.showTerminal,
+              onSelect: toggleTerminalPane
+            }}
+          />
+          <TitlebarToolButton
+            navigate={navigate}
+            tool={{
+              actionId: 'view.showFiles',
+              active: filesShowing,
+              disabled: view !== 'chat',
+              icon: <FolderOpen aria-hidden className="size-3.5" />,
+              id: 'files',
+              label: t.sidebar.files,
+              onSelect: toggleAsimovFiles
             }}
           />
           <TitlebarToolButton navigate={navigate} tool={rightSidebarTool} />

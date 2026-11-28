@@ -7,16 +7,23 @@ import {
   $collapsedTreeSides,
   $hiddenTreePanes,
   $layoutTree,
+  $narrowPaneReveal,
+  $narrowViewport,
+  asimovPaneSide,
+  isPaneVisible,
   layoutHasRootSide,
   paneRootSide,
   restoreHiddenTreeSideTabs,
   restoreMinimizedTreeSide,
   restoreTreePane,
+  revealTreePane,
   rootRow,
   setTreeGroupMinimized,
+  setTreePaneHidden,
   setTreeSideCollapsed,
   shownPanesInGroup,
-  type TreeSide
+  type TreeSide,
+  usesAsimovPaneLayout
 } from '@/components/pane-shell/tree/store'
 import { matchesQuery } from '@/hooks/use-media-query'
 import { connectionScopedAtom } from '@/lib/connection-scoped'
@@ -659,6 +666,19 @@ export function toggleFileBrowserOpen() {
 
 export function setFileBrowserOpen(open: boolean) {
   $fileBrowserOpen.set(open)
+
+  if (usesAsimovPaneLayout()) {
+    if (open) {
+      revealTreePane('files')
+    } else {
+      setTreePaneHidden('files', true)
+    }
+
+    revealNarrowPane(FILE_BROWSER_PANE_ID, open ? 'open' : 'close')
+
+    return
+  }
+
   setTreeSideCollapsed(fileBrowserSide(), !open)
 
   if (open) {
@@ -678,6 +698,61 @@ export function setFileBrowserOpen(open: boolean) {
 // whatever panes live there — then fold/unfold it through the tree's own zone
 // minimize, which keeps its tab on a persistent rail so the toggle round-trips
 // exactly like the zone chevron.
+export function toggleAsimovFiles() {
+  const visible = $narrowViewport.get() ? $narrowPaneReveal.get()?.id === 'files' : isPaneVisible('files')
+
+  setFileBrowserOpen(!visible)
+}
+
+export function revealAsimovPaneOnNarrow(paneId: string) {
+  return usesAsimovPaneLayout() && revealNarrowPane(paneId, 'open')
+}
+
+function asimovRightTrack() {
+  const row = rootRow()
+  const index = row?.children.findIndex(child => allPaneIds(child).includes('workspace')) ?? -1
+
+  return index >= 0 ? row?.children[index + 1] : undefined
+}
+
+export const $asimovRightLaneOpen = computed([$layoutTree, $collapsedTreeSides, $hiddenTreePanes, $narrowViewport, $narrowPaneReveal], () => {
+  if ($narrowViewport.get()) {
+    const shown = $narrowPaneReveal.get()?.id
+
+    return !!shown && asimovPaneSide(shown) === 'right'
+  }
+
+  const track = asimovRightTrack()
+
+  return Boolean(track && !$collapsedTreeSides.get().has('right') &&
+    allPaneIds(track).some(id => !$hiddenTreePanes.get().has(id)))
+})
+
+export function toggleAsimovRightLane() {
+  if ($asimovRightLaneOpen.get()) {
+    setTreeSideCollapsed('right', true)
+    const shown = $narrowPaneReveal.get()?.id
+
+    if (shown && asimovPaneSide(shown) === 'right') {
+      revealNarrowPane(shown, 'close')
+    }
+
+    return
+  }
+
+  const track = asimovRightTrack()
+  setTreeSideCollapsed('right', false)
+
+  if (!track || allPaneIds(track).every(id => $hiddenTreePanes.get().has(id))) {
+    restoreTreePane('files')
+  }
+
+  const panes = track ? allPaneIds(track).filter(id => !$hiddenTreePanes.get().has(id)) : []
+  const active = track?.type === 'group' && panes.includes(track.active) ? track.active : panes[0]
+
+  revealAsimovPaneOnNarrow(active ?? 'files')
+}
+
 export function toggleRightSide() {
   if (revealNarrowPane(FILE_BROWSER_PANE_ID, 'toggle')) {
     return

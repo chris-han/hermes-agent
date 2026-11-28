@@ -21,7 +21,7 @@ import { cn } from '@/lib/utils'
 
 import { $layoutEditMode } from '../../edit-mode'
 import { hiddenPaneProps, PaneGroupContext, PaneLifecycleContext, PaneVisibleContext } from '../../pane-visibility'
-import { $collapsedTreeSides, $treePaneEpochs, paneRootSide } from '../store'
+import { $collapsedTreeSides, $treePaneEpochs, treeSideOfPane } from '../store'
 
 import { paneChrome } from './track-model'
 
@@ -195,7 +195,7 @@ export function KeepAlivePaneSlot({
   const place = useContext(PlacementContext)
   const sides = useStore($collapsedTreeSides)
   const editing = useStore($layoutEditMode)
-  const side = paneRootSide(paneId)
+  const side = treeSideOfPane(paneId)
   const shown = visible && (overlay || editing || side === null || !sides.has(side))
   const id = useId()
   const anchor = `--pane-${id.replace(/[^a-zA-Z0-9_-]/g, '-')}`

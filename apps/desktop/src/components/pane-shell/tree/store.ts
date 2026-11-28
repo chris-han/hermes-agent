@@ -56,6 +56,20 @@ writeKey('hermes.desktop.layoutTree.v1', null)
 
 const defaultTrees: Record<InterfaceMode, LayoutNode | null> = { advanced: null, simple: null }
 
+let asimovDefaultTree: LayoutNode | undefined
+let asimovDefaultInitialized = modeLayout.has(LAYOUT_KEYS.tree)
+
+function defaultAsimovWorkGroup(tree: LayoutNode) {
+  if (!usesAsimovPaneLayout() || !asimovDefaultTree) {
+    return null
+  }
+
+  const candidate = findGroupOfPane(tree, 'files')
+
+  return candidate?.id === 'grp-files' && candidate.panes.includes('review') &&
+    !candidate.panes.includes('workspace') ? candidate : null
+}
+
 function persist(tree: LayoutNode | null) {
   // A secondary window (single-chat pop-out) shares the origin's localStorage;
   // writing its stripped-down DEFAULT tree back would wipe the primary's layout.
@@ -971,6 +985,20 @@ export function rootRow(): SplitNode | null {
   )
 }
 
+/** Physical lane of a pane relative to the primary workspace. Browser tiles
+ * share the main placement hint, so placement-based classification is not enough. */
+export function asimovPaneSide(paneId: string): TreeSide | null {
+  const children = rootRow()?.children ?? []
+  const workspace = children.findIndex(child => allPaneIds(child).includes('workspace'))
+  const pane = children.findIndex(child => allPaneIds(child).includes(paneId))
+
+  return workspace < 0 || pane < 0 || pane === workspace ? null : pane < workspace ? 'left' : 'right'
+}
+
+export function usesAsimovPaneLayout(): boolean {
+  return typeof document !== 'undefined' && document.documentElement.dataset.hermesDesign === 'asimov'
+}
+
 /** Which root-row side a pane currently lives in, or null when it's nested
  *  with main (dragged into the middle) — where a side collapse can't hide it.
  *  Lets side-bound closers (files/sessions) fall back to dismissal. */
@@ -1204,7 +1232,8 @@ function restoreDismissedSidePanes(side: TreeSide) {
 export function bindTreeSideVisibility(
   side: TreeSide,
   $open: { get(): boolean; listen(fn: (open: boolean) => void): void },
-  setOpen: (open: boolean) => void
+  setOpen: (open: boolean) => void,
+  mirrorsSide: () => boolean = () => true
 ) {
   sideOpeners[side] = setOpen
   sideVisibility[side] = () => $open.get()
@@ -1213,12 +1242,16 @@ export function bindTreeSideVisibility(
     setTreeSideCollapsed(side, !$open.get())
   }
 
-  $open.listen(open => setTreeSideCollapsed(side, !open))
+  $open.listen(open => {
+    if (mirrorsSide()) {
+      setTreeSideCollapsed(side, !open)
+    }
+  })
 }
 
 /** The physical column's chrome toggle; main columns never side-collapse. */
 export function treeSideOfPane(paneId: string): TreeSide | null {
-  return paneRootSide(paneId)
+  return usesAsimovPaneLayout() ? asimovPaneSide(paneId) : paneRootSide(paneId)
 }
 
 /**
@@ -1236,7 +1269,13 @@ export function revealTreePane(paneId: string) {
   const currentTree = $layoutTree.get()
 
   if (currentTree && !findGroupOfPane(currentTree, paneId)) {
-    adoptContributedPanes()
+    const workGroup = paneId === 'terminal' ? defaultAsimovWorkGroup(currentTree) : null
+
+    if (workGroup) {
+      commit(insertAtGroup(currentTree, workGroup.id, paneId, 'center', undefined, true))
+    } else {
+      adoptContributedPanes()
+    }
   }
 
   // Reveal beats a hide too: clear the persisted hide-only record, or the
@@ -1299,6 +1338,13 @@ export function revealTreePane(paneId: string) {
 // site: this module is imported by non-DOM code paths (session actions) whose
 // test env has no `window`/`matchMedia` — an unguarded call throws at load.
 const narrowQuery = typeof window !== 'undefined' ? window.matchMedia?.(SIDEBAR_COLLAPSE_MEDIA_QUERY) : undefined
+
+type NarrowPaneReveal = { id: string; pinned: boolean } | null
+export const $narrowPaneReveal = atom<NarrowPaneReveal>(null)
+
+export function setNarrowPaneReveal(next: NarrowPaneReveal | ((current: NarrowPaneReveal) => NarrowPaneReveal)) {
+  $narrowPaneReveal.set(typeof next === 'function' ? next($narrowPaneReveal.get()) : next)
+}
 
 export const $narrowViewport = atom(Boolean(narrowQuery?.matches))
 
@@ -1379,7 +1425,8 @@ function adoptMissingPanes(target: LayoutNode, source: LayoutNode): LayoutNode {
  * persisted customization; a persisted tree from an older default adopts any
  * panes it's missing.
  */
-export function declareDefaultTree(tree: LayoutNode, simpleTree: LayoutNode = tree) {
+export function declareDefaultTree(tree: LayoutNode, simpleTree: LayoutNode = tree, asimovTree?: LayoutNode) {
+  asimovDefaultTree = asimovTree
   defaultTrees.advanced = tree
   defaultTrees.simple = simpleTree
   const defaultTree = defaultTrees[modeLayout.mode]!
@@ -1554,8 +1601,11 @@ export function adoptContributedPanes(): void {
   // as fixed cards above it (renderer/floating-panes.tsx). Adopting one would
   // turn it into a track that steals width from a zone, which is the whole
   // thing floating exists to avoid.
+  const workGroup = defaultAsimovWorkGroup(tree)
+
   const missing = panes.filter(
     c =>
+      !(workGroup && c.id === 'terminal') &&
       !inTree.has(c.id) && !dismissed.has(c.id) && !isTreePaneParked(c.id) && placementOf(c.id) !== FLOATING_PLACEMENT
   )
 
@@ -1649,7 +1699,7 @@ function commit(next: LayoutNode | null) {
     return
   }
 
-  const layout = document.documentElement.dataset.hermesDesign === 'asimov' ? constrainWorkspaceLanes(next) : next
+  const layout = usesAsimovPaneLayout() ? constrainWorkspaceLanes(next) : next
   $layoutTree.set(layout)
   persist(layout)
 }
@@ -1659,6 +1709,16 @@ export function constrainAsimovLayout() {
 
   if (!tree) {
     return
+  }
+
+  if (!asimovDefaultInitialized && asimovDefaultTree) {
+    asimovDefaultInitialized = true
+
+    if ($activePresetId.get() !== 'custom') {
+      resetLayoutTree()
+
+      return
+    }
   }
 
   let next = tree
@@ -1965,6 +2025,26 @@ export function setPaneCollapsed(paneId: string, collapsed: boolean) {
     return
   }
 
+  const tree = $layoutTree.get()
+
+  if (tree && paneId === 'terminal' && defaultAsimovWorkGroup(tree)?.id === group.id) {
+    if (collapsed) {
+      if ($narrowPaneReveal.get()?.id === paneId) {
+        setNarrowPaneReveal(null)
+      }
+
+      setTreePaneHidden(paneId, true)
+
+      if (group.active === paneId && shownPanesInGroup(group).length === 0) {
+        revealTreePane('files')
+      }
+    } else {
+      revealTreePane(paneId)
+    }
+
+    return
+  }
+
   // SHARED zone (terminal + logs, or a tool panel stacked with the workspace):
   // one minimized flag but per-pane toggle stores — so "collapsed" is the
   // ZONE's. Open → reveal + front; close acts ONLY for the on-screen tab. An
@@ -2015,8 +2095,14 @@ export function restoreTreePane(paneId: string) {
  *  hidden, its zone un-minimized, and holding its stack's active slot.
  *  True for every pane class — tool panels and hide-style panes alike. */
 export function isPaneVisible(paneId: string): boolean {
-  if ($dismissedPanes.get().has(paneId) || $hiddenTreePanes.get().has(paneId)) {
+  const side = usesAsimovPaneLayout() ? asimovPaneSide(paneId) : null
+
+  if ((side && $collapsedTreeSides.get().has(side)) || $dismissedPanes.get().has(paneId) || $hiddenTreePanes.get().has(paneId)) {
     return false
+  }
+
+  if (side === 'right' && $narrowViewport.get()) {
+    return $narrowPaneReveal.get()?.id === paneId
   }
 
   const group = paneGroup(paneId)
@@ -2033,7 +2119,10 @@ export function $paneVisible(paneId: string): ReadableAtom<boolean> {
   let cached = paneVisibleCache.get(paneId)
 
   if (!cached) {
-    cached = computed([$layoutTree, $dismissedPanes, $hiddenTreePanes], () => isPaneVisible(paneId))
+    cached = computed(
+      [$layoutTree, $dismissedPanes, $hiddenTreePanes, $collapsedTreeSides, $narrowViewport, $narrowPaneReveal],
+      () => isPaneVisible(paneId)
+    )
     paneVisibleCache.set(paneId, cached)
   }
 
@@ -2289,7 +2378,9 @@ export function resetLayoutTree() {
     setStripTabHidden(paneId, false)
   }
 
-  $layoutTree.set(defaultTrees[modeLayout.mode])
+  const asimovDefault = usesAsimovPaneLayout() ? asimovDefaultTree : undefined
+
+  $layoutTree.set(asimovDefault ?? defaultTrees[modeLayout.mode])
   markActivePreset(modeLayout.mode === 'simple' ? 'sidebar-left' : 'default')
   // Owners PRE-PLACE their panes into the fresh default (session tiles stack
   // into main as tabs) FIRST, so generic adoption sees them already in-tree
@@ -2303,6 +2394,10 @@ export function resetLayoutTree() {
   // this a sidebar hidden before the reset silently survives it, flipping the
   // next ⌘B into a SHOW — so hiding never appears to persist.
   for (const side of Object.keys(sideOpeners) as TreeSide[]) {
+    if (asimovDefault) {
+      setTreeSideCollapsed(side, false)
+    }
+
     sideOpeners[side]?.(true)
   }
 }

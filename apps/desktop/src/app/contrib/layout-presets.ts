@@ -38,6 +38,17 @@ export const DEFAULT_TREE = split(
   'spl-root'
 )
 
+export const ASIMOV_DEFAULT_TREE = split(
+  'row',
+  [
+    group(['sessions'], { id: 'grp-sessions' }),
+    group(['workspace'], { id: 'grp-main' }),
+    group(['files', 'review'], { active: 'files', id: 'grp-files' })
+  ],
+  [1, 3.4, 1.25],
+  'spl-root'
+)
+
 // Focus is one column of attention: files and review are tabs BEHIND the chat,
 // the terminal a collapsed rail under it — opening the terminal must never
 // cover the conversation, which a terminal tab did.

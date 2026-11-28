@@ -3,6 +3,7 @@ import { isPaneVisible, togglePaneVisible } from '@/components/pane-shell/tree/s
 import { Terminal } from '@/lib/icons'
 import { isFocusWithin } from '@/lib/keybinds/combo'
 import { trackArea } from '@/store/desktop-metrics'
+import { revealAsimovPaneOnNarrow } from '@/store/layout'
 
 const TERMINAL_FOCUS_SCOPE = '[data-terminal]'
 
@@ -57,6 +58,7 @@ export function toggleTerminalPane(): void {
   trackArea('terminal_pane', revealed)
 
   if (revealed) {
+    revealAsimovPaneOnNarrow('terminal')
     focusRevealedTerminal()
   }
 }

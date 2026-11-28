@@ -15,10 +15,13 @@ import { useStore } from '@nanostores/react'
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $activeTreeGroup,
+  $collapsedTreeSides,
   $layoutTree,
   closeTabPane,
   revealTreePane,
-  treePanesWithPrefix
+  treePanesWithPrefix,
+  treeSideOfPane,
+  usesAsimovPaneLayout
 } from '@/components/pane-shell/tree/store'
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { FileTypeIcon } from '@/components/ui/file-type-icon'
@@ -262,7 +265,12 @@ export function watchPreviewTiles(): void {
     const tabId = $rightRailActiveTabId.get()
 
     if (tabId && targetFor(tabId)) {
-      revealTreePane(`${PREVIEW_TILE_PREFIX}:${tabId}`)
+      const paneId = `${PREVIEW_TILE_PREFIX}:${tabId}`
+      const side = treeSideOfPane(paneId)
+
+      if (!(usesAsimovPaneLayout() && side && $collapsedTreeSides.get().has(side))) {
+        revealTreePane(paneId)
+      }
     }
   }
 

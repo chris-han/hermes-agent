@@ -20,9 +20,10 @@ function Select({ ...props }: React.ComponentProps<typeof SelectPrimitive.Root>)
 function SelectTrigger({
   className,
   children,
+  chevron,
   size,
   ...props
-}: React.ComponentProps<typeof SelectPrimitive.Trigger> & ControlVariantProps) {
+}: React.ComponentProps<typeof SelectPrimitive.Trigger> & ControlVariantProps & { chevron?: React.ReactElement }) {
   return (
     <SelectPrimitive.Trigger
       className={cn(
@@ -35,7 +36,7 @@ function SelectTrigger({
     >
       {children}
       <SelectPrimitive.Icon asChild>
-        <Codicon className="opacity-60" name="chevron-down" size="1rem" />
+        {chevron ?? <Codicon className="opacity-60" name="chevron-down" size="1rem" />}
       </SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
   )
@@ -97,7 +98,7 @@ function SelectLabel({ className, ...props }: React.ComponentProps<typeof Select
   return <SelectPrimitive.Label className={cn(menuLabelClass, className)} data-slot="select-label" {...props} />
 }
 
-function SelectItem({ className, children, ...props }: React.ComponentProps<typeof SelectPrimitive.Item>) {
+function SelectItem({ className, children, indicator, ...props }: React.ComponentProps<typeof SelectPrimitive.Item> & { indicator?: React.ReactNode }) {
   return (
     <SelectPrimitive.Item
       className={cn(
@@ -111,7 +112,7 @@ function SelectItem({ className, children, ...props }: React.ComponentProps<type
     >
       <span className="absolute right-2 flex size-3.5 items-center justify-center text-foreground">
         <SelectPrimitive.ItemIndicator>
-          <Codicon name="check" size="0.75rem" />
+          {indicator ?? <Codicon name="check" size="0.75rem" />}
         </SelectPrimitive.ItemIndicator>
       </span>
       <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>

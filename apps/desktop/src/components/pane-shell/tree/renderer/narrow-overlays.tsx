@@ -7,7 +7,7 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type MouseEventHandler, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type MouseEventHandler, useCallback, useEffect, useMemo, useRef } from 'react'
 
 import { TITLEBAR_HEIGHT } from '@/app/shell/titlebar'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
@@ -20,7 +20,6 @@ import { useI18n } from '@/i18n'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
 import { triggerHaptic } from '@/lib/haptics'
 import { cn } from '@/lib/utils'
-import { sidebarSide } from '@/store/layout'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { $paneStates } from '@/store/panes'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
@@ -29,7 +28,10 @@ import { PANE_TOGGLE_REVEAL_EVENT } from '../..'
 import { useWindowControlsOverlap } from '../../geometry'
 import { NO_PANE_GROUP } from '../../pane-visibility'
 import { allPaneIds, findGroupOfPane, type LayoutNode } from '../model'
-import { $hiddenTreePanes, $layoutTree, $narrowViewport, activateTreePane } from '../store'
+import {
+  $collapsedTreeSides, $hiddenTreePanes, $layoutTree, $narrowPaneReveal, $narrowViewport,
+  activateTreePane, asimovPaneSide, setNarrowPaneReveal as setReveal
+} from '../store'
 
 import { KeepAlivePaneSlot, useStablePaneHosts } from './keep-alive-panes'
 import { fixedTrackSize, paneChrome, type TrackContext } from './track-model'
@@ -61,7 +63,10 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
   const paneStates = useStore($paneStates)
   const stableHosts = useStablePaneHosts()
   const hiddenPanes = useStore($hiddenTreePanes)
-  const [reveal, setReveal] = useState<{ id: string; pinned: boolean } | null>(null)
+  const reveal = useStore($narrowPaneReveal)
+  const collapsedSides = useStore($collapsedTreeSides)
+
+  useEffect(() => () => setReveal(null), [])
 
   // The revealed overlay spans the full viewport height (inset-y-0 below), so
   // its tab strip starts at the top edge — under the native window controls
@@ -99,10 +104,11 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
     // Solo adopts sidebar panes without their surrounding sidebar chrome.
     // Suppress every reveal path while those panes are intentionally hidden.
     () => (solo ? [] : panes.filter(p =>
-      paneChrome(p).collapsible && inTree.has(p.id) && !hiddenPanes.has(p.id) &&
-      !(browserOwnsInspectorTrack && p.id === 'files')
+      (paneChrome(p).collapsible || (globalHeader && asimovPaneSide(p.id) === 'right')) &&
+      inTree.has(p.id) && !hiddenPanes.has(p.id) &&
+      (globalHeader || !(browserOwnsInspectorTrack && p.id === 'files'))
     )),
-    [solo, panes, inTree, hiddenPanes, browserOwnsInspectorTrack]
+    [solo, panes, inTree, hiddenPanes, browserOwnsInspectorTrack, globalHeader]
   )
 
   const collapsiblesRef = useRef(collapsibles)
@@ -170,10 +176,10 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
   }
 
   const sideOf = (c: Contribution) =>
-    globalHeader && c.id === 'sessions' ? sidebarSide() : paneChrome(c).placement === 'left' ? 'left' : 'right'
+    (globalHeader ? asimovPaneSide(c.id) : null) ?? (paneChrome(c).placement === 'left' ? 'left' : 'right')
 
   const revealed = reveal ? collapsibles.find(p => p.id === reveal.id) : undefined
-  const sides = [...new Set(collapsibles.map(sideOf))]
+  const sides = [...new Set(collapsibles.map(sideOf))].filter(side => !(globalHeader && side === 'right' && collapsedSides.has(side)))
 
   // Size the overlay the way the pane's zone is sized while docked: declared
   // width refined by the user's drag override (fixedTrackSize), so a pane the
@@ -292,8 +298,9 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
           {(zonePanes.length > 1 || (globalHeader && hasSessions)) && (
             <PaneTabStrip
               data-sessions-rail-tabs={hasSessions || undefined}
-              leading={globalHeader && hasSessions && (
-                <PaneStripGlyph
+              trailing={globalHeader && hasSessions && (
+                <div className="grid size-9 shrink-0 place-items-center">
+                  <PaneStripGlyph
                   expanded
                   icon={<TitlebarIcon name="layout-sidebar-left" />}
                   label={t.titlebar.hideSidebar}
@@ -303,12 +310,13 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
                       document.querySelector<HTMLElement>('[data-asimov-sessions-rail] button[aria-expanded="false"]')?.focus()
                     })
                   }}
-                />
+                  />
+                </div>
               )}
             >
               {zonePanes.map(pane => {
                 const select = () => {
-                  if (asimovSessionsOverlay && tree) {
+                  if (globalHeader && tree) {
                     const group = findGroupOfPane(tree, pane.id)
 
                     if (group) {
