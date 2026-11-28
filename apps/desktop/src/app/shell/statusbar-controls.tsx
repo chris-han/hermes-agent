@@ -405,6 +405,7 @@ const StatusbarItemView = memo(function StatusbarItemView({
   return (
     <Tip label={tooltipLabel}>
       <button
+        aria-label={item.accessibleLabel ?? (!item.label && typeof item.title === 'string' ? item.title : undefined)}
         className={cn(STATUSBAR_ACTION_CLASS, item.className)}
         disabled={item.disabled}
         onClick={event => {

@@ -490,6 +490,8 @@ export function useStatusbarItems({
   const coreLeftStatusbarItems = useMemo<readonly StatusbarItem[]>(
     () => [
       asimov ? {
+        accessibleLabel: settingsLabel,
+        actionId: 'nav.settings',
         className: 'w-7 justify-center px-0',
         icon: <TitlebarIcon name="settings-gear" />,
         id: 'settings',
