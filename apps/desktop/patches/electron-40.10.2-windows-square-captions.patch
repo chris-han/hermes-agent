@@ -1,0 +1,173 @@
+diff --git a/shell/browser/native_window.h b/shell/browser/native_window.h
+index 5fc93be..31666ce 100644
+--- a/shell/browser/native_window.h
++++ b/shell/browser/native_window.h
+@@ -399,6 +399,7 @@ class NativeWindow : public base::SupportsUserData,
+   }
+ 
+   int titlebar_overlay_height() const { return titlebar_overlay_height_; }
++  bool square_caption_buttons() const { return square_caption_buttons_; }
+ 
+   [[nodiscard]] bool has_frame() const { return has_frame_; }
+ 
+@@ -432,6 +433,10 @@ class NativeWindow : public base::SupportsUserData,
+  protected:
+   NativeWindow(const gin_helper::Dictionary& options, NativeWindow* parent);
+ 
++  void set_square_caption_buttons(bool square) {
++    square_caption_buttons_ = square;
++  }
++
+   void set_titlebar_overlay_height(int height) {
+     titlebar_overlay_height_ = height;
+   }
+@@ -514,6 +519,7 @@ class NativeWindow : public base::SupportsUserData,
+   // The custom height parsed from the "height" option in a Object
+   // "titleBarOverlay"
+   int titlebar_overlay_height_ = 0;
++  bool square_caption_buttons_ = false;
+ 
+   // The windows has been closed.
+   bool is_closed_ = false;
+diff --git a/shell/browser/native_window_views.cc b/shell/browser/native_window_views.cc
+index 6eb3518..2c2af6b 100644
+--- a/shell/browser/native_window_views.cc
++++ b/shell/browser/native_window_views.cc
+@@ -227,6 +227,10 @@ NativeWindowViews::NativeWindowViews(const gin_helper::Dictionary& options,
+ #endif
+ 
+   if (gin_helper::Dictionary od; options.Get(options::ktitleBarOverlay, &od)) {
++#if BUILDFLAG(IS_WIN)
++    if (bool square; od.Get("squareCaptionButtons", &square))
++      set_square_caption_buttons(square);
++#endif
+     if (std::string val; od.Get(options::kOverlayButtonColor, &val)) {
+       bool success = content::ParseCssColorString(val, &overlay_button_color_);
+       DCHECK(success);
+@@ -493,6 +497,13 @@ void NativeWindowViews::SetTitleBarOverlay(
+     updated = true;
+   }
+ 
++#if BUILDFLAG(IS_WIN)
++  if (bool val; options.Get("squareCaptionButtons", &val)) {
++    set_square_caption_buttons(val);
++    updated = true;
++  }
++#endif
++
+   // If anything was updated, ensure the overlay is repainted.
+   if (updated) {
+     auto* frame_view =
+diff --git a/shell/browser/ui/views/win_caption_button.cc b/shell/browser/ui/views/win_caption_button.cc
+index c966eb7..355fe2d 100644
+--- a/shell/browser/ui/views/win_caption_button.cc
++++ b/shell/browser/ui/views/win_caption_button.cc
+@@ -128,6 +128,9 @@ void WinCaptionButton::SetSize(gfx::Size size) {
+ }
+ 
+ int WinCaptionButton::GetBetweenButtonSpacing() const {
++  if (frame_view_->window()->square_caption_buttons())
++    return 0;
++
+   const int display_order_index = GetButtonDisplayOrderIndex();
+   return display_order_index == 0
+              ? 0
+diff --git a/shell/browser/ui/views/win_frame_view.cc b/shell/browser/ui/views/win_frame_view.cc
+index 697243c..16a97bc 100644
+--- a/shell/browser/ui/views/win_frame_view.cc
++++ b/shell/browser/ui/views/win_frame_view.cc
+@@ -12,6 +12,7 @@
+ #include <dwmapi.h>
+ #include <memory>
+ 
++#include "chrome/browser/ui/frame/window_frame_util.h"
+ #include "shell/browser/native_window_views.h"
+ #include "shell/browser/ui/views/win_caption_button_container.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+@@ -85,6 +86,26 @@ int WinFrameView::NonClientHitTest(const gfx::Point& point) {
+     return frame_->client_view()->NonClientHitTest(point);
+ 
+   if (window()->IsWindowControlsOverlayEnabled()) {
++    // Caption paint reaches the DWM frame. Inside that paint area, keep
++    // the existing restored resize strips in nonclient hit testing.
++    constexpr int kResizeCornerWidth = 16;
++    const int resize_corner_width =
++        kResizeCornerWidth - FrameBorderThickness();
++    if (window()->square_caption_buttons() && !IsMaximized() &&
++        !frame()->IsFullscreen() && caption_button_container_ &&
++        frame()->widget_delegate()->CanResize() &&
++        caption_button_container_->GetMirroredBounds().Contains(point)) {
++      const bool trailing_is_left = GetMirroredRect(
++          gfx::Rect(width() - 1, 0, 1, height())).x() == 0;
++      const int resize = GetHTComponentForFrame(
++          point,
++          gfx::Insets::TLBR(WindowTopY(), trailing_is_left ? 1 : 0, 0,
++                           trailing_is_left ? 0 : 1),
++          FrameTopBorderThickness(false), resize_corner_width, true);
++      if (resize != HTNOWHERE)
++        return resize;
++    }
++
+     // See if the point is within any of the window controls.
+     if (caption_button_container_) {
+       gfx::Point local_point = point;
+@@ -136,10 +157,9 @@ int WinFrameView::NonClientHitTest(const gfx::Point& point) {
+     int top_border_thickness = FrameTopBorderThickness(false);
+     // At the window corners the resize area is not actually bigger, but the 16
+     // pixels at the end of the top and bottom edges trigger diagonal resizing.
+-    constexpr int kResizeCornerWidth = 16;
+     int window_component = GetHTComponentForFrame(
+         point, gfx::Insets::TLBR(top_border_thickness, 0, 0, 0),
+-        top_border_thickness, kResizeCornerWidth - FrameBorderThickness(),
++        top_border_thickness, resize_corner_width,
+         frame()->widget_delegate()->CanResize());
+     if (window_component != HTNOWHERE)
+       return window_component;
+@@ -232,12 +252,24 @@ void WinFrameView::LayoutCaptionButtons() {
+   }
+ 
+   caption_button_container_->SetVisible(true);
++  const int custom_height = window()->titlebar_overlay_height();
++  const int native_face_width = WindowFrameUtil::kWindowsCaptionButtonWidth;
++  if (window()->square_caption_buttons() && !frame()->IsFullscreen()) {
++    const int side = custom_height > 0 ? custom_height : native_face_width;
++    caption_button_container_->SetButtonSize(gfx::Size(side, side));
++    const int caption_width =
++        caption_button_container_->GetPreferredSize().width();
++    // Paint up to the DWM frame; the compositor owns the outer corner mask.
++    caption_button_container_->SetBounds(width() - caption_width, 0,
++                                         caption_width, side);
++    return;
++  }
++
++  const int height = TitlebarHeight(custom_height);
++  caption_button_container_->SetButtonSize(gfx::Size(native_face_width, height));
+   const gfx::Size preferred_size =
+       caption_button_container_->GetPreferredSize();
+ 
+-  int custom_height = window()->titlebar_overlay_height();
+-  int height = TitlebarHeight(custom_height);
+-
+   // TODO(mlaurencin): This -1 creates a 1 pixel margin between the right
+   // edge of the button container and the edge of the window, allowing for this
+   // edge portion to return the correct hit test and be manually resized
+@@ -248,18 +280,13 @@ void WinFrameView::LayoutCaptionButtons() {
+       IsMaximized() ? preferred_size.width() : preferred_size.width() - 1;
+   caption_button_container_->SetBounds(width() - preferred_size.width(),
+                                        WindowTopY(), variable_width, height);
+-
+-  // Needed for heights larger than default
+-  caption_button_container_->SetButtonSize(gfx::Size(0, height));
+ }
+ 
+ void WinFrameView::LayoutWindowControlsOverlay() {
+   int overlay_height = window()->titlebar_overlay_height();
+   if (overlay_height == 0) {
+     // Accounting for the 1 pixel margin at the top of the button container
+-    overlay_height = IsMaximized()
+-                         ? caption_button_container_->size().height()
+-                         : caption_button_container_->size().height() + 1;
++    overlay_height = caption_button_container_->bounds().bottom();
+   }
+   int overlay_width = caption_button_container_->size().width();
+   int bounding_rect_width = width() - overlay_width;

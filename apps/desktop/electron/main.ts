@@ -1724,10 +1724,13 @@ const TITLEBAR_OVERLAY_COLOR = 'rgba(1, 0, 0, 0)'
 // paints its own min/max/close (wslg-window-controls.tsx) over the
 // hermes:window-control IPC channel. See titleBarOverlayOptions.
 function getTitleBarOverlayOptions(win?) {
+  const asimovHeader = IS_WINDOWS && asimovHeaderWindows.has(win)
+
   return titleBarOverlayOptions({
     platform: IS_MAC ? 'mac' : IS_WINDOWS ? 'windows' : IS_WSL ? 'wslg' : 'linux',
     darwinMajor: DARWIN_MAJOR,
-    titlebarHeight: IS_WINDOWS && asimovHeaderWindows.has(win) ? ASIMOV_TITLEBAR_HEIGHT : TITLEBAR_HEIGHT,
+    titlebarHeight: asimovHeader ? ASIMOV_TITLEBAR_HEIGHT : TITLEBAR_HEIGHT,
+    squareCaptionButtons: asimovHeader,
     color: TITLEBAR_OVERLAY_COLOR,
     foreground:
       rendererTitleBarTheme && isHexColor(rendererTitleBarTheme.foreground) ? rendererTitleBarTheme.foreground : null,

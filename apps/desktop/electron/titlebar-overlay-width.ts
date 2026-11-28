@@ -7,6 +7,7 @@ interface TitleBarOverlayOptionsInput {
   color?: string
   foreground?: string | null
   dark?: boolean
+  squareCaptionButtons?: boolean
   /** Current webContents zoom factor (1 = 100%); scales the overlay height. */
   zoomFactor?: number
 }
@@ -46,6 +47,7 @@ export function titleBarOverlayOptions({
   color,
   foreground,
   dark = false,
+  squareCaptionButtons,
   zoomFactor = 1
 }: TitleBarOverlayOptionsInput = {}) {
   // Electron's Linux overlay keeps a narrow, unscaled three-button cluster
@@ -59,10 +61,15 @@ export function titleBarOverlayOptions({
     return { height: macTitleBarOverlayHeight({ darwinMajor, titlebarHeight }) }
   }
 
+  const squareWindowsCaption = platform === 'windows' && squareCaptionButtons
+  const scaledHeight = scaledOverlayHeight(titlebarHeight, zoomFactor)
+
   return {
     color,
-    height: scaledOverlayHeight(titlebarHeight, zoomFactor),
-    symbolColor: foreground || (dark ? '#f7f7f7' : '#242424')
+    height: squareWindowsCaption ? Math.max(titlebarHeight, scaledHeight) : scaledHeight,
+    symbolColor: foreground || (dark ? '#f7f7f7' : '#242424'),
+    // The native frame prototype recognizes this option on Windows.
+    ...(platform === 'windows' && squareCaptionButtons !== undefined ? { squareCaptionButtons } : {})
   }
 }
 

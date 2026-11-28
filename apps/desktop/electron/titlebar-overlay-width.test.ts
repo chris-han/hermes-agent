@@ -149,3 +149,25 @@ test('default zoom leaves the overlay byte-identical to today', () => {
     symbolColor: '#ffffff'
   })
 })
+
+test('Asimov square captions track the zoomed header and can be disabled on Windows', () => {
+  assert.deepEqual(
+    titleBarOverlayOptions({ platform: 'windows', titlebarHeight: 45, zoomFactor: 1.5, squareCaptionButtons: true }),
+    { color: undefined, height: 68, symbolColor: '#242424', squareCaptionButtons: true }
+  )
+  assert.deepEqual(
+    titleBarOverlayOptions({ platform: 'windows', titlebarHeight: 45, zoomFactor: 0.8, squareCaptionButtons: true }),
+    { color: undefined, height: 45, symbolColor: '#242424', squareCaptionButtons: true }
+  )
+  assert.deepEqual(titleBarOverlayOptions({ platform: 'windows', titlebarHeight: 34, squareCaptionButtons: false }), {
+    color: undefined,
+    height: 34,
+    symbolColor: '#242424',
+    squareCaptionButtons: false
+  })
+  assert.deepEqual(titleBarOverlayOptions({ platform: 'linux', titlebarHeight: 34, squareCaptionButtons: true }), {
+    color: undefined,
+    height: 34,
+    symbolColor: '#242424'
+  })
+})

@@ -1,4 +1,11 @@
-export const ASIMOV_TITLEBAR_HEIGHT = 40
+// Electron 40.10.2 uses Chromium's 45 DIP caption face width
+// (WindowFrameUtil::kWindowsCaptionButtonWidth). Inter-button spacing
+// belongs to the native frame and is outside the face.
+export const ASIMOV_TITLEBAR_HEIGHT = 45
+
+// Windows keeps the native target at least 45 DIPs when the page is zoomed out.
+export const ASIMOV_TITLEBAR_CSS_HEIGHT =
+  `max(${ASIMOV_TITLEBAR_HEIGHT}px, env(titlebar-area-height, 0px))`
 
 export type WindowControlAction = 'close' | 'minimize' | 'toggle-maximize'
 

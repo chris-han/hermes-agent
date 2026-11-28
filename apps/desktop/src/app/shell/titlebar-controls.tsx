@@ -41,7 +41,7 @@ import { openRouteTile } from '@/store/route-tiles'
 import { $unreadSessionCount } from '@/store/session-dot-state'
 import { $titlebarAppActionsSide, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-app-actions'
 
-import { ASIMOV_TITLEBAR_HEIGHT } from '../../../electron/window-controls'
+import { ASIMOV_TITLEBAR_CSS_HEIGHT } from '../../../electron/window-controls'
 import { appViewForPath, hidesFixedTitlebarClusters, isOverlayView, navigateToWorkspacePage, NEW_CHAT_ROUTE, routePathname, SETTINGS_ROUTE } from '../routes'
 
 import { AsimovProjectSelector } from './asimov-project-selector'
@@ -322,9 +322,9 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
 
     return (
       <header
-        className="fixed inset-x-0 top-0 z-60 flex items-center gap-2 border-b border-border bg-(--ui-bg-chrome) pl-(--titlebar-controls-left) pr-(--titlebar-tools-right) [-webkit-app-region:drag]"
+        className="fixed inset-x-0 top-0 z-60 flex items-center gap-2 bg-(--ui-bg-chrome) pl-(--titlebar-controls-left) pr-(--titlebar-tools-right) [-webkit-app-region:drag] after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-px after:bg-border"
         data-asimov-global-header=""
-        style={{ height: ASIMOV_TITLEBAR_HEIGHT }}
+        style={{ height: ASIMOV_TITLEBAR_CSS_HEIGHT }}
       >
         <OrganizationBrand compact markClassName="size-6" wordmarkClassName="truncate text-xs" />
         <div className="flex shrink-0 items-center [-webkit-app-region:no-drag]">

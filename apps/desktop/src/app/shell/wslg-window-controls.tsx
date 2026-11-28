@@ -19,7 +19,7 @@ interface WslgWindowControlsProps {
 // the contrib shell zeroes for content subtrees (controller.tsx), collapsing
 // the buttons if inherited.
 const buttonClass =
-  'grid h-full w-[46px] place-items-center border-0 bg-transparent p-0 text-muted-foreground transition-colors duration-75 select-none [-webkit-app-region:no-drag] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring hover:bg-white/10 hover:text-foreground active:bg-white/15'
+  'grid h-full place-items-center border-0 bg-transparent p-0 text-muted-foreground transition-colors duration-75 select-none [-webkit-app-region:no-drag] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring hover:bg-white/10 hover:text-foreground active:bg-white/15'
 
 // Match the native titlebar tools: stopPropagation (NOT preventDefault) on
 // pointerdown. preventDefault on pointerdown suppresses the synthesized click
@@ -41,10 +41,15 @@ export function WslgWindowControls({ globalHeader = false, isFullscreen, isMaxim
   // nativeEvent, functions) is not cloneable, so `onClick={controls.minimize}`
   // throws "An object could not be cloned" before ipcRenderer.send ever runs
   // and the button silently does nothing.
+  const captionClass = cn(buttonClass, globalHeader ? 'aspect-square' : 'w-[46px]')
+
   return (
     <div
       aria-label="Window controls"
-      className="fixed right-0 top-0 z-80 flex items-stretch overflow-hidden bg-(--ui-chat-surface-background) text-[10px]"
+      className={cn(
+        'fixed right-0 top-0 z-80 flex items-stretch overflow-hidden text-[10px]',
+        globalHeader ? 'bg-(--ui-bg-chrome)' : 'bg-(--ui-chat-surface-background)'
+      )}
       data-asimov-caption={globalHeader || undefined}
       // Pin the real titlebar height: the shared --titlebar-height var is
       // contextually zeroed inside the contrib shell, so read the constant.
@@ -52,7 +57,7 @@ export function WslgWindowControls({ globalHeader = false, isFullscreen, isMaxim
     >
       <button
         aria-label="Minimize window"
-        className={buttonClass}
+        className={captionClass}
         onClick={() => controls.minimize()}
         onPointerDown={stopTitlebarDrag}
         type="button"
@@ -61,7 +66,7 @@ export function WslgWindowControls({ globalHeader = false, isFullscreen, isMaxim
       </button>
       <button
         aria-label={isMaximized ? 'Restore window' : 'Maximize window'}
-        className={buttonClass}
+        className={captionClass}
         onClick={() => controls.toggleMaximize()}
         onPointerDown={stopTitlebarDrag}
         type="button"
@@ -71,7 +76,7 @@ export function WslgWindowControls({ globalHeader = false, isFullscreen, isMaxim
       <button
         aria-label="Close window"
         className={cn(
-          buttonClass,
+          captionClass,
           'hover:bg-[#c42b1c] hover:text-white active:bg-[#b3271a] active:text-white dark:hover:bg-[#c42b1c]'
         )}
         onClick={() => controls.close()}
