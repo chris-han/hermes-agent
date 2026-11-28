@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { allPaneIds, group, split } from './model'
+import { allPaneIds, constrainWorkspaceLanes, group, split } from './model'
 import { isPresetExcludedPaneId, PRESET_EXCLUDED_PANE_PREFIXES, stripPresetLivePanes } from './preset-tree'
 
 describe('stripPresetLivePanes', () => {
@@ -78,5 +78,23 @@ describe('stripPresetLivePanes', () => {
     expect(isPresetExcludedPaneId('workspace')).toBe(false)
     expect(isPresetExcludedPaneId('hermes-bots:pane')).toBe(false)
     expect(isPresetExcludedPaneId('terminal')).toBe(false)
+  })
+})
+
+describe('Asimov workspace lanes', () => {
+  it.each([false, true])('keeps extra zones vertically inside the same three-lane workbench (swapped: %s)', swapped => {
+    const context = group(['sessions', 'bots'], { active: 'bots' })
+    const primary = group(['workspace'])
+    const files = group(['files', 'preview-tile:url:browser'], { active: 'preview-tile:url:browser' })
+    const review = group(['review'])
+    const children = [context, primary, files, review]
+
+    const tree = constrainWorkspaceLanes(split('row', swapped ? children.reverse() : children))
+
+    expect(tree).toMatchObject({ orientation: 'row', children: { length: 3 } })
+    const work = tree.type === 'split' && tree.children[swapped ? 0 : 2]
+    expect(work).toMatchObject({ orientation: 'column', children: swapped ? [review, files] : [files, review] })
+    expect(allPaneIds(tree)).toEqual(children.flatMap(allPaneIds))
+    expect(constrainWorkspaceLanes(tree)).toBe(tree)
   })
 })

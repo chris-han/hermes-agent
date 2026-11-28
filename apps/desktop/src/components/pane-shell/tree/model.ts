@@ -216,6 +216,55 @@ export function normalize(node: LayoutNode): LayoutNode | null {
   return { ...node, children, weights }
 }
 
+/**
+ * Keep one contextual track on either side of the workspace. A horizontal
+ * split inside a side track becomes vertical, keeping each zone, active tab
+ * and pane live. The workspace branch still owns its existing vertical decks.
+ */
+export function constrainWorkspaceLanes(node: LayoutNode, side = false): LayoutNode {
+  if (node.type === 'group') {
+    return node
+  }
+
+  const workspace = node.children.findIndex(child => allPaneIds(child).includes('workspace'))
+
+  if (node.orientation === 'row' && workspace >= 0 && !side) {
+    const track = (from: number, to: number) => {
+      const children = node.children.slice(from, to).map(child => constrainWorkspaceLanes(child, true))
+
+      return children.length > 1 ? split('column', children) : children[0]
+    }
+
+    const left = track(0, workspace)
+    const center = constrainWorkspaceLanes(node.children[workspace])
+    const right = track(workspace + 1, node.children.length)
+    const children = [left, center, right].filter(Boolean)
+
+    if (children.length === node.children.length && children.every((child, index) => child === node.children[index])) {
+      return node
+    }
+
+    const weight = (start: number, end: number) => node.weights.slice(start, end).reduce((total, value) => total + value, 0)
+
+    return {
+      ...node,
+      children,
+      weights: [
+        ...(left ? [weight(0, workspace)] : []),
+        node.weights[workspace],
+        ...(right ? [weight(workspace + 1, node.children.length)] : [])
+      ]
+    }
+  }
+
+  const orientation = (side || node.children.length > 3) ? 'column' : node.orientation
+  const children = node.children.map(child => constrainWorkspaceLanes(child, side))
+
+  return orientation === node.orientation && children.every((child, index) => child === node.children[index])
+    ? node
+    : normalize({ ...node, orientation, children }) ?? node
+}
+
 /** Remove a pane wherever it lives. Closing the ACTIVE tab leaves selection on
  *  the neighbor that fills its slot (right; left when it was last) — same rule
  *  as terminals and the preview rail. */

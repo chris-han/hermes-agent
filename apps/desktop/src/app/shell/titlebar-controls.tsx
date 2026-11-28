@@ -476,8 +476,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const { t } = useI18n()
   const { pathname, search } = useLocation()
   const navigate = useNavigate()
-  const interfaceMode = useStore($interfaceMode)
-  const items = useSidebarNavigation(interfaceMode)
+  const items = useSidebarNavigation('advanced')
   const chat = appViewForPath(pathname) === 'chat'
 
   const destinations = items.flatMap(item => item.route

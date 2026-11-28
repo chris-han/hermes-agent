@@ -12,7 +12,7 @@
 
 import { useStore } from '@nanostores/react'
 
-import { findGroup } from '@/components/pane-shell/tree/model'
+import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $activeTreeGroup,
   $layoutTree,
@@ -23,7 +23,6 @@ import {
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { FileTypeIcon } from '@/components/ui/file-type-icon'
 import { ToolIcon } from '@/components/ui/tool-icon'
-import { registry } from '@/contrib/registry'
 import { translateNow } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from '@/store/layout'
@@ -222,8 +221,13 @@ function existingPreviewAnchor(tabId: string): string | undefined {
   // In Asimov the Inspector and preview tools share a single contextual
   // stack. Activation replaces its visible body without changing the
   // Inspector's persisted visibility or unmounting the browser guest.
-  if (document.documentElement.dataset.hermesDesign === 'asimov' && registry.getArea('panes').some(pane => pane.id === 'files')) {
-    return 'files'
+  if (document.documentElement.dataset.hermesDesign === 'asimov') {
+    const tree = $layoutTree.get()
+    const inspector = tree && findGroupOfPane(tree, 'files')
+
+    if (inspector && !inspector.panes.includes('workspace')) {
+      return 'files'
+    }
   }
 
   const own = previewPaneId(tabId)

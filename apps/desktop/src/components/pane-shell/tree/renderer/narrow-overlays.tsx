@@ -23,6 +23,7 @@ import { cn } from '@/lib/utils'
 import { sidebarSide } from '@/store/layout'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { $paneStates } from '@/store/panes'
+import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 
 import { PANE_TOGGLE_REVEAL_EVENT } from '../..'
 import { useWindowControlsOverlap } from '../../geometry'
@@ -89,11 +90,19 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
 
   const inTree = useMemo(() => new Set(tree ? allPaneIds(tree) : []), [tree])
 
+  const inspectorGroup = globalHeader && tree ? findGroupOfPane(tree, 'files') : null
+
+  const browserOwnsInspectorTrack = !!inspectorGroup && !inspectorGroup.minimized &&
+    inspectorGroup.active.startsWith(`${PREVIEW_TILE_PREFIX}:url:`) && !hiddenPanes.has(inspectorGroup.active)
+
   const collapsibles = useMemo(
     // Solo adopts sidebar panes without their surrounding sidebar chrome.
     // Suppress every reveal path while those panes are intentionally hidden.
-    () => (solo ? [] : panes.filter(p => paneChrome(p).collapsible && inTree.has(p.id) && !hiddenPanes.has(p.id))),
-    [solo, panes, inTree, hiddenPanes]
+    () => (solo ? [] : panes.filter(p =>
+      paneChrome(p).collapsible && inTree.has(p.id) && !hiddenPanes.has(p.id) &&
+      !(browserOwnsInspectorTrack && p.id === 'files')
+    )),
+    [solo, panes, inTree, hiddenPanes, browserOwnsInspectorTrack]
   )
 
   const collapsiblesRef = useRef(collapsibles)

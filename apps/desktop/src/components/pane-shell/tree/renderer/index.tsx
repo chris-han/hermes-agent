@@ -31,7 +31,7 @@ import { $sidebarOpen, setSidebarOpen, sidebarSide } from '@/store/layout'
 
 import { useLayoutEditHotkey } from '../../edit-mode'
 import { publishWorkspaceGeometry } from '../../geometry'
-import { $layoutTree, trackActiveTreeGroup } from '../store'
+import { $layoutTree, constrainAsimovLayout, trackActiveTreeGroup } from '../store'
 import { useTabKeyHints } from '../tab-key-hint-state'
 import { ZoneEditor } from '../zone-editor'
 
@@ -45,6 +45,12 @@ export function LayoutTreeRoot({ children, globalHeader = false, titlebar = fals
   const tree = useStore($layoutTree)
   const sidebarOpen = useStore($sidebarOpen)
   const { t } = useI18n()
+
+  useEffect(() => {
+    if (globalHeader) {
+      constrainAsimovLayout()
+    }
+  }, [globalHeader, tree])
 
   useLayoutEditHotkey(true)
   useTabKeyHints()

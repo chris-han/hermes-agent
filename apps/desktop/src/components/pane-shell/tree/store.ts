@@ -21,6 +21,7 @@ import { isBrowserWindow, isSecondaryWindow } from '@/store/windows'
 import {
   allPaneIds,
   anchorsFirst,
+  constrainWorkspaceLanes,
   type DropPosition,
   findGroup,
   findGroupOfPane,
@@ -1648,8 +1649,19 @@ function commit(next: LayoutNode | null) {
     return
   }
 
-  $layoutTree.set(next)
-  persist(next)
+  const layout = document.documentElement.dataset.hermesDesign === 'asimov' ? constrainWorkspaceLanes(next) : next
+  $layoutTree.set(layout)
+  persist(layout)
+}
+
+export function constrainAsimovLayout() {
+  const tree = $layoutTree.get()
+
+  const constrained = tree && constrainWorkspaceLanes(tree)
+
+  if (constrained !== tree) {
+    commit(constrained)
+  }
 }
 
 // ---------------------------------------------------------------------------
