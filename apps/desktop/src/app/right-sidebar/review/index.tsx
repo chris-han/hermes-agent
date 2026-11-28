@@ -84,13 +84,13 @@ export function ReviewPane() {
       aria-label={c.review}
       className={cn(
         'before:pointer-events-none relative flex h-full w-full min-w-0 flex-col overflow-hidden border-(--ui-stroke-secondary) bg-(--ui-sidebar-surface-background) pt-(--titlebar-height) text-(--ui-text-tertiary)',
-        panesFlipped
+        asimov ? 'gap-2 border-0 bg-transparent pt-0 shadow-none' : panesFlipped
           ? 'border-r shadow-[inset_-0.0625rem_0_0_color-mix(in_srgb,white_18%,transparent)]'
           : 'border-l shadow-[inset_0.0625rem_0_0_color-mix(in_srgb,white_18%,transparent)]'
       )}
     >
       <div
-        className={asimov ? 'm-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card' : 'contents'}
+        className={asimov ? 'flex min-h-0 flex-1 flex-col overflow-hidden rounded-(--dt-radius-panel) border border-border bg-card' : 'contents'}
         data-asimov-inspector-card={asimov || undefined}
       >
         {showChrome && (
@@ -177,7 +177,7 @@ export function ReviewPane() {
         <div
           className={cn(
             'flex max-h-[55%] shrink-0 flex-col',
-            asimov ? 'mx-2 mb-2 overflow-hidden rounded-lg border border-border bg-card' : 'border-t border-(--ui-stroke-secondary)'
+            asimov ? 'overflow-hidden rounded-(--dt-radius-panel) border border-border bg-card' : 'border-t border-(--ui-stroke-secondary)'
           )}
           data-asimov-inspector-card={asimov || undefined}
         >

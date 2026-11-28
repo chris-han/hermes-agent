@@ -4263,7 +4263,7 @@ html[data-hud-window] [data-slot='popover-content'] {
 .asimov-native-select-popup {
   border: 1px solid var(--ui-focus-ring);
   border-radius: var(--dt-radius-control);
-  background: var(--ui-sidebar-surface-background);
+  background: var(--ui-bg-card);
   box-shadow: none;
 }
 
@@ -4493,6 +4493,13 @@ html[data-hud-window] [data-slot='popover-content'] {
   border-radius: 8px;
 }
 
+
+/* Review presents its file list and selected diff as peer cards. */
+[data-asimov-layout='true'] [data-tree-group][data-asimov-rail-stack]:not([data-pane-host]) {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
 
 /* The native Browser body is anchored outside the work card to keep the
    guest alive. Clip that composited surface to the card's inner corners. */

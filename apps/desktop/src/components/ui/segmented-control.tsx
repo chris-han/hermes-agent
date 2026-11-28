@@ -71,7 +71,7 @@ export function SegmentedControl<T extends string>({
             {animated && active && (
               <motion.span
                 aria-hidden
-                className={cn('absolute inset-0 -z-10 rounded-[inherit]', rail ? 'bg-(--ui-sidebar-surface-background)' : 'bg-primary')}
+                className={cn('absolute inset-0 -z-10 rounded-[inherit]', rail ? 'bg-(--ui-bg-card)' : 'bg-primary')}
                 data-slot="segmented-control-indicator"
                 layoutId={`segmented-control-${indicatorId}`}
                 transition={reducedMotion ? { duration: 0 } : { type: 'spring', stiffness: 500, damping: 35 }}

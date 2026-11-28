@@ -31,6 +31,7 @@ interface RightSidebarPaneProps {
 
 export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSidebarPaneProps) {
   const { t } = useI18n()
+  const asimov = useContext(AsimovIconContext)
   const r = t.rightSidebar
   const panesFlipped = useStore($panesFlipped)
   const targetCwd = useStore($focusedWorkspaceCwd)
@@ -97,7 +98,7 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
       aria-label={r.aria}
       className={cn(
         'before:pointer-events-none relative flex h-full w-full min-w-0 flex-col overflow-hidden border-(--ui-stroke-secondary) bg-(--ui-sidebar-surface-background) pt-(--titlebar-height) text-(--ui-text-tertiary)',
-        panesFlipped
+        asimov ? 'border-0 bg-transparent pt-0 shadow-none' : panesFlipped
           ? 'border-r shadow-[inset_-0.0625rem_0_0_color-mix(in_srgb,white_18%,transparent)]'
           : 'border-l shadow-[inset_0.0625rem_0_0_color-mix(in_srgb,white_18%,transparent)]'
       )}
@@ -200,7 +201,7 @@ function FilesystemTab({
     )} data-asimov-inspector-card={asimov || undefined}>
       <RightSidebarSectionHeader>
         <div className="flex min-w-0 flex-1">
-          <SidebarPanelLabel>{asimov ? cwdName || r.aria : cwdName}</SidebarPanelLabel>
+          <SidebarPanelLabel>{asimov ? cwdName || t.sidebar.files : cwdName}</SidebarPanelLabel>
         </div>
         {hasWorkspace && (
           <>

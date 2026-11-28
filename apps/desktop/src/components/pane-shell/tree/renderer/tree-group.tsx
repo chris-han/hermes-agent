@@ -561,6 +561,7 @@ export function TreeGroup({
   return (
     <div
       className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--ui-editor-surface-background)"
+      data-asimov-rail-stack={asimov && activeId === 'review' || undefined}
       data-asimov-sessions-rail={collapsedSessions ? sidebarSide() : undefined}
       data-compact-sessions-header={integratedSessionsHeader || undefined}
       data-tree-group={node.id}
