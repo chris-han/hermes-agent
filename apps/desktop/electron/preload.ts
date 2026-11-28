@@ -78,6 +78,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   },
   windowControls: {
     custom: customWindowControlsEnabled(),
+    setGlobalHeader: active => ipcRenderer.send('hermes:window-controls:global-header', active),
     minimize: () => ipcRenderer.send('hermes:window-control', 'minimize'),
     toggleMaximize: () => ipcRenderer.send('hermes:window-control', 'toggle-maximize'),
     close: () => ipcRenderer.send('hermes:window-control', 'close')

@@ -22,6 +22,8 @@ import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $connection } from '@/store/session'
 import { setAppearance } from '@/store/translucency'
 
+import { ACTION_YELLOW } from '../../semantier-palette'
+
 import { $accentOverride } from './accent-override'
 import {
   $backendCustomCSS,
@@ -352,6 +354,7 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
     root.dataset.hermesDesign = 'asimov'
   } else {
     delete root.dataset.hermesDesign
+    root.style.removeProperty('--asimov-tab-indicator')
   }
 
   root.dataset.hermesMode = rendered
@@ -367,6 +370,7 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
   const seeds: Record<string, string> = {
     '--theme-foreground': c.foreground,
     '--theme-primary': c.primary,
+    ...(asimov && { '--asimov-tab-indicator': ACTION_YELLOW }),
     '--theme-primary-text': actionInk ? midground : c.primary,
     '--theme-muted-foreground': c.mutedForeground,
     '--theme-secondary': c.secondary,

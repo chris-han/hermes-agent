@@ -710,7 +710,7 @@ Use one execution-environment selector with a readable readiness state and a rou
 
 Use the existing gear as the Configuration Center entry. Keep profile selection and management under Agent configuration and retain session ownership when opening the settings.
 
-The default Semantier theme follows the canonical Runtime design section “Native desktop Asimov Canvas — final V40 refactoring specification.” The single 56 CSS px global header holds the actual organization mark, fixed rail toggles, one Project selector, responsive functional navigation, shell actions and native window controls. Projects retain their existing local folder, worktree and Cloud context owners. Other themes retain their existing shell geometry and project entry.
+The default Semantier theme follows the canonical Runtime V40 specification and the subsequent “Native desktop Asimov Canvas — five owner refinements.” The 56 CSS px global header aligns its organization mark, Project selector, functional navigation, utilities, right fold action and native Windows caption controls on one centerline. The left fold action lives in the Sessions/Winman header and moves to the boundary when collapsed. The shared line-tab indicator uses Action Yellow in both modes, with an independent keyboard focus cue. Header menus use the shared portal layer above application chrome and below modal surfaces. Chat, Capabilities, Messaging, Artifacts and Scheduled jobs share the primary stage. Browser and Inspector share one contextual work lane, with prior Inspector intent restored when Browser closes. Projects retain their existing local folder, worktree and Cloud context owners. Other themes retain their existing shell geometry and project entry.
 
 
 ## Semantier native theme

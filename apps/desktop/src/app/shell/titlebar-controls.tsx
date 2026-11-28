@@ -289,6 +289,11 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   ]
 
   const view = appViewForPath(location.pathname)
+  const globalHeader = asimov && !isOverlayView(view)
+
+  useEffect(() => {
+    window.hermesDesktop?.windowControls?.setGlobalHeader?.(globalHeader)
+  }, [globalHeader])
 
   // Route changes can replace measured clusters without resizing the panels.
   useEffect(() => {
@@ -311,7 +316,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
     tour: 'open-browser-pane'
   }
 
-  if (asimov) {
+  if (globalHeader) {
     const resetLabel = locale === 'zh' ? '重置布局' : locale === 'zh-hant' ? '重設版面' : 'Reset layout'
 
     return (

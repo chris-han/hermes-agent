@@ -73,7 +73,11 @@ function PopoverContent({
       <PopoverPrimitive.Content
         align={align}
         arrowPadding={arrowPadding}
-        className={cn(popoverContentVariants({ variant }), className)}
+        className={cn(
+          popoverContentVariants({ variant }),
+          variant === 'menu' && 'z-(--z-menu) [-webkit-app-region:no-drag]',
+          className
+        )}
         collisionPadding={collisionPadding}
         data-slot="popover-content"
         sideOffset={sideOffset}

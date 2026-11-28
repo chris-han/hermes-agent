@@ -64,7 +64,8 @@ function SelectContent({
         className={cn(
           menuSurfaceClass,
           menuMotionClass,
-          'relative z-(--z-modal-popover) max-h-72 min-w-36 overflow-hidden p-0',
+          container ? 'z-(--z-modal-popover)' : 'z-(--z-menu)',
+          'relative max-h-72 min-w-36 overflow-hidden p-0 [-webkit-app-region:no-drag]',
           position === 'popper' &&
             'max-h-[min(18rem,var(--radix-select-content-available-height))] origin-(--radix-select-content-transform-origin)',
           className

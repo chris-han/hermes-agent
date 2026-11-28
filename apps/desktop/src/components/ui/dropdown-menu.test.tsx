@@ -151,7 +151,7 @@ describe('DropdownMenuSubContent portal', () => {
     )
   }
 
-  it('keeps a submenu on the body portal, at z-50, outside a dialog', () => {
+  it('keeps a submenu on the body portal, at the shared menu layer, outside a dialog', () => {
     render(<OpenSubmenu />)
 
     const sub = screen.getByText('High').closest('[data-slot="dropdown-menu-sub-content"]')
@@ -159,7 +159,7 @@ describe('DropdownMenuSubContent portal', () => {
     expect(sub).not.toBeNull()
     expect(sub?.closest('[data-slot="dialog-content"]')).toBeNull()
     expect(sub?.ownerDocument.body.contains(sub)).toBe(true)
-    expect(sub?.className).toContain('z-50')
+    expect(sub?.className).toContain('z-(--z-menu)')
     expect(sub?.className).not.toContain('z-(--z-modal-popover)')
   })
 

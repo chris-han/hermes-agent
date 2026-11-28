@@ -1478,6 +1478,8 @@ const BOOT_FAKE_STEP_MS = (() => {
 const APP_NAME: string = IDENTITY_APP_NAME || process.env.HERMES_DESKTOP_APP_NAME || 'Semantier Agent'
 const HUD_WINDOW_TITLE = `${APP_NAME} HUD`
 const TITLEBAR_HEIGHT = 34
+const ASIMOV_TITLEBAR_HEIGHT = 56
+const asimovHeaderWindows = new WeakSet()
 const MACOS_TRAFFIC_LIGHTS_HEIGHT = 14
 
 const WINDOW_BUTTON_POSITION = {
@@ -1726,7 +1728,7 @@ function getTitleBarOverlayOptions(win?) {
   return titleBarOverlayOptions({
     platform: IS_MAC ? 'mac' : IS_WINDOWS ? 'windows' : IS_WSL ? 'wslg' : 'linux',
     darwinMajor: DARWIN_MAJOR,
-    titlebarHeight: TITLEBAR_HEIGHT,
+    titlebarHeight: IS_WINDOWS && asimovHeaderWindows.has(win) ? ASIMOV_TITLEBAR_HEIGHT : TITLEBAR_HEIGHT,
     color: TITLEBAR_OVERLAY_COLOR,
     foreground:
       rendererTitleBarTheme && isHexColor(rendererTitleBarTheme.foreground) ? rendererTitleBarTheme.foreground : null,
@@ -17401,6 +17403,26 @@ ipcMain.on('hermes:active-work', (event, payload) => {
   activeWorkByWebContents.set(id, work)
   lastActiveWorkSeen = work
   updateStreamThrottleFromActiveWork()
+})
+
+ipcMain.on('hermes:window-controls:global-header', (event, active) => {
+  if (!IS_WINDOWS || typeof active !== 'boolean' || event.senderFrame !== event.sender.mainFrame) {
+    return
+  }
+
+  const win = BrowserWindow.fromWebContents(event.sender)
+
+  if (!win || asimovHeaderWindows.has(win) === active) {
+    return
+  }
+
+  if (active) {
+    asimovHeaderWindows.add(win)
+  } else {
+    asimovHeaderWindows.delete(win)
+  }
+
+  applyTitleBarOverlay(win)
 })
 
 ipcMain.on('hermes:titlebar-theme', (_event, payload) => {

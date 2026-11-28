@@ -121,6 +121,7 @@ declare global {
       }
       windowControls: {
         custom: boolean
+        setGlobalHeader?: (active: boolean) => void
         minimize: () => void
         toggleMaximize: () => void
         close: () => void

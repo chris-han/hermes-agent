@@ -256,7 +256,7 @@ function DropdownMenuContent({
             className={cn(
               menuSurfaceClass,
               menuMotionClass,
-              'z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-36 origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto',
+              'z-(--z-menu) [-webkit-app-region:no-drag] max-h-(--radix-dropdown-menu-content-available-height) min-w-36 origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto',
               className
             )}
             // Keep the menu inside the viewport: Radix flips/shifts away from edges
@@ -503,8 +503,9 @@ function DropdownMenuSubContent({
           menuSurfaceClass,
           menuMotionClass,
           // Sharing the parent's container means sharing its stacking context,
-          // so step above the parent's z-50.
-          container ? 'z-(--z-modal-popover)' : 'z-50',
+          // so step above the parent menu inside the dialog.
+          container ? 'z-(--z-modal-popover)' : 'z-(--z-menu)',
+          '[-webkit-app-region:no-drag]',
           'max-h-80 min-w-36 origin-(--radix-dropdown-menu-content-transform-origin) overflow-y-auto',
           className
         )}
