@@ -162,7 +162,15 @@ export function TreeSplit({
   // EMPTY zones only exist in editor-authored trees (normalize prunes them on
   // every structural op) — they take space in edit mode as drop targets.
   const isEmptyZone = (child: LayoutNode) => child.type === 'group' && child.panes.length === 0
-  const isCollapsed = (child: LayoutNode) => subtreeGone(child, trackCtx) || (isEmptyZone(child) && !editMode)
+
+  const isCollapsed = (child: LayoutNode) => {
+    // Browser tiles carry a main placement hint even in the Asimov right lane.
+    // At compact widths those tabs belong to the overlay, not a docked track.
+    const ids = asimov && narrow ? allPaneIds(child) : []
+    const narrowRight = ids.length > 0 && asimovPaneSide(ids[0]) === 'right'
+
+    return (narrowRight && ids.every(paneGone)) || subtreeGone(child, trackCtx) || (isEmptyZone(child) && !editMode)
+  }
 
   // Min/max clamps come from a direct GROUP child's panes (the same clamps
   // the app's Pane props express). Floors apply to every zone; caps only when

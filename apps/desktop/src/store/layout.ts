@@ -18,6 +18,7 @@ import {
   restoreTreePane,
   revealTreePane,
   rootRow,
+  setNarrowPaneReveal,
   setTreeGroupMinimized,
   setTreePaneHidden,
   setTreeSideCollapsed,
@@ -669,12 +670,12 @@ export function setFileBrowserOpen(open: boolean) {
 
   if (usesAsimovPaneLayout()) {
     if (open) {
-      revealTreePane('files')
+      revealTreePane(FILES_PANE_ID)
+      revealAsimovPaneOnNarrow(FILES_PANE_ID)
     } else {
-      setTreePaneHidden('files', true)
+      setTreePaneHidden(FILES_PANE_ID, true)
+      setNarrowPaneReveal(current => current?.id === FILES_PANE_ID ? null : current)
     }
-
-    revealNarrowPane(FILE_BROWSER_PANE_ID, open ? 'open' : 'close')
 
     return
   }
@@ -705,7 +706,18 @@ export function toggleAsimovFiles() {
 }
 
 export function revealAsimovPaneOnNarrow(paneId: string) {
-  return usesAsimovPaneLayout() && revealNarrowPane(paneId, 'open')
+  if (!usesAsimovPaneLayout() || !$narrowViewport.get()) {
+    return false
+  }
+
+  if (asimovPaneSide(paneId) === 'right' && !$hiddenTreePanes.get().has(paneId)) {
+    // On-demand tabs join the tree before the overlay's rendered list updates.
+    setNarrowPaneReveal({ id: paneId, pinned: true })
+
+    return true
+  }
+
+  return revealNarrowPane(paneId, 'open')
 }
 
 function asimovRightTrack() {

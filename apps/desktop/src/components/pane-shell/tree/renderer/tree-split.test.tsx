@@ -3,11 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { beginSashDrag, endSashDrag } from '@/components/pane-shell/geometry'
 import { registry } from '@/contrib/registry'
+import { AsimovIconContext } from '@/lib/icons'
 import type * as PanesStore from '@/store/panes'
 import { $paneStates, setPaneWidthOverride } from '@/store/panes'
 
 import type { LayoutNode } from '../model'
 import { group, split } from '../model'
+import { $layoutTree, $narrowViewport } from '../store'
 
 import { TreeSplit } from './tree-split'
 
@@ -240,4 +242,35 @@ describe('TreeSplit sash drag cleanup', () => {
     flushRaf()
     expect(kidA.getAttribute('style')).toBe(styleA)
   })
+})
+
+it('leaves a compact Asimov Browser in the right overlay and keeps the workspace docked', () => {
+  const browser = 'preview-tile:url:browser'
+  const layout = split('row', [group(['workspace'], { id: 'grp-main' }), group([browser], { id: 'grp-files' })])
+  const previous = $layoutTree.get()
+  const wasNarrow = $narrowViewport.get()
+
+  const dispose = [
+    ...registerPanes(),
+    registry.register({ id: browser, area: 'panes', title: 'Browser', data: { placement: 'main' } })
+  ]
+
+  try {
+    $layoutTree.set(layout)
+    $narrowViewport.set(true)
+
+    const { container } = render(
+      <AsimovIconContext.Provider value>
+        <TreeSplit node={layout} root rootRow />
+      </AsimovIconContext.Provider>
+    )
+
+    expect(container.querySelector('[data-tree-group="grp-main"]')).not.toBeNull()
+    expect(container.querySelector('[data-tree-group="grp-files"]')).toBeNull()
+  } finally {
+    cleanup()
+    $narrowViewport.set(wasNarrow)
+    $layoutTree.set(previous)
+    dispose.forEach(remove => remove())
+  }
 })
