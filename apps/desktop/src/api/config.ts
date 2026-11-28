@@ -97,7 +97,7 @@ export function getLogs(params: {
   level?: string
   lines?: number
   search?: string
-}): Promise<LogsResponse> {
+}, scope?: ProfileScope, options: { passive?: boolean } = {}): Promise<LogsResponse> {
   const query = new URLSearchParams()
 
   if (params.file) {
@@ -123,7 +123,8 @@ export function getLogs(params: {
   const suffix = query.toString()
 
   return hermesApi<LogsResponse>({
-    ...profileScoped(),
+    ...(scope === undefined ? profileScoped() : capabilityScoped(scope)),
+    ...(options.passive ? { passive: true } : {}),
     path: suffix ? `/api/logs?${suffix}` : '/api/logs'
   })
 }

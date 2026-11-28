@@ -123,6 +123,7 @@ import { $workspaceIsPage, WORKSPACE_PAGE_HEADER_AREA } from '../routes'
 import { Butterbar } from '../shell/butterbar'
 import { TermsButterbar } from '../shell/terms-butterbar'
 
+import { InspectorPane } from './inspector-pane'
 import { ASIMOV_DEFAULT_TREE, BASIC_TREE, DEFAULT_TREE, registerLayoutPresets } from './layout-presets'
 import { bindLayoutSides } from './layout-sides'
 import { FilesPane, LogsPane, ReviewPaneContent } from './panes'
@@ -292,6 +293,13 @@ registry.registerMany([
       tabTitleText: () => translateNow('sidebar.review')
     },
     render: () => idle(<ReviewPaneContent />)
+  },
+  {
+    id: 'inspector',
+    area: 'panes',
+    title: 'Inspector',
+    data: { placement: 'right', collapsible: true, minWidth: FILE_BROWSER_MIN_WIDTH },
+    render: () => <InspectorPane />
   }
 ])
 

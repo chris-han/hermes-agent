@@ -59,7 +59,7 @@ const defaultTrees: Record<InterfaceMode, LayoutNode | null> = { advanced: null,
 let asimovDefaultTree: LayoutNode | undefined
 let asimovDefaultInitialized = modeLayout.has(LAYOUT_KEYS.tree)
 
-export const ASIMOV_WORK_TOOLS = ['files', 'terminal', 'review'] as const
+export const ASIMOV_WORK_TOOLS = ['files', 'terminal', 'review', 'inspector'] as const
 
 export function asimovDefaultLayout() {
   return usesAsimovPaneLayout() ? asimovDefaultTree : undefined
@@ -1325,12 +1325,17 @@ export function revealTreePane(paneId: string) {
   const currentTree = $layoutTree.get()
 
   if (currentTree && !findGroupOfPane(currentTree, paneId)) {
-    const workGroup = paneId === 'terminal' ? defaultAsimovWorkGroup(currentTree) : null
+    const workGroup = paneId === 'terminal' || paneId === 'inspector' ? defaultAsimovWorkGroup(currentTree) : null
 
     if (workGroup) {
       const before = $activePresetId.get() === 'custom'
         ? undefined
         : workGroup.panes.find(id => id.startsWith('preview-tile:url:'))
+
+      if (paneId === 'inspector') {
+        // On first insertion the pane has no visibility owner to drive unhide.
+        setTreePaneHidden(paneId, true)
+      }
 
       commit(insertAtGroup(currentTree, workGroup.id, paneId, 'center', before, true))
     } else {
@@ -1665,7 +1670,7 @@ export function adoptContributedPanes(): void {
 
   const missing = panes.filter(
     c =>
-      !(workGroup && c.id === 'terminal') &&
+      c.id !== 'inspector' && !(workGroup && c.id === 'terminal') &&
       !inTree.has(c.id) && !dismissed.has(c.id) && !isTreePaneParked(c.id) && placementOf(c.id) !== FLOATING_PLACEMENT
   )
 

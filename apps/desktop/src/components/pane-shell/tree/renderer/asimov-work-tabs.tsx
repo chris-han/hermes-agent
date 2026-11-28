@@ -9,7 +9,7 @@ import { ASIMOV_WORK_TOOLS, closeTreePane, isAsimovWorkTool, restoreTreePane } f
 
 export function AsimovWorkMenu({ panes }: { panes: readonly string[] }) {
   const { t } = useI18n()
-  const labels = { files: t.sidebar.files, terminal: t.sidebar.terminal, review: 'Git Review' }
+  const labels = { files: t.sidebar.files, terminal: t.sidebar.terminal, review: 'Git Review', inspector: 'Inspector' }
   const tool = panes.find(isAsimovWorkTool)
 
   return (
@@ -27,7 +27,6 @@ export function AsimovWorkMenu({ panes }: { panes: readonly string[] }) {
             {labels[id]}
           </DropdownMenuItem>
         ))}
-        <DropdownMenuItem disabled>Inspector · Unavailable in this preview</DropdownMenuItem>
         {tool && (
           <>
             <DropdownMenuSeparator />

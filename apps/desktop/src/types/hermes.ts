@@ -746,6 +746,8 @@ export interface SessionMessage {
   text?: unknown
   timestamp?: number
   tool_call_id?: null | string
+  finish_reason?: null | string
+  session_id?: string
   tool_calls?: unknown
   tool_name?: string
 }
