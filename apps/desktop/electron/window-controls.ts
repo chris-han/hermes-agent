@@ -1,3 +1,5 @@
+export const ASIMOV_TITLEBAR_HEIGHT = 40
+
 export type WindowControlAction = 'close' | 'minimize' | 'toggle-maximize'
 
 interface CustomWindowControlsOptions {

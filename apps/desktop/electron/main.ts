@@ -686,7 +686,7 @@ import {
   registrySshScopeForWindowRoute,
   WindowConnectionRouteRegistry
 } from './window-connection-route'
-import { registerWindowControlIpc, windowControlState } from './window-controls'
+import { ASIMOV_TITLEBAR_HEIGHT, registerWindowControlIpc, windowControlState } from './window-controls'
 import { revealAction, shouldFocusToTakeKeyboard } from './window-focus-policy'
 import { isAppSized, registerWindowSizing } from './window-growth'
 import { windowMenuTemplate } from './window-menu'
@@ -1478,7 +1478,6 @@ const BOOT_FAKE_STEP_MS = (() => {
 const APP_NAME: string = IDENTITY_APP_NAME || process.env.HERMES_DESKTOP_APP_NAME || 'Semantier Agent'
 const HUD_WINDOW_TITLE = `${APP_NAME} HUD`
 const TITLEBAR_HEIGHT = 34
-const ASIMOV_TITLEBAR_HEIGHT = 56
 const asimovHeaderWindows = new WeakSet()
 const MACOS_TRAFFIC_LIGHTS_HEIGHT = 14
 

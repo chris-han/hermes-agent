@@ -18,12 +18,14 @@ export function OrganizationBrand({
   compact = false,
   markOnly = false,
   markClassName,
+  wordmarkClassName,
   attribution = false
 }: {
   draft?: DesktopBranding
   compact?: boolean
   markOnly?: boolean
   markClassName?: string
+  wordmarkClassName?: string
   attribution?: boolean
   showDefault?: boolean
 }) {
@@ -47,7 +49,8 @@ export function OrganizationBrand({
           <span
             className={cn(
               'min-w-0 break-words [overflow-wrap:anywhere]',
-              compact ? 'text-sm font-medium' : 'text-xl font-semibold'
+              compact ? 'text-sm font-medium' : 'text-xl font-semibold',
+              wordmarkClassName
             )}
           >
             {name}

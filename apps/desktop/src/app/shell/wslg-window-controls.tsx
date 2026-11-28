@@ -3,9 +3,12 @@ import type { CSSProperties, PointerEvent } from 'react'
 import { Codicon } from '@/components/ui/codicon'
 import { cn } from '@/lib/utils'
 
+import { ASIMOV_TITLEBAR_HEIGHT } from '../../../electron/window-controls'
+
 import { TITLEBAR_HEIGHT } from './titlebar'
 
 interface WslgWindowControlsProps {
+  globalHeader?: boolean
   isFullscreen: boolean
   isMaximized: boolean
 }
@@ -26,7 +29,7 @@ const buttonClass =
 // main side in performWindowControl (win.focus()).
 const stopTitlebarDrag = (event: PointerEvent<HTMLButtonElement>) => event.stopPropagation()
 
-export function WslgWindowControls({ isFullscreen, isMaximized }: WslgWindowControlsProps) {
+export function WslgWindowControls({ globalHeader = false, isFullscreen, isMaximized }: WslgWindowControlsProps) {
   const controls = window.hermesDesktop?.windowControls
 
   if (!controls || isFullscreen) {
@@ -42,9 +45,10 @@ export function WslgWindowControls({ isFullscreen, isMaximized }: WslgWindowCont
     <div
       aria-label="Window controls"
       className="fixed right-0 top-0 z-80 flex items-stretch overflow-hidden bg-(--ui-chat-surface-background) text-[10px]"
+      data-asimov-caption={globalHeader || undefined}
       // Pin the real titlebar height: the shared --titlebar-height var is
       // contextually zeroed inside the contrib shell, so read the constant.
-      style={{ height: `${TITLEBAR_HEIGHT}px` } as CSSProperties}
+      style={{ height: globalHeader ? ASIMOV_TITLEBAR_HEIGHT : TITLEBAR_HEIGHT } as CSSProperties}
     >
       <button
         aria-label="Minimize window"

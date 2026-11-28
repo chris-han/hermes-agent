@@ -99,6 +99,7 @@ import { watchUnreadWriteGuard } from '@/store/session-unread-remote'
 import { $statusbarVisible } from '@/store/statusbar-prefs'
 import { isBrowserWindow, isHudWindow } from '@/store/windows'
 
+import { ASIMOV_TITLEBAR_HEIGHT } from '../../../electron/window-controls'
 import { BrowserPopoutShell } from '../chat/browser-popout-shell'
 import type { SessionDragPayload } from '../chat/composer/inline-refs'
 import { watchPreviewTiles } from '../chat/preview-tile'
@@ -815,7 +816,7 @@ export function ContribController() {
       open={sidebarOpen}
       style={{ '--sidebar-width': '100%' } as CSSProperties}
     >
-      <ContribWiring>
+      <ContribWiring globalHeader={globalHeader}>
         <AppContextMenu />
         <div
           className="flex h-screen min-h-0 w-screen flex-col bg-(--ui-bg-chrome) text-(--ui-text-primary)"
@@ -826,7 +827,10 @@ export function ContribController() {
           // painted by <body> is the only thing between the page and the
           // vibrancy material.
           data-contrib-shell=""
-          style={{ '--titlebar-height': '0px' } as CSSProperties}
+          style={{
+            '--titlebar-height': '0px',
+            paddingTop: globalHeader ? ASIMOV_TITLEBAR_HEIGHT : undefined
+          } as CSSProperties}
         >
           <LayoutTreeRoot globalHeader={globalHeader} titlebar />
 

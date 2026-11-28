@@ -298,7 +298,7 @@ function useRecoveryRequestToasts(): void {
   }, [cronReviewRequest, navigate])
 }
 
-export function ContribWiring({ children }: { children: ReactNode }) {
+export function ContribWiring({ children, globalHeader = false }: { children: ReactNode; globalHeader?: boolean }) {
   const queryClient = useQueryClient()
   const location = useLocation()
   const navigate = useNavigate()
@@ -1272,6 +1272,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         )}
         {!isHudWindow() && customWindowControls && (
           <WslgWindowControls
+            globalHeader={globalHeader}
             isFullscreen={Boolean(connection?.isFullscreen)}
             isMaximized={Boolean(connection?.isMaximized)}
           />

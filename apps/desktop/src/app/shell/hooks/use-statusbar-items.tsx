@@ -33,6 +33,7 @@ import {
   Terminal,
   Zap
 } from '@/lib/icons'
+import { cleanPath, comparisonPath } from '@/lib/path-compare'
 import { type RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { resolveSessionTimerSince } from '@/lib/session-timer-since'
 import { cacheHitLabel, contextBarLabel, LiveDuration, tokensPerSecondLabel, usageContextLabel } from '@/lib/statusbar'
@@ -48,6 +49,7 @@ import { requestGatewayForProfile } from '@/store/gateway'
 import { revealFileInTree } from '@/store/layout'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $profileRailVisible } from '@/store/profile-rail-prefs'
+import { $projectScope } from '@/store/project-scope'
 import { $projectTree, projectNameForCwd } from '@/store/projects'
 import {
   $activeSessionId,
@@ -284,6 +286,15 @@ export function useStatusbarItems({
   // a second per-session copy of the same fact. Re-derives whenever the cwd or
   // the tree changes; null (no named project) falls back to the cwd leaf below.
   const projectTree = useStore($projectTree)
+  const projectScope = useStore($projectScope)
+  const projectPath = projectTree.find(project => project.id === projectScope && !project.isNoProject)?.path
+
+  const cwdMatchesProject = Boolean(
+    currentCwd && projectPath && !focusedWorkspaceRemote && offerLocalReveal &&
+    comparisonPath(cleanPath(currentCwd)) === comparisonPath(cleanPath(projectPath))
+  )
+
+  const cwdLabel = t.rightSidebar.changeCwdTitle
   const projectName = useMemo(() => projectNameForCwd(currentCwd), [currentCwd, projectTree])
 
   const changeWorkspaceItem = useChangeWorkspaceItem(changeSessionCwd, currentCwd, busy, {
@@ -557,7 +568,9 @@ export function useStatusbarItems({
         // Prefer the named project; fall back to the cwd leaf. Hover tip uses
         // the shared display formatter (home → ~) so statusbar and branch bar
         // agree on how a path looks.
-        label: projectName || (currentCwd ? pathLeaf(currentCwd) : undefined),
+        label: asimov
+          ? cwdMatchesProject || !currentCwd ? undefined : `CWD · ${pathLeaf(currentCwd)}`
+          : projectName || (currentCwd ? pathLeaf(currentCwd) : undefined),
         menuItems: currentCwd
           ? [
               changeWorkspaceItem,
@@ -590,7 +603,8 @@ export function useStatusbarItems({
             ]
           : undefined,
         title: currentCwd ? displayPath(currentCwd) : undefined,
-        toggleLabel: copy.toggleWorkspace,
+        accessibleLabel: asimov ? `CWD · ${currentCwd}` : undefined,
+        toggleLabel: asimov ? cwdLabel : copy.toggleWorkspace,
         variant: 'menu'
       },
       {
@@ -643,6 +657,8 @@ export function useStatusbarItems({
       commandCenterOpen,
       copy,
       currentCwd,
+      cwdLabel,
+      cwdMatchesProject,
       focusedWorkspaceRemote,
       freeTierCopy,
       fileMenu.copyPath,
