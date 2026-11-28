@@ -14,10 +14,13 @@ export const SYSTEM_SANS =
 // Latin Extended glyphs; falling directly to platform UI fonts makes code
 // blocks visibly non-monospace. JetBrains Mono is bundled with the app and
 // covers those glyphs, while the Linux fallbacks catch distros without it.
-export const SYSTEM_MONO =
-  '"JetBrains Mono", "Cascadia Code", "Cascadia Mono", "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", ' +
+const SYSTEM_MONO_FALLBACK =
+  '"Cascadia Code", "Cascadia Mono", "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", ' +
   '"Noto Mono", "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace, ' +
   EMOJI_FALLBACK
+
+export const SYSTEM_MONO = '"JetBrains Mono", ' + SYSTEM_MONO_FALLBACK
+export const SEMANTIER_FONT_MONO = '"JetBrains Mono", "Noto Sans SC", ' + SYSTEM_MONO_FALLBACK
 
 export const ACTION_YELLOW = '#e8c92d'
 export const ACTION_INK = '#1a2028'
