@@ -1,11 +1,10 @@
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, useCallback, useContext, useEffect, useId, useState } from 'react'
+import { type ComponentProps, useCallback, useContext, useEffect } from 'react'
 
 import { TreeSkeleton } from '@/components/chat/skeletons'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { PaneRetreatButton } from '@/components/ui/pane-tab'
 import { Tip } from '@/components/ui/tooltip'
 import { useDelayedTrue } from '@/hooks/use-delayed-true'
 import { useI18n } from '@/i18n'
@@ -95,7 +94,7 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
 
   return (
     <aside
-      aria-label={r.aria}
+      aria-label={asimov ? t.sidebar.files : r.aria}
       className={cn(
         'before:pointer-events-none relative flex h-full w-full min-w-0 flex-col overflow-hidden border-(--ui-stroke-secondary) bg-(--ui-sidebar-surface-background) pt-(--titlebar-height) text-(--ui-text-tertiary)',
         asimov ? 'border-0 bg-transparent pt-0 shadow-none' : panesFlipped
@@ -167,9 +166,6 @@ function FilesystemTab({
   const { t } = useI18n()
   const r = t.rightSidebar
   const asimov = useContext(AsimovIconContext)
-  const [expanded, setExpanded] = useState(true)
-  const treeId = useId()
-  const collapsed = asimov && !expanded
 
   // No working directory (a bare/detached chat) → no tree, but keep a way back
   // into a folder (#53004): the projects paradigm removed the old folder picker,
@@ -195,66 +191,53 @@ function FilesystemTab({
   }
 
   return (
-    <section className={cn(
-      'flex min-h-0 flex-1 flex-col',
-      collapsed && 'flex-none'
-    )} data-asimov-inspector-card={asimov || undefined}>
-      <RightSidebarSectionHeader>
-        <div className="flex min-w-0 flex-1">
-          <SidebarPanelLabel>{asimov ? cwdName || t.sidebar.files : cwdName}</SidebarPanelLabel>
-        </div>
-        {hasWorkspace && (
-          <>
-            <Tip label={showIgnored ? r.hideIgnored : r.showIgnored}>
-              <Button
-                aria-label={showIgnored ? r.hideIgnored : r.showIgnored}
-                aria-pressed={showIgnored}
-                // Stays visible while active: the tree is showing more than the
-                // repo does, and that has to be legible without hovering.
-                className={showIgnored ? HEADER_ACTION_CLASS : HEADER_ACTION_LABEL_REVEAL}
-                onClick={onToggleShowIgnored}
-                size="icon-xs"
-                variant="ghost"
-              >
-                <Codicon name={showIgnored ? 'eye' : 'eye-closed'} size="0.8125rem" />
-              </Button>
-            </Tip>
-            <Tip label={r.refreshTree}>
-              <Button
-                aria-label={r.refreshTree}
-                className={HEADER_ACTION_LABEL_REVEAL}
-                disabled={loading}
-                onClick={onRefresh}
-                size="icon-xs"
-                variant="ghost"
-              >
-                <Codicon name="refresh" size="0.8125rem" spinning={loading} />
-              </Button>
-            </Tip>
-            <Tip label={r.collapseAll}>
-              <Button
-                aria-label={r.collapseAll}
-                className={cn(HEADER_ACTION_CLASS, !canCollapse && 'pointer-events-none opacity-0')}
-                disabled={!canCollapse}
-                onClick={onCollapseAll}
-                size="icon-xs"
-                variant="ghost"
-              >
-                <Codicon name="collapse-all" size="0.8125rem" />
-              </Button>
-            </Tip>
-          </>
-        )}
-        {asimov && (
-          <PaneRetreatButton
-            controls={treeId}
-            expanded={expanded}
-            label={expanded ? t.zones.minimize : t.zones.restore}
-            onSelect={() => setExpanded(current => !current)}
-          />
-        )}
-      </RightSidebarSectionHeader>
-      <div className={cn('flex min-h-0 flex-1 flex-col overflow-hidden', collapsed && 'hidden')} id={treeId}>
+    <section className="flex min-h-0 flex-1 flex-col" data-asimov-inspector-card={asimov || undefined}>
+      {hasWorkspace && (
+        <RightSidebarSectionHeader>
+          <div className="flex min-w-0 flex-1">
+            <SidebarPanelLabel>{cwdName}</SidebarPanelLabel>
+          </div>
+          <Tip label={showIgnored ? r.hideIgnored : r.showIgnored}>
+            <Button
+              aria-label={showIgnored ? r.hideIgnored : r.showIgnored}
+              aria-pressed={showIgnored}
+              // Stays visible while active: the tree is showing more than the
+              // repo does, and that has to be legible without hovering.
+              className={showIgnored ? HEADER_ACTION_CLASS : HEADER_ACTION_LABEL_REVEAL}
+              onClick={onToggleShowIgnored}
+              size="icon-xs"
+              variant="ghost"
+            >
+              <Codicon name={showIgnored ? 'eye' : 'eye-closed'} size="0.8125rem" />
+            </Button>
+          </Tip>
+          <Tip label={r.refreshTree}>
+            <Button
+              aria-label={r.refreshTree}
+              className={HEADER_ACTION_LABEL_REVEAL}
+              disabled={loading}
+              onClick={onRefresh}
+              size="icon-xs"
+              variant="ghost"
+            >
+              <Codicon name="refresh" size="0.8125rem" spinning={loading} />
+            </Button>
+          </Tip>
+          <Tip label={r.collapseAll}>
+            <Button
+              aria-label={r.collapseAll}
+              className={cn(HEADER_ACTION_CLASS, !canCollapse && 'pointer-events-none opacity-0')}
+              disabled={!canCollapse}
+              onClick={onCollapseAll}
+              size="icon-xs"
+              variant="ghost"
+            >
+              <Codicon name="collapse-all" size="0.8125rem" />
+            </Button>
+          </Tip>
+        </RightSidebarSectionHeader>
+      )}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {empty ?? (
           <FileTreeBody
             collapseNonce={collapseNonce}

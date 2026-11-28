@@ -33,6 +33,7 @@ import {
   activateTreePane, asimovPaneSide, setNarrowPaneReveal as setReveal
 } from '../store'
 
+import { AsimovWorkTabs } from './asimov-work-tabs'
 import { KeepAlivePaneSlot, useStablePaneHosts } from './keep-alive-panes'
 import { fixedTrackSize, paneChrome, type TrackContext } from './track-model'
 
@@ -209,6 +210,9 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
     return shown.length > 0 ? shown : [revealed]
   })()
 
+  const asimovWorkStrip = Boolean(inspectorGroup && revealed && inspectorGroup.panes.includes(revealed.id) &&
+    asimovPaneSide(revealed.id) === 'right')
+
   const hasSessions = zonePanes.some(pane => pane.id === 'sessions')
   const asimovSessionsOverlay = hasSessions && globalHeader
   const showSessionsHeader = hasSessions && !globalHeader
@@ -295,7 +299,7 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
           )}
           {/* Zone-mates share the overlay through the zone's own tab strip
               (SESSIONS | BOTS) — a lone pane keeps the stripless form. */}
-          {(zonePanes.length > 1 || (globalHeader && hasSessions)) && (
+          {(zonePanes.length > 1 || asimovWorkStrip || asimovSessionsOverlay) && (
             <PaneTabStrip
               data-sessions-rail-tabs={hasSessions || undefined}
               trailing={globalHeader && hasSessions && (
@@ -352,13 +356,14 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
                   </PaneTab>
                 )
               })}
+              {asimovWorkStrip && <AsimovWorkTabs shown={zonePanes.map(pane => pane.id)} />}
             </PaneTabStrip>
           )}
           {stableHosts && paneChrome(revealed).lifecycleKeepAlive ? (
             <div className="relative min-h-0 min-w-0 flex-1">
               <KeepAlivePaneSlot
                 groupId={(tree && findGroupOfPane(tree, revealed.id)?.id) || NO_PANE_GROUP}
-                headerVisible={zonePanes.length > 1}
+                headerVisible={zonePanes.length > 1 || asimovWorkStrip}
                 onMouseLeave={onMouseLeave}
                 overlay
                 paneId={revealed.id}

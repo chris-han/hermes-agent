@@ -6,13 +6,12 @@ import { useLocation, useNavigate } from 'react-router'
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from '@/app/chat/sidebar/split-submenu'
 import { useSidebarNavigation } from '@/app/chat/sidebar/use-sidebar-navigation'
 import { hudTargetSessionId } from '@/app/hud/handoff'
-import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { AsimovIconMenu } from '@/components/asimov/asimov-icon-menu'
 import { AsimovResponsiveOptionSwitch } from '@/components/asimov/asimov-responsive-option-switch'
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { OrganizationBrand } from '@/components/organization-brand'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
-import { $paneVisible, resetLayoutTree, setTreeGroupMinimized } from '@/components/pane-shell/tree/store'
+import { resetLayoutTree, setTreeGroupMinimized } from '@/components/pane-shell/tree/store'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
@@ -23,7 +22,7 @@ import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
 import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
 import { triggerHaptic } from '@/lib/haptics'
-import { AsimovIconContext, FolderOpen, Terminal, Translate } from '@/lib/icons'
+import { AsimovIconContext, Translate } from '@/lib/icons'
 import { formatModifierToken } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 import { recordAction } from '@/store/desktop-metrics'
@@ -34,13 +33,12 @@ import {
   $fileBrowserOpen,
   $leftSideOpen,
   $panesFlipped,
-  toggleAsimovFiles,
   toggleAsimovRightLane,
   toggleLeftSide,
   togglePanesFlipped,
   toggleRightSide
 } from '@/store/layout'
-import { $contextualBrowserPaneId, $contextualBrowserRail, openBrowserAddress } from '@/store/preview'
+import { $contextualBrowserRail, openBrowserAddress } from '@/store/preview'
 import { openRouteTile } from '@/store/route-tiles'
 import { $unreadSessionCount } from '@/store/session-dot-state'
 import { $titlebarAppActionsSide, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-app-actions'
@@ -158,12 +156,9 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   const location = useLocation()
   const chatPath = useRef(NEW_CHAT_ROUTE)
   const asimov = useContext(AsimovIconContext)
-  const contextualBrowserPaneId = useStore($contextualBrowserPaneId)
   const browserRail = useStore($contextualBrowserRail)
   const modHeld = useModifierHeld()
   const contextualLaneOpen = useStore($asimovRightLaneOpen)
-  const filesShowing = useStore($paneVisible('files'))
-  const terminalShowing = useStore($paneVisible('terminal'))
   const fileBrowserOpen = useStore($fileBrowserOpen)
   const leftSideOpen = useStore($leftSideOpen)
   const panesFlipped = useStore($panesFlipped)
@@ -378,39 +373,6 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
               {t.interfaceMode[interfaceMode === 'simple' ? 'advanced' : 'simple'].label}
             </DropdownMenuItem>
           </AsimovIconMenu>
-          <TitlebarToolButton
-            navigate={navigate}
-            tool={{
-              ...browserTool,
-              active: Boolean(contextualBrowserPaneId && contextualLaneOpen),
-              disabled: browserTool.hidden,
-              onSelect: openBrowserAddress
-            }}
-          />
-          <TitlebarToolButton
-            navigate={navigate}
-            tool={{
-              actionId: 'view.showTerminal',
-              active: terminalShowing,
-              disabled: view !== 'chat',
-              icon: <Terminal aria-hidden className="size-3.5" />,
-              id: 'terminal',
-              label: terminalShowing ? t.shell.statusbar.hideTerminal : t.shell.statusbar.showTerminal,
-              onSelect: toggleTerminalPane
-            }}
-          />
-          <TitlebarToolButton
-            navigate={navigate}
-            tool={{
-              actionId: 'view.showFiles',
-              active: filesShowing,
-              disabled: view !== 'chat',
-              icon: <FolderOpen aria-hidden className="size-3.5" />,
-              id: 'files',
-              label: t.sidebar.files,
-              onSelect: toggleAsimovFiles
-            }}
-          />
           <TitlebarToolButton navigate={navigate} tool={rightSidebarTool} />
           <span aria-hidden="true" className="mx-2 h-3 w-px shrink-0 bg-border" />
         </div>

@@ -64,6 +64,7 @@ import {
   $treeDragging,
   $treePaneEpochs,
   activateTreePane,
+  asimovPaneSide,
   closeAllTreeTabs,
   closeOtherTreeTabs,
   closeTabPane,
@@ -93,6 +94,7 @@ import {
   toggleTabSelected
 } from '../tab-selection'
 
+import { AsimovWorkTabs } from './asimov-work-tabs'
 import { startPaneDrag } from './drag-session'
 import { KeepAlivePaneSlot, useStablePaneHosts } from './keep-alive-panes'
 import { PaneBody } from './pane-body'
@@ -336,6 +338,8 @@ export function TreeGroup({
     ? node.active
     : (resolveRememberedActivePane(memoryKey, shown) ?? shown[0] ?? '')
 
+  const asimovRightCard = asimov && asimovPaneSide(activeId) === 'right'
+  const asimovWorkStrip = asimovRightCard && node.panes.includes('files') && !node.minimized
   const active = paneFor(activeId)
   const isEmpty = shown.length === 0
   const sidebarGroup = !node.panes.some(id => id === 'workspace' || paneChrome(paneFor(id)).placement === 'main')
@@ -441,7 +445,7 @@ export function TreeGroup({
     (collapsedSessions || (!node.minimized && shown.includes('sessions')))
 
   const headerVisible =
-    collapsedSessions || (!isEmpty && !verticalCollapse && (Boolean(node.minimized) || (!loneChat && stripVisible) || asimovSessionsHeader || Boolean(pageHeader)))
+    collapsedSessions || (!isEmpty && !verticalCollapse && (Boolean(node.minimized) || (!loneChat && stripVisible) || asimovWorkStrip || asimovSessionsHeader || Boolean(pageHeader)))
 
   // Only suppress the ordinary titlebar control when the compact strip really
   // renders its replacement; hidden strips and page headers need the fallback.
@@ -714,7 +718,7 @@ export function TreeGroup({
                         }}
                       />
                     )}
-                    {minimizable && !integratedSessionsHeader && !asimovSessionsHeader && (
+                    {minimizable && !integratedSessionsHeader && !asimovSessionsHeader && !asimovRightCard && (
                       <button
                         aria-label={node.minimized ? t.zones.restore : minimizeLabel}
                         className="mx-1 grid size-5 shrink-0 place-items-center self-center [-webkit-app-region:no-drag] rounded-md text-(--ui-text-tertiary) opacity-0 transition-opacity hover:bg-(--ui-control-hover-background) hover:text-foreground focus-visible:opacity-100 group-hover/pane-header:opacity-100"
@@ -905,6 +909,8 @@ export function TreeGroup({
                   // tile tab); the wrapper needs the key since it's the root.
                   return <Fragment key={paneId}>{chrome.tabWrap ? chrome.tabWrap(tab) : tab}</Fragment>
                 })}
+
+                {asimovWorkStrip && <AsimovWorkTabs shown={shown} />}
 
                 {/* Plain "+" after the last tab — it mints another tab of the kind
                 you are LOOKING AT, so a Browser strip makes another Browser

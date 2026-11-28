@@ -1,4 +1,5 @@
 import { useStore } from '@nanostores/react'
+import { useContext } from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -11,6 +12,7 @@ import {
 import { PaneRetreatButton } from '@/components/ui/pane-tab'
 import { Tip, TipHintLabel } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { AsimovIconContext } from '@/lib/icons'
 import { formatCombo } from '@/lib/keybinds/combo'
 import { isMetaClose, middleClickHandlers } from '@/lib/middle-click'
 import { cn } from '@/lib/utils'
@@ -37,6 +39,7 @@ const RAIL_ACTION =
  *  shell's `exit`, middle-click, or the context menu. */
 export function TerminalRail() {
   const { t } = useI18n()
+  const asimov = useContext(AsimovIconContext)
   const terminals = useStore($terminals)
   const activeId = useStore($activeTerminalId)
   const bindings = useStore($bindings)
@@ -84,11 +87,13 @@ export function TerminalRail() {
         </li>
       </ul>
 
-      <div className="flex shrink-0 flex-col items-center pb-1.5">
-        <div className="opacity-0 transition-opacity focus-within:opacity-100 group-hover/rail:opacity-100">
-          <PaneRetreatButton label={t.rightSidebar.terminalHide} onSelect={() => setTerminalTakeover(false)} />
+      {!asimov && (
+        <div className="flex shrink-0 flex-col items-center pb-1.5">
+          <div className="opacity-0 transition-opacity focus-within:opacity-100 group-hover/rail:opacity-100">
+            <PaneRetreatButton label={t.rightSidebar.terminalHide} onSelect={() => setTerminalTakeover(false)} />
+          </div>
         </div>
-      </div>
+      )}
     </div>
   )
 }

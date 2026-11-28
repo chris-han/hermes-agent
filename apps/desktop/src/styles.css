@@ -4485,14 +4485,14 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 [data-asimov-layout='true'] {
   padding: 4px 4px 0;
+  --pane-inner-radius: calc(var(--dt-radius-panel) - 1px);
 }
 
 [data-asimov-layout='true'] [data-tree-group]:not([data-pane-host]) {
   margin: 4px;
   border: 1px solid var(--ui-stroke-secondary);
-  border-radius: 8px;
+  border-radius: var(--dt-radius-panel);
 }
-
 
 /* Review presents its file list and selected diff as peer cards. */
 [data-asimov-layout='true'] [data-tree-group][data-asimov-rail-stack]:not([data-pane-host]) {
@@ -4501,10 +4501,14 @@ html[data-hud-window] [data-slot='popover-content'] {
   background: transparent;
 }
 
-/* The native Browser body is anchored outside the work card to keep the
-   guest alive. Clip that composited surface to the card's inner corners. */
-[data-asimov-layout='true'] [data-pane-host^='preview-tile:url:']:not([data-pane-overlay]) {
+/* Keep-alive bodies are anchored outside the card's overflow clip. */
+[data-asimov-layout='true']
+  :is([data-pane-host='files'], [data-pane-host='terminal'], [data-pane-host^='preview-tile:url:']):not([data-pane-overlay]) {
   overflow: hidden;
-  --pane-inner-radius: calc(var(--dt-radius-panel) - 1px);
   clip-path: inset(0 round 0 0 var(--pane-inner-radius) var(--pane-inner-radius));
+}
+
+/* The xterm overlay ends at the terminal rail on the right. */
+[data-persistent-terminal][data-asimov-terminal-card] {
+  clip-path: inset(0 round 0 0 0 calc(var(--dt-radius-panel) - 1px));
 }
