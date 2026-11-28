@@ -328,11 +328,11 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           <Slot area="titleBar.left" />
         </div>
         <span aria-hidden="true" className="h-3 w-px shrink-0 bg-border" />
-        <div className="flex min-w-0 flex-1 items-center gap-2 [-webkit-app-region:no-drag]">
-          <div className="w-36 min-w-16 shrink">
+        <div className="flex h-full min-w-0 flex-1 items-center gap-2 [-webkit-app-region:no-drag]">
+          <div className="w-[min(260px,19vw)] min-w-16 shrink">
             <AsimovProjectSelector />
           </div>
-          <div className="min-w-0 flex-1">
+          <div className="h-full min-w-0 flex-1">
             <AsimovFunctionalNavigation chatPath={chatPath} />
             <Slot area="titleBar.center" />
           </div>
@@ -486,7 +486,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
-        <div className="min-w-0">
+        <div className="h-full min-w-0">
           <AsimovResponsiveOptionSwitch
             label={t.keybinds.categories.navigation}
             onValueChange={next => {

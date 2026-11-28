@@ -1,4 +1,5 @@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { cn } from '@/lib/utils'
 
 export interface AsimovSelectOption {
   value: string
@@ -8,11 +9,13 @@ export interface AsimovSelectOption {
 
 /** Workspace AsimovSelect presentation on Desktop's existing Radix Select. */
 export function AsimovSelect({
+  className,
   label,
   options,
   value,
   onValueChange
 }: {
+  className?: string
   label: string
   options: readonly AsimovSelectOption[]
   value: string
@@ -20,7 +23,7 @@ export function AsimovSelect({
 }) {
   return (
     <Select onValueChange={onValueChange} value={value}>
-      <SelectTrigger aria-label={label} className="asimov-native-select max-w-full">
+      <SelectTrigger aria-label={label} className={cn('asimov-native-select max-w-full', className)}>
         <SelectValue className="min-w-0 truncate" placeholder={label} />
       </SelectTrigger>
       <SelectContent align="start" sideOffset={0}>

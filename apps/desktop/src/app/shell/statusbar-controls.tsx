@@ -108,7 +108,7 @@ export function StatusbarControls({ className, leftItems = [], items = [], ...pr
         <footer
           className={cn(
             'flex h-5 shrink-0 items-stretch justify-between gap-2 bg-(--ui-sidebar-surface-background) px-1 py-0 text-(--ui-text-tertiary) [-webkit-app-region:no-drag]',
-            asimov && 'h-8 gap-1 px-2',
+            asimov && 'h-8 gap-2 border-t border-border bg-(--ui-bg-chrome) px-2',
             className
           )}
           data-slot="statusbar"
@@ -124,9 +124,11 @@ export function StatusbarControls({ className, leftItems = [], items = [], ...pr
             ))}
           </div>
           <div className="flex min-w-0 items-stretch gap-0.5 overflow-x-clip">
-            {items.filter(item => visible(item) && item !== clientVersion).map(item => (
-              <StatusbarItemView item={item} key={`right:${item.id}`} navigate={navigate} />
-            ))}
+            {items
+              .filter(item => visible(item) && item !== clientVersion)
+              .map(item => (
+                <StatusbarItemView item={item} key={`right:${item.id}`} navigate={navigate} />
+              ))}
           </div>
           {asimov && <AsimovBrowserStatus />}
           {clientVersion && (
@@ -148,24 +150,36 @@ function AsimovBrowserStatus() {
   const tabs = useStore($visiblePreviewTabs)
   const navigation = useStore($previewNavigationStatus)
 
-  const tab = tabs.find(item => item.id === activeId && item.target.kind === 'url')
-    ?? tabs.find(item => item.target.kind === 'url')
+  const tab =
+    tabs.find(item => item.id === activeId && item.target.kind === 'url') ??
+    tabs.find(item => item.target.kind === 'url')
 
   const browser = tab ? navigation[tab.id] : undefined
   const status = browser?.state
 
-  const statusText = status === 'loading' ? t.preview.loading
-    : status === 'failed' ? t.preview.web.failedToLoad
-    : status === 'ready' ? browser?.host : undefined
+  const statusText =
+    status === 'loading'
+      ? t.preview.loading
+      : status === 'failed'
+        ? t.preview.web.failedToLoad
+        : status === 'ready'
+          ? browser?.host
+          : undefined
 
   return (
-    <div className="ml-auto flex min-w-0 items-center gap-2">
-      {statusText && <span aria-live="polite" className="truncate" title={statusText}>{statusText}</span>}
-      <AsimovProgressRail
-        className="shrink-0"
-        label={t.preview.loading}
-        state={status === 'loading' ? 'active' : 'idle'}
-      />
+    <div className="ml-auto grid min-w-min grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 font-mono text-[10px]">
+      {statusText && (
+        <span aria-live="polite" className="col-start-1 truncate" title={statusText}>
+          {statusText}
+        </span>
+      )}
+      {status && (
+        <AsimovProgressRail
+          className="col-start-2"
+          label={t.preview.loading}
+          state={status === 'loading' ? 'active' : 'idle'}
+        />
+      )}
     </div>
   )
 }

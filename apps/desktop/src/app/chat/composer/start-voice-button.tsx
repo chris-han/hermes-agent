@@ -33,7 +33,7 @@ export function StartVoiceButton({
   const engine = useVoiceEngineName()
 
   return (
-    <span className="flex items-center">
+    <span className="flex items-center" data-slot="composer-voice-split">
       <Tip label={engine ? `${label} — ${engine}` : label} placement="control">
         <Button
           aria-label={label}

@@ -1473,17 +1473,18 @@ export function ChatSidebar({
       })
     )
 
-  const sessionSearch = showSessionSections || asimov ? (
-    <SearchField
-      aria-label={s.searchAria}
-      containerClassName={asimov ? 'h-6 flex-1 rounded-[3px] px-1.5 opacity-100' : undefined}
-      inputClassName={asimov ? 'h-6' : undefined}
-      inputRef={searchInputRef}
-      onChange={setSearchQuery}
-      placeholder={s.searchPlaceholder}
-      value={searchQuery}
-    />
-  ) : null
+  const sessionSearch =
+    showSessionSections || asimov ? (
+      <SearchField
+        aria-label={s.searchAria}
+        containerClassName={asimov ? 'h-8 flex-1' : undefined}
+        inputClassName={asimov ? 'h-full text-sm' : undefined}
+        inputRef={searchInputRef}
+        onChange={setSearchQuery}
+        placeholder={s.searchPlaceholder}
+        value={searchQuery}
+      />
+    ) : null
 
   const hasNewSessionAction = navItems.some(item => item.id === 'new-session')
 
@@ -1495,14 +1496,17 @@ export function ChatSidebar({
         // paints itself fully.
         'relative h-full min-w-0 overflow-hidden border-t-0 border-b-0 text-foreground transition-none',
         panesFlipped ? 'border-l border-r-0' : 'border-r border-l-0',
-        'border-(--sidebar-edge-border) bg-(--ui-sidebar-surface-background) opacity-100'
+        asimov
+          ? 'border-x-0 bg-(--ui-editor-surface-background)'
+          : 'border-(--sidebar-edge-border) bg-(--ui-sidebar-surface-background)',
+        'opacity-100'
       )}
       collapsible="none"
       data-tip-region=""
       data-tour="sessions-sidebar"
     >
-      <SidebarContent className="gap-0 overflow-hidden bg-transparent px-2.5">
-        <SidebarGroup className="shrink-0 p-0 pb-2 pt-[calc(var(--titlebar-height)+0.375rem)]">
+      <SidebarContent className={cn('gap-0 overflow-hidden bg-transparent px-2.5', asimov && 'px-2')}>
+        <SidebarGroup className={cn('shrink-0 p-0 pb-2 pt-[calc(var(--titlebar-height)+0.375rem)]', asimov && 'pt-2')}>
           <SidebarGroupContent>
             {!asimov && (
               <div className="px-2 pb-2" data-sidebar-organization-brand="">
@@ -1537,8 +1541,8 @@ export function ChatSidebar({
                       // top rows. Same carve-out as USER_BUBBLE_BASE_CLASS in
                       // thread.tsx.
                       'flex h-7 w-full justify-start gap-2 rounded-md border border-transparent px-2 text-left text-[0.8125rem] font-medium text-(--ui-text-secondary) transition-colors duration-100 ease-out [-webkit-app-region:no-drag] hover:bg-(--ui-control-hover-background) hover:text-foreground hover:transition-none',
-                      asimov && isNewSession && 'size-6 shrink-0 justify-center rounded-[3px] p-0',
-                      active &&
+                      asimov && isNewSession && 'size-8 shrink-0 justify-center rounded-[3px] bg-primary p-0 text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground',
+                      active && !(asimov && isNewSession) &&
                         'border-(--ui-stroke-tertiary) bg-(--ui-control-active-background) text-foreground shadow-none hover:border-(--ui-stroke-tertiary)!',
                       !isInteractive &&
                         'cursor-default hover:border-transparent hover:bg-transparent hover:text-inherit'
@@ -1622,7 +1626,7 @@ export function ChatSidebar({
                 // right-click for the directional "Open in split" submenu.
                 return (
                   <SidebarMenuItem
-                    className={asimov && isNewSession ? 'flex min-w-0 items-center gap-1' : undefined}
+                    className={asimov && isNewSession ? 'flex min-w-0 items-center gap-1.5' : undefined}
                     key={item.id}
                   >
                     {asimov && isNewSession && sessionSearch}
@@ -1655,9 +1659,7 @@ export function ChatSidebar({
 
         <SidebarStorageCorruptNotice />
 
-        {!asimov && sessionSearch && (
-          <div className="shrink-0 px-2 pb-1 pt-1">{sessionSearch}</div>
-        )}
+        {!asimov && sessionSearch && <div className="shrink-0 px-2 pb-1 pt-1">{sessionSearch}</div>}
 
         {showSessionSections && (
           <div

@@ -39,9 +39,13 @@ export function AsimovResponsiveOptionSwitch({
   }, [])
 
   return (
-    <div className="relative min-w-0" data-presentation={compact ? 'dropdown' : 'tabs'} ref={rootRef}>
+    <div
+      className="relative flex h-full min-w-0 items-center justify-end"
+      data-presentation={compact ? 'dropdown' : 'tabs'}
+      ref={rootRef}
+    >
       <div aria-hidden="true" className="pointer-events-none invisible absolute inset-0 overflow-hidden">
-        <div className="flex w-max" ref={measureRef}>
+        <div className="flex w-max gap-3" ref={measureRef}>
           {options.map(option => (
             <span className="asimov-native-tab" key={option.value}>
               {option.label}
@@ -50,10 +54,16 @@ export function AsimovResponsiveOptionSwitch({
         </div>
       </div>
       {compact ? (
-        <AsimovSelect label={label} onValueChange={onValueChange} options={options} value={value} />
+        <AsimovSelect
+          className="w-full max-w-[166px]"
+          label={label}
+          onValueChange={onValueChange}
+          options={options}
+          value={value}
+        />
       ) : (
-        <Tabs activationMode="manual" onValueChange={onValueChange} value={value}>
-          <TabsList aria-label={label} className="h-auto w-max rounded-none bg-transparent p-0">
+        <Tabs activationMode="manual" className="h-full" onValueChange={onValueChange} value={value}>
+          <TabsList aria-label={label} className="h-full w-max gap-3 rounded-none bg-transparent p-0">
             {options.map(option => (
               <TabsTrigger
                 className="asimov-native-tab"

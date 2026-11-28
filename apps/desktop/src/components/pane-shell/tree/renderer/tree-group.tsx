@@ -425,6 +425,7 @@ export function TreeGroup({
     isWindowsPlatform() && leftSideOpen && topEdge && railSide === 'left' && sidebarGroup && !narrow && !node.minimized &&
     shown.includes('sessions') && headerVisible && !pageHeader
 
+  const asimovSessionsHeader = asimov && !node.minimized && shown.includes('sessions')
   const tabsBelowControls = topEdge && !integratedSessionsHeader && (sidebarGroup || measuredBelowControls)
   const tabsInTitlebar = topEdge && !tabsBelowControls
 
@@ -615,6 +616,7 @@ export function TreeGroup({
               <PaneTabStrip
                 className={cn('flex-1', tabsBelowControls && 'absolute inset-x-0 bottom-0')}
                 // data-zone-tabstrip: a drop over here STACKS (drag-session reads it).
+                data-sessions-rail-tabs={asimovSessionsHeader || undefined}
                 data-zone-tabstrip={node.id}
                 listRef={tabsRef}
                 onPointerDown={event => {
@@ -683,7 +685,7 @@ export function TreeGroup({
                       data-tree-tab={paneId}
                       key={paneId}
                       onClose={closeable ? () => closeTab(paneId) : undefined}
-                      onKeyDown={integratedSessionsHeader ? event => {
+                      onKeyDown={integratedSessionsHeader || asimovSessionsHeader ? event => {
                         if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
                           event.preventDefault()
                           onTap()
@@ -762,7 +764,7 @@ export function TreeGroup({
                       role="tab"
                       selected={isSelected}
                       style={{ cursor: 'grab' }}
-                      tabIndex={integratedSessionsHeader ? 0 : undefined}
+                      tabIndex={integratedSessionsHeader || asimovSessionsHeader ? 0 : undefined}
                     >
                       {chrome.tabLead ? (
                         <span className="ml-2 -mr-1 flex shrink-0 items-center">
