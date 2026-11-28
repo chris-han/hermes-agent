@@ -1142,8 +1142,16 @@ body:has([data-collapsed-sessions-rail]) [data-titlebar-cluster='left'] [data-to
     background-color 100ms ease-out;
 
   &:hover {
-    background-color: var(--ui-row-hover-background);
     transition: none;
+  }
+
+  :root:not([data-hermes-design='asimov']) &:hover {
+    background-color: var(--ui-row-hover-background);
+  }
+
+  :root[data-hermes-design='asimov'] &:hover {
+    color: var(--ui-text-primary);
+    box-shadow: inset 2px 0 var(--ui-stroke-secondary);
   }
 }
 
@@ -3950,10 +3958,10 @@ html[data-hud-window] [data-slot='popover-content'] {
   --ui-bg-tertiary: var(--dt-muted);
   --ui-bg-quaternary: var(--dt-muted);
   --ui-bg-quinary: var(--theme-sidebar-seed);
-  --ui-row-hover-background: var(--dt-muted);
+  --ui-row-hover-background: transparent;
   --ui-row-active-background: var(--theme-secondary);
   --ui-row-open-background: var(--dt-muted);
-  --ui-control-hover-background: var(--theme-secondary);
+  --ui-control-hover-background: transparent;
   --ui-control-active-background: var(--dt-muted);
   --ui-text-primary: var(--ui-base);
   --ui-text-secondary: var(--theme-muted-foreground);
@@ -4248,18 +4256,6 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 /* Keep the existing base, open, pressed and error states. Hover changes only
    the foreground for ordinary chrome actions, with a separate focus cue. */
-:root[data-hermes-design='asimov'] :is(
-  [data-variant='ghost'],
-  [data-slot='statusbar'],
-  [data-asimov-global-header]
-) {
-  --chrome-action-hover: transparent;
-}
-
-:root[data-hermes-design='asimov'] [data-asimov-global-header] {
-  --ui-control-hover-background: transparent;
-}
-
 [data-asimov-caption='true'] button:hover:not(:active) {
   background-color: transparent;
   color: var(--ui-text-primary);
