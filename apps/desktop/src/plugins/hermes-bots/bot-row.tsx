@@ -7,6 +7,7 @@
  */
 
 import {
+  Button,
   cn,
   coarseElapsed,
   Codicon,
@@ -238,6 +239,11 @@ export function BotRow({ bot, onDelete, onEdit, onGroup, onNewSection, showHandl
   const dragging = useValue($draggingBot) === rosterKey
   const currentSectionId = botSectionId(bot, allMeta)
 
+  const editProfile = () =>
+    void ensureBotMetadata(bot)
+      .then(() => onEdit(bot))
+      .catch(error => host.notifyError?.(error, b.bot.loadFailed))
+
   const row = (
     <RowButton
       aria-busy={isOpening || undefined}
@@ -328,7 +334,14 @@ export function BotRow({ bot, onDelete, onEdit, onGroup, onNewSection, showHandl
 
   return (
     <ContextMenu>
-      <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
+      {window.hermesDesktop?.semantierProduct ? (
+        <div className="flex min-w-0 items-center gap-1 pr-1">
+          <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
+          <Button aria-label={`${b.bot.editTitle} · ${displayName(bot, meta)}`} onClick={editProfile} size="icon-xs" variant="ghost">
+            <Codicon name="edit" />
+          </Button>
+        </div>
+      ) : <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>}
       <ContextMenuContent>
         <ContextMenuItem onSelect={() => void openRosterBot(bot)}>{b.bot.openBotChat}</ContextMenuItem>
         <ContextMenuItem onSelect={() => openBotScreen(bot, meta)}>{b.screen.menu}</ContextMenuItem>
@@ -398,13 +411,7 @@ export function BotRow({ bot, onDelete, onEdit, onGroup, onNewSection, showHandl
           {hidden ? b.bot.unhide : b.bot.hide}
         </ContextMenuItem>
         <ContextMenuSeparator />
-        <ContextMenuItem
-          onSelect={() =>
-            void ensureBotMetadata(bot)
-              .then(() => onEdit(bot))
-              .catch(error => host.notifyError?.(error, b.bot.loadFailed))
-          }
-        >
+        <ContextMenuItem onSelect={editProfile}>
           {b.bot.editMenu}
         </ContextMenuItem>
         <ContextMenuItem

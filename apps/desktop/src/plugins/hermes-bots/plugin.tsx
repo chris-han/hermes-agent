@@ -21,6 +21,7 @@ import {
   host,
   LocalizedTabTitle,
   PALETTE_AREA,
+  SIDEBAR_AGENT_PROFILE_AREA,
   SIDEBAR_PROFILE_GROUP_HEADER_AREA,
   translateNow
 } from '@hermes/plugin-sdk'
@@ -72,6 +73,7 @@ import { groupWorkspaceOwnerKey } from './group-membership'
 import { annotateOrphanedGroupChatMembers } from './hygiene'
 import { BOTS_LOCALES } from './i18n'
 import { displayName } from './labels'
+import { MainAgentProfile } from './main-agent-profile'
 import { startBotRelay, stopBotRelay } from './relay'
 import { $activityToasts } from './roster-actions'
 import {
@@ -447,6 +449,11 @@ export default {
     // the meta/room storage hydrates above have landed; idempotent after that.
     // (Feature-guarded: bare vm test harnesses have no setTimeout global.)
     startHideSweepScheduler(ctx)
+    ctx.register({
+      id: 'main-agent-profile',
+      area: SIDEBAR_AGENT_PROFILE_AREA,
+      render: () => <MainAgentProfile />
+    })
     // Sessions sidebar: each gateway/profile group gets the profile's Screen portal
     // above its sessions, so the bot's computer is reachable from either mode.
     ctx.register({

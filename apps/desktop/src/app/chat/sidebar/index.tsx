@@ -23,6 +23,7 @@ import {
   SidebarMenuItem
 } from '@/components/ui/sidebar'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
+import { Slot } from '@/contrib'
 import { type SessionInfo, type SessionSearchResult } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { AsimovIconContext } from '@/lib/icons'
@@ -139,7 +140,8 @@ import { $archivedSessions, loadArchivedSessions } from '@/store/sidebar-archive
 import { $sidebarSessionRankIds } from '@/store/sidebar-sort'
 
 import {
-  type AppView
+  type AppView,
+  SIDEBAR_AGENT_PROFILE_AREA
 } from '../../routes'
 import type { SidebarNavItem } from '../../types'
 import { type NewSessionSplitHandler, startNewSessionDrag } from '../new-session-drag'
@@ -2001,7 +2003,7 @@ export function ChatSidebar({
 
         {/* Off, the statusbar's profile dropdown (beside the gateway switcher)
             takes over — the rail is a duplicate door for bot-only setups. */}
-        {!window.hermesDesktop?.semantierProduct && profileRailVisible && (
+        {window.hermesDesktop?.semantierProduct ? <Slot area={SIDEBAR_AGENT_PROFILE_AREA} /> : profileRailVisible && (
           <div className="shrink-0 px-0.5 pb-1 pt-0.5">
             <ProfileRail />
           </div>

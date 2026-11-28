@@ -145,6 +145,8 @@ export interface SidebarNavContribution {
 // `render(route)` with the group's connection + profile so one contribution
 // serves every group. First consumer: the Bots plugin's Screen portal.
 
+export const SIDEBAR_AGENT_PROFILE_AREA = 'sidebar.agentProfile'
+
 export const SIDEBAR_PROFILE_GROUP_HEADER_AREA = 'sidebar.profileGroup.header'
 
 export interface ProfileGroupRoute {

@@ -539,7 +539,7 @@ export function useStatusbarItems({
       {
         className: gatewayRestarting ? undefined : gatewayClassName,
         detail: gatewayHealth.detail,
-        hidden: botsShowing || Boolean(window.hermesDesktop?.semantierProduct),
+        hidden: window.hermesDesktop?.semantierProduct ? !asimov : botsShowing,
         icon: gatewayRestarting ? (
           <GlyphSpinner ariaLabel={copy.gatewayRestarting} className="size-3" />
         ) : inferenceReady ? (
@@ -827,7 +827,7 @@ function StatusbarGatewaySwitcher({ readiness, onDiagnostics, showOrigin }: { re
   return (
     <ConnectionSwitcher
       compact
-      onConnect={() => navigate(`${SETTINGS_ROUTE}?tab=connections`)}
+      onConnect={() => navigate(`${SETTINGS_ROUTE}?tab=gateway`)}
       onDiagnostics={readiness || showOrigin ? onDiagnostics : undefined}
       readiness={readiness}
       showOrigin={showOrigin}
