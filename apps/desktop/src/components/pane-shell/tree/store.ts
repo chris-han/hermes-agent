@@ -1272,7 +1272,11 @@ export function revealTreePane(paneId: string) {
     const workGroup = paneId === 'terminal' ? defaultAsimovWorkGroup(currentTree) : null
 
     if (workGroup) {
-      commit(insertAtGroup(currentTree, workGroup.id, paneId, 'center', undefined, true))
+      const before = $activePresetId.get() === 'custom'
+        ? undefined
+        : workGroup.panes.find(id => id.startsWith('preview-tile:url:'))
+
+      commit(insertAtGroup(currentTree, workGroup.id, paneId, 'center', before, true))
     } else {
       adoptContributedPanes()
     }

@@ -1149,6 +1149,7 @@ export function newBrowserTab() {
   ])
   noteExplicitPreviewOpen(id)
   selectRightRailTab(id)
+  revealAsimovPaneOnNarrow(`${PREVIEW_TILE_PREFIX}:${id}`)
 }
 
 /** Pin or unpin a preview tab. Pinned tabs render in EVERY session — the

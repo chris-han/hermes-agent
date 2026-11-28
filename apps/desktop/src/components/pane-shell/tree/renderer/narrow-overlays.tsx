@@ -12,6 +12,7 @@ import { type MouseEventHandler, useCallback, useEffect, useMemo, useRef } from 
 import { TITLEBAR_HEIGHT } from '@/app/shell/titlebar'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { OrganizationBrand } from '@/components/organization-brand'
+import { Codicon } from '@/components/ui/codicon'
 import { PaneStripGlyph, PaneTab, PaneTabLabel, PaneTabStrip } from '@/components/ui/pane-tab'
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
@@ -22,6 +23,7 @@ import { triggerHaptic } from '@/lib/haptics'
 import { cn } from '@/lib/utils'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { $paneStates } from '@/store/panes'
+import { newBrowserTab } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 
 import { PANE_TOGGLE_REVEAL_EVENT } from '../..'
@@ -33,7 +35,7 @@ import {
   activateTreePane, asimovPaneSide, setNarrowPaneReveal as setReveal
 } from '../store'
 
-import { AsimovWorkTabs } from './asimov-work-tabs'
+import { AsimovWorkTab, asimovWorkTabOrder } from './asimov-work-tabs'
 import { KeepAlivePaneSlot, useStablePaneHosts } from './keep-alive-panes'
 import { fixedTrackSize, paneChrome, type TrackContext } from './track-model'
 
@@ -213,6 +215,7 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
   const asimovWorkStrip = Boolean(inspectorGroup && revealed && inspectorGroup.panes.includes(revealed.id) &&
     asimovPaneSide(revealed.id) === 'right')
 
+  const zonePaneIds = zonePanes.map(pane => pane.id)
   const hasSessions = zonePanes.some(pane => pane.id === 'sessions')
   const asimovSessionsOverlay = hasSessions && globalHeader
   const showSessionsHeader = hasSessions && !globalHeader
@@ -318,7 +321,13 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
                 </div>
               )}
             >
-              {zonePanes.map(pane => {
+              {(asimovWorkStrip ? asimovWorkTabOrder(zonePaneIds) : zonePaneIds).map(id => {
+                const pane = zonePanes.find(candidate => candidate.id === id)
+
+                if (!pane) {
+                  return <AsimovWorkTab id={id} key={id} />
+                }
+
                 const select = () => {
                   if (globalHeader && tree) {
                     const group = findGroupOfPane(tree, pane.id)
@@ -356,7 +365,9 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
                   </PaneTab>
                 )
               })}
-              {asimovWorkStrip && <AsimovWorkTabs shown={zonePanes.map(pane => pane.id)} />}
+              {asimovWorkStrip && (
+                <PaneStripGlyph icon={<Codicon name="add" size="0.8125rem" />} label={t.zones.newTab} onSelect={newBrowserTab} />
+              )}
             </PaneTabStrip>
           )}
           {stableHosts && paneChrome(revealed).lifecycleKeepAlive ? (

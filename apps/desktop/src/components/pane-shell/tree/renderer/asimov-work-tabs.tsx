@@ -6,25 +6,43 @@ import { openBrowserAddress } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 
 /** A tab can be opened from its strip even when its pane is closed or lazy. */
-export function AsimovWorkTabs({ shown }: { shown: readonly string[] }) {
+export function asimovWorkTabOrder(shown: readonly string[]) {
+  const order = [...shown]
+  const browser = order.findIndex(id => id.startsWith(`${PREVIEW_TILE_PREFIX}:url:`))
+
+  if (!order.includes('terminal')) {
+    order.splice(browser < 0 ? order.length : browser, 0, 'open:terminal')
+  }
+
+  if (browser < 0) {
+    const terminal = order.findIndex(id => id === 'terminal' || id === 'open:terminal')
+    order.splice(terminal + 1, 0, 'open:browser')
+  }
+
+  if (!order.includes('files')) {
+    order.unshift('open:files')
+  }
+
+  return order
+}
+
+export function AsimovWorkTab({ id }: { id: string }) {
   const { t } = useI18n()
 
-  const closed = [
-    { id: 'files', label: t.sidebar.files, open: () => setFileBrowserOpen(true), present: shown.includes('files') },
-    {
-      id: 'browser',
-      label: t.assistant.tool.prefixes.browser,
-      open: openBrowserAddress,
-      present: shown.some(id => id.startsWith(`${PREVIEW_TILE_PREFIX}:url:`))
-    },
-    { id: 'terminal', label: t.sidebar.terminal, open: toggleTerminalPane, present: shown.includes('terminal') }
-  ]
+  const tab = {
+    'open:files': { id: 'files', label: t.sidebar.files, open: () => setFileBrowserOpen(true) },
+    'open:terminal': { id: 'terminal', label: t.sidebar.terminal, open: toggleTerminalPane },
+    'open:browser': { id: 'browser', label: 'Browser', open: openBrowserAddress }
+  }[id]
 
-  return closed.filter(tab => !tab.present).map(tab => (
+  if (!tab) {
+    return null
+  }
+
+  return (
     <PaneTab
       aria-selected={false}
       data-asimov-open-work-tab={tab.id}
-      key={tab.id}
       onClick={tab.open}
       onKeyDown={event => {
         if (event.key === 'Enter' || event.key === ' ') {
@@ -38,5 +56,5 @@ export function AsimovWorkTabs({ shown }: { shown: readonly string[] }) {
     >
       <PaneTabLabel>{tab.label}</PaneTabLabel>
     </PaneTab>
-  ))
+  )
 }

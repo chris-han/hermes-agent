@@ -39,6 +39,7 @@ import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { isWindowsPlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { $leftSideOpen, setSidebarOpen, sidebarSide, toggleLeftSide, toggleSidebarOpen } from '@/store/layout'
+import { newBrowserTab } from '@/store/preview'
 import { closeAllOpenSessionTiles, setZoneParkedTiles } from '@/store/session-states'
 import { effectiveTabStripMode } from '@/store/tabstrip-prefs'
 
@@ -94,7 +95,7 @@ import {
   toggleTabSelected
 } from '../tab-selection'
 
-import { AsimovWorkTabs } from './asimov-work-tabs'
+import { AsimovWorkTab, asimovWorkTabOrder } from './asimov-work-tabs'
 import { startPaneDrag } from './drag-session'
 import { KeepAlivePaneSlot, useStablePaneHosts } from './keep-alive-panes'
 import { PaneBody } from './pane-body'
@@ -362,7 +363,7 @@ export function TreeGroup({
       ? { label: t.zones.newSessionTab, onSelect: newSessionTabAction }
       : null) ??
     shown.map(ownNewTab).find(Boolean) ??
-    null
+    (asimovWorkStrip ? { label: t.zones.newTab, onSelect: newBrowserTab } : null)
 
   useEffect(() => {
     if (activeId) {
@@ -734,7 +735,12 @@ export function TreeGroup({
                 }
                 vertical={collapsedSessions}
               >
-                {shown.map((paneId, index) => {
+                {(asimovWorkStrip ? asimovWorkTabOrder(shown) : shown).map(paneId => {
+                  if (!shown.includes(paneId)) {
+                    return <AsimovWorkTab id={paneId} key={paneId} />
+                  }
+
+                  const index = shown.indexOf(paneId)
                   const isActive = paneId === activeId && (collapsedSessions || !node.minimized)
                   const chrome = paneChrome(paneFor(paneId))
                   const closeable = closeableTab(paneId)
@@ -909,8 +915,6 @@ export function TreeGroup({
                   // tile tab); the wrapper needs the key since it's the root.
                   return <Fragment key={paneId}>{chrome.tabWrap ? chrome.tabWrap(tab) : tab}</Fragment>
                 })}
-
-                {asimovWorkStrip && <AsimovWorkTabs shown={shown} />}
 
                 {/* Plain "+" after the last tab — it mints another tab of the kind
                 you are LOOKING AT, so a Browser strip makes another Browser

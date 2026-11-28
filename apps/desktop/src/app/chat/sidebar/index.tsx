@@ -6,7 +6,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'r
 import { useLocation } from 'react-router'
 
 import { PlatformAvatar } from '@/app/messaging/platform-icon'
-import { OrganizationBrand, SemantierAttribution } from '@/components/organization-brand'
+import { OrganizationBrand } from '@/components/organization-brand'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
@@ -2007,9 +2007,6 @@ export function ChatSidebar({
           </div>
         )}
       </SidebarContent>
-      <div className="shrink-0 px-4 py-2">
-        <SemantierAttribution />
-      </div>
       <ProjectDialog />
       {/* One mount for the whole app. The header of WorktreeDialog tells why. */}
       <WorktreeDialog />
