@@ -354,7 +354,12 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     identity: origin => ipcRenderer.invoke('hermes:workspace:identity', origin),
     login: origin => ipcRenderer.invoke('hermes:workspace:login', origin),
     logout: origin => ipcRenderer.invoke('hermes:workspace:logout', origin),
-    editAccount: (origin, scope) => ipcRenderer.invoke('hermes:workspace:edit-account', origin, scope),
+    passwordLogin: (origin, login, password) => ipcRenderer.invoke('hermes:workspace:password-login', origin, login, password),
+    saveAccount: (origin, scope, displayName) => ipcRenderer.invoke('hermes:workspace:save-account', origin, scope, displayName),
+    openWorkspace: (origin, scope) => ipcRenderer.invoke('hermes:workspace:open-owned-workspace', origin, scope),
+    startWeixin: origin => ipcRenderer.invoke('hermes:workspace:start-weixin', origin),
+    weixinStatus: (origin, state) => ipcRenderer.invoke('hermes:workspace:weixin-status', origin, state),
+    resolveWeixin: (origin, resolution, action) => ipcRenderer.invoke('hermes:workspace:resolve-weixin', origin, resolution, action),
     onIdentityChanged: callback => {
       const listener = (_event: Electron.IpcRendererEvent, origin: string) => callback(origin)
       ipcRenderer.on('hermes:workspace:identity-changed', listener)

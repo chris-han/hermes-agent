@@ -6,9 +6,11 @@ import { Codicon } from '@/components/ui/codicon'
 import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
 import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
-import { authenticateWorkspace, DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin } from '@/lib/semantier-workspace-connection'
+import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin } from '@/lib/semantier-workspace-connection'
 
 import type { WorkspaceIdentity } from '../../../../electron/semantier-workspace-client'
+
+import { CloudAccountDialog } from './cloud-account-dialog'
 
 export function SidebarAccountMenu({ collapsed, onEditAgent }: {
   collapsed: boolean
@@ -22,6 +24,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent }: {
   const editAgent = zh ? '编辑智能体配置' : 'Edit agent profile'
   const api = window.hermesDesktop.workspace
   const [identity, setIdentity] = useState<WorkspaceIdentity | null>(null)
+  const [dialog, setDialog] = useState<'login' | 'edit'>()
   const [busy, setBusy] = useState(false)
   const [failedImage, setFailedImage] = useState<string>()
   const [error, setError] = useState('')
@@ -37,6 +40,11 @@ export function SidebarAccountMenu({ collapsed, onEditAgent }: {
       if (current === revision.current) {setIdentity(null)}
     })
   }, [api])
+
+  const closeDialog = useCallback(() => {
+    setDialog(undefined)
+    void refresh()
+  }, [refresh])
 
   const dispose = useCallback(() => {
     mounted.current = false
@@ -85,6 +93,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent }: {
   const user = identity?.user
   const name = user?.name?.trim() || copy.signedIn
   const label = user ? name : zh ? '登录' : 'Login'
+  const openSignIn = () => setDialog('login')
   const photo = user?.avatar_url && /^https:\/\//i.test(user.avatar_url) ? user.avatar_url : undefined
 
   const scope = user?.user_id && identity?.workspace?.id && identity.organization_id &&
@@ -94,39 +103,54 @@ export function SidebarAccountMenu({ collapsed, onEditAgent }: {
 
   return (
     <div className={collapsed ? 'grid shrink-0 place-items-center pb-1' : 'shrink-0 px-2 pb-1'} data-sidebar-account="">
-      <AsimovIconMenu
-        align="start"
-        compact
-        icon={<>
-          <AvatarChip aria-hidden className="size-6 overflow-hidden rounded-full" name={user?.name || ''}>
-            {photo && photo !== failedImage
-              ? <img alt="" className="size-full object-cover" onError={() => setFailedImage(photo)} referrerPolicy="no-referrer" src={photo} />
-              : user?.name?.trim() ? undefined : <Codicon name="account" size={16} />}
-          </AvatarChip>
-          {!collapsed && <span className="truncate">{label}</span>}
-        </>}
-        label={label}
-        triggerClassName={collapsed ? 'size-9' : 'h-8 w-full justify-start gap-2 px-1'}
-      >
-        {user ? (
-          <DropdownMenuItem disabled={!scope || busy || !api?.editAccount} onSelect={() => {
-            if (scope && api) {void run(() => api.editAccount(origin, scope), zh ? '无法打开用户账号设置。' : 'Could not open User Account settings.')}
-          }}>{editAccount}</DropdownMenuItem>
-        ) : (
-          <DropdownMenuItem disabled={busy || !api} onSelect={() => void run(() =>
-            authenticateWorkspace(origin, () => mounted.current)
-          )}>{signIn}</DropdownMenuItem>
-        )}
-        <DropdownMenuItem disabled={!onEditAgent} onSelect={onEditAgent}>{editAgent}</DropdownMenuItem>
-        {user && <>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem disabled={busy || !api} onSelect={() => {
-            setIdentity(null)
+      <div className={collapsed ? undefined : 'flex min-w-0 items-center'}>
+        <AsimovIconMenu
+          align="start"
+          compact
+          icon={<>
+            <AvatarChip aria-hidden className="size-6 overflow-hidden rounded-full" name={user?.name || ''}>
+              {photo && photo !== failedImage
+                ? <img alt="" className="size-full object-cover" onError={() => setFailedImage(photo)} referrerPolicy="no-referrer" src={photo} />
+                : user?.name?.trim() ? undefined : <Codicon name="account" size={16} />}
+            </AvatarChip>
+            {!collapsed && user && <span className="truncate">{label}</span>}
+          </>}
+          label={user || collapsed ? label : zh ? '账号菜单' : 'Account menu'}
+          triggerClassName={collapsed ? 'size-9' : user ? 'h-8 w-full justify-start gap-2 px-1' : 'size-8 shrink-0'}
+        >
+          {user ? (
+            <DropdownMenuItem disabled={!scope || busy} onSelect={() => setDialog('edit')}>{editAccount}</DropdownMenuItem>
+          ) : (
+            <DropdownMenuItem disabled={busy || !api} onSelect={openSignIn}>{signIn}</DropdownMenuItem>
+          )}
+          <DropdownMenuItem disabled={!onEditAgent} onSelect={onEditAgent}>{editAgent}</DropdownMenuItem>
+          {user && <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem disabled={busy || !api} onSelect={() => {
+              setIdentity(null)
 
-            if (api) {void run(() => api.logout(origin))}
-          }}>{copy.signOut}</DropdownMenuItem>
-        </>}
-      </AsimovIconMenu>
+              if (api) {void run(() => api.logout(origin))}
+            }}>{copy.signOut}</DropdownMenuItem>
+          </>}
+        </AsimovIconMenu>
+        {!collapsed && !user && (
+          <button
+            className="h-8 rounded px-1 text-sm hover:bg-(--ui-control-active-background) focus-visible:outline-(--ui-focus-ring)"
+            disabled={busy || !api}
+            onClick={openSignIn}
+            type="button"
+          >{label}</button>
+        )}
+      </div>
+      {dialog && api && (
+        <CloudAccountDialog
+          api={api}
+          identity={identity}
+          mode={dialog}
+          onClose={closeDialog}
+          scope={scope}
+        />
+      )}
       {error && <span className={collapsed ? 'sr-only' : 'block text-xs text-destructive'} role="alert">{error}</span>}
       {busy && <span className="sr-only" role="status">{t.common.loading}</span>}
     </div>

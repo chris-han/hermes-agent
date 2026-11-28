@@ -33,7 +33,12 @@ export interface DesktopWorkspaceApi {
   identity: (origin: string) => Promise<WorkspaceIdentity>
   login: (origin: string) => Promise<WorkspaceIdentity>
   logout: (origin: string) => Promise<void>
-  editAccount: (origin: string, scope: WorkspaceScope) => Promise<void>
+  passwordLogin: (origin: string, login: string, password: string) => Promise<WorkspaceIdentity>
+  saveAccount: (origin: string, scope: WorkspaceScope, displayName: string) => Promise<WorkspaceIdentity>
+  openWorkspace: (origin: string, scope: WorkspaceScope) => Promise<void>
+  startWeixin: (origin: string) => Promise<{ state: string; scanData: string }>
+  weixinStatus: (origin: string, state: string) => Promise<{ status: string; resolution?: string }>
+  resolveWeixin: (origin: string, resolution: string, action: 'switch_existing' | 'create_new_and_rebind') => Promise<WorkspaceIdentity>
   onIdentityChanged: (callback: (origin: string) => void) => () => void
   winmanCapability: (origin: string, scope: WorkspaceScope, enabled?: boolean) => Promise<WinmanCapability>
   persistentFollowups: (origin: string, scope: WorkspaceScope) => Promise<{ items: PersistentFollowup[] }>
@@ -192,6 +197,8 @@ export async function readScopedWorkspaceDesktop(
 }
 
 export function registerSemantierWorkspaceIpc(onAccountChanged?: (origin: string, authenticated: boolean) => void, beforeAccountChange?: (origin:string)=>Promise<void>, enrollment?:ManagedDeviceEnrollment, personal?:PersonalCapabilitySync): void {
+  const embeddedWorkspaces = new Map<BrowserWindow, Electron.Session>()
+
   const personalOwner=()=>{if(!personal){throw new Error('Personal sync is unavailable')}
 
 return personal}
@@ -305,20 +312,81 @@ return personal}
   ipcMain.handle('hermes:workspace:identity', (_event, origin: string) => readPendingWorkspaceIdentity(workspace(origin)))
   ipcMain.handle('hermes:workspace:logout', async (_event, origin: string) => {
     await beforeAccountChange?.(new URL(origin).origin)
-    const { owned } = workspace(origin)
-    await owned.clearStorageData()
-    await owned.clearCache()
-    onAccountChanged?.(new URL(origin).origin, false)
+    const { owned, client } = workspace(origin)
+
+    try {
+      await client.logout()
+    } finally {
+      for (const [window, partition] of embeddedWorkspaces) {
+        if (partition === owned) {
+          window.destroy()
+        }
+      }
+
+      await owned.clearStorageData()
+      await owned.clearCache()
+      onAccountChanged?.(new URL(origin).origin, false)
+    }
   })
-  ipcMain.handle('hermes:workspace:edit-account', async (_event, origin: string, scope: WorkspaceScope) => {
+
+  const signedIdentity = async (target: ReturnType<typeof workspace>) => {
+    const identity = await target.client.identity()
+
+    if (identity.authenticated) {
+      await target.owned.cookies.flushStore()
+      onAccountChanged?.(target.origin, true)
+    }
+
+    return identity
+  }
+
+  ipcMain.handle('hermes:workspace:password-login', async (_event, origin: string, login: string, password: string) => {
+    const target = workspace(origin)
+    await beforeAccountChange?.(target.origin)
+    await target.client.passwordLogin(login, password)
+
+    return signedIdentity(target)
+  })
+  ipcMain.handle('hermes:workspace:start-weixin', async (_event, origin: string) => {
+    const target = workspace(origin)
+    await beforeAccountChange?.(target.origin)
+
+    return target.client.startWeixin()
+  })
+  ipcMain.handle('hermes:workspace:weixin-status', async (_event, origin: string, state: string) => {
+    const target = workspace(origin)
+    const status = await target.client.weixinStatus(state)
+
+    if (status.status === 'confirmed') {await signedIdentity(target)}
+
+    return status
+  })
+  ipcMain.handle('hermes:workspace:resolve-weixin', async (_event, origin: string, resolution: string, action: 'switch_existing' | 'create_new_and_rebind') => {
+    const target = workspace(origin)
+    await target.client.resolveWeixin(resolution, action)
+
+    return signedIdentity(target)
+  })
+  ipcMain.handle('hermes:workspace:save-account', async (_event, origin: string, scope: WorkspaceScope, displayName: string) => {
+    const target = workspace(origin)
+    assertWorkspaceScope(await target.client.identity(), scope)
+    await target.client.saveAccount(scope, displayName)
+    const identity = await target.client.identity()
+    assertWorkspaceScope(identity, scope)
+
+    return identity
+  })
+  ipcMain.handle('hermes:workspace:open-owned-workspace', async (_event, origin: string, scope: WorkspaceScope) => {
     const target = workspace(origin)
     assertWorkspaceScope(await target.client.identity(), scope)
 
     const win = new BrowserWindow({
-      width: 940, height: 760, title: 'Semantier Cloud',
+      width: 1100, height: 800, title: 'Semantier Cloud',
       webPreferences: { session: target.owned, sandbox: true, contextIsolation: true, nodeIntegration: false }
     })
 
+    embeddedWorkspaces.set(win, target.owned)
+    win.once('closed', () => embeddedWorkspaces.delete(win))
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 
     const keepOrigin = (event: Electron.Event, url: string) => {
@@ -327,38 +395,7 @@ return personal}
 
     win.webContents.on('will-navigate', keepOrigin)
     win.webContents.on('will-redirect', keepOrigin)
-
-    const accountPath = '/settings/messaging-accounts'
-    let redirected = false
-
-    const checkHostedRoute = (url: string) => {
-      if (new URL(url).pathname === '/tasks') {
-        redirected = true
-
-        if (!win.isDestroyed()) {win.close()}
-      }
-    }
-
-    win.webContents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
-      if (isMainFrame) {checkHostedRoute(url)}
-    })
-
-    try {
-      const closed = new Promise<void>(resolve => win.once('closed', resolve))
-
-      try {
-        await win.loadURL(new URL(accountPath, target.origin).href)
-
-        if (!win.isDestroyed()) {checkHostedRoute(win.webContents.getURL())}
-        await closed
-      } catch (error) {
-        if (!redirected) {throw error}
-      }
-
-      if (redirected) {throw new Error('This Cloud deployment does not expose User Accounts.')}
-    } finally {
-      if (!win.isDestroyed()) {win.close()}
-    }
+    await win.loadURL(new URL('/tasks', target.origin).href, { userAgent: target.owned.getUserAgent() })
   })
   ipcMain.handle('hermes:workspace:login', async (_event, origin: string) => {
     await beforeAccountChange?.(new URL(origin).origin)

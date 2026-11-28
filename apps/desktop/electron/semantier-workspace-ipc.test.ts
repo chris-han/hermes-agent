@@ -23,7 +23,7 @@ it('accepts only the current authenticated server scope', () => {
 it('signals account invalidation only after clearing the origin-owned cookie jar', async () => {
   const order: string[] = []
 
-  const owned = { fetch: vi.fn(), clearStorageData: vi.fn(async () => { order.push('cookies') }),
+  const owned = { fetch: vi.fn(async () => { order.push('revoked'); return Response.json({}) }), clearStorageData: vi.fn(async () => { order.push('cookies') }),
     clearCache: vi.fn(async () => { order.push('cache') }) }
 
   vi.mocked(session.fromPartition).mockReturnValue(owned as never)
@@ -33,7 +33,7 @@ it('signals account invalidation only after clearing the origin-owned cookie jar
   const handler = vi.mocked(ipcMain.handle).mock.calls.find(([name]) => name === 'hermes:workspace:logout')![1]
   await handler({} as never, 'https://cloud.example')
   expect(changed).toHaveBeenCalledWith('https://cloud.example', false)
-  expect(order).toEqual(['cookies', 'cache', 'changed'])
+  expect(order).toEqual(['revoked', 'cookies', 'cache', 'changed'])
 })
 
 it('forwards incremental reads through the same before-and-after account guard', async () => {
@@ -201,12 +201,12 @@ it('stops Native work by awaiting its original admission and cancelling that exa
 
 it('waits for File Sync to stop before logout can clear account cookies',async()=>{
  const order:string[]=[]
- const owned={fetch:vi.fn(),clearStorageData:vi.fn(async()=>{order.push('cookies')}),clearCache:vi.fn(async()=>{order.push('cache')})}
+ const owned={fetch:vi.fn(async()=>{order.push('revoked');return Response.json({})}),clearStorageData:vi.fn(async()=>{order.push('cookies')}),clearCache:vi.fn(async()=>{order.push('cache')})}
  vi.mocked(session.fromPartition).mockReturnValue(owned as never);vi.mocked(ipcMain.handle).mockClear()
  registerSemantierWorkspaceIpc(()=>{order.push('changed')},async()=>{order.push('sync-stopped')})
  const handler=vi.mocked(ipcMain.handle).mock.calls.find(([name])=>name==='hermes:workspace:logout')![1]
  await handler({} as never,'https://cloud.example')
- expect(order).toEqual(['sync-stopped','cookies','cache','changed'])
+ expect(order).toEqual(['sync-stopped','revoked','cookies','cache','changed'])
 })
 it('refuses logout before cookie mutation if the sync process cannot stop',async()=>{
  const owned={fetch:vi.fn(),clearStorageData:vi.fn(),clearCache:vi.fn()}

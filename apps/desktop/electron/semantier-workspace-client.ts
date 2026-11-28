@@ -3,6 +3,8 @@ export const WORKSPACE_USER_STOP_ERROR = 'semantier.workspace.user_stop.v1'
 /** Semantier's existing Workspace HTTP resources, using an owned Electron session. */
 export interface WorkspaceIdentity {
   authenticated: boolean
+  password_login_enabled?: boolean
+  protected_weixin_account_linking?: boolean
   account_provisioning?: { inference_ready?: boolean; reason?: string | null }
   organization_id?: null | string
   user?: null | { user_id: string; workspace_id: string; name?: string; avatar_url?: null | string }
@@ -219,6 +221,13 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
   const base = new URL(normalizeSemantierWorkspaceOrigin(origin))
 
   async function request(path: string, body?: Record<string, unknown>, method = 'POST', signal?: AbortSignal, scope?: WorkspaceScope) {
+    const timeoutMs = body ? 120_000
+      : path.startsWith('/auth/weixin/login/status?') ? 25_000
+      : path === '/auth/context' ? 35_000
+      : 15_000
+
+    const timeout = AbortSignal.timeout(timeoutMs)
+
     const response = await fetchSession(new URL(path, base.origin).href, {
       method: body ? method : 'GET',
       credentials: 'include',
@@ -230,7 +239,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
           'X-Semantier-Organization-Id': scope.organizationId } : {})
       },
       body: body ? JSON.stringify(body) : undefined,
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(body ? 120_000 : 15_000)]) : AbortSignal.timeout(body ? 120_000 : 15_000)
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout
     })
 
     if (!response.ok) {
@@ -456,6 +465,31 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       }
 
       return {ok:true,provider:body.provider,model:body.model}
+    },
+    async passwordLogin(login: string, password: string) {
+      await request('/auth/password/login', { login, password })
+    },
+    async logout() {
+      await request('/auth/logout', {})
+    },
+    async saveAccount(scope: WorkspaceScope, displayName: string) {
+      await request('/auth/profile/complete', { display_name: displayName }, 'POST', undefined, scope)
+    },
+    async startWeixin() {
+      const data = await (await request('/auth/weixin/login/start', { purpose: 'login' })).json()
+
+      return { state: String(data.state), scanData: String(data.qr_scan_data ?? '') }
+    },
+    async weixinStatus(state: string) {
+      const data = await (await request('/auth/weixin/login/status?state=' + encodeURIComponent(state))).json()
+
+      return {
+        status: String(data.status),
+        resolution: typeof data.resolution === 'string' ? data.resolution : undefined
+      }
+    },
+    async resolveWeixin(resolution: string, action: 'switch_existing' | 'create_new_and_rebind') {
+      await request('/auth/weixin/login/resolve', { resolution, action })
     },
     async identity(): Promise<WorkspaceIdentity> {
       try {
