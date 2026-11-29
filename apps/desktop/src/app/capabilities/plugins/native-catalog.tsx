@@ -26,7 +26,7 @@ export function NativePluginCatalog({
   const c = useInventoryCopy()
   const [query, setQuery] = useState(initialQuery)
 
-  const [provider, setProvider] = useState("nous")
+  const [provider, setProvider] = useState('nous')
 
   const catalog = useQuery(
     {
@@ -34,7 +34,7 @@ export function NativePluginCatalog({
       queryFn: () =>
         request<{ available: boolean; entries: (PluginCatalogEntry & { description: string })[] }>(
           'plugins.catalog.list',
-          { ...(profile ? { profile } : {}), ...(provider === "semantier" ? { provider } : {}) },
+          { ...(profile ? { profile } : {}), ...(provider === 'semantier' ? { provider } : {}) },
           20_000
         ),
       retry: false
@@ -45,10 +45,15 @@ export function NativePluginCatalog({
   return (
     <section className="grid gap-2 border-t border-(--ui-stroke-secondary) p-3">
       <h2 className="text-sm font-medium">{t.skills.plugins.catalogTitle}</h2>
-      <AsimovSelect label="Plugin catalog source" onValueChange={setProvider} options={[
-        { label: 'Nous Research', value: 'nous' },
-        { label: 'Semantier Plugins', value: 'semantier' }
-      ]} value={provider} />
+      <AsimovSelect
+        label="Plugin catalog source"
+        onValueChange={setProvider}
+        options={[
+          { label: 'Nous Research', value: 'nous' },
+          { label: 'Semantier Plugins', value: 'semantier' }
+        ]}
+        value={provider}
+      />
       <SearchField onChange={setQuery} placeholder={t.skills.plugins.catalogTitle} value={query} />
       {catalog.isLoading ? (
         <p role="status">{t.skills.loading}</p>

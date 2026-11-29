@@ -1651,8 +1651,15 @@ describe('startUpdatePoller', () => {
   it('refreshes version metadata when the startup connection resolves', async () => {
     setRemote(false)
     $desktopVersion.set(null)
-    let completeCheck!: (value: Awaited<ReturnType<NonNullable<typeof window.hermesDesktop>['updates']['check']>>) => void
-    checkMock.mockImplementation(() => new Promise(resolve => { completeCheck = resolve }))
+    let completeCheck!: (
+      value: Awaited<ReturnType<NonNullable<typeof window.hermesDesktop>['updates']['check']>>
+    ) => void
+    checkMock.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          completeCheck = resolve
+        })
+    )
     const getVersion = vi.fn().mockResolvedValue({ appVersion: '4.5.6' })
     window.hermesDesktop = { ...window.hermesDesktop, getVersion }
     startUpdatePoller()

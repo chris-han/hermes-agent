@@ -97,9 +97,11 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
       aria-label={asimov ? t.sidebar.files : r.aria}
       className={cn(
         'before:pointer-events-none relative flex h-full w-full min-w-0 flex-col overflow-hidden border-(--ui-stroke-secondary) bg-(--ui-sidebar-surface-background) pt-(--titlebar-height) text-(--ui-text-tertiary)',
-        asimov ? 'border-0 bg-transparent pt-0 shadow-none' : panesFlipped
-          ? 'border-r shadow-[inset_-0.0625rem_0_0_color-mix(in_srgb,white_18%,transparent)]'
-          : 'border-l shadow-[inset_0.0625rem_0_0_color-mix(in_srgb,white_18%,transparent)]'
+        asimov
+          ? 'border-0 bg-transparent pt-0 shadow-none'
+          : panesFlipped
+            ? 'border-r shadow-[inset_-0.0625rem_0_0_color-mix(in_srgb,white_18%,transparent)]'
+            : 'border-l shadow-[inset_0.0625rem_0_0_color-mix(in_srgb,white_18%,transparent)]'
       )}
     >
       <FilesystemTab
@@ -174,10 +176,12 @@ function FilesystemTab({
   // which upserts/enters the project and anchors a fresh session at the picked
   // folder — entirely decoupled from $currentCwd.
   const empty = !hasWorkspace ? (
-    <div className={cn(
-      'flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 text-center',
-      asimov && 'py-3'
-    )}>
+    <div
+      className={cn(
+        'flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 text-center',
+        asimov && 'py-3'
+      )}
+    >
       <SidebarPanelLabel className="pl-0 text-(--ui-text-quaternary)">{r.noProjectOpen}</SidebarPanelLabel>
       <Button className="h-7 gap-1.5 text-xs" onClick={() => void openFolderAsProject()} size="sm" variant="outline">
         <Codicon name="folder-opened" size="0.8125rem" />

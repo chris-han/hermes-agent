@@ -23,7 +23,16 @@ export function AsimovIconMenu({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button aria-label={label} className={cn(compact ? "size-6 shrink-0 p-0" : "asimov-native-icon-menu-trigger size-6 shrink-0 p-0", triggerClassName)} size="xs" title={label} variant="ghost">
+        <Button
+          aria-label={label}
+          className={cn(
+            compact ? 'size-6 shrink-0 p-0' : 'asimov-native-icon-menu-trigger size-6 shrink-0 p-0',
+            triggerClassName
+          )}
+          size="xs"
+          title={label}
+          variant="ghost"
+        >
           {icon}
         </Button>
       </DropdownMenuTrigger>

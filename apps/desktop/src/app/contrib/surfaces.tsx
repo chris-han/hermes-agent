@@ -194,7 +194,10 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
       <Route element={page(<ArtifactsView setStatusbarItemGroup={setStatusbarItemGroup} />)} path="artifacts" />
       <Route element={null} path="agents" />
       <Route element={null} path="command-center" />
-      <Route element={page(<CronView onOpenSession={(id, session) => actions.onResumeSession(id, session)} />)} path="cron" />
+      <Route
+        element={page(<CronView onOpenSession={(id, session) => actions.onResumeSession(id, session)} />)}
+        path="cron"
+      />
       <Route element={null} path="profiles" />
       <Route element={null} path="settings" />
       <Route element={null} path="starmap" />

@@ -41,7 +41,15 @@ import { KeepAlivePanes } from './keep-alive-panes'
 import { NarrowOverlays } from './narrow-overlays'
 import { TreeNode } from './tree-node'
 
-export function LayoutTreeRoot({ children, globalHeader = false, titlebar = false }: { children?: ReactNode; globalHeader?: boolean; titlebar?: boolean }) {
+export function LayoutTreeRoot({
+  children,
+  globalHeader = false,
+  titlebar = false
+}: {
+  children?: ReactNode
+  globalHeader?: boolean
+  titlebar?: boolean
+}) {
   const tree = useStore($layoutTree)
   const sidebarOpen = useStore($sidebarOpen)
   const { t } = useI18n()
@@ -84,7 +92,10 @@ export function LayoutTreeRoot({ children, globalHeader = false, titlebar = fals
         }
       `}</style>
       {globalHeader && !sidebarOpen && (
-        <div className={cn('absolute top-0 z-30 bg-(--ui-bg-sidebar)', sidebarSide() === 'left' ? 'left-0' : 'right-0')} data-sessions-rail-fallback="">
+        <div
+          className={cn('absolute top-0 z-30 bg-(--ui-bg-sidebar)', sidebarSide() === 'left' ? 'left-0' : 'right-0')}
+          data-sessions-rail-fallback=""
+        >
           <PaneStripGlyph
             icon={<TitlebarIcon name="layout-sidebar-left" />}
             label={t.titlebar.showSidebar}
