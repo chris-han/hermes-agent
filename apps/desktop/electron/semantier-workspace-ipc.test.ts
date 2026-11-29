@@ -55,7 +55,7 @@ it('checks the authenticated scope before canonical Chat creation', async () => 
   vi.mocked(session.fromPartition).mockReturnValue({fetch} as never)
   vi.mocked(ipcMain.handle).mockClear()
   registerSemantierWorkspaceIpc()
-  const handler=vi.mocked(ipcMain.handle).mock.calls.find(([name])=>name==='hermes:workspace:ensure-winman-chat')![1]
+  const handler=vi.mocked(ipcMain.handle).mock.calls.find(([name])=>name==='hermes:workspace:ensure-wingman-chat')![1]
   await expect(handler({sender:{id:99}} as never,'https://cloud.example',scope)).rejects.toThrow('changed')
   expect(fetch).toHaveBeenCalledTimes(1)
   expect(fetch.mock.calls[0][0]).toBe('https://cloud.example/auth/context')

@@ -24,23 +24,23 @@ function workspaceApi() {
     organization_id: scope.organizationId
   })
 
-  const winmanCapability = vi.fn()
+  const wingmanCapability = vi.fn()
   const persistentFollowups = vi.fn()
-  vi.stubGlobal('hermesDesktop', { workspace: { identity, winmanCapability, persistentFollowups } })
+  vi.stubGlobal('hermesDesktop', { workspace: { identity, wingmanCapability, persistentFollowups } })
 
-  return { winmanCapability, persistentFollowups }
+  return { wingmanCapability, persistentFollowups }
 }
 
 afterEach(() => vi.unstubAllGlobals())
 
 it('allows signed-in opt-in before protected work can be read', async () => {
   const api = workspaceApi()
-  api.winmanCapability
+  api.wingmanCapability
     .mockResolvedValueOnce({ desired: { enabled: false, revision: 1 }, execution: 'disabled' })
     .mockResolvedValueOnce({ desired: { enabled: true, revision: 2 }, execution: 'ready' })
     .mockResolvedValueOnce({ desired: { enabled: false, revision: 3 }, execution: 'disabled' })
   api.persistentFollowups.mockImplementation(async () => {
-    if (api.winmanCapability.mock.calls.length === 1) {
+    if (api.wingmanCapability.mock.calls.length === 1) {
       throw new Error('403 disabled')
     }
 
@@ -54,7 +54,7 @@ it('allows signed-in opt-in before protected work can be read', async () => {
   expect(api.persistentFollowups).not.toHaveBeenCalled()
   fireEvent.click(toggle)
   expect(await screen.findByText('Owned reminder')).toBeTruthy()
-  expect(api.winmanCapability).toHaveBeenCalledWith(origin, scope, true)
+  expect(api.wingmanCapability).toHaveBeenCalledWith(origin, scope, true)
   expect(api.persistentFollowups).toHaveBeenCalledExactlyOnceWith(origin, scope)
   fireEvent.click(toggle)
   await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'))
@@ -64,7 +64,7 @@ it('allows signed-in opt-in before protected work can be read', async () => {
 
 it('keeps capability visible when the separate work read is denied', async () => {
   const api = workspaceApi()
-  api.winmanCapability.mockResolvedValue({ desired: { enabled: true, revision: 1 }, execution: 'ready' })
+  api.wingmanCapability.mockResolvedValue({ desired: { enabled: true, revision: 1 }, execution: 'ready' })
   api.persistentFollowups.mockRejectedValue(new Error('403 work denied'))
 
   render(<PersistentFollowupPanel />)
@@ -76,7 +76,7 @@ it('keeps capability visible when the separate work read is denied', async () =>
 
 it('shows explicit scheduled Wingman arming and readback commands in the ready panel', async () => {
   const api = workspaceApi()
-  api.winmanCapability.mockResolvedValue({ desired: { enabled: true, revision: 1 }, execution: 'ready' })
+  api.wingmanCapability.mockResolvedValue({ desired: { enabled: true, revision: 1 }, execution: 'ready' })
   api.persistentFollowups.mockResolvedValue({ items: [] })
 
   render(<PersistentFollowupPanel />)

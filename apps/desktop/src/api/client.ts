@@ -371,7 +371,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
         throw new Error('This Native profile is unavailable in the current workspace.')
       }
 
-      const result = await bridge.ensureWinmanChat(connection.origin, connection.scope)
+      const result = await bridge.ensureWingmanChat(connection.origin, connection.scope)
       this.requireConnectionGeneration(generation)
 
       if (result.profile.name !== target || !result.profile.canonical_session?.id) {

@@ -25,7 +25,7 @@ export function assertWorkspaceScope(identity: WorkspaceIdentity, expected: Work
   }
 }
 
-export interface WinmanCapability {
+export interface WingmanCapability {
   desired: { enabled: boolean; revision: number }
   execution: 'disabled' | 'ready' | 'unavailable'
 }
@@ -97,7 +97,7 @@ export interface WorkspaceMessage {
   metadata?: Record<string, unknown>
 }
 
-export interface WorkspaceWinmanProfile {
+export interface WorkspaceWingmanProfile {
   bot_id: string
   native_profile_id: string
   profile: { name: string; path: string; canonical_session?: { id: string; resolved_id?: string } | null; [key: string]: unknown }
@@ -270,7 +270,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
   }
 
   return {
-    async winmanCapability(scope: WorkspaceScope, enabled?: boolean): Promise<WinmanCapability> {
+    async wingmanCapability(scope: WorkspaceScope, enabled?: boolean): Promise<WingmanCapability> {
       return (await request('/api/winman/capability', enabled === undefined ? undefined : { enabled },
         'PUT', undefined, scope)).json()
     },
@@ -502,7 +502,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
         throw error
       }
     },
-    async winman(): Promise<WorkspaceWinmanProfile> {
+    async winman(): Promise<WorkspaceWingmanProfile> {
       const result = await (await request('/api/winman')).json()
 
       if (!result?.bot_id || !result.native_profile_id || !result.profile?.name ||
@@ -512,9 +512,9 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
       return result
     },
-    async ensureWinmanChat(): Promise<WorkspaceWinmanProfile> {
+    async ensureWingmanChat(): Promise<WorkspaceWingmanProfile> {
       // No automatic retry. Native's durable title creation identity owns recovery.
-      const result: WorkspaceWinmanProfile = await (await request('/api/winman', {})).json()
+      const result: WorkspaceWingmanProfile = await (await request('/api/winman', {})).json()
 
       if (!result?.bot_id || !result.native_profile_id || !result.profile?.name ||
           result.profile.path !== result.native_profile_id || !result.profile.canonical_session?.id) {

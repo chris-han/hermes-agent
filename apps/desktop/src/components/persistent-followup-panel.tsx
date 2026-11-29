@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
 import { $activeConnectionId, $connectionsRegistry } from '@/store/connections'
 
-import type { PersistentFollowup, WinmanCapability, WorkspaceScope } from '../../electron/semantier-workspace-client'
+import type { PersistentFollowup, WingmanCapability, WorkspaceScope } from '../../electron/semantier-workspace-client'
 
 export function PersistentFollowupPanel() {
   const activeId = useStore($activeConnectionId)
@@ -21,7 +21,7 @@ function FollowupScope({ origin }: { origin?: string }) {
   const zh = locale.startsWith('zh')
   const title = zh ? '持续跟进' : 'Persistent follow-up'
   const [scope, setScope] = useState<WorkspaceScope>()
-  const [status, setStatus] = useState<WinmanCapability>()
+  const [status, setStatus] = useState<WingmanCapability>()
   const [items, setItems] = useState<PersistentFollowup[]>([])
   const [reading, setReading] = useState(Boolean(origin))
   const [saving, setSaving] = useState(false)
@@ -33,7 +33,7 @@ function FollowupScope({ origin }: { origin?: string }) {
   const readyForWork = enabled && status?.execution === 'ready' && !reading && !saving
 
   useEffect(() => {
-    if (!origin || !api?.winmanCapability) { setReading(false);
+    if (!origin || !api?.wingmanCapability) { setReading(false);
 
  return }
 
@@ -55,7 +55,7 @@ function FollowupScope({ origin }: { origin?: string }) {
         }
 
         const expected = { userId: identity.user.user_id, workspaceId: identity.workspace.id, organizationId: identity.organization_id }
-        const state = await api.winmanCapability(origin, expected)
+        const state = await api.wingmanCapability(origin, expected)
 
         if (!current) { return }
         setScope(expected)
@@ -93,7 +93,7 @@ function FollowupScope({ origin }: { origin?: string }) {
     setFailed(false)
 
     try {
-      setStatus(await api.winmanCapability(origin, scope, enabled))
+      setStatus(await api.wingmanCapability(origin, scope, enabled))
     } catch {
       setStatus(undefined)
       setFailed(true)

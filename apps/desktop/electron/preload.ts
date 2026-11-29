@@ -366,13 +366,13 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
       return () => ipcRenderer.removeListener('hermes:workspace:identity-changed', listener)
     },
-    winmanCapability: (origin, scope, enabled) =>
-      ipcRenderer.invoke('hermes:workspace:winman-capability', origin, scope, enabled),
+    wingmanCapability: (origin, scope, enabled) =>
+      ipcRenderer.invoke('hermes:workspace:wingman-capability', origin, scope, enabled),
     persistentFollowups: (origin, scope) =>
       ipcRenderer.invoke('hermes:workspace:persistent-followups', origin, scope),
     persistentReminder: (origin, scope, workId) =>
       ipcRenderer.invoke('hermes:workspace:persistent-reminder', origin, scope, workId),
-    ensureWinmanChat: (origin, scope) => ipcRenderer.invoke('hermes:workspace:ensure-winman-chat', origin, scope),
+    ensureWingmanChat: (origin, scope) => ipcRenderer.invoke('hermes:workspace:ensure-wingman-chat', origin, scope),
     createSession: (origin, scope, label, requestIdentity) => ipcRenderer.invoke('hermes:workspace:create-session', origin, scope, label, requestIdentity),
     sessions: (origin, scope) => ipcRenderer.invoke('hermes:workspace:sessions', origin, scope),
     history: (origin, scope, sessionId, afterId) => ipcRenderer.invoke('hermes:workspace:history', origin, scope, sessionId, ...(afterId === undefined ? [] : [afterId])),

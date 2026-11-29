@@ -5,7 +5,7 @@ import { BrowserWindow, ipcMain, session } from 'electron'
 import type {ManagedDeviceEnrollment} from './managed-device-enrollment'
 import type {PersonalCapabilitySync,PersonalPin,PersonalSnapshot} from './personal-capability-sync'
 import type { TutorProgress } from './semantier-workspace-client'
-import { assertWorkspaceScope, createSemantierWorkspaceClient, type ManagedDeviceInventory, type ManagedDevicePermission, type PersistentFollowup, requireNativeCompletion, requireWorkspaceCompletion, type WinmanCapability, WORKSPACE_USER_STOP_ERROR, workspaceDesktopRead, type WorkspaceHistory, type WorkspaceIdentity, type WorkspaceMainContext, type WorkspaceNativeCancellation, type WorkspaceNativeSnapshot, type WorkspaceNativeSubmission, type WorkspaceScope, workspaceSidebarSessions, type WorkspaceWinmanProfile } from './semantier-workspace-client'
+import { assertWorkspaceScope, createSemantierWorkspaceClient, type ManagedDeviceInventory, type ManagedDevicePermission, type PersistentFollowup, requireNativeCompletion, requireWorkspaceCompletion, type WingmanCapability, WORKSPACE_USER_STOP_ERROR, workspaceDesktopRead, type WorkspaceHistory, type WorkspaceIdentity, type WorkspaceMainContext, type WorkspaceNativeCancellation, type WorkspaceNativeSnapshot, type WorkspaceNativeSubmission, type WorkspaceScope, workspaceSidebarSessions, type WorkspaceWingmanProfile } from './semantier-workspace-client'
 import type { WorkspaceProject, WorkspaceProjectCommit, WorkspaceProjectContinuation, WorkspaceProjectHead, WorkspaceProjectMaterials, WorkspaceProjectPin } from './semantier-workspace-client'
 
 export { assertWorkspaceScope } from './semantier-workspace-client'
@@ -40,10 +40,10 @@ export interface DesktopWorkspaceApi {
   weixinStatus: (origin: string, state: string) => Promise<{ status: string; resolution?: string }>
   resolveWeixin: (origin: string, resolution: string, action: 'switch_existing' | 'create_new_and_rebind') => Promise<WorkspaceIdentity>
   onIdentityChanged: (callback: (origin: string) => void) => () => void
-  winmanCapability: (origin: string, scope: WorkspaceScope, enabled?: boolean) => Promise<WinmanCapability>
+  wingmanCapability: (origin: string, scope: WorkspaceScope, enabled?: boolean) => Promise<WingmanCapability>
   persistentFollowups: (origin: string, scope: WorkspaceScope) => Promise<{ items: PersistentFollowup[] }>
   persistentReminder: (origin: string, scope: WorkspaceScope, workId: string) => Promise<string | null>
-  ensureWinmanChat: (origin: string, scope: WorkspaceScope) => Promise<WorkspaceWinmanProfile>
+  ensureWingmanChat: (origin: string, scope: WorkspaceScope) => Promise<WorkspaceWingmanProfile>
   createSession: (origin: string, scope: WorkspaceScope, label: string, requestIdentity: string) => Promise<WorkspaceHistory>
   sessions: (origin: string, scope: WorkspaceScope) => Promise<{ sessions: Array<{ key: string; title?: string }> }>
   history: (origin: string, scope: WorkspaceScope, sessionId: string, afterId?: string) => Promise<WorkspaceHistory>
@@ -445,10 +445,10 @@ return personal}
       if (!win.isDestroyed()) { win.close() }
     }
   })
-  ipcMain.handle('hermes:workspace:winman-capability', async (_event, origin: string, scope: WorkspaceScope, enabled?: boolean) => {
+  ipcMain.handle('hermes:workspace:wingman-capability', async (_event, origin: string, scope: WorkspaceScope, enabled?: boolean) => {
     const { client } = workspace(origin)
     assertWorkspaceScope(await client.identity(), scope)
-    const result = await client.winmanCapability(scope, enabled)
+    const result = await client.wingmanCapability(scope, enabled)
     assertWorkspaceScope(await client.identity(), scope)
 
     return result
@@ -473,10 +473,10 @@ return personal}
 
     return content
   })
-  ipcMain.handle('hermes:workspace:ensure-winman-chat', async (_event, origin: string, scope: WorkspaceScope) => {
+  ipcMain.handle('hermes:workspace:ensure-wingman-chat', async (_event, origin: string, scope: WorkspaceScope) => {
     const { client } = workspace(origin)
     assertWorkspaceScope(await client.identity(), scope)
-    const result = await client.ensureWinmanChat()
+    const result = await client.ensureWingmanChat()
     assertWorkspaceScope(await client.identity(), scope)
 
     return result

@@ -96,9 +96,9 @@ it('ensures only the server canonical Chat with an empty JSON request and no POS
   const response={bot_id:'bot_a',native_profile_id:'/owned/winman-a',profile:{name:'winman-a',path:'/owned/winman-a',canonical_session:{id:'canonical-a'}}}
   const transport=vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(response)).mockRejectedValueOnce(new TypeError('lost response'))
   const client=createSemantierWorkspaceClient('https://cloud.example',transport)
-  await expect(client.ensureWinmanChat()).resolves.toEqual(response)
+  await expect(client.ensureWingmanChat()).resolves.toEqual(response)
   expect(transport.mock.calls[0]).toMatchObject(['https://cloud.example/api/winman',{method:'POST',body:'{}',credentials:'include',redirect:'error'}])
-  await expect(client.ensureWinmanChat()).rejects.toThrow('lost response')
+  await expect(client.ensureWingmanChat()).rejects.toThrow('lost response')
   expect(transport).toHaveBeenCalledTimes(2)
 })
 
