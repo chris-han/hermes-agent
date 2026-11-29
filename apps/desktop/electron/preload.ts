@@ -377,8 +377,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       ipcRenderer.invoke('hermes:workspace:create-weixin-work', origin, scope, conversationId, turnId, title, text, assignment),
     weixinWork: (origin, scope, conversationId, turnId) =>
       ipcRenderer.invoke('hermes:workspace:weixin-work', origin, scope, conversationId, turnId),
-    approveWeixinText: (origin, scope, conversationId, turnId, proposal) =>
-      ipcRenderer.invoke('hermes:workspace:approve-weixin-text', origin, scope, conversationId, turnId, proposal),
+    approveWeixin: (origin, scope, conversationId, turnId, proposal) =>
+      ipcRenderer.invoke('hermes:workspace:approve-weixin', origin, scope, conversationId, turnId, proposal),
     weixinWorkQr: (origin, scope, conversationId, turnId) =>
       ipcRenderer.invoke('hermes:workspace:weixin-work-qr', origin, scope, conversationId, turnId),
     createSession: (origin, scope, label, requestIdentity) => ipcRenderer.invoke('hermes:workspace:create-session', origin, scope, label, requestIdentity),

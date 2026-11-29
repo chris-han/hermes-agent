@@ -350,11 +350,36 @@ it('posts only the exact retained WeChat proposal for approval', async () => {
   const client = createSemantierWorkspaceClient('https://cloud.example', transport)
   const draft = {round: 1, peer_name: 'Fixture peer', text: 'Exact proposal'}
 
-  await client.approveWeixinText(scope, 'conversation', 'turn', draft)
+  await client.approveWeixin(scope, 'conversation', 'turn', {kind: 'text', ...draft})
   expect(transport).toHaveBeenCalledTimes(1)
   const [url, options] = transport.mock.calls[0]
 
   expect(url).toBe('https://cloud.example/api/conversations/conversation/turns/turn/weixin-text-approval')
   expect(JSON.parse(String(options?.body))).toEqual(draft)
   expect(options?.headers).toMatchObject({'X-Semantier-CSRF': '1', 'X-Semantier-Workspace-Id': 'workspace'})
+})
+
+it('posts the retained FileX path and digest to the file approval route', async () => {
+  const scope = {userId: 'user', workspaceId: 'workspace', organizationId: 'org'}
+  const draft = {round: 1, peer_name: 'Fixture peer', path: 'published/agenda.docx', sha256: 'a'.repeat(64)}
+
+  const transport = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({id: 'conversation', turns: [{id: 'turn', work_id: 'work',
+      connector: 'weixin_pc', state: 'waiting_for_owner', weixin_file_drafts: [{...draft, approved: false}]}]}))
+    .mockResolvedValueOnce(Response.json({state: 'approved'}))
+
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+
+  await expect(client.weixinWork(scope, 'conversation', 'turn')).resolves.toMatchObject({
+    drafts: [{kind: 'file', ...draft, approved: false}],
+  })
+
+  await expect(client.approveWeixin(scope, 'conversation', 'turn',
+    {kind: 'file', ...draft, path: '../agenda.docx'})).rejects.toThrow('exact WeChat proposal')
+  await client.approveWeixin(scope, 'conversation', 'turn', {kind: 'file', ...draft})
+  expect(transport).toHaveBeenCalledTimes(2)
+  const [url, options] = transport.mock.calls[1]
+
+  expect(url).toBe('https://cloud.example/api/conversations/conversation/turns/turn/weixin-file-approval')
+  expect(JSON.parse(String(options?.body))).toEqual(draft)
 })

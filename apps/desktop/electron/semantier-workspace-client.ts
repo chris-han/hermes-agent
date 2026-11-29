@@ -35,11 +35,23 @@ export interface WorkspaceWeixinAssignment {
   bindingId: string
 }
 
-export interface WorkspaceWeixinDraft {
-  round: number
-  peer_name: string
-  text: string
-  approved: boolean
+type WorkspaceWeixinTarget = { round: number; peer_name: string }
+export type WorkspaceWeixinApproval = WorkspaceWeixinTarget & (
+  { kind: 'text'; text: string } | { kind: 'file'; path: string; sha256: string }
+)
+export type WorkspaceWeixinDraft = WorkspaceWeixinApproval & { approved: boolean }
+type RawWeixinTextDraft = WorkspaceWeixinTarget & { text: string; approved: boolean }
+type RawWeixinFileDraft = WorkspaceWeixinTarget & { path: string; sha256: string; approved: boolean }
+
+function validWeixinTarget(draft: WorkspaceWeixinTarget): boolean {
+  return Number.isInteger(draft?.round) && draft.round >= 1 && draft.round <= 32 &&
+    typeof draft.peer_name === 'string' && !!draft.peer_name.trim() && draft.peer_name.length <= 200
+}
+
+function validWeixinPath(path: string, sha256: string): boolean {
+  return typeof path === 'string' && path.length > 0 && path.length <= 512 &&
+    !/[\\:]/.test(path) && !path.includes('\0') && path.split('/').every(part => part && part !== '.' && part !== '..') &&
+    typeof sha256 === 'string' && /^[a-f0-9]{64}$/.test(sha256)
 }
 
 export interface WorkspaceWeixinWork {
@@ -63,7 +75,7 @@ function weixinWorkPath(conversationId: string, turnId?: string): string {
 
 function readWeixinWork(value: {
   id?: string
-  turns?: Array<{ id?: string; work_id?: string; connector?: string; state?: string; weixin_login?: string; weixin_text_drafts?: WorkspaceWeixinDraft[] }>
+  turns?: Array<{ id?: string; work_id?: string; connector?: string; state?: string; weixin_login?: string; weixin_text_drafts?: RawWeixinTextDraft[]; weixin_file_drafts?: RawWeixinFileDraft[] }>
   messages?: Array<{ turn_id?: string; role?: string; content?: string }>
 }, conversationId: string, turnId: string): WorkspaceWeixinWork {
   const turn = value?.id === conversationId && Array.isArray(value.turns)
@@ -73,9 +85,19 @@ function readWeixinWork(value: {
     throw new Error('The retained WeChat task is unavailable.')
   }
 
-  const drafts = Array.isArray(turn.weixin_text_drafts) ? turn.weixin_text_drafts.filter(draft =>
-    draft && Number.isInteger(draft.round) && draft.round >= 1 && draft.round <= 32 &&
-      typeof draft.peer_name === 'string' && typeof draft.text === 'string' && typeof draft.approved === 'boolean') : []
+  const drafts: WorkspaceWeixinDraft[] = []
+
+  for (const draft of Array.isArray(turn.weixin_text_drafts) ? turn.weixin_text_drafts : []) {
+    if (validWeixinTarget(draft) && typeof draft.text === 'string' && typeof draft.approved === 'boolean') {
+      drafts.push({...draft, kind: 'text'})
+    }
+  }
+
+  for (const draft of Array.isArray(turn.weixin_file_drafts) ? turn.weixin_file_drafts : []) {
+    if (validWeixinTarget(draft) && validWeixinPath(draft.path, draft.sha256) && typeof draft.approved === 'boolean') {
+      drafts.push({...draft, kind: 'file'})
+    }
+  }
 
   const result = turn.state === 'completed' && Array.isArray(value.messages)
     ? value.messages.find(message => message?.turn_id === turnId && message.role === 'assistant') : null
@@ -614,18 +636,23 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
       return readWeixinWork(result, conversationId, turnId)
     },
-    async approveWeixinText(scope: WorkspaceScope, conversationId: string, turnId: string,
-      proposal: Omit<WorkspaceWeixinDraft, 'approved'>): Promise<void> {
-      if (!Number.isInteger(proposal?.round) || proposal.round < 1 || proposal.round > 32 ||
-          typeof proposal.peer_name !== 'string' || !proposal.peer_name.trim() || proposal.peer_name.length > 200 ||
-          typeof proposal.text !== 'string' || !proposal.text.trim() || Buffer.byteLength(proposal.text) > 4096) {
+    async approveWeixin(scope: WorkspaceScope, conversationId: string, turnId: string,
+      proposal: WorkspaceWeixinApproval): Promise<void> {
+      if (!validWeixinTarget(proposal)) { throw new Error('An exact WeChat proposal is required.') }
+      const {kind, round, peer_name} = proposal
+      let content: {text: string} | {path: string; sha256: string}
+
+      if (kind === 'text' && typeof proposal.text === 'string' && proposal.text.trim() &&
+          Buffer.byteLength(proposal.text) <= 4096) {
+        content = {text: proposal.text}
+      } else if (kind === 'file' && validWeixinPath(proposal.path, proposal.sha256)) {
+        content = {path: proposal.path, sha256: proposal.sha256}
+      } else {
         throw new Error('An exact WeChat proposal is required.')
       }
 
-      const {round, peer_name, text} = proposal
-
-      await request(weixinWorkPath(conversationId, turnId) + '/weixin-text-approval',
-        {round, peer_name, text}, 'POST', undefined, scope)
+      await request(weixinWorkPath(conversationId, turnId) + '/weixin-' + kind + '-approval',
+        {round, peer_name, ...content}, 'POST', undefined, scope)
     },
     async weixinWorkQr(scope: WorkspaceScope, conversationId: string, turnId: string): Promise<string | null> {
       const response = await request(weixinWorkPath(conversationId, turnId) + '/weixin-qr',

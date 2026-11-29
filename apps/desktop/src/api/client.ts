@@ -11,7 +11,7 @@ import { map, type MapStore } from 'nanostores'
 
 import type { HermesApiRequest } from '@/global'
 
-import { assertWorkspaceScope, WORKSPACE_USER_STOP_ERROR, type WorkspaceMainContext, workspaceTranscript, type WorkspaceWeixinDraft } from '../../electron/semantier-workspace-client'
+import { assertWorkspaceScope, WORKSPACE_USER_STOP_ERROR, type WorkspaceMainContext, workspaceTranscript, type WorkspaceWeixinApproval } from '../../electron/semantier-workspace-client'
 import type { WorkspaceScope } from '../../electron/semantier-workspace-ipc'
 
 import { CANONICAL_GATEWAY_PROTOCOL, CanonicalDesktopProtocol, canonicalProfile, canonicalSessionKey, recordCanonicalOwner, splitRewindSubmit } from './canonical-protocol'
@@ -286,7 +286,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const pendingKey = JSON.stringify([new URL(connection.origin).origin, connection.scope.userId,
       connection.scope.workspaceId, connection.scope.organizationId, sessionId])
 
-    if (method === 'weixin.work.create' || method === 'weixin.work.read' || method === 'weixin.work.qr' || method === 'weixin.work.approveText') {
+    if (method === 'weixin.work.create' || method === 'weixin.work.read' || method === 'weixin.work.qr' || method === 'weixin.work.approve') {
       const conversationId = String(params.conversation_id || '')
       const turnId = String(params.turn_id || '')
 
@@ -325,9 +325,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
         return result as T
       }
 
-      if (method === 'weixin.work.approveText') {
-        await bridge.approveWeixinText(connection.origin, connection.scope, conversationId, turnId,
-          params.proposal as Omit<WorkspaceWeixinDraft, 'approved'>)
+      if (method === 'weixin.work.approve') {
+        await bridge.approveWeixin(connection.origin, connection.scope, conversationId, turnId,
+          params.proposal as WorkspaceWeixinApproval)
         this.requireConnectionGeneration(generation)
 
         return undefined as T

@@ -144,7 +144,7 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
     }
   }
 
-  const [approval, setApproval] = useState<{key: string; turnId: string; round: number; state: 'pending' | 'accepted' | 'unconfirmed'} | null>(null)
+  const [approval, setApproval] = useState<Record<string, 'pending' | 'accepted' | 'unconfirmed'>>({})
   const approving = useRef(false)
 
   async function approve(draft: WorkspaceWeixinDraft) {
@@ -152,17 +152,18 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
     const ref = tracked?.key === key ? tracked.ref : null
 
     if (!request || !ref || approving.current || draft.approved) { return }
-    const {round, peer_name, text} = draft
+    const {approved: _approved, ...proposal} = draft
+    const approvalKey = JSON.stringify([key, ref.turn_id, draft.kind, draft.round])
 
     approving.current = true
-    setApproval({key, turnId: ref.turn_id, round, state: 'pending'})
+    setApproval(current => ({...current, [approvalKey]: 'pending'}))
 
     try {
-      await request('weixin.work.approveText', {...ref, proposal: {round, peer_name, text}})
+      await request('weixin.work.approve', {...ref, proposal})
 
-      if (activeKey.current === key) { setApproval({key, turnId: ref.turn_id, round, state: 'accepted'}) }
+      if (activeKey.current === key) { setApproval(current => ({...current, [approvalKey]: 'accepted'})) }
     } catch {
-      if (activeKey.current === key) { setApproval({key, turnId: ref.turn_id, round, state: 'unconfirmed'}) }
+      if (activeKey.current === key) { setApproval(current => ({...current, [approvalKey]: 'unconfirmed'})) }
     } finally {
       approving.current = false
     }
@@ -177,15 +178,16 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
       {message || (qr ? 'Scan with WeChat to continue this task.' : `WeChat task · ${work?.state.replaceAll('_', ' ')}`)}
       {qr && <img alt="WeChat login QR code" className="mx-auto mt-2 size-40" src={qr} />}
       {work?.drafts?.map(draft => {
-        const outcome = approval?.key === key && approval.turnId === work.turnId && approval.round === draft.round ? approval.state : null
+        const outcome = approval[JSON.stringify([key, work.turnId, draft.kind, draft.round])]
 
         return (
-          <div className="mt-3 max-w-md space-y-2" key={draft.round}>
+          <div className="mt-3 max-w-md space-y-2" key={draft.kind + ":" + draft.round}>
             <p className="font-medium">WeChat recipient: {draft.peer_name}</p>
-            <p className="break-words whitespace-pre-wrap">{draft.text}</p>
+            <p className="break-words whitespace-pre-wrap">{draft.kind === "file" ? draft.path : draft.text}</p>
+            {draft.kind === 'file' && <p className="text-xs">SHA-256 <code className="break-all">{draft.sha256}</code></p>}
             {draft.approved || outcome === 'accepted' ? <p>Approved for delivery</p> : (
               <Button disabled={outcome === 'pending' || outcome === 'unconfirmed'} onClick={() => { void approve(draft) }} size="sm" type="button">
-                Approve this message
+                {draft.kind === "file" ? "Approve this file" : "Approve this message"}
               </Button>
             )}
             {outcome === 'unconfirmed' && !draft.approved && <p>Approval is unconfirmed. Wingman is checking the task status.</p>}

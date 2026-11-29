@@ -63,10 +63,13 @@ it('shows the exact proposal and waits for owner approval before posting it', as
 
   const work = {conversationId: 'conversation', turnId: 'turn', workId: 'work',
     state: 'waiting_for_owner', awaitingScan: false,
-    drafts: [{round: 1, peer_name: 'Fixture peer', text: 'Meet at 14:00?', approved: false}]}
+    drafts: [
+      {kind: 'text', round: 1, peer_name: 'Fixture peer', text: 'Meet at 14:00?', approved: false},
+      {kind: 'file', round: 1, peer_name: 'Fixture peer', path: 'published/agenda.docx', sha256: 'a'.repeat(64), approved: false},
+    ]}
 
   const requestOwner = async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
-    if (method === 'weixin.work.approveText') {approval(params)}
+    if (method === 'weixin.work.approve') {approval(params)}
 
     return work as T
   }
@@ -78,11 +81,17 @@ it('shows the exact proposal and waits for owner approval before posting it', as
   const screen = render(<Chat />)
 
   await screen.findByText('Meet at 14:00?')
-  expect(screen.getByText('WeChat recipient: Fixture peer')).toBeTruthy()
+  expect(screen.getAllByText('WeChat recipient: Fixture peer')).toHaveLength(2)
   expect(approval).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', {name: 'Approve this message'}))
   await screen.findByText('Approved for delivery')
   expect(approval).toHaveBeenCalledOnce()
-  expect(approval).toHaveBeenCalledWith({...ref, proposal: {round: 1, peer_name: 'Fixture peer', text: 'Meet at 14:00?'}})
+  expect(approval).toHaveBeenCalledWith({...ref, proposal: {kind: 'text', round: 1, peer_name: 'Fixture peer', text: 'Meet at 14:00?'}})
+  expect(screen.getByText('published/agenda.docx')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', {name: 'Approve this file'}))
+  await waitFor(() => expect(screen.getAllByText('Approved for delivery')).toHaveLength(2))
+  expect(approval).toHaveBeenLastCalledWith({...ref, proposal: {
+    kind: 'file', round: 1, peer_name: 'Fixture peer', path: 'published/agenda.docx', sha256: 'a'.repeat(64),
+  }})
   screen.unmount()
 })
