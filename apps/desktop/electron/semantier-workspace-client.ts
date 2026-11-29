@@ -636,6 +636,12 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
       return readWeixinWork(result, conversationId, turnId)
     },
+    async resumeWeixinWork(scope: WorkspaceScope, conversationId: string, turnId: string): Promise<WorkspaceWeixinWork> {
+      const response = await request(weixinWorkPath(conversationId, turnId) + '/weixin-resume',
+        {}, 'POST', undefined, scope)
+
+      return readWeixinWork(await response.json(), conversationId, turnId)
+    },
     async approveWeixin(scope: WorkspaceScope, conversationId: string, turnId: string,
       proposal: WorkspaceWeixinApproval): Promise<void> {
       if (!validWeixinTarget(proposal)) { throw new Error('An exact WeChat proposal is required.') }

@@ -102,3 +102,28 @@ it('shows the exact proposal and waits for owner approval before posting it', as
   }})
   screen.unmount()
 })
+
+it('reconnects the original task after reopening without submitting the instruction again', async () => {
+  localStorage.clear()
+  const ref = {conversation_id: 'conversation', turn_id: 'turn'}
+  localStorage.setItem('wingman-weixin:' + JSON.stringify(['scope', 'default', 'native-session']), JSON.stringify(ref))
+  const request = vi.fn()
+
+  const requestOwner = async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
+    request(method, params)
+
+    return {conversationId: 'conversation', turnId: 'turn', workId: 'work', awaitingScan: false,
+      state: method === 'weixin.work.resume' ? 'running' : 'waiting_for_peer'} as T
+  }
+
+  function Chat() {
+    return useWeixinWork({gateway: null, requestOwner, sessionId: 'native-session', ownerConnectionId: 'scope'}).status
+  }
+
+  const screen = render(<Chat />)
+
+  fireEvent.click(await screen.findByRole('button', {name: 'Reconnect to WeChat task'}))
+  await screen.findByText('WeChat task · running')
+  expect(request.mock.calls).toEqual([['weixin.work.read', ref], ['weixin.work.resume', ref]])
+  screen.unmount()
+})

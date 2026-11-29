@@ -186,9 +186,38 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
   const qr = current?.key === key ? current.qr : null
   const message = notice?.key === key ? notice.text : null
 
+  const [resuming, setResuming] = useState(false)
+
+  async function resume() {
+    const request = requester.current
+
+    if (!request || !tracked || tracked.key !== key || resuming) { return }
+    setResuming(true)
+
+    try {
+      const resumed = await request<WorkspaceWeixinWork>('weixin.work.resume', tracked.ref)
+
+      if (activeKey.current === key) {
+        setCurrent({key, work: resumed, qr: null})
+        setNotice(null)
+      }
+    } catch {
+      if (activeKey.current === key) {
+        setNotice({key, text: 'Could not reconnect to this WeChat task.'})
+      }
+    } finally {
+      setResuming(false)
+    }
+  }
+
   const status = message || work ? (
     <section aria-live="polite" className="absolute bottom-[calc(var(--composer-measured-height)+0.75rem)] left-1/2 z-20 w-max max-w-[90%] -translate-x-1/2 rounded-xl bg-background p-3 text-sm shadow-md max-h-[65%] overflow-auto">
       {message || (qr ? 'Scan with WeChat to continue this task.' : `WeChat task · ${work?.state.replaceAll('_', ' ')}`)}
+      {(work?.state === 'waiting_for_peer' || work?.state === 'ready_for_resume') && (
+        <Button disabled={resuming} onClick={() => { void resume() }} size="sm" type="button">
+          Reconnect to WeChat task
+        </Button>
+      )}
       {qr && <img alt="WeChat login QR code" className="mx-auto mt-2 size-40" src={qr} />}
       {work?.drafts?.map(draft => {
         const outcome = approval[JSON.stringify([key, work.turnId, draft.kind, draft.round])]

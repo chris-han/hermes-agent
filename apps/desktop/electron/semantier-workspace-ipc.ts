@@ -46,6 +46,7 @@ export interface DesktopWorkspaceApi {
   ensureWingmanChat: (origin: string, scope: WorkspaceScope) => Promise<WorkspaceWingmanProfile>
   createWeixinWork: (origin: string, scope: WorkspaceScope, conversationId: string, turnId: string, title: string, text: string, assignment?: WorkspaceWeixinAssignment) => Promise<WorkspaceWeixinWork>
   weixinWork: (origin: string, scope: WorkspaceScope, conversationId: string, turnId: string) => Promise<WorkspaceWeixinWork>
+  resumeWeixinWork: (origin: string, scope: WorkspaceScope, conversationId: string, turnId: string) => Promise<WorkspaceWeixinWork>
   approveWeixin: (origin: string, scope: WorkspaceScope, conversationId: string, turnId: string,
     proposal: WorkspaceWeixinApproval) => Promise<void>
   weixinWorkQr: (origin: string, scope: WorkspaceScope, conversationId: string, turnId: string) => Promise<string | null>
@@ -500,6 +501,15 @@ return personal}
     const { client } = workspace(origin)
     assertWorkspaceScope(await client.identity(), scope)
     const result = await client.weixinWork(scope, conversationId, turnId)
+    assertWorkspaceScope(await client.identity(), scope)
+
+    return result
+  })
+  ipcMain.handle('hermes:workspace:resume-weixin-work', async (_event, origin: string, scope: WorkspaceScope,
+    conversationId: string, turnId: string) => {
+    const { client } = workspace(origin)
+    assertWorkspaceScope(await client.identity(), scope)
+    const result = await client.resumeWeixinWork(scope, conversationId, turnId)
     assertWorkspaceScope(await client.identity(), scope)
 
     return result

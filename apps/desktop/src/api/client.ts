@@ -286,7 +286,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const pendingKey = JSON.stringify([new URL(connection.origin).origin, connection.scope.userId,
       connection.scope.workspaceId, connection.scope.organizationId, sessionId])
 
-    if (method === 'weixin.work.create' || method === 'weixin.work.read' || method === 'weixin.work.qr' || method === 'weixin.work.approve') {
+    if (method === 'weixin.work.create' || method === 'weixin.work.read' || method === 'weixin.work.qr' || method === 'weixin.work.resume' || method === 'weixin.work.approve') {
       const conversationId = String(params.conversation_id || '')
       const turnId = String(params.turn_id || '')
 
@@ -319,6 +319,14 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
         const result = await bridge.createWeixinWork(connection.origin, connection.scope, conversationId, turnId,
           'WeChat task', String(params.text || ''), {sessionId: wingmanSessionId, bindingId: context.binding_id})
+
+        this.requireConnectionGeneration(generation)
+
+        return result as T
+      }
+
+      if (method === 'weixin.work.resume') {
+        const result = await bridge.resumeWeixinWork(connection.origin, connection.scope, conversationId, turnId)
 
         this.requireConnectionGeneration(generation)
 
