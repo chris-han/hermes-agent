@@ -30,6 +30,38 @@ export interface WingmanCapability {
   execution: 'disabled' | 'ready' | 'unavailable'
 }
 
+export interface WorkspaceWeixinWork {
+  conversationId: string
+  turnId: string
+  workId: string
+  state: string
+  awaitingScan: boolean
+}
+
+function weixinWorkPath(conversationId: string, turnId?: string): string {
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(conversationId) ||
+      (turnId !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(turnId))) {
+    throw new Error('Invalid WeChat task reference.')
+  }
+
+  return '/api/conversations/' + conversationId + (turnId === undefined ? '' : '/turns/' + turnId)
+}
+
+function readWeixinWork(value: {
+  id?: string
+  turns?: Array<{ id?: string; work_id?: string; connector?: string; state?: string; weixin_login?: string }>
+}, conversationId: string, turnId: string): WorkspaceWeixinWork {
+  const turn = value?.id === conversationId && Array.isArray(value.turns)
+    ? value.turns.find(item => item?.id === turnId) : undefined
+
+  if (turn?.connector !== 'weixin_pc' || !turn.work_id || !turn.state) {
+    throw new Error('The retained WeChat task is unavailable.')
+  }
+
+  return {conversationId, turnId, workId: turn.work_id, state: turn.state,
+    awaitingScan: turn.weixin_login === 'pending'}
+}
+
 export interface PersistentFollowup {
   id: string
   title: string
@@ -531,6 +563,72 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     },
     async bindNativeContext(sessionId: string, originalSessionKey: string): Promise<WorkspaceMainContext> {
       return (await request(`/api/winman/context/${encodeURIComponent(sessionId)}`, { original_session_key: originalSessionKey })).json()
+    },
+    async createWeixinWork(scope: WorkspaceScope, conversationId: string, turnId: string,
+      title: string, text: string): Promise<WorkspaceWeixinWork> {
+      const path = weixinWorkPath(conversationId)
+      weixinWorkPath(conversationId, turnId)
+
+      if (!title.trim() || title.length > 200 || !text.trim() || Buffer.byteLength(text) > 16_384) {
+        throw new Error('A title and bounded WeChat task message are required.')
+      }
+
+      const creation = await (await request('/api/conversations', {request_id: conversationId, title},
+        'POST', undefined, scope)).json()
+
+      if (creation?.id !== conversationId) { throw new Error('The WeChat task conversation changed.') }
+
+      const result = await (await request(path + '/turns', {
+        request_id: turnId, content: text, connector: 'weixin_pc'
+      }, 'POST', undefined, scope)).json()
+
+      return readWeixinWork(result, conversationId, turnId)
+    },
+    async weixinWork(scope: WorkspaceScope, conversationId: string, turnId: string): Promise<WorkspaceWeixinWork> {
+      weixinWorkPath(conversationId, turnId)
+      const result = await (await request(weixinWorkPath(conversationId), undefined, 'GET', undefined, scope)).json()
+
+      return readWeixinWork(result, conversationId, turnId)
+    },
+    async weixinWorkQr(scope: WorkspaceScope, conversationId: string, turnId: string): Promise<string | null> {
+      const response = await request(weixinWorkPath(conversationId, turnId) + '/weixin-qr',
+        undefined, 'GET', undefined, scope)
+
+      if (response.status === 204) { return null }
+
+      if (response.headers.get('content-type') !== 'image/png' || !response.body) {
+        throw new Error('The WeChat task returned an invalid QR image.')
+      }
+
+      const reader = response.body.getReader()
+      const chunks: Uint8Array[] = []
+      let size = 0
+
+      try {
+        for (;;) {
+          const {done, value} = await reader.read()
+
+          if (done) { break }
+          size += value.byteLength
+
+          if (size > 256 * 1024) {
+            await reader.cancel()
+            throw new Error('The WeChat task returned an oversized QR image.')
+          }
+
+          chunks.push(value)
+        }
+      } finally {
+        reader.releaseLock()
+      }
+
+      const image = Buffer.concat(chunks, size)
+
+      if (!image.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
+        throw new Error('The WeChat task returned an invalid QR image.')
+      }
+
+      return 'data:image/png;base64,' + image.toString('base64')
     },
     async sendNative(sessionId: string, text: string, requestId: string, bindingId: string): Promise<WorkspaceNativeSubmission> {
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(requestId) || !bindingId || !text.trim()) { throw new Error('A retained Native request identity and Main binding are required.') }

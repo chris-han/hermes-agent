@@ -308,3 +308,36 @@ it('reads persisted managed model selection from the signed catalog when the Wor
   })
   await expect(workspaceDesktopRead(client, '/api/config', 'default')).resolves.toEqual({ agent: { reasoning_effort: 'medium' } })
 })
+
+it('retains scoped WeChat work identity and reads its owner QR', async () => {
+  const scope = {userId: 'user', workspaceId: 'workspace', organizationId: 'org'}
+
+  const turn = {id: 'turn', work_id: 'managed-work', connector: 'weixin_pc',
+    state: 'running', weixin_login: 'pending'}
+
+  const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1])
+
+  const transport = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({id: 'conversation'}))
+    .mockResolvedValueOnce(Response.json({id: 'conversation', turns: [turn]}))
+    .mockResolvedValueOnce(new Response(null, {status: 204}))
+    .mockResolvedValueOnce(new Response(png, {headers: {'Content-Type': 'image/png'}}))
+    .mockResolvedValueOnce(Response.json({id: 'foreign', turns: [turn]}))
+
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+  await expect(client.createWeixinWork(scope, 'conversation', 'turn', 'WeChat task', 'Check WeChat'))
+    .resolves.toEqual({conversationId: 'conversation', turnId: 'turn', workId: 'managed-work',
+      state: 'running', awaitingScan: true})
+  expect(JSON.parse(String(transport.mock.calls[1][1]?.body))).toEqual({
+    request_id: 'turn', content: 'Check WeChat', connector: 'weixin_pc',
+  })
+  expect(transport.mock.calls[1][1]?.headers).toMatchObject({
+    'X-Semantier-Workspace-Id': 'workspace', 'X-Semantier-CSRF': '1',
+  })
+  await expect(client.weixinWorkQr(scope, 'conversation', 'turn')).resolves.toBeNull()
+  await expect(client.weixinWorkQr(scope, 'conversation', 'turn')).resolves.toMatch(/^data:image\/png;base64,/)
+  expect(transport.mock.calls[3][0]).toBe('https://cloud.example/api/conversations/conversation/turns/turn/weixin-qr')
+  await expect(client.weixinWork(scope, 'conversation', 'turn')).rejects.toThrow('unavailable')
+  await expect(client.weixinWorkQr(scope, 'conversation', '../other')).rejects.toThrow('Invalid')
+  expect(transport).toHaveBeenCalledTimes(5)
+})
