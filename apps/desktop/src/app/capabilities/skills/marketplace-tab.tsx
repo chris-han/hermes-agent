@@ -3,12 +3,15 @@ import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { getAgentProfileMarket, installAgentProfile } from '@/api/profiles'
 import { getSkillHubSources, previewSkillHub, type ProfileScope, profileScopeKey, searchSkillsHub } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { useInventoryCopy } from '@/i18n/capability-inventory'
 import { useStoreSelector } from '@/lib/use-session-slice'
+import { activeGatewayConnectionId } from '@/store/gateway'
 import { $hubActions, hubActionKey, installHubSkill, updateHubSkills } from '@/store/hub-actions'
-import { notifyError } from '@/store/notifications'
+import { notify, notifyError } from '@/store/notifications'
+import { selectProfile } from '@/store/profile'
 
 import { DetailColumn, ListColumn, MasterDetail } from '../../master-detail'
 import { InventoryItems, InventoryRow, InventorySelect } from '../inventory'
@@ -70,6 +73,18 @@ function ScopedMarketplace({
   )
 
   const data = results
+  const activeConnectionId = activeGatewayConnectionId() ?? 'local'
+  const profileConnectionId =
+    profile && typeof profile === 'object'
+      ? (profile.connectionId ?? activeConnectionId)
+      : typeof profile === 'string' && profile.includes('::')
+        ? profile.slice(0, profile.indexOf('::'))
+        : activeConnectionId
+  const canInstallLocalProfile = profileConnectionId === 'local'
+  const agentProfiles = useQuery({
+    queryKey: ['agent-profile-market'],
+    queryFn: getAgentProfileMarket
+  })
 
   const installed = (id: string) =>
     completed.has(id) || Boolean((results.data?.installed ?? sources.data?.installed ?? {})[id])
@@ -103,6 +118,50 @@ function ScopedMarketplace({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {(agentProfiles.data?.profiles ?? []).length > 0 && (
+        <InventoryItems>
+          {(agentProfiles.data?.profiles ?? []).map(agentProfile => (
+            <InventoryRow
+              action={
+                <Button
+                  disabled={!canInstallLocalProfile || busy !== null}
+                  onClick={() => {
+                    if (lock.current) return
+                    lock.current = true
+                    setBusy(agentProfile.id)
+                    void installAgentProfile(agentProfile.id, profile)
+                      .then(name => {
+                        notify({ kind: 'success', title: 'Agent Profile installed', message: name })
+                        selectProfile(name)
+                      })
+                      .catch(error => notifyError(error, 'Could not install Agent Profile'))
+                      .finally(() => {
+                        lock.current = false
+                        setBusy(null)
+                      })
+                  }}
+                  size="xs"
+                >
+                  {busy === agentProfile.id ? t.skills.loading : 'Install'}
+                </Button>
+              }
+              active={false}
+              enabled={false}
+              key={agentProfile.id}
+              meta={`Agent Profile · v${agentProfile.version}`}
+              onSelect={() => {}}
+              subtitle={`${agentProfile.author} · Preferred model: ${agentProfile.preferred_model}`}
+              title={agentProfile.name}
+              description={agentProfile.description}
+            />
+          ))}
+        </InventoryItems>
+      )}
+      {agentProfiles.isError && (
+        <p className="px-3 py-2 text-sm" role="alert">
+          Agent Profile Market is unavailable.
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-2 px-3 py-2">
         <InventorySelect
           label={c.source}

@@ -4,7 +4,16 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { readMarketplaceSource, saveMarketplaceSource } from './marketplace-source'
 import { MarketplaceTab } from './marketplace-tab'
-const { search, sources, preview } = vi.hoisted(() => ({ search: vi.fn(), sources: vi.fn(), preview: vi.fn() }))
+const { search, sources, preview, agentMarket, installAgent, selectProfile } = vi.hoisted(() => ({
+  search: vi.fn(),
+  sources: vi.fn(),
+  preview: vi.fn(),
+  agentMarket: vi.fn(),
+  installAgent: vi.fn(),
+  selectProfile: vi.fn()
+}))
+vi.mock('@/api/profiles', () => ({ getAgentProfileMarket: agentMarket, installAgentProfile: installAgent }))
+vi.mock('@/store/profile', async original => ({ ...(await original<object>()), selectProfile }))
 vi.mock('@/hermes', async original => ({
   ...(await original<object>()),
   searchSkillsHub: search,
@@ -17,7 +26,18 @@ afterEach(() => {
   localStorage.clear()
 })
 
-function show(profile = 'fixture') {
+function show(
+  profile = 'fixture',
+  profiles: Array<{
+    id: string
+    name: string
+    version: string
+    type: 'agent-profile'
+    author: string
+    description: string
+  }> = []
+) {
+  agentMarket.mockResolvedValue({ ok: true, profiles })
   sources.mockResolvedValue({ sources: [], installed: {}, featured: [] })
   search.mockResolvedValue({ results: [], installed: {}, timed_out: [] })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -151,4 +171,24 @@ it('never displays publisher authentication for Semantier, including historical 
   await screen.findByRole('heading', { name: 'Unsigned demo' })
   expect(screen.queryByText('Publisher verified: Semantier')).toBeNull()
   expect(screen.getByText('Community source · publisher unverified')).toBeTruthy()
+})
+
+it('discovers and installs a typed Agent Profile from the Runtime Market', async () => {
+  installAgent.mockResolvedValue('knowledge-formation')
+  show('local', [
+    {
+      id: 'chris-han/semantier-skills/profiles/knowledge-formation',
+      name: 'Knowledge Formation Agent',
+      version: '0.1.0',
+      type: 'agent-profile',
+      author: 'Semantier',
+      description: 'Source-grounded knowledge formation.'
+    }
+  ])
+  expect(await screen.findByText('Knowledge Formation Agent')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: /^Install$/ }))
+  await waitFor(() =>
+    expect(installAgent).toHaveBeenCalledWith('chris-han/semantier-skills/profiles/knowledge-formation', 'local')
+  )
+  await waitFor(() => expect(selectProfile).toHaveBeenCalledWith('knowledge-formation'))
 })

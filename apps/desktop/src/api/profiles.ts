@@ -8,6 +8,28 @@ import type {
 
 import { capabilityScoped, hermesApi, type ProfileScope, STARTUP_REQUEST_TIMEOUT_MS } from './client'
 
+export interface AgentProfileMarketEntry {
+  author: string
+  description: string
+  id: string
+  license: string
+  name: string
+  preferred_model: string
+  sha256: string
+  type: 'agent-profile'
+  version: string
+}
+
+export async function getAgentProfileMarket(): Promise<{ ok: boolean; profiles: AgentProfileMarketEntry[] }> {
+  return { ok: true, profiles: await window.hermesDesktop.profile.marketplace() }
+}
+
+export async function installAgentProfile(identifier: string, _scope?: ProfileScope): Promise<string> {
+  const result = await window.hermesDesktop.profile.installAgentProfile(identifier)
+  if (!result?.ok || typeof result.name !== 'string') throw new Error('Hermes did not confirm the imported profile')
+  return result.name
+}
+
 export function getProfiles(scope?: ProfileScope): Promise<ProfilesResponse> {
   return hermesApi<ProfilesResponse>({
     ...(scope === undefined ? {} : capabilityScoped(scope)),
