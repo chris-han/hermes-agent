@@ -143,10 +143,15 @@ it('shows the agreed slot only after the meeting owner returns a commitment', as
   const ref = {conversation_id: 'conversation', turn_id: 'turn'}
   localStorage.setItem('wingman-weixin:' + JSON.stringify(['scope', 'default', 'native-session']), JSON.stringify(ref))
   const commit = vi.fn()
+  const ownerCopy = vi.fn()
 
   const requestOwner = async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
     const work = {conversationId: 'conversation', turnId: 'turn', workId: 'work', awaitingScan: false,
-      state: 'completed', meetingAgreementReady: true}
+      state: 'completed', meetingAgreementReady: true,
+      drafts: [{kind: 'file', round: 1, peer_name: 'Fixture peer', path: 'published/agenda.md',
+        sha256: 'a'.repeat(64), approved: true}]}
+
+    if (method === 'weixin.work.approve') {ownerCopy(params)}
 
     if (method === 'weixin.work.resume') {
       commit(params)
@@ -167,5 +172,11 @@ it('shows the agreed slot only after the meeting owner returns a commitment', as
   await screen.findByText('Meeting agreed')
   expect(screen.getByText('Tender Room')).toBeTruthy()
   expect(commit).toHaveBeenCalledExactlyOnceWith(ref)
+  fireEvent.click(screen.getByRole('button', {name: 'Send me a WeChat copy'}))
+  await screen.findByText('Your File Transfer copy was queued')
+  expect(ownerCopy).toHaveBeenCalledExactlyOnceWith({...ref, proposal: {
+    kind: 'file', round: 1, peer_name: 'Fixture peer', path: 'published/agenda.md',
+    sha256: 'a'.repeat(64), owner_copy: true,
+  }})
   screen.unmount()
 })

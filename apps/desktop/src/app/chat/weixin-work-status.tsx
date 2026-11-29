@@ -167,19 +167,19 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
   const [approval, setApproval] = useState<Record<string, 'pending' | 'accepted' | 'unconfirmed'>>({})
   const approving = useRef(false)
 
-  async function approve(draft: WorkspaceWeixinDraft) {
+  async function approve(draft: WorkspaceWeixinDraft, ownerCopy = false) {
     const request = requester.current
     const ref = tracked?.key === key ? tracked.ref : null
 
-    if (!request || !ref || approving.current || draft.approved || draft.expired) { return }
+    if (!request || !ref || approving.current || (!ownerCopy && draft.approved) || draft.expired) { return }
     const {approved: _approved, expired: _expired, counterproposal_review: _review, ...proposal} = draft
-    const approvalKey = JSON.stringify([key, ref.turn_id, draft.kind, draft.round])
+    const approvalKey = JSON.stringify([key, ref.turn_id, ownerCopy ? 'owner-file' : draft.kind, draft.round])
 
     approving.current = true
     setApproval(current => ({...current, [approvalKey]: 'pending'}))
 
     try {
-      await request('weixin.work.approve', {...ref, proposal})
+      await request('weixin.work.approve', {...ref, proposal: ownerCopy ? {...proposal, owner_copy: true} : proposal})
 
       if (activeKey.current === key) { setApproval(current => ({...current, [approvalKey]: 'accepted'})) }
     } catch {
@@ -231,8 +231,9 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
         </Button>
       )}
       {qr && <img alt="WeChat login QR code" className="mx-auto mt-2 size-40" src={qr} />}
-      {work && !terminal.has(work.state) && work.drafts?.map(draft => {
+      {work && (!terminal.has(work.state) || (work.state === 'completed' && work.meeting)) && work.drafts?.map(draft => {
         const outcome = approval[JSON.stringify([key, work.turnId, draft.kind, draft.round])]
+        const ownerOutcome = approval[JSON.stringify([key, work.turnId, 'owner-file', draft.round])]
 
         return (
           <div className="mt-3 max-w-md space-y-2" key={draft.kind + ":" + draft.round}>
@@ -252,11 +253,16 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
             )}
             {draft.kind === 'file' && <p className="text-xs">SHA-256 <code className="break-all">{draft.sha256}</code></p>}
             {draft.expired ? <p>The proposed start time has passed. This confirmation can no longer be approved.</p> :
-              draft.approved || outcome === 'accepted' ? <p>Approved for delivery</p> : (
+              draft.approved || outcome === 'accepted' ? <p>Approved for delivery</p> : work.state !== 'completed' && (
               <Button disabled={outcome === 'pending' || outcome === 'unconfirmed'} onClick={() => { void approve(draft) }} size="sm" type="button">
                 {draft.kind === "file" ? "Approve this file" : "Approve this message"}
               </Button>
             )}
+            {draft.kind === 'file' && work.meeting && (ownerOutcome === 'accepted'
+              ? <p>Your File Transfer copy was queued</p>
+              : <Button disabled={ownerOutcome === 'pending'} onClick={() => { void approve(draft, true) }} size="sm" type="button" variant="outline">
+                Send me a WeChat copy
+              </Button>)}
             {outcome === 'unconfirmed' && !draft.approved && !draft.expired && <p>Approval is unconfirmed. Wingman is checking the task status.</p>}
           </div>
         )

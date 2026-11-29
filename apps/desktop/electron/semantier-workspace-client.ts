@@ -37,7 +37,7 @@ export interface WorkspaceWeixinAssignment {
 
 type WorkspaceWeixinTarget = { round: number; peer_name: string }
 export type WorkspaceWeixinApproval = WorkspaceWeixinTarget & (
-  { kind: 'text'; text: string } | { kind: 'file'; path: string; sha256: string }
+  { kind: 'text'; text: string } | { kind: 'file'; path: string; sha256: string; owner_copy?: boolean }
 )
 type WeixinCounterproposalReview = { original_text: string; peer_text: string }
 export type WorkspaceWeixinDraft = WorkspaceWeixinApproval & {
@@ -691,8 +691,9 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
         throw new Error('An exact WeChat proposal is required.')
       }
 
-      await request(weixinWorkPath(conversationId, turnId) + '/weixin-' + kind + '-approval',
-        {round, peer_name, ...content}, 'POST', undefined, scope)
+      const ownerCopy = proposal.kind === 'file' && proposal.owner_copy === true
+      await request(weixinWorkPath(conversationId, turnId) + '/weixin-' + (ownerCopy ? 'owner-file' : kind) + '-approval',
+        ownerCopy ? {round, ...content} : {round, peer_name, ...content}, 'POST', undefined, scope)
     },
     async weixinWorkQr(scope: WorkspaceScope, conversationId: string, turnId: string): Promise<string | null> {
       const response = await request(weixinWorkPath(conversationId, turnId) + '/weixin-qr',
