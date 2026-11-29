@@ -34,7 +34,7 @@ export const arCommon = {
   },
   common: {
     sessionsTab: 'الجلسات',
-    winmanTab: 'المساعد',
+    wingmanTab: 'المساعد',
     apply: 'تطبيق',
     back: 'رجوع',
     save: 'حفظ',

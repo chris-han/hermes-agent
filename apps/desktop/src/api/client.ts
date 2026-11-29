@@ -270,7 +270,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     if (context.user_id !== scope.userId || context.workspace_id !== scope.workspaceId ||
       context.organization_id !== scope.organizationId || !context.binding_id || !context.original_conversation?.session_key) {
-      throw new Error('The original Main conversation owner changed. Reopen Winman from Main.')
+      throw new Error('The original Main conversation owner changed. Reopen Wingman from Main.')
     }
 
     this.workspaceOriginalContexts.set(sessionId, context)
@@ -507,7 +507,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
           const context = this.workspaceOriginalContexts.get(sessionId)
 
-          if (!context) { throw new Error('Open Winman from the original Main conversation before sending.') }
+          if (!context) { throw new Error('Open Wingman from the original Main conversation before sending.') }
           const identity = String(params.submission_id || params.request_id || '')
 
           if (!identity) { throw new Error('A retained Native request identity is required.') }

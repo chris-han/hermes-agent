@@ -139,8 +139,8 @@ function FollowupScope({ origin }: { origin?: string }) {
       {enabled && status?.execution === 'ready' && <details className="text-xs text-muted-foreground">
         <summary className="cursor-pointer">{zh ? '如何安排跟进' : 'How to schedule a follow-up'}</summary>
         <p className="mt-1">{zh
-          ? '在原始 Main 会话中确认来源 SHA-256、选择已授权的 Cloud 模型，并从该会话打开对应 Winman Bot Chat。时间使用带时区的 ISO 8601 格式。'
-          : 'In the original Main conversation, confirm the source SHA-256, select an entitled Cloud model, and open its linked Winman Bot Chat. Use an ISO 8601 time with a time zone.'}</p>
+          ? '在原始 Main 会话中确认来源 SHA-256、选择已授权的 Cloud 模型，并从该会话打开对应 Wingman Bot Chat。时间使用带时区的 ISO 8601 格式。'
+          : 'In the original Main conversation, confirm the source SHA-256, select an entitled Cloud model, and open its linked Wingman Bot Chat. Use an ISO 8601 time with a time zone.'}</p>
         <p className="mt-2">{zh ? '仅创建提醒' : 'Reminder only'}</p>
         <code className="mt-1 block break-words">/followup create selected &lt;ISO_8601_WITH_TZ&gt;</code>
         <p className="mt-2">{zh ? '授权一次自主延续（原预算上限 CNY 0.01）' : 'Authorize one autonomous continuation (existing CNY 0.01 cap)'}</p>

@@ -507,7 +507,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
       if (!result?.bot_id || !result.native_profile_id || !result.profile?.name ||
         result.profile.path !== result.native_profile_id) {
-        throw new Error('The server-owned Winman profile is unavailable.')
+        throw new Error('The server-owned Wingman profile is unavailable.')
       }
 
       return result
@@ -821,15 +821,15 @@ export async function requireNativeCompletion(
     if (receipt.status === 'terminal') {
       if (cancelRequested?.aborted && ['cancelled', 'interrupted'].includes(receipt.outcome || '')) {return snapshot}
 
-      if (receipt.outcome !== 'completed') { throw new Error('Winman did not complete this request. Recover its status before sending again.') }
+      if (receipt.outcome !== 'completed') { throw new Error('Wingman did not complete this request. Recover its status before sending again.') }
 
       return snapshot
     }
 
-    if (receipt.status === 'unknown') { throw new Error('Winman execution outcome is unknown. Recover its status before sending again.') }
+    if (receipt.status === 'unknown') { throw new Error('Wingman execution outcome is unknown. Recover its status before sending again.') }
     await new Promise(resolve => setTimeout(resolve, delay))
     delay = Math.min(delay * 2, 2_000)
   }
 
-  throw new Error('Winman is still processing the retained request. Recover its status before sending again.')
+  throw new Error('Wingman is still processing the retained request. Recover its status before sending again.')
 }

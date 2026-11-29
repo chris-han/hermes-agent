@@ -5,7 +5,7 @@ const en = {
   agentConfiguration: 'Agent configuration',
   diagnostics: 'Diagnostics',
   title: 'Semantier Cloud',
-  description: 'Open the same conversations and Winman as Hermes Workspace.',
+  description: 'Open the same conversations and Wingman as Hermes Workspace.',
   address: 'Workspace address',
   signIn: 'Sign in and open workspace',
   open: 'Open workspace',

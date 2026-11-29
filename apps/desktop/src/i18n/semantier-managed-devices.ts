@@ -18,7 +18,7 @@ const en = {
   retained: 'Existing registrations are retained. Access still requires current seat coverage.',
   more: 'More device history exists; the current page prioritizes registered PCs.',
   coverageUnknown: 'This server does not provide seat coverage details.',
-  included: 'Two Windows PCs are included. Web and Winman do not use PC seats.',
+  included: 'Two Windows PCs are included. Web and Wingman do not use PC seats.',
   view: 'View Windows PCs',
   refresh: 'Refresh PCs',
   loading: 'Loading PCs…',
