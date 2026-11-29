@@ -39,8 +39,14 @@ type WorkspaceWeixinTarget = { round: number; peer_name: string }
 export type WorkspaceWeixinApproval = WorkspaceWeixinTarget & (
   { kind: 'text'; text: string } | { kind: 'file'; path: string; sha256: string }
 )
-export type WorkspaceWeixinDraft = WorkspaceWeixinApproval & { approved: boolean }
-type RawWeixinTextDraft = WorkspaceWeixinTarget & { text: string; approved: boolean }
+type WeixinCounterproposalReview = { original_text: string; peer_text: string }
+export type WorkspaceWeixinDraft = WorkspaceWeixinApproval & {
+  approved: boolean
+  counterproposal_review?: WeixinCounterproposalReview
+}
+type RawWeixinTextDraft = WorkspaceWeixinTarget & {
+  text: string; approved: boolean; counterproposal_review?: WeixinCounterproposalReview
+}
 type RawWeixinFileDraft = WorkspaceWeixinTarget & { path: string; sha256: string; approved: boolean }
 
 function validWeixinTarget(draft: WorkspaceWeixinTarget): boolean {
@@ -89,7 +95,13 @@ function readWeixinWork(value: {
 
   for (const draft of Array.isArray(turn.weixin_text_drafts) ? turn.weixin_text_drafts : []) {
     if (validWeixinTarget(draft) && typeof draft.text === 'string' && typeof draft.approved === 'boolean') {
-      drafts.push({...draft, kind: 'text'})
+      const {round, peer_name, text, approved, counterproposal_review: review} = draft
+
+      const authorizedReview = review && typeof review.original_text === 'string' && typeof review.peer_text === 'string'
+        && review.original_text.length <= 4096 && review.peer_text.length <= 4096 ? review : null
+
+      drafts.push({round, peer_name, text, approved, kind: 'text',
+        ...(authorizedReview ? {counterproposal_review: authorizedReview} : {})})
     }
   }
 

@@ -165,7 +165,7 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
     const ref = tracked?.key === key ? tracked.ref : null
 
     if (!request || !ref || approving.current || draft.approved) { return }
-    const {approved: _approved, ...proposal} = draft
+    const {approved: _approved, counterproposal_review: _review, ...proposal} = draft
     const approvalKey = JSON.stringify([key, ref.turn_id, draft.kind, draft.round])
 
     approving.current = true
@@ -230,7 +230,19 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
         return (
           <div className="mt-3 max-w-md space-y-2" key={draft.kind + ":" + draft.round}>
             <p className="font-medium">WeChat recipient: {draft.peer_name}</p>
-            <p className="break-words whitespace-pre-wrap">{draft.kind === "file" ? draft.path : draft.text}</p>
+            {draft.counterproposal_review && (
+              <dl>
+                <dt className="font-medium">Original proposal</dt>
+                <dd className="break-words whitespace-pre-wrap">{draft.counterproposal_review.original_text}</dd>
+                <dt className="mt-2 font-medium">Peer’s reply</dt>
+                <dd className="break-words whitespace-pre-wrap">{draft.counterproposal_review.peer_text}</dd>
+                <dt className="mt-2 font-medium">Your proposed confirmation</dt>
+                <dd className="break-words whitespace-pre-wrap">{draft.kind === 'text' ? draft.text : draft.path}</dd>
+              </dl>
+            )}
+            {!draft.counterproposal_review && (
+              <p className="break-words whitespace-pre-wrap">{draft.kind === 'file' ? draft.path : draft.text}</p>
+            )}
             {draft.kind === 'file' && <p className="text-xs">SHA-256 <code className="break-all">{draft.sha256}</code></p>}
             {draft.approved || outcome === 'accepted' ? <p>Approved for delivery</p> : (
               <Button disabled={outcome === 'pending' || outcome === 'unconfirmed'} onClick={() => { void approve(draft) }} size="sm" type="button">
