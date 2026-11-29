@@ -98,9 +98,9 @@ def resolve_postgres_scope(home):
                     profile=Path(key)
                     stat=profile.stat()
                     if not profile.is_dir() or (stat.st_dev,stat.st_ino)!=(row[4],row[5]):
-                        raise ValueError('Governed Winman profile identity conflict')
+                        raise ValueError('Governed Wingman profile identity conflict')
                 except OSError as exc:
-                    raise ValueError('Governed Winman profile identity conflict') from exc
+                    raise ValueError('Governed Wingman profile identity conflict') from exc
             return scope
     raise ValueError('Explicit governed PostgreSQL session home mapping required')
 
