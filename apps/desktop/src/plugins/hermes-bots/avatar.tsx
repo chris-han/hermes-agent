@@ -9,6 +9,7 @@
 import * as sdk from '@hermes/plugin-sdk'
 import { profileColor } from '@hermes/plugin-sdk'
 
+import { isBackfilledFacePng } from './avatar-image'
 import { preferredDesktopBot } from './desktop-roster'
 import type { AvatarAppearance, AvatarShape, BotMeta, FaceMood, RosterRow } from './types'
 
@@ -997,6 +998,11 @@ interface BotFaceProps {
  * the clock can move them (a baked PNG cannot).
  */
 export function BotFace({ shape, color, image, size = 36, name = 'agent', mood = 'idle' }: BotFaceProps) {
+  // The branded default is static, and deliberately not rasterized by the legacy face backfill.
+  if (shape === 'wingman' && !image && sdk.WingmanIcon) {
+    return <sdk.WingmanIcon size={size} />
+  }
+
   startFaceClock()
 
   if (image) {
@@ -1144,6 +1150,13 @@ export function botAppearance(name: string, meta: BotMeta | null | undefined, ow
   const managed = Boolean(owner && preferredDesktopBot([owner], sdk.host?.state?.defaultProfileRoute?.get?.() ?? null))
   const isPrimary = managed || (!owner && (name || '').trim().toLowerCase() === 'default')
   const userCustomized = Boolean(meta?.custom)
+  // The server-selected Wingman identity, not its mutable display name, owns this default.
+  const isWingman = Boolean(owner?.runtime_bot_id && owner.native_profile_id)
+  const hasCustomImage = Boolean(meta?.image && (meta.imageKind === 'photo' || !isBackfilledFacePng(meta.image)))
+
+  if (isWingman && !userCustomized && !hasCustomImage) {
+    return { shape: 'wingman', color: null, image: null }
+  }
 
   if (isPrimary && !userCustomized) {
     return {
