@@ -67,6 +67,7 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
     if (!tracked || tracked.key !== key) { return }
     let disposed = false
     let timer: ReturnType<typeof setTimeout> | undefined
+    let confirmedMeeting: WorkspaceWeixinWork['meeting']
 
     const poll = async () => {
       const request = requester.current
@@ -74,13 +75,19 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
       if (!request) { return }
 
       try {
-        const work = await request<WorkspaceWeixinWork>('weixin.work.read', tracked.ref)
+        let work = await request<WorkspaceWeixinWork>('weixin.work.read', tracked.ref)
 
         if (disposed) { return }
+
+        if (work.meetingAgreementReady && !confirmedMeeting) {
+          work = await request<WorkspaceWeixinWork>('weixin.work.resume', tracked.ref)
+          confirmedMeeting = work.meeting
+        }
+
         const qr = work.awaitingScan ? await request<string | null>('weixin.work.qr', tracked.ref) : null
 
         if (disposed) { return }
-        setCurrent({key, work, qr})
+        setCurrent({key, work: confirmedMeeting ? {...work, meeting: confirmedMeeting} : work, qr})
         setNotice(null)
 
         if (terminal.has(work.state)) { return }
@@ -254,6 +261,13 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
           </div>
         )
       })}
+      {work?.meeting && (
+        <dl className="mt-2 max-w-md">
+          <dt className="font-medium">Meeting agreed</dt>
+          <dd>{work.meeting.start} – {work.meeting.end} ({work.meeting.timezone})</dd>
+          <dd>{work.meeting.location}</dd>
+        </dl>
+      )}
       {work?.resultText && <p className="mt-2 max-w-md whitespace-pre-wrap">{work.resultText}</p>}
     </section>
   ) : null

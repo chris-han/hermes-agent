@@ -67,6 +67,8 @@ export interface WorkspaceWeixinWork {
   workId: string
   state: string
   awaitingScan: boolean
+  meetingAgreementReady?: boolean
+  meeting?: { id: string; start: string; end: string; timezone: string; location: string }
   drafts?: WorkspaceWeixinDraft[]
   resultText?: string
 }
@@ -82,8 +84,11 @@ function weixinWorkPath(conversationId: string, turnId?: string): string {
 
 function readWeixinWork(value: {
   id?: string
-  turns?: Array<{ id?: string; work_id?: string; connector?: string; state?: string; weixin_login?: string; weixin_text_drafts?: RawWeixinTextDraft[]; weixin_file_drafts?: RawWeixinFileDraft[] }>
+  turns?: Array<{ id?: string; work_id?: string; connector?: string; state?: string; weixin_login?: string; weixin_agreement_ready?: boolean; weixin_text_drafts?: RawWeixinTextDraft[]; weixin_file_drafts?: RawWeixinFileDraft[] }>
   messages?: Array<{ turn_id?: string; role?: string; content?: string }>
+  weixin_meeting?: { meeting_id?: string; status?: string; selected_slot?: {
+    start_time?: string; end_time?: string; timezone?: string; location?: string
+  } }
 }, conversationId: string, turnId: string): WorkspaceWeixinWork {
   const turn = value?.id === conversationId && Array.isArray(value.turns)
     ? value.turns.find(item => item?.id === turnId) : undefined
@@ -116,7 +121,18 @@ function readWeixinWork(value: {
   const result = turn.state === 'completed' && Array.isArray(value.messages)
     ? value.messages.find(message => message?.turn_id === turnId && message.role === 'assistant') : null
 
+  const commitment = value.weixin_meeting
+  const selected = commitment?.selected_slot
+
+  const meeting = commitment?.status === 'consented' && typeof commitment.meeting_id === 'string'
+    && typeof selected?.start_time === 'string' && typeof selected.end_time === 'string'
+    && typeof selected.timezone === 'string' && typeof selected.location === 'string'
+    ? {id: commitment.meeting_id, start: selected.start_time, end: selected.end_time,
+      timezone: selected.timezone, location: selected.location} : null
+
   return {conversationId, turnId, workId: turn.work_id, state: turn.state,
+    ...(turn.weixin_agreement_ready === true ? {meetingAgreementReady: true} : {}),
+    ...(meeting ? {meeting} : {}),
     awaitingScan: turn.weixin_login === 'pending', ...(drafts.length ? {drafts} : {}),
     ...(typeof result?.content === 'string' ? {resultText: result.content} : {})}
 }

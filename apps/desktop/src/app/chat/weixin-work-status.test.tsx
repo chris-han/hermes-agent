@@ -137,3 +137,35 @@ it('reconnects the original task after reopening without submitting the instruct
   ])
   screen.unmount()
 })
+
+it('shows the agreed slot only after the meeting owner returns a commitment', async () => {
+  localStorage.clear()
+  const ref = {conversation_id: 'conversation', turn_id: 'turn'}
+  localStorage.setItem('wingman-weixin:' + JSON.stringify(['scope', 'default', 'native-session']), JSON.stringify(ref))
+  const commit = vi.fn()
+
+  const requestOwner = async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
+    const work = {conversationId: 'conversation', turnId: 'turn', workId: 'work', awaitingScan: false,
+      state: 'completed', meetingAgreementReady: true}
+
+    if (method === 'weixin.work.resume') {
+      commit(params)
+
+      return {...work, meeting: {id: 'case', start: '2099-01-01T06:00:00+00:00',
+        end: '2099-01-01T06:30:00+00:00', timezone: 'Asia/Shanghai', location: 'Tender Room'}} as T
+    }
+
+    return work as T
+  }
+
+  function Chat() {
+    return useWeixinWork({gateway: null, requestOwner, sessionId: 'native-session', ownerConnectionId: 'scope'}).status
+  }
+
+  const screen = render(<Chat />)
+
+  await screen.findByText('Meeting agreed')
+  expect(screen.getByText('Tender Room')).toBeTruthy()
+  expect(commit).toHaveBeenCalledExactlyOnceWith(ref)
+  screen.unmount()
+})
