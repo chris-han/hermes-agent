@@ -90,6 +90,7 @@ import {
 import { advanceSessionTranscriptWindow, type SessionWindowMemo } from './transcript-window'
 import { useChatBarState } from './use-chat-bar-state'
 import { useTranscriptRetention } from './use-transcript-retention'
+import { useWeixinWork } from './weixin-work-status'
 
 interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   gateway: HermesGateway | null
@@ -511,7 +512,7 @@ const ChatViewContent = memo(function ChatViewContent({
   onRemoveAttachment,
   onSteer,
   onSteerHidden,
-  onSubmit,
+  onSubmit: submitOrdinary,
   onThreadMessagesChange,
   onEdit,
   onReload,
@@ -537,6 +538,16 @@ const ChatViewContent = memo(function ChatViewContent({
   )
 
   const storedId = useStore(view.$storedId)
+
+  const weixin = useWeixinWork({
+    gateway, requestOwner: requestModelOptionsForOwner, sessionId: storedId || activeSessionId,
+    ownerConnectionId: modelOptionsOwnerConnectionId || composerScope?.connectionId,
+    profile: modelOptionsProfile || composerScope?.profile,
+  })
+
+  const onSubmit: ChatViewProps['onSubmit'] = (text, options) =>
+    weixin.submit(text, options) ?? submitOrdinary(text, options)
+
   const setupChat = useSetupChatView()
   // Multi-pane dimming: only the focused surface paints at full strength, so
   // two sessions side by side read as "this one, and that one over there".
@@ -831,6 +842,7 @@ const ChatViewContent = memo(function ChatViewContent({
               target; the link overlay shows only for the center region. */}
           <ChatDropOverlay kind={overlayKind} />
           <ChatSwapOverlay profile={gatewaySwapTarget} />
+          {weixin.status}
           {/* Paint-first wake (#89843): transcript is live, profile gate still
               settling in the background — subtle badge, not an overlay. */}
           {isPrimary && !gatewaySwapTarget && <ChatSyncBadge profile={hydrationSyncProfile} />}

@@ -1,0 +1,165 @@
+import { useEffect, useRef, useState } from 'react'
+
+import type { HermesGateway } from '@/api/client'
+
+import type { WorkspaceWeixinWork } from '../../../electron/semantier-workspace-client'
+
+type RequestOwner = <T>(method: string, params?: Record<string, unknown>) => Promise<T>
+type WorkRef = { conversation_id: string; turn_id: string }
+const terminal = new Set(['completed', 'cancelled', 'failed', 'uncertain'])
+
+export function weixinInstruction(text: string): string | null {
+  return /^\s*@wingman\s+(?:wechat|weixin|微信)(?=\s|[:：]|$)\s*[:：]?\s*(.*)$/is.exec(text)?.[1].trim() ?? null
+}
+
+function retainedRef(key: string): WorkRef | null {
+  if (!key) { return null }
+
+  try {
+    const value = JSON.parse(localStorage.getItem(key) || 'null') as WorkRef | null
+
+    return value && /^[a-zA-Z0-9_-]{1,128}$/.test(value.conversation_id) &&
+      /^[a-zA-Z0-9_-]{1,128}$/.test(value.turn_id) ? value : null
+  } catch {
+    return null
+  }
+}
+
+export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnectionId, profile}: {
+  gateway: HermesGateway | null
+  requestOwner?: RequestOwner
+  sessionId?: string | null
+  ownerConnectionId?: string | null
+  profile?: string | null
+}) {
+  const key = ownerConnectionId && sessionId ? `wingman-weixin:${JSON.stringify([ownerConnectionId, profile || "default", sessionId])}` : ''
+  const [tracked, setTracked] = useState<{key: string; ref: WorkRef} | null>(null)
+  const [current, setCurrent] = useState<{key: string; work: WorkspaceWeixinWork; qr: string | null} | null>(null)
+  const [notice, setNotice] = useState<{key: string; text: string} | null>(null)
+  const pending = useRef<{key: string; instruction: string; ref: WorkRef} | null>(null)
+  const retryable = useRef<{key: string; instruction: string; ref: WorkRef} | null>(null)
+  const activeKey = useRef(key)
+  activeKey.current = key
+  const requester = useRef<RequestOwner | null>(null)
+
+  requester.current = requestOwner || (gateway ? (method, params) => gateway.request(method, params) : null)
+  useEffect(() => {
+    const ref = retainedRef(key)
+
+    setTracked(ref ? {key, ref} : null)
+  }, [key])
+
+  useEffect(() => {
+    if (!tracked || tracked.key !== key) { return }
+    let disposed = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    const poll = async () => {
+      const request = requester.current
+
+      if (!request) { return }
+
+      try {
+        const work = await request<WorkspaceWeixinWork>('weixin.work.read', tracked.ref)
+
+        if (disposed) { return }
+        const qr = work.awaitingScan ? await request<string | null>('weixin.work.qr', tracked.ref) : null
+
+        if (disposed) { return }
+        setCurrent({key, work, qr})
+        setNotice(null)
+
+        if (terminal.has(work.state)) { return }
+      } catch {
+        if (disposed) { return }
+        setCurrent(null)
+        setNotice({key, text: 'WeChat task status is temporarily unavailable.'})
+      }
+
+      timer = setTimeout(poll, 2000)
+    }
+
+    void poll()
+
+    return () => {
+      disposed = true
+      clearTimeout(timer)
+    }
+  }, [key, tracked])
+
+  async function start(instruction: string, options?: {submission_id?: string; attachments?: unknown[]}): Promise<boolean> {
+    const request = requester.current
+
+    if (!instruction || !key || !request || options?.attachments?.length) {
+      setNotice({key, text: 'Open Wingman from Main and enter a WeChat instruction without attachments.'})
+
+      return false
+    }
+
+    const retry = retryable.current?.key === key && retryable.current.instruction === instruction ? retryable.current : null
+
+    if (pending.current?.key === key || (!retry && tracked?.key === key &&
+      !(current?.key === key && ['completed', 'cancelled', 'failed'].includes(current.work.state)))) {
+      setNotice({key, text: 'Wingman already has a WeChat task to recover in this conversation.'})
+
+      return false
+    }
+
+    const ref = retry?.ref ?? {conversation_id: crypto.randomUUID(), turn_id: options?.submission_id || crypto.randomUUID()}
+    const submission = {key, instruction, ref}
+
+    try {
+      localStorage.setItem(key, JSON.stringify(ref))
+    } catch {
+      setNotice({key, text: 'The WeChat task could not be saved for recovery.'})
+
+      return false
+    }
+
+    pending.current = submission
+    setTracked({key, ref})
+    setCurrent(null)
+    setNotice({key, text: 'Wingman is starting the WeChat task.'})
+
+    try {
+      const work = await request<WorkspaceWeixinWork>('weixin.work.create', {...ref, session_id: sessionId, profile, text: instruction})
+
+      if (activeKey.current === key) {
+        setCurrent({key, work, qr: null})
+        setNotice(null)
+        retryable.current = null
+      }
+
+      return true
+    } catch {
+      if (activeKey.current === key) {
+        retryable.current = submission
+        setNotice({key, text: 'Checking whether Wingman received the WeChat task.'})
+      }
+
+      return false
+    } finally {
+      if (pending.current === submission) { pending.current = null }
+    }
+  }
+
+  const work = current?.key === key ? current.work : null
+  const qr = current?.key === key ? current.qr : null
+  const message = notice?.key === key ? notice.text : null
+
+  const status = message || work ? (
+    <section aria-live="polite" className="absolute bottom-[calc(var(--composer-measured-height)+0.75rem)] left-1/2 z-20 w-max max-w-[90%] -translate-x-1/2 rounded-xl bg-background p-3 text-sm shadow-md">
+      {message || (qr ? 'Scan with WeChat to continue this task.' : `WeChat task · ${work?.state.replaceAll('_', ' ')}`)}
+      {qr && <img alt="WeChat login QR code" className="mx-auto mt-2 size-40" src={qr} />}
+    </section>
+  ) : null
+
+  return {
+    status,
+    submit(text: string, options?: {submission_id?: string; attachments?: unknown[]}) {
+      const instruction = weixinInstruction(text)
+
+      return instruction === null ? null : start(instruction, options)
+    },
+  }
+}
