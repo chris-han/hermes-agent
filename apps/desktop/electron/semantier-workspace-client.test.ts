@@ -55,8 +55,8 @@ it('requires the actual completed SSE terminal and rejects failed or uncertain o
   await expect(requireWorkspaceCompletion(new Response('event: delta\ndata: {"text":"unfinished"}\n\n'))).rejects.toThrow('uncertain')
 })
 
-it('projects only the server-selected Native Wingman profile and canonical chat', async () => {
-  const profile = { name: 'winman-server', path: 'profile-server', display_name: 'Custom Wing',
+it.each(['Wingman', 'Custom Wing'])('projects the server-selected Bot label %s and canonical chat', async displayName => {
+  const profile = { name: 'winman-server', path: 'profile-server', display_name: displayName, ui_meta: { 'hermes-bots': { title: displayName } },
     canonical_session: { id: 'canonical-server', resolved_id: 'canonical-server' } }
 
   const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json({

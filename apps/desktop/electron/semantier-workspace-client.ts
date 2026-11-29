@@ -502,7 +502,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
         throw error
       }
     },
-    async winman(): Promise<WorkspaceWingmanProfile> {
+    async wingman(): Promise<WorkspaceWingmanProfile> {
       const result = await (await request('/api/winman')).json()
 
       if (!result?.bot_id || !result.native_profile_id || !result.profile?.name ||
@@ -639,7 +639,7 @@ export function workspaceTranscript(history: WorkspaceHistory) {
 
 async function optionalNativeProfiles(client: ReturnType<typeof createSemantierWorkspaceClient>) {
   try {
-    const result = await client.winman()
+    const result = await client.wingman()
 
     return { profiles: [{ ...result.profile, runtime_bot_id: result.bot_id,
       native_profile_id: result.native_profile_id }], bot_mode_protocol: result.bot_mode_protocol }
@@ -691,7 +691,7 @@ export async function workspaceDesktopRead(
   }
 
   if (profile && profile !== 'default' && profile !== 'all') {
-    const owner = await client.winman()
+    const owner = await client.wingman()
 
     if (owner.profile.name !== profile) {
       throw Object.assign(new Error('This Native profile is unavailable in the current workspace.'), { statusCode: 404 })

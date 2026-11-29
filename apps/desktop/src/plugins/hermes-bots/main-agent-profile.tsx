@@ -8,12 +8,12 @@ import { EditProfileDialog } from './edit-profile-dialog'
 import { useBots } from './i18n'
 import type { RosterRow } from './types'
 
-export function MainAgentProfile({ collapsed, winman }: { collapsed: boolean; winman: boolean }) {
+export function MainAgentProfile({ collapsed, wingman }: { collapsed: boolean; wingman: boolean }) {
   const mainOwner = useValue(host.state.focusedSessionOwner)
   const selected = useValue($selectedRosterKey)
   const opened = useValue($openBotChat)
   const selection = parseRosterKey(opened?.key === selected ? selected : null)
-  const owner = winman ? { connectionId: selection.connectionId, profile: selection.name } : mainOwner
+  const owner = wingman ? { connectionId: selection.connectionId, profile: selection.name } : mainOwner
 
   const { data: bot, refetch } = useQuery({
     queryKey: ['main-agent-profile', owner?.connectionId, owner?.profile],

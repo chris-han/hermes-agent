@@ -271,15 +271,15 @@ function CollapsedSessionsIcon({ paneId }: { paneId: string }) {
   return <Codicon name="layout" size="1rem" />
 }
 
-function SessionsAccount({ collapsed, winman }: { collapsed: boolean; winman: boolean }) {
+function SessionsAccount({ collapsed, wingman }: { collapsed: boolean; wingman: boolean }) {
   const items = useContributions(SIDEBAR_AGENT_PROFILE_AREA)
 
   return items.map(item => {
-    const { Account } = (item.data ?? {}) as { Account?: ComponentType<{ collapsed: boolean; winman: boolean }> }
+    const { Account } = (item.data ?? {}) as { Account?: ComponentType<{ collapsed: boolean; wingman: boolean }> }
 
     return Account && (
       <ContribBoundary id={item.id} key={item.id} variant="chip">
-        <Account collapsed={collapsed} winman={winman} />
+        <Account collapsed={collapsed} wingman={wingman} />
       </ContribBoundary>
     )
   })
@@ -1073,7 +1073,7 @@ export function TreeGroup({
       )}
 
       {asimovSessionsHeader && window.hermesDesktop?.semantierProduct && (
-        <SessionsAccount collapsed={collapsedSessions} winman={activeId === 'hermes-bots:pane'} />
+        <SessionsAccount collapsed={collapsedSessions} wingman={activeId === 'hermes-bots:pane'} />
       )}
 
       {/* Edit-mode veil: the BODY is a drag handle for the active pane. It

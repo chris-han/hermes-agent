@@ -11075,7 +11075,7 @@ async function ensureRegistryBackend(
     const selectedProfile = profile || 'default'
 
     if (selectedProfile !== 'default') {
-      const owner = await client.winman()
+      const owner = await client.wingman()
 
       if (owner.profile.name !== selectedProfile) { throw new Error('This Native profile is unavailable in the current workspace.') }
       assertWorkspaceScope(await client.identity(), { userId: identity.user.user_id,
