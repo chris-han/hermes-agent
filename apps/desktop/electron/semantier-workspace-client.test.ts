@@ -325,11 +325,13 @@ it('retains scoped WeChat work identity and reads its owner QR', async () => {
     .mockResolvedValueOnce(Response.json({id: 'foreign', turns: [turn]}))
 
   const client = createSemantierWorkspaceClient('https://cloud.example', transport)
-  await expect(client.createWeixinWork(scope, 'conversation', 'turn', 'WeChat task', 'Check WeChat'))
+  await expect(client.createWeixinWork(scope, 'conversation', 'turn', 'WeChat task', 'Check WeChat',
+    {sessionId: 'native-session', bindingId: 'bound'}))
     .resolves.toEqual({conversationId: 'conversation', turnId: 'turn', workId: 'managed-work',
       state: 'running', awaitingScan: true})
   expect(JSON.parse(String(transport.mock.calls[1][1]?.body))).toEqual({
     request_id: 'turn', content: 'Check WeChat', connector: 'weixin_pc',
+    native_wingman: {session_id: 'native-session', binding_id: 'bound'},
   })
   expect(transport.mock.calls[1][1]?.headers).toMatchObject({
     'X-Semantier-Workspace-Id': 'workspace', 'X-Semantier-CSRF': '1',

@@ -373,8 +373,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     persistentReminder: (origin, scope, workId) =>
       ipcRenderer.invoke('hermes:workspace:persistent-reminder', origin, scope, workId),
     ensureWingmanChat: (origin, scope) => ipcRenderer.invoke('hermes:workspace:ensure-wingman-chat', origin, scope),
-    createWeixinWork: (origin, scope, conversationId, turnId, title, text) =>
-      ipcRenderer.invoke('hermes:workspace:create-weixin-work', origin, scope, conversationId, turnId, title, text),
+    createWeixinWork: (origin, scope, conversationId, turnId, title, text, assignment) =>
+      ipcRenderer.invoke('hermes:workspace:create-weixin-work', origin, scope, conversationId, turnId, title, text, assignment),
     weixinWork: (origin, scope, conversationId, turnId) =>
       ipcRenderer.invoke('hermes:workspace:weixin-work', origin, scope, conversationId, turnId),
     weixinWorkQr: (origin, scope, conversationId, turnId) =>

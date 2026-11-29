@@ -30,6 +30,11 @@ export interface WingmanCapability {
   execution: 'disabled' | 'ready' | 'unavailable'
 }
 
+export interface WorkspaceWeixinAssignment {
+  sessionId: string
+  bindingId: string
+}
+
 export interface WorkspaceWeixinWork {
   conversationId: string
   turnId: string
@@ -565,7 +570,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       return (await request(`/api/winman/context/${encodeURIComponent(sessionId)}`, { original_session_key: originalSessionKey })).json()
     },
     async createWeixinWork(scope: WorkspaceScope, conversationId: string, turnId: string,
-      title: string, text: string): Promise<WorkspaceWeixinWork> {
+      title: string, text: string, assignment?: WorkspaceWeixinAssignment): Promise<WorkspaceWeixinWork> {
       const path = weixinWorkPath(conversationId)
       weixinWorkPath(conversationId, turnId)
 
@@ -579,7 +584,8 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       if (creation?.id !== conversationId) { throw new Error('The WeChat task conversation changed.') }
 
       const result = await (await request(path + '/turns', {
-        request_id: turnId, content: text, connector: 'weixin_pc'
+        request_id: turnId, content: text, connector: 'weixin_pc',
+        ...(assignment ? {native_wingman: {session_id: assignment.sessionId, binding_id: assignment.bindingId}} : {})
       }, 'POST', undefined, scope)).json()
 
       return readWeixinWork(result, conversationId, turnId)
