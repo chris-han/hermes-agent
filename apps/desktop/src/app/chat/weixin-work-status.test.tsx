@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, renderHook, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 
 import { useWeixinWork, weixinInstruction } from './weixin-work-status'
@@ -52,4 +52,37 @@ it('uses one task identity and recovers only that task QR after reopening', asyn
   expect(qr).toHaveBeenLastCalledWith({conversation_id: task.conversation_id, turn_id: 'turn'})
   expect(create).toHaveBeenCalledTimes(1)
   reopened.unmount()
+})
+
+
+it('shows the exact proposal and waits for owner approval before posting it', async () => {
+  localStorage.clear()
+  const ref = {conversation_id: 'conversation', turn_id: 'turn'}
+  localStorage.setItem('wingman-weixin:' + JSON.stringify(['scope', 'default', 'native-session']), JSON.stringify(ref))
+  const approval = vi.fn()
+
+  const work = {conversationId: 'conversation', turnId: 'turn', workId: 'work',
+    state: 'waiting_for_owner', awaitingScan: false,
+    drafts: [{round: 1, peer_name: 'Fixture peer', text: 'Meet at 14:00?', approved: false}]}
+
+  const requestOwner = async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
+    if (method === 'weixin.work.approveText') {approval(params)}
+
+    return work as T
+  }
+
+  function Chat() {
+    return useWeixinWork({gateway: null, requestOwner, sessionId: 'native-session', ownerConnectionId: 'scope'}).status
+  }
+
+  const screen = render(<Chat />)
+
+  await screen.findByText('Meet at 14:00?')
+  expect(screen.getByText('WeChat recipient: Fixture peer')).toBeTruthy()
+  expect(approval).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', {name: 'Approve this message'}))
+  await screen.findByText('Approved for delivery')
+  expect(approval).toHaveBeenCalledOnce()
+  expect(approval).toHaveBeenCalledWith({...ref, proposal: {round: 1, peer_name: 'Fixture peer', text: 'Meet at 14:00?'}})
+  screen.unmount()
 })

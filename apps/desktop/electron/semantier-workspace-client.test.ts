@@ -343,3 +343,18 @@ it('retains scoped WeChat work identity and reads its owner QR', async () => {
   await expect(client.weixinWorkQr(scope, 'conversation', '../other')).rejects.toThrow('Invalid')
   expect(transport).toHaveBeenCalledTimes(5)
 })
+
+it('posts only the exact retained WeChat proposal for approval', async () => {
+  const scope = {userId: 'user', workspaceId: 'workspace', organizationId: 'org'}
+  const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json({state: 'approved'}))
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+  const draft = {round: 1, peer_name: 'Fixture peer', text: 'Exact proposal'}
+
+  await client.approveWeixinText(scope, 'conversation', 'turn', draft)
+  expect(transport).toHaveBeenCalledTimes(1)
+  const [url, options] = transport.mock.calls[0]
+
+  expect(url).toBe('https://cloud.example/api/conversations/conversation/turns/turn/weixin-text-approval')
+  expect(JSON.parse(String(options?.body))).toEqual(draft)
+  expect(options?.headers).toMatchObject({'X-Semantier-CSRF': '1', 'X-Semantier-Workspace-Id': 'workspace'})
+})

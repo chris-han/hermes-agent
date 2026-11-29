@@ -35,12 +35,21 @@ export interface WorkspaceWeixinAssignment {
   bindingId: string
 }
 
+export interface WorkspaceWeixinDraft {
+  round: number
+  peer_name: string
+  text: string
+  approved: boolean
+}
+
 export interface WorkspaceWeixinWork {
   conversationId: string
   turnId: string
   workId: string
   state: string
   awaitingScan: boolean
+  drafts?: WorkspaceWeixinDraft[]
+  resultText?: string
 }
 
 function weixinWorkPath(conversationId: string, turnId?: string): string {
@@ -54,7 +63,8 @@ function weixinWorkPath(conversationId: string, turnId?: string): string {
 
 function readWeixinWork(value: {
   id?: string
-  turns?: Array<{ id?: string; work_id?: string; connector?: string; state?: string; weixin_login?: string }>
+  turns?: Array<{ id?: string; work_id?: string; connector?: string; state?: string; weixin_login?: string; weixin_text_drafts?: WorkspaceWeixinDraft[] }>
+  messages?: Array<{ turn_id?: string; role?: string; content?: string }>
 }, conversationId: string, turnId: string): WorkspaceWeixinWork {
   const turn = value?.id === conversationId && Array.isArray(value.turns)
     ? value.turns.find(item => item?.id === turnId) : undefined
@@ -63,8 +73,16 @@ function readWeixinWork(value: {
     throw new Error('The retained WeChat task is unavailable.')
   }
 
+  const drafts = Array.isArray(turn.weixin_text_drafts) ? turn.weixin_text_drafts.filter(draft =>
+    draft && Number.isInteger(draft.round) && draft.round >= 1 && draft.round <= 32 &&
+      typeof draft.peer_name === 'string' && typeof draft.text === 'string' && typeof draft.approved === 'boolean') : []
+
+  const result = turn.state === 'completed' && Array.isArray(value.messages)
+    ? value.messages.find(message => message?.turn_id === turnId && message.role === 'assistant') : null
+
   return {conversationId, turnId, workId: turn.work_id, state: turn.state,
-    awaitingScan: turn.weixin_login === 'pending'}
+    awaitingScan: turn.weixin_login === 'pending', ...(drafts.length ? {drafts} : {}),
+    ...(typeof result?.content === 'string' ? {resultText: result.content} : {})}
 }
 
 export interface PersistentFollowup {
@@ -595,6 +613,19 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       const result = await (await request(weixinWorkPath(conversationId), undefined, 'GET', undefined, scope)).json()
 
       return readWeixinWork(result, conversationId, turnId)
+    },
+    async approveWeixinText(scope: WorkspaceScope, conversationId: string, turnId: string,
+      proposal: Omit<WorkspaceWeixinDraft, 'approved'>): Promise<void> {
+      if (!Number.isInteger(proposal?.round) || proposal.round < 1 || proposal.round > 32 ||
+          typeof proposal.peer_name !== 'string' || !proposal.peer_name.trim() || proposal.peer_name.length > 200 ||
+          typeof proposal.text !== 'string' || !proposal.text.trim() || Buffer.byteLength(proposal.text) > 4096) {
+        throw new Error('An exact WeChat proposal is required.')
+      }
+
+      const {round, peer_name, text} = proposal
+
+      await request(weixinWorkPath(conversationId, turnId) + '/weixin-text-approval',
+        {round, peer_name, text}, 'POST', undefined, scope)
     },
     async weixinWorkQr(scope: WorkspaceScope, conversationId: string, turnId: string): Promise<string | null> {
       const response = await request(weixinWorkPath(conversationId, turnId) + '/weixin-qr',

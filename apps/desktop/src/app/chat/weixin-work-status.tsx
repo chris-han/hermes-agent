@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 
 import type { HermesGateway } from '@/api/client'
+import { Button } from '@/components/ui/button'
 
-import type { WorkspaceWeixinWork } from '../../../electron/semantier-workspace-client'
+import type { WorkspaceWeixinDraft, WorkspaceWeixinWork } from '../../../electron/semantier-workspace-client'
 
 type RequestOwner = <T>(method: string, params?: Record<string, unknown>) => Promise<T>
 type WorkRef = { conversation_id: string; turn_id: string }
@@ -143,14 +144,55 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
     }
   }
 
+  const [approval, setApproval] = useState<{key: string; turnId: string; round: number; state: 'pending' | 'accepted' | 'unconfirmed'} | null>(null)
+  const approving = useRef(false)
+
+  async function approve(draft: WorkspaceWeixinDraft) {
+    const request = requester.current
+    const ref = tracked?.key === key ? tracked.ref : null
+
+    if (!request || !ref || approving.current || draft.approved) { return }
+    const {round, peer_name, text} = draft
+
+    approving.current = true
+    setApproval({key, turnId: ref.turn_id, round, state: 'pending'})
+
+    try {
+      await request('weixin.work.approveText', {...ref, proposal: {round, peer_name, text}})
+
+      if (activeKey.current === key) { setApproval({key, turnId: ref.turn_id, round, state: 'accepted'}) }
+    } catch {
+      if (activeKey.current === key) { setApproval({key, turnId: ref.turn_id, round, state: 'unconfirmed'}) }
+    } finally {
+      approving.current = false
+    }
+  }
+
   const work = current?.key === key ? current.work : null
   const qr = current?.key === key ? current.qr : null
   const message = notice?.key === key ? notice.text : null
 
   const status = message || work ? (
-    <section aria-live="polite" className="absolute bottom-[calc(var(--composer-measured-height)+0.75rem)] left-1/2 z-20 w-max max-w-[90%] -translate-x-1/2 rounded-xl bg-background p-3 text-sm shadow-md">
+    <section aria-live="polite" className="absolute bottom-[calc(var(--composer-measured-height)+0.75rem)] left-1/2 z-20 w-max max-w-[90%] -translate-x-1/2 rounded-xl bg-background p-3 text-sm shadow-md max-h-[65%] overflow-auto">
       {message || (qr ? 'Scan with WeChat to continue this task.' : `WeChat task · ${work?.state.replaceAll('_', ' ')}`)}
       {qr && <img alt="WeChat login QR code" className="mx-auto mt-2 size-40" src={qr} />}
+      {work?.drafts?.map(draft => {
+        const outcome = approval?.key === key && approval.turnId === work.turnId && approval.round === draft.round ? approval.state : null
+
+        return (
+          <div className="mt-3 max-w-md space-y-2" key={draft.round}>
+            <p className="font-medium">WeChat recipient: {draft.peer_name}</p>
+            <p className="break-words whitespace-pre-wrap">{draft.text}</p>
+            {draft.approved || outcome === 'accepted' ? <p>Approved for delivery</p> : (
+              <Button disabled={outcome === 'pending' || outcome === 'unconfirmed'} onClick={() => { void approve(draft) }} size="sm" type="button">
+                Approve this message
+              </Button>
+            )}
+            {outcome === 'unconfirmed' && !draft.approved && <p>Approval is unconfirmed. Wingman is checking the task status.</p>}
+          </div>
+        )
+      })}
+      {work?.resultText && <p className="mt-2 max-w-md whitespace-pre-wrap">{work.resultText}</p>}
     </section>
   ) : null
 
