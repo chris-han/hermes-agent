@@ -1634,7 +1634,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
         <DialogPrimitive.Title className="sr-only">{t.commandCenter.paletteTitle}</DialogPrimitive.Title>
         <Command className="bg-transparent" loop shouldFilter={false}>
           <HighlightWatcher onValue={handleHighlight} />
-          {activePage && (
+          {activePage && page !== 'settings' && (
             <button
               className="flex w-full items-center gap-1.5 border-b border-border px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
               onClick={goBack}
