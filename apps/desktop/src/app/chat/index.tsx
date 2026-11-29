@@ -267,9 +267,8 @@ export function ChatRuntimeBoundary({
     ? getSessionOwnerHint(storedId, connectionId ? { connectionId, profile: activeProfile } : undefined)
     : undefined
 
-  const hostedOwner = storedId && connection?.transport === 'semantier-workspace-http'
-    ? getSessionOwnerHint(storedId)
-    : undefined
+  const hostedOwner =
+    storedId && connection?.transport === 'semantier-workspace-http' ? getSessionOwnerHint(storedId) : undefined
 
   const composerOwner = ownerRoute ?? (hostedOwner?.connectionId === connectionId ? hostedOwner : undefined)
   const composerConnection = composerOwner?.connectionId

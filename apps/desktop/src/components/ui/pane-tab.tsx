@@ -312,7 +312,14 @@ export interface PaneStripTool {
  * Pointerdown is claimed here so a click can never also activate or drag the
  * zone behind the strip.
  */
-export function PaneStripGlyph({ active, disabled, expanded, icon, label, onSelect }: Omit<PaneStripTool, 'id'> & { expanded?: boolean }) {
+export function PaneStripGlyph({
+  active,
+  disabled,
+  expanded,
+  icon,
+  label,
+  onSelect
+}: Omit<PaneStripTool, 'id'> & { expanded?: boolean }) {
   return (
     <Tip label={label} placement="toolbar">
       <Button
@@ -337,7 +344,12 @@ export function PaneStripGlyph({ active, disabled, expanded, icon, label, onSele
 }
 
 /** Shared 24px retreat action for native pane content. */
-export function PaneRetreatButton({ controls, expanded, label, onSelect }: {
+export function PaneRetreatButton({
+  controls,
+  expanded,
+  label,
+  onSelect
+}: {
   controls?: string
   expanded?: boolean
   label: string

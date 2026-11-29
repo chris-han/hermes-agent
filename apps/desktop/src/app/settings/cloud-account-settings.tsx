@@ -3,7 +3,10 @@ import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
-import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin, workspaceAccountScope } from '@/lib/semantier-workspace-connection'
+import {
+  DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin,
+  workspaceAccountScope
+} from '@/lib/semantier-workspace-connection'
 
 import type { WorkspaceIdentity, WorkspaceScope } from '../../../electron/semantier-workspace-client'
 
@@ -38,7 +41,9 @@ export function CloudAccountSettings() {
     }
 
     const unsubscribe = api?.onIdentityChanged?.(changedOrigin => {
-      if (changedOrigin === origin) {void refresh()}
+      if (changedOrigin === origin) {
+        void refresh()
+      }
     })
 
     void refresh()
@@ -58,9 +63,15 @@ export function CloudAccountSettings() {
       ) : identity === undefined ? (
         <p role="status">{t.common.loading}</p>
       ) : (
-        <p role={failed ? 'alert' : undefined}>{failed
-          ? zh ? '暂时无法读取 Cloud 账号。' : 'Could not load the Cloud account.'
-          : zh ? '请先从侧栏登录 Semantier Cloud。' : 'Sign in to Semantier Cloud from the sidebar.'}</p>
+        <p role={failed ? 'alert' : undefined}>
+          {failed
+            ? zh
+              ? '暂时无法读取 Cloud 账号。'
+              : 'Could not load the Cloud account.'
+            : zh
+              ? '请先从侧栏登录 Semantier Cloud。'
+              : 'Sign in to Semantier Cloud from the sidebar.'}
+        </p>
       )}
     </SettingsContent>
   )
@@ -77,7 +88,9 @@ function DisplayNameForm({ scope, initialName }: { scope: WorkspaceScope; initia
   const save = async () => {
     const api = window.hermesDesktop.workspace
 
-    if (busy || !api || !name.trim() || name.trim() === savedName) {return}
+    if (busy || !api || !name.trim() || name.trim() === savedName) {
+      return
+    }
     setState('saving')
 
     try {
@@ -93,16 +106,39 @@ function DisplayNameForm({ scope, initialName }: { scope: WorkspaceScope; initia
   }
 
   return (
-    <form className="grid max-w-md gap-3" onSubmit={event => {event.preventDefault(); void save()}}>
+    <form
+      className="grid max-w-md gap-3"
+      onSubmit={event => {
+        event.preventDefault()
+        void save()
+      }}
+    >
       <label className="grid gap-1 text-sm">
         {zh ? '显示名称' : 'Display name'}
-        <Input disabled={busy} maxLength={120} onChange={event => {setName(event.target.value); setState('idle')}} required value={name} />
+        <Input
+          disabled={busy}
+          maxLength={120}
+          onChange={event => {
+            setName(event.target.value)
+            setState('idle')
+          }}
+          required
+          value={name}
+        />
       </label>
       <Button className="justify-self-start" disabled={busy || !name.trim() || name.trim() === savedName} type="submit">
-        {busy ? zh ? '保存中…' : 'Saving…' : zh ? '保存' : 'Save'}
+        {busy ? (zh ? '保存中…' : 'Saving…') : zh ? '保存' : 'Save'}
       </Button>
-      {state === 'saved' && <p className="text-sm" role="status">{zh ? '显示名称已保存。' : 'Display name saved.'}</p>}
-      {state === 'failed' && <p className="text-sm text-destructive" role="alert">{zh ? '无法保存显示名称，请重试。' : 'Could not save your display name. Try again.'}</p>}
+      {state === 'saved' && (
+        <p className="text-sm" role="status">
+          {zh ? '显示名称已保存。' : 'Display name saved.'}
+        </p>
+      )}
+      {state === 'failed' && (
+        <p className="text-sm text-destructive" role="alert">
+          {zh ? '无法保存显示名称，请重试。' : 'Could not save your display name. Try again.'}
+        </p>
+      )}
     </form>
   )
 }

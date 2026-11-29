@@ -98,7 +98,12 @@ function SelectLabel({ className, ...props }: React.ComponentProps<typeof Select
   return <SelectPrimitive.Label className={cn(menuLabelClass, className)} data-slot="select-label" {...props} />
 }
 
-function SelectItem({ className, children, indicator, ...props }: React.ComponentProps<typeof SelectPrimitive.Item> & { indicator?: React.ReactNode }) {
+function SelectItem({
+  className,
+  children,
+  indicator,
+  ...props
+}: React.ComponentProps<typeof SelectPrimitive.Item> & { indicator?: React.ReactNode }) {
   return (
     <SelectPrimitive.Item
       className={cn(
@@ -110,7 +115,10 @@ function SelectItem({ className, children, indicator, ...props }: React.Componen
       data-slot="select-item"
       {...props}
     >
-      <span className="absolute right-2 flex size-3.5 items-center justify-center text-foreground" data-slot="select-indicator">
+      <span
+        className="absolute right-2 flex size-3.5 items-center justify-center text-foreground"
+        data-slot="select-indicator"
+      >
         <SelectPrimitive.ItemIndicator>
           {indicator ?? <Codicon name="check" size="0.75rem" />}
         </SelectPrimitive.ItemIndicator>

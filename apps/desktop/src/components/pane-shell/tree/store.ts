@@ -76,8 +76,9 @@ export function defaultAsimovWorkGroup(tree: LayoutNode) {
 }
 
 export function isDefaultAsimovWorkGroup(candidate: { id: string; panes: readonly string[] } | null) {
-  return Boolean(candidate?.id === 'grp-files' && candidate.panes.includes('review') &&
-    !candidate.panes.includes('workspace'))
+  return Boolean(
+    candidate?.id === 'grp-files' && candidate.panes.includes('review') && !candidate.panes.includes('workspace')
+  )
 }
 
 export function isAsimovWorkTool(id: string): id is (typeof ASIMOV_WORK_TOOLS)[number] {
@@ -1328,9 +1329,8 @@ export function revealTreePane(paneId: string) {
     const workGroup = paneId === 'terminal' || paneId === 'inspector' ? defaultAsimovWorkGroup(currentTree) : null
 
     if (workGroup) {
-      const before = $activePresetId.get() === 'custom'
-        ? undefined
-        : workGroup.panes.find(id => id.startsWith('preview-tile:url:'))
+      const before =
+        $activePresetId.get() === 'custom' ? undefined : workGroup.panes.find(id => id.startsWith('preview-tile:url:'))
 
       if (paneId === 'inspector') {
         // On first insertion the pane has no visibility owner to drive unhide.
@@ -1670,8 +1670,12 @@ export function adoptContributedPanes(): void {
 
   const missing = panes.filter(
     c =>
-      c.id !== 'inspector' && !(workGroup && c.id === 'terminal') &&
-      !inTree.has(c.id) && !dismissed.has(c.id) && !isTreePaneParked(c.id) && placementOf(c.id) !== FLOATING_PLACEMENT
+      c.id !== 'inspector' &&
+      !(workGroup && c.id === 'terminal') &&
+      !inTree.has(c.id) &&
+      !dismissed.has(c.id) &&
+      !isTreePaneParked(c.id) &&
+      placementOf(c.id) !== FLOATING_PLACEMENT
   )
 
   if (missing.length === 0) {
@@ -1776,7 +1780,9 @@ export function constrainAsimovLayout() {
     return
   }
 
-  const legacyDefault = $activePresetId.get() === 'default' && Boolean(findGroup(tree, 'grp-terminal')) &&
+  const legacyDefault =
+    $activePresetId.get() === 'default' &&
+    Boolean(findGroup(tree, 'grp-terminal')) &&
     Boolean(findGroup(tree, 'grp-review'))
 
   if ((!asimovDefaultInitialized || legacyDefault) && asimovDefaultTree) {
@@ -2102,7 +2108,6 @@ export function setPaneCollapsed(paneId: string, collapsed: boolean) {
       }
 
       setTreePaneHidden(paneId, true)
-
     } else {
       revealTreePane(paneId)
     }
@@ -2162,7 +2167,11 @@ export function restoreTreePane(paneId: string) {
 export function isPaneVisible(paneId: string): boolean {
   const side = usesAsimovPaneLayout() ? asimovPaneSide(paneId) : null
 
-  if ((side && $collapsedTreeSides.get().has(side)) || $dismissedPanes.get().has(paneId) || $hiddenTreePanes.get().has(paneId)) {
+  if (
+    (side && $collapsedTreeSides.get().has(side)) ||
+    $dismissedPanes.get().has(paneId) ||
+    $hiddenTreePanes.get().has(paneId)
+  ) {
     return false
   }
 
