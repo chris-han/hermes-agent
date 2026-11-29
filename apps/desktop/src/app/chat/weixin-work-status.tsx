@@ -10,7 +10,20 @@ type WorkRef = { conversation_id: string; turn_id: string }
 const terminal = new Set(['completed', 'cancelled', 'failed', 'uncertain'])
 
 export function weixinInstruction(text: string): string | null {
-  return /^\s*@wingman\s+(?:wechat|weixin|微信)(?=\s|[:：]|$)\s*[:：]?\s*(.*)$/is.exec(text)?.[1].trim() ?? null
+  const assignment = /^\s*@wingman\s+(.*)$/is.exec(text)?.[1].trim()
+
+  if (!assignment) { return null }
+
+  const explicitChannel = /^(?:wechat|weixin|微信)(?=\s|[:：]|$)\s*[:：]?\s*(.*)$/is.exec(assignment)
+
+  if (explicitChannel) { return explicitChannel[1].trim() }
+
+  if (/^(?:(?:请\s*)?(?:帮我|替我|给我)\s*|请\s*)?(?:从|通过|在|用)\s*微信/u.test(assignment) ||
+      /\b(?:via|over|on|through)\s+(?:wechat|weixin)\b/i.test(assignment)) {
+    return assignment
+  }
+
+  return null
 }
 
 function retainedRef(key: string): WorkRef | null {

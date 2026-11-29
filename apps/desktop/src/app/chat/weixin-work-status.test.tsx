@@ -4,11 +4,18 @@ import { expect, it, vi } from 'vitest'
 
 import { useWeixinWork, weixinInstruction } from './weixin-work-status'
 
+const tender = '给我从微信约 Amy Q 今天下午两点在天阳光集采平台招采室，进行项目投标。'
+
 it('routes only an explicit Wingman WeChat instruction', () => {
   expect(weixinInstruction('Check WeChat')).toBeNull()
   expect(weixinInstruction('@wingman check the tender')).toBeNull()
   expect(weixinInstruction('@Wingman WeChat: Check the reply')).toBe('Check the reply')
   expect(weixinInstruction('@wingman 微信：确认时间')).toBe('确认时间')
+  expect(weixinInstruction('@wingman ' + tender)).toBe(tender)
+  expect(weixinInstruction('@wingman Ask Bowen via WeChat to confirm the time'))
+    .toBe('Ask Bowen via WeChat to confirm the time')
+  expect(weixinInstruction('@wingman summarize the WeChat announcement')).toBeNull()
+  expect(weixinInstruction(tender)).toBeNull()
 })
 
 it('uses one task identity and recovers only that task QR after reopening', async () => {
@@ -35,14 +42,14 @@ it('uses one task identity and recovers only that task QR after reopening', asyn
 
   expect(first.result.current.submit('ordinary chat')).toBeNull()
   await act(async () => {
-    expect(await first.result.current.submit('@wingman WeChat: Check the reply', {submission_id: 'turn'})).toBe(true)
+    expect(await first.result.current.submit('@wingman ' + tender, {submission_id: 'turn'})).toBe(true)
   })
   await waitFor(() => expect(qr).toHaveBeenCalled())
   const task = create.mock.calls[0][0]
 
-  expect(task).toMatchObject({turn_id: 'turn', session_id: 'native-session', text: 'Check the reply'})
+  expect(task).toMatchObject({turn_id: 'turn', session_id: 'native-session', text: tender})
   await act(async () => {
-    expect(await first.result.current.submit('@wingman WeChat: Check the reply')).toBe(false)
+    expect(await first.result.current.submit('@wingman ' + tender)).toBe(false)
   })
   first.unmount()
 
