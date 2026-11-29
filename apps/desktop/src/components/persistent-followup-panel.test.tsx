@@ -74,7 +74,7 @@ it('keeps capability visible when the separate work read is denied', async () =>
   expect(toggle.hasAttribute('disabled')).toBe(false)
 })
 
-it('shows explicit scheduled Winman arming and readback commands in the ready panel', async () => {
+it('shows explicit scheduled Wingman arming and readback commands in the ready panel', async () => {
   const api = workspaceApi()
   api.winmanCapability.mockResolvedValue({ desired: { enabled: true, revision: 1 }, execution: 'ready' })
   api.persistentFollowups.mockResolvedValue({ items: [] })

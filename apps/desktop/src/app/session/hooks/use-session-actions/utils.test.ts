@@ -2504,7 +2504,7 @@ describe('applyStoredSessionPreviewRuntimeInfo does not persist the preview', ()
 
 it('compares Bot author values so attribution changes repaint without idle churn', () => {
   const base = msg('1', 'assistant', 'Reminder')
-  const authored = { ...base, botAuthor: { botId: 'bot_a', displayName: 'Winman' } }
+  const authored = { ...base, botAuthor: { botId: 'bot_a', displayName: 'Wingman' } }
   expect(chatMessagesEquivalent(base, authored)).toBe(false)
   expect(chatMessagesEquivalent(authored, { ...authored, botAuthor: { ...authored.botAuthor } })).toBe(true)
   expect(chatMessagesEquivalent(authored, { ...authored, botAuthor: { ...authored.botAuthor, displayName: 'Custom name' } })).toBe(false)

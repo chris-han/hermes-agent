@@ -55,7 +55,7 @@ it('requires the actual completed SSE terminal and rejects failed or uncertain o
   await expect(requireWorkspaceCompletion(new Response('event: delta\ndata: {"text":"unfinished"}\n\n'))).rejects.toThrow('uncertain')
 })
 
-it('projects only the server-selected Native Winman profile and canonical chat', async () => {
+it('projects only the server-selected Native Wingman profile and canonical chat', async () => {
   const profile = { name: 'winman-server', path: 'profile-server', display_name: 'Custom Wing',
     canonical_session: { id: 'canonical-server', resolved_id: 'canonical-server' } }
 
@@ -188,7 +188,7 @@ it('cancels only a retained Native admission and validates the returned receipt'
 })
 
 
-it.each([404, 503])('keeps authenticated Main available when optional Native Winman returns %s', async status => {
+it.each([404, 503])('keeps authenticated Main available when optional Native Wingman returns %s', async status => {
   const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response('', { status }))
   const client = createSemantierWorkspaceClient('https://cloud.example', transport)
   await expect(workspaceDesktopRead(client, '/api/profiles')).resolves.toEqual({ profiles: [], unavailable: true })

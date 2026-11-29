@@ -68,7 +68,7 @@ it('uses scoped Billing for inference readiness and signed Identity for ping', a
   gateway.close()
 })
 
-it('reads the Native Winman roster through the explicit account-scoped HTTP owner', async () => {
+it('reads the Native Wingman roster through the explicit account-scoped HTTP owner', async () => {
   const roster = { profiles: [{ name: 'winman-a', runtime_bot_id: 'bot-a',
     canonical_session: { id: 'canonical-a' } }], bot_mode_protocol: true }
 
