@@ -42,10 +42,11 @@ export type WorkspaceWeixinApproval = WorkspaceWeixinTarget & (
 type WeixinCounterproposalReview = { original_text: string; peer_text: string }
 export type WorkspaceWeixinDraft = WorkspaceWeixinApproval & {
   approved: boolean
+  expired?: boolean
   counterproposal_review?: WeixinCounterproposalReview
 }
 type RawWeixinTextDraft = WorkspaceWeixinTarget & {
-  text: string; approved: boolean; counterproposal_review?: WeixinCounterproposalReview
+  text: string; approved: boolean; expired?: boolean; counterproposal_review?: WeixinCounterproposalReview
 }
 type RawWeixinFileDraft = WorkspaceWeixinTarget & { path: string; sha256: string; approved: boolean }
 
@@ -101,6 +102,7 @@ function readWeixinWork(value: {
         && review.original_text.length <= 4096 && review.peer_text.length <= 4096 ? review : null
 
       drafts.push({round, peer_name, text, approved, kind: 'text',
+        ...(draft.expired === true ? {expired: true} : {}),
         ...(authorizedReview ? {counterproposal_review: authorizedReview} : {})})
     }
   }

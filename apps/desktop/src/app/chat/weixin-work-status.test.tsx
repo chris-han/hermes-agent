@@ -74,6 +74,7 @@ it('shows the exact proposal and waits for owner approval before posting it', as
       {kind: 'text', round: 1, peer_name: 'Fixture peer', text: 'Meet at 14:00?', approved: false,
         counterproposal_review: {original_text: 'Meet at 13:00?', peer_text: 'Can we meet an hour later?'}},
       {kind: 'file', round: 1, peer_name: 'Fixture peer', path: 'published/agenda.docx', sha256: 'a'.repeat(64), approved: false},
+      {kind: 'text', round: 2, peer_name: 'Fixture peer', text: 'Meet at 15:00?', approved: false, expired: true},
     ]}
 
   const requestOwner = async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
@@ -91,7 +92,8 @@ it('shows the exact proposal and waits for owner approval before posting it', as
   await screen.findByText('Meet at 14:00?')
   expect(screen.getByText('Meet at 13:00?')).toBeTruthy()
   expect(screen.getByText('Can we meet an hour later?')).toBeTruthy()
-  expect(screen.getAllByText('WeChat recipient: Fixture peer')).toHaveLength(2)
+  expect(screen.getAllByText('WeChat recipient: Fixture peer')).toHaveLength(3)
+  expect(screen.getByText('The proposed start time has passed. This confirmation can no longer be approved.')).toBeTruthy()
   expect(approval).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', {name: 'Approve this message'}))
   await screen.findByText('Approved for delivery')

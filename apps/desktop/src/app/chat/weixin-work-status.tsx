@@ -164,8 +164,8 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
     const request = requester.current
     const ref = tracked?.key === key ? tracked.ref : null
 
-    if (!request || !ref || approving.current || draft.approved) { return }
-    const {approved: _approved, counterproposal_review: _review, ...proposal} = draft
+    if (!request || !ref || approving.current || draft.approved || draft.expired) { return }
+    const {approved: _approved, expired: _expired, counterproposal_review: _review, ...proposal} = draft
     const approvalKey = JSON.stringify([key, ref.turn_id, draft.kind, draft.round])
 
     approving.current = true
@@ -244,12 +244,13 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
               <p className="break-words whitespace-pre-wrap">{draft.kind === 'file' ? draft.path : draft.text}</p>
             )}
             {draft.kind === 'file' && <p className="text-xs">SHA-256 <code className="break-all">{draft.sha256}</code></p>}
-            {draft.approved || outcome === 'accepted' ? <p>Approved for delivery</p> : (
+            {draft.expired ? <p>The proposed start time has passed. This confirmation can no longer be approved.</p> :
+              draft.approved || outcome === 'accepted' ? <p>Approved for delivery</p> : (
               <Button disabled={outcome === 'pending' || outcome === 'unconfirmed'} onClick={() => { void approve(draft) }} size="sm" type="button">
                 {draft.kind === "file" ? "Approve this file" : "Approve this message"}
               </Button>
             )}
-            {outcome === 'unconfirmed' && !draft.approved && <p>Approval is unconfirmed. Wingman is checking the task status.</p>}
+            {outcome === 'unconfirmed' && !draft.approved && !draft.expired && <p>Approval is unconfirmed. Wingman is checking the task status.</p>}
           </div>
         )
       })}
