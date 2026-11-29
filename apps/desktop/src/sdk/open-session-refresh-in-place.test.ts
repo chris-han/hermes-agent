@@ -36,6 +36,7 @@ vi.mock('@/components/pane-shell/tree/store', async () => {
     $collapsedTreeSides: atom(new Set()),
     $hiddenTreePanes: atom(new Set()),
     $layoutTree: atom(null),
+    $narrowPaneReveal: atom(null),
     $narrowViewport: atom(false)
   }
 })
@@ -227,7 +228,7 @@ describe('host.openSession refreshInPlace — background re-resume never navigat
   })
 })
 
-describe('explicit Workspace Winman open retains the focused Main on the server', () => {
+describe('explicit Workspace Wingman open retains the focused Main on the server', () => {
   it.each([false,true])('binds only a foreground open (background=%s)', async background => {
     const { $connection, getSessionOwnerHints }=await import('@/store/session')
     const { requestGatewayForAgent, retainGatewayForAgent, openGatewayForAgent }=await import('@/store/gateway')
