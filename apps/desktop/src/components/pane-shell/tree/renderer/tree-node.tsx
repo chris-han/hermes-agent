@@ -34,7 +34,15 @@ export function TreeNode({
   rightEdge?: boolean
 }) {
   return node.type === 'split' ? (
-    <TreeSplit collapsedSessions={collapsedSessions} leftEdge={leftEdge} node={node} rightEdge={rightEdge} root={root} rootRow={rootRow} topEdge={topEdge} />
+    <TreeSplit
+      collapsedSessions={collapsedSessions}
+      leftEdge={leftEdge}
+      node={node}
+      rightEdge={rightEdge}
+      root={root}
+      rootRow={rootRow}
+      topEdge={topEdge}
+    />
   ) : (
     <TreeGroup
       collapsedSessions={collapsedSessions}

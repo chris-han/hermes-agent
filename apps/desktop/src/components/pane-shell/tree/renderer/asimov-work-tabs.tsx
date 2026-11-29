@@ -16,14 +16,17 @@ export function AsimovWorkMenu({ panes }: { panes: readonly string[] }) {
     <div className="shrink-0 self-center [-webkit-app-region:no-drag]" onPointerDown={event => event.stopPropagation()}>
       <AsimovIconMenu align="start" compact icon={<Codicon name="menu" size="0.875rem" />} label="Contextual tools">
         {ASIMOV_WORK_TOOLS.map(id => (
-          <DropdownMenuItem key={id} onSelect={() => {
-            if (id === 'terminal') {
-              revealTerminalPane()
-            } else {
-              restoreTreePane(id)
-              revealAsimovPaneOnNarrow(id)
-            }
-          }}>
+          <DropdownMenuItem
+            key={id}
+            onSelect={() => {
+              if (id === 'terminal') {
+                revealTerminalPane()
+              } else {
+                restoreTreePane(id)
+                revealAsimovPaneOnNarrow(id)
+              }
+            }}
+          >
             {labels[id]}
           </DropdownMenuItem>
         ))}

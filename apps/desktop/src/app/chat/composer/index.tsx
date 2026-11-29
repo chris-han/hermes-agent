@@ -167,9 +167,13 @@ export function ChatBar({
   const registry = useStore($connectionsRegistry)
 
   // An in-place Bot Chat can retain Main as the active gateway and profile.
-  const hostedBot = Boolean(scope.profile && scope.profile !== 'default' && registry?.connections.some(
-    connection => connection.id === scope.connectionId && connection.transport === 'semantier-workspace-http'
-  ))
+  const hostedBot = Boolean(
+    scope.profile &&
+    scope.profile !== 'default' &&
+    registry?.connections.some(
+      connection => connection.id === scope.connectionId && connection.transport === 'semantier-workspace-http'
+    )
+  )
 
   const attachments = useStore(scope.attachments.$attachments)
   const compacting = useStore(useMemo(() => sessionCompacting(sessionId ?? null), [sessionId]))

@@ -8,10 +8,7 @@ import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin } from '@/lib/semantier-wo
 
 import type { DesktopWorkspaceApi } from '../../../../electron/semantier-workspace-ipc'
 
-export function CloudAccountDialog({ api, onClose }: {
-  api: DesktopWorkspaceApi
-  onClose: () => void
-}) {
+export function CloudAccountDialog({ api, onClose }: { api: DesktopWorkspaceApi; onClose: () => void }) {
   const [login, setLogin] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
@@ -26,7 +23,9 @@ export function CloudAccountDialog({ api, onClose }: {
   const [scanned, setScanned] = useState(false)
 
   useEffect(() => {
-    if (!qr) {return}
+    if (!qr) {
+      return
+    }
 
     let cancelled = false
     let timer: ReturnType<typeof setTimeout>
@@ -35,7 +34,9 @@ export function CloudAccountDialog({ api, onClose }: {
       try {
         const status = await api.weixinStatus(origin, qr.state)
 
-        if (cancelled) {return}
+        if (cancelled) {
+          return
+        }
 
         if (status.status === 'confirmed') {
           onClose()
@@ -43,7 +44,10 @@ export function CloudAccountDialog({ api, onClose }: {
           return
         }
 
-        if (status.resolution && (status.status === 'existing_account_choice_required' || status.status === 'orphan_recovery_choice_required')) {
+        if (
+          status.resolution &&
+          (status.status === 'existing_account_choice_required' || status.status === 'orphan_recovery_choice_required')
+        ) {
           setResolution({
             handle: status.resolution,
             action: status.status === 'existing_account_choice_required' ? 'switch_existing' : 'create_new_and_rebind'
@@ -63,76 +67,145 @@ export function CloudAccountDialog({ api, onClose }: {
         setScanned(status.status === 'scaned')
         timer = setTimeout(poll, 1000)
       } catch {
-        if (!cancelled) {setQr(undefined); setError('Weixin sign-in status is unavailable.')}
+        if (!cancelled) {
+          setQr(undefined)
+          setError('Weixin sign-in status is unavailable.')
+        }
       }
     }
 
     timer = setTimeout(poll, 1000)
 
-    return () => {cancelled = true; clearTimeout(timer)}
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
   }, [api, onClose, qr])
 
   const run = async (action: () => Promise<void>, failure: string) => {
     setBusy(true)
     setError('')
 
-    try {await action()} catch {setError(failure)} finally {setBusy(false)}
+    try {
+      await action()
+    } catch {
+      setError(failure)
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
-    <Dialog onOpenChange={open => {if (!open && !busy) {onClose()}}} open>
+    <Dialog
+      onOpenChange={open => {
+        if (!open && !busy) {
+          onClose()
+        }
+      }}
+      open
+    >
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Sign in to Semantier Cloud</DialogTitle>
           <DialogDescription>Use Weixin or your Cloud password.</DialogDescription>
         </DialogHeader>
-        <form className="grid gap-3" onSubmit={event => {
-          event.preventDefault()
+        <form
+          className="grid gap-3"
+          onSubmit={event => {
+            event.preventDefault()
 
-          if (busy) {return}
-          void run(async () => {
-            setQr(undefined)
-            setResolution(undefined)
-            const signed = await api.passwordLogin(origin, login, password)
+            if (busy) {
+              return
+            }
+            void run(async () => {
+              setQr(undefined)
+              setResolution(undefined)
+              const signed = await api.passwordLogin(origin, login, password)
 
-            if (!signed.authenticated) {throw new Error('Sign-in was not confirmed')}
+              if (!signed.authenticated) {
+                throw new Error('Sign-in was not confirmed')
+              }
 
-            setPassword('')
-            onClose()
-          }, 'Could not sign in with that login and password.')
-        }}>
-          <label className="grid gap-1 text-sm">Login
-            <Input autoComplete="username" disabled={busy} onChange={event => setLogin(event.target.value)} required value={login} />
+              setPassword('')
+              onClose()
+            }, 'Could not sign in with that login and password.')
+          }}
+        >
+          <label className="grid gap-1 text-sm">
+            Login
+            <Input
+              autoComplete="username"
+              disabled={busy}
+              onChange={event => setLogin(event.target.value)}
+              required
+              value={login}
+            />
           </label>
-          <label className="grid gap-1 text-sm">Password
-            <Input autoComplete="current-password" disabled={busy} onChange={event => setPassword(event.target.value)} required type="password" value={password} />
+          <label className="grid gap-1 text-sm">
+            Password
+            <Input
+              autoComplete="current-password"
+              disabled={busy}
+              onChange={event => setPassword(event.target.value)}
+              required
+              type="password"
+              value={password}
+            />
           </label>
-          <Button disabled={busy} type="submit">Sign in with password</Button>
-        </form>
-        <Button disabled={busy || !!qr} onClick={() => void run(async () => {
-          setScanned(false)
-          setResolution(undefined)
-          const next = await api.startWeixin(origin)
-          setQr({ state: next.state, image: await toDataURL(next.scanData) })
-        }, 'Weixin sign-in is unavailable on this Cloud deployment.')} variant="outline">Sign in with Weixin</Button>
-        {qr && <div className="grid justify-items-center gap-2">
-          <img alt="Weixin sign-in QR code" className="size-40" src={qr.image} />
-          <p role="status">{scanned ? 'Confirm sign-in in Weixin.' : 'Scan the code with Weixin.'}</p>
-        </div>}
-        {resolution && <div className="grid gap-2">
-          <p>{resolution.action === 'switch_existing'
-            ? 'This Weixin account is linked to an existing Cloud account.'
-            : 'The old Cloud account is unavailable. You can create a new account and link Weixin to it.'}</p>
-          <Button disabled={busy} onClick={() => void run(async () => {
-            const signed = await api.resolveWeixin(origin, resolution.handle, resolution.action)
-
-            if (!signed.authenticated) {throw new Error('Sign-in was not confirmed')}
-            onClose()
-          }, 'Could not resolve the Weixin account link.')} variant="outline">
-            {resolution.action === 'switch_existing' ? 'Use existing account' : 'Create account and link Weixin'}
+          <Button disabled={busy} type="submit">
+            Sign in with password
           </Button>
-        </div>}
-        {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
+        </form>
+        <Button
+          disabled={busy || !!qr}
+          onClick={() =>
+            void run(async () => {
+              setScanned(false)
+              setResolution(undefined)
+              const next = await api.startWeixin(origin)
+              setQr({ state: next.state, image: await toDataURL(next.scanData) })
+            }, 'Weixin sign-in is unavailable on this Cloud deployment.')
+          }
+          variant="outline"
+        >
+          Sign in with Weixin
+        </Button>
+        {qr && (
+          <div className="grid justify-items-center gap-2">
+            <img alt="Weixin sign-in QR code" className="size-40" src={qr.image} />
+            <p role="status">{scanned ? 'Confirm sign-in in Weixin.' : 'Scan the code with Weixin.'}</p>
+          </div>
+        )}
+        {resolution && (
+          <div className="grid gap-2">
+            <p>
+              {resolution.action === 'switch_existing'
+                ? 'This Weixin account is linked to an existing Cloud account.'
+                : 'The old Cloud account is unavailable. You can create a new account and link Weixin to it.'}
+            </p>
+            <Button
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  const signed = await api.resolveWeixin(origin, resolution.handle, resolution.action)
+
+                  if (!signed.authenticated) {
+                    throw new Error('Sign-in was not confirmed')
+                  }
+                  onClose()
+                }, 'Could not resolve the Weixin account link.')
+              }
+              variant="outline"
+            >
+              {resolution.action === 'switch_existing' ? 'Use existing account' : 'Create account and link Weixin'}
+            </Button>
+          </div>
+        )}
+        {error && (
+          <p className="text-sm text-destructive" role="alert">
+            {error}
+          </p>
+        )}
       </DialogContent>
     </Dialog>
   )

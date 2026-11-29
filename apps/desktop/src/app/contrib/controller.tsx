@@ -845,10 +845,12 @@ export function ContribController() {
           // painted by <body> is the only thing between the page and the
           // vibrancy material.
           data-contrib-shell=""
-          style={{
-            '--titlebar-height': '0px',
-            paddingTop: globalHeader ? ASIMOV_TITLEBAR_CSS_HEIGHT : undefined
-          } as CSSProperties}
+          style={
+            {
+              '--titlebar-height': '0px',
+              paddingTop: globalHeader ? ASIMOV_TITLEBAR_CSS_HEIGHT : undefined
+            } as CSSProperties
+          }
         >
           <LayoutTreeRoot globalHeader={globalHeader} titlebar />
 
