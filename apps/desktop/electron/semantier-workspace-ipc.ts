@@ -46,7 +46,7 @@ export interface DesktopWorkspaceApi {
   ensureWingmanChat: (origin: string, scope: WorkspaceScope) => Promise<WorkspaceWingmanProfile>
   createWeixinWork: (origin: string, scope: WorkspaceScope, conversationId: string, turnId: string, title: string, text: string, assignment?: WorkspaceWeixinAssignment) => Promise<WorkspaceWeixinWork>
   weixinWork: (origin: string, scope: WorkspaceScope, conversationId: string, turnId: string) => Promise<WorkspaceWeixinWork>
-  resumeWeixinWork: (origin: string, scope: WorkspaceScope, conversationId: string, turnId: string) => Promise<WorkspaceWeixinWork>
+  updateWeixinWork: (origin: string, scope: WorkspaceScope, conversationId: string, turnId: string, action: 'resume' | 'cancel') => Promise<WorkspaceWeixinWork>
   approveWeixin: (origin: string, scope: WorkspaceScope, conversationId: string, turnId: string,
     proposal: WorkspaceWeixinApproval) => Promise<void>
   weixinWorkQr: (origin: string, scope: WorkspaceScope, conversationId: string, turnId: string) => Promise<string | null>
@@ -505,11 +505,11 @@ return personal}
 
     return result
   })
-  ipcMain.handle('hermes:workspace:resume-weixin-work', async (_event, origin: string, scope: WorkspaceScope,
-    conversationId: string, turnId: string) => {
+  ipcMain.handle('hermes:workspace:update-weixin-work', async (_event, origin: string, scope: WorkspaceScope,
+    conversationId: string, turnId: string, action: 'resume' | 'cancel') => {
     const { client } = workspace(origin)
     assertWorkspaceScope(await client.identity(), scope)
-    const result = await client.resumeWeixinWork(scope, conversationId, turnId)
+    const result = await client.updateWeixinWork(scope, conversationId, turnId, action)
     assertWorkspaceScope(await client.identity(), scope)
 
     return result

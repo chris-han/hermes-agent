@@ -636,8 +636,12 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
       return readWeixinWork(result, conversationId, turnId)
     },
-    async resumeWeixinWork(scope: WorkspaceScope, conversationId: string, turnId: string): Promise<WorkspaceWeixinWork> {
-      const response = await request(weixinWorkPath(conversationId, turnId) + '/weixin-resume',
+    async updateWeixinWork(scope: WorkspaceScope, conversationId: string, turnId: string,
+      action: 'resume' | 'cancel'): Promise<WorkspaceWeixinWork> {
+      if (action !== 'resume' && action !== 'cancel') { throw new Error('Invalid WeChat task action.') }
+      const suffix = action === 'resume' ? '/weixin-resume' : '/cancel'
+
+      const response = await request(weixinWorkPath(conversationId, turnId) + suffix,
         {}, 'POST', undefined, scope)
 
       return readWeixinWork(await response.json(), conversationId, turnId)

@@ -113,7 +113,7 @@ it('reconnects the original task after reopening without submitting the instruct
     request(method, params)
 
     return {conversationId: 'conversation', turnId: 'turn', workId: 'work', awaitingScan: false,
-      state: method === 'weixin.work.resume' ? 'running' : 'waiting_for_peer'} as T
+      state: method === 'weixin.work.cancel' ? 'cancelled' : method === 'weixin.work.resume' ? 'running' : 'waiting_for_peer'} as T
   }
 
   function Chat() {
@@ -124,6 +124,11 @@ it('reconnects the original task after reopening without submitting the instruct
 
   fireEvent.click(await screen.findByRole('button', {name: 'Reconnect to WeChat task'}))
   await screen.findByText('WeChat task · running')
-  expect(request.mock.calls).toEqual([['weixin.work.read', ref], ['weixin.work.resume', ref]])
+  fireEvent.click(screen.getByRole('button', {name: 'Cancel WeChat task'}))
+  await screen.findByText('WeChat task · cancelled')
+  expect(screen.queryByRole('button', {name: 'Cancel WeChat task'})).toBeNull()
+  expect(request.mock.calls).toEqual([
+    ['weixin.work.read', ref], ['weixin.work.resume', ref], ['weixin.work.cancel', ref],
+  ])
   screen.unmount()
 })
