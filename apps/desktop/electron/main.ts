@@ -17,7 +17,7 @@ import {
   routedGatewayEndpoint,
   runGatewayEnsure
 } from './local-gateway'
-import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
+import { closeGatewayTicketBridges, createGatewayTicketResolver, ticketRuntimeFor } from './local-gateway-python'
 import { looksBinary, previewFileMetadata } from './main_file_preview'
 import {ManagedDeviceEnrollment} from './managed-device-enrollment'
 import {runManagedDeviceKey} from './managed-device-key-process'
@@ -675,6 +675,7 @@ import { createStoreStrategy } from './updater/store-client'
 import { UpdateWorkGuard } from './updater/work-review'
 import { isExternalVenvHolder, isHermesOwnedVenvDaemon } from './venv-holder-select'
 import { fetchMarketplaceThemes, searchMarketplaceThemes } from './vscode-marketplace'
+import { getAgentProfileMarket, removeStagedAgentProfileArchive, stageAgentProfileArchive } from './agent-profile-marketplace'
 import { createWakeIndicatorWindowController } from './wake-indicator-window'
 import { guardedWatch } from './watch-storm-breaker'
 import { windowAcceleratorAction } from './window-accelerator'
@@ -16220,6 +16221,43 @@ ipcMain.handle('hermes:connection-config:apply', async (_event, payload) => {
 ipcMain.handle('hermes:profile:default:get', async () => desktopProfilePreferences.getDefault())
 ipcMain.handle('hermes:profile:default:set', async (_event, route) => desktopProfilePreferences.setDefault(route))
 ipcMain.handle('hermes:profile:get', async () => ({ profile: readActiveDesktopProfile() }))
+ipcMain.handle('hermes:profile-marketplace:list', async () => getAgentProfileMarket(electronNet.fetch))
+ipcMain.handle('hermes:profile-marketplace:install', async (_event, identifier: string) => {
+  const match = typeof identifier === 'string'
+    ? /^chris-han\/semantier-skills\/profiles\/([a-z0-9][a-z0-9-]*)$/.exec(identifier)
+    : null
+  if (!match) throw new Error('Invalid Agent Profile Market identifier')
+
+  const archive = await stageAgentProfileArchive(identifier, electronNet.fetch)
+  try {
+    const backend = await ensureRuntime(await resolveHermesBackend([]), () => undefined)
+    const runtime = await ticketRuntimeFor(backend)
+    const env = { ...process.env, ...runtime.env, HERMES_HOME, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
+    const script = 'import sys; from hermes_cli.profiles import import_profile; import_profile(sys.argv[1], name=sys.argv[2])'
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(runtime.command, ['-P', '-c', script, archive, match[1]], {
+        cwd: backend.root || SOURCE_REPO_ROOT,
+        env,
+        shell: false,
+        stdio: ['ignore', 'ignore', 'pipe']
+      })
+      let stderr = ''
+      child.stderr?.setEncoding('utf8')
+      child.stderr?.on('data', chunk => {
+        stderr += String(chunk)
+        if (stderr.length > 8192) stderr = stderr.slice(-8192)
+      })
+      child.once('error', reject)
+      child.once('close', code => {
+        if (code === 0) resolve()
+        else reject(new Error(stderr.trim() || `Hermes profile import exited with status ${code ?? 'unknown'}`))
+      })
+    })
+    return { name: match[1], ok: true }
+  } finally {
+    await removeStagedAgentProfileArchive(archive)
+  }
+})
 // Persistence-only sibling of hermes:profile:set: records the profile the
 // Desktop last used WITHOUT tearing down the backend or reloading the window.
 // An explicit default route wins at launch and is never replaced here.

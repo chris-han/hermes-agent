@@ -289,6 +289,18 @@ declare global {
         // backend under the new HERMES_HOME (reloads the window). Pass null to
         // clear the preference.
         set: (name: string | null) => Promise<DesktopActiveProfile>
+        marketplace: () => Promise<Array<{
+          author: string
+          description: string
+          id: string
+          license: string
+          name: string
+          preferred_model: string
+          sha256: string
+          type: 'agent-profile'
+          version: string
+        }>>
+        installAgentProfile: (identifier: string) => Promise<{ name: string; ok: boolean }>
       }
       api: <T>(request: HermesApiRequest) => Promise<T>
       notify: (payload: HermesNotification) => Promise<boolean>

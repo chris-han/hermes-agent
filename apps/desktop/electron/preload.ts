@@ -395,7 +395,9 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     },
     get: () => ipcRenderer.invoke('hermes:profile:get'),
     remember: name => ipcRenderer.invoke('hermes:profile:remember', name),
-    set: name => ipcRenderer.invoke('hermes:profile:set', name)
+    set: name => ipcRenderer.invoke('hermes:profile:set', name),
+    marketplace: () => ipcRenderer.invoke('hermes:profile-marketplace:list'),
+    installAgentProfile: (identifier: string) => ipcRenderer.invoke('hermes:profile-marketplace:install', identifier),
   },
   // The handler resolves an expected 404 with a sentinel instead of rejecting
   // (Electron logs a stack for every rejected invoke). Turn it back into the
