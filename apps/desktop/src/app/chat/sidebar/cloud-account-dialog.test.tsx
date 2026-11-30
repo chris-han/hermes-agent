@@ -2,6 +2,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 
+import { createSemantierWorkspaceClient } from '../../../../electron/semantier-workspace-client'
 import type { DesktopWorkspaceApi } from '../../../../electron/semantier-workspace-ipc'
 
 import { CloudAccountDialog } from './cloud-account-dialog'
@@ -28,4 +29,23 @@ it('uses the PC provider on Desktop and displays the native QR before Cloud conf
   const qr = await screen.findByRole('img', { name: 'Weixin QR code' }, { timeout: 3500 })
   expect(qr.getAttribute('src')).toBe(image)
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce(), { timeout: 3500 })
+})
+
+it('asks the owner to sign in again when Identity rejects the current link session', async () => {
+  const transport = vi.fn(async () => new Response(null, { status: 401 }))
+  const client = createSemantierWorkspaceClient('https://cloud.semantier.cn', transport)
+
+  const api = {
+    startWeixin: (_origin, provider, purpose) => client.startWeixin(provider, purpose),
+  } satisfies Pick<DesktopWorkspaceApi, 'startWeixin'>
+
+  const onClose = vi.fn()
+  render(<CloudAccountDialog api={api as DesktopWorkspaceApi} linkProvider="weixin_pc" onClose={onClose} />)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Personal Weixin PC' }))
+
+  expect(await screen.findByText('Sign in to Semantier Cloud again, then retry this connection.')).toBeTruthy()
+  expect(screen.queryByRole('img', { name: 'Weixin QR code' })).toBeNull()
+  expect(transport).toHaveBeenCalledOnce()
+  expect(onClose).not.toHaveBeenCalled()
 })

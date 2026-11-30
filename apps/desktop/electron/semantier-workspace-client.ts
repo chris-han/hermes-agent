@@ -584,9 +584,17 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       await request('/auth/profile/complete', { display_name: displayName }, 'POST', undefined, scope)
     },
     async startWeixin(provider: 'weixin' | 'weixin_pc' = 'weixin', purpose: 'login' | 'link' = 'login') {
-      const data = await (await request('/auth/weixin/login/start', { purpose, ...(provider === 'weixin_pc' ? { provider } : {}) })).json()
+      try {
+        const data = await (await request('/auth/weixin/login/start', { purpose, ...(provider === 'weixin_pc' ? { provider } : {}) })).json()
 
-      return { state: String(data.state ?? ''), status: String(data.status ?? 'wait'), scanData: String(data.qr_scan_data ?? '') }
+        return { state: String(data.state ?? ''), status: String(data.status ?? 'wait'), scanData: String(data.qr_scan_data ?? '') }
+      } catch (error) {
+        if (purpose === 'link' && (error as { statusCode?: number }).statusCode === 401) {
+          return { state: '', status: 'sign_in_required', scanData: '' }
+        }
+
+        throw error
+      }
     },
     async weixinStatus(state: string) {
       const data = await (await request('/auth/weixin/login/status?state=' + encodeURIComponent(state))).json()

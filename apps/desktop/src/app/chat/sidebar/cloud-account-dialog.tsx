@@ -107,6 +107,12 @@ export function CloudAccountDialog({ api, onClose, linkProvider }: {
       return
     }
 
+    if (next.status === 'sign_in_required') {
+      setError(zh ? '请重新登录 Semantier Cloud，然后重试连接。' : 'Sign in to Semantier Cloud again, then retry this connection.')
+
+      return
+    }
+
     if (next.status === 'link_required') {
       setError(zh ? '请先登录已有账号，再在设置中连接个人微信。' : 'Sign in to your existing account, then connect personal Weixin in Settings.')
       return
