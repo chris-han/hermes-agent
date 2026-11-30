@@ -22,8 +22,10 @@ const { blobatarSvgMock } = vi.hoisted(() => ({ blobatarSvgMock: vi.fn() }))
 
 vi.mock('@hermes/plugin-sdk', async () => {
   const { atom } = await import('nanostores')
+  const { WingmanIcon } = await import('../../components/ui/wingman-icon')
 
   return {
+    WingmanIcon,
     atom,
     blobatarSvg: (seed: string, opts: unknown) => blobatarSvgMock(seed, opts) as string,
     createBudgetedLoop: undefined,
@@ -143,6 +145,21 @@ describe('rendering a blob face', () => {
     const { container } = render(<BotFace color="#38bdf8" name="agent" shape="blobatar" size={32} />)
 
     expect(container.querySelector('svg[data-hb-math]')).toBeTruthy()
+  })
+})
+
+describe('managed Wingman appearance', () => {
+  it('renders the shared UAV mark for an uncustomized server-selected profile, not a name match', async () => {
+    const { botAppearance, BotFace } = await import('./avatar')
+    const owner = { name: 'winman-a', runtime_bot_id: 'bot-a', native_profile_id: 'profile-a' }
+    const appearance = botAppearance(owner.name, { shape: 'hexagon', color: '#8b5cf6' }, owner)
+    expect(appearance).toEqual({ shape: 'wingman', color: null, image: null })
+    const { container } = render(<BotFace {...appearance} color="#8b5cf6" name={owner.name} size={34} />)
+    expect(container.querySelector('svg[viewBox="0 0 512 512"][width="34"] path[fill-rule="evenodd"]')).toBeTruthy()
+    expect(container.querySelector('svg[data-hb-math]')).toBeNull()
+    expect(botAppearance('Wingman', null, { name: 'Wingman' }).shape).not.toBe('wingman')
+    expect(botAppearance(owner.name, { custom: true, shape: 'cloud', color: '#38bdf8' }, owner).shape).toBe('cloud')
+    expect(botAppearance(owner.name, { image: 'photo.png' }, owner).image).toBe('photo.png')
   })
 })
 

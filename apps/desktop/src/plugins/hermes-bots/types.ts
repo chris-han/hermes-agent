@@ -95,6 +95,9 @@ export interface BotMeta {
 
 export interface RosterRow {
   name: string
+  /** Identity projected by the authenticated Semantier Wingman roster. */
+  runtime_bot_id?: string
+  native_profile_id?: string
   canonical_session?: CanonicalSession | null
   connectionId?: string
   connectionKind?: string
