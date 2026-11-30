@@ -108,12 +108,11 @@ export class PreviewFrames {
       }
 
       this.started = (async () => {
-        this.debugger_.attach('1.3')
-        this.ownsDebugger = true
-        this.debugger_.on('message', this.onMessage)
-        this.debugger_.on('detach', this.onDetach)
-
         try {
+          this.debugger_.attach('1.3')
+          this.ownsDebugger = true
+          this.debugger_.on('message', this.onMessage)
+          this.debugger_.on('detach', this.onDetach)
           await this.initialize()
         } catch (error) {
           this.dispose()

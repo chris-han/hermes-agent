@@ -51,6 +51,18 @@ class Debugger extends EventEmitter {
 }
 
 describe('preview frame debugger', () => {
+  it('reports an attachment failure as unavailable so a fresh attempt can recover', async () => {
+    const dbg = new Debugger()
+    dbg.attach.mockImplementationOnce(() => {
+      throw new Error('target closed')
+    })
+    const first = new PreviewFrames(dbg as never)
+    await expect(first.snapshot()).rejects.toThrow('PREVIEW_FRAME_UNAVAILABLE')
+    expect(dbg.listenerCount('message')).toBe(0)
+    const retry = new PreviewFrames(dbg as never)
+    expect(await retry.snapshot()).toHaveLength(2)
+    retry.dispose()
+  })
   it('routes child execution to its own session and rejects replaced contexts', async () => {
     const dbg = new Debugger()
     const frames = new PreviewFrames(dbg as never)
