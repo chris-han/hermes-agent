@@ -597,7 +597,15 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       }
     },
     async weixinStatus(state: string) {
-      const data = await (await request('/auth/weixin/login/status?state=' + encodeURIComponent(state))).json()
+      const response = await request('/auth/weixin/login/status?state=' + encodeURIComponent(state)).catch(error => {
+        if ([502, 503, 504].includes((error as { statusCode?: number }).statusCode ?? 0)) {return null}
+
+        throw error
+      })
+
+      if (!response) {return { status: 'retry_later' }}
+
+      const data = await response.json()
 
       return {
         status: String(data.status),

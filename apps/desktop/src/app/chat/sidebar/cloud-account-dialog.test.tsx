@@ -49,3 +49,37 @@ it('asks the owner to sign in again when Identity rejects the current link sessi
   expect(transport).toHaveBeenCalledOnce()
   expect(onClose).not.toHaveBeenCalled()
 })
+
+it('keeps the same PC QR challenge through a transient status failure', async () => {
+  const image = 'data:image/png;base64,iVBORw0KGgo='
+
+  const transport = vi.fn()
+    .mockResolvedValueOnce(Response.json({ state: 'pc-state', status: 'wait' }))
+    .mockResolvedValueOnce(Response.json({ status: 'wait', qr_image: image }))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ status: 'confirmed' }))
+
+  const client = createSemantierWorkspaceClient('https://cloud.semantier.cn', transport)
+
+  const api = {
+    startWeixin: (_origin, provider, purpose) => client.startWeixin(provider, purpose),
+    weixinStatus: (_origin, state) => client.weixinStatus(state),
+  } satisfies Pick<DesktopWorkspaceApi, 'startWeixin' | 'weixinStatus'>
+
+  const onClose = vi.fn()
+  render(<CloudAccountDialog api={api as DesktopWorkspaceApi} linkProvider="weixin_pc" onClose={onClose} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Personal Weixin PC' }))
+
+  await screen.findByRole('img', { name: 'Weixin QR code' }, { timeout: 3000 })
+  await waitFor(() => expect(transport).toHaveBeenCalledTimes(3), { timeout: 2000 })
+  expect(screen.getByRole('img', { name: 'Weixin QR code' }).getAttribute('src')).toBe(image)
+  await waitFor(() => expect(onClose).toHaveBeenCalledOnce(), { timeout: 4500 })
+  const urls = transport.mock.calls.map(([url]) => new URL(url))
+  expect(urls.map(url => url.pathname)).toEqual([
+    '/auth/weixin/login/start',
+    '/auth/weixin/login/status',
+    '/auth/weixin/login/status',
+    '/auth/weixin/login/status',
+  ])
+  expect(urls.slice(1).map(url => url.searchParams.get('state'))).toEqual(['pc-state', 'pc-state', 'pc-state'])
+})

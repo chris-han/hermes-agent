@@ -44,6 +44,7 @@ export function CloudAccountDialog({ api, onClose, linkProvider }: {
     if (!qr) {return}
 
     let cancelled = false
+    let transientFailures = 0
     let timer: ReturnType<typeof setTimeout>
 
     const poll = async () => {
@@ -51,6 +52,18 @@ export function CloudAccountDialog({ api, onClose, linkProvider }: {
         const status = await api.weixinStatus(origin, qr.state)
 
         if (cancelled) {return}
+
+        if (status.status === 'retry_later') {
+          transientFailures += 1
+
+          if (transientFailures > 3) {throw new Error('Weixin sign-in status is unavailable')}
+
+          timer = setTimeout(poll, 2000)
+
+          return
+        }
+
+        transientFailures = 0
 
         if (status.status === 'confirmed' || status.status === 'linked') {
           onClose()
