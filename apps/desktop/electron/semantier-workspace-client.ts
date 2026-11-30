@@ -332,6 +332,8 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     const timeoutMs = body ? 120_000
       : path.startsWith('/auth/weixin/login/status?') ? 25_000
       : path === '/auth/context' ? 35_000
+      // The retained conversation is forwarded through a bounded Workspace read.
+      : /^\/api\/conversations\/[A-Za-z0-9_-]+$/.test(path) ? 70_000
       : 15_000
 
     const timeout = AbortSignal.timeout(timeoutMs)
