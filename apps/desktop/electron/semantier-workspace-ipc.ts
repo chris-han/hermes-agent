@@ -36,8 +36,8 @@ export interface DesktopWorkspaceApi {
   passwordLogin: (origin: string, login: string, password: string) => Promise<WorkspaceIdentity>
   saveAccount: (origin: string, scope: WorkspaceScope, displayName: string) => Promise<WorkspaceIdentity>
   openWorkspace: (origin: string, scope: WorkspaceScope) => Promise<void>
-  startWeixin: (origin: string) => Promise<{ state: string; scanData: string }>
-  weixinStatus: (origin: string, state: string) => Promise<{ status: string; resolution?: string }>
+  startWeixin: (origin: string, provider?: 'weixin' | 'weixin_pc', purpose?: 'login' | 'link') => Promise<{ state: string; status: string; scanData: string }>
+  weixinStatus: (origin: string, state: string) => Promise<{ status: string; resolution?: string; qrImage?: string }>
   resolveWeixin: (origin: string, resolution: string, action: 'switch_existing' | 'create_new_and_rebind') => Promise<WorkspaceIdentity>
   onIdentityChanged: (callback: (origin: string) => void) => () => void
   wingmanCapability: (origin: string, scope: WorkspaceScope, enabled?: boolean) => Promise<WingmanCapability>
@@ -357,17 +357,25 @@ return personal}
 
     return signedIdentity(target)
   })
-  ipcMain.handle('hermes:workspace:start-weixin', async (_event, origin: string) => {
+  ipcMain.handle('hermes:workspace:start-weixin', async (_event, origin: string,
+    provider: 'weixin' | 'weixin_pc' = 'weixin', purpose: 'login' | 'link' = 'login') => {
+    if ((provider !== 'weixin' && provider !== 'weixin_pc') ||
+      (purpose !== 'login' && purpose !== 'link')) {
+      throw new Error('Unsupported Weixin QR action')
+    }
     const target = workspace(origin)
-    await beforeAccountChange?.(target.origin)
+    if (purpose === 'login') {await beforeAccountChange?.(target.origin)}
 
-    return target.client.startWeixin()
+    const result = await target.client.startWeixin(provider, purpose)
+    if (result.status === 'linked') {await signedIdentity(target)}
+
+    return result
   })
   ipcMain.handle('hermes:workspace:weixin-status', async (_event, origin: string, state: string) => {
     const target = workspace(origin)
     const status = await target.client.weixinStatus(state)
 
-    if (status.status === 'confirmed') {await signedIdentity(target)}
+    if (status.status === 'confirmed' || status.status === 'linked') {await signedIdentity(target)}
 
     return status
   })

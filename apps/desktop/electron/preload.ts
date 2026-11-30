@@ -357,7 +357,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     passwordLogin: (origin, login, password) => ipcRenderer.invoke('hermes:workspace:password-login', origin, login, password),
     saveAccount: (origin, scope, displayName) => ipcRenderer.invoke('hermes:workspace:save-account', origin, scope, displayName),
     openWorkspace: (origin, scope) => ipcRenderer.invoke('hermes:workspace:open-owned-workspace', origin, scope),
-    startWeixin: origin => ipcRenderer.invoke('hermes:workspace:start-weixin', origin),
+    startWeixin: (origin, provider, purpose) => ipcRenderer.invoke('hermes:workspace:start-weixin', origin, provider, purpose),
     weixinStatus: (origin, state) => ipcRenderer.invoke('hermes:workspace:weixin-status', origin, state),
     resolveWeixin: (origin, resolution, action) => ipcRenderer.invoke('hermes:workspace:resolve-weixin', origin, resolution, action),
     onIdentityChanged: callback => {

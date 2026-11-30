@@ -2,8 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 
 import type { HermesGateway } from '@/api/client'
 import { Button } from '@/components/ui/button'
+import { WingmanIcon } from '@/components/ui/wingman-icon'
+import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin } from '@/lib/semantier-workspace-connection'
 
 import type { WorkspaceWeixinDraft, WorkspaceWeixinWork } from '../../../electron/semantier-workspace-client'
+
+import { CloudAccountDialog } from './sidebar/cloud-account-dialog'
 
 type RequestOwner = <T>(method: string, params?: Record<string, unknown>) => Promise<T>
 type WorkRef = { conversation_id: string; turn_id: string }
@@ -194,6 +198,31 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
   const message = notice?.key === key ? notice.text : null
 
   const [updating, setUpdating] = useState(false)
+  const [visibleQr, setVisibleQr] = useState<string | null>(null)
+  const [recoveryKey, setRecoveryKey] = useState<string | null>(null)
+  const workspaceApi = window.hermesDesktop?.workspace
+
+  async function recoverConnection() {
+    if (!workspaceApi || !key || updating) { return }
+    setUpdating(true)
+
+    try {
+      const identity = await workspaceApi.identity(origin)
+
+      if (activeKey.current !== key) { return }
+      if (!identity.authenticated || !identity.protected_weixin_pc_qr) {
+        setNotice({key, text: 'Personal Weixin connection is unavailable for this Cloud account.'})
+      } else if (identity.user?.weixin_pc_connection === 'online') {
+        setNotice({key, text: 'Personal Weixin is connected.'})
+      } else {
+        setRecoveryKey(key)
+      }
+    } catch {
+      if (activeKey.current === key) {setNotice({key, text: 'Personal Weixin connection is temporarily unavailable.'})}
+    } finally {
+      setUpdating(false)
+    }
+  }
 
   async function updateWork(action: 'resume' | 'cancel') {
     const request = requester.current
@@ -219,18 +248,29 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
 
   const status = message || work ? (
     <section aria-live="polite" className="absolute bottom-[calc(var(--composer-measured-height)+0.75rem)] left-1/2 z-20 w-max max-w-[90%] -translate-x-1/2 rounded-xl bg-background p-3 text-sm shadow-md max-h-[65%] overflow-auto">
-      {message || (qr ? 'Scan with WeChat to continue this task.' : `WeChat task · ${work?.state.replaceAll('_', ' ')}`)}
+      <p className="flex items-center gap-2"><WingmanIcon />
+        {message || (qr ? 'Wingman needs your personal Weixin connection' : `WeChat task · ${work?.state.replaceAll('_', ' ')}`)}
+      </p>
       {(work?.state === 'waiting_for_peer' || work?.state === 'ready_for_resume') && (
         <Button disabled={updating} onClick={() => { void updateWork('resume') }} size="sm" type="button">
           Reconnect to WeChat task
         </Button>
       )}
+      {workspaceApi && (work?.state === 'uncertain' || work?.state === 'failed') && (
+        <Button disabled={updating} onClick={() => { void recoverConnection() }} size="sm" type="button" variant="outline">
+          Reconnect personal Weixin
+        </Button>
+      )}
+      {workspaceApi && key && recoveryKey === key &&
+        <CloudAccountDialog api={workspaceApi} linkProvider="weixin_pc" onClose={() => setRecoveryKey(null)} />}
       {work && !terminal.has(work.state) && (
         <Button disabled={updating} onClick={() => { void updateWork('cancel') }} size="sm" type="button" variant="outline">
           Cancel WeChat task
         </Button>
       )}
-      {qr && <img alt="WeChat login QR code" className="mx-auto mt-2 size-40" src={qr} />}
+      {qr && (visibleQr === qr
+        ? <img alt="WeChat login QR code" className="mx-auto mt-2 size-40" src={qr} />
+        : <Button onClick={() => setVisibleQr(qr)} size="sm" type="button" variant="outline">Show Weixin QR code</Button>)}
       {work && (!terminal.has(work.state) || (work.state === 'completed' && work.meeting)) && work.drafts?.map(draft => {
         const outcome = approval[JSON.stringify([key, work.turnId, draft.kind, draft.round])]
         const ownerOutcome = approval[JSON.stringify([key, work.turnId, 'owner-file', draft.round])]

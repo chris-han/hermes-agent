@@ -5,9 +5,10 @@ export interface WorkspaceIdentity {
   authenticated: boolean
   password_login_enabled?: boolean
   protected_weixin_account_linking?: boolean
+  protected_weixin_pc_qr?: boolean
   account_provisioning?: { inference_ready?: boolean; reason?: string | null }
   organization_id?: null | string
-  user?: null | { user_id: string; workspace_id: string; name?: string; avatar_url?: null | string }
+  user?: null | { user_id: string; workspace_id: string; name?: string; avatar_url?: null | string; password_login_name?: string | null; weixin_linked?: boolean; weixin_pc_linked?: boolean; weixin_pc_connection?: string }
   workspace?: null | { id: string; slug?: string }
 }
 
@@ -582,16 +583,17 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     async saveAccount(scope: WorkspaceScope, displayName: string) {
       await request('/auth/profile/complete', { display_name: displayName }, 'POST', undefined, scope)
     },
-    async startWeixin() {
-      const data = await (await request('/auth/weixin/login/start', { purpose: 'login' })).json()
+    async startWeixin(provider: 'weixin' | 'weixin_pc' = 'weixin', purpose: 'login' | 'link' = 'login') {
+      const data = await (await request('/auth/weixin/login/start', { purpose, ...(provider === 'weixin_pc' ? { provider } : {}) })).json()
 
-      return { state: String(data.state), scanData: String(data.qr_scan_data ?? '') }
+      return { state: String(data.state ?? ''), status: String(data.status ?? 'wait'), scanData: String(data.qr_scan_data ?? '') }
     },
     async weixinStatus(state: string) {
       const data = await (await request('/auth/weixin/login/status?state=' + encodeURIComponent(state))).json()
 
       return {
         status: String(data.status),
+        qrImage: typeof data.qr_image === 'string' && data.qr_image.startsWith('data:image/png;base64,') ? data.qr_image : undefined,
         resolution: typeof data.resolution === 'string' ? data.resolution : undefined
       }
     },
