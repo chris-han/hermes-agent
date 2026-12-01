@@ -284,3 +284,50 @@ def test_unconnected_cloud_model_options_remain_available_for_first_onboarding(t
     assert result.providers[0].authenticated is False
     assert result.providers[0].models==[]
     assert result.providers[0].eligible_models==[]
+
+
+def test_hosted_iteration_summary_keeps_managed_scope(monkeypatch):
+    from types import SimpleNamespace
+
+    from agent import chat_completion_helpers as helpers
+
+    model = "deepseek-v4.1-flash-1017"
+    base_url = "https://fixture.invalid/v1"
+    agent = SimpleNamespace(
+        model=model, base_url=base_url, api_key="fixture", session_id="workspace:session",
+        platform="workspace", _semantier_cloud_settings=sg.GatewaySettings(base_url, "fixture"),
+        _semantier_cloud_revision="revision",
+        _semantier_task_context={"task_id": "task", "root_run_id": "root", "run_id": "run"},
+        _build_api_kwargs=lambda messages: {
+            "model": model, "messages": messages,
+            "tools": [{"type": "function", "function": {"name": "terminal"}}],
+        },
+        _interruptible_api_call=lambda kwargs: kwargs,
+    )
+    profile = {
+        "context_window": 262144, "max_output_tokens": 16384,
+        "capabilities": {"tools": True}, "request_parameters": {
+            "output": "max_tokens", "reasoning_controls": [],
+        },
+        "revision": "revision", "account_id": "payer",
+    }
+    monkeypatch.setattr(sg, "cloud_model_profile", lambda *args, **kwargs: profile)
+    monkeypatch.setattr(helpers, "sanitize_outbound_kwargs", lambda *_: None)
+    monkeypatch.setattr(helpers, "_managed_summary_call", lambda agent, identity, request, callback, **kwargs: request)
+    monkeypatch.setattr(helpers, "_summary_text", lambda agent, response: response)
+
+    attempt = helpers._chat_summary_attempt(agent, [{"role": "user", "content": "summarize"}], "summary")
+    first = attempt(0)
+    second = attempt(1)
+
+    headers = first["extra_headers"]
+    assert headers["Idempotency-Key"] == attempt(0)["extra_headers"]["Idempotency-Key"]
+    assert headers["Idempotency-Key"] != second["extra_headers"]["Idempotency-Key"]
+    assert headers["X-Semantier-Session-Id"] == "workspace:session"
+    assert headers["X-Semantier-Task-Id"] == "task"
+    assert headers["X-Semantier-Root-Run-Id"] == "root"
+    assert headers["X-Semantier-Run-Id"] == "run"
+    assert headers["X-Semantier-Account-Id"] == "payer"
+    assert headers["X-Semantier-Capability-Revision"] == "revision"
+    assert first["max_tokens"] == 16384
+    assert first["tool_choice"] == "none"

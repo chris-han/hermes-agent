@@ -991,3 +991,59 @@ class TestPromptCacheKeyCapability:
             request_overrides={"prompt_cache_key": "   "},
         )
         assert "prompt_cache_key" not in kwargs
+
+
+@pytest.mark.parametrize("model", ["deepseek-v4.1-flash-1017", "dashscope/deepseek-v4.1-flash-1017"])
+def test_deepseek_v41_decodes_complete_dsml_tool_calls(transport, model):
+    content = (
+        "Exact preface.  \n\n<｜DSML｜ calls>\n"
+        '<｜DSML｜ invoke name="lookup">\n'
+        '<｜DSML｜ parameter name="text" string="true">原文 &amp;\n</｜DSML｜ parameter>\n'
+        '<｜DSML｜ parameter name="filters" string="false">[true, null, 1.2300]</｜DSML｜ parameter>\n'
+        "</｜DSML｜ invoke>\n"
+        '<｜DSML｜ invoke name="next">\n</｜DSML｜ invoke>\n'
+        "</｜DSML｜ calls>"
+    )
+    message = SimpleNamespace(content=content, reasoning_content="reasoning")
+    response = SimpleNamespace(model=model, choices=[SimpleNamespace(message=message, finish_reason="stop")])
+
+    result = transport.normalize_response(response)
+
+    assert result.content == "Exact preface.  "
+    assert result.finish_reason == "tool_calls"
+    assert result.reasoning_content == "reasoning"
+    assert [(call.id, call.name, call.arguments) for call in result.tool_calls] == [
+        (None, "lookup", '{"text":"原文 &amp;\\n","filters":[true, null, 1.2300]}'),
+        (None, "next", "{}"),
+    ]
+    assert message.content == content
+
+
+@pytest.mark.parametrize("model,finish,structured,invalid", [
+    ("gpt-6.2-sol", "stop", False, False),
+    ("deepseek-v4.1-flash-1017", "length", False, False),
+    ("deepseek-v4.1-flash-1017", "stop", True, False),
+    ("deepseek-v4.1-flash-1017", "stop", False, True),
+])
+def test_dsml_does_not_replace_other_payloads(transport, model, finish, structured, invalid):
+    value = "invalid" if invalid else "true"
+    content = (
+        '<｜DSML｜ calls>\n<｜DSML｜ invoke name="lookup">\n'
+        f'<｜DSML｜ parameter name="value" string="false">{value}</｜DSML｜ parameter>\n'
+        "</｜DSML｜ invoke>\n</｜DSML｜ calls>"
+    )
+    function = SimpleNamespace(name="existing", arguments='{ "x": 1 }')
+    calls = [SimpleNamespace(id="original", function=function)] if structured else None
+    message = SimpleNamespace(content=content, tool_calls=calls)
+    response = SimpleNamespace(model=model, choices=[SimpleNamespace(message=message, finish_reason=finish)])
+
+    result = transport.normalize_response(response)
+
+    assert result.content == content
+    assert result.finish_reason == finish
+    if structured:
+        assert [(call.id, call.name, call.arguments) for call in result.tool_calls] == [
+            ("original", function.name, function.arguments),
+        ]
+    else:
+        assert result.tool_calls is None

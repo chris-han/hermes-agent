@@ -61,6 +61,12 @@ class Usage:
 class NormalizedResponse:
     """Normalized API response from any provider.
 
+    Transports translate wire representations into assistant content, ordered tool
+    calls, finish reason, usage and reasoning carriers. Conformant content and
+    argument strings keep their values. Normalization neither executes calls nor
+    infers, repairs or supplements the model's answer. The wire response remains
+    the source for provenance and provider usage accounting.
+
     Response-level ``provider_data``: Anthropic ``{"reasoning_details": [...]}``,
     Codex ``{"codex_reasoning_items": [...], "codex_message_items": [...]}``, else ``None``.
     """

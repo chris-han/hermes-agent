@@ -2262,11 +2262,33 @@ def _chat_summary_attempt(agent, api_messages: list, api_request_id: str):
     # copy, so ``agent.tools`` may still hold bytes the provider 400s on.
     sanitize_outbound_kwargs(agent, summary_kwargs)
 
+    from agent.semantier_gateway import agent_cloud_settings, attribute_request, configure_cloud_request
+
+    settings = agent_cloud_settings(agent)
+
     def _attempt(retry_count: int) -> str:
         # Use the ordinary request-local lifecycle: a summary can be interrupted
         # during a long prefill without closing the shared primary client.
+        request = summary_kwargs
+        if settings is not None:
+            purpose = ("subagent" if getattr(agent, "is_subagent", False) is True
+                       else {"subagent": "subagent", "cron": "cron"}.get(getattr(agent, "platform", None), "chat"))
+            request = attribute_request(
+                request, base_url=settings.base_url, settings=settings, purpose=purpose,
+                session_id=str(agent.session_id or ""),
+                request_id=f"{api_request_id}:{retry_count}",
+                **(getattr(agent, "_semantier_task_context", None) or {}),
+            )
+            if agent.model == "deepseek-v4.1-flash-1017" and request.get("tools"):
+                # A final summary closes the tool loop. Keep the declared tool schema
+                # while asking this deployment for assistant text.
+                request["tool_choice"] = "none"
+            request = configure_cloud_request(
+                request, base_url=settings.base_url, settings=settings,
+                expected_revision=getattr(agent, "_semantier_cloud_revision", None),
+            )
         response = _managed_summary_call(
-            agent, api_request_id, summary_kwargs, agent._interruptible_api_call,
+            agent, api_request_id, request, agent._interruptible_api_call,
             retry_count=retry_count)
         return _summary_text(agent, response)
     return _attempt

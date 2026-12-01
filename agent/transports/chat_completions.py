@@ -20,6 +20,7 @@ from agent.message_sanitization import coalesce_tool_call_id, normalize_finish_r
 from agent.moonshot_schema import is_moonshot_model, sanitize_moonshot_tools
 from agent.prompt_builder import DEVELOPER_ROLE_MODELS
 from agent.transports.base import ProviderTransport
+from agent.transports.deepseek_dsml import decode_tool_calls as decode_deepseek_tool_calls
 from agent.transports.types import NormalizedResponse, ToolCall, Usage
 
 # xAI reserves ``tool_search`` for its server-side tool (HTTP 400 on client
@@ -721,6 +722,14 @@ class ChatCompletionsTransport(ProviderTransport):
         # promotion the loop retries a deterministic refusal as an empty response.
         content = getattr(msg, "content", None)
         refusal = _attr_or_model_extra(msg, "refusal")
+        if (
+            isinstance(content, str) and not getattr(msg, "tool_calls", None)
+            and not refusal and finish_reason in {"stop", "tool_calls"}
+        ):
+            decoded = decode_deepseek_tool_calls(getattr(response, "model", None), content)
+            if decoded is not None:
+                content, tool_calls = decoded
+                finish_reason = "tool_calls"
         if isinstance(refusal, str) and refusal.strip():
             provider_data["refusal"] = refusal
             # Terminal ``content_filter`` only when the refusal is the sole payload.
