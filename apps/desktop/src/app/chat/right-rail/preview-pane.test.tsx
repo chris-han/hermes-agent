@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { onComposerAttachImagesRequest } from '@/app/chat/composer/focus'
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { setTreePaneParked } from '@/components/pane-shell/tree/parked-panes'
+import { $alwaysExternalLinks, setAlwaysExternalLinks } from '@/store/external-links'
 import { $previewNavigationStatus, $previewTabs, closeRightRail, openPreview, previewTabId } from '@/store/preview'
 import { $activeSessionId, $connection, $selectedStoredSessionId } from '@/store/session'
 
@@ -972,13 +973,20 @@ describe('PreviewPane console state', () => {
   })
 })
 
-describe('PreviewPane guest external handoff', () => {
-  // #112941: a guest page's `_blank` anchor (Streamlit's "Ask Google" button)
-  // reaches the OS browser only through the audited `hermes:openExternal` IPC.
+describe('PreviewPane guest link handoff', () => {
   const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDesktop'] }
   const initialHermesDesktop = desktopWindow.hermesDesktop
+  const initialExternalPreference = $alwaysExternalLinks.get()
+
+  beforeEach(() => {
+    closeRightRail()
+    setAlwaysExternalLinks(false)
+  })
 
   afterEach(() => {
+    cleanup()
+    closeRightRail()
+    setAlwaysExternalLinks(initialExternalPreference)
     if (initialHermesDesktop) {
       desktopWindow.hermesDesktop = initialHermesDesktop
     } else {
@@ -1014,12 +1022,25 @@ describe('PreviewPane guest external handoff', () => {
     })
   }
 
-  it('opens an admitted guest anchor URL through the audited OS-browser channel', async () => {
+  it('opens an admitted guest anchor URL in the in-app browser by default', async () => {
     const { openExternal, webview } = await renderWebview()
+    const url = 'https://www.google.com/search?q=traceback'
 
-    guestMessage(webview, 'https://www.google.com/search?q=traceback')
+    guestMessage(webview, url)
 
-    expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://www.google.com/search?q=traceback')
+    await waitFor(() => expect($previewTabs.get().some(tab => tab.target.url === url)).toBe(true))
+    expect(openExternal).not.toHaveBeenCalled()
+  })
+
+  it('honors the explicit always-external preference', async () => {
+    setAlwaysExternalLinks(true)
+    const { openExternal, webview } = await renderWebview()
+    const url = 'https://www.google.com/search?q=traceback'
+
+    guestMessage(webview, url)
+
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith(url)
+    expect($previewTabs.get()).toHaveLength(0)
   })
 
   it('never opens non-web schemes or messages from a channel the preload does not own', async () => {
@@ -1030,7 +1051,9 @@ describe('PreviewPane guest external handoff', () => {
     guestMessage(webview, 'mailto:someone@example.com')
     guestMessage(webview, 'https://example.com', 'something-else')
 
+    await act(async () => {})
     expect(openExternal).not.toHaveBeenCalled()
+    expect($previewTabs.get()).toHaveLength(0)
   })
 })
 
