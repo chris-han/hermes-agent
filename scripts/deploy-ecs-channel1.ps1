@@ -114,15 +114,17 @@ finally:
 function Test-NativeReleasePreflight {
   if($RemoteRoot -cnotmatch '^/opt/[A-Za-z0-9_/-]+/releases$' -or $RemoteRoot.Contains('/../') -or
     $SshTarget -cnotmatch '^[A-Za-z0-9_.-]+@[A-Za-z0-9.-]+$' -or $PublicBase -cne 'https://cloud.semantier.cn') {throw 'Invalid native release destination'}
-  $package=@(if(!$FirstChannel1Head){Get-AppxPackage -Name $identity})
-  if(!$FirstChannel1Head -and ($package.Count -ne 1 -or $package[0].Version.ToString() -cne $NativeUpdateFrom -or
-    $package[0].Publisher -cne $publisher -or $package[0].Status.ToString() -cne 'Ok' -or
-    $package[0].Architecture.ToString() -ine 'X64')){throw 'Installed baseline identity/version/status mismatch'}
-  $certificate=Get-Item ('Cert:/CurrentUser/My/'+$Thumbprint)
-  if(!$certificate.HasPrivateKey -or $certificate.Subject -cne $publisher -or $certificate.NotAfter.ToUniversalTime() -le [DateTime]::UtcNow){throw 'Native release signer unavailable'}
-  if(!$FirstChannel1Head){
-    $localRecovery=Get-NativeLocalRecovery $package[0]
-    $signature=$localRecovery.signature
+  if(!$ForwardOnly){
+    $package=@(if(!$FirstChannel1Head){Get-AppxPackage -Name $identity})
+    if(!$FirstChannel1Head -and ($package.Count -ne 1 -or $package[0].Version.ToString() -cne $NativeUpdateFrom -or
+      $package[0].Publisher -cne $publisher -or $package[0].Status.ToString() -cne 'Ok' -or
+      $package[0].Architecture.ToString() -ine 'X64')){throw 'Installed baseline identity/version/status mismatch'}
+    $certificate=Get-Item ('Cert:/CurrentUser/My/'+$Thumbprint)
+    if(!$certificate.HasPrivateKey -or $certificate.Subject -cne $publisher -or $certificate.NotAfter.ToUniversalTime() -le [DateTime]::UtcNow){throw 'Native release signer unavailable'}
+    if(!$FirstChannel1Head){
+      $localRecovery=Get-NativeLocalRecovery $package[0]
+      $signature=$localRecovery.signature
+    }
   }
   if($OssSetupQualification -and $NativePublishOnly -and $SkipLocalInstall){
     # This path never starts a package deployment or touches the installed profile.
