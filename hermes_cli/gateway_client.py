@@ -220,7 +220,9 @@ async def connect_gateway(endpoint=None):
         # The gateway is a loopback (or explicitly named) peer, never something to route through the
         # user's HTTP(S) proxy; websockets>=14 reads HTTP_PROXY/HTTPS_PROXY by default and a proxy that
         # cannot reach 127.0.0.1 turns every launch into a 10 s open timeout.
-        async with connect(url, subprotocols=protocols, open_timeout=10, max_size=8 * 1024 * 1024,
+        # The confined Weixin worker can share a saturated host during the local upgrade.
+        open_timeout = 30 if not remote and os.environ.get("SEMANTIER_MANAGED_WEIXIN_CONNECT") == "1" else 10
+        async with connect(url, subprotocols=protocols, open_timeout=open_timeout, max_size=8 * 1024 * 1024,
                            proxy=None) as ws:
             if protocols and ws.subprotocol != GATEWAY_WS_PROTOCOL:
                 raise GatewayClientError("Gateway protocol mismatch; update/restart required")
