@@ -359,6 +359,25 @@ it('posts only the exact retained WeChat proposal for approval', async () => {
   expect(options?.headers).toMatchObject({'X-Semantier-CSRF': '1', 'X-Semantier-Workspace-Id': 'workspace'})
 })
 
+it('waits for the Workspace proxy to read a retained Weixin task', async () => {
+  const timeout = vi.spyOn(AbortSignal, 'timeout')
+
+  const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+    id: 'conversation',
+    turns: [{ id: 'turn', work_id: 'work', connector: 'weixin_pc', state: 'uncertain' }],
+  }))
+
+  const scope = {userId: 'user', workspaceId: 'workspace', organizationId: 'org'}
+
+  try {
+    const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+    await expect(client.weixinWork(scope, 'conversation', 'turn')).resolves.toMatchObject({ workId: 'work' })
+    expect(timeout).toHaveBeenCalledWith(70_000)
+  } finally {
+    timeout.mockRestore()
+  }
+})
+
 it('posts the retained FileX path and digest to the file approval route', async () => {
   const scope = {userId: 'user', workspaceId: 'workspace', organizationId: 'org'}
   const draft = {round: 1, peer_name: 'Fixture peer', path: 'published/agenda.docx', sha256: 'a'.repeat(64)}
