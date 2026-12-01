@@ -132,6 +132,25 @@ afterEach(() => {
 })
 
 describe('statusbar update channel vocabulary', () => {
+  it('shows the Semantier client version without a decorative hash icon', () => {
+    vi.stubGlobal('hermesDesktop', { semantierProduct: true })
+    try {
+      $desktopVersion.set({
+        appVersion: '0.0.162',
+        electronVersion: '37',
+        hermesRoot: '/h',
+        nodeVersion: '22',
+        platform: 'win32'
+      })
+      const version = renderStatusbarItems().statusbarItems.find(item => item.id === 'version-client')
+      expect(version?.label).toBe('v0.0.162')
+      expect(version?.icon).toBeUndefined()
+      expect(version?.onSelect).toBeTypeOf('function')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('names a stable release update without presenting its commit distance', () => {
     act(() => {
       $desktopVersion.set({

@@ -114,7 +114,7 @@ function versionItem(
   return {
     className: status.hasUpdate ? 'text-primary hover:text-primary' : undefined,
     hidden: status.unknown,
-    icon: applying ? <Loader2 className="size-3 animate-spin" /> : <Hash className="size-3" />,
+    icon: applying ? <Loader2 className="size-3 animate-spin" /> : target === 'client' && window.hermesDesktop?.semantierProduct ? undefined : <Hash className="size-3" />,
     id: `version-${target}`,
     label: status.label,
     // Update state is not a preference: hiding it is how a user misses that
