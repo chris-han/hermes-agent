@@ -187,6 +187,15 @@ print(json.dumps({'pointerSha256':expected,'record':r,'manifest':manifest,'packa
   $encoded=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($code))
   $remote=Ssh "printf '%s' '$encoded' | base64 -d | python3 - '$RemoteRoot' '$ExpectedChannelSha256' '$identity'"
   $remote=$remote | ConvertFrom-Json
+  if($ForwardOnly){
+    if($remote.manifest.request.windowsVersion -cne $NativeUpdateFrom -or $remote.manifest.packages[0].native.schema -ne 2){
+      throw 'ForwardOnly requires the pinned incumbent version and OSS metadata.'
+    }
+    $public=Test-NativePublic $remote.manifest $Msix -Active -MetadataOnly
+    return @{result='PASS';stage='FORWARD_ONLY_PREFLIGHT';producedAt=[DateTime]::UtcNow.ToString('o');
+      source=$script:SourceBinding;baseline=$NativeUpdateFrom;target=$ExpectedVersion;remote=$remote;
+      channelRecovery=@{result='NOT_APPLICABLE_FORWARD_ONLY'};public=$public;llmCalls=0}
+  }
   $channelRecovery=Test-NativeChannelRecovery $remote $(if($ChannelRecoveryMsix){$ChannelRecoveryMsix}else{$RecoveryMsix})
   if((Get-ReleaseDirectoryVersion $Output) -and $channelRecovery.version -cne $NativeUpdateFrom){
     throw 'Versioned release must use the active published predecessor as its installed baseline.'
@@ -240,7 +249,10 @@ function Test-NativeCompletedRelease {
   $path=Get-DeploymentPath $Output 'result.json'
   if(!(Test-Path -LiteralPath $path)){return $false}
   $saved=Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
-  if($NativePublishOnly -and $saved.result -cin @('OSS_PUBLISHED_SETUP_VERIFIED_NATIVE_NOT_RUN','OSS_PUBLISHED_RETENTION_PENDING')){
+  if($NativePublishOnly -and $saved.result -cin @('OSS_PUBLISHED_SETUP_VERIFIED_NATIVE_NOT_RUN','OSS_PUBLISHED_RETENTION_PENDING','OSS_FORWARD_PUBLIC_READBACK_PENDING')){
+    if($saved.result -ceq 'OSS_FORWARD_PUBLIC_READBACK_PENDING' -and !$ForwardOnly){throw 'Resume forward-only verification with the original option.'}
+    if($ForwardOnly -and (!$saved.nativePreflight -or $saved.nativePreflight.stage -cne 'FORWARD_ONLY_PREFLIGHT' -or
+      $saved.sha256 -cne $ExpectedInputSha256)){throw 'Completed forward-only publication binding changed'}
     $applicationCommit=if($Commit){$Commit}else{$SourceCommit}
     if($saved.plan.sourceCommit -cne $applicationCommit -or $saved.plan.version -cne $ExpectedVersion -or
       $saved.signedMsix -ine (Get-DeploymentPath $Output 'SemantierAgent.msix') -or (Hash $saved.signedMsix) -cne $saved.sha256){throw 'Completed publication binding changed'}
@@ -259,7 +271,9 @@ function Test-NativeCompletedRelease {
     $saved | Add-Member -NotePropertyName nativeAcceptance -NotePropertyValue 'NOT_RUN_OWNER_MANUAL' -Force
     $saved | Add-Member -NotePropertyName nativePublicAfterPointer -NotePropertyValue $public -Force
     $saved | Add-Member -NotePropertyName revalidatedAt -NotePropertyValue ([DateTime]::UtcNow.ToString('o')) -Force
+    if($ForwardOnly){$saved.result='OSS_PUBLISHED_SETUP_VERIFIED_NATIVE_NOT_RUN'}
     Save-Json $saved $path
+    if($ForwardOnly){return $true}
     if(!$SupersededBuildOutput -and $saved.plan.PSObject.Properties['supersededBuildOutput']){$SupersededBuildOutput=[string]$saved.plan.supersededBuildOutput}
     try {
       $retention=Invoke-OssByteOperation 'retention' $saved.signedMsix (Get-DeploymentPath $Output 'channel1-metadata.json') (Get-DeploymentPath $Output 'oss-retention.json')
@@ -292,7 +306,7 @@ function Test-NativeCompletedRelease {
   return $true
 }
 function Test-NativePublic {
-  param($Manifest,[string]$Package,[switch]$Active,[switch]$LegacyBaseline)
+  param($Manifest,[string]$Package,[switch]$Active,[switch]$LegacyBaseline,[switch]$MetadataOnly)
   $code=@'
 import base64,hashlib,json,sys
 from curl_cffi import requests,CurlOpt
@@ -318,6 +332,9 @@ for mode,negotiated in [('v2',3),('v3only',30)]:
    if key.endswith('build.json'):assert r.content==canonical
    else:assert hashlib.sha256(r.content).hexdigest()==row['native']['graph']['sha256']
    rows.append({'origin':'cloud-metadata','protocol':r.http_version,'status':r.status_code,'bytes':len(r.content)})
+if sys.argv[5]=='True':
+ print(json.dumps({'result':'CLOUD_METADATA_PASS','fullMsixTransfers':0,'responses':rows}))
+ sys.exit(0)
 with requests.Session(http_version='v2' if legacy else 'v1',trust_env=False,curl_options={CurlOpt.PROXY:b'',CurlOpt.MAXFILESIZE_LARGE:65536}) as c:
  for start,end in ((0,65535),(a['size']-65536,a['size']-1)):
   r=c.get(package_base+'/'+a['key'],headers={'Range':f'bytes={start}-{end}','Accept-Encoding':'identity'},allow_redirects=False,timeout=30)
@@ -329,7 +346,7 @@ with requests.Session(http_version='v2' if legacy else 'v1',trust_env=False,curl
 print(json.dumps({'result':'CLOUD_METADATA_LEGACY_BASELINE_BOUNDED_RANGE_PASS' if legacy else 'CLOUD_METADATA_OSS_BOUNDED_RANGE_PASS','packageBase':package_base,'fullMsixTransfers':0,'responses':rows}))
 '@
   $encoded=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($Manifest|ConvertTo-Json -Depth 30 -Compress)))
-  $result=& $BuildPython -B -c $code $encoded $Package ([bool]$Active).ToString() ([bool]$LegacyBaseline).ToString()
+  $result=& $BuildPython -B -c $code $encoded ([string]$Package) ([bool]$Active).ToString() ([bool]$LegacyBaseline).ToString() ([bool]$MetadataOnly).ToString()
   if($LASTEXITCODE -ne 0){throw 'Cloud metadata or bounded OSS Range check failed; no full-file fallback'}
   return ($result|ConvertFrom-Json)
 }

@@ -102,6 +102,7 @@ param(
   [switch]$FirstChannel1Head,
   [string]$ExpectedIncumbentChannelSha256 = '',
   [switch]$NativePublishOnly,
+  [switch]$ForwardOnly,
   [string]$ExpectedVersion = '',
   [string]$ExpectedChannelSha256 = '',
   [string]$RecoveryMsix = '',
@@ -145,6 +146,11 @@ $script:nativePreflight=$null
 $script:SourceBinding=$null
 $script:qualifiedTooling=$null
 function Assert-NativeReleaseOptions {
+  if($ForwardOnly -and (!$NativeUpdateFrom -or !$OssSetupQualification -or $FirstChannel1Head -or
+      $Commit -or $ResumeSigned -or $RecoveryMsix -or $ChannelRecoveryMsix -or $OssCacheOnlyRecovery -or $SupersededBuildOutput -or
+      $ExpectedInputSha256 -cnotmatch '^[a-f0-9]{64}$' -or $Version -cne $ExpectedVersion)){
+    throw 'ForwardOnly requires a pinned, already signed MSIX and the existing OSS channel in Prod publish-only mode.'
+  }
   if($FirstChannel1Head){
     if(!$PreflightOnly -or !$NativePublishOnly -or !$SkipLocalInstall -or !$OssSetupQualification -or $BuildMode -cne 'Prod' -or
       $NativeUpdateFrom -or $RecoveryMsix -or $ChannelRecoveryMsix -or $Latest -or $BuildOnly -or $LocalOnly -or $DesktopOnly -or
@@ -166,7 +172,7 @@ function Assert-NativeReleaseOptions {
   }
   if(($Commit -cnotmatch '^[a-f0-9]{40}$' -and (!$NativePublishOnly -or $SourceCommit -cnotmatch '^[a-f0-9]{40}$')) -or $ExpectedChannelSha256 -cnotmatch '^[a-f0-9]{64}$' -or
      $NativeUpdateFrom -cnotmatch '^(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){3}$' -or $ExpectedVersion -cnotmatch '^(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){3}$' -or
-     [Version]$ExpectedVersion -le [Version]$NativeUpdateFrom -or (!$RecoveryMsix -and (!$OssSetupQualification -or !$ChannelRecoveryMsix)) -or
+     [Version]$ExpectedVersion -le [Version]$NativeUpdateFrom -or (!$ForwardOnly -and !$RecoveryMsix -and (!$OssSetupQualification -or !$ChannelRecoveryMsix)) -or
      (!$OssSetupQualification -and (!$NativeUserData -or !$ProfileSampleManifest -or !$CriticalFileManifest))){throw 'Native release requires bound baseline/target, pointer SHA256, recovery package, user data and profile manifests.'}
 }
 function Get-ProfileFileHolders([string[]]$Files) {
@@ -2483,7 +2489,7 @@ if($ResumeSigned){
   if(!$Repository){$Repository=Split-Path -Parent $PSScriptRoot}
   Restore-SignedRelease
 }
-if($NativeUpdateFrom -and $ExpectedVersion -and !$FirstChannel1Head -and
+if($NativeUpdateFrom -and $ExpectedVersion -and !$FirstChannel1Head -and !$ForwardOnly -and
    (!$PSBoundParameters.ContainsKey('Output') -or (Get-ReleaseDirectoryVersion $Output))){
   $work='D:\repo\deliverables\work'
   $versionRoot=if($PSBoundParameters.ContainsKey('Output')){$Output}else{Join-Path $work ('SemantierAgent-'+$ExpectedVersion)}
@@ -2500,6 +2506,9 @@ if($NativeUpdateFrom -and $ExpectedVersion -and !$FirstChannel1Head -and
   }
 }
 Assert-NativeReleaseOptions
+if($ForwardOnly -and (!($PSBoundParameters.ContainsKey('Msix')) -or !($PSBoundParameters.ContainsKey('Output')))){
+  throw 'ForwardOnly requires the exact signed input and a separate publication output.'
+}
 if($NativePublishOnly -and !$NativeUpdateFrom -and !$FirstChannel1Head){throw '-NativePublishOnly requires the bound native release preflight.'}
 if($Latest){
   if($Commit -or $SetupOnly -or $LocalSetup -or $UpdateSetup -or $PreflightOnly -or $PSBoundParameters.ContainsKey('Msix')){
@@ -2537,7 +2546,7 @@ if(($NativeUpdateFrom -or $FirstChannel1Head) -and !$WhatIfPreference){
   . (Join-Path $PSScriptRoot 'deploy-ecs-channel1.ps1')
   $script:sshOptions=Get-EcsSshOptions
   if(!$FirstChannel1Head -and (Test-NativeCompletedRelease)){return}
-  if($directoryVersion -and $NativeUpdateFrom){
+  if($directoryVersion -and $NativeUpdateFrom -and !$ForwardOnly){
     $retainedBaseline=Join-Path $Output 'baseline\SemantierAgent.msix'
     Assert-NoReparseAncestor $retainedBaseline
     if(Test-Path -LiteralPath $retainedBaseline -PathType Leaf){
@@ -2546,7 +2555,7 @@ if(($NativeUpdateFrom -or $FirstChannel1Head) -and !$WhatIfPreference){
     }
   }
   $script:nativePreflight=Test-NativeReleasePreflight
-  if($directoryVersion -and $NativeUpdateFrom -and !$PreflightOnly){
+  if($directoryVersion -and $NativeUpdateFrom -and !$PreflightOnly -and !$ForwardOnly){
     Set-VersionedReleaseBaseline $script:nativePreflight
   }
   if($PreflightOnly){
@@ -2685,6 +2694,7 @@ $bindingFields=[ordered]@{mode=$BuildMode;skipLocalInstall=[bool]$SkipLocalInsta
   ossRuntimeRoot=$OssRuntimeRoot;ossWslDistro=$OssWslDistro;ossSetupQualification=[bool]$OssSetupQualification}
 if($ExpressLocalUpdate){$bindingFields.expressLocalUpdate=$true}
 if($ChannelRecoveryMsix){$bindingFields.channelRecoveryMsix=$ChannelRecoveryMsix}
+if($ForwardOnly){$bindingFields.forwardOnly=$true}
 $script:runBinding=$bindingFields | ConvertTo-Json -Compress
 if (!$Commit -and !$NewRun -and !$directoryVersion -and !$PSBoundParameters.ContainsKey('Output')) {
   $candidates=Get-ChildItem -LiteralPath (Split-Path -Parent $Output) -Directory -Filter 'ecs-deploy-*' |
@@ -2762,11 +2772,15 @@ Write-RunEvent @{type='checkpoint';stage='resume-ready';binding=$script:runBindi
 try {
   Save-Json $receipt (Get-DeploymentPath $Output 'result.json')
   $signed=Get-DeploymentPath $Output 'SemantierAgent.msix'
-  Report-Status 'Signing and verifying the distribution MSIX copy.'
+  Report-Status $(if($ForwardOnly){'Verifying and copying the existing signed MSIX.'}else{'Signing and verifying the distribution MSIX copy.'})
   if($script:checkpoints.ContainsKey('signed')) {
     if($BuildMode -eq 'Prod' -and (Hash $signed) -cne $receipt.sha256){throw 'Checkpoint signed MSIX hash changed.'}
     Require-Signature $signed
     Report-Status 'Reusing checkpointed signed MSIX; no re-signing.'
+  } elseif($ForwardOnly) {
+    Require-Signature $Msix
+    Copy-Item -LiteralPath $Msix -Destination $signed
+    if((Hash $signed) -cne $ExpectedInputSha256){throw 'Copied signed MSIX differs from verified input.'}
   } else {Sign-Copy $Msix $signed}
   $hash=Hash $signed
   $receipt.signedMsix=$signed; $receipt.sha256=$hash
@@ -2960,6 +2974,11 @@ try {
     $receipt.publicReadback='OSS bounded Range bytes and retained single Setup full download match signed package; cloud metadata closure verified'
     $receipt.nativeAcceptance='NOT_RUN_OWNER_MANUAL'
     $receipt.publicationStage='OSS_PUBLISHED_SETUP_VERIFIED_NATIVE_NOT_RUN'
+    if($ForwardOnly){
+      $receipt.cleanup='NOT_RUN_FORWARD_ONLY'
+      Complete-Checkpoint 'finished'
+      return
+    }
     # Once old bytes may be retired, cleanup failure must preserve the verified head.
     Save-Json $receipt (Get-DeploymentPath $Output 'result.json')
     try {
@@ -3038,8 +3057,11 @@ try {
   if($SkipLocalInstall){$receipt.result='MSIX_PUBLISHED_VERIFIED_NO_LOCAL_INSTALL'}
   if($landingReady -and !$SkipOldCleanup){Complete-Checkpoint 'finished'}
 } catch {
-  if($receipt.result -cne 'BLOCKED_WITH_EXACT_CAUSE'){$receipt.result='FAIL'};$receipt.error=$_.Exception.Message
-  if($NativeUpdateFrom -and $receipt.Contains('nativeRecovery')){
+  if($ForwardOnly -and $script:checkpoints.ContainsKey('published')){
+    $receipt.result='OSS_FORWARD_PUBLIC_READBACK_PENDING'
+  }elseif($receipt.result -cne 'BLOCKED_WITH_EXACT_CAUSE'){$receipt.result='FAIL'}
+  $receipt.error=$_.Exception.Message
+  if($NativeUpdateFrom -and !$ForwardOnly -and $receipt.Contains('nativeRecovery')){
     try {
       $receipt.pointerRollback=Ssh "python3 -B '$($receipt.nativeRecovery)/channel1.py' rollback --root '$RemoteRoot' --recovery '$($receipt.nativeRecovery)'"
     } catch {$receipt.pointerRollback='STOP: '+$_.Exception.Message}
