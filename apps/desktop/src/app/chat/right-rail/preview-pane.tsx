@@ -1207,7 +1207,14 @@ export function PreviewPane({
     const webview = document.createElement('webview') as PreviewWebview
     // A page with no background of its own shows white, as in a browser and the remote HTML frame below.
     webview.className = 'flex h-full w-full flex-1 bg-white'
-    webview.setAttribute('partition', 'persist:hermes-preview')
+
+    const workspaceOrigin =
+      target.workspaceOrigin === 'https://cloud.semantier.cn' &&
+      target.workspacePartition?.startsWith('persist:semantier-workspace-')
+        ? target.workspaceOrigin
+        : undefined
+
+    webview.setAttribute('partition', workspaceOrigin ? target.workspacePartition! : 'persist:hermes-preview')
     webview.setAttribute('src', initialUrl)
     webview.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,sandbox=yes')
 
@@ -1261,6 +1268,17 @@ export function PreviewPane({
         setHistory({ back: webview.canGoBack?.() ?? false, forward: webview.canGoForward?.() ?? false })
       } catch {
         // Same attach / dom-ready rule as getURL.
+      }
+    }
+
+    const keepWorkspaceOrigin = (event: Event) => {
+      if (!workspaceOrigin) {return}
+      const url = (event as Event & { url?: string }).url
+
+      try {
+        if (!url || new URL(url).origin !== workspaceOrigin) {event.preventDefault()}
+      } catch {
+        event.preventDefault()
       }
     }
 
@@ -1446,6 +1464,8 @@ export function PreviewPane({
     webview.addEventListener('devtools-closed', onDevToolsClosed)
     webview.addEventListener('devtools-opened', onDevToolsOpened)
     webview.addEventListener('did-fail-load', onFail)
+    webview.addEventListener('will-navigate', keepWorkspaceOrigin)
+    webview.addEventListener('will-redirect', keepWorkspaceOrigin)
 
     const invalidateBrowserEpoch = () => {
       browserPageEpochRef.current++
@@ -1473,6 +1493,8 @@ export function PreviewPane({
       webview.removeEventListener('devtools-closed', onDevToolsClosed)
       webview.removeEventListener('devtools-opened', onDevToolsOpened)
       webview.removeEventListener('did-fail-load', onFail)
+      webview.removeEventListener('will-navigate', keepWorkspaceOrigin)
+      webview.removeEventListener('will-redirect', keepWorkspaceOrigin)
       webview.removeEventListener('did-start-navigation', invalidateBrowserEpoch)
       webview.removeEventListener('did-navigate', onNavigate)
       webview.removeEventListener('did-navigate-in-page', onNavigate)
@@ -1484,7 +1506,7 @@ export function PreviewPane({
       webview.remove()
       setAnnotate(session => (session.mode ? { ...endAnnotateMode(session), stack: emptyAnnotateStack() } : session))
     }
-  }, [appendConsoleEntry, consoleState, copy, isRemoteHtml, isWebPreview, noteGuestReady, tabId, target.kind])
+  }, [appendConsoleEntry, consoleState, copy, isRemoteHtml, isWebPreview, noteGuestReady, tabId, target.kind, target.workspaceOrigin, target.workspacePartition])
 
   // Steers the LIVE guest when the session opens a new URL (#120265): loadURL
   // keeps the webview instance (JS state, cookies, form data, scroll, refs,

@@ -35,7 +35,7 @@ export interface DesktopWorkspaceApi {
   logout: (origin: string) => Promise<void>
   passwordLogin: (origin: string, login: string, password: string) => Promise<WorkspaceIdentity>
   saveAccount: (origin: string, scope: WorkspaceScope, displayName: string) => Promise<WorkspaceIdentity>
-  openWorkspace: (origin: string, scope: WorkspaceScope) => Promise<void>
+  openWorkspace: (origin: string, scope: WorkspaceScope) => Promise<string>
   startWeixin: (origin: string) => Promise<{ state: string; scanData: string }>
   weixinStatus: (origin: string, state: string) => Promise<{ status: string; resolution?: string }>
   resolveWeixin: (origin: string, resolution: string, action: 'switch_existing' | 'create_new_and_rebind') => Promise<WorkspaceIdentity>
@@ -83,7 +83,7 @@ export function workspace(origin: string) {
     })
   }
 
-  return { owned, origin: canonicalOrigin, client: createSemantierWorkspaceClient(canonicalOrigin, owned.fetch.bind(owned)) }
+  return { owned, origin: canonicalOrigin, partition, client: createSemantierWorkspaceClient(canonicalOrigin, owned.fetch.bind(owned)) }
 }
 
 /** These local Gateway surfaces have no Workspace HTTP adapter. */
@@ -201,7 +201,6 @@ export async function readScopedWorkspaceDesktop(
 }
 
 export function registerSemantierWorkspaceIpc(onAccountChanged?: (origin: string, authenticated: boolean) => void, beforeAccountChange?: (origin:string)=>Promise<void>, enrollment?:ManagedDeviceEnrollment, personal?:PersonalCapabilitySync): void {
-  const embeddedWorkspaces = new Map<BrowserWindow, Electron.Session>()
 
   const personalOwner=()=>{if(!personal){throw new Error('Personal sync is unavailable')}
 
@@ -321,12 +320,6 @@ return personal}
     try {
       await client.logout()
     } finally {
-      for (const [window, partition] of embeddedWorkspaces) {
-        if (partition === owned) {
-          window.destroy()
-        }
-      }
-
       await owned.clearStorageData()
       await owned.clearCache()
       onAccountChanged?.(new URL(origin).origin, false)
@@ -387,22 +380,7 @@ return personal}
     const target = workspace(origin)
     assertWorkspaceScope(await target.client.identity(), scope)
 
-    const win = new BrowserWindow({
-      width: 1100, height: 800, title: 'Semantier Cloud',
-      webPreferences: { session: target.owned, sandbox: true, contextIsolation: true, nodeIntegration: false }
-    })
-
-    embeddedWorkspaces.set(win, target.owned)
-    win.once('closed', () => embeddedWorkspaces.delete(win))
-    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-
-    const keepOrigin = (event: Electron.Event, url: string) => {
-      if (new URL(url).origin !== target.origin) {event.preventDefault()}
-    }
-
-    win.webContents.on('will-navigate', keepOrigin)
-    win.webContents.on('will-redirect', keepOrigin)
-    await win.loadURL(new URL('/tasks', target.origin).href, { userAgent: target.owned.getUserAgent() })
+    return target.partition
   })
   ipcMain.handle('hermes:workspace:login', async (_event, origin: string) => {
     await beforeAccountChange?.(new URL(origin).origin)

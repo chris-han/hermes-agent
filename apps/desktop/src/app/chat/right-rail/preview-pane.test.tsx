@@ -51,6 +51,25 @@ describe('PreviewPane console state', () => {
     vi.unstubAllGlobals()
   })
 
+  it('uses the verified Semantier session in the built-in browser and blocks cross-origin navigation', () => {
+    const target = {
+      kind: 'url' as const,
+      label: 'Cloud Workspace',
+      source: 'https://cloud.semantier.cn/tasks',
+      url: 'https://cloud.semantier.cn/tasks',
+      workspaceOrigin: 'https://cloud.semantier.cn',
+      workspacePartition: 'persist:semantier-workspace-verified'
+    }
+
+    const rendered = render(<PreviewPane tabId="cloud-workspace" target={target} />)
+    const webview = rendered.container.querySelector('webview')!
+
+    expect(webview.getAttribute('partition')).toBe(target.workspacePartition)
+    const navigation = Object.assign(new Event('will-navigate', { cancelable: true }), { url: 'https://example.com/' })
+    webview.dispatchEvent(navigation)
+    expect(navigation.defaultPrevented).toBe(true)
+  })
+
   it('does not watch backend-only remote filesystem previews locally', async () => {
     const watchPreviewFile = vi.fn(async () => ({ id: 'watch-1', path: '/remote/file.txt' }))
     const onPreviewFileChanged = vi.fn(() => vi.fn())

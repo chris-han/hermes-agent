@@ -9,6 +9,7 @@ import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdow
 import { useI18n } from '@/i18n'
 import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
 import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin, workspaceAccountScope } from '@/lib/semantier-workspace-connection'
+import { $previewTabs, closeRightRailTab, openBrowserTab, openPreview } from '@/store/preview'
 
 import type { WorkspaceIdentity } from '../../../../electron/semantier-workspace-client'
 
@@ -38,7 +39,15 @@ export function SidebarAccountMenu({ collapsed, onEditAgent }: {
     const current = ++revision.current
 
     return api?.identity(origin).then(value => {
-      if (current === revision.current) {setIdentity(value.authenticated ? value : null)}
+      if (current === revision.current) {
+        setIdentity(value.authenticated ? value : null)
+
+        if (!value.authenticated) {
+          for (const tab of $previewTabs.get().filter(item => item.target.workspaceOrigin === origin)) {
+            closeRightRailTab(tab.id)
+          }
+        }
+      }
     }).catch(() => {
       if (current === revision.current) {setIdentity(null)}
     })
@@ -127,7 +136,21 @@ export function SidebarAccountMenu({ collapsed, onEditAgent }: {
           {user ? (
             <>
               <DropdownMenuItem disabled={!scope || busy || !api} onSelect={() => {
-                if (scope && api) {void run(() => api.openWorkspace(origin, scope))}
+                if (scope && api) {
+                  void run(async () => {
+                    const workspacePartition = await api.openWorkspace(origin, scope)
+
+                    openPreview({
+                      kind: 'url',
+                      label: zh ? '云工作区' : 'Cloud Workspace',
+                      source: new URL('/tasks', origin).href,
+                      url: new URL('/tasks', origin).href,
+                      workspaceOrigin: origin,
+                      workspacePartition
+                    })
+                    openBrowserTab()
+                  })
+                }
               }}>{zh ? '打开云工作区' : 'Open Cloud Workspace'}</DropdownMenuItem>
               <DropdownMenuItem disabled={!scope || busy} onSelect={() => navigate(`${SETTINGS_ROUTE}?tab=vault&page=cloud-account`)}>{editAccount}</DropdownMenuItem>
             </>

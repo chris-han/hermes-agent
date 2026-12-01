@@ -1607,6 +1607,8 @@ export interface HermesPreviewTarget {
   previewKind?: 'binary' | 'directory' | 'html' | 'image' | 'missing' | 'pdf' | 'text'
   renderMode?: 'preview' | 'source'
   source: string
+  workspaceOrigin?: string
+  workspacePartition?: string
   url: string
 }
 

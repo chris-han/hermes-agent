@@ -19,6 +19,18 @@ it('accepts only the current authenticated server scope', () => {
   expect(() => assertWorkspaceScope({ ...identity, authenticated: false }, scope)).toThrow('changed')
 })
 
+it('returns the authenticated origin-owned session partition only after checking account and workspace scope', async () => {
+  const fetch = vi.fn().mockImplementation(async () => Response.json(identity))
+  vi.mocked(session.fromPartition).mockReturnValue({ fetch } as never)
+  vi.mocked(ipcMain.handle).mockClear()
+  registerSemantierWorkspaceIpc()
+  const handler = vi.mocked(ipcMain.handle).mock.calls.find(([name]) => name === 'hermes:workspace:open-owned-workspace')![1]
+
+  await expect(handler({} as never, 'https://cloud.example', scope)).resolves.toMatch(/^persist:semantier-workspace-/)
+  await expect(handler({} as never, 'https://cloud.example', { ...scope, workspaceId: 'foreign' })).rejects.toThrow('changed')
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
 
 it('signals account invalidation only after clearing the origin-owned cookie jar', async () => {
   const order: string[] = []

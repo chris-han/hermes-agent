@@ -83,6 +83,9 @@ export interface PreviewTarget {
   source: string
   /** Runtime-only target that cannot be restored from persisted state. */
   transient?: boolean
+  /** Authenticated Semantier tab only; supplied by the scope-checking IPC. */
+  workspaceOrigin?: string
+  workspacePartition?: string
   url: string
 }
 
