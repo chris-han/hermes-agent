@@ -1,4 +1,17 @@
 {
+  "tender_journey_route_advisory": {
+    "name": "tender_journey_route_advisory",
+    "description": "Select one advisory next action from explicit conditional guards and sourced true/false/null observations. Returns diagnostics or UNKNOWN; does not verify sources or execute any journey command.",
+    "parameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "observations": {"type": "object", "additionalProperties": {"type": "object", "properties": {"value": {"type": ["boolean", "null"]}, "source_ref": {"type": "string", "enum": ["user:provided", "journey:projection", "tool:observation"]}}, "required": ["value", "source_ref"], "additionalProperties": false}},
+        "actions": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string", "enum": ["ASK", "ESCALATE", "CONTINUE"]}, "priority": {"type": "integer"}, "guard": {"type": "object", "description": "AST: {ref:name}, {not:expression}, {and:[expressions]}, or {or:[expressions]}."}}, "required": ["name", "priority", "guard"], "additionalProperties": false}}
+      },
+      "required": ["observations", "actions"]
+    }
+  },
   "tender_journey_resolve": {
     "name": "tender_journey_resolve",
     "description": "Resolve the authenticated session Tender journey and its exact server projection. Optional journey_id selects an existing journey. Multiple candidates return CHOICE_REQUIRED.",

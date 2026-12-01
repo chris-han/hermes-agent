@@ -523,25 +523,28 @@ class WorkbenchContextResolver:
             disposition = candidate.assessment.disposition if candidate.assessment is not None else None
             if verdict == "BETTER" or disposition == "ACCEPTED_FOR_SUCCESSOR_INPUT":
                 try:
-                    if self._evaluation_store is None:
-                        raise ValueError("REFERENCE_EVALUATION_OWNER_UNAVAILABLE")
-                    from services.runtime_context_reasoning_evaluation_service import RuntimeContextReasoningEvaluationService
-                    from services.runtime_semantica_reasoning_service import RuntimeSemanticaReasoningService
-                    from services.working_context_projection_service import WorkingContextProjectionService
                     from services.change_candidate_service import ChangeCandidateService
+                    if candidate.target == "WORKFLOW":
+                        ChangeCandidateService(store=self._store).require_workflow_qualification(candidate)
+                    else:
+                        if self._evaluation_store is None:
+                            raise ValueError("REFERENCE_EVALUATION_OWNER_UNAVAILABLE")
+                        from services.runtime_context_reasoning_evaluation_service import RuntimeContextReasoningEvaluationService
+                        from services.runtime_semantica_reasoning_service import RuntimeSemanticaReasoningService
+                        from services.working_context_projection_service import WorkingContextProjectionService
 
-                    evaluator = RuntimeContextReasoningEvaluationService(
-                        store=self._evaluation_store,
-                        reasoning_service=RuntimeSemanticaReasoningService(
-                            build_store=self._store, authority_resolver=self._authority_resolver),
-                        projection_service=WorkingContextProjectionService(
-                            build_store=self._store, authority_resolver=self._authority_resolver,
-                            runtime_actor_id="agent:semantica-runtime"))
-                    actor = RuntimeContextDTO(organization_id=ctx.organization_id,
-                        workspace_id=ctx.workspace_id, actor_id=ctx.user_id,
-                        session_id=cursor_store._scope(ctx)["session_id"])
-                    ChangeCandidateService(store=self._store).verify_reference_assessment(
-                        candidate=candidate, context_evaluator=evaluator, actor_context=actor)
+                        evaluator = RuntimeContextReasoningEvaluationService(
+                            store=self._evaluation_store,
+                            reasoning_service=RuntimeSemanticaReasoningService(
+                                build_store=self._store, authority_resolver=self._authority_resolver),
+                            projection_service=WorkingContextProjectionService(
+                                build_store=self._store, authority_resolver=self._authority_resolver,
+                                runtime_actor_id="agent:semantica-runtime"))
+                        actor = RuntimeContextDTO(organization_id=ctx.organization_id,
+                            workspace_id=ctx.workspace_id, actor_id=ctx.user_id,
+                            session_id=cursor_store._scope(ctx)["session_id"])
+                        ChangeCandidateService(store=self._store).verify_reference_assessment(
+                            candidate=candidate, context_evaluator=evaluator, actor_context=actor)
                 except ValueError:
                     verdict, disposition = "INDETERMINATE", "NOT_YET_ADMISSIBLE"
             learning_projection = WorkbenchLearningV1(

@@ -27,6 +27,7 @@ from storage.corpus_graph_schema_candidate_store import (
     CorpusGraphSchemaCandidateStore,
 )
 from storage.graph_intent_brief_store import GraphIntentBriefStore
+from storage.knowledge_builder_store import SOURCE_VERSION_IR_PREFIX
 from storage.profile_relation_type_proposal_store import (
     ProfileRelationTypeProposalStore,
 )
@@ -90,6 +91,25 @@ class GovernedExtractService:
             ),
         )
 
+    def _read_schema_source(self, decision: SchemaDecision, canonical_ref: str) -> CanonicalSourceDocument:
+        if canonical_ref.startswith(SOURCE_VERSION_IR_PREFIX):
+            if self.graph_intent_store is None:
+                raise PermissionError("authenticated GraphIntent Source access required")
+            binding = decision.graph_intent_binding
+            intent = self.graph_intent_store.get(
+                binding["graph_intent_ref"], graph_intent_hash=binding["graph_intent_hash"],
+            )
+            if (
+                intent.source_binding.as_dict() != decision.source_binding
+                or intent.review.state != binding["review_state"]
+            ):
+                raise ValueError("SOURCE_BINDING_MISMATCH: exact GraphIntent pins")
+            return self.graph_intent_store.resolve_published_source(intent)
+        canonical_path = self._artifact_path(canonical_ref)
+        return CanonicalSourceDocument.model_validate_json(
+            canonical_path.read_text(encoding="utf-8")
+        )
+
     def extract(self, request: ExtractRequest) -> dict[str, Any]:
         if request.organization_id != self.organization_id:
             raise ValueError("ARTIFACT_SCOPE_MISMATCH: organization")
@@ -125,10 +145,7 @@ class GovernedExtractService:
         ):
             raise ValueError("SOURCE_BINDING_MISMATCH")
 
-        canonical_path = self._artifact_path(request.canonical_source_ir_ref)
-        document = CanonicalSourceDocument.model_validate_json(
-            canonical_path.read_text(encoding="utf-8")
-        )
+        document = self._read_schema_source(decision, request.canonical_source_ir_ref)
         elements = canonical_elements_from_ir(document)
         actual_hashes = {
             str(item["anchor"]["document_hash"]) for item in elements

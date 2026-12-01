@@ -29,7 +29,8 @@ from contracts.schema_correction_continuation import SchemaCorrectionContinuatio
 from contracts.material_correction_rerun import schema_candidate_correction_material
 from semantier.knowledge_feature_packs.source_elements import source_elements
 from semantier.knowledge_feature_packs.falkordb_backend import GraphBackend
-from storage.knowledge_builder_store import KnowledgeBuilderStore
+from contracts.evidence_location import EvidenceRef
+from storage.knowledge_builder_store import KnowledgeBuilderStore, SOURCE_VERSION_IR_PREFIX
 from storage.schema_correction_continuation_store import (
     SchemaCorrectionContinuationStore,
 )
@@ -89,6 +90,7 @@ class CorpusGraphSchemaCapabilityService:
         source_registry: KnowledgeBuilderStore | None = None,
         graph_backend: GraphBackend | None = None,
         graph_intent_inference_enabled: bool = True,
+        request=None,
     ) -> None:
         for label, value in (
             ("workspace_id", workspace_id),
@@ -125,6 +127,7 @@ class CorpusGraphSchemaCapabilityService:
             profile_registry=self.profile_registry,
             organization_id=self.organization_id,
             source_registry=source_registry,
+            request=request,
         )
 
     def profiles(self) -> dict[str, Any]:
@@ -150,6 +153,10 @@ class CorpusGraphSchemaCapabilityService:
         profile_id: str,
         operating_mode: str,
         attempt_ref: str | None = None,
+        predecessor_graph_intent_ref: str | None = None,
+        predecessor_graph_intent_hash: str | None = None,
+        source_publication_receipt_ref: str | None = None,
+        evidence_ref: EvidenceRef | None = None,
     ) -> dict[str, Any]:
         if not self.graph_intent_inference_enabled:
             raise ValueError("GRAPH_INTENT_INFERENCE_DISABLED")
@@ -164,16 +171,23 @@ class CorpusGraphSchemaCapabilityService:
         )
         if source_identity is None:
             raise ValueError("governed source identity not found")
-        canonical_path = self.discovery._resolve_canonical_source_ir_ref(  # noqa: SLF001
-            canonical_source_ir_ref
-        )
-        canonical = CanonicalSourceDocument.model_validate(
-            json.loads(canonical_path.read_text(encoding="utf-8"))
-        )
-        canonical_payload = canonical.model_dump(
-            mode="json", by_alias=True, exclude_none=False
-        )
-        canonical_hash = canonical_ir_content_hash(canonical_payload)
+        if not isinstance(canonical_source_ir_ref, str):
+            raise ValueError("canonicalSourceIrRef is required")
+        if canonical_source_ir_ref.startswith(SOURCE_VERSION_IR_PREFIX):
+            if operating_mode != "assisted" or evidence_ref is None:
+                raise ValueError("Source version GraphIntent requires assisted review and exact Evidence")
+            canonical_hash = str(evidence_ref.provenance.get("canonical_source_ir_hash") or "")
+        else:
+            canonical_path = self.discovery._resolve_canonical_source_ir_ref(  # noqa: SLF001
+                canonical_source_ir_ref
+            )
+            canonical = CanonicalSourceDocument.model_validate(
+                json.loads(canonical_path.read_text(encoding="utf-8"))
+            )
+            canonical_payload = canonical.model_dump(
+                mode="json", by_alias=True, exclude_none=False
+            )
+            canonical_hash = canonical_ir_content_hash(canonical_payload)
         discovery = GraphIntentDiscoveryService(
             self.workspace_root,
             intent_store=store,
@@ -189,6 +203,10 @@ class CorpusGraphSchemaCapabilityService:
             profile_id=profile_id,
             operating_mode=operating_mode,
             attempt_ref=attempt_ref,
+            predecessor_graph_intent_ref=predecessor_graph_intent_ref,
+            predecessor_graph_intent_hash=predecessor_graph_intent_hash,
+            source_publication_receipt_ref=source_publication_receipt_ref,
+            source_evidence_ref=evidence_ref,
             llm_provider=provider_model[0] if provider_model else None,
             llm_model=provider_model[1] if provider_model else None,
         )
@@ -326,7 +344,7 @@ class CorpusGraphSchemaCapabilityService:
                 lineage_id=predecessor.source_binding.lineage_id)
             if identity is None:
                 raise ValueError("governed source identity not found")
-            canonical = store.verify_source_binding(predecessor.source_binding, source_identity=identity)
+            canonical = store.resolve_published_source(predecessor)
             FrameMapping.from_dict(mapping).validate_review(predecessor, canonical)
             if store.successors(graph_intent_ref):
                 raise ValueError("stale frame mapping proposal has a successor; reopen current review")

@@ -175,11 +175,13 @@ def bind_runtime_package_resolver(boundary):
             governance.close()
         return
     context = RequestContext(authenticated=True,user_id=boundary.user_id,workspace_id=boundary.workspace_id,workspace_slug=record.get('workspace_slug') or boundary.workspace_id,organization_id=organization_id,membership_status='active',workspace_root=home,hermes_home=home)
-    store = OntologyBuildStore(path)
-    owner = LearnedSkillPublicationService(store=store,governance=governance)
     try:
-        with bind_generation_verifier(lambda packages:owner._verify_runtime_generation_fresh(context,packages),(context.organization_id,context.workspace_id,context.user_id)):
-            yield
+        store = OntologyBuildStore(path)
+        try:
+            owner = LearnedSkillPublicationService(store=store,governance=governance)
+            with bind_generation_verifier(lambda packages:owner._verify_runtime_generation_fresh(context,packages),(context.organization_id,context.workspace_id,context.user_id)):
+                yield
+        finally:
+            store.close()
     finally:
-        store.close()
         governance.close()

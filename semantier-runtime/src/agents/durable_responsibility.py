@@ -577,6 +577,7 @@ class DurableResponsibilityStore:
         owner_id: str,
         now: str | None = None,
         lease_seconds: int = 180,
+        transaction_hook=None,
     ) -> ResponsibilityClaim:
         if not owner_id.strip():
             raise ValueError("owner_id is required")
@@ -627,17 +628,17 @@ class DurableResponsibilityStore:
                     {"owner_id": owner_id, "lease_epoch": epoch},
                     claimed_at,
                 )
+                claim = ResponsibilityClaim(
+                    responsibility_id=responsibility_id, owner_id=owner_id, lease_epoch=epoch,
+                    lease_expires_at=expires_at, checkpoint_version=int(row["checkpoint_version"]),
+                )
+                if transaction_hook is not None:
+                    transaction_hook(conn, claim)
                 conn.execute("COMMIT")
             except Exception:
                 conn.execute("ROLLBACK")
                 raise
-        return ResponsibilityClaim(
-            responsibility_id=responsibility_id,
-            owner_id=owner_id,
-            lease_epoch=epoch,
-            lease_expires_at=expires_at,
-            checkpoint_version=int(row["checkpoint_version"]),
-        )
+        return claim
 
     def assert_claim(
         self,
@@ -804,6 +805,7 @@ class DurableResponsibilityStore:
         deadline_at: str | None = None,
         session_ref: str | None = None,
         now: str | None = None,
+        transaction_hook=None,
     ) -> ResponsibilityWait:
         waits = self.register_waits(
             claim,
@@ -819,18 +821,21 @@ class DurableResponsibilityStore:
             continuation_disposition=continuation_disposition,
             session_ref=session_ref,
             now=now,
+            transaction_hook=transaction_hook,
         )
         return waits[0]
 
     def register_waits(
         self,
-        claim: ResponsibilityClaim,
+        claim: ResponsibilityClaim | None,
         *,
         waits: tuple[WaitSpec, ...] | list[WaitSpec],
         lifecycle_state: str,
         continuation_disposition: str,
         session_ref: str | None = None,
         now: str | None = None,
+        replace_timer_wait: tuple[str, int, str] | None = None,
+        transaction_hook=None,
     ) -> list[ResponsibilityWait]:
         if lifecycle_state not in _WAIT_STATES:
             raise ValueError("wait lifecycle_state required")
@@ -847,12 +852,21 @@ class DurableResponsibilityStore:
 
         created_at = now or _now_iso()
         _parse_utc(created_at)
-        next_version = claim.checkpoint_version + 1
+        if replace_timer_wait is None:
+            if claim is None:
+                raise ValueError("wait registration requires a claim")
+            responsibility_id, version = claim.responsibility_id, claim.checkpoint_version
+        else:
+            responsibility_id, version, prior_wait_id = replace_timer_wait
+            if (claim is not None or len(specs) != 1 or specs[0].kind != TIMER
+                    or lifecycle_state != WAIT_TIMER or specs[0].correlation_key != responsibility_id):
+                raise ValueError("replacement requires one timer wait on the same responsibility")
+        next_version = version + 1
         wait_ids = [
             _hash_id(
                 "wait",
                 [
-                    claim.responsibility_id,
+                    responsibility_id,
                     spec.kind,
                     spec.source_ref,
                     spec.correlation_key,
@@ -867,13 +881,30 @@ class DurableResponsibilityStore:
         with self._connect() as conn:
             hosted.begin_write(conn)
             try:
-                self.assert_claim(claim, conn=conn)
+                if claim is not None:
+                    self.assert_claim(claim, conn=conn)
                 current = conn.execute(
-                    hosted.sql_query("SELECT * FROM semantier_responsibilities WHERE responsibility_id=?", 'SELECT * FROM semantier_responsibilities WHERE responsibility_id=%s'),
-                    (claim.responsibility_id,),
+                    hosted.sql_query("SELECT * FROM semantier_responsibilities WHERE responsibility_id=?", 'SELECT * FROM semantier_responsibilities WHERE responsibility_id=%s FOR UPDATE'),
+                    (responsibility_id,),
                 ).fetchone()
                 if current is None:
-                    raise KeyError(claim.responsibility_id)
+                    raise KeyError(responsibility_id)
+                if replace_timer_wait is not None:
+                    if (current["lifecycle_state"] != WAIT_TIMER or current["checkpoint_version"] != version
+                            or current["current_wait_ref"] != prior_wait_id):
+                        raise DurableResponsibilityError("timer wait replacement checkpoint changed")
+                    cancelled = conn.execute(
+                        hosted.sql_query("""
+                            UPDATE semantier_responsibility_waits SET state='CANCELLED', satisfied_at=?
+                            WHERE responsibility_id=? AND wait_id=? AND kind='TIMER' AND state='PENDING'
+                            """, """
+                            UPDATE semantier_responsibility_waits SET state='CANCELLED', satisfied_at=%s
+                            WHERE responsibility_id=%s AND wait_id=%s AND kind='TIMER' AND state='PENDING'
+                            """),
+                        (created_at, responsibility_id, prior_wait_id),
+                    )
+                    if cancelled.rowcount != 1:
+                        raise DurableResponsibilityError("current timer wait is unavailable")
                 prior_hash = str(current["checkpoint_hash"])
 
                 for wait_id, spec in zip(wait_ids, specs, strict=True):
@@ -890,7 +921,7 @@ class DurableResponsibilityStore:
                         ) VALUES (%s,%s,%s,%s,%s,%s,'PENDING',%s,%s,NULL) ON CONFLICT DO NOTHING"""),
                         (
                             wait_id,
-                            claim.responsibility_id,
+                            responsibility_id,
                             spec.kind,
                             spec.source_ref,
                             spec.correlation_key,
@@ -901,7 +932,7 @@ class DurableResponsibilityStore:
                     )
 
                 payload = {
-                    "responsibility_id": claim.responsibility_id,
+                    "responsibility_id": responsibility_id,
                     "checkpoint_version": next_version,
                     "lifecycle_state": lifecycle_state,
                     "continuation_disposition": continuation_disposition,
@@ -932,7 +963,7 @@ class DurableResponsibilityStore:
                     ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     """),
                     (
-                        claim.responsibility_id,
+                        responsibility_id,
                         next_version,
                         lifecycle_state,
                         continuation_disposition,
@@ -968,12 +999,12 @@ class DurableResponsibilityStore:
                         cp_hash,
                         wait_ids[0],
                         created_at,
-                        claim.responsibility_id,
+                        responsibility_id,
                     ),
                 )
                 self._event(
                     conn,
-                    claim.responsibility_id,
+                    responsibility_id,
                     "RESPONSIBILITY_CHECKPOINT_COMMITTED",
                     {
                         "checkpoint_version": next_version,
@@ -992,6 +1023,8 @@ class DurableResponsibilityStore:
                     """,
                     wait_ids,
                 ).fetchall()
+                if transaction_hook is not None:
+                    transaction_hook(conn, tuple(self._wait(row) for row in rows))
                 conn.execute("COMMIT")
             except Exception:
                 if hosted.in_transaction(conn):
@@ -1229,7 +1262,7 @@ class DurableResponsibilityStore:
                     return WakeResult(False, "duplicate", str(duplicate["wake_id"]))
 
                 item = conn.execute(
-                    hosted.sql_query("SELECT * FROM semantier_responsibilities WHERE responsibility_id=?", 'SELECT * FROM semantier_responsibilities WHERE responsibility_id=%s'),
+                    hosted.sql_query("SELECT * FROM semantier_responsibilities WHERE responsibility_id=?", 'SELECT * FROM semantier_responsibilities WHERE responsibility_id=%s FOR UPDATE'),
                     (responsibility_id,),
                 ).fetchone()
                 if item is None:

@@ -122,3 +122,45 @@ def project_native_map(snapshot, base_map, fx):
         'coverage':'PARTIAL' if excluded else 'COMPLETE_FOR_SELECTION',
         'native_scope':'ONLINE_TEXT_COMPLETIONS',
         'retained_not_native_qualified':['BatchFile','BatchChat','other modalities']}
+
+
+
+def project_beijing_flash_tariff(snapshot, *, effective_from):
+    """Build an immutable native CNY supplier tariff from a corroborated official capture."""
+    from billing.rating import PriceVersion
+
+    model = 'deepseek-v4.1-flash-1017'
+    version = snapshot.get('version_id')
+    if (snapshot.get('schema_version') != 'supplier-pricing-snapshot.v1'
+            or version != 'sha256:'+digest({k:v for k,v in snapshot.items() if k!='version_id'})
+            or snapshot.get('api', {}).get('status') != 'COMPLETE'
+            or snapshot.get('document', {}).get('status') != 'COMPLETE'
+            or model not in snapshot.get('models', ())):
+        raise ValueError('complete official supplier pricing snapshot required')
+    raw = snapshot['api']['raw']
+    catalog = SupplierCatalog.capture(raw)
+    if (catalog.completeness != 'COMPLETE_FOR_QUERY'
+            or raw.get('endpoint_template') != 'https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api/v1/models'
+            or any(page.get('query', {}).get('service_site') != 'asia-pacific-china'
+                   for page in raw['responses'])):
+        raise ValueError('complete Beijing supplier catalog required')
+    parsed = parse_document(snapshot['document']['raw_html'], [model], raw)
+    rows = [row for row in normalize_api(raw) if row['model'] == model]
+    if (parsed['matches'].get(model, {}).get('status') != 'MATCH'
+            or model not in parsed['time_windows'] or len(rows) != 1 or rows[0]['range'] != 'Default'):
+        raise ValueError('corroborated Beijing time window and tariff required')
+    dimensions = {'input_token':'uncached_input','input_token_cache':'cache_read_input','output_token':'output_total'}
+    rates = {'peak':{}, 'offpeak':{}}
+    for row in rows[0]['prices']:
+        key = dimensions.get(row['type'])
+        band = rates.get(row['time_band'])
+        if key is None or band is None or key in band or row['price_unit'] != '每百万tokens':
+            raise ValueError('unqualified Beijing supplier rate dimension')
+        band[key] = str(decimal_amount(row['price']))
+    return PriceVersion(
+        version_id='dashscope-beijing-flash-1017-'+digest([version,effective_from]),
+        currency='CNY', rates=rates['peak'], provider='dashscope', model=model, region='cn-beijing',
+        effective_from=effective_from, provenance=parsed['time_windows'][model]['source_ref'],
+        supplier_time_band={'window':parsed['time_windows'][model],'offpeak_rates':rates['offpeak'],
+                            'source_version':version},
+    )

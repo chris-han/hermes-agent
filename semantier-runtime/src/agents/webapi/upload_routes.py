@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from pathlib import Path
 from hashlib import sha256
+import os
 from typing import Any
 
 from fastapi import HTTPException, Request
@@ -115,8 +116,12 @@ async def upload_workspace_document(request: Request):
     ):
         raise HTTPException(status_code=400, detail="file required")
 
-    ensure_workspace_paths = __getattr_from_gateway_identity("ensure_workspace_paths")
-    workspace_root, _ = ensure_workspace_paths(ctx.workspace_id)
+    if os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") == "1":
+        # Identity provisions the hosted workspace and owns its settings ACLs.
+        workspace_root = ctx.workspace_root
+    else:
+        ensure_workspace_paths = __getattr_from_gateway_identity("ensure_workspace_paths")
+        workspace_root, _ = ensure_workspace_paths(ctx.workspace_id)
 
     session_id = str(form.get("session_id") or "").strip()
     content = await file_field.read()

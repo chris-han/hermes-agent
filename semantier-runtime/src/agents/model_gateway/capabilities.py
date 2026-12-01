@@ -1,6 +1,9 @@
-"""Sanitized Semantier Cloud Provider profiles. Metadata never grants authority."""
+"""Sanitized Semantier Model Provider profiles. Metadata never grants authority."""
 from datetime import datetime, timezone
 import json
+from copy import deepcopy
+from functools import lru_cache
+from types import SimpleNamespace
 from fastapi import HTTPException
 from contracts.model_gateway import canonical_hash
 
@@ -34,19 +37,42 @@ def _positive(value):
 
 
 def project_profile(deployment, native):
+    # Current deployment/physical ownership is checked by admission before this
+    # projection. Cache only immutable metadata inputs, never actor authority.
+    fields = ('organization_id', 'deployment_id', 'alias', 'provider', 'protocol',
+              'capability_profile', 'capabilities', 'revision', 'config_fingerprint',
+              'account_id', 'currency', 'funding')
+    declared = {key: getattr(deployment, key) for key in fields}
+    names = ('context_window', 'max_input_tokens', 'max_output_tokens',
+             *CAPABILITIES.values(), 'supported_openai_params')
+    info = {key: value for key, value in (native.get('model_info') or {}).items() if key in names}
+    return deepcopy(_resolved_profile(json.dumps(declared, sort_keys=True), json.dumps(info, sort_keys=True)))
+
+
+@lru_cache(maxsize=512)
+def _resolved_profile(declared, native_info):
+    return _project_profile(SimpleNamespace(**json.loads(declared)), {'model_info': json.loads(native_info)})
+
+
+def _project_profile(deployment, native):
     info = native.get('model_info') or {}
     override = deployment.capability_profile or {}
     sources = {}
     limits = {}
-    for key, native_keys in {'context_window':('context_window','max_input_tokens'),
+    for key, native_keys in {'context_window':('context_window',),
                              'max_output_tokens':('max_output_tokens',)}.items():
         candidates = [_positive(info.get(k)) for k in native_keys]
         candidates.append(_positive(override.get(key)))
-        limits[key] = min((v for v in candidates if v is not None), default=None)
-        sources[key] = ('deployment+verified_native' if _positive(override.get(key)) and any(_positive(info.get(k)) for k in native_keys)
+        limits[key] = (None if key in override and override[key] is None
+                       else min((v for v in candidates if v is not None), default=None))
+        sources[key] = ('deployment_unknown' if key in override and override[key] is None else
+                        'deployment+verified_native' if _positive(override.get(key)) and any(_positive(info.get(k)) for k in native_keys)
                         else 'deployment' if _positive(override.get(key)) else 'verified_native' if limits[key] else 'unknown')
+    # The protocol's explicit admission output ceiling remains server policy.
     if limits['max_output_tokens'] is not None:
         limits['max_output_tokens'] = min(limits['max_output_tokens'],32768)
+    input_limit = _positive(info.get('max_input_tokens'))
+    sources['max_input_tokens'] = 'verified_native' if input_limit else 'unknown'
     caps = {}
     for key, native_key in CAPABILITIES.items():
         value = info.get(native_key)
@@ -57,9 +83,12 @@ def project_profile(deployment, native):
         # The existing deployment capability tuple is an upper bound, never a guessed native ability.
         if key not in deployment.capabilities or approved is False or value is False:
             caps[key] = False
+        elif key in override and approved is None:
+            caps[key] = None
         else:
             caps[key] = approved if type(approved) is bool else value
-        sources[key] = 'deployment' if key not in deployment.capabilities or type(approved) is bool else 'verified_native' if value is not None else 'unknown'
+        sources[key] = ('deployment' if key not in deployment.capabilities or type(approved) is bool else
+                        'deployment_unknown' if key in override else 'verified_native' if value is not None else 'unknown')
     # Optional capabilities not represented by legacy tuples remain unknown, rather than false.
     for key in ('vision','reasoning','structured_output'):
         if key not in deployment.capabilities and key not in override:
@@ -67,7 +96,7 @@ def project_profile(deployment, native):
             sources[key] = 'unknown'
     core = {'id':deployment.alias, 'label':deployment.alias, 'provider_display':deployment.provider,
         'transport':'semantier-cloud', 'protocol':deployment.protocol,
-        'deployment_revision':deployment.revision, **limits, 'capabilities':caps,
+        'deployment_revision':deployment.revision, **limits, 'max_input_tokens':input_limit, 'capabilities':caps,
         'request_parameters':{'output':'max_tokens', 'reasoning_controls':list(override.get('reasoning_controls') or [])}, 'sources':sources}
     revision = canonical_hash({'profile':core,'binding':deployment.config_fingerprint})
     return {**core, 'account_id':deployment.account_id,'currency':deployment.currency,'funding':deployment.funding, 'revision':revision, 'resolved_at':datetime.now(timezone.utc).isoformat(),
@@ -101,7 +130,10 @@ def validate_profile_request(body, profile, expected_revision=None):
     if context:
         # Conservative UTF-8 byte upper bound, including tools, framing and output reserve.
         prompt = {k:body[k] for k in ('messages','tools','response_format') if k in body}
-        upper_bound = len(json.dumps(prompt,ensure_ascii=False).encode()) + 64*len(body['messages']) + cap
+        prompt_bound = len(json.dumps(prompt,ensure_ascii=False).encode()) + 64*len(body['messages'])
+        if profile.get('max_input_tokens') and prompt_bound > profile['max_input_tokens']:
+            raise HTTPException(422, 'request exceeds conservative input budget')
+        upper_bound = prompt_bound + cap
         if upper_bound > context:
             raise HTTPException(422, 'request exceeds conservative context budget')
 
@@ -110,7 +142,14 @@ def task_token_reservation_bound(body,profile):
     """Reuse the existing conservative text framing bound; refuse unknown hard cases."""
     if not profile.get('context_window') or not profile.get('max_output_tokens'):
         return None
-    if any(k in body for k in ('enable_thinking','reasoning_effort')):
+    if 'reasoning_effort' in body:
+        return None
+    reasoning = profile['capabilities']['reasoning']
+    if reasoning is False:
+        if 'enable_thinking' in body:
+            return None
+    elif (reasoning is not True or body.get('enable_thinking') is not False
+          or 'enable_thinking' not in profile['request_parameters']['reasoning_controls']):
         return None
     if any(not isinstance(m,dict) or m.get('content') is not None and not isinstance(m.get('content'),str) for m in body['messages']):
         return None

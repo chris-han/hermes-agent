@@ -21,8 +21,11 @@ PURPOSE = 'meeting_negotiation'
 class CoreMeetingContinuationService(MeetingClarificationDeliveryService):
     """Business continuation only. No native worker, model or ambient transport."""
 
+    contract = CONTRACT
+    purpose = PURPOSE
+
     def _authority(self, a, *, pending=False, **kwargs):
-        return super()._authority(a, pending=pending, contract=CONTRACT, purpose=PURPOSE)
+        return super()._authority(a, pending=pending, contract=self.contract, purpose=self.purpose)
 
     @contextmanager
     def _locked(self, case_id):
@@ -49,8 +52,8 @@ class CoreMeetingContinuationService(MeetingClarificationDeliveryService):
                 return a
             a = self._issue_new_case(context, monitor_id=case['monitor_id'],
                 event_revision_id=case['event_revision_id'],
-                participant_id=case['declined_attendee_user_id'], contract=CONTRACT,
-                purpose=PURPOSE, allow_reserved_recovery=True, admission_request_hash=marker)
+                participant_id=case['declined_attendee_user_id'], contract=self.contract,
+                purpose=self.purpose, allow_reserved_recovery=True, admission_request_hash=marker)
             with self.store._connect() as conn:
                 conn.execute('INSERT INTO meeting_core_delivery_bindings VALUES(%s,%s,%s,0,NULL)',
                              (case_id, canonical(a).decode(), digest(a)))
@@ -88,61 +91,67 @@ class CoreMeetingContinuationService(MeetingClarificationDeliveryService):
                     if (participant['attendee_user_id'], candidate['slot_id']) in eligible:
                         yield participant, candidate, gateway._render_ask_vote_message(case, participant, candidate, locale)
 
+    def _reply_instruction(self, example):
+        return (Path(__file__).parents[1] / 'prompts/meetings/structured_negotiation_reply.txt').read_text().format(example=json.dumps(example))
+
     def run(self, case_id):
-        from feishu_meeting_coordinator.gateway import _negotiation_is_terminal
         with self._locked(case_id):
-            a = self.binding(case_id)
-            case, _ = self._authority(a)
-            record = self.responsibilities.get(a['responsibility_id'])
-            if record.lifecycle_state in (TERMINAL, WAIT_EXTERNAL):
-                return record
-            claim = self.responsibilities.claim(responsibility_id=record.responsibility_id,
-                                                owner_id='core-meeting-continuation')
-            if _negotiation_is_terminal(case):
-                return self.responsibilities.commit(claim, continuation_disposition=TERMINAL,
-                    lifecycle_state=TERMINAL, require_unexpired=True)
-            version = self._version(case_id)
-            intents = list(self._intents(case, a))
-            frontier = None
-            if not intents and case['status'] == 'collecting_votes':
-                from feishu_meeting_coordinator.decision_planning import form_decision_frontier
-                frontier = form_decision_frontier(self.store.decision_planning_basis(case_id))
-            waits = []
-            with self.store._connect() as conn:
-                pg.begin_write(conn)
-                self.responsibilities.assert_claim(claim, conn=conn)
-                for participant, candidate, message in intents:
-                    target = participant.get('message_user_id') or participant['attendee_user_id']
-                    identity = dict(case=case_id, participant=participant['attendee_user_id'],
-                        round=int(case['current_round'])+1, slot_id=candidate['slot_id'] if candidate else None,
-                        state=case['status'])
-                    correlation = digest(identity)
-                    example = dict(correlation=correlation, round=identity['round'])
-                    if candidate and candidate['slot_id'] == 'original':
-                        example.update(availability='available', slot_id='original')
-                    elif candidate:
-                        example.update(vote='yes', slot_id=candidate['slot_id'])
-                    else:
-                        example['slot'] = dict(start_time='ISO-8601', end_time='ISO-8601', timezone=case['timezone'])
-                    instruction = (Path(__file__).parents[1] / 'prompts/meetings/structured_negotiation_reply.txt').read_text().format(example=json.dumps(example))
-                    payload = dict(**identity, recipient_id=target, participant_id=participant['attendee_user_id'],
-                        text=message+'\n\n'+instruction.strip(), correlation=correlation,
-                        association_hash=digest(a), contract=CONTRACT)
-                    effect = self.outbox.enqueue_ready(conn, workflow_id=case_id,
-                        effect_type='meeting-negotiation:'+correlation, semantic_round=identity['round'],
-                        canonical_payload=canonical(payload))
-                    waits.append(WaitSpec(kind=EVENT, source_ref=effect.effect_id, correlation_key=correlation))
-                if not waits:
-                    if frontier and frontier.decision_frontier and frontier.sufficient_progress_disposition == 'PRESENT_FRONTIER':
-                        self.store.present_core_decision_frontier(conn, negotiation_id=case_id,
-                                                                 expected_input_hash=frontier.input_hash)
-                    # Requester decisions and unresolved domain facts remain explicit waits.
-                    waits.append(WaitSpec(kind=EVENT, source_ref='meeting-decision:'+case_id,
-                                          correlation_key=case_id))
-            self._cut('after_intents_commit')
-            self.responsibilities.register_waits(claim, waits=tuple(waits),
-                lifecycle_state=WAIT_EXTERNAL, continuation_disposition=DETERMINISTIC_CONTINUE)
-            return self.responsibilities.get(a['responsibility_id'])
+            return self._run_locked(case_id)
+
+    def _run_locked(self, case_id):
+        from feishu_meeting_coordinator.gateway import _negotiation_is_terminal
+        a = self.binding(case_id)
+        case, _ = self._authority(a)
+        record = self.responsibilities.get(a['responsibility_id'])
+        if record.lifecycle_state in (TERMINAL, WAIT_EXTERNAL):
+            return record
+        claim = self.responsibilities.claim(responsibility_id=record.responsibility_id,
+                                            owner_id='core-meeting-continuation')
+        if _negotiation_is_terminal(case):
+            return self.responsibilities.commit(claim, continuation_disposition=TERMINAL,
+                lifecycle_state=TERMINAL, require_unexpired=True)
+        version = self._version(case_id)
+        intents = list(self._intents(case, a))
+        frontier = None
+        if not intents and case['status'] == 'collecting_votes':
+            from feishu_meeting_coordinator.decision_planning import form_decision_frontier
+            frontier = form_decision_frontier(self.store.decision_planning_basis(case_id))
+        waits = []
+        with self.store._connect() as conn:
+            pg.begin_write(conn)
+            self.responsibilities.assert_claim(claim, conn=conn)
+            for participant, candidate, message in intents:
+                target = participant.get('message_user_id') or participant['attendee_user_id']
+                identity = dict(case=case_id, participant=participant['attendee_user_id'],
+                    round=int(case['current_round'])+1, slot_id=candidate['slot_id'] if candidate else None,
+                    state=case['status'])
+                correlation = digest(identity)
+                example = dict(correlation=correlation, round=identity['round'])
+                if candidate and candidate['slot_id'] == 'original':
+                    example.update(availability='available', slot_id='original')
+                elif candidate:
+                    example.update(vote='yes', slot_id=candidate['slot_id'])
+                else:
+                    example['slot'] = dict(start_time='ISO-8601', end_time='ISO-8601', timezone=case['timezone'])
+                instruction = self._reply_instruction(example)
+                payload = dict(**identity, recipient_id=target, participant_id=participant['attendee_user_id'],
+                    text=message+'\n\n'+instruction.strip(), correlation=correlation,
+                    association_hash=digest(a), contract=self.contract)
+                effect = self.outbox.enqueue_ready(conn, workflow_id=case_id,
+                    effect_type='meeting-negotiation:'+correlation, semantic_round=identity['round'],
+                    canonical_payload=canonical(payload))
+                waits.append(WaitSpec(kind=EVENT, source_ref=effect.effect_id, correlation_key=correlation))
+            if not waits:
+                if frontier and frontier.decision_frontier and frontier.sufficient_progress_disposition == 'PRESENT_FRONTIER':
+                    self.store.present_core_decision_frontier(conn, negotiation_id=case_id,
+                                                             expected_input_hash=frontier.input_hash)
+                # Requester decisions and unresolved domain facts remain explicit waits.
+                waits.append(WaitSpec(kind=EVENT, source_ref='meeting-decision:'+case_id,
+                                      correlation_key=case_id))
+        self._cut('after_intents_commit')
+        self.responsibilities.register_waits(claim, waits=tuple(waits),
+            lifecycle_state=WAIT_EXTERNAL, continuation_disposition=DETERMINISTIC_CONTINUE)
+        return self.responsibilities.get(a['responsibility_id'])
 
     def _version(self, case_id):
         with self.store._connect() as conn:
@@ -169,7 +178,7 @@ class CoreMeetingContinuationService(MeetingClarificationDeliveryService):
                 wait = waits[effect.effect_id]
                 participants = self.store.list_negotiation_participants(case_id)
                 participant = next((p for p in participants if p['attendee_user_id'] == payload['participant_id']), None)
-                if (payload['association_hash'] != digest(a) or payload['contract'] != CONTRACT
+                if (payload['association_hash'] != digest(a) or payload['contract'] != self.contract
                     or wait.expected_checkpoint_version != record.checkpoint_version
                     or wait.correlation_key != payload['correlation'] or participant is None
                     or (participant.get('message_user_id') or participant['attendee_user_id']) != payload['recipient_id']):
@@ -209,7 +218,7 @@ class CoreMeetingContinuationService(MeetingClarificationDeliveryService):
                 JOIN meeting_core_delivery_bindings b ON b.negotiation_id=e.workflow_id
                 WHERE e.state='READY' AND e.effect_type LIKE %s
                   AND b.revoked_at IS NULL AND b.association_json::jsonb->>'contract'=%s
-                ORDER BY e.workflow_id LIMIT %s""", ('meeting-negotiation:%', CONTRACT, limit)).fetchall()
+                ORDER BY e.workflow_id LIMIT %s""", ('meeting-negotiation:%', self.contract, limit)).fetchall()
         for row in rows:
             try:
                 a = self.binding(row['workflow_id'])
@@ -240,7 +249,7 @@ class CoreMeetingContinuationService(MeetingClarificationDeliveryService):
                       AND ev.payload_json::jsonb ? 'wait_version'
                       AND (r.lifecycle_state='READY' OR
                            (ev.payload_json::jsonb->>'wait_version')::bigint=r.checkpoint_version))
-                ORDER BY workflow_id LIMIT %s""", ('meeting-negotiation:%', CONTRACT, CONTRACT, limit)).fetchall()
+                ORDER BY workflow_id LIMIT %s""", ('meeting-negotiation:%', self.contract, self.contract, limit)).fetchall()
         for row in rows:
             try:
                 self.recover(row['workflow_id'])
@@ -252,12 +261,18 @@ class CoreMeetingContinuationService(MeetingClarificationDeliveryService):
         from services.meeting_clarification_feishu import VerifiedIngress
         if not isinstance(event, VerifiedIngress) or not event.authentic():
             raise PermissionError('verified SDK ingress required')
+        return self._accept_reply(event)
+
+    def _verify_reply_channel(self, association, event):
+        if (event.app_id != association['app_id'] or event.tenant_key != association['tenant_key']
+                or event.generation != association['bot_generation'] or event.chat_type != 'p2p'):
+            raise PermissionError('foreign meeting reply')
+
+    def _accept_reply(self, event):
         with self._locked(event.case_id):
             a = self.binding(event.case_id)
             case, _ = self._authority(a)
-            if (event.app_id != a['app_id'] or event.tenant_key != a['tenant_key']
-                or event.generation != a['bot_generation'] or event.chat_type != 'p2p'):
-                raise PermissionError('foreign meeting reply')
+            self._verify_reply_channel(a, event)
             try:
                 body = json.loads(event.text)
             except ValueError:
@@ -312,7 +327,7 @@ class CoreMeetingContinuationService(MeetingClarificationDeliveryService):
                             correlation=payload['correlation'],wait_version=wait.expected_checkpoint_version))
                     c.execute('UPDATE meeting_core_delivery_bindings SET protocol_version=protocol_version+1 WHERE negotiation_id=%s',(event.case_id,))
                     return WorkflowVersion(current.version+1), None
-                self.inbox.accept(workflow_type=CONTRACT,workflow_id=event.case_id,event_id=event.message_id,
+                self.inbox.accept(workflow_type=self.contract,workflow_id=event.case_id,event_id=event.message_id,
                     event_type='STRUCTURED_REPLY',dedupe_key=event.message_id,expected_state_version=self._version(event.case_id),
                     load_state=load,transition=transition,connection=conn)
             self._cut('after_reply_commit')
@@ -326,7 +341,7 @@ class CoreMeetingContinuationService(MeetingClarificationDeliveryService):
             source_ref=reply['effect_id'],correlation_key=reply['correlation'],
             dedupe_key='meeting-reply:'+reply['event_id'],expected_checkpoint_version=reply['wait_version'])
 
-    def requester_decision(self, context, case_id, action, *, slot_id=None):
+    def requester_decision(self, context, case_id, action, *, slot_id=None, expected_checkpoint_version=None):
         """Record the requester's domain decision before waking its exact wait."""
         from services.core_meeting_board_service import CoreMeetingBoardService
         CoreMeetingBoardService(self.store).get(context, case_id)
@@ -344,6 +359,9 @@ class CoreMeetingContinuationService(MeetingClarificationDeliveryService):
                 record = conn.execute('SELECT * FROM semantier_responsibilities WHERE responsibility_id=%s FOR UPDATE', (a['responsibility_id'],)).fetchone()
                 if not case or case['status'] != 'awaiting_requester_decision' or record['lifecycle_state'] != WAIT_EXTERNAL:
                     raise ValueError('meeting decision state changed')
+                if (expected_checkpoint_version is not None
+                        and record['checkpoint_version'] != expected_checkpoint_version):
+                    raise ValueError('meeting decision checkpoint changed')
                 wait = conn.execute("""SELECT * FROM semantier_responsibility_waits WHERE responsibility_id=%s
                     AND kind=%s AND source_ref=%s AND correlation_key=%s AND state='PENDING'
                     AND expected_checkpoint_version=%s FOR UPDATE""", (a['responsibility_id'], EVENT,
@@ -359,6 +377,9 @@ class CoreMeetingContinuationService(MeetingClarificationDeliveryService):
                     selected = conn.execute('SELECT * FROM meeting_time_candidate_slots WHERE negotiation_id=%s AND slot_id=%s', (case_id, slot_id)).fetchone()
                     if not selected:
                         raise ValueError('meeting candidate slot required')
+                    if (expected_checkpoint_version is not None
+                            and selected['round_number'] != case['current_round']):
+                        raise ValueError('meeting candidate belongs to an earlier round')
                     selected = {k:selected[k] for k in ('slot_id','start_time','end_time','timezone')}
                     selected['calendar_update'] = True
                 now = utc()

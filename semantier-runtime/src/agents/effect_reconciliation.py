@@ -193,3 +193,26 @@ class FeishuMessageEvidenceAdapter:
             correlation_ref=correlation,
             detail="provider lookup insufficient to prove applied or not-applied",
         )
+
+
+class NativeTutorPreSendEvidence:
+    """Read the scoped Billing admission count only for a transport-proven pre-POST rejection."""
+
+    def __init__(self, *, effect_id, attempt_id, payload_hash, count_wire_admissions):
+        self.effect_id = effect_id
+        self.attempt_id = attempt_id
+        self.payload_hash = payload_hash
+        self.count_wire_admissions = count_wire_admissions
+
+    def inspect(self, effect):
+        if (effect.effect_type != 'native-main-turn' or effect.effect_id != self.effect_id
+                or effect.dispatch_attempt_id != self.attempt_id or effect.request_hash != self.payload_hash
+                or effect.failure_detail != 'tutor_profile_rejected_before_post'
+                or effect.provider_correlation_ref or effect.receipt_ref):
+            return ProviderEvidence(STILL_UNKNOWN, detail='no_bound_native_pre_send_rejection')
+        import json
+        scope = json.loads(effect.canonical_payload)
+        count = self.count_wire_admissions(scope, effect.effect_id)
+        if type(count) is int and count == 0:
+            return ProviderEvidence(CONFIRMED_NOT_APPLIED, detail='native_pre_send_rejection_without_admission')
+        return ProviderEvidence(STILL_UNKNOWN, detail='billing_nonapplication_unconfirmed')

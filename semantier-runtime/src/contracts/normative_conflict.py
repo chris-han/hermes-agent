@@ -98,6 +98,7 @@ class NormativeSetV1(_Contract):
     context_hash: str = Field(pattern=SHA256_PATTERN)
     compiled_rule_plan_ref: str
     compiled_rule_plan_hash: str = Field(pattern=SHA256_PATTERN)
+    compiled_rule_plan_pins: tuple[dict, ...] | None = Field(default=None, exclude_if=lambda v: v is None)
     member_rule_refs: tuple[str, ...]
     effects: tuple[NormativeEffectV1, ...]
     inactive_rule_refs: tuple[str, ...]
@@ -109,6 +110,14 @@ class NormativeSetV1(_Contract):
 
     @model_validator(mode="after")
     def integrity(self):
+        if self.compiled_rule_plan_pins is not None:
+            from contracts.ontology_building import ArtifactPinV1
+            pins=tuple(ArtifactPinV1.model_validate(p) for p in self.compiled_rule_plan_pins)
+            if (len(pins)!=2 or len({p.artifact_ref for p in pins})!=2
+                or any(p.artifact_kind!='compiled_rule_plan' or not p.artifact_ref.startswith('compiled-rule-plan:dev-source-local:') for p in pins)
+                or not self.context_ref.startswith('tender-dual-source-context:')
+                or (self.compiled_rule_plan_ref,self.compiled_rule_plan_hash)!=(self.context_ref,self.context_hash)):
+                raise ValueError('combined DEV normative set requires independent plan pins')
         for refs in (self.member_rule_refs, self.inactive_rule_refs, self.unknown_rule_refs, self.unresolved_refs):
             if refs != tuple(sorted(set(refs), key=lambda x: x.encode("utf-8"))):
                 raise ValueError("normative set refs must be unique and canonically ordered")

@@ -410,3 +410,223 @@ def resolve_meeting_consumption(*, evidence, basis, working_context, expected_ru
             or any(effect['result'].get('ok') is not True or effect['result'].get('event_id') != command['event'] for effect in effects)):
         raise ValueError('CONTINUATION_EFFECT_UNQUALIFIED')
     return {'consumption':consumed, 'result':replay['result'], 'graph':replay['graph']}
+
+
+# Native learning trials are non-authoritative simulations under a frozen,
+# explicitly declared structural test contract. No live tool/provider bindings.
+from graphlib import TopologicalSorter, CycleError
+import platform
+from typing import Literal
+from pydantic import BaseModel, ConfigDict, Field
+import pydantic
+
+
+class WorkflowTrialObligation(BaseModel):
+    model_config = ConfigDict(extra='forbid', frozen=True, strict=True)
+    node_ref: str = Field(min_length=1)
+    kind: Literal['wait', 'human_gate', 'terminal']
+
+
+class WorkflowTrialCase(BaseModel):
+    model_config = ConfigDict(extra='forbid', frozen=True, strict=True)
+    case_ref: str = Field(min_length=1, max_length=256, pattern=r"^[\x21-\x7e]+$")
+    source_parent_ref: str = Field(min_length=1, max_length=256, pattern=r"^[\x21-\x7e]+$")
+    inputs: dict[str, bool | None] = Field(max_length=256)
+    human_responses: dict[str, bool | None] = Field(max_length=128)
+    obligations: list[WorkflowTrialObligation] = Field(min_length=1, max_length=128)
+
+
+class WorkflowNativeTrial(BaseModel):
+    model_config = ConfigDict(extra='forbid', frozen=True, strict=True)
+    source: dict
+    successor: dict
+    matched: WorkflowTrialCase
+    holdout: WorkflowTrialCase
+
+
+def workflow_trial_evaluator() -> dict:
+    """Exact installed evaluator source/environment, retained inside Evidence."""
+    return {'protocol': 'workflow-controller-simulation.v1',
+        'source': _WORKFLOW_TRIAL_SOURCE, 'hashing_source': _WORKFLOW_HASHING_SOURCE,
+        'environment': {'python': platform.python_version(), 'pydantic': pydantic.__version__}}
+
+
+def workflow_trial_pin(kind: str, ref: str, value) -> dict:
+    return {'artifact_kind': kind, 'artifact_ref': ref, 'artifact_hash': hash_value(value)}
+
+
+def _workflow_trial_definition(definition: dict) -> tuple[dict, dict]:
+    """Supported single-token completion controllers, never arbitrary DAG execution."""
+    if (definition.get('schemaVersion') != 'workflow_definition.v1'
+            or definition.get('topology') != 'dag'
+            or not all(isinstance(definition.get(k), str) and definition[k] and definition[k].isascii()
+                       for k in ('workflowId', 'workflowVersion', 'ownerRef'))
+            or definition.get('responsibilityTopology')):
+        raise ValueError('WORKFLOW_TRIAL_UNSUPPORTED_DEFINITION')
+    if set(definition) - {'schemaVersion', 'workflowId', 'workflowVersion', 'ownerRef', 'topology',
+                          'nodes', 'edges', 'editorMetadata', 'responsibilityTopology'}:
+        raise ValueError('WORKFLOW_TRIAL_UNSUPPORTED_DEFINITION')
+    node_list, edge_list = definition.get('nodes'), definition.get('edges')
+    if not isinstance(node_list, list) or not 1 <= len(node_list) <= 128 or not isinstance(edge_list, list) or len(edge_list) > 256:
+        raise ValueError('WORKFLOW_TRIAL_INPUT_BUDGET')
+    nodes, edges = {}, {}
+    for node in node_list:
+        if (not isinstance(node, dict) or not isinstance(node.get('id'), str)
+                or not re.fullmatch(r'[a-z][a-z0-9_]{0,127}', node['id']) or node['id'] in nodes
+                or not isinstance(node.get('kind'), str)
+                or node['kind'] not in {'wait', 'human_gate', 'terminal'}
+                or set(node) - {'id', 'kind', 'label'}):
+            raise ValueError('WORKFLOW_TRIAL_UNSUPPORTED_OPERATOR_BINDING')
+        nodes[node['id']] = node
+    predecessors = {key: set() for key in nodes}
+    for edge in edge_list:
+        if (not isinstance(edge, dict) or not isinstance(edge.get('id'), str)
+                or not re.fullmatch(r'[a-z][a-z0-9_]*', edge['id']) or edge['id'] in edges
+                or not isinstance(edge.get('source'), str) or not isinstance(edge.get('target'), str)
+                or edge['source'] not in nodes or edge['target'] not in nodes
+                or edge['source'] == edge['target']
+                or not isinstance(edge.get('transitionClass'), str)
+                or edge['transitionClass'] not in {'normal', 'conditional', 'fallback'}
+                or edge.get('dependency') != {'dependencyClass': 'completion'}
+                or set(edge) - {'id', 'source', 'target', 'transitionClass', 'conditionRef', 'dependency'}
+                or edge['transitionClass'] == 'conditional' and (
+                    not isinstance(edge.get('conditionRef'), str) or not edge['conditionRef']
+                    or not edge['conditionRef'].isascii())
+                or edge['transitionClass'] != 'conditional' and edge.get('conditionRef')):
+            raise ValueError('WORKFLOW_TRIAL_UNSUPPORTED_CONTROLLER_BINDING')
+        edges[edge['id']] = edge
+        predecessors[edge['target']].add(edge['source'])
+    try:
+        tuple(TopologicalSorter(predecessors).static_order())
+    except CycleError:
+        raise ValueError('WORKFLOW_TRIAL_CYCLIC_DEFINITION') from None
+    entries = [key for key, value in predecessors.items() if not value]
+    if len(entries) != 1 or not any(node['kind'] == 'terminal' for node in nodes.values()):
+        raise ValueError('WORKFLOW_TRIAL_ENTRY_OR_TERMINAL_REQUIRED')
+    if any(nodes[edge['source']]['kind'] == 'terminal' for edge in edges.values()):
+        raise ValueError('WORKFLOW_TRIAL_TERMINAL_HAS_SUCCESSOR')
+    return nodes, edges
+
+
+def execute_workflow_trial_case(definition: dict, case: WorkflowTrialCase, *, source: dict,
+                               successor: dict, recorded_at: str) -> dict:
+    """Actually execute frozen controller inputs; obligations are never actor inputs."""
+    nodes, edges = _workflow_trial_definition(definition)
+    targets = {edge['target'] for edge in edges.values()}
+    current = next(key for key in nodes if key not in targets)
+    visits, complete, terminal = [], False, 'UNKNOWN'
+    unknowns = sorted('UNKNOWN:' + key for key, value in case.inputs.items() if value is None)
+    for _ in range(len(nodes)):
+        node = nodes[current]
+        status = 'COMPLETE'
+        if node['kind'] == 'human_gate':
+            response = case.human_responses.get(current)
+            status = 'COMPLETE' if response is True else 'REJECTED' if response is False else 'INCONCLUSIVE'
+        visits.append({'nodeId': current, 'status': status})
+        if status != 'COMPLETE':
+            terminal = 'REJECTED' if status == 'REJECTED' else 'UNKNOWN'
+            break
+        if node['kind'] == 'terminal':
+            terminal, complete = current, True
+            break
+        outgoing = [edge for edge in edges.values() if edge['source'] == current]
+        active, fallback, unresolved = [], [], False
+        for edge in outgoing:
+            if edge['transitionClass'] == 'fallback':
+                fallback.append(edge)
+            elif edge['transitionClass'] == 'conditional':
+                value = case.inputs.get(edge['conditionRef'])
+                if value is None:
+                    unresolved = True
+                elif value is True:
+                    active.append(edge)
+            else:
+                active.append(edge)
+        # UNKNOWN cannot choose a false/fallback branch or erase ambiguity.
+        if unresolved:
+            break
+        selected = active if active else fallback
+        if len(selected) != 1:
+            break
+        current = selected[0]['target']
+    receipt = {'schemaVersion': 'workflow_simulation_receipt.v1',
+        'workflowId': definition['workflowId'], 'sourceWorkflowRef': source['ref'],
+        'editedWorkflowRef': successor['ref'], 'sourceWorkflowHash': source['hash'],
+        'editedWorkflowHash': successor['hash'],
+        'protectedInputRefs': [case.case_ref + '@' + hash_value({'inputs': case.inputs, 'human_responses': case.human_responses})],
+        'nodeOccurrences': visits, 'traversedPaths': [[visit['nodeId'] for visit in visits]],
+        'terminalResult': terminal, 'derivedFacts': unknowns, 'simulatedEffects': [],
+        'providerCalls': 0, 'externalEffects': 0, 'recordedAt': recorded_at, 'status': 'SIMULATED'}
+    receipt['replayHash'] = hash_value({'definition': workflow_definition_hash(definition, include_labels=False),
+        'case': {'inputs': case.inputs, 'human_responses': case.human_responses},
+        'result': {key: receipt[key] for key in ('nodeOccurrences', 'traversedPaths', 'terminalResult', 'derivedFacts')}})
+    return {'complete': complete, 'receipt': receipt}
+
+
+def compare_workflow_trial(trial: WorkflowNativeTrial, executions: dict) -> dict:
+    """Measure frozen declared obligations, not caller outcome flags or Gold truth."""
+    names = ('matched_baseline', 'matched_successor', 'holdout_baseline', 'holdout_successor')
+    receipts = [executions[name]['receipt'] for name in names]
+    def satisfies(case, definition, receipt):
+        nodes = {node['id']: node['kind'] for node in definition['nodes']}
+        completed = {node['nodeId'] for node in receipt['nodeOccurrences'] if node['status'] == 'COMPLETE'}
+        return all(item.node_ref in completed and nodes.get(item.node_ref) == item.kind for item in case.obligations)
+    scores = [satisfies(case, definition, receipt) for case, definition, receipt in zip(
+        (trial.matched, trial.matched, trial.holdout, trial.holdout),
+        (trial.source, trial.successor, trial.source, trial.successor), receipts)]
+    observed = ('nodeOccurrences', 'traversedPaths', 'terminalResult', 'derivedFacts', 'simulatedEffects')
+    stable = all(receipts[2][key] == receipts[3][key] for key in observed)
+    unknown_preserved = receipts[0]['derivedFacts'] == receipts[1]['derivedFacts'] and receipts[2]['derivedFacts'] == receipts[3]['derivedFacts']
+    valid = all(executions[name]['complete'] for name in names)
+    better = valid and not scores[0] and scores[1] and scores[2] and scores[3] and stable and unknown_preserved
+    worse = valid and (scores[0] and not scores[1] or scores[2] and not scores[3])
+    verdict = 'BETTER' if better else 'WORSE' if worse else 'INDETERMINATE'
+    disposition = 'ACCEPTED_FOR_SUCCESSOR_INPUT' if better else 'NOT_YET_ADMISSIBLE'
+    receipt = {'schemaVersion': 'workflow_behavior_comparison.v1', 'workflowId': trial.source['workflowId'],
+        'sourceWorkflowHash': workflow_definition_hash(trial.source, include_labels=False),
+        'editedWorkflowHash': workflow_definition_hash(trial.successor, include_labels=False),
+        'matchedCases': [trial.matched.case_ref], 'independentHoldoutCases': [trial.holdout.case_ref],
+        'matchedBaselineResult': receipts[0]['terminalResult'], 'matchedSuccessorResult': receipts[1]['terminalResult'],
+        'holdoutPolicy': 'UNCHANGED', 'terminalResult': 'MATCHED_IMPROVED' if better else verdict,
+        'providerCalls': 0, 'externalEffects': 0, 'humanGateStatus': 'SCRIPTED_SIMULATION_ONLY',
+        'verifierStatus': 'DECLARED_STRUCTURAL_OBLIGATION_COVERAGE',
+        'replayHash': hash_value(executions), 'matchedImproved': bool(valid and not scores[0] and scores[1]),
+        'independentHoldoutStable': bool(valid and scores[2] and scores[3] and stable), 'unknownPreserved': unknown_preserved}
+    return {'receipt': receipt, 'measurements': dict(zip(names, scores)),
+        'trial_validity': 'VALID' if valid else 'INCOMPLETE_EVIDENCE', 'verdict': verdict, 'disposition': disposition}
+
+
+def produce_workflow_trial(*, trial: WorkflowNativeTrial, source: dict, successor: dict,
+                           scope: dict, task_ref: str, run_ref: str, recorded_at: str) -> tuple[dict, dict]:
+    _utc(recorded_at)
+    if (trial.matched.case_ref == trial.holdout.case_ref
+            or trial.matched.source_parent_ref == trial.holdout.source_parent_ref
+            or hash_value({'inputs': trial.matched.inputs, 'human_responses': trial.matched.human_responses}) ==
+               hash_value({'inputs': trial.holdout.inputs, 'human_responses': trial.holdout.human_responses})):
+        raise ValueError('WORKFLOW_TRIAL_HOLDOUT_NOT_DISTINCT')
+    for definition, expected in ((trial.source, source), (trial.successor, successor)):
+        _workflow_trial_definition(definition)
+        if (definition['workflowId'] != scope['workflow_id'] or definition['ownerRef'] != scope['owner_ref']
+                or definition['workflowVersion'] != expected['version']
+                or workflow_definition_hash(definition, include_labels=False) != expected['hash']
+                or expected['ref'] != f"workflow:{definition['workflowId']}:{definition['workflowVersion']}"):
+            raise ValueError('WORKFLOW_TRIAL_SOURCE_VERSION_HASH_MISMATCH')
+    if source['hash'] == successor['hash']:
+        raise ValueError('WORKFLOW_TRIAL_NO_SOURCE_CHANGE')
+    executions = {}
+    for name, case, definition in (
+            ('matched_baseline', trial.matched, trial.source), ('matched_successor', trial.matched, trial.successor),
+            ('holdout_baseline', trial.holdout, trial.source), ('holdout_successor', trial.holdout, trial.successor)):
+        executions[name] = execute_workflow_trial_case(definition, case, source=source,
+            successor=successor, recorded_at=recorded_at)
+    body = {'schema_version': 'workflow_learning_execution.v1', 'scope': scope, 'task_ref': task_ref,
+        'run_ref': run_ref, 'recorded_at': recorded_at, 'source': source, 'successor': successor,
+        'trial': trial.model_dump(mode='json'), 'evaluator': workflow_trial_evaluator(), 'executions': executions}
+    return body, compare_workflow_trial(trial, executions)
+
+
+# Fixed installed code assets are captured at import, not caller-selected paths.
+# Raw historical Evidence replay never evaluates this source or starts a producer.
+_WORKFLOW_TRIAL_SOURCE = Path(__file__).read_text(encoding='utf-8')
+from eos import artifact_hashing as _workflow_hashing
+_WORKFLOW_HASHING_SOURCE = Path(_workflow_hashing.__file__).read_text(encoding='utf-8')

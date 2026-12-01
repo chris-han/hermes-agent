@@ -383,7 +383,7 @@ def authenticated_state_evolution_store(ctx, *, session_ref, channel):
             workspace_id=str(ctx.workspace_id),
             actor_id=str(ctx.user_id),
         )
-        session_id = GovernedRuntimeSessionResolver(authority_resolver=authority).resolve(
+        session_id = GovernedRuntimeSessionResolver(authority_resolver=authority, request_context=ctx).resolve(
             actor_context=actor,
             session_ref=session_ref,
             authorization_class="WORKSPACE_SIMULATION",

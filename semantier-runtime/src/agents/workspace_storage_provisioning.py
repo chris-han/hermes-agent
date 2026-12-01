@@ -242,6 +242,9 @@ def allocate_signup_storage(connection, user: dict):
 LEGACY_WORKSPACE_CONTRACT_HASH = (
     "2c43ad2287d6f834a8aaa0a5279607b3630703364c6ccb2622d5dfb7264db758"
 )
+PRE_PROJECTS_WORKSPACE_CONTRACT_HASH = (
+    "9e7b98c7ee5f96e9fecd2014e425ff520e4e4696a875fc37ed81000efc9b1f3d"
+)
 PRE_ACCOUNT_SYNC_WORKSPACE_CONTRACT_HASH = (
     "193866ab138c77118ec87285ca871927ba83f36cbe3c666464ccc6a7046ab679"
 )
@@ -442,7 +445,7 @@ def upgrade_workspace_provisioning(
     )
     if expected_prior_template_hash not in {
         LEGACY_WORKSPACE_CONTRACT_HASH, PRE_ACCOUNT_SYNC_WORKSPACE_CONTRACT_HASH,
-        ACCOUNT_SYNC_WORKSPACE_CONTRACT_HASH,
+        ACCOUNT_SYNC_WORKSPACE_CONTRACT_HASH, PRE_PROJECTS_WORKSPACE_CONTRACT_HASH,
     }:
         raise ValueError("Unsupported prior workspace provisioning contract")
     if expected_current_template_hash != expected["template_hash"]:

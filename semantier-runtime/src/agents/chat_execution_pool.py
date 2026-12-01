@@ -111,6 +111,9 @@ class ChatExecutionPool:
                 slotted = True
             if self._closing:
                 raise RuntimeError('CHAT_EXECUTION_CLOSED')
+            from agents.sessiondb_dev_selector import development_postgres_sessiondb
+            if development_postgres_sessiondb():
+                raise RuntimeError("cloud_sessiondb_isolation_unqualified")
             started = time.monotonic()
             process = await asyncio.create_subprocess_exec(*self.worker_command,
                 stdout=asyncio.subprocess.PIPE, stderr=None, start_new_session=True,

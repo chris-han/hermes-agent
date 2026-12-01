@@ -26,6 +26,8 @@ class _Contract(BaseModel):
                 value.tzinfo is None or value.utcoffset() != timedelta(0)
             ):
                 raise ValueError(f"{name} must be timezone-aware UTC")
+        if getattr(self, 'development_eligibility_hash', None) is not None and not getattr(self, 'teaching_candidate', None):
+            raise ValueError('DEV source-local eligibility requires non-authoritative teaching marker')
         return self
 
 
@@ -139,6 +141,7 @@ class NormativeFactDefinitionV1(_Contract):
 
 class NormativeSchemaContractV1(_Contract):
     teaching_candidate: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
+    development_eligibility_hash: str | None = Field(default=None, pattern=SHA256_PATTERN, exclude_if=lambda value: value is None)
     REQUIRED_DIMENSIONS: ClassVar[tuple[str, ...]] = (
         "rule",
         "modality",
@@ -164,8 +167,9 @@ class NormativeSchemaContractV1(_Contract):
     competency_contract_hash: str = Field(pattern=SHA256_PATTERN)
     graph_intent_brief_ref: str = Field(min_length=1)
     graph_intent_brief_hash: str = Field(pattern=SHA256_PATTERN)
-    corpus_schema_candidate_ref: str = Field(min_length=1)
-    corpus_schema_candidate_hash: str = Field(pattern=SHA256_PATTERN)
+    corpus_schema_candidate_ref: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    corpus_schema_candidate_hash: str | None = Field(default=None, pattern=SHA256_PATTERN, exclude_if=lambda value: value is None)
+    source_scoped_eligibility_hash: str | None = Field(default=None, pattern=SHA256_PATTERN, exclude_if=lambda value: value is None)
     schema_decision_ref: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     schema_decision_hash: str | None = Field(default=None, pattern=SHA256_PATTERN, exclude_if=lambda value: value is None)
     profile_ref: str = Field(min_length=1)
@@ -189,11 +193,20 @@ class NormativeSchemaContractV1(_Contract):
     def every_dimension_appears_once(self) -> "NormativeSchemaContractV1":
         if self.teaching_candidate is not None and self.teaching_candidate is not True:
             raise ValueError("teaching candidate marker must be true or absent")
-        if self.teaching_candidate:
-            if self.schema_decision_ref is not None or self.schema_decision_hash is not None:
-                raise ValueError("teaching candidate cannot claim a schema admission decision")
-        elif self.schema_decision_ref is None or self.schema_decision_hash is None:
-            raise ValueError("admitted normative schema requires an exact schema decision")
+        if self.source_scoped_eligibility_hash is not None:
+            if (self.teaching_candidate or any(value is not None for value in (
+                    self.schema_decision_ref, self.schema_decision_hash,
+                    self.corpus_schema_candidate_ref, self.corpus_schema_candidate_hash))
+                    or self.proposal_evidence_hash is None):
+                raise ValueError("source-scoped normative schema requires an exclusive eligibility pin and production receipt")
+        else:
+            if not self.corpus_schema_candidate_ref or not self.corpus_schema_candidate_hash:
+                raise ValueError("normative schema requires an exact corpus schema candidate")
+            if self.teaching_candidate:
+                if self.schema_decision_ref is not None or self.schema_decision_hash is not None:
+                    raise ValueError("teaching candidate cannot claim a schema admission decision")
+            elif self.schema_decision_ref is None or self.schema_decision_hash is None:
+                raise ValueError("admitted normative schema requires an exact schema decision")
         if (self.proposal_evidence_ref is None) != (self.proposal_evidence_hash is None):
             raise ValueError("proposal evidence ref/hash must be supplied together")
         if (self.source_review_ref is None) != (self.source_review_hash is None):

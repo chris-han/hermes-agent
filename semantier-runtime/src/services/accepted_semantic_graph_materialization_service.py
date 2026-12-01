@@ -74,7 +74,7 @@ from storage.accepted_graph_release_origin import (
 )
 from storage.graph_intent_brief_store import GraphIntentBriefStore
 from storage.human_grounding_store import HumanGroundingStore
-from storage.knowledge_builder_store import KnowledgeBuilderStore
+from storage.knowledge_builder_store import KnowledgeBuilderStore, SOURCE_VERSION_IR_PREFIX
 from storage.profile_relation_type_proposal_store import ProfileRelationTypeProposalStore
 from storage.schema_decision_store import SchemaDecisionStore
 from storage.source_structure_semantic_validation_store import (
@@ -160,6 +160,7 @@ class AcceptedSemanticGraphMaterializationService:
         db_path: str | Path, organization_id: str, workspace_id: str,
         graph_backend: GraphBackend | None = None,
         profile_registry: CorpusGraphSchemaProfileRegistry | None = None,
+        request=None,
     ) -> None:
         if type(self) is not AcceptedSemanticGraphMaterializationService:
             raise ValueError("materialization requires the exact sealed service")
@@ -194,7 +195,7 @@ class AcceptedSemanticGraphMaterializationService:
         object.__setattr__(self, "_source_store", source_store)
         object.__setattr__(self, "_intent_store", GraphIntentBriefStore(
             workspace, organization_id=organization_id, workspace_id=workspace_id,
-            source_registry=source_store,
+            source_registry=source_store, request=request,
         ))
         object.__setattr__(self, "_candidate_store", CorpusGraphSchemaCandidateStore(
             workspace, workspace_id=workspace_id
@@ -1658,6 +1659,8 @@ class AcceptedSemanticGraphMaterializationService:
     def _read_canonical(
         self, intent: GraphIntentBrief, source: SourceIdentity
     ) -> CanonicalSourceDocument:
+        if intent.source_binding.canonical_source_ir_ref.startswith(SOURCE_VERSION_IR_PREFIX):
+            return GraphIntentBriefStore.resolve_published_source(self._intent_store, intent)
         relative = Path(intent.source_binding.canonical_source_ir_ref)
         workspace_path = self._intent_store.workspace_path
         target = (workspace_path / relative).resolve()

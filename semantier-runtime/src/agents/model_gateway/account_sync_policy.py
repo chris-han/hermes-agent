@@ -87,6 +87,7 @@ async def policy_async(c,org,aid,currency,billing_schema):
 
 def enqueue_membership_change(c,user_id):
     """Join current per-account desired revisions to the identity mutation."""
+    if os.environ.get('SEMANTIER_MODEL_GATEWAY_EXECUTION_BACKEND')=='embedded_sdk':return 0
     from agents.model_gateway.account_sync_store import _hash,target_configuration,team_id
     present=c.execute("SELECT to_regclass('semantier_gateway.account_scopes') AS owner").fetchone()
     if not present['owner']:

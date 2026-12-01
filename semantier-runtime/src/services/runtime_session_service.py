@@ -16,8 +16,9 @@ from services.runtime_errors import RuntimeContextError
 
 
 class GovernedRuntimeSessionResolver:
-    def __init__(self, *, authority_resolver: object) -> None:
+    def __init__(self, *, authority_resolver: object, request_context: RequestContext | None = None) -> None:
         self._authority_resolver = authority_resolver
+        self._request_context = request_context
 
     def resolve(
         self, *, actor_context: RuntimeContextDTO, session_ref: str,
@@ -37,6 +38,11 @@ class GovernedRuntimeSessionResolver:
             raise RuntimeContextError("FORBIDDEN_SESSION")
         if ":session" in candidate and not candidate.startswith(f"{workspace_id}:"):
             raise RuntimeContextError("FORBIDDEN_SESSION")
+
+        from hermes_state_backend import postgres_enabled
+
+        if postgres_enabled():
+            return self._resolve_hosted(actor_context, candidate)
 
         _workspace_root, hermes_home = resolve_workspace_paths(workspace_id)
         canonical = resolve_workspace_session_id(hermes_home, candidate)
@@ -69,6 +75,30 @@ class GovernedRuntimeSessionResolver:
             if indexed_owner and indexed_owner != workspace_id:
                 raise RuntimeContextError("FORBIDDEN_SESSION")
         return canonical
+
+    def _resolve_hosted(self, actor: RuntimeContextDTO, candidate: str) -> str:
+        from agents.sessiondb_dev_selector import open_workspace_session_db
+        from runtime_paths import workspace_session_segment
+
+        ctx = self._request_context
+        if not ctx or not ctx.authenticated or (ctx.user_id, ctx.organization_id, ctx.workspace_id) != (
+            actor.actor_id, actor.organization_id, actor.workspace_id
+        ):
+            raise RuntimeContextError("FORBIDDEN_ACTOR")
+        try:
+            segment = workspace_session_segment(ctx.workspace_id, candidate)
+        except ValueError as error:
+            raise RuntimeContextError("FORBIDDEN_SESSION") from error
+        if ":" in segment:
+            raise RuntimeContextError("FORBIDDEN_SESSION")
+        canonical = f"{ctx.workspace_id}:{segment}"
+        db = open_workspace_session_db(ctx, read_only=True)
+        try:
+            if db.get_session(canonical) is None or db.development_session_creation_pending(canonical):
+                raise RuntimeContextError("SESSION_NOT_FOUND")
+            return canonical
+        finally:
+            db.close()
 
 
 def runtime_context_dto_from_request_context(

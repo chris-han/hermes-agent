@@ -1,0 +1,17 @@
+{
+  "case10": {
+    "source_hash": "sha256:d3c61b6b5b90573f5f796bef62259b457676e16791cd486b1fe246f8e1af2d9d",
+    "parent_response_ref": "tender-professional-response:1c48f98722687d1ee834fa46df2886d2df8254e8d8a5cb5ba5c00b883de8b2ad",
+    "next_action": "Ask the procurement owner to explain the necessity of project-product manufacturer authorization. Document the available manufacturer OR authorized-agent participation routes and actual supplier/market facts before considering any revision or remedy."
+  },
+  "case01": {
+    "source_hash": "sha256:afd991e661b1c5e95d00943dc4c380241ff76c70bcab987d71fe824a5fa37178",
+    "parent_response_ref": "tender-professional-response:5f3d880efe02b0c65c8d872c8391ffd3356bb22f0300d7334e71dab0badc3c79",
+    "uncertainties": [
+      "The source cites both editions, GB50222-2017 and GB50222-95; determine the applicable requirement and current legal version. Neither citation alone establishes current legal effectiveness.",
+      "Applicability of the source's explicit conditional treatment routes to the particular component and technical necessity; unlisted substitutions are not established.",
+      "Other procurement conditions and actual supplier/market effects remain unknown."
+    ],
+    "next_action": "Identify the component and its required fire performance, then check the source's stated treatment conditions and cited editions with the procurement designer. Confirm applicable standards and the proposed material's evidence before evaluating any alternative or competition concern."
+  }
+}

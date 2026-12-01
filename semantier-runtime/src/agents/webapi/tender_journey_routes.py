@@ -483,6 +483,7 @@ def discover_tender_journey_intent(journey_id: str, request: Request, body: Tend
             capability = build_corpus_graph_schema_capability(
                 workspace_root=ctx.workspace_root, workspace_id=ctx.workspace_id,
                 user_id=ctx.user_id, organization_id=ctx.organization_id, source_registry=owners.source_registry,
+                request_context=ctx, request=request,
             )
             head = service.discover_intent(
                 ctx=ctx, journey_id=journey_id, expected_revision=body.expected_revision,
@@ -557,6 +558,9 @@ def certify_tender_journey_context(journey_id: str, request: Request, body: Tend
                 representative_evaluation_pin=body.representative_evaluation_pin, paired_suite_pin=body.paired_suite_pin,
                 build_store=owners.build_store, authority_resolver=owners.authority_resolver,
                 command_id=body.command_id, idempotency_key=body.idempotency_key, surface="WORKBENCH",
+                experimental_formal_review=body.experimental_formal_review,
+                experimental_product_execution_v1=body.experimental_product_execution_v1,
+                intent_exception_closure=body.intent_exception_closure, source_registry=owners.source_registry,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="JOURNEY_NOT_FOUND") from exc

@@ -9,13 +9,15 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter
 from contracts.normative_schema import NormativeSchemaContractV1, NormativeSchemaProposalEvidenceV1
 from contracts.normative_semantics import (
     ASCII_ID, NormativeFrameV1, NormativeSemanticCandidateSetV1,
-    NormativeSemanticProposalEvidenceV1, NormativeSemanticCorrectionReviewV1,
+    NormativeSemanticProposalEvidenceV1, NormativeSemanticCorrectionReviewV1, NormativeDiscoverySupportV1,
 )
 from contracts.ontology_building import ArtifactPinV1
 from eos.artifact_hashing import canonical_json, content_hash
 from services.normative_schema_production_service import NormativeSchemaProductionService
 from services.normative_legal_source_context import LEGAL_SOURCE_CONTEXT_HASH
-from services.normative_source_prompt_view import provider_input_text, verify_provider_input, PROMPT_VIEW_HASH
+from services.normative_source_prompt_view import (
+    provider_input_text, registered_calendar_window, verify_provider_input, PROMPT_VIEW_HASH,
+)
 from storage.ontology_build_store import OntologyBuildStore
 
 
@@ -34,6 +36,8 @@ class NormativeSemanticProductionService:
         self.request_context, self.reexecution_control = request_context, reexecution_control
         self.instructions = (Path(__file__).resolve().parents[1] /
             "prompts/normative_semantic_production_v19.txt").read_text(encoding="utf-8")
+        self.scoped_instructions = (Path(__file__).resolve().parents[1] /
+            "prompts/normative_semantic_production_scoped_v1.txt").read_text(encoding="utf-8")
         self.compiler_hash = "sha256:" + sha256(Path(__file__).read_bytes() + PROMPT_VIEW_HASH.encode('ascii') + LEGAL_SOURCE_CONTEXT_HASH.encode('ascii')).hexdigest()
         self.output_schema = _Proposal.model_json_schema()
         for definition in self.output_schema.get("$defs", {}).values():
@@ -46,6 +50,120 @@ class NormativeSemanticProductionService:
                 definition["required"] = sorted(set(definition["required"]) | {"conditions"})
             if properties.get("frame_kind", {}).get("const") == "entity_distinction":
                 definition["required"] = sorted(set(definition["required"]) | {"rule_effects"})
+
+    @staticmethod
+    def _omit_schema_annotations(value):
+        if isinstance(value, list):
+            return [NormativeSemanticProductionService._omit_schema_annotations(item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        return {key: NormativeSemanticProductionService._omit_schema_annotations(item)
+                for key, item in value.items() if key not in {"title", "description", "default"}}
+
+    @classmethod
+    def _scoped_output_schema(cls, schema):
+        projected = cls._omit_schema_annotations(schema)
+        definitions = projected["$defs"]
+        frames = [definition for definition in definitions.values()
+                  if "frame_kind" in definition.get("properties", {})]
+        common = {name: value for name, value in frames[0]["properties"].items()
+                  if all(frame["properties"].get(name) == value for frame in frames)}
+        definitions["CommonFrameFields"] = {"type": "object", "properties": common}
+        for frame in frames:
+            frame.pop("additionalProperties", None)  # The native compiler verifies the complete frame.
+            frame["allOf"] = [{"$ref": "#/$defs/CommonFrameFields"}]
+            for name in common:
+                frame["properties"].pop(name)
+        return projected
+
+    @classmethod
+    def persist_authored_draft(cls, *, store, intent_store, authority_resolver, actor_context,
+        origin_pin, competency_pin, schema_output, semantic_output, source_scope,
+        agent_ref, rationale, request_id, reviewed_at, supporting_source_scopes=()):
+        """Persist source-scoped authored frames, never compile/admit a draft.
+
+        The schema reference deliberately pins the reviewed proposal receipt,
+        not a SchemaDecision or admitted NormativeSchemaContract. Production
+        consumers reject this explicit authoring state.
+        """
+        from services.runtime_context_transition_service import RuntimeAuthorityResolver
+        from storage.graph_intent_brief_store import GraphIntentBriefStore
+        if (not isinstance(store, OntologyBuildStore) or not isinstance(intent_store, GraphIntentBriefStore)
+            or not isinstance(authority_resolver, RuntimeAuthorityResolver)):
+            raise TypeError("authored semantic drafts require production owners")
+        parsed = _Proposal.model_validate(semantic_output)
+        if not parsed.frames or not parsed.unresolved_slot_refs:
+            raise ValueError("authored semantic drafts require frames and unresolved dependencies")
+        # Check the proposed frames before publishing the schema review.
+        from services.graph_intent_discovery_service import GraphIntentDiscoveryService
+        from contracts.ontology_building import CompetencyContractV1
+        scope = dict(organization_id=actor_context.organization_id, workspace_id=actor_context.workspace_id)
+        authority_resolver.require_current_actor(actor_context=actor_context)
+        competency = store.get(**scope, artifact_ref=competency_pin.artifact_ref, contract_type=CompetencyContractV1)
+        if competency is None or competency.competency_contract_hash != competency_pin.artifact_hash:
+            raise ValueError("NORMATIVE_SEMANTIC_COMPETENCY_PIN_MISMATCH")
+        brief = intent_store.get(competency.graph_intent_brief_ref, graph_intent_hash=competency.graph_intent_brief_hash)
+        document = GraphIntentDiscoveryService(intent_store.workspace_path, intent_store=intent_store)._load_bound_canonical_source_ir(brief)
+        binding = brief.source_binding
+        identity = intent_store.source_registry.get_source_identity(**scope,
+            source_identity_ref=binding.source_identity_ref, lineage_id=binding.lineage_id)
+        from semantier.knowledge_feature_packs.evidence_selector_builder import evidence_ref_for_block
+        evidence = [evidence_ref_for_block(document, block, source_identity=identity,
+            created_at=reviewed_at).model_dump(mode="json", by_alias=True) for block in document.blocks]
+        selected = NormativeSchemaProductionService._draft_source_evidence(
+            document, evidence, (source_scope, *supporting_source_scopes),
+        )
+        parsed = parsed.model_copy(update=dict(frames=tuple(f.model_copy(update=dict(
+            frame_hash="sha256:"+content_hash(f.model_dump(mode="json",exclude={"frame_hash"})))) for f in parsed.frames)))
+        cls._validate_frames(parsed.frames, selected)
+        facts = {fact["fact_ref"] for fact in schema_output.get("fact_definitions", [])}
+        if any(p.fact_ref not in facts for f in parsed.frames for p in (getattr(f, "conditions", ()) or ())):
+            raise ValueError("NORMATIVE_SEMANTIC_DRAFT_FACT_DEFINITION_REQUIRED")
+        schema_receipt, decision = NormativeSchemaProductionService.review_authored_draft_persisted(
+            store=store, intent_store=intent_store, authority_resolver=authority_resolver, actor_context=actor_context,
+            origin_pin=origin_pin, competency_pin=competency_pin, output=schema_output, source_scope=source_scope,
+            agent_ref=agent_ref, rationale=rationale, request_id=request_id+":schema", reviewed_at=reviewed_at,
+            supporting_source_scopes=supporting_source_scopes)
+        request = dict(authoring_status="UNADMITTED_DRAFT", source_context=json.loads(schema_receipt.input_text),
+            schema_proposal_pin=dict(artifact_kind="normative_schema_proposal_evidence",
+                artifact_ref=schema_receipt.evidence_ref, artifact_hash=schema_receipt.evidence_hash),
+            schema_review_pin=dict(artifact_kind="conversation_decision", artifact_ref=decision.decision_ref,
+                artifact_hash=decision.decision_hash))
+        operation = dict(**scope, actor_ref="user:"+actor_context.actor_id, operation="PERSIST_AUTHORED_NORMATIVE_SEMANTIC_DRAFT",
+            request_id=request_id, request_hash="sha256:"+content_hash(dict(input=request, output=semantic_output)))
+        previous = store.get_operation_result(**operation, artifact_kind="normative_semantic_candidate_set")
+        if previous is not None:
+            return store.get(**scope, artifact_ref=previous.artifact_ref, contract_type=NormativeSemanticCandidateSetV1)
+        instructions = (Path(__file__).resolve().parents[1]/"prompts/normative_semantic_production_v19.txt").read_text()
+        compiler_hash = "sha256:"+sha256(Path(__file__).read_bytes()).hexdigest()
+        basis = dict(schema_version="normative_semantic_proposal_evidence.v1", **scope, instructions=instructions,
+            input_text=canonical_json(request), output_schema=_Proposal.model_json_schema(), output=semantic_output,
+            provider="delegated_ai_authoring", model=agent_ref, compiler_ref="author:source-normative-semantics-draft:v1",
+            compiler_hash=compiler_hash, created_at=reviewed_at.isoformat().replace("+00:00", "Z"))
+        digest = content_hash(basis)
+        receipt = NormativeSemanticProposalEvidenceV1(evidence_ref="normative-semantic-proposal:"+digest,
+            evidence_hash="sha256:"+digest, **basis)
+        payload = dict(authoring_status="UNADMITTED_DRAFT", **scope, source_identity_ref=binding.source_identity_ref,
+            source_hash=binding.source_hash, canonical_source_ir_ref=binding.canonical_source_ir_ref,
+            canonical_source_ir_hash=binding.canonical_source_ir_hash, competency_contract_ref=competency_pin.artifact_ref,
+            competency_contract_hash=competency_pin.artifact_hash, normative_schema_ref=schema_receipt.evidence_ref,
+            normative_schema_hash=schema_receipt.evidence_hash, profile_ref="draft:unadmitted-schema",
+            profile_hash=schema_receipt.evidence_hash, compiler_ref=receipt.compiler_ref, compiler_hash=compiler_hash,
+            prompt_hash="sha256:"+sha256(instructions.encode()).hexdigest(), provider_ref=receipt.provider, model_ref=agent_ref,
+            config_hash="sha256:"+content_hash(request), proposal_evidence_ref=receipt.evidence_ref,
+            proposal_evidence_hash=receipt.evidence_hash, source_review_ref=decision.decision_ref,
+            source_review_hash=decision.decision_hash, frames=tuple(sorted(parsed.frames,key=lambda f:f.frame_id)),
+            completeness_state="UNRESOLVED", unresolved_slot_refs=tuple(sorted(set(parsed.unresolved_slot_refs)|{
+                "dependency:catalog_admission", "dependency:schema_decision", "dependency:legal_authority_qualification"})),
+            compiled_at=reviewed_at)
+        draft = NormativeSemanticCandidateSetV1.model_construct(candidate_set_ref="draft:pending",
+            candidate_set_hash="sha256:"+"0"*64, **payload)
+        digest = content_hash(draft.model_dump(mode="json", exclude={"candidate_set_ref", "candidate_set_hash"}))
+        candidate = NormativeSemanticCandidateSetV1.model_validate({**draft.model_dump(mode="json"),
+            "candidate_set_ref":"normative-semantic-candidates:"+digest, "candidate_set_hash":"sha256:"+digest})
+        winner = store.put_many_with_operation_result(**operation, artifacts=(receipt,candidate), result_pin=cls._pin(candidate),
+            verify_before_commit=lambda:authority_resolver.require_current_actor(actor_context=actor_context))
+        return store.get(**scope, artifact_ref=winner.artifact_ref, contract_type=NormativeSemanticCandidateSetV1)
 
     @staticmethod
     def _pin(candidate):
@@ -230,6 +348,7 @@ class NormativeSemanticProductionService:
         runtime_source=None,
         reexecution_control=None,
         verify_before_commit=None,
+        authored_output=None,
     ):
         if not isinstance(store, OntologyBuildStore):
             raise TypeError(
@@ -251,6 +370,10 @@ class NormativeSemanticProductionService:
         )
         runtime_binding = None
         instructions = self.instructions
+        scoped = source_schema.source_scoped_eligibility_hash is not None and runtime_preparation is None
+        if scoped:
+            instructions = self.scoped_instructions
+        output_schema = self._scoped_output_schema(self.output_schema) if scoped else self.output_schema
         compiler_ref = self.COMPILER_REF
         if (runtime_preparation is None) != (runtime_source is None):
             raise ValueError("NORMATIVE_RUNTIME_SOURCE_REQUIRED")
@@ -292,6 +415,18 @@ class NormativeSemanticProductionService:
                 != ontology_build_store_path(teaching_context.workspace_root).resolve()
             ):
                 raise PermissionError("NORMATIVE_SEMANTIC_TEACHING_SCOPE_MISMATCH")
+        if authored_output is not None:
+            if (not source_schema.teaching_candidate or source_schema.development_eligibility_hash is None
+                or self.provider != "delegated_ai_review" or not self.model.startswith("agent:")
+                or execution is not None or runtime_binding is not None or predecessor_proposal_pin is not None):
+                raise ValueError("NORMATIVE_SEMANTIC_AUTHORED_DEV_SCOPE_REQUIRED")
+            caller_verify = verify_before_commit
+
+            def verify_before_commit():
+                require_teaching_scope(teaching_context, **scope)
+                if caller_verify is not None:
+                    caller_verify()
+
         correction_pin = (
             {"predecessor_proposal": predecessor_proposal_pin.model_dump(mode="json")}
             if predecessor_proposal_pin is not None
@@ -300,10 +435,11 @@ class NormativeSemanticProductionService:
         request_hash = "sha256:" + content_hash(
             dict(
                 **correction_pin,
+                **({"authored_output": authored_output} if authored_output is not None else {}),
                 **({'model_reexecution':execution.model_dump()} if execution is not None else {}),
                 schema=schema_pin.model_dump(mode="json"),
                 instructions=instructions,
-                output_schema=self.output_schema,
+                output_schema=output_schema,
                 compiler_hash=self.compiler_hash,
                 provider=self.provider,
                 model=self.model,
@@ -344,6 +480,8 @@ class NormativeSemanticProductionService:
                 normative_schema=schema.model_dump(mode="json"),
                 schema_adequacy=report.model_dump(mode="json"),
             )
+            if scoped:
+                request["scoped_semantic_provider_view_version"] = 2
             if runtime_binding is not None:
                 request.update(
                     source_context=runtime_context,
@@ -363,7 +501,7 @@ class NormativeSemanticProductionService:
                 from contracts.model_gateway import ModelReexecutionRecordV1, canonical_hash
                 execution_basis=dict(schema_version='model_reexecution_record.v1',**scope,actor_ref=actor_ref,
                     control=execution.model_dump(),command_hash=command.command_hash(execution.predecessor_id,actor_ref.removeprefix('user:'),workspace_id),
-                    request_hash=canonical_hash(command.request),material_hash=canonical_hash(dict(input=input_text,instructions=instructions,output_schema=self.output_schema)),
+                    request_hash=canonical_hash(command.request),material_hash=canonical_hash(dict(input=input_text,instructions=instructions,output_schema=output_schema)),
                     schema_pin=schema_pin.model_dump(mode='json'),lineage=None,created_at=created_at.isoformat().replace('+00:00','Z'))
                 execution_pin=retain_record(execution_basis,'PREPARE_MODEL_REEXECUTION')
             def retain_record(basis, operation_name):
@@ -378,32 +516,35 @@ class NormativeSemanticProductionService:
                 execution_pin=retain_record({**execution_basis,'lineage':lineage},'OBSERVE_MODEL_REEXECUTION')
             rejected_text = None
             usage = None
-            try:
-                generated = await self.llm.generate_structured(
-                    instructions=instructions,
-                    input_text=provider_input_text(input_text),
-                    json_schema=self.output_schema,
-                    schema_name="normative_semantic_proposal_v1",
-                    purpose="normative_semantic_proposal",
-                    **(dict(reexecution=execution,before_reexecution=retain_execution,after_reexecution=retain_lineage) if execution is not None else {}),
-                )
-                provider, model, output = (
-                    generated.provider,
-                    generated.model,
-                    generated.parsed,
-                )
-                usage = dict(generated.usage)
-            except StructuredGenerationError as exc:
-                raw = exc.raw_response
-                if raw is None:
-                    raise
-                provider, model, rejected_text = (
-                    raw["provider"],
-                    raw["model"],
-                    raw["text"],
-                )
-                output = {}
-                usage = raw.get("usage")
+            if authored_output is not None:
+                provider, model, output = self.provider, self.model, authored_output
+            else:
+                try:
+                    generated = await self.llm.generate_structured(
+                        instructions=instructions,
+                        input_text=provider_input_text(input_text),
+                        json_schema=output_schema,
+                        schema_name="normative_semantic_proposal_v1",
+                        purpose="normative_semantic_proposal",
+                        **(dict(reexecution=execution,before_reexecution=retain_execution,after_reexecution=retain_lineage) if execution is not None else {}),
+                    )
+                    provider, model, output = (
+                        generated.provider,
+                        generated.model,
+                        generated.parsed,
+                    )
+                    usage = dict(generated.usage)
+                except StructuredGenerationError as exc:
+                    raw = exc.raw_response
+                    if raw is None:
+                        raise
+                    provider, model, rejected_text = (
+                        raw["provider"],
+                        raw["model"],
+                        raw["text"],
+                    )
+                    output = {}
+                    usage = raw.get("usage")
             if (provider, model) != (self.provider, self.model):
                 raise ValueError("NORMATIVE_SEMANTIC_PROVIDER_ATTRIBUTION_MISMATCH")
             basis = dict(
@@ -412,7 +553,7 @@ class NormativeSemanticProductionService:
                 instructions=instructions,
                 input_text=input_text,
                 provider_input_text=provider_input_text(input_text),
-                output_schema=self.output_schema,
+                output_schema=output_schema,
                 output=output,
                 provider=provider,
                 model=model,
@@ -458,7 +599,7 @@ class NormativeSemanticProductionService:
     @classmethod
     def review_rejected_proposal_persisted(cls, *, ctx, authority_resolver, store,
         predecessor_pin, corrected_output, reviewer_kind, rationale, request_id, reviewed_at,
-        predecessor_candidate_pin=None):
+        predecessor_candidate_pin=None, discovery_request=None, discovery_observation=None, recovery=None):
         from contracts.knowledge_classification import RuntimeContextDTO
         from services.runtime_context_transition_service import RuntimeAuthorityResolver
         from storage.ontology_build_store import ontology_build_store_path
@@ -476,19 +617,44 @@ class NormativeSemanticProductionService:
         if predecessor_pin.artifact_kind != "normative_semantic_proposal_evidence":
             raise ValueError("NORMATIVE_SEMANTIC_CORRECTION_KIND_MISMATCH")
         prior = cls._receipt(store, scope, predecessor_pin.artifact_ref, predecessor_pin.artifact_hash)
-        cls._correction_context(store, scope, predecessor_pin, json.loads(prior.input_text))
+        # A valid compiled candidate may also need a source-grounded semantic
+        # correction. Its exact proposal pin proves the predecessor; do not
+        # manufacture a structurally rejected proposal to retain that history.
+        if predecessor_candidate_pin is None:
+            cls._correction_context(store, scope, predecessor_pin, json.loads(prior.input_text))
         lineage = {}
         if predecessor_candidate_pin is not None:
             predecessor = cls.read_persisted(store=store, **scope, candidate_pin=predecessor_candidate_pin)
-            if predecessor.normative_schema_hash != json.loads(prior.input_text)['normative_schema']['schema_hash']:
+            if ((predecessor.proposal_evidence_ref,predecessor.proposal_evidence_hash) != (prior.evidence_ref,prior.evidence_hash)
+                or predecessor.normative_schema_hash != json.loads(prior.input_text)['normative_schema']['schema_hash']):
                 raise ValueError("NORMATIVE_SEMANTIC_REVIEW_SCHEMA_MISMATCH")
             if reviewed_at < predecessor.compiled_at:
                 raise ValueError("semantic review cannot precede its predecessor")
             lineage = dict(predecessor_candidate_pin=predecessor_candidate_pin.model_dump(mode='json'))
+        if any(value is not None for value in (discovery_request, discovery_observation, recovery)):
+            from services.legal_evidence_recovery_service import LegalEvidenceRecoveryService
+            from services.teaching_candidate_scope import require_teaching_scope
+
+            require_teaching_scope(ctx, **scope)
+            if (not isinstance(recovery, LegalEvidenceRecoveryService) or discovery_request is None
+                or discovery_observation is None or predecessor_candidate_pin is None):
+                raise ValueError("NORMATIVE_DISCOVERY_REVIEW_INPUT_REQUIRED")
+            if (discovery_request.organization_id, discovery_request.workspace_id) != (
+                scope["organization_id"], scope["workspace_id"]
+            ):
+                raise ValueError("NORMATIVE_DISCOVERY_REVIEW_SCOPE_MISMATCH")
+            if (recovery._root / "workspaces" / ctx.workspace_id).resolve() != Path(ctx.workspace_root).resolve():
+                raise ValueError("NORMATIVE_DISCOVERY_REVIEW_WORKSPACE_MISMATCH")
+            result = recovery.recover(
+                discovery_request, observations=(discovery_observation,), produced_at=reviewed_at,
+            )
+            support = NormativeDiscoverySupportV1(observation=discovery_observation, source_result=result)
+            cls._verify_discovery_predecessor(predecessor, support)
+            lineage["discovery_support"] = support.model_dump(mode="json")
         compiler_hash = "sha256:" + sha256(Path(__file__).read_bytes() + PROMPT_VIEW_HASH.encode('ascii') + LEGAL_SOURCE_CONTEXT_HASH.encode('ascii')).hexdigest()
         request_hash = "sha256:" + content_hash(dict(predecessor=predecessor_pin.model_dump(mode="json"),
             corrected_output=corrected_output, reviewer_kind=reviewer_kind, rationale=rationale, compiler_hash=compiler_hash, **lineage))
-        operation = dict(**scope, actor_ref="user:" + ctx.user_id, operation="REVIEW_REJECTED_NORMATIVE_SEMANTICS",
+        operation = dict(**scope, actor_ref="user:" + ctx.user_id, operation="REVIEW_NORMATIVE_CANDIDATE_SUCCESSOR" if predecessor_candidate_pin is not None else "REVIEW_REJECTED_NORMATIVE_SEMANTICS",
             request_id=request_id, request_hash=request_hash)
         winner = store.get_operation_result(**operation, artifact_kind="normative_semantic_candidate_set")
         if winner is None:
@@ -501,6 +667,8 @@ class NormativeSemanticProductionService:
             review = NormativeSemanticCorrectionReviewV1(review_ref="normative-semantic-review:"+digest,
                 review_hash="sha256:"+digest, **basis)
             candidate = cls._compile(prior, review=review)
+            if review.discovery_support is not None:
+                cls._verify_discovery_successor(predecessor, candidate, review.discovery_support)
             # Verify retained source/schema through the same owner before publication.
             schema, adequacy = NormativeSchemaProductionService.read_persisted(store=store, **scope,
                 schema_pin=ArtifactPinV1(artifact_kind="normative_schema_contract",
@@ -576,6 +744,47 @@ class NormativeSemanticProductionService:
                 raise ValueError('reexecution schema binding mismatch')
         return receipt
 
+    @staticmethod
+    def _verify_discovery_predecessor(predecessor, support):
+        observation = support.observation
+        baseline = {ref for frame in predecessor.frames for ref in frame.evidence_refs}
+        if (observation.requirement_id not in predecessor.unresolved_slot_refs
+            or not set(observation.basis_refs) <= baseline
+            or baseline.intersection(observation.evidence_refs)):
+            raise ValueError("NORMATIVE_DISCOVERY_PREDECESSOR_GAP_MISMATCH")
+
+    @staticmethod
+    def _verify_discovery_successor(predecessor, candidate, support):
+        remaining = set(predecessor.unresolved_slot_refs) - {support.observation.requirement_id}
+        if not remaining <= set(candidate.unresolved_slot_refs):
+            raise ValueError("NORMATIVE_DISCOVERY_OTHER_GAP_REMOVED")
+
+    @staticmethod
+    def _discovery_evidence(review):
+        from semantier.knowledge_feature_packs.evidence_resolver import resolve_evidence_ref
+
+        support = review.discovery_support
+        packet = support.source_result
+        if (packet.request.organization_id, packet.request.workspace_id) != (
+            review.organization_id, review.workspace_id
+        ) or review.predecessor_candidate_pin is None:
+            raise ValueError("NORMATIVE_DISCOVERY_REVIEW_SCOPE_MISMATCH")
+        wanted = set(support.observation.evidence_refs)
+        resolved = []
+        for source in packet.sources:
+            for region in source.regions:
+                for anchor in region.evidence:
+                    evidence = anchor.evidence_ref
+                    if evidence.evidence_ref in wanted:
+                        location = resolve_evidence_ref(evidence, source.canonical_document,
+                            selector_hash=evidence.selector_hash)
+                        if location.status != "exact":
+                            raise ValueError("NORMATIVE_DISCOVERY_SUPPORT_NOT_EXACT")
+                        resolved.append(evidence.model_dump(mode="json", by_alias=True))
+        if {evidence["evidenceRef"] for evidence in resolved} != wanted:
+            raise ValueError("NORMATIVE_DISCOVERY_SUPPORT_UNBOUND")
+        return resolved
+
     @classmethod
     def _compile(cls, receipt, *, review=None):
         verify_provider_input(receipt)
@@ -613,7 +822,24 @@ class NormativeSemanticProductionService:
         parsed = _Proposal.model_validate({**output, "frames": frames})
         if not parsed.frames:
             raise ValueError("semantic proposal contains no supported frames")
-        cls._validate_frames(parsed.frames, NormativeSchemaProductionService.source_evidence(source))
+        source_evidence = NormativeSchemaProductionService.source_evidence(source)
+        discovery = review.discovery_support if review is not None else None
+        if discovery is not None:
+            source_evidence = [*source_evidence, *cls._discovery_evidence(review)]
+        cls._validate_frames(parsed.frames, source_evidence)
+        scoped_version = request.get("scoped_semantic_provider_view_version")
+        if scoped_version in (1, 2):
+            dependencies = source["legal_source_context"]["authority"]["dependencies"]
+            for frame in parsed.frames:
+                if frame.frame_kind != "temporal_condition" or frame.epistemic_status != "FOUND":
+                    continue
+                if not any(
+                    set(frame.source_region_refs) & {"legal-section:" + section["section_id"]
+                                                    for section in dependency["sections"]}
+                    and (frame.effective_from, frame.effective_until) == registered_calendar_window(dependency)
+                    for dependency in dependencies
+                ):
+                    raise ValueError("NORMATIVE_SEMANTIC_REGISTERED_EFFECTIVITY_MISMATCH")
         if schema.fact_definitions is not None:
             facts = {fact.fact_ref: fact for fact in schema.fact_definitions}
             for frame in parsed.frames:
@@ -662,11 +888,24 @@ class NormativeSemanticProductionService:
         # No absence is inferred. Completeness needs each DSL dimension represented.
         unresolved.update({"rule", "exception", "scope", "qualification", "precedence",
                            "temporal_condition", "entity_distinction"} - kinds)
-        if receipt.compiler_ref == "compiler:source-normative-semantics:v3" and schema.source_review_ref is not None:
+        if receipt.compiler_ref == "compiler:source-normative-semantics:v3" and (schema.source_review_ref is not None or schema.development_eligibility_hash is not None):
             reviewed_absence = {slot.dimension for slot in schema.slots if slot.epistemic_status == "NONE_EVIDENCED"}
             if reviewed_absence & kinds:
                 raise ValueError("semantic proposal contradicts reviewed source absence")
             unresolved.difference_update(reviewed_absence)
+        if discovery is not None:
+            requirement = discovery.observation.requirement_id
+            support_refs = set(discovery.observation.evidence_refs)
+            if requirement in unresolved or not any(
+                requirement in (frame.frame_id, frame.frame_kind)
+                and frame.epistemic_status == "FOUND"
+                and support_refs <= set(frame.evidence_refs)
+                and (frame.frame_kind != "scope" or support_refs <= {
+                    ref for predicate in frame.conditions or () for ref in predicate.evidence_refs
+                })
+                for frame in frames
+            ):
+                raise ValueError("NORMATIVE_DISCOVERY_REQUIREMENT_STILL_UNRESOLVED")
         if any(ASCII_ID.fullmatch(ref) is None for ref in unresolved):
             raise ValueError("unresolved slot references must be ASCII-stable")
         boundary = source["boundary"]
@@ -696,8 +935,10 @@ class NormativeSemanticProductionService:
                 basis.update(predecessor_candidate_set_ref=pin.artifact_ref,
                     predecessor_candidate_set_hash=pin.artifact_hash, change_cause='bounded_repair',
                     triggering_ref=review.review_ref)
-        if schema.teaching_candidate:
+        if schema.teaching_candidate or discovery is not None:
             basis["teaching_candidate"] = True
+        if schema.development_eligibility_hash is not None:
+            basis['development_eligibility_hash'] = schema.development_eligibility_hash
         digest = content_hash(basis)
         return NormativeSemanticCandidateSetV1(candidate_set_ref="normative-candidate:" + digest,
             candidate_set_hash="sha256:" + digest, compiled_at=review.reviewed_at if review else receipt.created_at, **basis)
@@ -730,7 +971,8 @@ class NormativeSemanticProductionService:
                 if not set(predicate.evidence_refs).issubset(frame.evidence_refs):
                     raise ValueError("predicate evidence must belong to its frame")
             if frame.frame_kind == "temporal_condition" and frame.epistemic_status == "FOUND":
-                if date.fromisoformat(frame.effective_from) > date.fromisoformat(frame.effective_until):
+                start = date.fromisoformat(frame.effective_from)
+                if frame.effective_until is not None and start > date.fromisoformat(frame.effective_until):
                     raise ValueError("temporal window is reversed")
         for frame in frames:
             if frame.frame_kind == "rule":
@@ -761,6 +1003,32 @@ class NormativeSemanticProductionService:
                         raise ValueError("entity distinction effects must bind exact rules")
 
     @classmethod
+    def rediscover_persisted(
+        cls, *, store, candidate_pin, recovery, request, requirement,
+        selected_refs, terms, limit,
+    ):
+        """Open one raw-source search round from a retained semantic gap."""
+        from contracts.legal_evidence_recovery import LegalEvidenceRequestV1, RequirementObservationV1
+        from services.legal_evidence_recovery_service import LegalEvidenceRecoveryService
+
+        if not isinstance(store, OntologyBuildStore) or not isinstance(recovery, LegalEvidenceRecoveryService):
+            raise TypeError("normative rediscovery requires production source and artifact owners")
+        request = LegalEvidenceRequestV1.model_validate(request)
+        requirement = RequirementObservationV1.model_validate(requirement)
+        candidate = cls.read_persisted(store=store, organization_id=request.organization_id,
+            workspace_id=request.workspace_id, candidate_pin=candidate_pin)
+        if candidate.completeness_state == "COMPLETE":
+            return ()
+        if (requirement.requirement_id not in candidate.unresolved_slot_refs
+            or requirement.state not in {"MISSING", "UNKNOWN"}):
+            raise ValueError("NORMATIVE_DISCOVERY_REQUIREMENT_NOT_UNRESOLVED")
+        cited = {ref for frame in candidate.frames for ref in frame.evidence_refs}
+        if not set(requirement.basis_refs) <= cited or not cited <= set(selected_refs):
+            raise ValueError("NORMATIVE_DISCOVERY_BASIS_OUTSIDE_INITIAL_SELECTION")
+        return recovery.rediscover(request, gap=requirement, selected_refs=selected_refs,
+            terms=terms, limit=limit)
+
+    @classmethod
     def read_persisted(cls, *, store, organization_id, workspace_id, candidate_pin):
         scope = dict(organization_id=organization_id, workspace_id=workspace_id)
         if candidate_pin.artifact_kind != "normative_semantic_candidate_set":
@@ -769,6 +1037,8 @@ class NormativeSemanticProductionService:
                               contract_type=NormativeSemanticCandidateSetV1)
         if candidate is None or candidate.candidate_set_hash != candidate_pin.artifact_hash or not candidate.proposal_evidence_ref:
             raise ValueError("NORMATIVE_SEMANTIC_CANDIDATE_PIN_MISMATCH")
+        if candidate.authoring_status is not None:
+            raise ValueError("NORMATIVE_SEMANTIC_AUTHORED_DRAFT_NOT_ELIGIBLE")
         receipt = cls._receipt(store, scope, candidate.proposal_evidence_ref, candidate.proposal_evidence_hash)
         schema, _ = NormativeSchemaProductionService.read_persisted(store=store, **scope,
             schema_pin=ArtifactPinV1(artifact_kind="normative_schema_contract",
@@ -786,6 +1056,9 @@ class NormativeSemanticProductionService:
                     candidate_pin=ArtifactPinV1.model_validate(review.predecessor_candidate_pin))
                 if predecessor.normative_schema_hash != candidate.normative_schema_hash or predecessor.compiled_at > candidate.compiled_at:
                     raise ValueError("NORMATIVE_SEMANTIC_REVIEW_LINEAGE_MISMATCH")
+                if review.discovery_support is not None:
+                    cls._verify_discovery_predecessor(predecessor, review.discovery_support)
+                    cls._verify_discovery_successor(predecessor, candidate, review.discovery_support)
         request = json.loads(receipt.input_text)
         context = request.get("zz_correction_context", request.get("correction_context"))
         if context is not None:

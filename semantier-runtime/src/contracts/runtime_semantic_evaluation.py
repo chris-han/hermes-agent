@@ -451,11 +451,14 @@ class RuntimeTemporalProviderProfileV1(_AddressedRuntimeIdentity):
 
 
 class RuntimeTemporalDependencyV2(_RuntimeIdentityContract):
-    """Exact qualified successor composition; V1 remains historical-only."""
+    """Exact qualified revisions for current and retained V2 profiles."""
 
     distribution: Literal["semantica"]
     package_metadata_version: Literal["0.7.0"]
-    source_revision: Literal["701aa6a755899b8b63ce38ee971827b3e2c092e7"]
+    source_revision: Literal[
+        "701aa6a755899b8b63ce38ee971827b3e2c092e7",
+        "b183b8ad49d0d6019c108380dc824d1e5076090c",
+    ]
 
 
 class RuntimeTemporalProviderProfileV2(RuntimeTemporalProviderProfileV1):

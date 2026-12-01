@@ -5,6 +5,12 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+EXPERIMENTAL_TENDER_SOURCE_PROFILE = "cn_tender_law_2017_experimental_mvl.v1"
+EXPERIMENTAL_TENDER_VERSION_STATE = "EXPERIMENTAL_REVIEWED"
+EXPERIMENTAL_TENDER_WORKSPACE = "a02fbadfe66942ad98f0da81975dc126"
+EXPERIMENTAL_TENDER_ORGANIZATION = "personal-" + EXPERIMENTAL_TENDER_WORKSPACE
+EXPERIMENTAL_TENDER_SOURCE = "legal_source_eece2fa827ed4f01aca8dcc049f9c388"
+
 
 def parse_aware_iso(value: str, *, field: str) -> datetime:
     try:

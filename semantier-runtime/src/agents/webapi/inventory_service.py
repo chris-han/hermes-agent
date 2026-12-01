@@ -93,6 +93,7 @@ def list_skills_inventory(
     authenticated_context: Any | None = None,
 ) -> dict[str, Any]:
     from contextlib import ExitStack
+    from storage.hosted_postgres import HostedStorageUnavailable
     with ExitStack() as stack:
         if authenticated_context is not None and authenticated_context.authenticated:
             from gateway.execution_boundary import BoundaryPaths, ExecutionBoundary, bind_execution_boundary
@@ -109,7 +110,7 @@ def list_skills_inventory(
             stack.callback(reset_hermes_home_override, token)
             try:
                 stack.enter_context(bind_runtime_package_resolver(boundary))
-            except (PermissionError, ValueError, OSError):
+            except (PermissionError, ValueError, OSError, HostedStorageUnavailable):
                 pass  # Inventory emits explicit unavailable managed rows.
         payload = _runtime_list_skills_inventory(
             workspace_hermes_home=workspace_hermes_home,

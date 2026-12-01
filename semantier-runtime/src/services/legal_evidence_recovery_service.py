@@ -20,6 +20,51 @@ class LegalEvidenceRecoveryService:
         self._root = Path(runtime_root).resolve()
         self._db = Path(db_path)
 
+    def rediscover(
+        self, request: LegalEvidenceRequestV1, *, gap: RequirementObservationV1,
+        selected_refs: tuple[str, ...], terms: tuple[str, ...], limit: int,
+    ) -> tuple[LegalEvidencePassageV1, ...]:
+        """Locate additional exact passages for one unresolved requirement.
+
+        The source owner checks the declared workspace scope and original bytes.
+        A literal hit remains a locator until the formation owner reviews support.
+        """
+        gap = RequirementObservationV1.model_validate(gap.model_dump(mode="json"))
+        if gap.state not in {"MISSING", "UNKNOWN"}:
+            return ()
+        if not 1 <= limit <= 32:
+            raise ValueError("rediscovery locator limit must be between 1 and 32")
+        needles = tuple("".join(term.casefold().split()) for term in terms)
+        if not needles or len(needles) > 8 or any(not term or len(term) > 256 for term in needles):
+            raise ValueError("rediscovery requires bounded literal terms")
+
+        from semantier.knowledge_feature_packs.evidence_resolver import resolve_evidence_ref
+
+        result = self.recover(request, observations=())
+        passages = {passage.evidence_ref: passage for passage in result.passages}
+        selected = set(selected_refs)
+        if not (selected | set(gap.basis_refs) | set(gap.evidence_refs)) <= passages.keys():
+            raise ValueError("rediscovery evidence outside the prepared source scope")
+        locators = []
+        for source in result.sources:
+            for region in source.regions:
+                for anchor in region.evidence:
+                    evidence = anchor.evidence_ref
+                    if evidence.evidence_ref in selected:
+                        continue
+                    passage = passages[evidence.evidence_ref]
+                    haystack = "".join(passage.exact_quote.casefold().split())
+                    if not any(term in haystack for term in needles):
+                        continue
+                    resolved = resolve_evidence_ref(evidence, source.canonical_document,
+                        selector_hash=evidence.selector_hash)
+                    if resolved.status != "exact" or resolved.matched_text != passage.exact_quote:
+                        raise ValueError("rediscovery locator must resolve to exact original evidence")
+                    locators.append(passage)
+                    if len(locators) == limit:
+                        return tuple(locators)
+        return tuple(locators)
+
     def recover(
         self, request: LegalEvidenceRequestV1, *,
         observations: tuple[RequirementObservationV1, ...],

@@ -30,7 +30,18 @@ def lock(context, work_id):
 
 class CoreWorkService:
     def __init__(self):
-        self.responsibilities=DurableResponsibilityStore(job_store._db_path())
+        self._responsibilities = None
+
+    @property
+    def responsibilities(self):
+        from agents.corework_execution import selected_execution_path
+
+        path = selected_execution_path()
+        if path is not None:
+            return DurableResponsibilityStore(path)
+        if self._responsibilities is None:
+            self._responsibilities = DurableResponsibilityStore(job_store._db_path())
+        return self._responsibilities
 
     def _cut(self, stage):
         pass  # Test-only process cut point; production performs no side effect.
@@ -77,7 +88,7 @@ class CoreWorkService:
             return self.project(row,r),created
 
     def project(self,row,r):
-        status={'WAIT_TIMER':'scheduled','READY':'ready','RUNNING':'running','TERMINAL':('completed' if 'result_hash' in row else 'cancelled')}.get(r.lifecycle_state)
+        status={'WAIT_TIMER':'scheduled','REQUIRE_USER':'waiting_for_owner','WAIT_EXTERNAL':'waiting_for_peer','READY':'ready','RUNNING':'running','TERMINAL':('completed' if 'result_hash' in row else 'cancelled')}.get(r.lifecycle_state)
         if status is None: raise RuntimeError('unsupported managed lifecycle')
         if status != 'completed' and 'result_hash' in row:
             raise RuntimeError('managed result without terminal responsibility')
@@ -89,11 +100,47 @@ class CoreWorkService:
                     event['payload'].pop('owner_id', None)
         value={'kind':'managed', 'id':row['id'],'title':row['title'],'input':row['input'],'status':status,'checkpoint_version':r.checkpoint_version,'created_at':row['created_at'],'history':history, 'comments':row.get('comments', []), 'references':row.get('references', []), 'accountable_owner':row.get('accountable_owner'), 'responsible_executor':row.get('responsible_executor')}
         if row.get('schedule'):
-            value['schedule'] = {k:v for k,v in row['schedule'].items() if k not in {'scope','requests','pending_action'}}
+            value['schedule'] = {k:v for k,v in row['schedule'].items() if k not in {
+                'scope','requests','pending_action','winman_arming','winman_continuation_claim',
+            }}
             if status not in {'completed','cancelled'} and not reservation:
                 value['status'] = 'paused' if row['schedule'].get('paused') else 'scheduled'
         if reservation:
             value['execution'] = {key: reservation[key] for key in ('run_id', 'lease_epoch', 'state') if key in reservation}
+            if reservation.get("state") == "reserved" and reservation.get("weixin_login_operation"):
+                value["execution"]["weixin_login"] = (
+                    "online" if reservation.get("weixin_login_online") else "pending"
+                )
+            agreement_ready = any(
+                reply.get("agreement") for reply in reservation.get("weixin_meeting_replies", {}).values()
+            )
+            if reservation.get("state") in {"reserved", "waiting"}:
+                draft_kinds = ("text", "file")
+            elif agreement_ready and reservation.get("state") == "completed":
+                draft_kinds = ("file",)
+            else:
+                draft_kinds = ()
+            if draft_kinds:
+                for kind in draft_kinds:
+                    key = f"weixin_{kind}_drafts"
+                    drafts = reservation.get(key)
+                    if drafts:
+                        approved = reservation.get(f"weixin_approved_{kind}_rounds", [])
+                        projected = []
+                        for draft in sorted(drafts.values(), key=lambda item: item["round"]):
+                            item = {field: entry for field, entry in draft.items()
+                                    if field not in ("peer_scope", "counterproposal_effect_ref")}
+                            item["approved"] = draft["round"] in approved
+                            prior_ref = draft.get("counterproposal_effect_ref")
+                            timed_proposal = draft.get("meeting_offer") or reservation.get("weixin_meeting_replies", {}).get(prior_ref)
+                            if timed_proposal and not item["approved"]:
+                                from contracts.meeting_delivery import instant
+
+                                item["expired"] = instant(timed_proposal["slot"]["start_time"]) <= datetime.now(timezone.utc)
+                            projected.append(item)
+                        value["execution"][key] = projected
+            if agreement_ready:
+                value["execution"]["weixin_agreement_ready"] = True
             if 'monitoring' in reservation:
                 value['execution']['monitoring'] = reservation['monitoring']
             if reservation.get('state') != 'completed':
@@ -156,13 +203,15 @@ class CoreWorkService:
             or (reserving and (s.get('paused') or pending))):
             raise DurableResponsibilityError('recurring schedule changed; refresh')
 
-    def reserve_execution(self, context, work_id, *, run_id, schedule_version=None, skill=None):
+    def reserve_execution(self, context, work_id, *, run_id, schedule_version=None, skill=None, model_binding=None):
         """Reserve at most one native dispatch; lost reservations never redispatch."""
         if not isinstance(run_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', run_id):
             raise ValueError('invalid execution identity')
         with lock(context, work_id):
             row = self._load(context, work_id)
             schedule = row.get('schedule')
+            if schedule and 'winman_reminder' in schedule:
+                raise DurableResponsibilityError('protected reminder requires its retained effect')
             self._validate_series(context,row,reserving=True)
             if schedule and (schedule_version != schedule['version'] or schedule['phase'] != 'WOKEN' or schedule.get('paused') or schedule.get('pending_action')):
                 raise DurableResponsibilityError('use the current scheduled-work action')
@@ -170,9 +219,19 @@ class CoreWorkService:
                 return None
             row, responsibility = self._bind(context, row)
             owner = hashlib.sha256(secrets.token_bytes(32)).hexdigest()
-            claim = self.responsibilities.claim(responsibility_id=responsibility.responsibility_id, owner_id=owner, lease_seconds=180)
+            lease_seconds = 180
+            if row["input"].get("connector") == "weixin_pc":
+                from agents.weixin_pc_connection import WEIXIN_CLAIM_SECONDS
+
+                lease_seconds = WEIXIN_CLAIM_SECONDS
+            claim = self.responsibilities.claim(
+                responsibility_id=responsibility.responsibility_id, owner_id=owner, lease_seconds=lease_seconds,
+            )
             self._cut('after_execution_claim')
-            if not job_store.reserve_managed_execution(context=context, work_id=work_id, run_id=run_id, claim=claim, skill=skill):
+            if not job_store.reserve_managed_execution(
+                context=context, work_id=work_id, run_id=run_id, claim=claim, skill=skill,
+                model_binding=model_binding,
+            ):
                 raise RuntimeError('execution reservation conflict')
             self._cut('after_execution_reservation')
             return claim
@@ -192,6 +251,298 @@ class CoreWorkService:
             raise StaleResponsibilityClaim('execution reservation is stale')
         self.responsibilities.assert_claim(claim)
         return row
+
+    def bind_weixin_connection(self, context, work_id, *, claim, run_id, check_authority,
+                              ensure_daemon, login, read_token, wait):
+        """Build a connector for an already admitted Weixin task and account."""
+        from agents.weixin_pc_connection import WeixinTaskConnectionDispatcher
+
+        attempt_identity = canonical([
+            context.organization_id, context.workspace_id, context.user_id,
+            work_id, claim.responsibility_id, claim.checkpoint_version,
+        ])
+        attempt_key = "semantier-work-login:" + hashlib.sha256(attempt_identity.encode()).hexdigest()
+
+        def validate():
+            check_authority()
+            try:
+                with lock(context, work_id):
+                    self.validate_execution(context, work_id, claim=claim, run_id=run_id)
+            except (KeyError, StaleResponsibilityClaim):
+                raise PermissionError("Current Weixin work claim required") from None
+
+        def retain(operation_id):
+            check_authority()
+            try:
+                self.retain_weixin_login_attempt(
+                    context, work_id, claim=claim, run_id=run_id, operation_id=operation_id,
+                )
+            except (KeyError, StaleResponsibilityClaim):
+                raise PermissionError("Current Weixin work claim required") from None
+
+        validate()
+        return WeixinTaskConnectionDispatcher(
+            validate_claim=validate, ensure_daemon=ensure_daemon, login=login,
+            read_token=read_token, retained_attempt_key=attempt_key, retain_attempt=retain, wait=wait,
+        )
+
+    def retain_weixin_login_attempt(self, context, work_id, *, claim, run_id, operation_id, online=False):
+        """Retain the native reference under the live managed work claim."""
+        if not isinstance(operation_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", operation_id):
+            raise ValueError("Invalid Weixin login operation")
+        with lock(context, work_id):
+            self.validate_execution(context, work_id, claim=claim, run_id=run_id)
+            job_store.retain_managed_weixin_login(
+                context=context, work_id=work_id, claim=claim, run_id=run_id,
+                operation_id=operation_id, online=online,
+            )
+
+    def read_weixin_login_qr(self, context, work_id, *, login, check_authority):
+        """Read QR bytes for the signed owner and the current work reservation."""
+        def retained_attempt():
+            check_authority()
+            with lock(context, work_id):
+                row = self._load(context, work_id)
+                self._validate_series(context, row)
+                reservation = row.get("execution_reservation") or {}
+                operation_id = reservation.get("weixin_login_operation")
+                if (reservation.get("state") != "reserved" or operation_id is None
+                        or reservation.get("weixin_login_online")):
+                    return None
+                responsibility = self.responsibilities.get(reservation.get("responsibility_id"))
+                if (responsibility is None
+                        or responsibility.lease_epoch != reservation.get("lease_epoch")
+                        or responsibility.checkpoint_version != reservation.get("checkpoint_version")
+                        or not responsibility.lease_expires_at
+                        or datetime.fromisoformat(responsibility.lease_expires_at)
+                        <= datetime.now(timezone.utc)):
+                    return None
+                return (reservation["run_id"], reservation["lease_epoch"],
+                        reservation["checkpoint_version"], operation_id)
+
+        attempt = retained_attempt()
+        if attempt is None:
+            return None
+        image = login.qr_for_owner(attempt[-1])
+        return image if retained_attempt() == attempt else None
+
+    def park_weixin_approval(self, context, work_id, *, claim, run_id):
+        """Release the runner into an owner-addressed wait without losing the draft."""
+        from agents.durable_responsibility import DETERMINISTIC_CONTINUE, REQUIRE_USER, USER
+
+        with lock(context, work_id):
+            row = self.validate_execution(context, work_id, claim=claim, run_id=run_id)
+            reservation = row["execution_reservation"]
+            pending = {}
+            for kind in ("text", "file"):
+                drafts = reservation.get(f"weixin_{kind}_drafts", {})
+                approved = set(reservation.get(f"weixin_approved_{kind}_rounds", []))
+                pending[kind] = sorted(draft["round"] for draft in drafts.values() if draft["round"] not in approved)
+            if not any(pending.values()):
+                return False
+
+            def retain(connection, waits):
+                job_store.retain_weixin_wait(
+                    connection, context=context, work_id=work_id, claim=claim, run_id=run_id,
+                    wait_id=waits[0].wait_id, proposal_rounds=pending["text"], file_rounds=pending["file"],
+                )
+
+            self.responsibilities.register_wait(
+                claim, kind=USER, source_ref="user:" + context.user_id,
+                correlation_key="weixin-proposal:" + work_id,
+                lifecycle_state=REQUIRE_USER, continuation_disposition=DETERMINISTIC_CONTINUE,
+                transaction_hook=retain,
+            )
+            return True
+
+    def wake_weixin_approval(self, context, work_id):
+        """Signal the original owner wait once every retained draft is approved."""
+        from agents.durable_responsibility import READY, REQUIRE_USER, USER
+
+        with lock(context, work_id):
+            row = self._load(context, work_id)
+            reservation = row.get("execution_reservation") or {}
+            wait_id = reservation.get("weixin_approval_wait")
+            if (reservation.get("state") != "waiting" or not wait_id
+                    or not job_store.weixin_wait_is_approved(reservation)):
+                return False
+            record = self.responsibilities.get(reservation["responsibility_id"])
+            if record is None or record.workspace_id != context.workspace_id or record.domain_ref != work_id:
+                raise PermissionError("The retained Weixin wait is outside this work")
+            if record.lifecycle_state == READY:
+                return False
+            if record.lifecycle_state != REQUIRE_USER or record.current_wait_ref != wait_id:
+                raise PermissionError("The retained Weixin wait changed")
+            owner_ref = "user:" + context.user_id
+            waits = self.responsibilities.pending_waits(record.responsibility_id)
+            if not any(wait.wait_id == wait_id and wait.kind == USER and wait.source_ref == owner_ref
+                       and wait.correlation_key == "weixin-proposal:" + work_id for wait in waits):
+                raise PermissionError("The retained Weixin wait does not belong to the owner")
+            receipt = self.responsibilities.signal_user_wait(
+                responsibility_id=record.responsibility_id, workspace_id=context.workspace_id,
+                actor_ref=owner_ref, request_id="weixin-approval:" + wait_id, wait_id=wait_id,
+                expected_checkpoint_version=record.checkpoint_version,
+                expected_checkpoint_hash=record.checkpoint_hash,
+            )
+            if not receipt["accepted"]:
+                raise PermissionError("The retained Weixin approval wake was refused")
+            return True
+
+    def _recoverable_weixin_reply(self, row, record):
+        """Allow a fresh reply run only when the previous run left no new effects."""
+        from agents.effect_outbox import AtomicEffectOutbox
+        from agents.weixin_pc_effect import FILE_EFFECT, TEXT_EFFECT
+        from contracts.meeting_delivery import instant
+
+        reservation = row.get("execution_reservation") or {}
+        if (not row["input"].get("native_origin")
+                or not reservation.get("resumed_from_run_id")
+                or not reservation.get("weixin_peer_wait")
+                or reservation.get("weixin_pending_file_rounds")
+                or set(reservation.get("weixin_pending_rounds", ())) - {1}
+                or reservation.get("weixin_approved_text_rounds") != [1]
+                or record.lifecycle_state != "RUNNING" or record.current_wait_ref is not None
+                or record.responsibility_id != reservation.get("responsibility_id")
+                or record.lease_epoch != reservation.get("lease_epoch")
+                or record.checkpoint_version != reservation.get("checkpoint_version")
+                or not record.lease_expires_at
+                or instant(record.lease_expires_at) > datetime.now(timezone.utc)):
+            return False
+        reply = job_store.matching_weixin_peer_reply(reservation)
+        if not reply or reply.get("delivery_round") != 1:
+            return False
+        agreement = reservation.get("weixin_meeting_replies", {}).get(reply["delivery_effect_ref"], {}).get("agreement")
+        if agreement:
+            if (reservation.get("state") != "stopped" or reservation.get("process_status") != "timeout"
+                    or reservation.get("weixin_file_drafts") or reservation.get("weixin_pack_recovered")):
+                return False
+        elif reservation.get("weixin_meeting_replies"):
+            return False
+        elif reservation.get("state") == "stopped":
+            if (reservation.get("process_status") != "timeout"
+                    or not reservation.get("weixin_reply_recovered")
+                    or reservation.get("weixin_reply_format_recovered")):
+                return False
+            rejected = set()
+            for event in reversed(row.get("progress_events", ())):
+                if event.get("type") == "system":
+                    break
+                if event.get("name") != "weixin_pc_record_meeting_reply":
+                    continue
+                call = event.get("tool_call_id")
+                if event.get("type") == "tool_result" and event.get("is_error") and call:
+                    rejected.add(call)
+                if (event.get("type") == "tool_use" and call in rejected
+                        and event.get("input") == {
+                            "effect_ref": reply["delivery_effect_ref"],
+                            "message_id": reply["message_id"], "interpretation": "accept",
+                        }):
+                    break
+            else:
+                return False
+            if event.get("type") != "tool_use":
+                return False
+        elif reservation.get("state") != "uncertain" or reservation.get("weixin_reply_recovered"):
+            return False
+        outbox = AtomicEffectOutbox(job_store._db_path())
+        effect = outbox.get(reply["delivery_effect_ref"])
+        if (not effect or effect.effect_type != TEXT_EFFECT or effect.state != "COMPLETED"
+                or not effect.receipt_ref or effect.semantic_round != 1):
+            return False
+        return (outbox.list_effects(workflow_id=effect.workflow_id, effect_type=TEXT_EFFECT) == [effect]
+                and not outbox.list_effects(workflow_id=effect.workflow_id, effect_type=FILE_EFFECT))
+
+    def reserve_weixin_approval_resume(self, context, work_id, *, run_id, after_peer=False):
+        """Reclaim a parked Weixin turn with a new fenced run identity."""
+        from agents.durable_responsibility import READY
+
+        if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", run_id):
+            raise ValueError("Invalid execution identity")
+        with lock(context, work_id):
+            row = self._load(context, work_id)
+            reservation = row.get("execution_reservation") or {}
+            _, record = self._bind(context, row)
+            recovering = after_peer and self._recoverable_weixin_reply(row, record)
+            if after_peer:
+                eligible = recovering or (reservation.get("state") == "waiting_peer" and reservation.get("weixin_peer_wait")
+                            and job_store.matching_weixin_peer_reply(reservation))
+            else:
+                eligible = (reservation.get("state") == "waiting" and reservation.get("weixin_approval_wait")
+                            and job_store.weixin_wait_is_approved(reservation))
+            if row["input"].get("connector") != "weixin_pc" or not eligible:
+                return None
+            if ((not recovering and record.lifecycle_state != READY)
+                    or record.responsibility_id != reservation.get("responsibility_id")
+                    or record.current_wait_ref is not None):
+                return None
+            prior_run_id = reservation["run_id"]
+            if run_id == prior_run_id:
+                raise ValueError("Weixin resumption requires a fresh run identity")
+
+            def retain(connection, claim):
+                job_store.reserve_weixin_approval_resume(
+                    connection, context=context, work_id=work_id, prior_run_id=prior_run_id,
+                    run_id=run_id, claim=claim, after_peer=after_peer, recovering=recovering,
+                )
+
+            from agents.weixin_pc_connection import WEIXIN_CLAIM_SECONDS
+
+            return self.responsibilities.claim(
+                responsibility_id=record.responsibility_id, owner_id=secrets.token_hex(32),
+                lease_seconds=WEIXIN_CLAIM_SECONDS, transaction_hook=retain,
+            )
+
+    def park_weixin_peer(self, context, work_id, *, claim, run_id, sent_effects):
+        from agents.durable_responsibility import AGENT_CONTINUE, EVENT, WAIT_EXTERNAL
+
+        if not sent_effects or len(set(sent_effects)) != len(sent_effects):
+            raise ValueError("Distinct sent Weixin effects required")
+        with lock(context, work_id):
+            self.validate_execution(context, work_id, claim=claim, run_id=run_id)
+
+            def retain(connection, waits):
+                job_store.retain_weixin_wait(
+                    connection, context=context, work_id=work_id, claim=claim, run_id=run_id,
+                    wait_id=waits[0].wait_id, effects=sent_effects,
+                )
+
+            self.responsibilities.register_wait(
+                claim, kind=EVENT, source_ref=sent_effects[-1],
+                correlation_key="weixin-reply:" + work_id,
+                lifecycle_state=WAIT_EXTERNAL, continuation_disposition=AGENT_CONTINUE,
+                transaction_hook=retain,
+            )
+
+    def wake_weixin_peer(self, context, work_id):
+        """Wake the exact parked proposal using a retained correlated native reply."""
+        from agents.durable_responsibility import EVENT, WAIT_EXTERNAL
+
+        with lock(context, work_id):
+            row = self._load(context, work_id)
+            reservation = row.get("execution_reservation") or {}
+            sent = reservation.get("weixin_sent_effects", [])
+            if reservation.get("state") != "waiting_peer" or not sent:
+                return False
+            _, record = self._bind(context, row)
+            if record.lifecycle_state != WAIT_EXTERNAL:
+                return False
+            reply = job_store.matching_weixin_peer_reply(reservation)
+            if reply is None:
+                return False
+            correlation = "weixin-reply:" + work_id
+            if not any(wait.wait_id == reservation.get("weixin_peer_wait") == record.current_wait_ref
+                       and wait.kind == EVENT and wait.source_ref == sent[-1]
+                       and wait.correlation_key == correlation
+                       for wait in self.responsibilities.pending_waits(record.responsibility_id)):
+                raise PermissionError("The Weixin peer wait changed")
+            event_key = hashlib.sha256(canonical([sent[-1], reply["message_id"]]).encode()).hexdigest()
+            wake = self.responsibilities.accept_wake(
+                responsibility_id=record.responsibility_id, kind=EVENT,
+                source_ref=sent[-1], correlation_key=correlation,
+                dedupe_key="weixin-reply:" + event_key,
+                expected_checkpoint_version=record.checkpoint_version,
+            )
+            return wake.accepted
 
     def finish_execution(self, context, work_id, *, claim, run_id, result):
         """Atomically retain a native result and terminal checkpoint under its claim."""

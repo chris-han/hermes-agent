@@ -54,7 +54,7 @@ from storage.corpus_graph_schema_candidate_store import (
 from storage.mvl_selection_store import MvlSelectionNotFound, MvlSelectionStore
 from storage.schema_decision_store import SchemaDecisionStore
 from storage.graph_intent_brief_store import GraphIntentBriefStore
-from storage.knowledge_builder_store import KnowledgeBuilderStore
+from storage.knowledge_builder_store import KnowledgeBuilderStore, SOURCE_VERSION_IR_PREFIX
 from storage.human_grounding_store import HumanGroundingStore
 from semantier.knowledge_feature_packs.falkordb_backend import InMemoryGraphBackend
 from storage.profile_relation_type_proposal_store import (
@@ -655,6 +655,7 @@ class GraphSchemaDiscoveryService:
         profile_registry: CorpusGraphSchemaProfileRegistry | None = None,
         organization_id: str | None = None,
         source_registry: KnowledgeBuilderStore | None = None,
+        request=None,
     ) -> None:
         object.__setattr__(self, "_sealed", False)
         self.workspace_root = Path(workspace_root).resolve()
@@ -687,6 +688,7 @@ class GraphSchemaDiscoveryService:
                 workspace_id=workspace_id,
                 source_registry=source_registry
                 or KnowledgeBuilderStore(workspace_root=self.workspace_root),
+                request=request,
             )
             if isinstance(organization_id, str) and organization_id.strip()
             else None
@@ -730,7 +732,8 @@ class GraphSchemaDiscoveryService:
         document = _TRUSTED_GOVERNED_CORRECTION_DOCUMENT_DESCRIPTOR(self, persisted)
         owner = LawProvisionWitnessService(self.workspace_root, source_identity=identity,
             document=document, graph_intent=persisted, profile_id=profile.profile_id,
-            profile_hash=profile.content_hash)
+            profile_hash=profile.content_hash,
+            grounding_db_path=self.graph_intent_store.source_registry._db_path)
         gate = LawProvisionWitnessService.qualify(owner, positive_hash, negative_hash)
         evidence = []
         for entry in manifest.entries:
@@ -745,6 +748,132 @@ class GraphSchemaDiscoveryService:
             "selected_source_semantic_witness_hash": manifest.entries[0].witness_hash,
         }
         return gate, tuple(evidence), selection
+
+    def propose_profile_relation_type(
+        self, *, graph_intent_ref: str, graph_intent_hash: str,
+        profile_id: str, profile_hash: str, profile_relation_catalog_hash: str,
+        taxonomy_ref: str, taxonomy_hash: str,
+        relation_type_proposal: dict[str, Any], evidence_refs: tuple[EvidenceRef, ...],
+        proposal_origin: str, actor_ref: str, occurred_at: str,
+    ) -> dict[str, Any]:
+        """Persist a source-grounded candidate without qualification or admission.
+
+        Profile pins identify the catalog being proposed against; they do not
+        migrate the intent's evidence profile or make its vocabulary admissible.
+        The authenticated caller owns authorization and authentic actor attribution.
+        """
+        from semantier.knowledge_feature_packs.evidence_resolver import resolve_evidence_ref
+
+        _require_owned_lineage_authority(self)
+        if self.graph_intent_store is None:
+            raise ValueError("proposal requires governed organization ownership")
+        graph_intent = self.graph_intent_store.get(
+            graph_intent_ref, graph_intent_hash=graph_intent_hash
+        )
+        identity, document = self.graph_intent_store.resolve_evidence_source(
+            source_identity_ref=graph_intent.source_binding.source_identity_ref,
+            canonical_source_ir_ref=graph_intent.source_binding.canonical_source_ir_ref,
+            canonical_source_ir_hash=graph_intent.source_binding.canonical_source_ir_hash,
+        )
+        # Verify this exact historical binding as well as the resolved source.
+        self.graph_intent_store.verify_source_binding(
+            graph_intent.source_binding, source_identity=identity
+        )
+        self.graph_intent_store.source_registry._verify_source_artifact(identity)
+        active_profile = self.profile_registry.resolve(profile_id)
+        catalog = self.profile_registry.knowledge_relation_catalog(
+            profile_id, expected_profile_hash=profile_hash,
+            expected_catalog_hash=profile_relation_catalog_hash,
+        )
+        taxonomy = KnowledgeRelationTaxonomyService(
+            profile_registry=self.profile_registry
+        ).load_canonical(taxonomy_ref, expected_taxonomy_hash=taxonomy_hash)
+        if (catalog["taxonomyRef"] != taxonomy.taxonomy_ref
+            or catalog["taxonomyHash"] != taxonomy.taxonomy_hash):
+            raise ValueError("proposal catalog taxonomy binding mismatch")
+        relation = KnowledgeRelationType.model_validate(relation_type_proposal)
+        if relation.namespace != catalog["namespace"]:
+            raise ValueError("relation_type_proposal namespace mismatches active catalog")
+        if any(item["relationTypeId"] == relation.relation_type_id
+               for item in catalog["relationTypes"]):
+            raise ValueError("proposal must name a missing profile relation")
+        # The artifact contract validates selector identity, source/IR provenance,
+        # lifecycle, representation and attribution before the sole write below.
+        for evidence in evidence_refs:
+            resolved = resolve_evidence_ref(
+                evidence, document, selector_hash=evidence.selector_hash
+            )
+            if resolved.status != "exact":
+                raise ValueError("proposal requires exact source evidence")
+        return self._persist_profile_relation_type_proposal(
+            graph_intent=graph_intent, active_profile=active_profile,
+            taxonomy_ref=taxonomy_ref, taxonomy_hash=taxonomy_hash,
+            explicit_relation_type=relation, relation_evidence_refs=evidence_refs,
+            proposal_origin=proposal_origin, actor_ref=actor_ref, occurred_at=occurred_at,
+        )
+
+    def _persist_profile_relation_type_proposal(
+        self, *, graph_intent, active_profile, taxonomy_ref, taxonomy_hash,
+        explicit_relation_type, relation_evidence_refs, proposal_origin,
+        actor_ref, occurred_at,
+    ) -> dict[str, Any]:
+        primary = graph_intent.primary_relationship
+        proposal = ProfileRelationTypeProposalV1.create(
+            {
+                "organization_id": graph_intent.source_binding.organization_id,
+                "workspace_id": graph_intent.source_binding.workspace_id,
+                "source_binding": graph_intent.source_binding.as_dict(),
+                "graph_intent_binding": {
+                    "graph_intent_ref": graph_intent.graph_intent_id,
+                    "graph_intent_hash": graph_intent.graph_intent_hash,
+                    "relationship_ref": primary.type_id,
+                    "source_type_refs": list(primary.source_types),
+                    "target_type_refs": list(primary.target_types),
+                    "direction": primary.direction,
+                    "semantic_description": primary.semantic_description,
+                    "preferred_representation": (
+                        graph_intent.preferred_representation.kind
+                    ),
+                    **(
+                        {
+                            "source_role_refs": list(primary.source_role_refs),
+                            "target_role_refs": list(primary.target_role_refs),
+                        }
+                        if primary.source_role_refs
+                        else {}
+                    ),
+                },
+                "predecessor_binding": {
+                    "profile_ref": active_profile.profile_id,
+                    "profile_hash": active_profile.content_hash,
+                    "profile_relation_catalog_hash": (
+                        active_profile.knowledge_relation_catalog_hash
+                    ),
+                    "taxonomy_ref": taxonomy_ref,
+                    "taxonomy_hash": taxonomy_hash,
+                },
+                "proposed_relation_type": explicit_relation_type,
+                "proposal_origin": (
+                    proposal_origin
+                ),
+                "actor_ref": actor_ref,
+                "evidence_refs": relation_evidence_refs,
+                "occurred_at": occurred_at,
+            }
+        )
+        persisted_proposal = self.profile_relation_type_proposal_store.put(
+            proposal,
+            organization_id=graph_intent.source_binding.organization_id,
+        )
+        return {
+            "outcome": "versioned_successor_required",
+            "material": True,
+            "candidate": None,
+            "decision": None,
+            "relation_type_proposal": persisted_proposal,
+            "active_catalog_mutated": False,
+        }
+
 
     def compile_exemplar_backed_relation_decision(
         self,
@@ -1182,62 +1311,14 @@ class GraphSchemaDiscoveryService:
                 raise ValueError(
                     "missing predicate requires an explicit profile relation type proposal"
                 ) from None
-            primary = graph_intent.primary_relationship
-            proposal = ProfileRelationTypeProposalV1.create(
-                {
-                    "organization_id": graph_intent.source_binding.organization_id,
-                    "workspace_id": graph_intent.source_binding.workspace_id,
-                    "source_binding": graph_intent.source_binding.as_dict(),
-                    "graph_intent_binding": {
-                        "graph_intent_ref": graph_intent.graph_intent_id,
-                        "graph_intent_hash": graph_intent.graph_intent_hash,
-                        "relationship_ref": primary.type_id,
-                        "source_type_refs": list(primary.source_types),
-                        "target_type_refs": list(primary.target_types),
-                        "direction": primary.direction,
-                        "semantic_description": primary.semantic_description,
-                        "preferred_representation": (
-                            graph_intent.preferred_representation.kind
-                        ),
-                        **(
-                            {
-                                "source_role_refs": list(primary.source_role_refs),
-                                "target_role_refs": list(primary.target_role_refs),
-                            }
-                            if primary.source_role_refs
-                            else {}
-                        ),
-                    },
-                    "predecessor_binding": {
-                        "profile_ref": active_profile.profile_id,
-                        "profile_hash": active_profile.content_hash,
-                        "profile_relation_catalog_hash": (
-                            active_profile.knowledge_relation_catalog_hash
-                        ),
-                        "taxonomy_ref": taxonomy_ref,
-                        "taxonomy_hash": taxonomy_hash,
-                    },
-                    "proposed_relation_type": explicit_relation_type,
-                    "proposal_origin": (
-                        "system" if decided_by == "system" else "human"
-                    ),
-                    "actor_ref": actor_ref,
-                    "evidence_refs": relation_evidence_refs,
-                    "occurred_at": decided_at,
-                }
+            return self._persist_profile_relation_type_proposal(
+                graph_intent=graph_intent, active_profile=active_profile,
+                taxonomy_ref=taxonomy_ref, taxonomy_hash=taxonomy_hash,
+                explicit_relation_type=explicit_relation_type,
+                relation_evidence_refs=relation_evidence_refs,
+                proposal_origin="system" if decided_by == "system" else "human",
+                actor_ref=actor_ref, occurred_at=decided_at,
             )
-            persisted_proposal = self.profile_relation_type_proposal_store.put(
-                proposal,
-                organization_id=graph_intent.source_binding.organization_id,
-            )
-            return {
-                "outcome": "versioned_successor_required",
-                "material": True,
-                "candidate": None,
-                "decision": None,
-                "relation_type_proposal": persisted_proposal,
-                "active_catalog_mutated": False,
-            }
 
         if predecessor_candidate is not None:
             if (
@@ -2511,6 +2592,10 @@ class GraphSchemaDiscoveryService:
     def _governed_material_correction_document(
         self, graph_intent: GraphIntentBrief
     ) -> CanonicalSourceDocument:
+        if graph_intent.source_binding.canonical_source_ir_ref.startswith(SOURCE_VERSION_IR_PREFIX):
+            if self.graph_intent_store is None:
+                raise PermissionError("authenticated GraphIntent Source access required")
+            return GraphIntentBriefStore.resolve_published_source(self.graph_intent_store, graph_intent)
         path = GraphSchemaDiscoveryService._resolve_canonical_source_ir_ref(
             self, graph_intent.source_binding.canonical_source_ir_ref
         )
@@ -3207,12 +3292,15 @@ class GraphSchemaDiscoveryService:
                 catalog=catalog,
             )
 
-        canonical_path = self._resolve_canonical_source_ir_ref(
-            canonical_source_ir_ref
-        )
-        canonical_document = CanonicalSourceDocument.model_validate_json(
-            canonical_path.read_text(encoding="utf-8")
-        )
+        if canonical_source_ir_ref.startswith(SOURCE_VERSION_IR_PREFIX):
+            canonical_document = GraphIntentBriefStore.resolve_published_source(self.graph_intent_store, exact)
+        else:
+            canonical_path = self._resolve_canonical_source_ir_ref(
+                canonical_source_ir_ref
+            )
+            canonical_document = CanonicalSourceDocument.model_validate_json(
+                canonical_path.read_text(encoding="utf-8")
+            )
         reviewed_dimension_blocks = None
         if profile_migration:
             reviewed_dimension_blocks = {

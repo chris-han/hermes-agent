@@ -17,6 +17,8 @@ from contracts.ontology_workbench_context import StagedWorkspaceArtifactV1
 
 
 class WorkspaceArtifactBlobStore:
+    _collection = "workspace-originals"
+
     def __init__(self, *, ctx: RequestContext, max_bytes: int):
         if not ctx.authenticated or not ctx.organization_id or not ctx.workspace_id:
             raise ValueError("AUTHORITY_CONTEXT_REQUIRED")
@@ -122,6 +124,13 @@ class WorkspaceArtifactBlobStore:
                     except FileExistsError:
                         pass
                 successor = os.open(part, flags, dir_fd=fd)
+                try:
+                    if create:
+                        # Flush each parent even when a concurrent writer created the child.
+                        os.fsync(fd)
+                except BaseException:
+                    os.close(successor)
+                    raise
                 os.close(fd)
                 fd = successor
             yield fd, parts[-1]
@@ -295,13 +304,16 @@ class WorkspaceArtifactBlobStore:
             detected_media_type=media,
         )
 
+    def _published_ref(self, digest: str) -> str:
+        return f"artifacts/{self._collection}/sha256/{digest[:2]}/{digest}"
+
     def exact_get(
         self, *, byte_owner_ref: str, expected_hash: str, expected_size: int
     ) -> BinaryIO:
         digest = self._digest(expected_hash)
         if (
             byte_owner_ref
-            != f"artifacts/workspace-originals/sha256/{digest[:2]}/{digest}"
+            != self._published_ref(digest)
             or type(expected_size) is not int
             or expected_size < 0
         ):
@@ -325,7 +337,7 @@ class WorkspaceArtifactBlobStore:
         if not artifact_ref:
             raise ValueError("artifact_ref required")
         digest = self._digest(stage.content_hash)
-        ref = f"artifacts/workspace-originals/sha256/{digest[:2]}/{digest}"
+        ref = self._published_ref(digest)
         with self._parent(stage.stage_ref) as (source_parent, source_name):
             with os.fdopen(
                 os.open(

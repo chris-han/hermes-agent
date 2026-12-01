@@ -1,0 +1,1 @@
+Treatment: ordinary additional native Wren enrich-context. Use its usual source claim-diff and gap-filling workflow on the same documents and current context. Do not perform any special prescribed document-to-table bridge. The shared add-only sink/evidence constraints and budget are identical.

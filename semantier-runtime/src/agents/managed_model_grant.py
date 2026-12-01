@@ -1,0 +1,263 @@
+"""Resolve the confirmed model for hosted managed execution."""
+
+from dataclasses import dataclass, field, replace
+import hashlib
+import json
+import re
+
+import httpx
+
+
+# A signed Main lookup includes SessionDB and Billing authority checks. Keep its
+# read allowance inside the existing 90-second private Core Chat operation.
+_SIGNED_MAIN_GRANT_TIMEOUT = 70
+
+# The protected catalog performs Identity and Billing checks before returning metadata.
+_MODEL_METADATA_TIMEOUT = httpx.Timeout(25, connect=4)
+
+
+@dataclass(frozen=True)
+class ManagedModelGrant:
+    model: str
+    account_id: str
+    revision: str
+    gateway: str
+    token: str = field(repr=False)
+
+    @property
+    def binding(self):
+        return {"model": self.model, "account_id": self.account_id, "capability_revision": self.revision}
+
+    @property
+    def route(self):
+        return {"provider": "custom", "model": self.model, "base_url": "http://127.0.0.1:6170/v1"}
+
+    def _read_model_profile(self):
+        from agent.semantier_gateway import resolve_cloud_profile
+        from hermes_cli.cloud_device_client import CloudConnectionError
+
+        try:
+            with httpx.Client(timeout=_MODEL_METADATA_TIMEOUT, trust_env=False, follow_redirects=False) as client:
+                response = client.get(
+                    self.gateway.removesuffix("/v1") + "/api/cloud-provider/model-info",
+                    params={"model": self.model, "account_id": self.account_id},
+                    headers={"Authorization": "Bearer " + self.token},
+                )
+        except httpx.RequestError:
+            raise CloudConnectionError(
+                "cloud_metadata_unavailable", "Protected model metadata is temporarily unavailable.",
+                503, retryable=True,
+            ) from None
+        if response.status_code >= 500:
+            raise CloudConnectionError(
+                "cloud_metadata_unavailable", "Protected model metadata is temporarily unavailable.",
+                503, retryable=True,
+            )
+        response.raise_for_status()
+        profile = response.json()
+        if not isinstance(profile, dict) or profile.get("id") != self.model:
+            raise PermissionError("Managed model identity changed")
+        if profile.get("account_id") != self.account_id:
+            raise PermissionError("Managed model payer changed")
+        return resolve_cloud_profile(profile)
+
+    def prepare_completion(self, payload, *, run_id, work_id):
+        from agent.semantier_gateway import GatewaySettings, attribute_request, configure_cloud_model_request
+
+        settings = GatewaySettings(self.gateway, self.token)
+        payload = {key: value for key, value in payload.items() if key not in {"extra_headers", "extra_body"}}
+        digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        request = attribute_request(
+            payload,
+            base_url=self.gateway, settings=settings, purpose="chat", task_id=work_id,
+            run_id=run_id, root_run_id=run_id, session_id=work_id, request_id=run_id + ":" + digest,
+        )
+        wire = configure_cloud_model_request(
+            request, profile=self._read_model_profile(), expected_revision=self.revision,
+        )
+        headers = wire.pop("extra_headers")
+        if headers.get("X-Semantier-Account-Id") != self.account_id:
+            raise PermissionError("Managed model payer changed")
+        return wire, {**headers, "Authorization": "Bearer " + self.token}
+
+
+def resolve_managed_model_grant(context):
+    from agent.secret_scope import build_profile_secret_scope
+    from agents.model_gateway.selection import protected_workspace_inference_url
+    from hermes_cli.config import read_user_config_raw
+    from runtime_paths import bind_workspace_env
+
+    with bind_workspace_env(context.hermes_home):
+        model = read_user_config_raw().get("model")
+        if (not isinstance(model, dict) or model.get("provider") != "semantier-cloud"
+                or model.get("organization_id") != context.organization_id):
+            raise PermissionError("Confirmed Workspace Cloud model required")
+        selected, payer, revision, key_env = (model.get(key) for key in (
+            "default", "account_id", "capability_revision", "key_env",
+        ))
+        if (not all(isinstance(value, str) and value for value in (selected, payer, revision, key_env))
+                or not key_env.startswith("HERMES_CUSTOM_SEMANTIER_CLOUD_")):
+            raise PermissionError("Confirmed Workspace model payer and grant required")
+        token = build_profile_secret_scope(context.hermes_home).get(key_env)
+        if not isinstance(token, str) or not token.startswith("smg_"):
+            raise PermissionError("Scoped Workspace model credential unavailable")
+    return ManagedModelGrant(selected, payer, revision, protected_workspace_inference_url() + "/v1", token)
+
+
+def request_managed_model_grant(context, work_id):
+    """Fetch the current assignment over the private Application socket."""
+    import socket
+    from services.filex_mount_control import APPLICATION_UID, _peer_uid
+
+    scope = {key: getattr(context, key) for key in _SCOPE_FIELDS}
+    session_hash = getattr(context, "session_token_hash", None)
+    if session_hash is not None:
+        scope["session"] = [session_hash, context.session_issued_at]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(10)
+            client.connect(str(_grant_socket()))
+            if _peer_uid(client) != APPLICATION_UID:
+                raise PermissionError("Unexpected managed model grant peer")
+            client.sendall(json.dumps({**scope, "work_id": work_id}).encode() + b"\n")
+            if session_hash is not None:
+                client.settimeout(_SIGNED_MAIN_GRANT_TIMEOUT + 2)
+            with client.makefile("rb") as response:
+                packet = response.readline(8193)
+        if len(packet) > 8192:
+            raise ValueError
+        data = json.loads(packet)
+        if (not isinstance(data, dict) or set(data) != {"model", "account_id", "revision", "token"}
+                or any(not isinstance(value, str) or not value for value in data.values())
+                or not data["token"].startswith("smg_")):
+            raise ValueError
+    except (OSError, ValueError, TypeError):
+        raise PermissionError("Current managed model grant unavailable") from None
+    from agents.model_gateway.selection import protected_workspace_inference_url
+
+    return ManagedModelGrant(gateway=protected_workspace_inference_url() + "/v1", **data)
+
+
+_SCOPE_FIELDS = ("user_id", "workspace_id", "workspace_slug", "organization_id")
+
+
+def _grant_socket():
+    from services.filex_mount_control import APPLICATION_SOCKET
+
+    return APPLICATION_SOCKET.with_name("managed-model.sock")
+
+
+def _current_grant(scope, work_id, session=None, *, require_native=False):
+    from agents.corework_execution import scheduler_storage
+    from agents.wingman_delegation import (
+        require_wingman_enabled, resolve_delegation_runtime,
+    )
+    from services.core_conversation_service import CoreConversationService
+    from services.core_scheduled_work_service import live_context
+    from services.core_work_service import CoreWorkService
+
+    context = live_context(scope, hosted=True)
+    if any(getattr(context, key) != value for key, value in scope.items()):
+        raise PermissionError("Managed model Workspace changed")
+    require_wingman_enabled(context)
+    with scheduler_storage(context, workspace=True):
+        work = CoreWorkService()._load(context, work_id)["input"]
+        if work.get("connector") != "weixin_pc":
+            raise PermissionError("Managed model grant requires current WeChat work")
+        binding = work.get("native_origin")
+        if binding is not None:
+            conversation = CoreConversationService()._load(context, work["conversation_id"])
+            if not any(
+                turn["id"] == work["turn_id"] and turn.get("work_id") == work_id
+                and turn.get("native_origin") == binding
+                for turn in conversation["turns"]
+            ):
+                raise PermissionError("Managed model grant requires the retained Wingman turn")
+    if binding is None:
+        if require_native:
+            raise PermissionError("Retained signed Wingman work required")
+        grant = resolve_managed_model_grant(context)
+    else:
+        if session is None:
+            raise PermissionError("Current signed Core Chat session required for the retained Main assignment")
+        # The trusted Worker resolved this metadata from the verified Core Chat
+        # token. The Main reader still checks revocation, expiry and membership.
+        context = replace(context, session_token_hash=session[0], session_issued_at=session[1])
+        origin = binding["original_conversation"]
+        model, route = resolve_delegation_runtime(context, origin)
+        grant = ManagedModelGrant(model, route["account_id"], route["capability_revision"],
+                                  route["base_url"], route["api_key"])
+    return {key: getattr(grant, key) for key in ("model", "account_id", "revision", "token")}
+
+
+def configured_managed_model_owner():
+    import os
+
+    owner = json.loads(os.environ["SEMANTIER_MANAGED_MODEL_OWNER"])
+    if (not isinstance(owner, dict) or set(owner) != set(_SCOPE_FIELDS) - {"workspace_slug"}
+            or any(not isinstance(value, str) or not 0 < len(value) <= 256 for value in owner.values())):
+        raise ValueError("Exact managed model owner required")
+    return owner
+
+
+async def listen_managed_model_grants():
+    """Serve grants to the independent trusted worker, outside its task sandbox."""
+    import asyncio
+    import os
+    import stat
+
+    from fastapi import HTTPException
+    from psycopg.errors import ConnectionTimeout
+    from services.filex_mount_control import AGENT_UID, _peer_uid
+
+    owner = configured_managed_model_owner()
+
+    async def serve(reader, writer):
+        try:
+            if _peer_uid(writer.get_extra_info("socket")) != AGENT_UID:
+                return
+            async with asyncio.timeout(10):
+                scope = json.loads(await reader.readline())
+            if not isinstance(scope, dict):
+                return
+            session = scope.pop("session", None)
+            if session is not None:
+                if (not isinstance(session, list) or len(session) != 2
+                        or not isinstance(session[0], str) or not re.fullmatch(r"[0-9a-f]{64}", session[0])
+                        or type(session[1]) is not int):
+                    return
+                session = tuple(session)
+            if (set(scope) != {*_SCOPE_FIELDS, "work_id"}
+                    or any(not isinstance(value, str) or not 0 < len(value) <= 256
+                           for value in scope.values())):
+                return
+            require_native = any(scope[key] != value for key, value in owner.items())
+            # Keep the incumbent owner for detached work that has no signed Main session.
+            if require_native and session is None:
+                return
+            work_id = scope.pop("work_id")
+            async with asyncio.timeout(_SIGNED_MAIN_GRANT_TIMEOUT if session is not None else 10):
+                try:
+                    grant = await asyncio.to_thread(_current_grant, scope, work_id, session, require_native=require_native)
+                except ConnectionTimeout:
+                    if session is None:
+                        raise
+                    # Retry the read within the original deadline and revalidate the full scope.
+                    grant = await asyncio.to_thread(_current_grant, scope, work_id, session, require_native=require_native)
+                writer.write(json.dumps(grant).encode() + b"\n")
+                await writer.drain()
+        except (ConnectionTimeout, HTTPException, KeyError, OSError, RuntimeError, ValueError):
+            return
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    path = _grant_socket()
+    if path.exists() or path.is_symlink():
+        info = path.lstat()
+        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid():
+            raise PermissionError("Unexpected managed model grant socket owner")
+        path.unlink()
+    listener = await asyncio.start_unix_server(serve, path=path, limit=4096)
+    path.chmod(0o666)  # Linux peer credentials enforce the worker UID.
+    return listener

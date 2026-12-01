@@ -255,7 +255,7 @@ class TenderJourneyToolAPI:
                         if head is None:
                             capability = build_corpus_graph_schema_capability(
                                 workspace_root=ctx.workspace_root, **scope, user_id=ctx.user_id,
-                                source_registry=owners.source_registry,
+                                source_registry=owners.source_registry, request_context=ctx,
                             )
                             head = service.discover_intent(ctx=ctx, **common, capability=capability,
                                                            authority_resolver=owners.authority_resolver)

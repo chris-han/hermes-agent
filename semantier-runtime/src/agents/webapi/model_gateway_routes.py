@@ -2,6 +2,8 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 from agents.model_gateway.auth import actor_for
 
 router=APIRouter(tags=['model-gateway'])
@@ -18,7 +20,7 @@ async def legacy_when_disabled(request,upstream_path):
     service=getattr(request.app.state,'model_gateway',None)
     if service and service.enabled:
         return None
-    if request.headers.get('authorization','').startswith('Bearer smg_'):
+    if getattr(request.app.state, 'model_gateway_native_only', False) or request.headers.get('authorization','').startswith('Bearer smg_'):
         raise HTTPException(503,'model gateway disabled')
     from agents.webapi.embedded_proxy_routes import proxy_v1
     return await proxy_v1(request,upstream_path)
@@ -30,15 +32,32 @@ async def model_gateway_models(request: Request):
     if legacy is not None:
         return legacy
     service=gateway(request)
-    actor=await actor_for(request,service,'model:invoke')
+    actor=await actor_for(request,service,'model:invoke',self_billing='workspace')
+    if getattr(service,'offer_catalog_enabled',False):
+        payload=await service.catalog(actor,account_id=request.query_params.get('account_id'))
+        return {**payload,'data':[{'object':'model','owned_by':'semantier',**p} for p in payload['data']]}
     return {'object':'list','data':[{'id':d.alias,'object':'model','owned_by':'semantier'}
         for d in await service.authorized_deployments(actor)]}
 
 
 @router.get('/api/cloud-provider/catalog')
 async def cloud_provider_catalog(request: Request):
+    import os
+    app = request.scope.get('app')
+    service = getattr(getattr(app, 'state', None), 'model_gateway', None)
+    if (app is not None and not (service and service.enabled)
+            and os.environ.get('SEMANTIER_STORAGE_BACKEND', 'sqlite') == 'sqlite'):
+        from agents.webapi.deps import require_route_authorization
+        from agents.route_policy import RouteAuthorizationClass
+        from agents.model_gateway.selection import standalone_cloud_catalog
+        ctx = require_route_authorization(request, authorization_class=RouteAuthorizationClass.TENANT_MEMBER,
+                                          route_hint='GET /api/cloud-provider/catalog')
+        asserted = request.headers.get('x-semantier-organization-id')
+        if asserted is not None and asserted != ctx.organization_id:
+            raise HTTPException(409, 'organization context changed; refresh before continuing')
+        return await standalone_cloud_catalog(ctx)
     service=gateway(request)
-    actor=await actor_for(request,service,'model:invoke')
+    actor=await actor_for(request,service,'model:invoke',self_billing='workspace')
     from agents.auth_db import get_workspace_config
     from agents.gateway_identity import get_user_record
     from agents.model_gateway.default_models import resolved_model
@@ -48,6 +67,13 @@ async def cloud_provider_catalog(request: Request):
     config=await run_in_threadpool(get_workspace_config,actor.workspace_id)
     user=await run_in_threadpool(get_user_record,actor.user_id)
     preferred=resolved_model((user or {}).get('model_preference'))
+    if getattr(service,'offer_catalog_enabled',False) and (user or {}).get('model_preference') in (None,'','platform_recommended'):
+        from billing.offer_catalog import read_configuration
+        published=await read_configuration(service.billing,published=True)
+        preferred=published['recommended_model'] if published else None
+    # A platform recommendation is never evidence of account entitlement.
+    if preferred not in {row['id'] for row in payload.get('data', [])}:
+        preferred = None
     return {**payload,'organization_id':actor.organization_id,
         'recommended_default_model':preferred,
         'assignments':assignment_projection(config,actor.organization_id),
@@ -57,8 +83,21 @@ async def cloud_provider_catalog(request: Request):
 @router.get('/api/cloud-provider/model-info')
 async def cloud_provider_model_info(request: Request, model: str):
     service=gateway(request)
-    actor=await actor_for(request,service,'model:invoke')
+    actor=await actor_for(request,service,'model:invoke',self_billing='workspace')
     return await service.catalog(actor,model,account_id=request.query_params.get('account_id'))
+
+
+@router.get('/api/available-models')
+async def hosted_available_models(request: Request, provider: str, refresh: bool = False):
+    from agents.webapi.deps import require_route_authorization
+    from agents.route_policy import RouteAuthorizationClass
+    from agents.model_gateway.selection import available_byok_models
+    ctx = require_route_authorization(request, authorization_class=RouteAuthorizationClass.TENANT_MEMBER,
+                                      route_hint='GET /api/available-models')
+    if provider == 'configured':
+        from agents.model_gateway.selection import configured_byok_model_options
+        return await configured_byok_model_options(ctx, refresh=refresh)
+    return await available_byok_models(ctx, provider)
 
 
 @router.patch('/api/config')
@@ -74,11 +113,66 @@ async def hosted_configuration_patch(request: Request):
 
 @router.post('/api/model/set')
 async def cloud_model_set(request: Request):
-    service=gateway(request)
-    actor=await actor_for(request,service,'model:invoke',browser_only=True)
     from agents.webapi.deps import require_authenticated_context
+
+    if getattr(request.app.state, 'model_gateway_native_only', False):
+        from agents.model_gateway.selection import set_split_assignment
+
+        ctx = require_authenticated_context(request)
+        return await set_split_assignment(request, ctx, await request.json())
+    service=gateway(request)
+    actor=await actor_for(request,service,'model:invoke',browser_only=True,self_billing=True)
     from agents.model_gateway.selection import set_assignment
     return await set_assignment(service,actor,require_authenticated_context(request),await request.json())
+
+
+class WorkspaceModelAssignmentRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    selection: dict
+    existing_secret: str | None = Field(default=None, max_length=256)
+
+
+async def prepare_workspace_model_assignment(request: Request):
+    """Validate selection and prepare custody on the private Application link."""
+    import os
+    from fastapi.encoders import jsonable_encoder
+    from agents.model_gateway.device_connections import origin
+    from agents.model_gateway.selection import (
+        _expected_workspace, prepare_assignment_credential, supported_tasks, validate_assignment,
+    )
+    from agents.webapi.cloud_device_routes import body
+    from agents.webapi.deps import require_authenticated_context
+
+    service = gateway(request)
+    actor = await actor_for(request, service, 'model:invoke', browser_only=True, self_billing=True)
+    command = await body(request, WorkspaceModelAssignmentRequest)
+    selection = _expected_workspace(require_authenticated_context(request), command.selection)
+    model = selection.get('model')
+    if not isinstance(model, str) or not model:
+        raise HTTPException(422, 'Cloud model required')
+    base_url = origin(os.environ.get('SEMANTIER_CLOUD_PUBLIC_ORIGIN', '')) + '/v1'
+    profile = await service.catalog(actor, model, account_id=selection.get('account_id'))
+    validate_assignment(selection, profile, supported_tasks())
+    issued = await prepare_assignment_credential(service, actor, profile, command.existing_secret)
+    try:
+        profile = await service.catalog(actor, model, account_id=profile['account_id'])
+        validate_assignment(selection, profile, supported_tasks())
+        return JSONResponse(jsonable_encoder({
+            'profile': profile, 'organization_id': actor.organization_id, 'base_url': base_url,
+            'issued': None if issued is None else {'token_id': issued['token_id'], 'secret': issued['secret']},
+        }), headers={'Cache-Control': 'no-store'})
+    except Exception:
+        if issued is not None:
+            await service.store.revoke(actor.organization_id, actor.user_id, issued['token_id'])
+        raise
+
+
+async def revoke_workspace_model_assignment(token_id: str, request: Request):
+    service = gateway(request)
+    actor = await actor_for(request, service, 'model:invoke', browser_only=True, self_billing=True)
+    if not await service.store.revoke(actor.organization_id, actor.user_id, token_id):
+        raise HTTPException(404, 'credential not found')
+    return {'revoked': True}
 
 
 @router.post('/v1/chat/completions')
@@ -86,6 +180,14 @@ async def model_gateway_chat(request: Request):
     legacy=await legacy_when_disabled(request,'chat/completions')
     if legacy is not None:
         return legacy
+    return await _gateway_chat(request)
+
+
+async def scheduled_winman_chat(request: Request):
+    return await _gateway_chat(request, scheduled=True)
+
+
+async def _gateway_chat(request: Request, *, scheduled=False):
     service=gateway(request)
     actor=await actor_for(request,service,'model:invoke')
     wire=bytearray()
@@ -101,7 +203,8 @@ async def model_gateway_chat(request: Request):
     correlation={key:request.headers[header] for key,header in TASK_HEADERS.items() if request.headers.get(header)}
     return await service.chat(actor,body,request.headers.get('idempotency-key'),correlation,
         account_id=request.headers.get('x-semantier-account-id'),
-        expected_profile_revision=request.headers.get('x-semantier-capability-revision'))
+        expected_profile_revision=request.headers.get('x-semantier-capability-revision'),
+        **({'scheduled_route': True} if scheduled else {}))
 
 
 
@@ -124,7 +227,7 @@ async def model_gateway_issue_credential(request: Request):
     except (ValueError,PermissionError) as exc:
         raise HTTPException(403,str(exc)) from exc
     await service.store.audit(actor.organization_id,actor.user_id,'credential.issue',result['token_id'])
-    return result
+    return JSONResponse(result, headers={'Cache-Control': 'no-store'})
 
 
 @router.delete('/api/model-gateway/credentials/{token_id}')
@@ -149,7 +252,7 @@ async def model_gateway_invocation(invocation_id: str,request: Request):
         raise HTTPException(404,'invocation not found')
     scopes={(r['account_id'],r['currency']) for r in await service.store.account_rows(actor,service.billing.schema)}
     if result and (result['account_id'],result['currency']) not in scopes:raise HTTPException(404,'invocation not found')
-    if not result or (result.get('attribution',{}).get('actor_user_id') != actor.user_id and 'usage:read_org' not in actor.permissions):
+    if not result or result.get('attribution',{}).get('actor_user_id') != actor.user_id:
         raise HTTPException(404,'invocation not found')
     lineage=await service.billing.reexecution_lineage(actor.organization_id,invocation_id)
     result = {**result,'reexecution':lineage} if lineage else result
@@ -169,7 +272,7 @@ async def model_gateway_invocation_evidence(invocation_id: str,request: Request)
         raise HTTPException(404,'invocation not found') from exc
     if actor.account_id is not None and (invocation['account_id'],invocation['currency']) != (actor.account_id,actor.currency):
         raise HTTPException(404,'invocation not found')
-    if invocation.get('attribution',{}).get('actor_user_id')!=actor.user_id and 'usage:read_org' not in actor.permissions:
+    if invocation.get('attribution',{}).get('actor_user_id')!=actor.user_id:
         raise HTTPException(404,'invocation not found')
     scopes={(r['account_id'],r['currency']) for r in await service.store.account_rows(actor,service.billing.schema)}
     if (invocation['account_id'],invocation['currency']) not in scopes:raise HTTPException(404,'invocation not found')
@@ -181,7 +284,8 @@ async def model_gateway_invocation_evidence(invocation_id: str,request: Request)
     quality = {'status': 'UNAVAILABLE', 'reason': 'qualified_quality_reference_unavailable', 'observations': []}
     attribution = invocation.get('attribution', {})
     session_id = attribution.get('session_id', '')
-    if (actor.workspace_id and attribution.get('workspace_id') == actor.workspace_id
+    if (not getattr(request.app.state, 'model_gateway_native_only', False)
+            and actor.workspace_id and attribution.get('workspace_id') == actor.workspace_id
             and attribution.get('actor_user_id') == actor.user_id
             and session_id.startswith(actor.workspace_id + ':')):
         import asyncio

@@ -5,7 +5,7 @@ import os
 import re
 import sqlite3
 from storage import hosted_postgres as hosted
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import uuid
 from typing import Any
@@ -18,7 +18,38 @@ class JobNotFoundError(KeyError):
 _JOB_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
 
+_protected_execution_path: Path | None = None
+
+
+def pin_protected_execution_store() -> None:
+    """Retain the combined Runtime's authorized task store across Hermes profile scopes."""
+    from agents.wingman_reminder_projection import _require_protected_runtime
+
+    _require_protected_runtime()
+    root = os.environ.get("SEMANTIER_LOCAL_STATE_DIR")
+    if not root or not Path(root).is_absolute():
+        raise RuntimeError("Protected work requires an explicit execution store")
+    path = Path(root).resolve() / "state.db"
+    hosted.mapped_store("execution", path)
+
+    global _protected_execution_path
+    if _protected_execution_path not in (None, path):
+        raise RuntimeError("Protected execution store changed")
+    _protected_execution_path = path
+
+
+def protected_execution_path() -> Path | None:
+    return _protected_execution_path
+
+
 def _db_path() -> Path:
+    from agents.corework_execution import selected_execution_path
+
+    selected = selected_execution_path()
+    if selected is not None:
+        return selected
+    if _protected_execution_path is not None:
+        return _protected_execution_path
     runtime_home = (
         Path(os.environ.get("SEMANTIER_LOCAL_STATE_DIR") or ".semantier-home")
         .expanduser()
@@ -578,7 +609,7 @@ def bind_managed_work(*, context, work_id, responsibility_id):
     return get_job(user_id=context.user_id,workspace_id=context.workspace_id,job_id=work_id)
 
 
-def reserve_managed_execution(*, context, work_id, run_id, claim, skill=None):
+def reserve_managed_execution(*, context, work_id, run_id, claim, skill=None, model_binding=None):
     """Record one launch reservation on the scoped managed-work owner."""
     with _connect() as conn:
         row = conn.execute('''SELECT payload_json, organization_id FROM semantier_jobs
@@ -598,6 +629,8 @@ def reserve_managed_execution(*, context, work_id, run_id, claim, skill=None):
         }
         if skill is not None:
             data['execution_reservation']['skill'] = skill
+        if model_binding is not None:
+            data['execution_reservation']['model_binding'] = model_binding
         conn.execute('''UPDATE semantier_jobs SET payload_json=%s,updated_at=%s
             WHERE user_id=%s AND workspace_id=%s AND job_id=%s''',
             (json.dumps(data, sort_keys=True), utc_now_iso(), context.user_id, context.workspace_id, work_id))
@@ -625,6 +658,356 @@ def store_managed_execution_result(conn, *, context, work_id, claim, run_id, res
     conn.execute('''UPDATE semantier_jobs SET payload_json=%s,updated_at=%s
         WHERE user_id=%s AND workspace_id=%s AND job_id=%s''',
         (json.dumps(data, sort_keys=True), utc_now_iso(), context.user_id, context.workspace_id, work_id))
+
+
+def retain_weixin_text_draft(*, context, work_id, claim, run_id, draft, kind="text"):
+    """Retain one exact proposal per kind and round under the active claim."""
+    if kind not in {"text", "file"}:
+        raise ValueError("Unsupported Weixin draft kind")
+    scope = (context.user_id, context.workspace_id, context.organization_id, work_id)
+    with _connect() as connection:
+        row = connection.execute(
+            "SELECT payload_json FROM semantier_jobs WHERE user_id=%s AND workspace_id=%s "
+            "AND organization_id=%s AND job_id=%s FOR UPDATE", scope,
+        ).fetchone()
+        if row is None:
+            raise KeyError(work_id)
+        data = json.loads(row["payload_json"])
+        reservation = data.get("execution_reservation") or {}
+        if (data.get("kind") != "managed_work.v1" or reservation.get("state") != "reserved"
+                or reservation.get("run_id") != run_id
+                or reservation.get("responsibility_id") != claim.responsibility_id
+                or reservation.get("lease_epoch") != claim.lease_epoch
+                or reservation.get("checkpoint_version") != claim.checkpoint_version):
+            raise PermissionError("The Weixin execution reservation changed")
+        drafts = reservation.setdefault(f"weixin_{kind}_drafts", {})
+        tag = str(draft["round"])
+        if tag in drafts:
+            if drafts[tag] != draft:
+                raise ValueError("Weixin draft already retained for this round")
+            return
+        drafts[tag] = draft
+        connection.execute(
+            "UPDATE semantier_jobs SET payload_json=%s,updated_at=%s WHERE user_id=%s "
+            "AND workspace_id=%s AND organization_id=%s AND job_id=%s",
+            (json.dumps(data, sort_keys=True), utc_now_iso(), *scope),
+        )
+
+
+def retain_weixin_text_approval(connection, *, context, work_id, run_id, cursor, approval_round, kind="text"):
+    """Retain an approved round and, for text, its first reply boundary."""
+    if kind not in {"text", "file"} or (kind == "file" and cursor is not None):
+        raise ValueError("Unsupported Weixin approval kind")
+    scope = (context.user_id, context.workspace_id, context.organization_id, work_id)
+    row = connection.execute(
+        "SELECT payload_json FROM semantier_jobs WHERE user_id=%s AND workspace_id=%s "
+        "AND organization_id=%s AND job_id=%s FOR UPDATE", scope,
+    ).fetchone()
+    if row is None:
+        raise KeyError(work_id)
+    data = json.loads(row["payload_json"])
+    reservation = data.get("execution_reservation") or {}
+    if (data.get("kind") != "managed_work.v1" or reservation.get("state") not in {"reserved", "waiting"}
+            or reservation.get("run_id") != run_id):
+        raise PermissionError("The Weixin execution reservation changed")
+    if cursor is not None:
+        reservation.setdefault("weixin_reply_start", cursor)
+    rounds = reservation.setdefault(f"weixin_approved_{kind}_rounds", [])
+    if approval_round in rounds:
+        return
+    rounds.append(approval_round)
+    connection.execute(
+        "UPDATE semantier_jobs SET payload_json=%s,updated_at=%s WHERE user_id=%s "
+        "AND workspace_id=%s AND organization_id=%s AND job_id=%s",
+        (json.dumps(data, sort_keys=True), utc_now_iso(), *scope),
+    )
+
+
+def retain_weixin_task_reply(connection, *, context, work_id, claim=None, run_id, reply, wait_id=None):
+    """Retain the reply in the same transaction as its durable inbox cursor."""
+    scope = (context.user_id, context.workspace_id, context.organization_id, work_id)
+    row = connection.execute(
+        "SELECT payload_json FROM semantier_jobs WHERE user_id=%s AND workspace_id=%s "
+        "AND organization_id=%s AND job_id=%s FOR UPDATE", scope,
+    ).fetchone()
+    if row is None:
+        raise KeyError(work_id)
+    data = json.loads(row["payload_json"])
+    reservation = data.get("execution_reservation") or {}
+    active = claim is not None and wait_id is None and (
+        reservation.get("state") == "reserved"
+        and reservation.get("responsibility_id") == claim.responsibility_id
+        and reservation.get("lease_epoch") == claim.lease_epoch
+        and reservation.get("checkpoint_version") == claim.checkpoint_version
+    )
+    parked = claim is None and wait_id is not None and (
+        reservation.get("state") == "waiting_peer" and reservation.get("weixin_peer_wait") == wait_id
+    )
+    if (data.get("kind") != "managed_work.v1" or reservation.get("run_id") != run_id
+            or not (active or parked) or "weixin_reply_start" not in reservation):
+        raise PermissionError("The Weixin execution reservation changed")
+    replies = reservation.setdefault("weixin_replies", [])
+    if any(item["message_id"] == reply["message_id"] for item in replies):
+        return
+    if len(reply["text"].encode("utf-8")) > 4096:
+        # The durable inbox still checkpoints this event so later replies can arrive.
+        return
+    replies.append(reply)
+    # Preserve the reply that can wake each proposal and the most recent chat context.
+    retained_ids = {item["message_id"] for item in replies[-2:]}
+    seen_effects = set()
+    for item in replies:
+        effect_ref = item.get("delivery_effect_ref")
+        if effect_ref and effect_ref not in seen_effects:
+            retained_ids.add(item["message_id"])
+            seen_effects.add(effect_ref)
+    replies[:] = [item for item in replies if item["message_id"] in retained_ids]
+    connection.execute(
+        "UPDATE semantier_jobs SET payload_json=%s,updated_at=%s WHERE user_id=%s "
+        "AND workspace_id=%s AND organization_id=%s AND job_id=%s",
+        (json.dumps(data, sort_keys=True), utc_now_iso(), *scope),
+    )
+
+
+def retain_managed_weixin_login(*, context, work_id, claim, run_id, operation_id, online=False):
+    """Fence login reference persistence to the exact active reservation."""
+    from agents.durable_responsibility import StaleResponsibilityClaim
+
+    scope = (context.user_id, context.workspace_id, context.organization_id, work_id)
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT payload_json FROM semantier_jobs WHERE user_id=%s AND workspace_id=%s "
+            "AND organization_id=%s AND job_id=%s FOR UPDATE", scope,
+        ).fetchone()
+        if row is None:
+            raise KeyError(work_id)
+        data = json.loads(row["payload_json"])
+        reservation = data.get("execution_reservation") or {}
+        if (data.get("kind") != "managed_work.v1" or reservation.get("state") != "reserved"
+                or reservation.get("run_id") != run_id
+                or reservation.get("responsibility_id") != claim.responsibility_id
+                or reservation.get("lease_epoch") != claim.lease_epoch
+                or reservation.get("checkpoint_version") != claim.checkpoint_version):
+            raise StaleResponsibilityClaim("execution reservation is stale")
+        prior = reservation.get("weixin_login_operation")
+        if (prior is not None or online) and prior != operation_id:
+            raise ValueError("Weixin login operation changed for this reservation")
+        if prior == operation_id and (not online or reservation.get("weixin_login_online")):
+            return
+        reservation["weixin_login_operation"] = operation_id
+        if online:
+            reservation["weixin_login_online"] = True
+        conn.execute(
+            "UPDATE semantier_jobs SET payload_json=%s,updated_at=%s WHERE user_id=%s "
+            "AND workspace_id=%s AND organization_id=%s AND job_id=%s",
+            (json.dumps(data, sort_keys=True), utc_now_iso(), *scope),
+        )
+
+
+def matching_weixin_peer_reply(reservation):
+    effects = reservation.get("weixin_sent_effects", [])
+    if effects:
+        return next((reply for reply in reservation.get("weixin_replies", [])
+                     if reply.get("delivery_effect_ref") == effects[-1]), None)
+    return None
+
+
+def retain_weixin_meeting_reply(connection, *, context, work_id, claim, run_id,
+                                effect_ref, message_id, interpretation, accepted_proposal,
+                                confirmation_draft=None):
+    """Attach model interpretation to the verified peer evidence on the active run."""
+    scope = (context.user_id, context.workspace_id, context.organization_id, work_id)
+    row = connection.execute(
+        "SELECT payload_json FROM semantier_jobs WHERE user_id=%s AND workspace_id=%s "
+        "AND organization_id=%s AND job_id=%s FOR UPDATE", scope,
+    ).fetchone()
+    if row is None:
+        raise KeyError(work_id)
+    data = json.loads(row["payload_json"])
+    reservation = data.get("execution_reservation") or {}
+    if (data.get("kind") != "managed_work.v1" or reservation.get("state") != "reserved"
+            or reservation.get("run_id") != run_id
+            or reservation.get("responsibility_id") != claim.responsibility_id
+            or reservation.get("lease_epoch") != claim.lease_epoch
+            or reservation.get("checkpoint_version") != claim.checkpoint_version):
+        raise PermissionError("The Weixin execution reservation changed")
+    reply = matching_weixin_peer_reply(reservation)
+    if not reply or (reply["delivery_effect_ref"], reply["message_id"]) != (effect_ref, message_id):
+        raise PermissionError("The Weixin meeting reply is outside the active proposal")
+    evidence = {"message_id": message_id, "round": reply["delivery_round"], **interpretation}
+    if confirmation_draft is not None:
+        if confirmation_draft["round"] != evidence["round"] + 1:
+            raise PermissionError("The Weixin confirmation must use the next round")
+        confirmation_draft = {
+            **confirmation_draft, "counterproposal_effect_ref": effect_ref, "counterproposal_review": {
+                **confirmation_draft["counterproposal_review"], "peer_text": reply["text"],
+            },
+        }
+        drafts = reservation.setdefault("weixin_text_drafts", {})
+        tag = str(confirmation_draft["round"])
+        if tag in drafts and drafts[tag] != confirmation_draft:
+            raise ValueError("Weixin confirmation round already has a different draft")
+        drafts[tag] = confirmation_draft
+    retained = reservation.setdefault("weixin_meeting_replies", {})
+    if evidence["intent"] == "accept":
+        draft = reservation.get("weixin_text_drafts", {}).get(str(evidence["round"]), {})
+        prior_ref = draft.get("counterproposal_effect_ref")
+        if prior_ref is not None:
+            prior = retained.get(prior_ref)
+            if (not prior or prior["intent"] != "counterproposal" or prior["round"] + 1 != evidence["round"]
+                    or evidence["round"] not in reservation.get("weixin_approved_text_rounds", [])
+                    or draft.get("text") != accepted_proposal):
+                raise PermissionError("The approved Weixin confirmation does not match the counterproposal")
+            evidence["agreement"] = {
+                "slot": prior["slot"], "location": prior["location"],
+                "counterproposal_effect_ref": prior_ref, "counterproposal_message_id": prior["message_id"],
+                "confirmation_effect_ref": effect_ref, "confirmation_message_id": message_id,
+                "owner_user_id": context.user_id,
+            }
+        elif draft.get("meeting_offer"):
+            if (evidence["round"] not in reservation.get("weixin_approved_text_rounds", [])
+                    or draft.get("text") != accepted_proposal):
+                raise PermissionError("The approved Weixin meeting offer changed")
+            evidence["agreement"] = {
+                **draft["meeting_offer"], "owner_user_id": context.user_id,
+                "confirmation_effect_ref": effect_ref, "confirmation_message_id": message_id,
+            }
+    if effect_ref in retained:
+        if retained[effect_ref] != evidence:
+            raise ValueError("The Weixin meeting reply interpretation changed")
+        return evidence
+    retained[effect_ref] = evidence
+    connection.execute(
+        "UPDATE semantier_jobs SET payload_json=%s,updated_at=%s WHERE user_id=%s "
+        "AND workspace_id=%s AND organization_id=%s AND job_id=%s",
+        (json.dumps(data, sort_keys=True), utc_now_iso(), *scope),
+    )
+    return evidence
+
+
+def pending_weixin_approval_rounds(reservation):
+    return {
+        "text": reservation.get("weixin_pending_rounds", []),
+        "file": reservation.get("weixin_pending_file_rounds", []),
+    }
+
+
+def weixin_wait_is_approved(reservation):
+    pending = pending_weixin_approval_rounds(reservation)
+    return any(pending.values()) and all(
+        set(rounds) <= set(reservation.get(f"weixin_approved_{kind}_rounds", []))
+        for kind, rounds in pending.items()
+    )
+
+
+def reserve_weixin_approval_resume(connection, *, context, work_id, prior_run_id, run_id, claim, after_peer=False, recovering=False):
+    """Fence the parked reservation to the new claim in the claim transaction."""
+    scope = (context.user_id, context.workspace_id, context.organization_id, work_id)
+    row = connection.execute(
+        "SELECT payload_json FROM semantier_jobs WHERE user_id=%s AND workspace_id=%s "
+        "AND organization_id=%s AND job_id=%s FOR UPDATE", scope,
+    ).fetchone()
+    if row is None:
+        raise KeyError(work_id)
+    data = json.loads(row["payload_json"])
+    reservation = data.get("execution_reservation") or {}
+    if after_peer:
+        state = reservation.get("state")
+        reply = matching_weixin_peer_reply(reservation)
+        agreement = bool(reply and reservation.get("weixin_meeting_replies", {}).get(
+            reply["delivery_effect_ref"], {},
+        ).get("agreement"))
+        if recovering and state == "stopped" and agreement:
+            eligible = (reservation.get("process_status") == "timeout"
+                        and not reservation.get("weixin_file_drafts")
+                        and not reservation.get("weixin_pack_recovered"))
+        elif recovering and state == "stopped":
+            eligible = (reservation.get("process_status") == "timeout"
+                        and reservation.get("weixin_reply_recovered")
+                        and not reservation.get("weixin_reply_format_recovered"))
+        elif recovering:
+            eligible = state == "uncertain" and not reservation.get("weixin_reply_recovered")
+        else:
+            eligible = state == "waiting_peer"
+        eligible = eligible and matching_weixin_peer_reply(reservation)
+    else:
+        eligible = reservation.get("state") == "waiting" and weixin_wait_is_approved(reservation)
+    if (data.get("kind") != "managed_work.v1" or not eligible
+            or reservation.get("run_id") != prior_run_id
+            or reservation.get("responsibility_id") != claim.responsibility_id):
+        raise PermissionError("The Weixin continuation reservation changed")
+    reservation.update(
+        state="reserved", run_id=run_id, lease_epoch=claim.lease_epoch,
+        checkpoint_version=claim.checkpoint_version, resumed_from_run_id=prior_run_id,
+    )
+    if recovering:
+        if agreement:
+            reservation["weixin_pack_recovered"] = True
+        else:
+            key = "weixin_reply_format_recovered" if state == "stopped" else "weixin_reply_recovered"
+            reservation[key] = True
+    connection.execute(
+        "UPDATE semantier_jobs SET payload_json=%s,updated_at=%s WHERE user_id=%s "
+        "AND workspace_id=%s AND organization_id=%s AND job_id=%s",
+        (json.dumps(data, sort_keys=True), utc_now_iso(), *scope),
+    )
+
+
+def retain_weixin_wait(connection, *, context, work_id, claim, run_id, wait_id, proposal_rounds=(), file_rounds=(), effects=()):
+    """Attach the durable wait before the new responsibility checkpoint commits."""
+    scope = (context.user_id, context.workspace_id, context.organization_id, work_id)
+    row = connection.execute(
+        "SELECT payload_json FROM semantier_jobs WHERE user_id=%s AND workspace_id=%s "
+        "AND organization_id=%s AND job_id=%s FOR UPDATE", scope,
+    ).fetchone()
+    if row is None:
+        raise KeyError(work_id)
+    data = json.loads(row["payload_json"])
+    reservation = data.get("execution_reservation") or {}
+    if (data.get("kind") != "managed_work.v1" or reservation.get("state") != "reserved"
+            or reservation.get("run_id") != run_id
+            or reservation.get("responsibility_id") != claim.responsibility_id
+            or reservation.get("lease_epoch") != claim.lease_epoch
+            or reservation.get("checkpoint_version") != claim.checkpoint_version):
+        raise PermissionError("The Weixin execution reservation changed")
+    if effects:
+        from contracts.meeting_delivery import instant
+
+        approved = reservation.get("weixin_approved_text_rounds", [])
+        draft = reservation.get("weixin_text_drafts", {}).get(str(max(approved, default=0)), {})
+        reply = reservation.get("weixin_meeting_replies", {}).get(draft.get("counterproposal_effect_ref"))
+        timed_proposal = draft.get("meeting_offer") or reply
+        deadline = datetime.now(timezone.utc) + timedelta(hours=24)
+        if timed_proposal and timed_proposal.get("slot"):
+            deadline = min(deadline, instant(timed_proposal["slot"]["start_time"]))
+        reservation.update(state="waiting_peer", weixin_peer_wait=wait_id, weixin_sent_effects=list(effects),
+                           weixin_observe_until=deadline.isoformat().replace("+00:00", "Z"))
+    else:
+        reservation.update(
+            state="waiting", weixin_approval_wait=wait_id,
+            weixin_pending_rounds=list(proposal_rounds), weixin_pending_file_rounds=list(file_rounds),
+        )
+    connection.execute(
+        "UPDATE semantier_jobs SET payload_json=%s,updated_at=%s WHERE user_id=%s "
+        "AND workspace_id=%s AND organization_id=%s AND job_id=%s",
+        (json.dumps(data, sort_keys=True), utc_now_iso(), *scope),
+    )
+
+
+def list_recoverable_weixin_waits(context, *, after):
+    """Read one bounded page in the selected worker's exact owner scope."""
+    with _connect() as connection:
+        rows = connection.execute(
+            """SELECT job_id FROM semantier_jobs WHERE user_id=%s AND workspace_id=%s AND organization_id=%s
+               AND payload_json::jsonb->>'kind'='managed_work.v1'
+               AND payload_json::jsonb->'input'->>'connector'='weixin_pc'
+               AND payload_json::jsonb->'input'->'native_origin' IS NOT NULL
+               AND payload_json::jsonb->'execution_reservation'->>'state'='waiting_peer'
+               AND payload_json::jsonb->'execution_reservation'->>'weixin_observe_until'>%s
+               AND job_id>%s ORDER BY job_id LIMIT 8""",
+            (context.user_id, context.workspace_id, context.organization_id, utc_now_iso(), after),
+        ).fetchall()
+    return [row["job_id"] for row in rows]
 
 
 def mark_managed_execution_stopped(*, context, work_id, run_id, epoch, process_status, reaped):
@@ -679,11 +1062,20 @@ def update_managed_schedule(*, context, work_id, schedule):
         c.execute('UPDATE semantier_jobs SET payload_json=%s,updated_at=%s WHERE organization_id=%s AND workspace_id=%s AND user_id=%s AND job_id=%s', (json.dumps(data,sort_keys=True),utc_now_iso(),context.organization_id,context.workspace_id,context.user_id,work_id))
 
 
-def scheduled_work_rows(*, context=None, phases=None, pending_actions=False, unarmed=False, limit=32, kind="managed_work.v1"):
+def scheduled_work_rows(*, context=None, phases=None, pending_actions=False, unarmed=False, dispatchable=False, limit=32, kind="managed_work.v1"):
+    from agents.corework_execution import scheduler_owner
+
     if type(limit) is not int or not 1 <= limit <= 100: raise ValueError('bounded schedule query required')
     if kind not in {"managed_work.v1", "managed_schedule.v1"}: raise ValueError("unsupported schedule kind")
     query="SELECT * FROM semantier_jobs WHERE payload_json::jsonb->>'kind'=%s AND payload_json::jsonb ? 'schedule'"
     args=[kind]
+    owner = scheduler_owner()
+    if owner:
+        if kind != "managed_work.v1":
+            return []
+        query += """ AND organization_id=%s AND workspace_id=%s AND user_id=%s
+            AND jsonb_typeof(payload_json::jsonb #> '{schedule,winman_reminder}')='object'"""
+        args.extend((owner["organization_id"], owner["workspace_id"], owner["user_id"]))
     if context:
         query+=' AND organization_id=%s AND workspace_id=%s AND user_id=%s'
         args += [context.organization_id,context.workspace_id,context.user_id]
@@ -705,6 +1097,11 @@ def scheduled_work_rows(*, context=None, phases=None, pending_actions=False, una
                     WHERE child.user_id=semantier_jobs.user_id AND child.workspace_id=semantier_jobs.workspace_id
                     AND child.job_id=semantier_jobs.payload_json::jsonb->'schedule'->>'current_work_id'
                     AND child.payload_json::jsonb ? 'result_hash')))"""
+    if dispatchable:
+        query += """ AND payload_json::jsonb->'schedule'->>'paused'='false'
+            AND NOT (payload_json::jsonb->'schedule' ? 'winman_receipt')
+            AND NOT (payload_json::jsonb->'schedule' ? 'winman_continuation_receipt')
+            AND NOT (payload_json::jsonb->'schedule' ? 'pending_action')"""
     if unarmed:
         query+=" AND payload_json::jsonb->'schedule'->>'paused'='false' AND EXISTS (SELECT 1 FROM semantier_timer_occurrences t WHERE t.timer_id=payload_json::jsonb->'schedule'->>'timer_id' AND t.provider_ref IS NULL AND t.state='SCHEDULED')"
     query+=' ORDER BY updated_at,job_id LIMIT %s';args.append(limit)

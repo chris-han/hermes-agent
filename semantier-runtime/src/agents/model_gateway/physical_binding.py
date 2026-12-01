@@ -6,7 +6,7 @@ from urllib.parse import parse_qsl,unquote,urlsplit
 import httpx
 
 _FIELDS=('api_base','api_version','aws_region_name','aws_bedrock_runtime_endpoint')
-_PREFIXES={'azure':'azure/','bedrock':'bedrock/','ark':'volcengine/','dashscope':'dashscope/'}
+_PREFIXES={'azure':'azure/','bedrock':'bedrock/','ark':'volcengine/','dashscope':'dashscope/','openai':'openai/'}
 
 
 def extract_physical_binding(params,provider):
@@ -70,6 +70,8 @@ def _target(binding,provider):
         base=base or 'https://ark.cn-beijing.volces.com/api/v3'
     elif provider=='dashscope':
         base=base or 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+    elif provider=='openai':
+        if not base:raise ValueError('explicit OpenAI endpoint required')
     else:
         raise ValueError('unsupported native physical provider')
     endpoint=_url(base)

@@ -231,6 +231,31 @@ class LearnedSkillPublicationService:
         self._store.put(version)
         return version
 
+    def capture_absent_baseline(self, context, skill_id):
+        """Explicit new-package predecessor; never reinterpret a refused existing Skill."""
+        self._scope(context)
+        from tools.skill_review_capture import name_check,resolve_managed
+        from tools.skills_tool import _skill_search_dirs,_collect_skill_candidates
+        name_check(skill_id)
+        target=context.hermes_home/'skills'/skill_id
+        if target.exists() or target.is_symlink() or target.parent.is_symlink() or self._active(context,skill_id):
+            raise ValueError('EXISTING_PROCEDURE_NOT_ABSENT')
+        with self._home(context):
+            if resolve_managed(skill_id) is not None:
+                raise ValueError('EXISTING_PROCEDURE_NOT_ABSENT')
+            roots,_=_skill_search_dirs()
+            if _collect_skill_candidates(skill_id,None,[directory for _,directory in roots]):
+                raise ValueError('EXISTING_PROCEDURE_NOT_ABSENT')
+        known=[v for v in self._owned(context,SkillArtifactVersionV1,'skill_artifact_version.v1') if v.skill_id==skill_id]
+        if known:
+            if any(v.files or v.provenance!='legacy' for v in known):
+                raise ValueError('STALE_RUNTIME_BASELINE')
+            return min(known,key=lambda value:value.recorded_at)
+        version=SkillArtifactVersionV1.create(**self._scope(context),owner_ref=context.user_id,
+            skill_id=skill_id,version=1,provenance='legacy',files=(),recorded_at=_now())
+        self._store.put(version)
+        return version
+
     def _check_content(self, context, skill_id, content):
         from tools.skills_tool import _safe_frontmatter, skill_matches_platform, _is_skill_disabled, _get_required_environment_variables, _is_env_var_persisted, load_env
         with self._home(context):

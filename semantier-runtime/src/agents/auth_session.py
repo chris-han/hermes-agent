@@ -19,6 +19,9 @@ import importlib
 VT_SESSION_COOKIE = "vt_session"
 VT_BROWSER_SESSION_COOKIE = "vt_browser_session"
 SESSION_SECRET_ENV = "SEMANTIER_SESSION_SECRET"
+SESSION_VERIFY_KEY_ENV = "SEMANTIER_SESSION_VERIFY_KEY"
+SESSION_SIGNING_KEY_ENV = "SEMANTIER_SESSION_SIGNING_KEY"
+_SESSION_SIGNATURE_DOMAIN = b"semantier.vt_session.ed25519.v1:"
 SESSION_COOKIE_MAX_AGE_ENV = "SEMANTIER_SESSION_MAX_AGE"
 SESSION_GRACE_WINDOW_ENV = "SEMANTIER_WEIXIN_RECONNECT_GRACE_WINDOW_SECONDS"
 DEFAULT_SESSION_MAX_AGE = 60 * 60 * 24 * 14
@@ -44,6 +47,9 @@ class AuthSessionMetadata:
     issued_at: int | None = None
     browser_session_nonce_hash: str | None = None
     user_agent_hash: str | None = None
+    session_token_hash: str | None = None
+    protected_weixin: bool = False
+    authentication_method: str | None = None
 
 
 @dataclass(frozen=True)
@@ -71,6 +77,8 @@ class RequestContext:
     profile_completed: bool = False
     auth_invalid_reason: str | None = None
     avatar_url: str | None = None
+    session_token_hash: str | None = None
+    session_issued_at: int | None = None
 
 
 _AUTH_WORKSPACE_INITIALIZED: set[tuple[Path, Path]] = set()
@@ -219,13 +227,56 @@ def session_cookie_max_age() -> int:
     return parsed if parsed > 0 else DEFAULT_SESSION_MAX_AGE
 
 
+def _legacy_session_signature(payload_b64: str) -> str:
+    return _b64url_encode(hmac.digest(_session_secret(), payload_b64.encode("ascii"), "sha256"))
+
+
+def protected_session_mode() -> bool:
+    return SESSION_VERIFY_KEY_ENV in os.environ or SESSION_SIGNING_KEY_ENV in os.environ
+
+
+def require_protected_session_signer():
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    private = os.environ.get(SESSION_SIGNING_KEY_ENV)
+    if not private:
+        raise RuntimeError("Protected session signing key required")
+    try:
+        signer = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(private))
+        expected_key = bytes.fromhex(os.environ.get(SESSION_VERIFY_KEY_ENV, ""))
+    except ValueError:
+        raise RuntimeError("Invalid protected session key configuration") from None
+    if signer.public_key().public_bytes_raw() != expected_key:
+        raise RuntimeError("Protected session signing and verification keys do not match")
+    return signer
+
+
 def _sign_payload(payload_b64: str) -> str:
-    digest = hmac.new(
-        _session_secret(),
-        payload_b64.encode("ascii"),
-        hashlib.sha256,
-    ).digest()
-    return _b64url_encode(digest)
+    if not protected_session_mode():
+        return _legacy_session_signature(payload_b64)
+    signer = require_protected_session_signer()
+    return _b64url_encode(signer.sign(_SESSION_SIGNATURE_DOMAIN + payload_b64.encode("ascii")))
+
+
+def _valid_session_signature(payload_b64: str, signature_b64: str) -> bool:
+    if not payload_b64.isascii() or not signature_b64.isascii():
+        return False
+    if not protected_session_mode():
+        return hmac.compare_digest(_legacy_session_signature(payload_b64), signature_b64)
+
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    try:
+        signature = _b64url_decode(signature_b64)
+        # Revocation hashes the wire token, so accept only its canonical encoding.
+        if _b64url_encode(signature) != signature_b64:
+            return False
+        verifier = Ed25519PublicKey.from_public_bytes(bytes.fromhex(os.environ.get(SESSION_VERIFY_KEY_ENV, "")))
+        verifier.verify(signature, _SESSION_SIGNATURE_DOMAIN + payload_b64.encode("ascii"))
+    except (ValueError, InvalidSignature):
+        return False
+    return True
 
 
 def create_vt_session_token(
@@ -236,8 +287,11 @@ def create_vt_session_token(
     issued_at: int | None = None,
     browser_session_nonce_hash: str | None = None,
     user_agent_hash: str | None = None,
+    protected_weixin: bool = False,
+    authentication_method: str | None = None,
 ) -> str:
     payload = {
+        "session_id": secrets.token_urlsafe(24),
         "user_id": user_id,
         "workspace_id": workspace_id,
         "workspace_slug": workspace_slug,
@@ -248,6 +302,10 @@ def create_vt_session_token(
         payload["browser_session_nonce_hash"] = browser_session_nonce_hash
     if user_agent_hash:
         payload["user_agent_hash"] = user_agent_hash
+    if protected_weixin:
+        payload["protected_weixin"] = True
+    if authentication_method is not None:
+        payload["authentication_method"] = authentication_method
     payload_b64 = _b64url_encode(
         json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
     )
@@ -265,6 +323,12 @@ def parse_vt_session_token(token: str | None) -> AuthSessionPayload | None:
     )
 
 
+def revoke_vt_session_token(token: str | None) -> None:
+    if decode_vt_session_token(token) is not None:
+        from agents.auth_db import revoke_session
+        revoke_session(hashlib.sha256(token.strip().encode("utf-8")).hexdigest())
+
+
 def decode_vt_session_token(token: str | None) -> AuthSessionMetadata | None:
     if not token:
         return None
@@ -272,8 +336,7 @@ def decode_vt_session_token(token: str | None) -> AuthSessionMetadata | None:
     if not raw or "." not in raw:
         return None
     payload_b64, signature_b64 = raw.split(".", 1)
-    expected = _sign_payload(payload_b64)
-    if not hmac.compare_digest(expected, signature_b64):
+    if not _valid_session_signature(payload_b64, signature_b64):
         return None
     try:
         payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
@@ -290,6 +353,10 @@ def decode_vt_session_token(token: str | None) -> AuthSessionMetadata | None:
     issued_at = int(issued_at_raw) if isinstance(issued_at_raw, int) else None
     browser_session_nonce_hash = str(payload.get("browser_session_nonce_hash") or "").strip() or None
     user_agent_hash = str(payload.get("user_agent_hash") or "").strip() or None
+    from agents.auth_db import is_session_revoked
+    token_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    if is_session_revoked(token_hash):
+        return None
     return AuthSessionMetadata(
         user_id=user_id,
         workspace_id=workspace_id,
@@ -297,6 +364,9 @@ def decode_vt_session_token(token: str | None) -> AuthSessionMetadata | None:
         issued_at=issued_at,
         browser_session_nonce_hash=browser_session_nonce_hash,
         user_agent_hash=user_agent_hash,
+        session_token_hash=token_hash,
+        protected_weixin=payload.get("protected_weixin") is True,
+        authentication_method=payload.get("authentication_method"),
     )
 
 
@@ -335,9 +405,18 @@ def session_issue_time() -> int:
     return int(time.time())
 
 
-def request_context_from_request(request: Request) -> RequestContext:
+def request_context_from_request(
+    request: Request, *, include_dataset_context: bool = True,
+) -> RequestContext:
     token = request.cookies.get(VT_SESSION_COOKIE)
-    payload = decode_vt_session_token(token)
+    try:
+        payload = decode_vt_session_token(token)
+    except Exception:
+        return RequestContext(
+            authenticated=False, user_id="", workspace_id="public", workspace_slug="public",
+            workspace_root=_WORKSPACES_ROOT / "public", hermes_home=_WORKSPACES_ROOT / "public",
+            auth_invalid_reason="context_unavailable",
+        )
     if payload is None:
         return RequestContext(
             authenticated=False,
@@ -348,7 +427,9 @@ def request_context_from_request(request: Request) -> RequestContext:
             hermes_home=_WORKSPACES_ROOT / "public",
             auth_invalid_reason=None,
         )
-    return _context_from_identity_payload(payload, check_session=True)
+    return _context_from_identity_payload(
+        payload, check_session=True, include_dataset_context=include_dataset_context,
+    )
 
 
 def background_identity_context(*, user_id, workspace_id, workspace_slug, organization_id):
@@ -359,7 +440,7 @@ def background_identity_context(*, user_id, workspace_id, workspace_slug, organi
     return ctx
 
 
-def _context_from_identity_payload(payload, *, check_session):
+def _context_from_identity_payload(payload, *, check_session, include_dataset_context=True):
     user_name: str | None = None
     login_name: str | None = None
     auth_provider: str | None = None
@@ -381,6 +462,9 @@ def _context_from_identity_payload(payload, *, check_session):
         record = get_user_record(payload.user_id)
         if not isinstance(record, dict):
             raise ValueError("session user record missing")
+
+        if record.get("disabled") or record.get("status", "active") != "active":
+            raise ValueError("session user is inactive")
 
         record_workspace_id = str(record.get("workspace_id") or "").strip()
         record_workspace_slug = str(record.get("workspace_slug") or "").strip()
@@ -425,7 +509,12 @@ def _context_from_identity_payload(payload, *, check_session):
         profile_completed = (
             isinstance(raw_profile_completed, str) and bool(raw_profile_completed.strip())
         )
-        org_context = get_user_organization_context(payload.user_id) or {}
+        if include_dataset_context:
+            org_context = get_user_organization_context(payload.user_id) or {}
+        else:
+            org_context = get_user_organization_context(
+                payload.user_id, include_dataset_context=False,
+            ) or {}
         raw_organization_id = org_context.get("organization_id")
         organization_id = (
             raw_organization_id.strip()
@@ -480,10 +569,19 @@ def _context_from_identity_payload(payload, *, check_session):
         can_invite_members = bool(org_context.get("can_invite_members"))
         can_change_settings = bool(org_context.get("can_change_settings"))
 
-        if check_session and auth_provider == "weixin" and _is_weixin_runtime_session_expired(
-            payload.user_id,
-            session_issued_at=payload.issued_at,
-        ):
+        if check_session and payload.protected_weixin:
+            from agents.gateway_identity import get_active_weixin_correlation_for_user
+
+            provider = "weixin_pc" if payload.authentication_method == "weixin_pc" else "weixin"
+            binding = (get_active_weixin_correlation_for_user(payload.user_id, provider=provider)
+                       if provider == "weixin_pc" else get_active_weixin_correlation_for_user(payload.user_id))
+            if (not binding or not binding.get("linked_external_user_id")
+                    or (provider == "weixin" and binding["linked_external_user_id"] != weixin_user_id)
+                    or binding.get("owner_workspace_id") != payload.workspace_id
+                    or membership_status != "active"):
+                raise ValueError("protected Weixin binding unavailable")
+        elif (check_session and payload.authentication_method != "password" and auth_provider == "weixin"
+              and _is_weixin_runtime_session_expired(payload.user_id, session_issued_at=payload.issued_at)):
             raise ValueError("weixin runtime session expired")
     except ValueError as exc:
         reason = (
@@ -539,6 +637,8 @@ def _context_from_identity_payload(payload, *, check_session):
         profile_completed=profile_completed,
         auth_invalid_reason=None,
         avatar_url=record.get('avatar_url') if isinstance(record.get('avatar_url'), str) else None,
+        session_token_hash=payload.session_token_hash if check_session else None,
+        session_issued_at=payload.issued_at if check_session else None,
     )
 
 

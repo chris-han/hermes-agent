@@ -7,6 +7,7 @@ import time
 from uuid import uuid4
 
 from contracts.source_text_query import SourceTextQueryRequest
+from semantier.knowledge_feature_packs.semantica_adapter import SEMANTICA_COMMIT
 from services import source_text_query_engine as engine
 from services.legal_evidence_recovery_service import LegalEvidenceRecoveryService
 from contracts.legal_evidence_recovery import LegalEvidenceRequestV1
@@ -151,7 +152,7 @@ class SourceTextQueryService:
             started=time.monotonic()
             start={'attempt_id':uuid4().hex,'produced_at':now(),'composition':COMPOSITION,
                    'actor_id':actor_context.actor_id,'session_id':boundary.session_id,'request':request.model_dump(mode='json'),
-                   'native_pin':'701aa6a755899b8b63ce38ee971827b3e2c092e7','pyoxigraph':'0.5.11',
+                   'native_pin':SEMANTICA_COMMIT,'pyoxigraph':'0.5.11',
                    'implementation':{p:engine.fsha(Path(__file__).resolve().parents[1]/p) for p in ('services/source_text_query_engine.py','services/source_text_query_service.py','contracts/source_text_query.py','storage/runtime_semantic_hypothesis_artifact_store.py','semantier/knowledge_feature_packs/canonical_source_ir_adapter.py')},
                    'manifest_sha256':request.manifest_sha256}
             store.write_source_text_stage(request.request_id,'start',start,boundary=boundary)

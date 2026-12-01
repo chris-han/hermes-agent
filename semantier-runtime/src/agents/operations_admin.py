@@ -11,7 +11,8 @@ OPS_BOOTSTRAP = "operations-admin.v1"
 
 
 def is_operations_admin(user: dict[str, Any] | None) -> bool:
-    return bool(user and user.get("platform_role") == "operations_admin"
+    from agents.model_platform_admin import is_platform_admin
+    return bool(user and (user.get("platform_role") == "operations_admin" or is_platform_admin(user))
                 and not user.get("disabled") and user.get("status", "active") == "active")
 
 

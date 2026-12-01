@@ -2,8 +2,8 @@
 from datetime import datetime,timedelta,timezone
 import json
 from uuid import uuid4
-from contracts.client_operations import canonical,digest,sanitize,summarize_attempts,MAX_DIAGNOSTIC_BYTES
-from .artifact_io import OperationError
+from client_operations.contracts import canonical,digest,sanitize,summarize_attempts,MAX_DIAGNOSTIC_BYTES
+from client_operations.artifact_io import OperationError
 
 
 class Feedback:
@@ -99,16 +99,19 @@ class Feedback:
 
     def erase(self,user_id,identifier):
         with self.store.connection() as c:
-            row=c.execute('UPDATE diagnostics SET payload=NULL,deleted_at=coalesce(deleted_at,now()),revision=revision+CASE WHEN deleted_at IS NULL THEN 1 ELSE 0 END WHERE diagnostic_id=%s AND user_id=%s RETURNING *',(identifier,user_id)).fetchone()
+            row=c.execute('UPDATE diagnostics SET payload=NULL,deleted_at=now(),revision=revision+1 WHERE diagnostic_id=%s AND user_id=%s AND deleted_at IS NULL RETURNING *',(identifier,user_id)).fetchone()
+            if row:
+                self.store.audit(c,user_id,'diagnostic_payload_removed',identifier,{})
+            else:
+                row=c.execute('SELECT * FROM diagnostics WHERE diagnostic_id=%s AND user_id=%s',(identifier,user_id)).fetchone()
             if not row:raise OperationError(404,'diagnostic_unavailable')
-            self.store.audit(c,user_id,'diagnostic_payload_removed',identifier,{})
             return self.receipt(row)
 
     def classify(self,user_id,identifier,classification):
         with self.store.connection() as c:
             if classification.fix_release_id and not c.execute('SELECT 1 FROM releases WHERE release_id=%s',(classification.fix_release_id,)).fetchone():raise OperationError(422,'fix_release_unavailable')
             body=classification.model_dump(exclude={'expected_revision'});body['operator_note']=sanitize(body['operator_note'])[0]
-            row=c.execute('UPDATE diagnostics SET classification=%s::jsonb,revision=revision+1 WHERE diagnostic_id=%s AND revision=%s RETURNING *',(json.dumps(body),identifier,classification.expected_revision)).fetchone()
+            row=c.execute('UPDATE diagnostics SET classification=%s::jsonb,revision=revision+1 WHERE diagnostic_id=%s AND revision=%s RETURNING diagnostic_id,release_id,update_id,metadata,classification,revision,received_at,expires_at,deleted_at',(json.dumps(body),identifier,classification.expected_revision)).fetchone()
             if not row:raise OperationError(409,'classification_revision_conflict')
             self.store.audit(c,user_id,'diagnostic_classified',identifier,body)
             return row

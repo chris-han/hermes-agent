@@ -6,7 +6,8 @@ from datetime import datetime, timezone
 from typing import Any
 from pathlib import Path
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import JSONResponse
 
 from agents.hermes_bundled_skill_adapter import (
     GovernedDiagnosticInspectionContext,
@@ -121,3 +122,30 @@ async def system_plugins(request: Request):
     ctx = request_context(request)
     workspace_hermes_home = ctx.hermes_home if ctx.authenticated else None
     return list_plugins_inventory(workspace_hermes_home=workspace_hermes_home)
+
+
+@router.get("/system/skills/hub-search")
+def system_skills_hub_search(request: Request, q: str = "", limit: int = Query(20, ge=1, le=50)):
+    """Read the static official catalog through this Runtime's Hermes owner."""
+    ctx = request_context(request)
+    target_home = ctx.hermes_home if ctx.authenticated else platform_runtime_root()
+    ensure_repo_hermes_agent_on_path()
+    from tools.skills_hub_semantier import RegistryError, SemantierSkillSource
+
+    try:
+        results = SemantierSkillSource(
+            cache_dir=target_home / "skills" / ".hub" / "index-cache",
+        ).search(q.strip(), limit=limit)
+        items = [{
+            "id": meta.identifier, "identifier": meta.identifier,
+            "name": meta.name, "description": meta.description,
+            "author": meta.extra.get("publisher", "Semantier"),
+            "category": meta.extra.get("category", ""), "tags": meta.tags,
+            "source": "semantier", "trust_level": "community", "type": "skill",
+            "repo": meta.repo, "homepage": meta.repo, "installed": False,
+            "extra": meta.extra,
+        } for meta in results]
+        return {"ok": True, "results": items, "source": "semantier", "total": len(items)}
+    except RegistryError as error:
+        return JSONResponse({"ok": False, "results": [], "source": "semantier",
+                             "error": str(error), "source_errors": [error.diagnostic()]}, status_code=502)

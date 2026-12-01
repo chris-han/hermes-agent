@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from hashlib import sha256
+import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from contracts.artifact_pin import ArtifactPinV1
+from eos.artifact_hashing import content_hash
 
 SHA256_PATTERN = r"^sha256:[0-9a-f]{64}$"
 
@@ -21,6 +25,47 @@ class _Contract(BaseModel):
             ):
                 raise ValueError(f"{name} must be timezone-aware UTC")
         return self
+
+
+class TenderFormalReferenceChallengeV1(_Contract):
+    schema_version: Literal["tender_formal_reference_challenge.v1"] = "tender_formal_reference_challenge.v1"
+    challenge_ref: str
+    challenge_hash: str = Field(pattern=SHA256_PATTERN)
+    organization_id: str
+    workspace_id: str
+    reference_sha256: str = Field(pattern=SHA256_PATTERN)
+    formal_cases: str
+    review_hash: str = Field(pattern=SHA256_PATTERN)
+    review: dict
+    reviewed_at: datetime
+
+    @model_validator(mode="after")
+    def exact_challenged_reference(self):
+        digest = content_hash(self.model_dump(mode="json", exclude={"challenge_ref", "challenge_hash"}))
+        if (self.challenge_ref, self.challenge_hash) != ("tender-formal-reference-challenge:" + digest, "sha256:" + digest):
+            raise ValueError("formal reference challenge hash mismatch")
+        if (self.reference_sha256 != "sha256:" + sha256(self.formal_cases.encode()).hexdigest()
+                or self.review_hash != "sha256:" + content_hash(self.review)):
+            raise ValueError("formal reference challenge pins do not match")
+        return self
+
+    def qualified_outcomes(self):
+        from agents.wingman_review_output import TENDER_MVL_REVIEW_MAX_TOKENS
+
+        reference, comparison = self.review["reference"], self.review["comparison"]
+        if (reference["bot_id"] != comparison["bot_id"] or not reference["bot_id"].startswith("bot_")
+                or any(stage["context_policy"] != "ISOLATED_REVIEW"
+                       or stage["wire_receipt"].get("max_output_tokens") != TENDER_MVL_REVIEW_MAX_TOKENS
+                       for stage in (reference, comparison))):
+            raise ValueError("formal reference needs exact isolated Wingman evidence")
+        facets = {row["facet"]: row["verdict"] for row in comparison["findings"]}
+        required = {"source_authority", "scope", "effectivity", "actor_action", "modality", "conditions_exceptions", "precedence"}
+        if any(facets.get(facet) != "SUPPORTED" for facet in required) or "CONTRADICTED" in facets.values():
+            raise ValueError("formal reference contains an unresolved material challenge")
+        rows = re.findall(r"^\| (F[0-9]{2}) \| [^|]+\| (MATCH|NO_MATCH|UNKNOWN) \|", self.formal_cases, re.M)
+        if len(rows) != 17 or len(dict(rows)) != len(rows):
+            raise ValueError("formal reference requires the exact 17 unique case roles")
+        return dict(rows)
 
 
 class AuthoritySectionPinV1(_Contract):
@@ -51,6 +96,8 @@ class NormativeAuthorityDependencyV1(_Contract):
     artifact_hash: str = Field(pattern=SHA256_PATTERN)
     # Legal artifact identity hashes its envelope; source identity hashes raw bytes.
     source_content_hash: str | None = Field(default=None, pattern=SHA256_PATTERN,
+        exclude_if=lambda value: value is None)
+    experimental_review_hash: str | None = Field(default=None, pattern=SHA256_PATTERN,
         exclude_if=lambda value: value is None)
     storage_ref: str = Field(min_length=1)
     effective_from: datetime
@@ -100,6 +147,16 @@ class NormativeAuthorityDependencySetV1(_Contract):
         return self
 
 
+class ReviewedIntentExceptionClosureV1(_Contract):
+    """Signed DEVELOPMENT review of one exact exploratory exception question."""
+    question_id: Literal["uq.article33.exception_review"]
+    question: str = Field(min_length=1)
+    section_id: str = Field(min_length=1)
+    quality_run_hash: str = Field(pattern=SHA256_PATTERN)
+    reviewer_kind: Literal["delegated_ai"]
+    rationale: str = Field(min_length=1)
+
+
 class OntologyCertificationCommandV1(_Contract):
     schema_version: Literal["ontology_certification_command.v1"] = (
         "ontology_certification_command.v1"
@@ -113,6 +170,11 @@ class OntologyCertificationCommandV1(_Contract):
     reviewed_competency_contract_hash: str = Field(pattern=SHA256_PATTERN)
     authority_dependency_set_ref: str = Field(min_length=1)
     authority_dependency_set_hash: str = Field(pattern=SHA256_PATTERN)
+    intent_exception_closure: ReviewedIntentExceptionClosureV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None)
+    experimental_product_execution_v1: ArtifactPinV1 | None = Field(default=None, exclude_if=lambda value: value is None)
+    experimental_formal_review: ArtifactPinV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None)
     target_assurance_profile: Literal["A1_INTERNAL_POLICY_MVL"] = "A1_INTERNAL_POLICY_MVL"
     actor_ref: str = Field(min_length=1)
 
@@ -154,6 +216,9 @@ class OntologyCertificationReceiptV1(_Contract):
     status: Literal["CERTIFIED_BOUNDED", "PAUSED", "FAILED"]
     blocker_refs: tuple[str, ...]
     closed_gap_ids: tuple[str, ...]
+    intent_exception_closure: ReviewedIntentExceptionClosureV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None)
+    closure_actor_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
     introduced_gap_ids: tuple[str, ...]
     target_assurance_profile: Literal["A1_INTERNAL_POLICY_MVL"]
     certified_scope: str = Field(min_length=1)
@@ -163,6 +228,12 @@ class OntologyCertificationReceiptV1(_Contract):
 
     @model_validator(mode="after")
     def successor_is_paired(self) -> "OntologyCertificationReceiptV1":
+        if (self.intent_exception_closure is None) != (self.closure_actor_ref is None):
+            raise ValueError("intent closure review requires its governed actor")
+        if self.intent_exception_closure is not None and (
+                self.status != "CERTIFIED_BOUNDED"
+                or "gap:intent:" + self.intent_exception_closure.question_id not in self.closed_gap_ids):
+            raise ValueError("intent closure review must bind the certified gap")
         pairs = (
             (self.successor_build_ref, self.successor_build_hash),
             (self.successor_snapshot_ref, self.successor_snapshot_hash),

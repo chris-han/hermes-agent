@@ -123,6 +123,24 @@ def _band(moment, window):
     return "offpeak" if offpeak else "peak"
 
 
+def supplier_time_band(at, window, *, until=None):
+    if not at:
+        raise ValueError('BILLING_TIME_UNAVAILABLE')
+    band = _band(at, window)
+    if until is not None:
+        begin, end = _utc(at), _utc(until)
+        if end < begin:
+            raise ValueError('INVALID_TIME_INTERVAL')
+        # Checking endpoints alone misses a complete intervening band.
+        if end - begin >= timedelta(days=1) or _band(until, window) != band:
+            raise ValueError('TIME_BAND_CROSSED')
+        while begin < end:
+            if _band(begin.isoformat(), window) != band:
+                raise ValueError('TIME_BAND_CROSSED')
+            begin += timedelta(minutes=1)
+    return band
+
+
 def estimate_supplier(catalog, *, model, input_tokens, output_tokens, currency, currency_source,
                       region, mode="online", cache_kind="implicit", cache_read=0, cache_write=0,
                       time_window=None, at=None, until=None):
@@ -169,21 +187,7 @@ def estimate_supplier(catalog, *, model, input_tokens, output_tokens, currency, 
         bands = {p.get("time_band") for p in prices}
         band = "standard"
         if bands != {"standard"}:
-            if not at:
-                raise ValueError("BILLING_TIME_UNAVAILABLE")
-            band = _band(at, time_window)
-            if until:
-                begin, end = _utc(at), _utc(until)
-                if end < begin:
-                    raise ValueError("INVALID_TIME_INTERVAL")
-                # Endpoints alone miss windows crossed during a long interval.
-                if end - begin >= timedelta(days=1) or _band(until, time_window) != band:
-                    raise ValueError("TIME_BAND_CROSSED")
-                cursor = begin
-                while cursor < end:
-                    if _band(cursor.isoformat(), time_window) != band:
-                        raise ValueError("TIME_BAND_CROSSED")
-                    cursor += timedelta(minutes=1)
+            band = supplier_time_band(at, time_window, until=until)
         suffix = {"online": "", "batch_file": "_batch", "batch_chat": "_batch_chat"}[mode]
         quantities = {"input_token" + suffix: input_tokens - cache_read - cache_write,
                       "output_token" + suffix: output_tokens}

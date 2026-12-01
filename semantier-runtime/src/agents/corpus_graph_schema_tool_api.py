@@ -28,6 +28,7 @@ class CorpusGraphSchemaToolAPI:
             workspace_id=str(authority["workspace_id"]),
             user_id=str(authority["user_id"]),
             organization_id=str(authority["organization_id"]),
+            request_context=context,
         )
 
     def invoke(self, *, operation: str, payload: dict[str, Any]) -> dict[str, Any]:

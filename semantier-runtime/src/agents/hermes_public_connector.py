@@ -10,10 +10,32 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 import yaml
 from urllib.parse import urlsplit
+
+from agents.managed_model_socket import MANAGED_MODEL_TURN_LIMIT, WEIXIN_MODEL_TURN_LIMIT
+
+
+_HOSTED_WEIXIN_GATEWAY_START = '''
+import json
+import os
+import sys
+
+from hermes_cli.gateway_runtime import ensure_gateway_runtime
+from hermes_constants import get_hermes_home
+
+# Hosted cold startup can reach the control socket after 105 seconds.
+# The enclosing managed run and the task claim still bound this wait.
+startup = ensure_gateway_runtime(get_hermes_home(), timeout=180, idle_exit=True)
+if startup.state != "ready" or startup.endpoint is None:
+    print(json.dumps({"type": "result", "error": "Private WeChat Gateway did not become ready",
+                      "exit_code": 1}), flush=True)
+    sys.exit(1)
+os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+'''
 
 
 @dataclass(frozen=True)
@@ -38,8 +60,8 @@ def run_bounded_process(command, *, cwd, env, run_id, timeout=60, cancel=None,
     with launch_guard() if launch_guard is not None else nullcontext():
         if reserve is not None:
             reserve()
-        process=subprocess.Popen(command,cwd=cwd,env=env,stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,start_new_session=True)
+        process=subprocess.Popen(command,cwd=cwd,env=env,stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,stderr=subprocess.PIPE,close_fds=True,start_new_session=True)
     buffers=[bytearray(),bytearray()]
     dropped=[False,False]
     sink_failed=threading.Event()
@@ -168,18 +190,43 @@ class PublicHermesConnector:
         return cls(host_root=installation.root, host_commit=installation.commit,
                    home=home, python=installation.python)
 
-    def __init__(self, *, host_root, host_commit, home, python):
+    @classmethod
+    def from_hosted_image(cls, *, home):
+        """Select the native source retained in the read-only canonical worker image."""
+        root = Path("/app/hermes-agent")
+        pin = cls._image_revision(root)
+        return cls(host_root=root, host_commit=pin, home=home, python=sys.executable, image_source=True)
+
+    @staticmethod
+    def _image_revision(root):
+        marker = root / ".semantier-image-revision"
+        if (
+            root.resolve() != root
+            or not (os.statvfs(root).f_flag & os.ST_RDONLY)
+            or marker.is_symlink()
+            or not marker.is_file()
+            or not (root / "hermes_cli/main.py").is_file()
+        ):
+            raise ValueError("HOSTED_HERMES_IMAGE_SOURCE_NOT_READY")
+        return marker.read_text(encoding="ascii").strip()
+
+    def __init__(self, *, host_root, host_commit, home, python, image_source=False):
         if not re.fullmatch("[0-9a-f]{40}",host_commit):
             raise ValueError("EXACT_HOST_COMMIT_REQUIRED")
         self.host_root=Path(host_root).resolve()
         self.home=Path(home).resolve()
         self.host_commit=host_commit
         self.python=str(python)
+        self._image_source = image_source
         self.skill_id=None
         self.current_hash=None
         self._claimed_sessions=set()
 
     def verify_host(self):
+        if self._image_source:
+            if self._image_revision(self.host_root) != self.host_commit:
+                raise ValueError("HOSTED_HERMES_IMAGE_SOURCE_CHANGED")
+            return
         result=subprocess.run(["/usr/bin/git","-C",str(self.host_root),"rev-parse","HEAD"],
             capture_output=True,text=True,timeout=10)
         if result.returncode or result.stdout.strip()!=self.host_commit:
@@ -244,9 +291,11 @@ class PublicHermesConnector:
         self.current_hash=hashlib.sha256(body).hexdigest()
         return self.current_hash
 
-    def run(self, *, query, run_id, provider_args=(), timeout=60, cancel=None, reserve=None, on_event=None, workspace=None, isolate=False, launch_guard=None, readonly_overlays=(), pinned_route=None, http_limits=None):
+    def run(self, *, query, run_id, provider_args=(), timeout=60, cancel=None, reserve=None, on_event=None, workspace=None, isolate=False, launch_guard=None, readonly_overlays=(), pinned_route=None, http_limits=None, weixin_connect=False, private_model=False, synced_files=None):
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",run_id):
             raise ValueError("INVALID_RUN_ID")
+        if synced_files is not None and not (weixin_connect and private_model and isolate):
+            raise PermissionError("Managed FileX requires a private Wingman WeChat run")
         self.verify_host()
         if self.skill_id is None:raise ValueError("PACKAGE_NOT_INSTALLED")
         if any(flag not in {"--provider","--model","--base-url"} for flag in provider_args[::2]) or len(provider_args)%2:
@@ -280,11 +329,31 @@ class PublicHermesConnector:
             if http_limits != {'discovery':4,'model':4} or pinned_route is None:
                 raise ValueError('INVALID_QUALIFICATION_HTTP_LIMITS')
             env['SEMANTIER_MANAGED_HTTP_LIMITS']=json.dumps(http_limits,sort_keys=True)
+        turn_limit = WEIXIN_MODEL_TURN_LIMIT if weixin_connect else MANAGED_MODEL_TURN_LIMIT
+        skills = self.skill_id
+        if weixin_connect:
+            skills += ",weixin_pc:weixin-pc"
         command=[self.python,"-m","hermes_cli.main","chat",*provider_args,
-            "--skills",self.skill_id,
-            "--format","stream-json","--max-turns","2","--ignore-rules","--query",query]
+            "--skills",skills,
+            "--format","stream-json","--max-turns",str(turn_limit),"--ignore-rules","--query",query]
+        if weixin_connect:
+            if not isolate or pinned_route is None:
+                raise ValueError("Weixin connect requires a protected managed child")
+            env["SEMANTIER_MANAGED_WEIXIN_CONNECT"] = "1"
+            command += ["--toolsets", "weixin_pc,file" if synced_files else "weixin_pc"]
+        if private_model:
+            if not isolate or pinned_route is None:
+                raise ValueError("Private model transport requires an isolated pinned model route")
+            provider = self.home / "plugins/model-providers/custom/__init__.py"
+            if provider.is_symlink() or provider.read_bytes() != Path(__file__).with_name("managed_model_provider.py").read_bytes():
+                raise ValueError("Managed model provider changed")
+            readonly_overlays = (*readonly_overlays, provider)
         if workspace is not None:
             command += ["--in", str(Path(workspace).resolve())]
+        if synced_files is not None:
+            # The hosted cold start exceeded the native Chat client's 60-second
+            # allowance. Ensure its owner inside the same private process boundary.
+            command = [self.python, '-c', _HOSTED_WEIXIN_GATEWAY_START, *command[1:]]
         if isolate:
             if workspace is None:
                 raise ValueError("TASK_WORKSPACE_REQUIRED")
@@ -296,7 +365,9 @@ class PublicHermesConnector:
                     raise ValueError("TASK_EXECUTOR_REQUIRES_NATIVE_PYTHON_BINARY")
             base = executable.parents[1]
             command = isolated_command(command, writable=(self.home, Path(workspace)),
-                readonly=(self.host_root, base), cwd=Path(workspace), readonly_overlays=readonly_overlays)
+                readonly=(self.host_root, base), cwd=Path(workspace), readonly_overlays=readonly_overlays,
+                network="private" if private_model else "inherit", private_env=env if private_model else None,
+                synced_files=synced_files)
         run=run_bounded_process(command,cwd=workspace or self.host_root,env=env,run_id=run_id,
             timeout=timeout,cancel=cancel,reserve=reserve,on_event=on_event,launch_guard=launch_guard)
         observations=[];gaps=list(run.gaps)

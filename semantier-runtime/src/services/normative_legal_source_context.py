@@ -66,12 +66,14 @@ def retain_legal_source_context(*, store, scope, boundary, authority_pin, covera
     if not isinstance(legal_store, LegalCorpusStore):
         raise TypeError("parent source input requires production LegalCorpusStore")
     owner = OntologyCertificationSuccessorService()
-    owner.verify_authority_dependencies(authority=authority, legal_store=legal_store)
+    owner.verify_authority_dependencies(authority=authority, legal_store=legal_store,
+                                        permit_experimental_source=True)
     rows = []
     for d in authority.dependencies:
         evidence = legal_store.resolve_certification_source_evidence(**scope,
             source_id=d.source_id, version_id=d.version_id, artifact_id=d.artifact_id,
-            artifact_hash=d.artifact_hash, section_ids=tuple(s.section_id for s in d.sections))
+            artifact_hash=d.artifact_hash, section_ids=tuple(s.section_id for s in d.sections),
+            **({"experimental_review_hash": d.experimental_review_hash} if d.experimental_review_hash else {}))
         for s, raw in zip(d.sections, evidence["sections"]):
             text = json.loads(raw["anchor_json"]).get("retained_text")
             if not isinstance(text, str) or not text:

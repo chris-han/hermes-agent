@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta
 from typing import Annotated, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator, field_serializer
+from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator, field_serializer
 
 from contracts.ontology_building import ArtifactPinV1
 from contracts.runtime_working_context import V2UtcDateTime
@@ -74,8 +74,13 @@ class _Opinion(_Contract):
     requested_material: Material
     supporting_citations: tuple[TenderSupportingCitationV1, ...] | None = Field(default=None, max_length=100, exclude_if=lambda value: value is None)
 
+    dev_preview_pin: ArtifactPinV1 | None = Field(default=None, exclude_if=lambda value: value is None)
+    professional_assessment_pin: ArtifactPinV1 | None = Field(default=None, exclude_if=lambda value: value is None)
+
     @model_validator(mode="after")
     def actionable_opinion(self):
+        if self.dev_preview_pin is not None and (self.dev_preview_pin.artifact_kind != 'tender_dev_preview' or self.professional_assessment_pin is not None):
+            raise ValueError('DEV_ADVISORY_PREVIEW_PIN_REQUIRED')
         if self.status == "RECORDED" and self.action is None:
             raise ValueError("recorded review requires an action")
         if self.action == "REQUEST_MATERIAL" and not self.requested_material.strip():
@@ -102,6 +107,21 @@ class TenderReviewRecordCommandV1(_Opinion):
         return self
 
 
+class TenderAdmittedAdvisorySelectionV1(_Contract):
+    release_pin: ArtifactPinV1
+    target_evidence_ref: Id
+    facts_projection_pin: ArtifactPinV1 | None = None
+
+    @model_validator(mode="after")
+    def exact_input_kinds(self):
+        if self.release_pin.artifact_kind != "ontology_release_bundle":
+            raise ValueError("ADVISORY_RELEASE_PIN_REQUIRED")
+        if (self.facts_projection_pin is not None
+                and self.facts_projection_pin.artifact_kind != "tender_observed_facts_projection_receipt"):
+            raise ValueError("ADVISORY_FACT_PROJECTION_PIN_REQUIRED")
+        return self
+
+
 class TenderReviewReportCommandV1(_Contract):
     request_id: Id
     idempotency_key: Id
@@ -111,6 +131,8 @@ class TenderReviewReportCommandV1(_Contract):
     episode_pin: ArtifactPinV1 | None
     expected_material_context_revision: Annotated[int, Field(strict=True, ge=0)]
     predecessor_report_pin: ArtifactPinV1 | None
+    admitted_advisory: TenderAdmittedAdvisorySelectionV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def correct_kinds(self):
@@ -167,8 +189,9 @@ class _Artifact(_Contract):
             if name not in values and not field.is_required():
                 values[name] = field.get_default(call_default_factory=True)
         # Absent optional citations preserve every legacy hash and wire shape.
-        if values.get("supporting_citations") is None:
-            values.pop("supporting_citations", None)
+        for optional in ("supporting_citations", "professional_assessment_pin", "dev_preview_pin", "dev_preview_snapshot", "combined_context", "missing_basis", "admitted_advisory"):
+            if values.get(optional) is None:
+                values.pop(optional, None)
         digest = content_hash(values)
         return cls.model_validate({**values, cls.REF_FIELD: cls.KIND.replace("_", "-") + ":" + digest, cls.HASH_FIELD: "sha256:" + digest})
 
@@ -184,9 +207,44 @@ class TenderReviewRecordV1(_Artifact, _Opinion):
     resolved_location: dict
     input_qualification: Literal["SOURCE_DOCUMENTARY_ONLY", "NATIVE_FINDING_LIVE_UNQUALIFIED"]
     machine_status: str | None
+    dev_preview_snapshot: dict | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode='after')
+    def development_advisory_only(self):
+        if (self.dev_preview_pin is None) != (self.dev_preview_snapshot is None):
+            raise ValueError('DEV_ADVISORY_SNAPSHOT_REQUIRED')
+        if self.dev_preview_snapshot is not None:
+            from contracts.tender_dev_preview import TenderDevPreviewV1
+            preview = TenderDevPreviewV1.model_validate(self.dev_preview_snapshot)
+            if (preview.pin() != self.dev_preview_pin or preview.subject != self.subject
+                or self.input_qualification != 'SOURCE_DOCUMENTARY_ONLY' or self.machine_status is not None
+                or any(getattr(preview, name) != getattr(self, name) for name in
+                    ('organization_id','workspace_id','session_ref','recorded_by','target_artifact_pin','preparation_pin',
+                     'source_identity_ref','source_hash','canonical_source_ir_pin'))):
+                raise ValueError('DEV_ADVISORY_BINDING_MISMATCH')
+        return self
+
     REF_FIELD = "record_ref"
     HASH_FIELD = "record_hash"
     KIND = "tender_review_record"
+
+
+class TenderAdmittedAdvisoryResultV1(_Contract):
+    release_pin: ArtifactPinV1
+    certified_execution_pin: ArtifactPinV1
+    compiled_plan_pin: ArtifactPinV1
+    target_evidence: dict
+    legal_sections: tuple[dict, ...]
+    facts_projection_pin: ArtifactPinV1 | None
+    unknown_fact_refs: tuple[Id, ...]
+    rule_evaluations: tuple[dict, ...]
+    diagnostic_summary: Literal["MATCH", "NO_MATCH", "UNKNOWN"]
+    authority_scope: Literal["BOUNDED_INTERNAL_ADVISORY", "EXPERIMENTAL_ARTICLE33_ADVISORY"]
+    experimental_reference_pin: ArtifactPinV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None)
+    experimental_source_hash: Hash | None = Field(default=None, exclude_if=lambda value: value is None)
+    experimental_source_review_hash: Hash | None = Field(default=None, exclude_if=lambda value: value is None)
+    platform_warning: Literal["ADVISORY_NOT_A_LEGAL_FINDING"]
 
 
 class TenderReviewReportV1(_Artifact):
@@ -196,13 +254,15 @@ class TenderReviewReportV1(_Artifact):
     review_record_pins: tuple[ArtifactPinV1, ...]
     records: tuple[TenderReviewRecordV1, ...]
     predecessor_report_pin: ArtifactPinV1 | None
+    admitted_advisory: TenderAdmittedAdvisoryResultV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None)
     episode_pin: ArtifactPinV1 | None
     native_context_pin: ArtifactPinV1 | None = None
     native_result_pin: ArtifactPinV1 | None = None
     native_basis_snapshot: dict | None = None
     native_finding_inventory: tuple[ArtifactPinV1, ...]
     unreviewed_finding_pins: tuple[ArtifactPinV1, ...]
-    coverage: Literal["MANUAL_RECORDED_SCOPE_AUTOMATION_NOT_RUN", "NATIVE_CANDIDATE_SCOPE_LIVE_UNQUALIFIED"]
+    coverage: Literal["MANUAL_RECORDED_SCOPE_AUTOMATION_NOT_RUN", "SOURCE_GROUNDED_ADVICE_RECORDED_NATIVE_INSPECTION_NOT_RUN", "NATIVE_CANDIDATE_SCOPE_LIVE_UNQUALIFIED", "ADMITTED_SOURCE_SCOPED_ADVISORY"]
     limitations: tuple[str, ...]
     projection_version: Literal["tender_review_report_projection.v1"]
     REF_FIELD = "report_ref"
@@ -211,11 +271,19 @@ class TenderReviewReportV1(_Artifact):
 
     @model_validator(mode="after")
     def frozen_manifest(self):
+        if self.admitted_advisory is not None and (self.episode_pin is not None or self.records):
+            raise ValueError("ADVISORY_CANNOT_ENTER_NATIVE_FINDINGS")
+        if self.episode_pin is not None and any(record.dev_preview_pin for record in self.records):
+            raise ValueError('DEV_ADVISORY_CANNOT_ENTER_NATIVE_FINDINGS')
         refs = [pin.artifact_ref for pin in self.review_record_pins]
         if len(refs) != len(set(refs)):
             raise ValueError("duplicate report records")
-        if self.episode_pin is None and (self.native_finding_inventory or self.unreviewed_finding_pins or self.coverage != "MANUAL_RECORDED_SCOPE_AUTOMATION_NOT_RUN"):
+        if (self.admitted_advisory is not None) != (self.coverage == "ADMITTED_SOURCE_SCOPED_ADVISORY"):
+            raise ValueError("report coverage must match its admitted advisory")
+        if self.episode_pin is None and (self.native_finding_inventory or self.unreviewed_finding_pins or self.coverage not in {"MANUAL_RECORDED_SCOPE_AUTOMATION_NOT_RUN", "SOURCE_GROUNDED_ADVICE_RECORDED_NATIVE_INSPECTION_NOT_RUN", "ADMITTED_SOURCE_SCOPED_ADVISORY"}):
             raise ValueError("manual report cannot claim an automated inventory")
+        if self.episode_pin is None and self.admitted_advisory is None and bool(any(r.professional_assessment_pin for r in self.records)) != (self.coverage == "SOURCE_GROUNDED_ADVICE_RECORDED_NATIVE_INSPECTION_NOT_RUN"):
+            raise ValueError('report advice coverage must match its recorded suggestion pins')
         inventory = {(pin.artifact_ref, pin.artifact_hash) for pin in self.native_finding_inventory}
         if len(inventory) != len(self.native_finding_inventory):
             raise ValueError("duplicate native candidates")
@@ -296,7 +364,7 @@ class TenderReviewDocxDerivativeV1(_Artifact):
         if (self.report_pin.artifact_kind != "tender_review_report"
             or self.byte_owner_ref != f"artifacts/workspace-originals/sha256/{digest[:2]}/{digest}"
             or self.projection_manifest.get("report_pin") != self.report_pin.model_dump(mode="json")
-            or self.projection_manifest.get("native_projection_policy") not in {"tender_native_report_docx.v1", "tender_native_report_docx.v2", "tender_documentary_opinion_docx.v1"}):
+            or self.projection_manifest.get("native_projection_policy") not in {"tender_native_report_docx.v1", "tender_native_report_docx.v2", "tender_documentary_opinion_docx.v1", "tender_native_report_docx.v3", "tender_documentary_opinion_docx.v2", "tender_documentary_opinion_docx.v3"}):
             raise ValueError("NATIVE_DOCX_REPORT_BINDING_MISMATCH")
         return self
 
@@ -452,3 +520,264 @@ TenderAuthoredQueryV1.model_rebuild()
 DocumentaryOccurrenceV1.model_rebuild()
 TenderDocumentaryCandidateV1.model_rebuild()
 TenderReviewReportV2.model_rebuild()
+
+
+class TenderPocReviewCommandV1(_Contract):
+    cursor_ref: Id
+    expected_material_context_revision: int = Field(ge=0)
+    target_artifact_pin: ArtifactPinV1
+    preparation_pin: ArtifactPinV1
+    screening_artifact_pin: ArtifactPinV1
+    screening_preparation_pin: ArtifactPinV1
+
+
+class TenderPocFindingV1(_Contract):
+    finding_id: Id
+    title: str
+    status: Literal['REVIEW_REQUIRED', 'NOT_ESTABLISHED']
+    source: DocumentaryOccurrenceV1
+    screening: DocumentaryOccurrenceV1
+    supporting_context: tuple[DocumentaryOccurrenceV1, ...]
+    why_this_matters: str
+    conditions: tuple[str, ...]
+    unknowns: tuple[str, ...]
+    next_action: str
+    source_support: Literal['SOURCE_QUOTE_SUPPORTED'] = 'SOURCE_QUOTE_SUPPORTED'
+    screening_support: Literal['POC_RULE_CELL_MATCHED'] = 'POC_RULE_CELL_MATCHED'
+    applicability: Literal['RULE_APPLICABILITY_NOT_ESTABLISHED'] = 'RULE_APPLICABILITY_NOT_ESTABLISHED'
+    legal_validity: Literal['LEGAL_VALIDITY_UNKNOWN'] = 'LEGAL_VALIDITY_UNKNOWN'
+    graph_artifact_id: Id
+    graph_version: Id
+    graph_hash: Hash
+    selection_hash: str
+
+
+class TenderPocReviewV1(_Artifact):
+    schema_version: Literal['tender_poc_review.v1'] = 'tender_poc_review.v1'
+    review_ref: Id
+    review_hash: Hash
+    screening_artifact_pin: ArtifactPinV1
+    screening_preparation_pin: ArtifactPinV1
+    findings: tuple[TenderPocFindingV1, ...]
+    method: Literal['BOUNDED_SOURCE_SCREENING_NO_MODEL'] = 'BOUNDED_SOURCE_SCREENING_NO_MODEL'
+    limitations: tuple[str, ...]
+    REF_FIELD = 'review_ref'
+    HASH_FIELD = 'review_hash'
+    KIND = 'tender_poc_review'
+
+
+class TenderProfessionalAssessmentV1(_Contract):
+    classification: Literal['REVIEW_REQUIRED', 'NOT_ESTABLISHED', 'UNKNOWN']
+    requirement_type: Literal['supplier_participation', 'technical_material', 'unknown']
+    source_evidence_ref: str
+    source_quote: str
+    screening_evidence_ref: str
+    screening_quote: str
+    rationale: str = Field(min_length=1, max_length=4000)
+    conditions: tuple[str, ...] = Field(min_length=1, max_length=12)
+    uncertainties: tuple[str, ...] = Field(min_length=1, max_length=12)
+    next_action: str = Field(min_length=1, max_length=2000)
+    treatment_examples: tuple[str, ...] = Field(max_length=12)
+    legal_validity: Literal['UNKNOWN']
+    rule_applicability: Literal['NOT_ESTABLISHED']
+
+
+from contracts.runtime_judgment_execution import _Artifact as _RequestArtifact
+
+
+class TenderProfessionalRequestV1(_RequestArtifact):
+    PREFIX = 'tender-professional-request:'
+    schema_version: Literal['tender_professional_request.v1'] = 'tender_professional_request.v1'
+    request_id: str
+    actor_ref: str
+    session_ref: str
+    claim_token: str
+    reserved_at: V2UtcDateTime
+    reservation_usd: Literal[1] = 1
+    wire: dict
+
+    def pin(self):
+        return ArtifactPinV1(artifact_kind='tender_professional_request', artifact_ref=self.artifact_ref, artifact_hash=self.artifact_hash)
+
+
+class TenderScopedAdviceFindingV1(_Contract):
+    source_position: int = Field(strict=True, ge=1)
+    source_evidence_ref: Id
+    source_quote: str = Field(min_length=1)
+    legal_evidence_refs: tuple[Id, ...] = Field(min_length=1, max_length=3)
+    classification: Literal['REVIEW_REQUIRED', 'NOT_ESTABLISHED', 'UNKNOWN']
+    rationale: str = Field(min_length=1, max_length=4000)
+    conditions: tuple[str, ...] = Field(min_length=1, max_length=12)
+    uncertainties: tuple[str, ...] = Field(min_length=1, max_length=12)
+    next_action: str = Field(min_length=1, max_length=2000)
+
+
+class TenderScopedAdviceV1(_Contract):
+    schema_version: Literal['tender_scoped_advice.v1']
+    findings: tuple[TenderScopedAdviceFindingV1, ...] = Field(min_length=1, max_length=6)
+    coverage: Literal['ONLY_SUPPLIED_SCOPE_NOT_WHOLE_DOCUMENT']
+    legal_validity: Literal['UNKNOWN']
+    rule_applicability: Literal['NOT_ESTABLISHED']
+
+
+class TenderProfessionalResponseV1(_RequestArtifact):
+    PREFIX = 'tender-professional-response:'
+    schema_version: Literal['tender_professional_response.v1'] = 'tender_professional_response.v1'
+    actor_ref: str
+    session_ref: str
+    request_pin: ArtifactPinV1
+    review_pin: ArtifactPinV1
+    completed_at: V2UtcDateTime
+    outcome: Literal['COMPLETE', 'INVALID_OUTPUT', 'PROVIDER_FAILURE']
+    assessment: TenderProfessionalAssessmentV1 | TenderScopedAdviceV1 | None
+    provider: str
+    model: str
+    provider_request_id: str | None
+    raw_response: dict
+    usage: dict
+    failure_type: str | None
+
+    def pin(self):
+        return ArtifactPinV1(artifact_kind='tender_professional_response', artifact_ref=self.artifact_ref, artifact_hash=self.artifact_hash)
+
+
+class TenderProfessionalCommandV1(_Contract):
+    review_pin: ArtifactPinV1
+    cursor_ref: Id
+    expected_material_context_revision: int = Field(strict=True, ge=0)
+
+
+class TenderProfessionalCorrectionCommandV1(_Contract):
+    parent_response_pin: ArtifactPinV1
+    cursor_ref: Id
+    expected_material_context_revision: int = Field(strict=True, ge=0)
+
+
+class TenderProfessionalCorrectionRequestV1(_RequestArtifact):
+    PREFIX = 'tender-professional-correction-request:'
+    schema_version: Literal['tender_professional_correction_request.v1'] = 'tender_professional_correction_request.v1'
+    run_id: Literal['tender-professional-correction-u41-v1-usd2-2']
+    actor_ref: str
+    session_ref: str
+    case_id: Literal['case10', 'case01']
+    parent_response_pin: ArtifactPinV1
+    review_pin: ArtifactPinV1
+    created_at: V2UtcDateTime
+    mode: Literal['SOURCE_DERIVED'] = 'SOURCE_DERIVED'
+    model_attempt: Literal['NOT_RUN'] = 'NOT_RUN'
+    physical_model_sends: Literal[0] = 0
+    reservation_usd: Literal[0] = 0
+
+    def pin(self):
+        return ArtifactPinV1(artifact_kind='tender_professional_correction_request', artifact_ref=self.artifact_ref, artifact_hash=self.artifact_hash)
+
+
+class TenderProfessionalCorrectionV1(_RequestArtifact):
+    PREFIX = 'tender-professional-correction:'
+    schema_version: Literal['tender_professional_correction.v1'] = 'tender_professional_correction.v1'
+    run_id: Literal['tender-professional-correction-u41-v1-usd2-2']
+    actor_ref: str
+    session_ref: str
+    case_id: Literal['case10', 'case01']
+    request_pin: ArtifactPinV1
+    parent_response_pin: ArtifactPinV1
+    review_pin: ArtifactPinV1
+    recorded_at: V2UtcDateTime
+    original_outcome: Literal['COMPLETE', 'INVALID_OUTPUT', 'PROVIDER_FAILURE']
+    origin: Literal['SOURCE_DERIVED'] = 'SOURCE_DERIVED'
+    model_attempt: Literal['NOT_RUN'] = 'NOT_RUN'
+    classification: Literal['REVIEW_REQUIRED', 'NOT_ESTABLISHED']
+    source: DocumentaryOccurrenceV1
+    screening: DocumentaryOccurrenceV1
+    supporting_context: tuple[DocumentaryOccurrenceV1, ...]
+    rationale: str
+    conditions: tuple[str, ...]
+    uncertainties: tuple[str, ...]
+    next_action: str
+    legal_validity: Literal['UNKNOWN'] = 'UNKNOWN'
+    rule_applicability: Literal['NOT_ESTABLISHED'] = 'NOT_ESTABLISHED'
+    field_origins: dict[str, str]
+
+    def pin(self):
+        return ArtifactPinV1(artifact_kind='tender_professional_correction', artifact_ref=self.artifact_ref, artifact_hash=self.artifact_hash)
+
+
+class TenderNativeScopeV1(_Contract):
+    kind: Literal['DOCX_BODY_PARAGRAPH_RANGE']
+    start: int = Field(strict=True, ge=1)
+    end: int = Field(strict=True, ge=1)
+
+    @model_validator(mode='after')
+    def ordered(self):
+        if self.end < self.start:
+            raise ValueError('INVALID_NATIVE_SCOPE')
+        return self
+
+
+class TenderScopedReviewCommandV1(_Contract):
+    schema_version: Literal['tender_scoped_review_command.v1']
+    mode: Literal['SOURCE_CONTEXT_ONLY']
+    request_id: Id
+    cursor_ref: Id
+    expected_material_context_revision: int = Field(strict=True, ge=0)
+    target_artifact_pin: ArtifactPinV1
+    preparation_pin: ArtifactPinV1
+    source_identity_ref: Id
+    source_hash: Hash
+    source_version: str | None
+    canonical_source_ir_pin: ArtifactPinV1
+    intent: str = Field(min_length=1, max_length=2000, pattern=r'\S')
+    scope: TenderNativeScopeV1
+
+
+class TenderScopedPositionV1(_Contract):
+    position: int = Field(strict=True, ge=1)
+    text: str
+    occurrence: DocumentaryOccurrenceV1 | None
+
+
+class TenderScopedReviewContextV1(_Artifact):
+    schema_version: Literal['tender_scoped_review_context.v1'] = 'tender_scoped_review_context.v1'
+    review_ref: Id
+    review_hash: Hash
+    intent: str
+    scope: TenderNativeScopeV1
+    source_version: str | None
+    packet_hash: Hash
+    positions: tuple[TenderScopedPositionV1, ...]
+    status: Literal['SOURCE_CONTEXT_READY'] = 'SOURCE_CONTEXT_READY'
+    analysis_status: Literal['NOT_RUN'] = 'NOT_RUN'
+    findings: tuple[()] = ()
+    model_sends: Literal[0] = 0
+    supplier_reservations: Literal[0] = 0
+    legal_validity: Literal['UNKNOWN'] = 'UNKNOWN'
+    rule_applicability: Literal['NOT_ESTABLISHED'] = 'NOT_ESTABLISHED'
+    REF_FIELD = 'review_ref'
+    HASH_FIELD = 'review_hash'
+    KIND = 'tender_scoped_review_context'
+
+    @model_validator(mode='after')
+    def scoped_packet(self):
+        if [p.position for p in self.positions] != list(range(self.scope.start,self.scope.end+1)):
+            raise ValueError('SCOPED_COVERAGE_MISMATCH')
+        if self.packet_hash != 'sha256:'+content_hash([p.model_dump(mode='json') for p in self.positions]):
+            raise ValueError('SCOPED_PACKET_HASH_MISMATCH')
+        for p in self.positions:
+            if bool(p.text) != (p.occurrence is not None):
+                raise ValueError('SCOPED_OCCURRENCE_MISSING')
+            if p.occurrence and (p.occurrence.exact_quote != p.text or p.occurrence.identity.source_hash != self.source_hash):
+                raise ValueError('SCOPED_CITATION_MISMATCH')
+        return self
+
+
+class TenderScopedProfessionalCommandV1(_Contract):
+    schema_version: Literal['tender_scoped_professional_command.v1']
+    mode: Literal['SOURCE_ADVISORY']
+    review_pin: ArtifactPinV1
+    supporting_citations: tuple[TenderSupportingCitationV1, ...] = Field(min_length=1, max_length=3)
+    cursor_ref: Id
+    expected_material_context_revision: int = Field(strict=True, ge=0)
+
+
+class TenderProfessionalEntryCommandV1(RootModel[TenderScopedProfessionalCommandV1 | TenderScopedReviewCommandV1 | TenderProfessionalCommandV1]):
+    pass

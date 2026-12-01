@@ -394,19 +394,26 @@ class EffectiveContextCheckpointService:
         authority_context_ref: str,
     ) -> EffectiveContextCheckpoint:
         """Create a child checkpoint linked to a verified source checkpoint."""
-        with self._boundary_lock:
+        with self._boundary_lock, self.store.lock_branch_checkpoint(
+            organization_id, workspace_id, child_session_id
+        ):
             source = self.store.get_checkpoint(
                 organization_id, workspace_id, source_checkpoint_id
             )
-            if source.verification_status != "verified" or not self.verify_checkpoint(
-                organization_id, workspace_id, source_checkpoint_id
-            ):
+            if (source.boundary_message_id != boundary_message_id
+                    or source.session_id == child_session_id
+                    or source.verification_status != "verified"
+                    or not self.verify_checkpoint(organization_id, workspace_id, source_checkpoint_id)):
                 raise ValueError("BRANCH_CONTEXT_INCOMPLETE")
             existing = self.store.get_checkpoint_by_boundary(
                 organization_id, workspace_id, child_session_id, boundary_message_id
             )
             if existing is not None:
-                return existing
+                if (existing.parent_checkpoint_id != source.checkpoint_id
+                        or existing.lineage_root_checkpoint_id != (source.lineage_root_checkpoint_id or source.checkpoint_id)
+                        or existing.verification_status != "verified"
+                        or not self.verify_checkpoint(organization_id, workspace_id, existing.checkpoint_id)):
+                    raise ValueError("BRANCH_CONTEXT_INCOMPLETE")
 
             pins = self.store.get_payload(
                 organization_id, workspace_id, source.authority_pins_ref
@@ -424,35 +431,79 @@ class EffectiveContextCheckpointService:
                 authority_role="operational",
                 admission_state="active",
             )
-            branch_event = self.append_event(
+            authority_ref = authority_context_ref or proof
+            events = self.store.list_events(organization_id, workspace_id, child_session_id)
+            if events:
+                sequence = existing.boundary_event_sequence if existing is not None else 1
+                branch_event = next((event for event in events if event.sequence == sequence), None)
+                if (branch_event is None or (existing is None and len(events) != 1)
+                        or branch_event.event_type != EventType.SESSION_BRANCHED
+                        or branch_event.state_effect != StateEffect.MATERIALIZE
+                        or branch_event.input_refs != [source_ref]
+                        or branch_event.actor_ref != actor_ref
+                        or branch_event.authority_context_ref != authority_ref
+                        or not self.store.verify_event_chain(organization_id, workspace_id, child_session_id)):
+                    raise ValueError("BRANCH_CONTEXT_INCOMPLETE")
+            elif existing is not None:
+                raise ValueError("BRANCH_CONTEXT_INCOMPLETE")
+            else:
+                branch_event = self.append_event(
+                    organization_id=organization_id,
+                    workspace_id=workspace_id,
+                    session_id=child_session_id,
+                    actor_ref=actor_ref,
+                    event_type=EventType.SESSION_BRANCHED,
+                    state_effect=StateEffect.MATERIALIZE,
+                    authority_context_ref=authority_ref,
+                    input_refs=[source_ref],
+                )
+            checkpoint = existing
+            if checkpoint is None:
+                checkpoint = EffectiveContextCheckpoint(
+                    organization_id=organization_id,
+                    workspace_id=workspace_id,
+                    session_id=child_session_id,
+                    boundary_message_id=boundary_message_id,
+                    boundary_event_sequence=branch_event.sequence,
+                    knowledge_state_ref=source.knowledge_state_ref,
+                    active_contract_ref=source.active_contract_ref,
+                    authority_pins_ref=source.authority_pins_ref,
+                    transcript_snapshot_ref=source.transcript_snapshot_ref,
+                    trajectory_from_sequence=1,
+                    trajectory_to_sequence=branch_event.sequence,
+                    parent_checkpoint_id=source.checkpoint_id,
+                    lineage_root_checkpoint_id=(
+                        source.lineage_root_checkpoint_id or source.checkpoint_id
+                    ),
+                    verification_status="verified",
+                )
+                checkpoint = self.store.insert_checkpoint(checkpoint)
+            checkpoint_ref = ContextRef(
+                ref_type=RefType.CHECKPOINT,
+                ref_id=checkpoint.checkpoint_id,
+                content_hash=checkpoint.checkpoint_hash or sha256_hex(checkpoint.hash_payload()),
                 organization_id=organization_id,
                 workspace_id=workspace_id,
                 session_id=child_session_id,
-                actor_ref=actor_ref,
-                event_type=EventType.SESSION_BRANCHED,
-                state_effect=StateEffect.MATERIALIZE,
-                authority_context_ref=authority_context_ref or proof,
-                input_refs=[source_ref],
+                authority_role="operational",
+                admission_state="active",
             )
-            checkpoint = EffectiveContextCheckpoint(
-                organization_id=organization_id,
-                workspace_id=workspace_id,
-                session_id=child_session_id,
-                boundary_message_id=boundary_message_id,
-                boundary_event_sequence=branch_event.sequence,
-                knowledge_state_ref=source.knowledge_state_ref,
-                active_contract_ref=source.active_contract_ref,
-                authority_pins_ref=source.authority_pins_ref,
-                transcript_snapshot_ref=source.transcript_snapshot_ref,
-                trajectory_from_sequence=1,
-                trajectory_to_sequence=branch_event.sequence,
-                parent_checkpoint_id=source.checkpoint_id,
-                lineage_root_checkpoint_id=(
-                    source.lineage_root_checkpoint_id or source.checkpoint_id
-                ),
-                verification_status="verified",
-            )
-            checkpoint = self.store.insert_checkpoint(checkpoint)
+            materializations = [
+                event for event in events
+                if event.event_type == EventType.CHECKPOINT_MATERIALIZED
+                and (branch_event.event_id in event.cause_event_ids
+                     or any(ref.ref_id == checkpoint.checkpoint_id for ref in event.output_refs))
+            ]
+            if materializations:
+                event = materializations[0]
+                if (len(materializations) != 1 or event.state_effect != StateEffect.MATERIALIZE
+                        or event.actor_ref != actor_ref or event.authority_context_ref != proof
+                        or event.output_refs != [checkpoint_ref]
+                        or event.cause_event_ids != [branch_event.event_id]):
+                    raise ValueError("BRANCH_CONTEXT_INCOMPLETE")
+                return checkpoint
+            if events and events[-1].event_id != branch_event.event_id:
+                raise ValueError("BRANCH_CONTEXT_INCOMPLETE")
             self.append_event(
                 organization_id=organization_id,
                 workspace_id=workspace_id,
@@ -461,16 +512,7 @@ class EffectiveContextCheckpointService:
                 event_type=EventType.CHECKPOINT_MATERIALIZED,
                 state_effect=StateEffect.MATERIALIZE,
                 authority_context_ref=proof,
-                output_refs=[ContextRef(
-                    ref_type=RefType.CHECKPOINT,
-                    ref_id=checkpoint.checkpoint_id,
-                    content_hash=checkpoint.checkpoint_hash or sha256_hex(checkpoint.hash_payload()),
-                    organization_id=organization_id,
-                    workspace_id=workspace_id,
-                    session_id=child_session_id,
-                    authority_role="operational",
-                    admission_state="active",
-                )],
+                output_refs=[checkpoint_ref],
                 cause_event_ids=[branch_event.event_id],
             )
             return checkpoint

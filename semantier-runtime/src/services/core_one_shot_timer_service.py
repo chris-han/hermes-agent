@@ -29,7 +29,10 @@ class CoreOneShotDueDriver:
         now = self.clock()
         due = self.timers.core_due(now=now, limit=self.batch, workflow_type=self.workflow_type)
         for row in due:
-            self.ingress(row["timer_id"], now=now)
+            try:
+                self.ingress(row["timer_id"], now=now)
+            except PermissionError:
+                log.debug("Core one-shot wake denied: %s", row["timer_id"])
         return len(due)
 
 

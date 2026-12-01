@@ -255,7 +255,7 @@ def _workbench_owner_context(
         )
         authority_resolver.require_current_actor(actor_context=seed, authorization_class=authorization_class)
         session_resolver = GovernedRuntimeSessionResolver(
-            authority_resolver=authority_resolver
+            authority_resolver=authority_resolver, request_context=ctx,
         )
         canonical = session_resolver.resolve(
             actor_context=seed,

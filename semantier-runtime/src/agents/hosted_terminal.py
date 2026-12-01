@@ -1,0 +1,344 @@
+"""Hermes-native terminal provider for tools in the shared execution host."""
+
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
+import json
+import os
+from pathlib import Path
+import shutil
+import threading
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+import httpx
+
+from agent.terminal_env_provider import TerminalEnvironmentProvider
+from agent.terminal_env_registry import register_provider
+from gateway.execution_boundary import bind_execution_boundary, current_execution_boundary, execution_tool_denial
+from tools.environments.base import BaseEnvironment
+from services.filex_mount_control import workspace_mount
+
+from .hermes_public_connector import run_bounded_process
+from .task_process_boundary import isolated_command
+
+
+HOSTED_TERMINAL = "semantier_hosted"
+_turn_cancel = ContextVar("hosted_terminal_turn_cancel", default=None)
+_filex_session = ContextVar("hosted_terminal_filex_session", default=None)
+
+
+class HostedTerminalEnvironment(BaseEnvironment):
+    def __init__(self, boundary, root, timeout, *, cancelled=None, filex_session=None):
+        super().__init__(cwd=str(root), timeout=timeout, persist_env=False)
+        self.boundary = boundary
+        self.root = root
+        self.stopping = threading.Event()
+        self.cancelled = cancelled
+        self.filex_session = filex_session
+
+    def is_set(self):
+        return self.stopping.is_set() or (self.cancelled is not None and self.cancelled.is_set())
+
+    def execute(self, command, cwd="", *, timeout=None, stdin_data=None,
+                rewrite_compound_background=True, bounded_capture=False, yield_handler=None):
+        if self.is_set():
+            return {"output": "Hosted terminal command cancelled", "returncode": 130}
+        if (current_execution_boundary() != self.boundary
+                or execution_tool_denial("terminal") is not None):
+            return {"output": "Current hosted execution scope required", "returncode": 126}
+        if (not isinstance(command, str) or not command or len(command.encode()) > 32768
+                or stdin_data is not None or yield_handler is not None):
+            return {"output": "Hosted terminal requires a bounded foreground command", "returncode": 126}
+        shared_path = self.boundary.paths.hermes_home / "synced-files"
+        needs_files = "SEMANTIER_WORKSPACE_FILES_DIR" in command or str(shared_path) in command
+        try:
+            path = self.root / (cwd or self.cwd)
+            workdir = path.resolve(strict=True)
+            if not workdir.is_relative_to(self.root) or self.root.resolve(strict=True) != self.root:
+                raise PermissionError("invalid hosted command working directory")
+            # Scratch commands retain the normal terminal boundary. Access to the
+            # published shared-files path is requested through its native tool env.
+            lease = workspace_mount(self.boundary, self.filex_session) if needs_files else nullcontext()
+            with lease as synced_files:
+                if needs_files and synced_files is None:
+                    return {"output": "Hosted Workspace files are unavailable", "returncode": 126}
+                confined = isolated_command(
+                    ["/bin/bash", "--noprofile", "--norc", "-c", command],
+                    writable=(self.root,), readonly=(), cwd=workdir, network="private",
+                    **({"synced_files": synced_files} if synced_files else {}),
+                )
+                result = run_bounded_process(
+                    confined, cwd=workdir, env={"PATH": os.defpath},
+                    run_id=uuid4().hex, timeout=min(self.timeout, timeout or self.timeout, 60),
+                    cancel=self, output_limit=64 * 1024,
+                )
+        except (OSError, RuntimeError, ValueError):
+            return {"output": "Hosted Workspace files are unavailable" if needs_files
+                    else "Hosted terminal confinement unavailable", "returncode": 126}
+        if result.status == "timeout":
+            return {"output": "Hosted terminal command timed out", "returncode": 124, "hermes_timed_out": True}
+        if result.status != "completed":
+            return {"output": "Hosted terminal command cancelled", "returncode": 130}
+        return {
+            "output": (result.stdout + result.stderr).decode("utf-8", errors="replace"),
+            "returncode": result.returncode,
+        }
+
+    def cleanup(self):
+        self.stopping.set()
+
+
+class HostedTerminalProvider(TerminalEnvironmentProvider):
+    name = HOSTED_TERMINAL
+    is_remote = False
+    is_container = False
+
+    def is_available(self):
+        return shutil.which("bwrap") is not None
+
+    def create_environment(self, *, cwd, timeout, **kwargs):
+        boundary = current_execution_boundary()
+        if (boundary is None or not boundary.policy.require_boundary
+                or not all((boundary.user_id, boundary.workspace_id, boundary.session_id))
+                or boundary.audit_metadata.get("authority_source") != "semantier_authenticated_context"
+                or execution_tool_denial("terminal") is not None
+                or boundary.paths.runs_root not in boundary.policy.allowed_write_roots
+                or not boundary.paths.hermes_home or not boundary.paths.runs_root):
+            raise PermissionError("current hosted execution scope required")
+        workspace = boundary.paths.hermes_home.resolve(strict=True)
+        root = boundary.paths.runs_root.resolve(strict=True)
+        sessions = workspace / "sessions"
+        if root != boundary.paths.runs_root or root.name != "runs" or root.parent.parent != sessions:
+            raise PermissionError("hosted run directory is outside its workspace session")
+        return HostedTerminalEnvironment(boundary, root, timeout, cancelled=_turn_cancel.get(),
+                                         filex_session=_filex_session.get())
+
+
+@contextmanager
+def bind_hosted_terminal(boundary, *, cancelled=None, filex_session=None):
+    """Pin the native terminal policy to the authority admitted for this turn."""
+    from tools.approval_context import reset_current_session_key, set_current_session_key
+    from tools.terminal_scope import default_terminal_scope, reset_terminal_scope, set_terminal_scope
+    from tools.terminal_tool import _resolve_container_task_id
+    from tools.terminal_tool_lifecycle import cleanup_vm
+
+    policy = default_terminal_scope()
+    policy.update(TERMINAL_ENV=HOSTED_TERMINAL, TERMINAL_CWD=str(boundary.paths.runs_root),
+                  TERMINAL_PERSIST_ENV="false")
+    token = set_terminal_scope(policy)
+    session_token = set_current_session_key(f"semantier-hosted-{uuid4().hex}")
+    cancellation_token = _turn_cancel.set(cancelled)
+    filex_context = _filex_session.set(filex_session)
+    try:
+        cache_key = _resolve_container_task_id(None)
+        try:
+            with bind_execution_boundary(boundary):
+                yield
+        finally:
+            cleanup_vm(cache_key)
+    finally:
+        _filex_session.reset(filex_context)
+        _turn_cancel.reset(cancellation_token)
+        reset_current_session_key(session_token)
+        reset_terminal_scope(token)
+
+
+def register_hosted_terminal():
+    register_provider(HostedTerminalProvider())
+
+
+def _bind_hosted_model(boundary, route, task_context):
+    if os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") != "1":
+        return nullcontext()
+
+    from agents.model_gateway.selection import protected_workspace_inference_url
+    from gateway.session_host_runtime import bind_host_runtime
+
+    if (route["base_url"] != protected_workspace_inference_url() + "/v1"
+            or not route["api_key"].startswith("smg_")
+            or not all(isinstance(route.get(key), str) and route[key]
+                       for key in ("account_id", "capability_revision"))
+            or not isinstance(task_context, dict)
+            or not all(isinstance(task_context.get(key), str) and task_context[key]
+                       for key in ("task_id", "root_run_id", "run_id"))):
+        raise PermissionError("admitted protected hosted model required")
+    return bind_host_runtime(
+        None, boundary.source, boundary.session_id, route["model"], route,
+        boundary=boundary, cloud_bound=True, cloud_revision=route["capability_revision"],
+        task_context=task_context,
+    )
+
+
+class HostedModelSendFence:
+    """Share send admission across every client Hermes builds for one turn."""
+
+    def __init__(self, route, cancelled, *, max_requests=None):
+        self.endpoint = httpx.URL(route["base_url"] + "/chat/completions")
+        self.account_id = route["account_id"]
+        self.revision = route["capability_revision"]
+        self.thinking_disabled = route.get("enable_thinking") is False
+        self.cancelled = cancelled
+        self.max_requests = max_requests
+        self.sent = set()
+        self.lock = threading.Lock()
+        self.refused = False
+
+    def admit(self, request):
+        key = request.headers.get("Idempotency-Key")
+        with self.lock:
+            if (self.cancelled.is_set() or self.refused or not key or key in self.sent
+                    or (self.max_requests is not None and len(self.sent) >= self.max_requests)
+                    or request.method != "POST" or request.url != self.endpoint
+                    or request.headers.get("X-Semantier-Account-Id") != self.account_id
+                    or request.headers.get("X-Semantier-Capability-Revision") != self.revision):
+                self.refused = True
+                raise httpx.RequestError("hosted model send refused", request=request)
+            self.sent.add(key)
+
+    def stop(self):
+        with self.lock:
+            self.refused = True
+
+    def client(self):
+        fence = self
+
+        class ResponseStream(httpx.SyncByteStream):
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __iter__(self):
+                try:
+                    yield from self.stream
+                except httpx.RequestError:
+                    fence.stop()
+                    raise
+
+            def close(self):
+                self.stream.close()
+
+        class Transport(httpx.HTTPTransport):
+            def handle_request(self, request):
+                fence.admit(request)
+                try:
+                    if fence.thinking_disabled:
+                        # The selected Gateway profile owns the thinking control.
+                        body = json.loads(request.read())
+                        body.pop("reasoning_effort", None)
+                        body["enable_thinking"] = False
+                        headers = request.headers.copy()
+                        headers.pop("Content-Length", None)
+                        request = httpx.Request(
+                            request.method, request.url, headers=headers, json=body,
+                            extensions=request.extensions,
+                        )
+                    response = super().handle_request(request)
+                except httpx.RequestError:
+                    fence.stop()
+                    raise
+                if not response.is_success:
+                    fence.stop()
+                response.stream = ResponseStream(response.stream)
+                return response
+
+        return httpx.Client(
+            transport=Transport(retries=0, trust_env=False),
+            follow_redirects=False, trust_env=False,
+        )
+
+
+def run_hosted_agent_turn(boundary, *, route, message, history, cancelled, task_context=None,
+                          on_delta=None, filex_session=None, profile_instructions=None, max_model_requests=None):
+    """Run the pinned Hermes tool loop inside an already admitted turn scope."""
+    from agent.secret_scope import reset_secret_scope, set_secret_scope
+    from hermes_cli.plugins_discovery import suppress_plugin_discovery
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from hermes_logging import release_profile_log_handlers
+    from run_agent import AIAgent
+
+    if (not boundary.policy.require_boundary
+            or boundary.audit_metadata.get("authority_source") != "semantier_authenticated_context"
+            or boundary.policy.allowed_tool_names != ("terminal",)):
+        raise PermissionError("admitted hosted terminal turn required")
+    if cancelled.is_set():
+        raise InterruptedError("hosted turn cancelled")
+    agent_type = AIAgent
+    fence = None
+    if os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") == "1":
+        fence = HostedModelSendFence(route, cancelled, max_requests=max_model_requests)
+
+        class ProtectedHostedAgent(AIAgent):
+            def _create_openai_client(self, client_kwargs, *, reason, shared):
+                client = fence.client()
+                try:
+                    return super()._create_openai_client(
+                        {**client_kwargs, "http_client": client, "max_retries": 0},
+                        reason=reason, shared=shared,
+                    )
+                except BaseException:
+                    client.close()
+                    raise
+
+        agent_type = ProtectedHostedAgent
+    elif max_model_requests is not None:
+        raise PermissionError("bounded model requests require protected hosted inference")
+    # The execution boundary owns workspace I/O. Native diagnostics and cache
+    # files belong to this private temporary home, not the Workspace profile.
+    terminal_prompt = {}
+    if filex_session and os.environ.get("SEMANTIER_FILEX_HOSTED_VFS") == "1":
+        from prompts.loader import load_repo_prompt
+        terminal_prompt["ephemeral_system_prompt"] = load_repo_prompt(
+            "hosted_workspace/shared_files.md", allowed_namespace="hosted_workspace",
+        ).text
+    if profile_instructions:
+        terminal_prompt["ephemeral_system_prompt"] = "\n\n".join(filter(None, (
+            terminal_prompt.get("ephemeral_system_prompt"), profile_instructions,
+        )))
+    with TemporaryDirectory(prefix="semantier-native-turn-") as home:
+        home_token = set_hermes_home_override(home)
+        secrets = set_secret_scope({})
+        try:
+            with (suppress_plugin_discovery(), bind_hosted_terminal(
+                      boundary, cancelled=cancelled, filex_session=filex_session),
+                  _bind_hosted_model(boundary, route, task_context)):
+                agent = agent_type(
+                    base_url=route["base_url"], api_key=route["api_key"], model=route["model"],
+                    provider="custom", api_mode="chat_completions", enabled_toolsets=["terminal"],
+                    session_id=boundary.session_id, cwd=str(boundary.paths.runs_root),
+                    max_iterations=8, run_budget_seconds=180 if max_model_requests is not None else 90,
+                    skip_context_files=True,
+                    skip_memory=True, skip_background_review=True, session_db=None, quiet_mode=True,
+                    stream_delta_callback=on_delta,
+                    **terminal_prompt,
+                )
+                try:
+                    agent._persist_disabled = True
+                    agent._skip_mcp_refresh = True
+                    if fence is not None:
+                        agent._api_max_retries = 1
+                        agent._auto_recovery_cycles = 0
+                        agent._semantier_auxiliary_snapshot = {}
+                    tools = {tool["function"]["name"] for tool in agent.tools}
+                    if tools != {"terminal"} or agent._session_db is not None:
+                        raise PermissionError("unexpected hosted agent capabilities")
+                    if cancelled.is_set():
+                        raise InterruptedError("hosted turn cancelled")
+                    result = agent.run_conversation(message, conversation_history=history)
+                    if cancelled.is_set() or result.get("interrupted"):
+                        raise InterruptedError("hosted turn cancelled")
+                    text = result.get("final_response")
+                    if (result.get("error") or (fence is not None and fence.refused)
+                            or not isinstance(text, str) or not text.strip()):
+                        raise RuntimeError("hosted agent turn did not complete")
+                    return text, {
+                        "input_tokens": agent.session_prompt_tokens or 0,
+                        "output_tokens": agent.session_completion_tokens or 0,
+                        "total_tokens": agent.session_total_tokens or 0,
+                    }
+                finally:
+                    agent.close()
+        finally:
+            try:
+                release_profile_log_handlers(home)
+            finally:
+                reset_secret_scope(secrets)
+                reset_hermes_home_override(home_token)

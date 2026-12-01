@@ -51,6 +51,32 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Embedded source-import SDK dependencies. The release build checks these against its pinned source.
+cloud-sdk = [
+	"fastuuid>=0.14.0,<1.0",
+	"filelock>=3.16.1,<4.0",
+	"httpx[http2]>=0.28.0,<1.0",
+	"openai>=2.20.0,<4.0.0",
+	"python-dotenv>=1.0.0,<2.0",
+	"pyyaml>=6.0.3,<7.0",
+	"packaging>=24.0",
+	"importlib-metadata>=8.0.0,<9.0",
+	"tiktoken>=0.8.0,<1.0; python_version < '3.14'",
+	"tiktoken>=0.12.0,<1.0; python_version >= '3.14'",
+	"tokenizers>=0.21.0,<1.0",
+	"huggingface-hub>=0.34.0,<2.0",
+	"click>=8.0.0,<9.0",
+	"jinja2>=3.1.6,<4.0",
+	"aiohttp>=3.14.2,<4.0",
+	"async-timeout>=4.0.3,<6.0; python_version < '3.11'",
+	"pydantic>=2.11.0,<3.0.0; python_version < '3.14'",
+	"pydantic>=2.12.0,<3.0.0; python_version >= '3.14'",
+	"pydantic-settings>=2.14.1,<3.0",
+	"jsonschema>=4.0.0,<5.0",
+	"boto3>=1.43.1,<2.0",
+	"typing-extensions>=4.13.0,<5.0",
+]
+cloud-sdk-tools = ["mcp>=2.2.0,<3", "httpx2>=2.5.0,<3", "pydantic>=2.12.0,<3"]
 model-gateway-http3 = ["curl-cffi==0.16.0"]
 legacy-hermes = ["hermes-agent[feishu]"]
 task-runtime = ["psycopg[binary]==3.3.3", "PyJWT[crypto]==2.13.0", "websockets==15.0.1"]

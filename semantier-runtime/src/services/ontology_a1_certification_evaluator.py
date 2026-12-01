@@ -89,7 +89,7 @@ class OntologyA1CertificationEvaluator:
             {
                 "semantic_profile": plan.semantic_profile,
                 "runtime": "python-in-process",
-                "evaluator": "semantier_deterministic_v1",
+                "evaluator": plan.semantic_profile,
             }
         )
         basis = {
@@ -106,7 +106,7 @@ class OntologyA1CertificationEvaluator:
             "quality_evaluation": quality_evaluation.pin(),
             "compiled_rule_plan_ref": plan.plan_ref,
             "compiled_rule_plan_hash": plan.plan_hash,
-            "runtime_program_ref": "runtime:semantier_deterministic_v1",
+            "runtime_program_ref": "runtime:" + plan.semantic_profile,
             "runtime_program_hash": runtime_program_hash,
             "projection_compiler_ref": projection_compiler_ref,
             "projection_compiler_hash": projection_compiler_hash,

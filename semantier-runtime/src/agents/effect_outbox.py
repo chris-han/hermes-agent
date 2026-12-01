@@ -88,14 +88,17 @@ class AtomicEffectOutbox:
     atomically in the caller's transaction.
     """
 
-    def __init__(self, db_path: str | Path) -> None:
+    def __init__(self, db_path: str | Path, *, connect=None) -> None:
         self.db_path = Path(db_path)
-        if not hosted.enabled():
+        self._scoped_connect = connect
+        if connect is None and not hosted.enabled():
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             self.ensure_schema(conn)
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self):
+        if self._scoped_connect is not None:
+            return self._scoped_connect()
         if hosted.enabled():
             return hosted.connect_authority('execution', self.db_path, autocommit=True)
         conn = sqlite3.connect(
@@ -235,6 +238,17 @@ class AtomicEffectOutbox:
                 (effect_id,),
             ).fetchone()
             return self._row_to_record(row) if row else None
+
+    def list_effects(self, *, workflow_id: str, effect_type: str) -> list[EffectRecord]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                hosted.sql_query(
+                    "SELECT * FROM semantier_effect_outbox WHERE workflow_id=? AND effect_type=?",
+                    "SELECT * FROM semantier_effect_outbox WHERE workflow_id=%s AND effect_type=%s",
+                ),
+                (workflow_id, effect_type),
+            ).fetchall()
+            return [self._row_to_record(row) for row in rows]
 
     def pin_provider_correlation(
         self, *, effect_id: str, correlation_ref: str

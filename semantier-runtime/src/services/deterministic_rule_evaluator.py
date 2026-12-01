@@ -1,4 +1,4 @@
-"""Backend-neutral bounded evaluator for ``semantier_deterministic_v1``."""
+"""Backend-neutral evaluator with explicit, replay-stable deterministic profiles."""
 
 from __future__ import annotations
 
@@ -60,8 +60,9 @@ class _PerRuleEvaluation(NamedTuple):
 
 
 class DeterministicRuleEvaluator:
-    def _evaluate_input_requirement(self, predicate, facts):
-        return self._evaluate_predicate(predicate, facts, optional_absence_is_failure=False, strict_operands=True)
+    def _evaluate_input_requirement(self, predicate, facts, *, semantic_profile="semantier_deterministic_v1"):
+        return self._evaluate_predicate(predicate, facts, optional_absence_is_failure=False,
+            strict_operands=True, semantic_profile=semantic_profile)
 
     @staticmethod
     def _operand_kinds_valid(predicate, observed):
@@ -100,9 +101,9 @@ class DeterministicRuleEvaluator:
             return "UNKNOWN"
         return "MATCH"
 
-    def _precedence_check(self, relation, higher_outcome, observed_facts):
+    def _precedence_check(self, relation, higher_outcome, observed_facts, *, semantic_profile="semantier_deterministic_v1"):
         conditions = tuple(self._evaluate_predicate(
-            predicate, observed_facts, optional_absence_is_failure=False)
+            predicate, observed_facts, optional_absence_is_failure=False, semantic_profile=semantic_profile)
             for predicate in relation.conditions)
         guard = self._conjunction(conditions)
         outcome = ("NO_MATCH" if "NO_MATCH" in (higher_outcome, guard) else
@@ -119,6 +120,7 @@ class DeterministicRuleEvaluator:
         *,
         optional_absence_is_failure: bool,
         strict_operands: bool = False,
+        semantic_profile: str = "semantier_deterministic_v1",
     ) -> PredicateEvaluationV1:
         operator = predicate.operator
         present = predicate.fact_ref in facts
@@ -130,6 +132,23 @@ class DeterministicRuleEvaluator:
             result = "SATISFIED" if present and observed not in (None, "") else "FAILED"
         elif not present:
             result = "FAILED" if optional_absence_is_failure else "UNKNOWN"
+        elif semantic_profile == "semantier_deterministic_v2" and operator in {"NOT", "AND", "OR"}:
+            # Validate the entire domain before considering a decisive Boolean.
+            # Malformed values must not be hidden by short-circuit evaluation.
+            if operator == "NOT":
+                result = ("FAILED" if observed else "SATISFIED") if type(observed) is bool else "UNKNOWN"
+            elif not isinstance(observed, (list, tuple)) or any(
+                item is not None and type(item) is not bool for item in observed
+            ):
+                result = "UNKNOWN"
+            elif operator == "OR" and any(item is True for item in observed):
+                result = "SATISFIED"
+            elif operator == "AND" and any(item is False for item in observed):
+                result = "FAILED"
+            elif any(item is None for item in observed):
+                result = "UNKNOWN"
+            else:
+                result = "SATISFIED" if operator == "AND" else "FAILED"
         else:
             expected = predicate.expected_value
             try:
@@ -210,18 +229,20 @@ class DeterministicRuleEvaluator:
         rule: CompiledRuleV1,
         observed_facts: dict[str, Any],
         precedences: tuple[CompiledPrecedenceV1, ...] = (),
+        *, semantic_profile="semantier_deterministic_v1",
     ) -> _PerRuleEvaluation:
-        input_results = tuple(self._evaluate_input_requirement(predicate, observed_facts)
+        input_results = tuple(self._evaluate_input_requirement(predicate, observed_facts, semantic_profile=semantic_profile)
             for predicate in (rule.input_requirements or ()))
         predicate_results = tuple(
             self._evaluate_predicate(
-                predicate, observed_facts, optional_absence_is_failure=False
+                predicate, observed_facts, optional_absence_is_failure=False, semantic_profile=semantic_profile
             )
             for predicate in rule.predicates
         )
         exception_results = tuple(
             self._evaluate_predicate(
-                predicate, observed_facts, optional_absence_is_failure=rule.exception_groups is None
+                predicate, observed_facts, optional_absence_is_failure=rule.exception_groups is None,
+                semantic_profile=semantic_profile
             )
             for predicate in rule.exception_predicates
         )
@@ -240,7 +261,7 @@ class DeterministicRuleEvaluator:
                 if not relations:
                     groups.append(body)
                 for relation in relations:
-                    check = self._precedence_check(relation, self._conjunction(body), observed_facts)
+                    check = self._precedence_check(relation, self._conjunction(body), observed_facts, semantic_profile=semantic_profile)
                     precedence_checks.append(check)
                     groups.append(body + check.condition_results)
             exception_applies = any(all(item.result == "SATISFIED" for item in group) for group in groups)
@@ -284,6 +305,17 @@ class DeterministicRuleEvaluator:
                     for ref in (item.fact_ref,item.comparison_fact_ref) if ref is not None)))))
             unsupported = tuple(sorted(set((*unsupported,
                 *(item.operator for item in input_results if item.result == "UNSUPPORTED")))))
+        elif rule.exception_groups is None and any(
+            item.result == "UNSUPPORTED" for item in exception_results
+        ):
+            # Historical flat plans require executable exception semantics even
+            # with a failed guard. Preserve that legacy qualification boundary.
+            result, reason = "UNKNOWN", "UNSUPPORTED_SEMANTICS"
+        elif failed:
+            # A false necessary guard settles applicability; missing observations
+            # remain in predicate_results but cannot change this rule outcome.
+            result, reason = "NO_MATCH", "RULE_CONDITIONS_NOT_SATISFIED"
+            unknown_inputs, unsupported = (), ()
         elif rule.exception_groups is not None and exception_applies:
             result, reason = "NO_MATCH", "EXPLICIT_EXCEPTION_APPLIES"
             unknown_inputs, unsupported = (), ()
@@ -291,8 +323,6 @@ class DeterministicRuleEvaluator:
             result, reason = "UNKNOWN", "UNSUPPORTED_SEMANTICS"
         elif unknown_inputs:
             result, reason = "UNKNOWN", "MISSING_MATERIAL_INPUT"
-        elif failed:
-            result, reason = "NO_MATCH", "RULE_CONDITIONS_NOT_SATISFIED"
         elif exception_applies:
             result, reason = "NO_MATCH", "EXPLICIT_EXCEPTION_APPLIES"
         else:
@@ -363,7 +393,7 @@ class DeterministicRuleEvaluator:
     def evaluate_rules_without_precedence(self, plan, observed_facts):
         """Evaluate intrinsic rule applicability without cross-rule priority suppression."""
         return tuple(
-            self._evaluate_rule(rule, observed_facts).candidate_evaluation
+            self._evaluate_rule(rule, observed_facts, semantic_profile=plan.semantic_profile).candidate_evaluation
             for rule in plan.rules
         )
 
@@ -375,7 +405,8 @@ class DeterministicRuleEvaluator:
         }
         return tuple(
             self._precedence_check(
-                relation, intrinsic.get(relation.higher_priority_ref, "UNKNOWN"), observed_facts
+                relation, intrinsic.get(relation.higher_priority_ref, "UNKNOWN"), observed_facts,
+                semantic_profile=plan.semantic_profile
             )
             for relation in (plan.precedences or ())
             if relation.higher_priority_kind == "rule"
@@ -383,7 +414,7 @@ class DeterministicRuleEvaluator:
 
     def _evaluate_plan(self, plan, observed_facts):
         if not plan.precedences:
-            return tuple(self._evaluate_rule(rule, observed_facts) for rule in plan.rules)
+            return tuple(self._evaluate_rule(rule, observed_facts, semantic_profile=plan.semantic_profile) for rule in plan.rules)
         rules = {rule.rule_id: rule for rule in plan.rules}
         dependencies = {ref: set() for ref in rules}
         for relation in plan.precedences:
@@ -393,9 +424,11 @@ class DeterministicRuleEvaluator:
         for ref in TopologicalSorter(dependencies).static_order():
             relations = tuple(item for item in plan.precedences if item.lower_priority_ref == ref)
             value = self._evaluate_rule(rules[ref], observed_facts, tuple(
-                item for item in relations if item.higher_priority_kind == "exception"))
+                item for item in relations if item.higher_priority_kind == "exception"),
+                semantic_profile=plan.semantic_profile)
             checks = tuple(self._precedence_check(
-                item, evaluated[item.higher_priority_ref].candidate_evaluation.outcome, observed_facts)
+                item, evaluated[item.higher_priority_ref].candidate_evaluation.outcome, observed_facts,
+                semantic_profile=plan.semantic_profile)
                 for item in relations if item.higher_priority_kind == "rule")
             if not checks:
                 evaluated[ref] = value
@@ -533,7 +566,8 @@ class DeterministicRuleEvaluator:
             compiler_ref=plan.compiler_ref, compiler_hash=plan.compiler_hash,
         ).compile(candidate=candidate, validation_contract_ref=plan.validation_contract_ref,
                   validation_contract_hash=plan.validation_contract_hash,
-                  competency_refs=rules[0].competency_refs, compiled_at=plan.compiled_at, domain_basis=plan.domain_basis)
+                  competency_refs=rules[0].competency_refs, compiled_at=plan.compiled_at, domain_basis=plan.domain_basis,
+                  semantic_profile=plan.semantic_profile)
         if recompiled != plan:
             raise ValueError("NORMATIVE_PLAN_CONTENT_MISMATCH")
         bundle = self.evaluate(
@@ -554,7 +588,7 @@ class DeterministicRuleEvaluator:
         applicability = tuple(item for item in selected.predicate_results
                               if item.ir_node_ref in applicability_refs)
         effects = tuple(self._evaluate_predicate(
-            effect, observed_facts, optional_absence_is_failure=False,
+            effect, observed_facts, optional_absence_is_failure=False, semantic_profile=plan.semantic_profile,
         ) for effect in (rule.disposition_effects or ()))
         outcome, reason = "UNKNOWN", "SOURCE_DISPOSITION_POLICY_UNRESOLVED"
         if frame.interpretation_required:

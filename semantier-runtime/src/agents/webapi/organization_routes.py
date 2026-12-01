@@ -344,6 +344,9 @@ async def organizations_approve(request: Request):
     target_user_id = body.get("user_id")
     if not isinstance(target_user_id, str) or not target_user_id.strip():
         raise HTTPException(status_code=400, detail="user_id required")
+    from storage.project_continuity_fence import project_fence_enabled
+
+    protected = project_fence_enabled()
     try:
         update_membership_status(
             target_user_id=target_user_id,
@@ -351,9 +354,13 @@ async def organizations_approve(request: Request):
             membership_status="active",
             member_role="member",
             actor_user_id=ctx.user_id,
+            require_active_admin=protected,
         )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="Active tenant administrator required") from exc
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail="User not found") from exc
+        detail = "membership not found" if protected else "User not found"
+        raise HTTPException(status_code=404, detail=detail) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     refreshed = request_context_from_request(request)
@@ -370,6 +377,8 @@ async def organizations_remove(request: Request):
         authorization_class=authz_class,
         route_hint="POST /organizations/remove",
     )
+    if ctx.membership_status != "active" or ctx.member_role not in {"admin", "owner"}:
+        raise HTTPException(status_code=403, detail="Active tenant administrator required")
     try:
         body = await request.json()
     except Exception:
@@ -386,11 +395,12 @@ async def organizations_remove(request: Request):
             membership_status="revoked",
             member_role="member",
             actor_user_id=ctx.user_id,
+            require_active_admin=True,
         )
-    except KeyError as exc:
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="Active tenant administrator required") from exc
+    except (KeyError, ValueError) as exc:
         raise HTTPException(status_code=404, detail="User not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
     refreshed = request_context_from_request(request)
     return _organization_payload_for_context(refreshed)
 
@@ -422,14 +432,15 @@ async def organizations_member_role(request: Request):
         route_hint="POST /organizations/member-role",
     )
 
-    membership = get_user_membership_for_organization(
-        user_id=str(target_user_id),
-        organization_id=str(ctx.organization_id),
-    )
-    if not isinstance(membership, dict):
-        raise HTTPException(status_code=404, detail="membership not found")
+    from storage.project_continuity_fence import project_fence_enabled
 
-    previous_role = str(membership.get("member_role") or "")
+    if not project_fence_enabled():
+        membership = get_user_membership_for_organization(
+            user_id=str(target_user_id),
+            organization_id=str(ctx.organization_id),
+        )
+        if not isinstance(membership, dict):
+            raise HTTPException(status_code=404, detail="membership not found")
 
     try:
         update_membership_role(
@@ -438,8 +449,10 @@ async def organizations_member_role(request: Request):
             member_role=requested_role,
             actor_user_id=ctx.user_id,
         )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail="User not found") from exc
+        raise HTTPException(status_code=404, detail="membership not found") from exc
     except ValueError as exc:
         detail = str(exc)
         status_code = 404 if detail == "membership not found" else 400

@@ -22,7 +22,7 @@ from semantier.knowledge_feature_packs.relationship_extraction import (
 )
 
 
-SEMANTICA_COMMIT = "701aa6a755899b8b63ce38ee971827b3e2c092e7"
+SEMANTICA_COMMIT = "b183b8ad49d0d6019c108380dc824d1e5076090c"
 NATIVE_EXTRACTION_CONTRACT = "deterministic-native-extraction.v1"
 
 # W3 wrapper: Chinese-aware entity catalogue for the pinned reference-graph

@@ -205,7 +205,7 @@ class RuntimeDocumentEvaluationService:
             )
             return (
                 metadata.get("project", {}).get("version") == _SEMANTICA_VERSION
-                and SEMANTICA_COMMIT == "701aa6a755899b8b63ce38ee971827b3e2c092e7"
+                and SEMANTICA_COMMIT == "b183b8ad49d0d6019c108380dc824d1e5076090c"
                 and package_file.is_relative_to(root)
             )
         except (OSError, RuntimeError, ValueError, ImportError, KeyError, TypeError):
@@ -340,7 +340,7 @@ class RuntimeDocumentEvaluationService:
             dependency=RuntimeTemporalDependencyV2(
                 distribution="semantica",
                 package_metadata_version=_SEMANTICA_VERSION,
-                source_revision="701aa6a755899b8b63ce38ee971827b3e2c092e7",
+                source_revision=SEMANTICA_COMMIT,
             ),
         )
         return descriptor, profile

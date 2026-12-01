@@ -2,7 +2,7 @@
 name: tender-review-journey
 description: Use when a user wants to set up, continue, or use a Tender review journey from governed policy source through repeated tender-document inspection.
 author: Semantier Runtime
-version: 1.9.0
+version: 1.9.1
 category: governance
 triggers:
   - set up tender review
@@ -50,6 +50,15 @@ This skill is stateless. Never persist journey phase, blockers, artifact pins, o
 Do not infer organization/workspace authority from conversation. Use authenticated server context. Do not create or imply certification, admission, activation, A3 status, or legal conclusion from a journey phase.
 
 ## Journey behavior
+
+For an advisory next-step choice that depends on observed Boolean conditions,
+you may use `tender_journey_route_advisory` with explicit `ref`, `not`, `and`
+or `or` guards, a priority for each proposed `ASK`, `ESCALATE` or `CONTINUE`
+action, and each fact's value and source category. The tool reports UNKNOWN
+or a specific correction when the proposed conditions are incomplete. Its
+source labels are not verified provenance and its result is advisory; it does
+not authorize or execute a journey command. For actual journey actions, follow
+the server projection and authenticated command path below.
 
 1. Call `tender_journey_resolve` with `{}` on entry and after a new Chat session. The tool validates current actor/session authority, preserves a session selection, and otherwise selects a sole active or paused journey.
 2. For `CHOICE_REQUIRED`, ask the user to choose from the returned journeys, then call `tender_journey_resolve` with that `journey_id`. For `NO_JOURNEY`, use `tender_journey_action` with `action: create` and a stable `arguments.command_id` when the user wants to start review setup.

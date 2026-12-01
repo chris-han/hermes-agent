@@ -6,7 +6,7 @@ from contracts.canonical_source_ir import CanonicalSourceDocument,ParserTrace,So
 from plugins.document_extraction.parsers import ooxml,pymupdf_native
 DOCX="application/vnd.openxmlformats-officedocument.wordprocessingml.document";PDF="application/pdf"
 def _sha(d:bytes):return "sha256:"+hashlib.sha256(d).hexdigest()
-def adapt_source_bytes(data:bytes,*,source_identity_ref:str,media_type:str,adapter_version:str="semantier.canonical_source_ir.native.v1")->CanonicalSourceDocument:
+def adapt_source_bytes(data:bytes,*,source_identity_ref:str,media_type:str,adapter_version:str="semantier.canonical_source_ir.native.docx.v2")->CanonicalSourceDocument:
  if media_type not in {DOCX,PDF}:raise ValueError("UNSUPPORTED_SOURCE_MEDIA_TYPE")
  digest=_sha(data);blocks=[];maps=[];assets=[]
  parser=ooxml if media_type==DOCX else pymupdf_native
@@ -31,6 +31,14 @@ def adapt_source_bytes(data:bytes,*,source_identity_ref:str,media_type:str,adapt
      for c in row["cells"]:
       loc=SourceLocator(source_identity_ref=source_identity_ref,source_hash=digest,media_type=media_type,native_provider="ooxml",format="docx",package_part="word/document.xml",native_id=c["element_id"],ordinal_path=[bi,"table",t,"row",c["row"],"cell",c["column"]],native_metadata=c.get("structure") or {},table_id=f"t{t}",row_id=f"r{c['row']}",column_id=f"c{c['column']}")
       add(c["text"],"cell","cell",loc,parent=tbid,structure={"tableOrdinal":t,"rowOrdinal":c["row"],"columnOrdinal":c["column"],**(c.get("structure") or {})})
+  by_native={m.source_locators[0].native_id:m.block_ids[0] for m in maps}
+  positions=[]
+  for row in parsed["native_positions"]:
+   block=next((b for b in blocks if b.block_id==by_native.get(row['element_id'])),None)
+   valid=block is not None and isinstance(block.content,str) and block.content[row['start_offset']:row['end_offset']]==row['text']
+   positions.append(dict(position=row['position'],block_ref=block.block_id if valid else None,
+     start_offset=row['start_offset'],end_offset=row['end_offset'],empty=row['text']=='',blank=not row['text'].strip(),has_graphics=row['has_graphics']))
+  assets.append(dict(kind='docx_native_position_map',version='1',source_hash=digest,positions=positions))
   provider="ooxml";version="native"
  else:
   bypage={}
@@ -51,5 +59,5 @@ def adapt_source_bytes(data:bytes,*,source_identity_ref:str,media_type:str,adapt
   provider="pymupdf";version=parsed["parser"]["version"]
  if not blocks:raise ValueError("SOURCE_TEXT_UNAVAILABLE")
  return CanonicalSourceDocument(source_identity_ref=source_identity_ref,blocks=blocks,source_map=SourceMap(mappings=maps),assets=assets,parser_trace=ParserTrace(provider=provider,upstream_revision=None,upstream_package_version=version,semantier_patch_series_version=None,adapter_version=adapter_version,canonical_ir_version="canonical_source_ir.v1",warnings=[]))
-def adapt_docx_bytes(data:bytes,*,source_identity_ref:str,media_type:str=DOCX,adapter_version:str="semantier.canonical_source_ir.native.v1",**_:Any):return adapt_source_bytes(data,source_identity_ref=source_identity_ref,media_type=media_type,adapter_version=adapter_version)
+def adapt_docx_bytes(data:bytes,*,source_identity_ref:str,media_type:str=DOCX,adapter_version:str="semantier.canonical_source_ir.native.docx.v2",**_:Any):return adapt_source_bytes(data,source_identity_ref=source_identity_ref,media_type=media_type,adapter_version=adapter_version)
 def adapt_pdf_bytes(data:bytes,*,source_identity_ref:str,media_type:str=PDF,adapter_version:str="semantier.canonical_source_ir.native.pdf.v2"):return adapt_source_bytes(data,source_identity_ref=source_identity_ref,media_type=media_type,adapter_version=adapter_version)

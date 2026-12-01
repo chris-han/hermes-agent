@@ -329,6 +329,19 @@ async def _forward_embedded_request(request: Request, upstream_path: str) -> Res
     )
 
 
+def _chat_system_message_parts(text: str, limit: int = 65536) -> list[str]:
+    """Preserve long line-oriented context across Hermes' per-message text limit."""
+    parts = []
+    while len(text) > limit:
+        split = text.rfind("\n", 0, limit + 1)
+        if split < 0:
+            raise ValueError("CHAT_SYSTEM_CONTEXT_LINE_TOO_LONG")
+        parts.append(text[:split])
+        text = text[split + 1:]
+    parts.append(text)
+    return parts
+
+
 @isolated_chat_turn
 async def _post_embedded_chat_completion(
     *,
@@ -341,6 +354,8 @@ async def _post_embedded_chat_completion(
     user_id: str | None = None,
     workspace_id: str | None = None,
     request_metadata: dict[str, str] | None = None,
+    source_context: str | None = None,
+    source_image_parts: list[dict[str, Any]] | None = None,
     _execution_service=None,
 ) -> tuple[dict[str, Any], str]:
     service = _execution_service or get_embedded_hermes_api_service()
@@ -383,8 +398,18 @@ async def _post_embedded_chat_completion(
         headers[_SEMANTIER_SANDBOX_KEY_HEADER] = sandbox_key_for_request(scope)
     messages: list[dict[str, Any]] = []
     if system_message:
-        messages.append({"role": "system", "content": system_message})
-    messages.append({"role": "user", "content": message})
+        messages.extend({"role": "system", "content": part} for part in _chat_system_message_parts(system_message))
+    if source_context and not source_image_parts:
+        try:
+            messages.extend({"role": "user", "content": part} for part in _chat_system_message_parts(source_context))
+        except ValueError as exc:
+            raise HTTPException(status_code=413, detail="source context line too long") from exc
+    content: Any = message
+    if source_image_parts:
+        # Session continuation loads history from the native store; source context
+        # must be in this final current turn, alongside its original images.
+        content = [{'type':'text', 'text':message + '\n\n' + (source_context or '')}, *source_image_parts]
+    messages.append({"role": "user", "content": content})
     payload: dict[str, Any] = {
         "messages": messages,
         "stream": False,
@@ -474,7 +499,7 @@ async def _post_tender_runtime_expert_completion(
     return await _TENDER_RUNTIME_EXPERT_BRIDGE.run(request, invoke)
 
 
-@isolated_chat_turn
+@isolated_chat_turn(stream=True)
 async def _stream_embedded_chat_completion(
     *,
     session_id: str,

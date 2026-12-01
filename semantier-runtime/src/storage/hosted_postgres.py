@@ -5,6 +5,8 @@ emulate a SQLite connection. Missing mappings/schemas are hard failures.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import os
 from pathlib import Path
@@ -45,7 +47,9 @@ def enabled() -> bool:
 
 
 def database_url() -> str:
-    value = os.environ.get('SEMANTIER_DATABASE_URL', '')
+    from agents.task_process_boundary import runtime_database_credential
+
+    value = runtime_database_credential('SEMANTIER_DATABASE_URL', '')
     if not value:
         raise HostedStorageUnavailable('hosted PostgreSQL database URL is required')
     return value
@@ -100,9 +104,34 @@ def mapped_store(owner: str, path: str | Path) -> dict[str, Any]:
     return entry
 
 
+_meeting_store_connection = ContextVar("meeting_result_reads", default=None)
+
+
+@contextmanager
+def scoped_meeting_store_connection(path, connect):
+    """Bind the Meeting domain to its authorized connection for the current operation."""
+    token = _meeting_store_connection.set((Path(path).resolve(), connect))
+    try:
+        yield
+    finally:
+        _meeting_store_connection.reset(token)
+
+
 def connect_authority(owner: str, path: str | Path, *, autocommit: bool = False):
     if not enabled():
         raise HostedStorageUnavailable('PostgreSQL authority requested in local mode')
+    selected = _meeting_store_connection.get()
+    if selected is not None and owner == "execution":
+        expected_path, connect = selected
+        if Path(path).resolve() != expected_path:
+            raise HostedStorageUnavailable("Meeting store scope changed")
+        return connect(autocommit=autocommit)
+    if owner == "execution":
+        from agents.corework_execution import connect_if_selected
+
+        scoped = connect_if_selected(Path(path).resolve(), autocommit=autocommit)
+        if scoped is not None:
+            return scoped
     schema = mapped_store(owner, path)['schema']
     import psycopg
     try:

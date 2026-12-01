@@ -283,7 +283,28 @@ class ContinuationAdmissionStore:
             ).fetchone()
             return self._row_to_record(row) if row else None
 
-    def mark_dispatched(self, *, continuation_id: str) -> ContinuationRecord:
+    def mark_dispatched(self, *, continuation_id: str, connection=None, expected=None) -> ContinuationRecord:
+        if connection is not None:
+            if expected is None or expected.continuation_id != continuation_id:
+                raise ValueError("exact continuation required for joined dispatch update")
+            if (not hosted.is_postgres(connection) or not hosted.in_transaction(connection)
+                    or connection.execute("SELECT current_schema()").fetchone()[0]
+                    != hosted.mapped_store("execution", self.db_path)["schema"]):
+                raise ValueError("joined dispatch authority namespace mismatch")
+            row = connection.execute("""
+                SELECT * FROM semantier_internal_continuations WHERE continuation_id=%s FOR UPDATE
+            """, (continuation_id,)).fetchone()
+            if row is None or self._row_to_record(row) != expected:
+                raise ContinuationIdentityConflict("continuation changed before dispatch update")
+            row = connection.execute("""
+                UPDATE semantier_internal_continuations SET state='DISPATCHED', rejection_reason=NULL
+                WHERE continuation_id=%s AND state='PENDING' RETURNING *
+            """, (continuation_id,)).fetchone()
+            if row is None:
+                if expected.state != DISPATCHED:
+                    raise ContinuationIdentityConflict("continuation is not pending")
+                return expected
+            return self._row_to_record(row)
         with self._connect() as conn:
             conn.execute(
                 hosted.sql_query("""
@@ -325,6 +346,23 @@ class ContinuationAdmissionStore:
             raise KeyError(continuation_id)
         return record
 
+    def pending_scoped_meeting_ids(self, *, after="", limit=32):
+        """Page over persisted API Meeting admissions for scoped cold recovery."""
+        if not hosted.enabled():
+            raise PermissionError("hosted scoped Meeting recovery required")
+        with self._connect() as conn:
+            return [row[0] for row in conn.execute("""
+                SELECT a.continuation_id
+                FROM semantier_internal_continuations a
+                JOIN meeting_time_negotiations c ON c.negotiation_id=a.workflow_id
+                WHERE a.state='PENDING' AND a.continuation_id>%s
+                    AND a.workspace_id=c.workspace_id
+                    AND c.actor_origin_json::jsonb->>'schema_version'='meeting_api_actor_origin.v2'
+                    AND a.payload_json::jsonb->>'kind'='AGENT_CONTINUE'
+                    AND a.payload_json::jsonb ? 'api_actor_origin_hash'
+                ORDER BY a.continuation_id LIMIT %s
+            """, (after, limit)).fetchall()]
+
     def pending(self) -> list[ContinuationRecord]:
         with self._connect() as conn:
             rows = conn.execute(
@@ -353,6 +391,10 @@ class HermesGatewayInternalContinuationProvider:
             self._recent.popitem(last=False)
 
     async def dispatch(self, record: ContinuationRecord) -> str:
+        from agents.sessiondb_dev_selector import development_postgres_sessiondb
+
+        if development_postgres_sessiondb():
+            return UNAVAILABLE
         runner = self.runner
         if not getattr(runner, "_running", False) or getattr(
             runner, "_draining", False

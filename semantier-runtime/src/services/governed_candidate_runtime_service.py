@@ -59,6 +59,7 @@ class GovernedCandidateRuntimeService:
             or candidate.assessment.disposition != "ACCEPTED_FOR_SUCCESSOR_INPUT"
         ):
             raise ValueError("CANDIDATE_NOT_ACCEPTED_FOR_SUCCESSOR")
+        self._candidates.require_workflow_qualification(candidate)
         if len(candidate.successor_inputs) != 1:
             raise ValueError("ACCEPTED_CANDIDATE_REQUIRES_EXACT_SUCCESSOR_INPUT")
         return candidate
@@ -302,6 +303,7 @@ class GovernedCandidateRuntimeService:
         expected_route = CandidateAdmissionRoutingService().route(
             candidate=candidate,
             classification=admission_route.classification,
+            candidate_service=self._candidates,
         )
         if expected_route != admission_route:
             raise ValueError("RUNTIME_ADMISSION_ROUTE_INVALID")

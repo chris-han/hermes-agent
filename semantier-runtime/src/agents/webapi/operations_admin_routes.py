@@ -18,8 +18,9 @@ async def reserve_operations_login(request: Request):
     except ValueError:
         return
     from agents.operations_admin import OPS_LOGIN
-    if isinstance(body, dict) and str(body.get("login") or "").strip().lower() == OPS_LOGIN:
-        raise HTTPException(400, "Reserved operations login")
+    from agents.model_platform_admin import MODEL_ADMIN_LOGIN
+    if isinstance(body, dict) and str(body.get("login") or "").strip().lower() in {OPS_LOGIN, MODEL_ADMIN_LOGIN}:
+        raise HTTPException(400, "Reserved platform administrator login")
 
 
 @router.get("/api/admin/operations")

@@ -55,6 +55,9 @@ def migrate_eos(dsn: str, schema: str, *, app_role: str | None = None) -> None:
             role = sql.Identifier(app_role)
             conn.execute(sql.SQL('GRANT USAGE ON SCHEMA {} TO {}').format(sql.Identifier(schema), role))
             conn.execute(sql.SQL('GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA {} TO {}').format(sql.Identifier(schema), role))
+            conn.execute(sql.SQL(
+                'REVOKE UPDATE,DELETE ON knowledge_builder_version_ir_publications FROM {}'
+            ).format(role))
             conn.execute(sql.SQL('GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA {} TO {}').format(sql.Identifier(schema), role))
             conn.execute(sql.SQL('REVOKE INSERT,UPDATE,DELETE ON semantier_schema_versions,eos_sqlite_imports,eos_postgres_schema_contract,benchmark_read_model_schema_metadata FROM {}').format(role))
 

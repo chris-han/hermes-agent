@@ -10,6 +10,7 @@ from decimal import Decimal, localcontext
 from functools import wraps
 from pathlib import Path
 import re
+import hashlib
 import json
 from uuid import uuid4
 
@@ -19,6 +20,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from billing.native_evidence import final_native_observation
+from contracts.billing import DASHSCOPE_REPORTING_TOTALS_V4_MODELS
 from billing.rating import FxQuote, PriceVersion, normalize_usage, rate_usage, standard_usd_rates, effective_usd_per_million, resolve_price
 from contracts.billing import BillingError, currency_code, decimal_amount
 
@@ -41,13 +43,19 @@ def _exact_money(method):
     return invoke
 
 
-BILLING_SCHEMA_VERSION = 13
+def _cache_binding(attribution):
+    keys=('config_fingerprint','deployment_revision','capability_revision','customer_price_version','supplier_price_version','fx_version','provider','model_version')
+    return hashlib.sha256(json.dumps({key:attribution.get(key) for key in keys},sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
+
+BILLING_SCHEMA_VERSION = 17
 
 
 class BillingStore:
-    def __init__(self, dsn: str, schema: str = 'semantier_billing'):
+    def __init__(self, dsn: str, schema: str = 'semantier_billing', *, restricted_publication_reads=False):
         if not re.fullmatch(r'[a-z][a-z0-9_]{0,62}',schema): raise ValueError('invalid billing schema')
         self.dsn,self.schema=dsn,schema
+        self.restricted_publication_reads = restricted_publication_reads
 
     @asynccontextmanager
     async def connection(self):
@@ -62,7 +70,7 @@ class BillingStore:
             await conn.execute(sql.SQL('CREATE SCHEMA IF NOT EXISTS {}').format(sql.Identifier(self.schema)))
             await conn.execute(sql.SQL('SET LOCAL search_path TO {}, pg_catalog').format(sql.Identifier(self.schema)))
             await conn.execute(Path(__file__).with_name('schema.sql').read_text())
-            for table in ('invocation_reexecutions','raw_observations','usage_observations','prices','fx_quotes','ledger_transactions','ledger_entries','reconciliation_items','organization_customer_prices','platform_model_price_publications','financial_policy_events','commerce_quotes','commerce_payment_events','commerce_subscriptions','commerce_enterprise_offers'):
+            for table in ('response_cache_hits','response_cache_entries','invocation_reexecutions','raw_observations','usage_observations','prices','fx_quotes','ledger_transactions','ledger_entries','reconciliation_items','organization_customer_prices','platform_model_price_publications','platform_offer_configurations','financial_policy_events','commerce_quotes','commerce_payment_events','commerce_subscriptions','commerce_enterprise_offers'):
                 await conn.execute(sql.SQL('DROP TRIGGER IF EXISTS immutable ON {}').format(sql.Identifier(table)))
                 await conn.execute(sql.SQL('CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON {} FOR EACH ROW EXECUTE FUNCTION reject_financial_mutation()').format(sql.Identifier(table)))
             await conn.execute('DROP TRIGGER IF EXISTS balanced ON ledger_entries')
@@ -89,8 +97,16 @@ class BillingStore:
             raise ValueError('nonempty bounded invocation references required')
         attribution=attribution or {}
         pins=(attribution.get('normalizer_version'),attribution.get('inclusion_rules_version'))
-        if pins != (None,None) and (pins != ('native-usage.v2','provider-inclusion.v2') or attribution.get('provider')!='dashscope'):
+        if (pins != (None,None) or attribution.get('provider')=='openai') and (attribution.get('provider'),*pins) not in {
+                ('dashscope','native-usage.v2','provider-inclusion.v2'),
+                ('dashscope','native-usage.v4','provider-inclusion.v4'),
+                ('openai','native-usage.v3','provider-inclusion.v3'),
+                ('openai','native-usage.v5','provider-inclusion.v5')}:
             raise BillingError('unsupported_normalization_pair')
+        if pins[0]=='native-usage.v4' and attribution.get('provider_model_id') not in DASHSCOPE_REPORTING_TOTALS_V4_MODELS:
+            raise BillingError('unsupported_model_normalization_binding')
+        if pins[0] == 'native-usage.v5' and attribution.get('provider_model_id') != 'openai/gpt-6.2-sol':
+            raise BillingError('unsupported_model_normalization_binding')
         if currency=='CNY':
             from billing.commerce import configured
             commerce=configured(self)
@@ -104,6 +120,8 @@ class BillingStore:
             return await self._admit_locked(conn,organization_id,account_id,operation,idempotency_key,request_hash,deployment_id,funding,currency,cap,attribution)
 
     async def _admit_locked(self,conn,organization_id,account_id,operation,idempotency_key,request_hash,deployment_id,funding,currency,cap,attribution,*,inherit_task=False,inherited_task=None):
+        from billing.offer_catalog import check_admission
+        await check_admission(self,conn,attribution,currency)
         a=await self._account(conn,organization_id,account_id,currency)
         await self._expire_grants(conn,organization_id,account_id,currency)
         a=await self._account(conn,organization_id,account_id,currency)
@@ -114,9 +132,11 @@ class BillingStore:
         # shared Semantier diagnostic ceiling. Customer admissions retain it.
         native_diagnostic = (operation == 'operator.diagnostic' and funding == 'CUSTOMER_CLOUD'
                              and attribution.get('purpose') == 'operator_diagnostic')
+        # A credit-funded default budget can exhaust alongside the wallet.
+        # Report the actionable top-up reason before a secondary budget denial.
+        if funding=='SEMANTIER_CREDITS' and a['wallet']-a['held']<cap: raise BillingError('credits_exhausted')
         if not native_diagnostic and a['budget_spent']+a['held']+cap>a['budget_limit']:
             raise BillingError('budget_exceeded')
-        if funding=='SEMANTIER_CREDITS' and a['wallet']-a['held']<cap: raise BillingError('credits_exhausted')
         task_id=inherited_task if inherit_task else attribution.get('parent_run_id') or attribution.get('run_id')
         task=None
         if task_id:
@@ -131,7 +151,11 @@ class BillingStore:
             attribution['allocation']={'status':'ASSIGNED' if task_policy['allocation_target'] else 'UNALLOCATED','target_ref':task_policy['allocation_target'],'basis':'customer_charge','policy_event_id':task_policy['policy_event_id']}
             attribution['task_policy_event_id']=task_policy['policy_event_id']
         if attribution.get('provider') in ('dashscope','alibaba'):
-            attribution['usage_normalization_policy'] = 'dashscope-openai-details.v2'
+            attribution['usage_normalization_policy'] = ('dashscope-reporting-totals.v4'
+                if attribution.get('normalizer_version')=='native-usage.v4' else 'dashscope-openai-details.v2')
+        elif attribution.get('provider')=='openai':
+            attribution['usage_normalization_policy'] = ('openai-chat-details.v5'
+                if attribution.get('normalizer_version') == 'native-usage.v5' else 'openai-chat-details.v3')
         invocation_id,attempt_id=uuid4().hex,uuid4().hex
         await conn.execute('UPDATE accounts SET held=held+%s WHERE organization_id=%s AND account_id=%s AND currency=%s',(cap,organization_id,account_id,currency))
         if task:
@@ -225,6 +249,76 @@ class BillingStore:
             if i['hold_active']:
                 await conn.execute("UPDATE invocations SET execution_state='POSSIBLY_EXECUTED',settlement_state='PENDING_RECONCILIATION',updated_at=now() WHERE invocation_id=%s",(invocation_id,))
 
+    async def retain_cache_candidate(self,organization_id,invocation_id,response,*,policy_version,ttl_seconds):
+        """Retain a bounded completed response for a future scoped cache decision.
+
+        This does not enable caching or release a subsequent invocation's hold.
+        Callers must supply the actual complete response from the execution owner.
+        """
+        if not isinstance(response,bytes) or not 1<=len(response)<=1048576:
+            raise ValueError('bounded response bytes required')
+        try:
+            parsed=json.loads(response)
+            if not isinstance(parsed,dict):raise ValueError()
+        except (ValueError,UnicodeDecodeError):raise ValueError('valid JSON response object required') from None
+        if not isinstance(policy_version,str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,80}',policy_version):
+            raise ValueError('bounded cache policy version required')
+        if type(ttl_seconds) is not int or not 1<=ttl_seconds<=3600:
+            raise ValueError('bounded cache lifetime required')
+        digest=hashlib.sha256(response).hexdigest()
+        async with self.connection() as conn:
+            i=await self._invocation(conn,organization_id,invocation_id,lock=True)
+            attribution=i['attribution'];actor=attribution.get('actor_user_id');workspace=attribution.get('workspace_id');fingerprint=attribution.get('config_fingerprint')
+            if (i['execution_state']!='FINISHED' or i['hold_active'] or i['usage_state']!='PROVIDER_REPORTED'
+                or i['settlement_state'] not in {'SETTLED','NOT_APPLICABLE'} or not all(isinstance(x,str) and x for x in (actor,workspace,fingerprint))):
+                raise BillingError('cache_source_ineligible')
+            existing=await self._one(conn,'SELECT response_sha256,policy_version FROM response_cache_entries WHERE source_invocation_id=%s',(invocation_id,),required=False)
+            if existing:
+                if existing['response_sha256']!=digest or existing['policy_version']!=policy_version:raise BillingError('cache_source_conflict')
+                return {'source_invocation_id':invocation_id,'response_sha256':digest,'created':False}
+            await conn.execute('''INSERT INTO response_cache_entries
+                (source_invocation_id,organization_id,account_id,actor_user_id,workspace_id,deployment_id,config_fingerprint,request_hash,policy_version,response_bytes,response_sha256,expires_at)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now()+(%s * interval '1 second'))''',
+                (invocation_id,organization_id,i['account_id'],actor,workspace,i['deployment_id'],_cache_binding(attribution),i['request_hash'],policy_version,response,digest,ttl_seconds))
+            return {'source_invocation_id':invocation_id,'response_sha256':digest,'created':True}
+
+    async def complete_from_response_cache(self,organization_id,invocation_id,*,policy_version):
+        """Atomically bind a same-scope cached response and release an unsent hold."""
+        if not isinstance(policy_version,str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,80}',policy_version):
+            raise ValueError('bounded cache policy version required')
+        async with self.connection() as conn:
+            initial=await self._invocation(conn,organization_id,invocation_id)
+            await self._account(conn,organization_id,initial['account_id'],initial['currency'])
+            i=await self._invocation(conn,organization_id,invocation_id,lock=True)
+            prior=await self._one(conn,'''SELECT h.policy_version,h.response_sha256,e.response_bytes,h.source_invocation_id
+                FROM response_cache_hits h JOIN response_cache_entries e USING(source_invocation_id)
+                WHERE h.invocation_id=%s''',(invocation_id,),required=False)
+            if prior:
+                if prior['policy_version']!=policy_version:raise BillingError('cache_policy_conflict')
+                if hashlib.sha256(prior['response_bytes']).hexdigest()!=prior['response_sha256']:raise BillingError('cache_integrity_error')
+                return {'response':bytes(prior['response_bytes']),'source_invocation_id':prior['source_invocation_id'],'created':False}
+            attribution=i['attribution'];actor=attribution.get('actor_user_id');workspace=attribution.get('workspace_id');fingerprint=attribution.get('config_fingerprint')
+            if not all(isinstance(x,str) and x for x in (actor,workspace,fingerprint)):return None
+            attempts=await (await conn.execute('SELECT attempt_id,native_send_claimed_at FROM attempts WHERE invocation_id=%s FOR UPDATE',(invocation_id,))).fetchall()
+            observed=await self._one(conn,'SELECT EXISTS(SELECT 1 FROM raw_observations r JOIN attempts a USING(attempt_id) WHERE a.invocation_id=%s) AS observed',(invocation_id,))
+            if i['execution_state']!='ADMITTED' or not attempts or any(a['native_send_claimed_at'] is not None for a in attempts) or observed['observed']:
+                raise BillingError('possibly_executed','cannot serve cache after dispatch')
+            candidate=await self._one(conn,'''SELECT e.* FROM response_cache_entries e JOIN invocations source ON source.invocation_id=e.source_invocation_id
+                WHERE e.organization_id=%s AND e.account_id=%s AND e.actor_user_id=%s AND e.workspace_id=%s
+                  AND e.deployment_id=%s AND e.config_fingerprint=%s AND e.request_hash=%s AND e.policy_version=%s
+                  AND e.expires_at>now() AND source.execution_state='FINISHED' AND NOT source.hold_active
+                  AND source.usage_state='PROVIDER_REPORTED' AND source.settlement_state IN ('SETTLED','NOT_APPLICABLE')
+                ORDER BY e.created_at DESC LIMIT 1 FOR SHARE OF source''',(organization_id,i['account_id'],actor,workspace,i['deployment_id'],_cache_binding(attribution),i['request_hash'],policy_version),required=False)
+            if candidate is None:return None
+            response=bytes(candidate['response_bytes'])
+            if hashlib.sha256(response).hexdigest()!=candidate['response_sha256']:raise BillingError('cache_integrity_error')
+            await conn.execute('INSERT INTO response_cache_hits(invocation_id,source_invocation_id,response_sha256,policy_version) VALUES(%s,%s,%s,%s)',(invocation_id,candidate['source_invocation_id'],candidate['response_sha256'],policy_version))
+            await self._release_task_tokens(conn,invocation_id)
+            await self._close_hold(conn,i,Decimal(0))
+            await conn.execute("UPDATE invocations SET execution_state='FINISHED',settlement_state='NOT_APPLICABLE',customer_debit=0,attribution=attribution || %s,updated_at=now() WHERE invocation_id=%s",(Jsonb({'response_cache':{'status':'HIT','policy_version':policy_version,'source_invocation_id':candidate['source_invocation_id'],'response_sha256':candidate['response_sha256']}}),invocation_id))
+            await conn.execute("UPDATE attempts SET outbound_intent='DEFINITELY_UNSENT' WHERE invocation_id=%s",(invocation_id,))
+            return {'response':response,'source_invocation_id':candidate['source_invocation_id'],'created':True}
+
     async def fail_before_send(self,organization_id,invocation_id):
         # Lock account first, same order as admission and settlement.
         async with self.connection() as conn:
@@ -299,7 +393,8 @@ class BillingStore:
         if completion_state not in ('FINAL','PARTIAL','MISSING') or not event_id or not provider or not provenance:
             raise ValueError('native provenance and completion state required')
         async with self.connection() as conn:
-            await self._one(conn,'SELECT attempt_id FROM attempts WHERE attempt_id=%s',(attempt_id,))
+            initial=await self._one(conn,'SELECT i.* FROM invocations i JOIN attempts a USING(invocation_id) WHERE a.attempt_id=%s',(attempt_id,))
+            await self._account(conn,initial['organization_id'],initial['account_id'],initial['currency'])
             values=(attempt_id,event_id,provider,Jsonb(raw_usage),Jsonb(provenance),physical_send_count,completion_state)
             row=await self._one(conn,'INSERT INTO raw_observations(attempt_id,event_id,provider,raw_usage,provenance,physical_send_count,completion_state) VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING *',values,required=False)
             if row is None:
@@ -349,6 +444,8 @@ class BillingStore:
             return _wire(old)
 
     async def put_price(self,price:PriceVersion,kind='customer'):
+        if price.supplier_time_band is not None and kind != 'supplier':
+            raise ValueError('supplier time band cannot publish a customer tariff')
         async with self.connection() as conn:
             old=await self._one(conn,'INSERT INTO prices(version_id,kind,payload) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING payload',(price.version_id,kind,Jsonb(price.to_dict())),required=False)
             if old is None:
@@ -361,46 +458,67 @@ class BillingStore:
         if not isinstance(actor_user_id,str) or not actor_user_id or not isinstance(version_id,str) or not version_id:
             raise ValueError('explicit operator and price version required')
         async with self.connection() as conn:
-            await conn.execute('SELECT pg_advisory_xact_lock(hashtext(%s))',('platform-price:'+model_id,))
-            row=await self._one(conn,
-                "SELECT payload FROM prices WHERE version_id=%s AND kind='customer'",
-                (version_id,),required=False)
-            if row is None:raise BillingError('customer_price_not_found')
-            price=PriceVersion(**row['payload'])
-            qualify_publication(model_id,price)
-            scoped=await self._one(conn,
-                "SELECT 1 FROM organization_customer_prices WHERE version_id=%s AND kind='customer' LIMIT 1",
-                (version_id,),required=False)
-            if scoped is not None:raise BillingError('tenant_specific_price_cannot_be_published_platform_wide')
-            current=await self._one(conn,
-                "SELECT publication_revision,customer_price_version FROM platform_model_price_publications WHERE model_id=%s ORDER BY publication_revision DESC LIMIT 1",
-                (model_id,),required=False)
-            if current and current['customer_price_version']==version_id:
-                return {'model_id':model_id,'customer_price_version':version_id,
-                        'publication_revision':current['publication_revision'],'changed':False}
-            revision=1 if not current else current['publication_revision']+1
-            await conn.execute('''INSERT INTO platform_model_price_publications
-                (model_id,publication_revision,customer_price_version,published_by)
-                VALUES (%s,%s,%s,%s)''',(model_id,revision,version_id,actor_user_id))
-            # This remains the same PostgreSQL transaction as publication.
-            # Existing funded customers need no second payment or signup.
-            from billing.platform_pricing import wake_credited_personal_accounts
-            requeued=await wake_credited_personal_accounts(conn,model_id,billing_schema=self.schema)
+            return await self._publish_platform_model_price(conn,model_id,version_id,actor_user_id)
+
+    async def _publish_platform_model_price(self,conn,model_id,version_id,actor_user_id):
+        """Same-transaction seam for atomic offer + immutable retail publication."""
+        from billing.platform_pricing import qualify_publication
+        await conn.execute('SELECT pg_advisory_xact_lock(hashtext(%s))',('platform-price:'+model_id,))
+        row=await self._one(conn,
+            "SELECT payload FROM prices WHERE version_id=%s AND kind='customer'",
+            (version_id,),required=False)
+        if row is None:raise BillingError('customer_price_not_found')
+        price=PriceVersion(**row['payload'])
+        qualify_publication(model_id,price)
+        scoped=await self._one(conn,
+            "SELECT 1 FROM organization_customer_prices WHERE version_id=%s AND kind='customer' LIMIT 1",
+            (version_id,),required=False)
+        if scoped is not None:raise BillingError('tenant_specific_price_cannot_be_published_platform_wide')
+        current=await self._one(conn,
+            "SELECT publication_revision,customer_price_version FROM platform_model_price_publications WHERE model_id=%s ORDER BY publication_revision DESC LIMIT 1",
+            (model_id,),required=False)
+        if current and current['customer_price_version']==version_id:
             return {'model_id':model_id,'customer_price_version':version_id,
-                    'publication_revision':revision,'changed':True,'requeued_funded_accounts':requeued}
+                    'publication_revision':current['publication_revision'],'changed':False}
+        revision=1 if not current else current['publication_revision']+1
+        await conn.execute('''INSERT INTO platform_model_price_publications
+            (model_id,publication_revision,customer_price_version,published_by)
+            VALUES (%s,%s,%s,%s)''',(model_id,revision,version_id,actor_user_id))
+        # This remains the same PostgreSQL transaction as publication.
+        # Existing funded customers need no second payment or signup.
+        from billing.platform_pricing import wake_credited_personal_accounts
+        requeued=await wake_credited_personal_accounts(conn,model_id,billing_schema=self.schema)
+        return {'model_id':model_id,'customer_price_version':version_id,
+                'publication_revision':revision,'changed':True,'requeued_funded_accounts':requeued}
 
     async def published_model_prices(self):
         """Read-only customer retail rates for public Pricing and funded onboarding."""
         from billing.platform_pricing import list_published_prices
         async with self.connection() as conn:
+            from billing.offer_catalog import read_configuration,customer_metadata
+            if self.restricted_publication_reads:
+                row = await self._one(
+                    conn, 'SELECT revision,payload FROM identity_published_offers ORDER BY revision DESC LIMIT 1',
+                    required=False,
+                )
+                config = {'revision': row['revision'], **row['payload']} if row else None
+            else:
+                config = await read_configuration(self, published=True, connection=conn)
+            rows=[]
+            for row in await list_published_prices(conn, restricted=self.restricted_publication_reads):
+                item=customer_metadata(config,row['model_id'])
+                if item is not None and (item['offer_state']!='PUBLISHED' or item['customer_price_version']!=row['customer_price_version']):continue
+                rows.append({**row,**(item or {})})
             return {'schema_version':'semantier.model-prices.v1','currency':'CNY',
-                    'data':await list_published_prices(conn)}
+                    'catalog_revision':config['revision'] if config else None,'data':rows}
 
-    async def get_price(self,version_id,kind='customer'):
-        async with self.connection() as conn:
-            row=await self._one(conn,'SELECT payload FROM prices WHERE version_id=%s AND kind=%s',(version_id,kind),required=False)
-            if row is None: raise BillingError('price_unavailable')
-            return PriceVersion(**row['payload'])
+    async def get_price(self,version_id,kind='customer',*,connection=None):
+        if connection is None:
+            async with self.connection() as conn:
+                return await self.get_price(version_id,kind,connection=conn)
+        row=await self._one(connection,'SELECT payload FROM prices WHERE version_id=%s AND kind=%s',(version_id,kind),required=False)
+        if row is None: raise BillingError('price_unavailable')
+        return PriceVersion(**row['payload'])
 
     async def put_supplier_catalog(self, catalog):
         """Explicit operator ingestion into the existing immutable supplier owner."""
@@ -454,9 +572,9 @@ class BillingStore:
     @_exact_money
     async def meter(self,organization_id,attempt_id,event_id,provider,raw_usage,customer_price_version,supplier_price_version=None,fx_version=None):
         async with self.connection() as conn:
-            i=await self._one(conn,'SELECT i.*,a.dispatched_at FROM invocations i JOIN attempts a USING(invocation_id) WHERE i.organization_id=%s AND a.attempt_id=%s',(organization_id,attempt_id))
+            i=await self._one(conn,'SELECT i.*,a.dispatched_at,a.native_send_claimed_at FROM invocations i JOIN attempts a USING(invocation_id) WHERE i.organization_id=%s AND a.attempt_id=%s',(organization_id,attempt_id))
         policy = i['attribution'].get('usage_normalization_policy')
-        if policy not in (None, 'dashscope-openai-details.v2'):
+        if policy not in (None, 'dashscope-openai-details.v2','dashscope-reporting-totals.v4','openai-chat-details.v3','openai-chat-details.v5'):
             raise BillingError('unsupported_normalization_policy')
         versions = ({'normalizer_version':'native-usage.v2',
                      'inclusion_rules_version':'provider-inclusion.v2'}
@@ -464,9 +582,22 @@ class BillingStore:
                        provider in ('dashscope','alibaba') and
                        'completion_tokens_details' in raw_usage else {})
         pins=(i['attribution'].get('normalizer_version'),i['attribution'].get('inclusion_rules_version'))
+        if policy=='dashscope-reporting-totals.v4' and (provider,*pins)!=('dashscope','native-usage.v4','provider-inclusion.v4'):
+            raise BillingError('invalid_native_normalization_binding')
+        if provider=='openai' or policy in ('openai-chat-details.v3','openai-chat-details.v5'):
+            if (provider,policy,*pins) not in {
+                ('openai','openai-chat-details.v3','native-usage.v3','provider-inclusion.v3'),
+                ('openai','openai-chat-details.v5','native-usage.v5','provider-inclusion.v5'),
+            }:
+                raise BillingError('invalid_native_normalization_binding')
         if pins != (None,None):
             versions={'normalizer_version':pins[0],'inclusion_rules_version':pins[1]}
         normalized=normalize_usage(provider,raw_usage,**versions)
+        return await self._rate_observation(i, organization_id, attempt_id, event_id, provider, raw_usage,
+                                            normalized, customer_price_version, supplier_price_version, fx_version)
+
+    async def _rate_observation(self, i, organization_id, attempt_id, event_id, provider, raw_usage,
+                                normalized, customer_price_version, supplier_price_version, fx_version):
         price=await self.get_price(customer_price_version) if customer_price_version else None
         at=_wire(i['dispatched_at'] or i['created_at'])
         if price is not None and normalized.input_total is not None: resolve_price([price],normalized.input_total,at=at)
@@ -479,7 +610,17 @@ class BillingStore:
         if supplier_price_version and normalized.completeness=='PROVIDER_REPORTED':
             supplier_price=await self.get_price(supplier_price_version,'supplier')
             resolve_price([supplier_price],normalized.input_total,at=at)
-            supplier_native=rate_usage(normalized,supplier_price)
+            interval = {}
+            if supplier_price.supplier_time_band is not None:
+                from billing.native_evidence import supplier_rating_interval
+
+                if (i['attribution'].get('supplier_price_version') != supplier_price_version
+                        or i['attribution'].get('provider_model_id') != 'dashscope/'+supplier_price.model):
+                    raise ValueError('scheduled supplier price is not bound to this physical invocation')
+                observations = await self.read_raw_observations(organization_id, attempt_id)
+                interval = supplier_rating_interval(observations, provider, raw_usage,
+                                                    _wire(i['native_send_claimed_at']))
+            supplier_native=rate_usage(normalized,supplier_price,**interval)
             supplier_currency=supplier_price.currency
             if supplier_price.currency!=i['currency']:
                 if not fx_version: raise BillingError('fx_unavailable')
@@ -529,6 +670,39 @@ class BillingStore:
             await conn.execute('INSERT INTO outbox(id,invocation_id,payload) VALUES(%s,%s,%s)',(uuid4().hex,invocation_id,Jsonb({'kind':'usage_settled','invocation_id':invocation_id,'settlement_id':settlement_id,'organization_id':organization_id})))
             await self._enqueue_account_sync(conn,organization_id,i['account_id'],i['currency'],'settlement_eligibility')
             return _wire(await self._invocation(conn,organization_id,invocation_id))
+
+    async def reconcile_openai_cache_writes(self, organization_id, invocation_id, *, event_id, usage_hash):
+        """Append a versioned correction from a retained final Sol receipt."""
+        from contracts.model_gateway import canonical_hash
+
+        async with self.connection() as conn:
+            i = await self._invocation(conn, organization_id, invocation_id)
+            attempt = await self._one(conn, 'SELECT dispatched_at,native_send_claimed_at FROM attempts WHERE attempt_id=%s',
+                                      (i['attempt_id'],))
+        pins = i['attribution']
+        if (pins.get('provider'), pins.get('provider_model_id'), pins.get('normalizer_version'),
+                pins.get('inclusion_rules_version'), pins.get('usage_normalization_policy')) != (
+                'openai', 'openai/gpt-6.2-sol', 'native-usage.v3', 'provider-inclusion.v3', 'openai-chat-details.v3'):
+            raise BillingError('invalid_native_normalization_binding')
+        if not attempt['native_send_claimed_at'] or not all(pins.get(key) for key in (
+                'customer_price_version', 'supplier_price_version', 'fx_version')):
+            raise BillingError('incomplete_cache_write_reconciliation')
+        receipts = await self.read_raw_observations(organization_id, i['attempt_id'])
+        final = final_native_observation(receipts, 'openai')
+        if final is None or final['event_id'] != event_id or canonical_hash(final['raw_usage']) != usage_hash:
+            raise BillingError('incomplete_cache_write_reconciliation')
+        if not i['hold_active']:
+            return _wire(i)
+        raw = final['raw_usage']
+        normalized = normalize_usage('openai', raw, normalizer_version='native-usage.v5',
+                                     inclusion_rules_version='provider-inclusion.v5')
+        if normalized.completeness != 'PROVIDER_REPORTED' or not normalized.cache_write_input:
+            raise BillingError('incomplete_cache_write_reconciliation')
+        await self._rate_observation(
+            {**i, **attempt}, organization_id, i['attempt_id'], 'openai-cache-write-v5:'+final['event_id'],
+            'openai', raw, normalized, pins['customer_price_version'], pins['supplier_price_version'],
+            pins['fx_version'])
+        return await self.settle(organization_id, invocation_id)
 
     async def reconcile(self,limit=100):
         async with self.connection() as conn:
@@ -585,6 +759,55 @@ class BillingStore:
     async def get_invocation(self,organization_id,invocation_id):
         async with self.connection() as conn: return _wire(await self._invocation(conn,organization_id,invocation_id))
 
+    async def platform_usage(self, *, limit=51, offset=0, filters=None):
+        """Platform-only read projection; caller MUST check the dedicated model_admin role.
+
+        Never expose raw request/response bodies or provider credentials. This is a
+        separate query path from tenant-scoped customer usage.
+        """
+        filters = filters or {}
+        if not 1 <= limit <= 101 or not 0 <= offset <= 1000000:
+            raise ValueError('invalid platform usage pagination')
+        if set(filters) - {'organization_id', 'account_id', 'user_id', 'from', 'to'}:
+            raise ValueError('unsupported platform usage filter')
+        clauses = []
+        params = []
+        for field in ('organization_id', 'account_id', 'user_id'):
+            value = filters.get(field)
+            if value is not None:
+                if not isinstance(value, str) or not 1 <= len(value) <= 256:
+                    raise ValueError('invalid platform usage identifier')
+                column = "i.attribution->>'actor_user_id'" if field == 'user_id' else 'i.' + field
+                clauses.append(column + '=%s')
+                params.append(value)
+        for field, operator in (('from', '>='), ('to', '<')):
+            value = filters.get(field)
+            if value is not None:
+                at = datetime.fromisoformat(value.replace('Z', '+00:00'))
+                if at.utcoffset() is None:
+                    raise ValueError('aware UTC period required')
+                clauses.append('i.created_at' + operator + '%s')
+                params.append(at)
+        statement = """SELECT i.invocation_id,i.organization_id,i.account_id,i.currency,
+                i.deployment_id,i.funding,i.created_at,i.execution_state,i.settlement_state,
+                i.attribution->>'actor_user_id' AS user_id,
+                i.attribution->>'client_key_id' AS client_key_id,
+                i.attribution->>'requested_alias' AS model_alias,
+                EXISTS(SELECT 1 FROM response_cache_hits h WHERE h.invocation_id=i.invocation_id) AS response_cache_hit,
+                a.attempt_id,u.normalized,u.customer_cost,u.supplier_cost
+                FROM invocations i JOIN attempts a USING(invocation_id)
+                LEFT JOIN LATERAL (
+                  SELECT normalized,customer_cost,supplier_cost
+                  FROM usage_observations WHERE attempt_id=a.attempt_id
+                  ORDER BY (normalized->>'completeness' IN ('PROVIDER_REPORTED','RECONCILED')) DESC,
+                           id DESC LIMIT 1
+                ) u ON true
+                """ + ('WHERE ' + ' AND '.join(clauses) if clauses else '') + """
+                ORDER BY i.created_at DESC,i.invocation_id LIMIT %s OFFSET %s"""
+        async with self.connection() as conn:
+            records = await (await conn.execute(statement, (*params, limit, offset))).fetchall()
+        return _wire(records)
+
     async def list_usage(self,organization_id,limit=100,offset=0,*,accounts=None,actor_user_id=None,filters=None):
         filters=filters or {}
         clauses=['i.organization_id=%s'];params=[organization_id]
@@ -606,7 +829,9 @@ class BillingStore:
                 if at.tzinfo is None:raise ValueError('aware UTC period required')
                 clauses.append('i.created_at'+('>=' if key=='from' else '<')+'%s');params.append(at)
             else:raise ValueError('unsupported usage filter')
-        query="""SELECT i.*,a.attempt_id,to_jsonb(u) AS usage FROM invocations i JOIN attempts a USING(invocation_id)
+        query="""SELECT i.*,a.attempt_id,to_jsonb(u) AS usage,
+            EXISTS(SELECT 1 FROM response_cache_hits h WHERE h.invocation_id=i.invocation_id) AS response_cache_hit
+            FROM invocations i JOIN attempts a USING(invocation_id)
             LEFT JOIN LATERAL (SELECT raw_usage,normalized,customer_cost,supplier_cost,supplier_native_cost,supplier_currency,price_version,supplier_price_version,fx_version,id
               FROM usage_observations WHERE attempt_id=a.attempt_id ORDER BY
               (normalized->>'completeness' IN ('PROVIDER_REPORTED','RECONCILED')) DESC,
@@ -618,10 +843,10 @@ class BillingStore:
             for row in rows:
                 allocation=row['attribution'].get('allocation') or {}
                 usage=row['usage'] or {}
-                ready=row['settlement_state'] in {'SETTLED','NOT_APPLICABLE'} and not row['hold_active'] and usage.get('customer_cost') is not None
+                ready=row['settlement_state'] in {'SETTLED','NOT_APPLICABLE'} and not row['hold_active'] and (usage.get('customer_cost') is not None or row['response_cache_hit'])
                 row['chargeback']={'status':'ASSIGNED' if ready and allocation.get('target_ref') else 'UNALLOCATED' if ready else 'PENDING',
                     'target_ref':allocation.get('target_ref'),'policy_event_id':allocation.get('policy_event_id'),
-                    'basis':'customer_charge','amount':row['customer_debit'] if ready and row['funding']=='SEMANTIER_CREDITS' else usage.get('customer_cost') if ready else None,
+                    'basis':'customer_charge','amount':Decimal(0) if ready and row['response_cache_hit'] else row['customer_debit'] if ready and row['funding']=='SEMANTIER_CREDITS' else usage.get('customer_cost') if ready else None,
                     'currency':row['currency'],'additional_debit':False,'percentage_split':'UNAVAILABLE'}
                 context=row['attribution'].get('task_context') or {}
                 scope=await self._one(conn,'SELECT token_limit,token_used,token_held,policy_event_id FROM task_finops_scopes WHERE scope_id=%s',(context.get('scope_id'),),required=False)
@@ -679,20 +904,28 @@ class BillingStore:
         async with self.connection() as conn:
             # A repeatable snapshot binds all exported rows to one DB view.
             await conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
-            invocation=await self._invocation(conn,organization_id,invocation_id)
-            usage=await (await conn.execute('SELECT * FROM usage_observations WHERE attempt_id=%s ORDER BY id',(invocation['attempt_id'],))).fetchall()
-            raw=await (await conn.execute('SELECT * FROM raw_observations WHERE attempt_id=%s ORDER BY id',(invocation['attempt_id'],))).fetchall()
-            ids=list({u[key] for u in usage for key in ('price_version','supplier_price_version') if u[key]})
-            prices=await (await conn.execute('SELECT * FROM prices WHERE version_id=ANY(%s) ORDER BY version_id,kind',(ids,))).fetchall() if ids else []
-            fxids=list({u['fx_version'] for u in usage if u['fx_version']})
-            quotes=await (await conn.execute('SELECT * FROM fx_quotes WHERE quote_id=ANY(%s) ORDER BY quote_id',(fxids,))).fetchall() if fxids else []
-            postings=await (await conn.execute('SELECT t.*,e.book_account,e.amount FROM ledger_transactions t JOIN ledger_entries e ON t.id=e.transaction_id WHERE t.invocation_id=%s ORDER BY e.id',(invocation_id,))).fetchall()
-            bundle=_wire({'schema_version':'semantier.metering-bundle.v1','invocation':invocation,'usage_observations':usage,'raw_observations':raw,'prices':prices,'fx_quotes':quotes,'postings':postings})
-            policy_id=invocation['attribution'].get('task_policy_event_id')
-            if policy_id:
-                bundle['task_finops_policy']=_wire(await self._one(conn,'SELECT * FROM financial_policy_events WHERE organization_id=%s AND event_id=%s',(organization_id,policy_id)))
-            bundle['sha256']=bundle_hash(bundle)
-            return bundle
+            return await self._export_invocation(conn,organization_id,invocation_id)
+
+    async def _export_invocation(self,conn,organization_id,invocation_id):
+        from billing.replay import bundle_hash
+        invocation=await self._invocation(conn,organization_id,invocation_id)
+        usage=await (await conn.execute('SELECT * FROM usage_observations WHERE attempt_id=%s ORDER BY id',(invocation['attempt_id'],))).fetchall()
+        raw=await (await conn.execute('SELECT * FROM raw_observations WHERE attempt_id=%s ORDER BY id',(invocation['attempt_id'],))).fetchall()
+        ids=list({u[key] for u in usage for key in ('price_version','supplier_price_version') if u[key]})
+        prices=await (await conn.execute('SELECT * FROM prices WHERE version_id=ANY(%s) ORDER BY version_id,kind',(ids,))).fetchall() if ids else []
+        fxids=list({u['fx_version'] for u in usage if u['fx_version']})
+        quotes=await (await conn.execute('SELECT * FROM fx_quotes WHERE quote_id=ANY(%s) ORDER BY quote_id',(fxids,))).fetchall() if fxids else []
+        postings=await (await conn.execute('SELECT t.*,e.book_account,e.amount FROM ledger_transactions t JOIN ledger_entries e ON t.id=e.transaction_id WHERE t.invocation_id=%s ORDER BY e.id',(invocation_id,))).fetchall()
+        bundle=_wire({'schema_version':'semantier.metering-bundle.v1','invocation':invocation,'usage_observations':usage,'raw_observations':raw,'prices':prices,'fx_quotes':quotes,'postings':postings})
+        if any(p['kind']=='supplier' and p['payload'].get('supplier_time_band') for p in prices):
+            claim=await self._one(conn,'SELECT native_send_claimed_at FROM attempts WHERE attempt_id=%s',
+                                  (invocation['attempt_id'],))
+            bundle['supplier_send_claimed_at'] = _wire(claim['native_send_claimed_at'])
+        policy_id=invocation['attribution'].get('task_policy_event_id')
+        if policy_id:
+            bundle['task_finops_policy']=_wire(await self._one(conn,'SELECT * FROM financial_policy_events WHERE organization_id=%s AND event_id=%s',(organization_id,policy_id)))
+        bundle['sha256']=bundle_hash(bundle)
+        return bundle
 
     async def capture_admission(self,attempt_id,invocation_id):
         """Private capture validates an already-admitted send, never a client payer."""
@@ -709,7 +942,11 @@ class BillingStore:
             if row is None or row['execution_state']!='DISPATCHING' or not row['hold_active'] or not provider or row['attribution'].get('provider')!=provider:
                 raise BillingError('invalid_capture_admission')
             pins=(row['attribution'].get('normalizer_version'),row['attribution'].get('inclusion_rules_version'))
-            if pins != (None,None) and (provider!='dashscope' or pins != ('native-usage.v2','provider-inclusion.v2') or row['attribution'].get('usage_normalization_policy')!='dashscope-openai-details.v2'):
+            if (pins != (None,None) or provider=='openai') and (provider,*pins,row['attribution'].get('usage_normalization_policy')) not in {
+                    ('dashscope','native-usage.v2','provider-inclusion.v2','dashscope-openai-details.v2'),
+                    ('dashscope','native-usage.v4','provider-inclusion.v4','dashscope-reporting-totals.v4'),
+                    ('openai','native-usage.v3','provider-inclusion.v3','openai-chat-details.v3'),
+                    ('openai','native-usage.v5','provider-inclusion.v5','openai-chat-details.v5')}:
                 raise BillingError('invalid_native_normalization_binding')
             claim=await self._one(conn,"UPDATE attempts SET native_send_claimed_at=now() WHERE attempt_id=%s AND invocation_id=%s AND outbound_intent='POSSIBLY_SENT' AND native_send_claimed_at IS NULL RETURNING attempt_id,invocation_id,native_send_claimed_at",(attempt_id,invocation_id),required=False)
             if claim is None: raise BillingError('native_send_already_claimed')
@@ -762,10 +999,196 @@ class BillingStore:
             await self._enqueue_account_sync(conn,organization_id,account_id,currency,'budget_policy')
         return {'billing_account_id':account_id,'limit':{'amount':format(amount,'f'),'currency':currency}}
 
+    async def _cloud_review_state(self,conn,organization_id,account_id,currency):
+        """Account lock fences admission, settlement and receipt writers."""
+        from billing.replay import bundle_hash
+        account=await self._account(conn,organization_id,account_id,currency)
+        if account['funding']!='CUSTOMER_CLOUD': raise BillingError('funding_mismatch')
+        scope=(organization_id,account_id,currency)
+        rows=await (await conn.execute('SELECT invocation_id FROM invocations WHERE organization_id=%s AND account_id=%s AND currency=%s ORDER BY invocation_id FOR UPDATE',scope)).fetchall()
+        bundles=[await self._export_invocation(conn,organization_id,r['invocation_id']) for r in rows]
+        conflicts=await (await conn.execute('SELECT r.* FROM reconciliation_items r JOIN invocations i USING(invocation_id) WHERE i.organization_id=%s AND i.account_id=%s AND i.currency=%s ORDER BY r.id',scope)).fetchall()
+        events=await (await conn.execute('SELECT * FROM financial_policy_events WHERE organization_id=%s AND target=%s ORDER BY event_id',(organization_id,account_id))).fetchall()
+        tasks=await (await conn.execute('SELECT * FROM task_budgets WHERE organization_id=%s AND account_id=%s AND currency=%s ORDER BY task_id',scope)).fetchall()
+        attempts=await (await conn.execute('SELECT a.* FROM attempts a JOIN invocations i USING(invocation_id) WHERE i.organization_id=%s AND i.account_id=%s AND i.currency=%s ORDER BY a.attempt_id',scope)).fetchall()
+        state=_wire({'account':account,'attempts':attempts,'bundles':bundles,'reconciliation_items':conflicts,'policy_events':[{**e,'payload':{k:v for k,v in e['payload'].items() if k!='before'}} for e in events],'task_budgets':tasks})
+        state['sha256']=bundle_hash(state)
+        return state
+
+    async def customer_cloud_review_state(self,organization_id,account_id,currency):
+        """Read-only immutable-intent pins for a trusted financial operator."""
+        async with self.connection() as conn:
+            return await self._cloud_review_state(conn,organization_id,account_id,currency)
+
+    async def _cloud_command(self,conn,org,aid,currency,command_id,actor,intent,operation):
+        from uuid import uuid5,NAMESPACE_URL
+        if not isinstance(actor,str) or not actor.strip() or not isinstance(command_id,str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,180}',command_id):
+            raise ValueError('operator and stable command reference required')
+        event=uuid5(NAMESPACE_URL,json.dumps([self.schema,org,aid,currency,command_id])).hex
+        old=await self._one(conn,'SELECT * FROM financial_policy_events WHERE event_id=%s',(event,),required=False)
+        if old and (old['actor_user_id']!=actor or old['operation']!=operation or old['payload']['intent']!=intent):
+            raise BillingError('operator_command_conflict')
+        return event,old
+
+    async def _record_cloud_command(self,conn,org,aid,currency,event,actor,operation,intent,state,result):
+        result = {**result, 'account_sync': await self._enqueue_account_sync(conn,org,aid,currency,operation)}
+        await conn.execute('INSERT INTO financial_policy_events(event_id,organization_id,actor_user_id,operation,target,payload) VALUES(%s,%s,%s,%s,%s,%s)',
+            (event,org,actor,operation,aid,Jsonb({'intent':intent,'before':state,'result':result})))
+        return result
+
+    @_exact_money
+    async def review_customer_cloud(self,organization_id,account_id,currency,*,invocation_id,
+            expected_state_hash,evidence_hash,correction,actor_user_id,delegation,command_id,reason):
+        """Trusted operator only: append internal budget usage, never charge or release.
+
+        Caller resolves authenticated operator/delegation. No public endpoint or
+        supplier transport. Eligibility is deliberately a separate command.
+        """
+        from billing.replay import rerate_bundle
+        amount=decimal_amount(correction)
+        if not delegation or not reason or amount<=0: raise ValueError('substantive approved disposition required')
+        intent=_wire(dict(invocation_id=invocation_id,expected_state_hash=expected_state_hash,evidence_hash=evidence_hash,
+            correction=amount,currency=currency,funding='CUSTOMER_CLOUD',delegation=delegation,reason=reason,
+            disposition='REVIEWED_RESERVATION_UNDERESTIMATE',budget_basis='customer-rated-budget.v1'))
+        async with self.connection() as conn:
+            await self._account(conn,organization_id,account_id,currency)
+            event,old=await self._cloud_command(conn,organization_id,account_id,currency,command_id,actor_user_id,intent,'operator.cloud_budget_review')
+            if old:return old['payload']['result']
+            state=await self._cloud_review_state(conn,organization_id,account_id,currency)
+            if state['sha256']!=expected_state_hash: raise BillingError('stale_financial_state')
+            bundle=next((b for b in state['bundles'] if b['invocation']['invocation_id']==invocation_id),None)
+            if not bundle or bundle['sha256']!=evidence_hash: raise BillingError('evidence_mismatch')
+            i=bundle['invocation']
+            if (i['funding']!='CUSTOMER_CLOUD' or i['hold_active'] or i['settlement_state']!='NOT_APPLICABLE'
+                    or not i['settlement_id'] or Decimal(i['customer_debit'])!=0
+                    or len(bundle['usage_observations'])!=1 or len(bundle['raw_observations'])!=1
+                    or bundle['postings'] or final_native_observation(bundle['raw_observations'],i['attribution'].get('provider')) is None):
+                raise BillingError('unsupported_review_evidence')
+            replay=rerate_bundle(bundle)
+            u=bundle['usage_observations'][0]
+            raw=bundle['raw_observations'][0]
+            if u['raw_usage']!=raw['raw_usage'] or u['customer_cost'] is None or u['supplier_cost'] is None:
+                raise BillingError('unsupported_review_evidence')
+            rated=Decimal(u['customer_cost']);supplier=Decimal(u['supplier_cost']);reserved=Decimal(i['max_cost'])
+            if amount!=rated-min(rated,reserved) or Decimal(i['supplier_variance'])!=max(supplier-reserved,Decimal(0)):
+                raise BillingError('correction_mismatch')
+            if any(e['operation']=='operator.cloud_budget_review' and e['payload']['intent']['invocation_id']==invocation_id for e in state['policy_events']):
+                raise BillingError('already_reviewed')
+            if state['reconciliation_items']: raise BillingError('reconciliation_conflict')
+            await conn.execute('UPDATE accounts SET budget_spent=budget_spent+%s WHERE organization_id=%s AND account_id=%s AND currency=%s',(amount,organization_id,account_id,currency))
+            if i['task_id']:
+                await conn.execute('UPDATE task_budgets SET spent=spent+%s WHERE organization_id=%s AND account_id=%s AND currency=%s AND task_id=%s',(amount,organization_id,account_id,currency,i['task_id']))
+            after=await self._account(conn,organization_id,account_id,currency)
+            result=_wire({'event_id':event,'account':after,'correction':amount,'customer_debit':'0','hold_release':'0','replay':replay,'eligibility_evaluated':False})
+            return await self._record_cloud_command(conn,organization_id,account_id,currency,event,actor_user_id,'operator.cloud_budget_review',intent,state,result)
+
+    @_exact_money
+    async def evaluate_customer_cloud(self,organization_id,account_id,currency,*,expected_state_hash,
+            next_reservation,actor_user_id,delegation,command_id,reason):
+        """Fresh all-cause decision; unresolved supplier risk remains blocking."""
+        cap=decimal_amount(next_reservation)
+        if cap<=0 or not delegation or not reason: raise ValueError('bounded next exposure and attribution required')
+        intent=_wire(dict(expected_state_hash=expected_state_hash,next_reservation=cap,currency=currency,
+            funding='CUSTOMER_CLOUD',delegation=delegation,reason=reason,policy='cloud-all-causes.v1'))
+        async with self.connection() as conn:
+            await self._account(conn,organization_id,account_id,currency)
+            event,old=await self._cloud_command(conn,organization_id,account_id,currency,command_id,actor_user_id,intent,'operator.cloud_eligibility')
+            if old:return old['payload']['result']
+            state=await self._cloud_review_state(conn,organization_id,account_id,currency)
+            if state['sha256']!=expected_state_hash: raise BillingError('stale_financial_state')
+            causes=[];overruns=[]
+            reviews={e['payload']['intent']['invocation_id']:e for e in state['policy_events'] if e['operation']=='operator.cloud_budget_review'}
+            for b in state['bundles']:
+                i=b['invocation'];iid=i['invocation_id']
+                if i['hold_active'] and (i['execution_state'] in ('POSSIBLY_EXECUTED','DISPATCHING','STREAMING') or i['settlement_state']=='PENDING_RECONCILIATION'):
+                    causes.append({'kind':'unresolved_supplier_risk','invocation_id':iid,'held':i['max_cost']})
+                if not i['hold_active'] and i['settlement_state']=='PENDING_RECONCILIATION':causes.append({'kind':'pending_reconciliation','invocation_id':iid})
+                if i['settlement_id'] and (Decimal(i['supplier_variance'] or '0')>0 or any(u['customer_cost'] is not None and Decimal(u['customer_cost'])>Decimal(i['max_cost']) for u in b['usage_observations'])):
+                    overruns.append(iid)
+                    review=reviews.get(iid)
+                    if not review or review['payload']['intent']['evidence_hash']!=b['sha256']:
+                        causes.append({'kind':'unreviewed_overrun','invocation_id':iid})
+            if state['reconciliation_items']:causes.append({'kind':'reconciliation_conflict','items':state['reconciliation_items']})
+            a=state['account']
+            if a['blocked'] and not overruns:
+                causes.append({'kind':'unattributed_account_block'})
+            if Decimal(a['budget_spent'])+Decimal(a['held'])+cap>Decimal(a['budget_limit']):causes.append({'kind':'budget_exceeded'})
+            held=sum((Decimal(b['invocation']['max_cost']) for b in state['bundles'] if b['invocation']['hold_active']),Decimal(0))
+            if held!=Decimal(a['held']):causes.append({'kind':'hold_projection_mismatch'})
+            eligible=not causes
+            await conn.execute('UPDATE accounts SET blocked=%s WHERE organization_id=%s AND account_id=%s AND currency=%s',(not eligible,organization_id,account_id,currency))
+            result=_wire({'event_id':event,'eligible':eligible,'blocking_causes':causes,'account':await self._account(conn,organization_id,account_id,currency),'next_reservation':cap})
+            return await self._record_cloud_command(conn,organization_id,account_id,currency,event,actor_user_id,'operator.cloud_eligibility',intent,state,result)
+
+    @_exact_money
+    async def recover_development_credit(self, organization_id, account_id, currency, *,
+                                         target_balance, actor_user_id, command_id,
+                                         reviewed_invocations):
+        """Trusted operator command: explicit credit target and exact overrun review.
+
+        No public endpoint. The calling operator must bind user authorization and
+        identity. This never settles unknown attempts or rewrites posted money.
+        """
+        from billing.commerce import configured
+        from uuid import uuid5, NAMESPACE_URL
+        commerce = configured(self)
+        if not commerce.development or currency != 'CNY':
+            raise BillingError('development_only')
+        target = decimal_amount(target_balance)
+        if not actor_user_id or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,180}', command_id):
+            raise ValueError('operator and stable command reference required')
+        if not isinstance(reviewed_invocations, list) or any(not isinstance(i, str) for i in reviewed_invocations):
+            raise ValueError('exact reviewed invocation references required')
+        reviewed = sorted(set(reviewed_invocations))
+        event = uuid5(NAMESPACE_URL, json.dumps([self.schema, organization_id, account_id, currency, command_id])).hex
+        intent = {'target_balance': str(target), 'reviewed_invocations': reviewed,
+                  'basis': 'explicit-user-authorized-development-credit-and-platform-variance-review'}
+        async with self.connection() as c:
+            account = await self._account(c, organization_id, account_id, currency)
+            old = await self._one(c, 'SELECT * FROM financial_policy_events WHERE event_id=%s', (event,), required=False)
+            if old:
+                if old['actor_user_id'] != actor_user_id or old['payload']['intent'] != intent:
+                    raise BillingError('operator_command_conflict')
+                return old['payload']['result']
+            if account['funding'] != 'SEMANTIER_CREDITS' or target < account['wallet']:
+                raise BillingError('invalid_credit_target')
+            causes = await (await c.execute("""SELECT invocation_id, supplier_variance, customer_debit, max_cost
+                FROM invocations WHERE organization_id=%s AND account_id=%s AND currency=%s
+                AND settlement_id IS NOT NULL AND (supplier_variance>0 OR EXISTS(
+                    SELECT 1 FROM attempts a JOIN usage_observations u USING(attempt_id)
+                    WHERE a.invocation_id=invocations.invocation_id AND u.customer_cost>invocations.max_cost))
+                ORDER BY invocation_id""", (organization_id, account_id, currency))).fetchall()
+            conflicts = await (await c.execute("""SELECT 1 FROM reconciliation_items r JOIN invocations i USING(invocation_id)
+                WHERE i.organization_id=%s AND i.account_id=%s AND i.currency=%s LIMIT 1""",
+                (organization_id, account_id, currency))).fetchone()
+            if conflicts or sorted(x['invocation_id'] for x in causes) != reviewed or account['blocked'] and not causes:
+                raise BillingError('unreviewed_account_block')
+            if account['blocked']:
+                await c.execute('UPDATE accounts SET blocked=false WHERE organization_id=%s AND account_id=%s AND currency=%s',
+                                (organization_id, account_id, currency))
+            issued = target - account['wallet']
+            grant_id = event + ':operator-allowance'
+            if issued:
+                # Development allowance, not a fabricated purchase/payment/order.
+                await commerce.grant(c, organization_id, account_id, grant_id, 'allowance', issued,
+                                     datetime.now(timezone.utc), None)
+            await self.fund_default_credit_budget(c, organization_id, account_id, currency)
+            after = await self._account(c, organization_id, account_id, currency)
+            result = _wire({'wallet': after['wallet'], 'held': after['held'], 'blocked': after['blocked'],
+                            'budget_limit': after['budget_limit'], 'issued': issued, 'grant_id': grant_id})
+            payload = {'intent': intent, 'prior_wallet': str(account['wallet']),
+                       'prior_blocked': account['blocked'], 'reviewed_causes': _wire(causes), 'result': result}
+            await c.execute('INSERT INTO financial_policy_events(event_id,organization_id,actor_user_id,operation,target,payload) VALUES(%s,%s,%s,%s,%s,%s)',
+                (event, organization_id, actor_user_id, 'operator.credit_recovery', account_id, Jsonb(payload)))
+            await self._enqueue_account_sync(c, organization_id, account_id, currency, 'operator_credit_recovery')
+            return result
+
     async def create_customer_price(self,organization_id,price:PriceVersion,actor_user_id):
         """Append a tenant-owned price candidate. This does not activate any tariff."""
         if not organization_id or not actor_user_id:
             raise BillingError('price_owner_required')
+        if price.supplier_time_band is not None:
+            raise ValueError('supplier time band cannot publish a customer tariff')
         async with self.connection() as conn:
             inserted=await self._one(conn,"INSERT INTO prices(version_id,kind,payload) VALUES(%s,'customer',%s) ON CONFLICT DO NOTHING RETURNING version_id",(price.version_id,Jsonb(price.to_dict())),required=False)
             if inserted is None:

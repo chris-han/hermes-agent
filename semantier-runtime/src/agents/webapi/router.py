@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+from agents.webapi.personal_capability_routes import router as personal_capability_router
+
 from agents.webapi.architecture_monitor_routes import router as architecture_monitor_router
 from agents.webapi.jd_review_routes import router as jd_review_router
 from agents.webapi.hr_workbench_routes import router as hr_workbench_router
@@ -42,6 +44,7 @@ from agents.webapi.ontology_workbench_context_routes import (
     router as ontology_workbench_context_router,
 )
 from agents.webapi.organization_routes import router as organization_router
+from agents.webapi.project_continuity_routes import router as project_continuity_router
 from agents.webapi.policy_rule_routes import router as policy_rule_router
 from agents.webapi.plugin_extensions import include_plugin_webapi_routers
 from agents.webapi.session_routes import router as session_router
@@ -75,15 +78,18 @@ from agents.webapi.operations_admin_routes import router as operations_admin_rou
 router.include_router(operations_admin_router)
 from agents.webapi.journey_routes import router as journey_router
 router.include_router(journey_router)
+from agents.webapi.shared_metrics_routes import router as shared_metrics_router
+router.include_router(shared_metrics_router)
 from agents.webapi.client_operations_routes import router as client_operations_router
 router.include_router(client_operations_router)
 
 from agents.webapi.model_gateway_routes import router as model_gateway_router
-from agents.webapi.model_gateway_admin_routes import router as model_gateway_admin_router
+from agents.webapi.model_gateway_admin_routes import router as model_gateway_admin_router, org_router as org_model_gateway_router
 from agents.webapi.billing_routes import router as billing_router
 from agents.webapi.billing_commerce_routes import router as billing_commerce_router
 from agents.webapi.cloud_device_routes import router as cloud_device_router
 router.include_router(cloud_device_router)
+router.include_router(personal_capability_router)
 router.include_router(model_gateway_router)
 from agents.webapi.core_provider_routes import router as core_provider_router
 from agents.webapi.deps import require_route_authorization
@@ -95,6 +101,9 @@ def core_configuration_context(request):
 
 router.include_router(core_provider_router(context=core_configuration_context))
 router.include_router(model_gateway_admin_router)
+router.include_router(org_model_gateway_router)
+from agents.webapi.offer_admin_routes import router as offer_admin_router
+router.include_router(offer_admin_router)
 router.include_router(billing_router)
 router.include_router(billing_commerce_router)
 
@@ -112,6 +121,8 @@ router.include_router(contextgraph_learning_gate_router)
 router.include_router(auth_router)
 router.include_router(organization_router)
 router.include_router(session_router)
+from agents.webapi.wingman_routes import router as wingman_router
+router.include_router(wingman_router)
 router.include_router(knowledge_activation_router)
 router.include_router(knowledge_builder_router)
 router.include_router(knowledge_source_retirement_router)
@@ -141,6 +152,7 @@ router.include_router(workflow_learning_router)
 router.include_router(workshop_classroom_router)
 # Includes the shared artifact collection, preparation, selection and binding routes.
 router.include_router(ontology_workbench_context_router)
+router.include_router(project_continuity_router)
 from agents.webapi.etl_pipeline_routes import router as etl_pipeline_router
 router.include_router(etl_pipeline_router)
 include_plugin_webapi_routers(router)
@@ -148,6 +160,8 @@ include_plugin_webapi_routers(router)
 # Keep the dynamic embedded proxy routes last. FastAPI checks routes in
 # registration order, so `/api/{upstream_path:path}` must not shadow concrete
 # `/api/*` routes above.
+from agents.webapi.file_sync_routes import router as file_sync_router
+router.include_router(file_sync_router)
 router.include_router(embedded_proxy_router)
 
 __all__ = ["router"]

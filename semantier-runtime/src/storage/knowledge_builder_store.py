@@ -8,17 +8,25 @@ import threading
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 
+from contracts.canonical_source_ir import CanonicalSourceDocument
 from contracts.evidence_location import SourceIdentity
 from eos.artifact_hashing import canonical_json, content_hash as compute_content_hash
 from eos.db import init_db
 from runtime_paths import sqlite_db_path
 from storage.hosted_postgres import enabled,connect_authority,require_tables,sql_query,begin_write
 from storage.transaction_scope import transaction_scope,StoreMutationLock
+from storage.project_continuity_fence import project_fence_enabled, require_project_fence
+
+SOURCE_VERSION_IR_PREFIX = "source-version-ir:"
 
 _STATES = {"DISCOVERED", "CURATED", "PROPOSED", "APPROVED", "ACTIVATED", "REJECTED"}
+
+
+class SourceVersionConflict(ValueError):
+    """A governed lineage cannot resolve one current Source identity."""
 
 
 def _db_path() -> Path:
@@ -360,6 +368,7 @@ class KnowledgeBuilderStore:
         workspace_id: str,
         canonical_ir_ref: str,
         expected_content_hash: str,
+        authorize: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Compare-and-swap one immutable CanonicalSourceIR parent binding."""
 
@@ -367,8 +376,12 @@ class KnowledgeBuilderStore:
             raise ValueError("canonical_ir_ref must be an ASCII-stable reference")
         if not re.fullmatch(r"[0-9a-f]{64}", expected_content_hash):
             raise ValueError("expected source content hash is invalid")
-        with self._lock:
+        protected = project_fence_enabled()
+        lock = self._source_version_lock(organization_id, protected=protected)
+        with lock:
             try:
+                if protected and authorize is not None:
+                    authorize()
                 begin_write(self._conn)
                 row = _row_to_dict(
                     self._conn.execute(
@@ -381,6 +394,8 @@ class KnowledgeBuilderStore:
                 if row is None:
                     raise ValueError("existing governed source not found")
                 self._verify_source_row(row)
+                if protected:
+                    self._require_active_source_version(row)
                 metadata = dict(row["source_metadata"])
                 existing_ref = metadata.get("canonical_ir_ref")
                 if existing_ref == canonical_ir_ref:
@@ -424,11 +439,161 @@ class KnowledgeBuilderStore:
                 self._conn.rollback()
                 raise
 
+    def _read_version_ir_publication(self, identity: SourceIdentity):
+        return self._conn.execute(
+            """SELECT source_version, request_id, receipt_json, canonical_ir_json
+            FROM knowledge_builder_version_ir_publications
+            WHERE organization_id=%s AND workspace_id=%s AND source_identity_ref=%s""",
+            (identity.organization_id, identity.workspace_id, identity.source_identity_ref),
+        ).fetchone()
+
+    @staticmethod
+    def _version_ir_request(identity: SourceIdentity, request_id: str, actor_id: str,
+                            custody_ref: str, normalized_sha256: str) -> dict[str, str]:
+        return {
+            "organization_id": identity.organization_id,
+            "workspace_id": identity.workspace_id,
+            "source_identity_ref": identity.source_identity_ref,
+            "source_version": identity.source_version,
+            "actor_id": actor_id,
+            "request_id": request_id,
+            "normalized_custody_ref": custody_ref,
+            "normalized_sha256": normalized_sha256,
+        }
+
+    def _current_version_ir_source(self, ctx, source_ref: str) -> tuple[dict, str, SourceIdentity]:
+        scope = {"organization_id": ctx.organization_id, "workspace_id": ctx.workspace_id}
+        lineage, identity = self.resolve_source_identity_lineage(
+            **scope, source_identity_ref=source_ref, require_current_scope=True,
+        )
+        if (not source_ref.startswith("governed-source:") or not identity.supersedes_source_identity_ref
+                or identity != self.resolve_current_source_identity(**scope, lineage_id=lineage)):
+            raise ValueError("version-specific Canonical IR requires the current superseding Source")
+        source = self._source_row_for_lineage(**scope, lineage_id=lineage)
+        if not source["source_metadata"].get("canonical_ir_ref"):
+            raise ValueError("Source version publication requires an immutable lineage parent")
+        return source, lineage, identity
+
+    @staticmethod
+    def _version_ir_receipt(request_pin: dict, source: dict, lineage: str,
+                            identity: SourceIdentity, raw: dict) -> dict:
+        ir_hash = "sha256:" + compute_content_hash(raw)
+        receipt = {
+            **request_pin,
+            "request_hash": "sha256:" + compute_content_hash(request_pin),
+            "source_id": source["source_id"],
+            "lineage_id": lineage,
+            "original_artifact_ref": identity.artifact_ref,
+            "original_sha256": identity.source_hash,
+            "predecessor_source_identity_ref": identity.supersedes_source_identity_ref,
+            "canonical_ir_ref": SOURCE_VERSION_IR_PREFIX + ir_hash,
+            "canonical_ir_hash": ir_hash,
+            "producer": raw["parserTrace"],
+            "owner": "knowledge-builder-source",
+        }
+        return {**receipt, "receipt_ref": "source-version-ir-receipt:" + compute_content_hash(receipt)}
+
+    def _verify_version_ir_publication(self, record, source, lineage, identity):
+        raw = json.loads(record["canonical_ir_json"])
+        receipt = json.loads(record["receipt_json"])
+        request_pin = self._version_ir_request(
+            identity, record["request_id"], receipt["actor_id"],
+            receipt["normalized_custody_ref"], receipt["normalized_sha256"],
+        )
+        if (record["source_version"] != identity.source_version or
+                receipt != self._version_ir_receipt(request_pin, source, lineage, identity, raw)):
+            raise ValueError("Source version Canonical IR receipt integrity mismatch")
+        document = CanonicalSourceDocument.model_validate(raw)
+        locators = [locator for mapping in document.source_map.mappings for locator in mapping.source_locators]
+        if (document.source_identity_ref != identity.source_identity_ref or not document.blocks or not locators
+                or any((locator.source_identity_ref, locator.source_hash) !=
+                       (identity.source_identity_ref, identity.source_hash) for locator in locators)):
+            raise ValueError("Source version Canonical IR provenance mismatch")
+        return receipt, document
+
+    def publish_version_canonical_ir(self, request, *, request_id: str, source_identity_ref: str,
+                                     source_version: str, custody_ref: str, normalized_sha256: str) -> dict:
+        """Publish native DOCX IR and an immutable receipt in the Source owner transaction."""
+        from services.normalized_byte_custody import NormalizedByteCustody, _context, _recheck
+        from semantier.knowledge_feature_packs.canonical_source_ir_adapter import adapt_docx_bytes
+
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", request_id):
+            raise ValueError("invalid Source version publication request ID")
+        ctx = _context(request)
+        with self._source_version_lock(ctx.organization_id, protected=True):
+            _recheck(request, ctx)
+            source, lineage, identity = self._current_version_ir_source(ctx, source_identity_ref)
+            if source_version != identity.source_version:
+                raise ValueError("Source version publication version mismatch")
+            request_pin = self._version_ir_request(identity, request_id, ctx.user_id, custody_ref, normalized_sha256)
+            record = self._read_version_ir_publication(identity)
+            if record is not None:
+                receipt, _ = self._verify_version_ir_publication(record, source, lineage, identity)
+                if receipt["request_hash"] != "sha256:" + compute_content_hash(request_pin):
+                    raise ValueError("Source version Canonical IR publication conflict")
+            NormalizedByteCustody(self._db_path).exact_read(
+                request, custody_ref=custody_ref, expected_sha256=normalized_sha256,
+                require_current=True, expected_source_ref=source_identity_ref, source_connection=self._conn,
+            )
+            if record is not None:
+                return receipt
+            original_path = self._verify_source_artifact(identity, source_metadata=source["source_metadata"])
+            if Path(identity.original_name).suffix.lower() != ".docx" or identity.media_type != (
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            ):
+                raise ValueError("Source version Canonical IR publication requires DOCX")
+            original = original_path.read_bytes()
+            if "sha256:" + sha256(original).hexdigest() != identity.source_hash:
+                raise ValueError("Source version original bytes changed")
+            document = adapt_docx_bytes(original, source_identity_ref=identity.source_identity_ref)
+            raw = document.model_dump(mode="json", by_alias=True, exclude_none=False)
+            receipt = self._version_ir_receipt(request_pin, source, lineage, identity, raw)
+            cursor = self._conn.execute(
+                """INSERT INTO knowledge_builder_version_ir_publications
+                (organization_id, workspace_id, source_identity_ref, source_version, request_id,
+                 receipt_json, canonical_ir_json) VALUES (%s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT DO NOTHING""",
+                (ctx.organization_id, ctx.workspace_id, identity.source_identity_ref, identity.source_version,
+                 request_id, canonical_json(receipt), canonical_json(raw)),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("Source version Canonical IR publication conflict")
+            verified, _ = self._verify_version_ir_publication(
+                self._read_version_ir_publication(identity), source, lineage, identity,
+            )
+            _recheck(request, ctx)
+            return verified
+
+    def resolve_version_canonical_ir(self, request, *, identity: SourceIdentity, canonical_ir_ref: str,
+                                     canonical_ir_hash: str) -> tuple[dict, CanonicalSourceDocument]:
+        """Verify the committed current Source publication and its live custody dependency."""
+        from services.normalized_byte_custody import NormalizedByteCustody, _context, _recheck
+
+        ctx = _context(request)
+        if (ctx.organization_id, ctx.workspace_id) != (identity.organization_id, identity.workspace_id):
+            raise PermissionError("Source version Evidence scope mismatch")
+        source, lineage, current = self._current_version_ir_source(ctx, identity.source_identity_ref)
+        if current != identity:
+            raise ValueError("Source version Evidence identity mismatch")
+        record = self._read_version_ir_publication(identity)
+        if record is None:
+            raise ValueError("Source version Canonical IR is unpublished")
+        receipt, document = self._verify_version_ir_publication(record, source, lineage, identity)
+        if (receipt["canonical_ir_ref"], receipt["canonical_ir_hash"]) != (canonical_ir_ref, canonical_ir_hash):
+            raise ValueError("Source version Canonical IR pin mismatch")
+        NormalizedByteCustody(self._db_path).exact_read(
+            request, custody_ref=receipt["normalized_custody_ref"], expected_sha256=receipt["normalized_sha256"],
+            require_current=True, expected_source_ref=identity.source_identity_ref,
+        )
+        _recheck(request, ctx)
+        return receipt, document
+
     def register_source_identity(
         self,
         *,
         source_identity: SourceIdentity,
         lineage_id: str,
+        authorize: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Atomically pin one immutable identity to an existing governed source."""
 
@@ -436,14 +601,20 @@ class KnowledgeBuilderStore:
             raise ValueError("source identity created_at must be UTC")
         if not lineage_id or not lineage_id.isascii():
             raise ValueError("lineage_id must be an ASCII-stable identifier")
-        with self._lock:
+        protected = project_fence_enabled()
+        lock = self._source_version_lock(source_identity.organization_id, protected=protected)
+        with lock:
             try:
+                if protected and authorize is not None:
+                    authorize()
                 begin_write(self._conn)
                 row = self._source_row_for_lineage(
                     organization_id=source_identity.organization_id,
                     workspace_id=source_identity.workspace_id,
                     lineage_id=lineage_id,
                 )
+                if protected:
+                    self._require_active_source_version(row)
                 metadata = row["source_metadata"]
                 governed_refs = {
                     str(value)
@@ -557,6 +728,15 @@ class KnowledgeBuilderStore:
                         "additional SourceIdentity must name a supersedes target"
                     )
 
+                if protected:
+                    tip = self._source_version_tip(self.list_source_identities(
+                        organization_id=row["organization_id"],
+                        workspace_id=row["workspace_id"],
+                        lineage_id=lineage_id,
+                    ))
+                    if supersedes != (tip.source_identity_ref if tip else None):
+                        raise ValueError("SourceIdentity successor must extend the current version")
+
                 evidence = {
                     "schema_version": _SOURCE_IDENTITY_EVIDENCE_SCHEMA,
                     "source_id": row["source_id"],
@@ -624,8 +804,58 @@ class KnowledgeBuilderStore:
                 self._conn.rollback()
                 raise
 
+    def _source_version_lock(self, organization_id: str, *, protected: bool):
+        if protected:
+            require_project_fence()
+            return self._lock.project_fenced(organization_id)
+        return self._lock
+
+    @staticmethod
+    def _require_active_source_version(row: dict[str, Any]) -> None:
+        if row["retirement_state"] != "active":
+            raise ValueError("Source version authority is unavailable for a retired source")
+
+    @staticmethod
+    def _source_version_tip(identities: list[SourceIdentity]) -> SourceIdentity | None:
+        if not identities:
+            return None
+        by_predecessor = {identity.supersedes_source_identity_ref: identity for identity in identities}
+        if len(by_predecessor) != len(identities) or None not in by_predecessor:
+            raise SourceVersionConflict("Source version authority conflict")
+        tip = by_predecessor[None]
+        for _ in range(len(identities) - 1):
+            successor = by_predecessor.get(tip.source_identity_ref)
+            if successor is None:
+                raise SourceVersionConflict("Source version authority conflict")
+            tip = successor
+        if tip.source_identity_ref in by_predecessor:
+            raise SourceVersionConflict("Source version authority conflict")
+        return tip
+
+    def resolve_current_source_identity(
+        self, *, organization_id: str, workspace_id: str, lineage_id: str,
+    ) -> SourceIdentity | None:
+        """Resolve the unique verified terminal version within a caller-authorized scope."""
+        if project_fence_enabled():
+            require_project_fence()
+        row = self._source_row_for_lineage(
+            organization_id=organization_id, workspace_id=workspace_id, lineage_id=lineage_id,
+        )
+        if row["retirement_state"] != "active":
+            return None
+        identity = self._source_version_tip(self.list_source_identities(
+            organization_id=organization_id, workspace_id=workspace_id, lineage_id=lineage_id,
+        ))
+        if identity is not None:
+            metadata = row["source_metadata"]
+            if identity.source_hash != self._normalize_source_hash(metadata.get("original_content_hash")):
+                raise ValueError("Source version authority hash mismatch")
+            self._verify_source_artifact(identity, source_metadata=metadata)
+        return identity
+
     def resolve_source_identity_lineage(
         self, *, source_identity_ref: str, organization_id: str, workspace_id: str,
+        require_current_scope: bool = False,
     ) -> tuple[str, SourceIdentity]:
         """Resolve one exact governed identity without inferring lineage from its ref."""
         rows = self._conn.execute(
@@ -636,7 +866,14 @@ class KnowledgeBuilderStore:
         if len(rows) != 1:
             raise ValueError("SOURCE_IDENTITY_LINEAGE_NOT_FOUND_OR_AMBIGUOUS")
         identity = self._verified_source_identity_row(rows[0])
-        return rows[0]["lineage_id"], identity
+        lineage_id = rows[0]["lineage_id"]
+        if require_current_scope:
+            row = self._source_row_for_lineage(
+                organization_id=organization_id, workspace_id=workspace_id, lineage_id=lineage_id,
+            )
+            if row["source_id"] != rows[0]["source_id"]:
+                raise ValueError("SourceIdentity no longer belongs to this scope")
+        return lineage_id, identity
 
     def get_source_identity(
         self,

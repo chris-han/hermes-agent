@@ -15,14 +15,17 @@ REQUIRED_RATES = frozenset({"uncached_input", "cache_read_input", "cache_write_i
 
 def _model_ids():
     from agents.model_gateway.default_models import MODELS
-    return frozenset(item[0] for item in MODELS)
+    from billing.offer_catalog import OPENAI_CHAT_MODEL
+    return frozenset(item[0] for item in MODELS) | {"deepseek-v4-flash-0731",OPENAI_CHAT_MODEL}
 
 
 def qualify_publication(model_id: str, price: PriceVersion, *, now: datetime | None = None):
     """Validate an operator-authored customer price, never infer seller markup."""
-    if model_id not in _model_ids() or price.currency != "CNY":
+    if model_id not in _model_ids() or price.currency != "CNY" or price.supplier_time_band is not None:
         raise ValueError("unsupported platform retail pricing scope")
-    if price.provider != "dashscope" or price.model not in {model_id, "dashscope/" + model_id}:
+    from billing.offer_catalog import OPENAI_CHAT_MODEL
+    provider='openai' if model_id==OPENAI_CHAT_MODEL else 'dashscope'
+    if price.provider != provider or price.model not in {model_id, provider+"/" + model_id}:
         raise ValueError("customer price does not match platform model")
     if not price.region or price.unit != 1_000_000 or not REQUIRED_RATES.issubset(price.rates):
         raise ValueError("complete per-million customer rates required")
@@ -80,8 +83,10 @@ async def latest_published_price(connection, model_id):
     return eligible_publication(row)
 
 
-async def list_published_prices(connection):
-    rows = await (await connection.execute(CURRENT_PUBLICATION_SQL)).fetchall()
+async def list_published_prices(connection, *, restricted=False):
+    query = (CURRENT_PUBLICATION_SQL.replace("JOIN prices p", "JOIN identity_customer_prices p")
+             if restricted else CURRENT_PUBLICATION_SQL)
+    rows = await (await connection.execute(query)).fetchall()
     visible = []
     for row in rows:
         item = eligible_publication(row)

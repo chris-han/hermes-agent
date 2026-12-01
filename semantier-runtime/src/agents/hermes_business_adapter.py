@@ -72,3 +72,38 @@ def register_core_work_receipt_tool():
     # must not leak back through an otherwise enabled cron toolset.
     registry.deregister('cronjob_manage')
     registry.deregister('cronjob')
+    delegation = json.loads((prompts / 'wingman_delegate_tool.json').read_text())
+    registry.register(name=delegation['name'], toolset='cronjob', schema=delegation,
+                      handler=delegate_native_wingman)
+    meeting = json.loads((prompts / 'wingman_meeting_start_tool.json').read_text())
+    registry.register(name=meeting['name'], toolset='cronjob', schema=meeting,
+                      handler=start_native_wingman_meeting)
+    reply = json.loads((prompts / 'wingman_meeting_reply_tool.json').read_text())
+    registry.register(name=reply['name'], toolset='cronjob', schema=reply,
+                      handler=reply_native_wingman_meeting)
+
+
+def delegate_native_wingman(args, **kwargs):
+    from agents.wingman_delegation import delegate_from_current_turn
+    try:
+        return json.dumps(delegate_from_current_turn(args), ensure_ascii=False)
+    except TimeoutError:
+        # Admission may have committed. Its original server request ID remains
+        # stable, so report uncertainty instead of starting a second request.
+        return json.dumps({'status':'unknown', 'reason':'native_admission_ack_pending'})
+
+
+def start_native_wingman_meeting(args, **kwargs):
+    from agents.wingman_meeting_tools import start_from_current_turn
+    try:
+        return json.dumps(start_from_current_turn(args), ensure_ascii=False)
+    except TimeoutError:
+        return json.dumps({'status':'unknown', 'reason':'meeting_admission_ack_pending'})
+
+
+def reply_native_wingman_meeting(args, **kwargs):
+    from agents.wingman_meeting_tools import reply_from_current_turn
+    try:
+        return json.dumps(reply_from_current_turn(args), ensure_ascii=False)
+    except TimeoutError:
+        return json.dumps({'status':'unknown', 'reason':'meeting_reply_ack_pending'})

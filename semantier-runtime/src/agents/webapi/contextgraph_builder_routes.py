@@ -14,6 +14,8 @@ from agents.corpus_graph_schema_capability_factory import (
 from agents.webapi.deps import require_route_authorization
 from agents.route_policy import RouteAuthorizationClass
 from agents.workspace_uploads import save_workspace_upload
+from contracts.evidence_location import EvidenceRef
+from storage.knowledge_builder_store import SOURCE_VERSION_IR_PREFIX
 from semantier.knowledge_feature_packs.source_elements import source_elements
 from semantier.semantica_context_graph.artifact_repository import ContextGraphArtifactRepository
 from semantier.semantica_context_graph.native_builder import build_v0_candidate
@@ -30,7 +32,7 @@ def _ctx(request: Request):
                                        route_hint="contextgraph builder")
 
 
-def _schema_capability(ctx) -> CorpusGraphSchemaCapabilityService:
+def _schema_capability(ctx, request=None) -> CorpusGraphSchemaCapabilityService:
     authority = {
         "workspace_id": getattr(ctx, "workspace_id", None),
         "user_id": getattr(ctx, "user_id", None),
@@ -45,6 +47,8 @@ def _schema_capability(ctx) -> CorpusGraphSchemaCapabilityService:
         workspace_id=str(authority["workspace_id"]),
         user_id=str(authority["user_id"]),
         organization_id=str(authority["organization_id"]),
+        request_context=ctx,
+        **({"request": request} if request is not None else {}),
     )
 
 
@@ -116,10 +120,19 @@ async def propose_graph_intent(request: Request):
         "profileId",
         "operatingMode",
     }
+    versioned = str(body.get("canonicalSourceIrRef", "")).startswith(SOURCE_VERSION_IR_PREFIX)
+    if versioned:
+        required |= {"sourcePublicationReceiptRef", "evidenceRef", "predecessorGraphIntentRef", "predecessorGraphIntentHash"}
     if set(body) != required:
         raise HTTPException(status_code=400, detail="GraphIntent proposal requires exact governed source pins")
     try:
-        capability = _schema_capability(ctx)
+        capability = _schema_capability(ctx, request)
+        source_pins = {
+            "source_publication_receipt_ref": body["sourcePublicationReceiptRef"],
+            "evidence_ref": EvidenceRef.model_validate(body["evidenceRef"]),
+            "predecessor_graph_intent_ref": body["predecessorGraphIntentRef"],
+            "predecessor_graph_intent_hash": body["predecessorGraphIntentHash"],
+        } if versioned else {}
         return await asyncio.to_thread(
             capability.propose_graph_intent,
             lineage_id=body.get("lineageId"),
@@ -127,7 +140,10 @@ async def propose_graph_intent(request: Request):
             canonical_source_ir_ref=body.get("canonicalSourceIrRef"),
             profile_id=body.get("profileId"),
             operating_mode=body.get("operatingMode"),
+            **source_pins,
         )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="GraphIntent Source access denied") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -137,9 +153,11 @@ async def get_graph_intent(
     request: Request, graph_intent_ref: str, graphIntentHash: str | None = None
 ):
     try:
-        return _schema_capability(_ctx(request)).get_graph_intent(
+        return _schema_capability(_ctx(request), request).get_graph_intent(
             graph_intent_ref, graph_intent_hash=graphIntentHash
         )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="GraphIntent Source access denied") from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -170,7 +188,7 @@ async def review_graph_intent(
     if (state == "edited") != isinstance(relation_edit, dict):
         raise HTTPException(status_code=400, detail="edited GraphIntent review requires typed relationEdit")
     try:
-        return _schema_capability(ctx).review_graph_intent(
+        return _schema_capability(ctx, request).review_graph_intent(
             graph_intent_ref,
             graph_intent_hash=body.get("graphIntentHash"),
             channel=body.get("channel"),
@@ -179,6 +197,8 @@ async def review_graph_intent(
             relation_edit=relation_edit,
             selected_question_ids=body.get("selectedQuestionIds"),
         )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="GraphIntent Source access denied") from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -227,7 +247,7 @@ async def induce_schema_candidate(request: Request):
                     status_code=400,
                     detail="GraphIntent induction requires the exact governed request shape",
                 )
-            return _schema_capability(ctx).induce(
+            return _schema_capability(ctx, request).induce(
                 graph_intent_ref=body.get("graphIntentRef"),
                 graph_intent_hash=body.get("graphIntentHash"),
                 canonical_source_ir_ref=body.get("canonicalSourceIrRef"),
@@ -248,6 +268,8 @@ async def induce_schema_candidate(request: Request):
         if body.get("llmProposalEvidenceId") is not None:
             kwargs["llm_proposal_evidence_id"] = body.get("llmProposalEvidenceId")
         return _schema_capability(ctx).induce(**kwargs)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="GraphIntent Source access denied") from exc
     except ValueError as exc:
         raise HTTPException(
             status_code=400,
@@ -278,7 +300,7 @@ async def review_schema_candidate(request: Request, decision_id: str):
         )
     note = str(body.get("note") or "").strip()
     try:
-        return _schema_capability(ctx).review(
+        return _schema_capability(ctx, request).review(
             decision_id,
             state=state,
             note=note,
@@ -286,6 +308,8 @@ async def review_schema_candidate(request: Request, decision_id: str):
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="GraphIntent Source access denied") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -310,12 +334,14 @@ async def decide_schema_candidate(request: Request, decision_id: str):
     if set(body) != {"operatingMode"}:
         raise HTTPException(status_code=400, detail="decision body has unexpected fields")
     try:
-        return _schema_capability(ctx).decide(
+        return _schema_capability(ctx, request).decide(
             decision_id,
             operating_mode=body.get("operatingMode"),
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="GraphIntent Source access denied") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -323,9 +349,11 @@ async def decide_schema_candidate(request: Request, decision_id: str):
 @router.post("/api/contextgraph/schema-decisions/{schema_decision_id}/extract")
 async def execute_governed_extract(request: Request, schema_decision_id: str):
     try:
-        return _schema_capability(_ctx(request)).extract(schema_decision_id)
+        return _schema_capability(_ctx(request), request).extract(schema_decision_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="GraphIntent Source access denied") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

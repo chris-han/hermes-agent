@@ -5,6 +5,9 @@ from decimal import Decimal
 import hashlib
 import json
 from typing import Any
+from contracts.billing import DASHSCOPE_REPORTING_TOTALS_V4_MODELS
+
+CONTEXTGRAPH_AUXILIARY_TASK = "contextgraph_ai_ground"
 
 PERMISSIONS = frozenset({'model:invoke', 'usage:read_self', 'usage:read_org', 'billing:read',
                          'billing:manage', 'provider_credentials:manage', 'budgets:manage'})
@@ -83,11 +86,19 @@ class Deployment:
         validate_overrides(self.capability_profile)
         if (self.capability_profile or {}).get('reasoning_controls') and (self.provider != 'dashscope' or self.protocol != 'openai_chat_completions'):
             raise ValueError('declared thinking control requires DashScope OpenAI chat')
-        if (self.normalizer_version, self.inclusion_rules_version) != (None, None):
-            if (self.provider != 'dashscope' or
-                    (self.normalizer_version, self.inclusion_rules_version) !=
-                    ('native-usage.v2', 'provider-inclusion.v2')):
+        if self.provider=='openai' and self.protocol!='openai_chat_completions':
+            raise ValueError('OpenAI qualification covers chat completions only')
+        if (self.normalizer_version, self.inclusion_rules_version) != (None, None) or self.provider=='openai':
+            if (self.provider,self.normalizer_version,self.inclusion_rules_version) not in {
+                    ('dashscope','native-usage.v2','provider-inclusion.v2'),
+                    ('dashscope','native-usage.v4','provider-inclusion.v4'),
+                    ('openai','native-usage.v3','provider-inclusion.v3'),
+                ('openai','native-usage.v5','provider-inclusion.v5')}:
                 raise ValueError('unsupported deployment normalization pair')
+        if self.normalizer_version=='native-usage.v4' and self.provider_model_id not in DASHSCOPE_REPORTING_TOTALS_V4_MODELS:
+            raise ValueError('v4 normalization requires a qualified DashScope model')
+        if self.normalizer_version == 'native-usage.v5' and self.provider_model_id != 'openai/gpt-6.2-sol':
+            raise ValueError('v5 normalization requires GPT-6.2-Sol')
         if self.tokens_per_minute is not None and (type(self.tokens_per_minute) is not int or not 1 <= self.tokens_per_minute <= 1000000):
             raise ValueError('tokens_per_minute must be an integer in 1..1000000')
         for identifier in (self.deployment_id,self.alias,self.revision,self.account_id,self.provider,self.protocol,self.native_model_id):

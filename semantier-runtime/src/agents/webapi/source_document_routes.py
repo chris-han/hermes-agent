@@ -196,12 +196,18 @@ def _resolve_governed_source_ref(ctx, ref: str) -> str:
 def _serve_registered_original(request: Request, ctx, identity_ref: str) -> StreamingResponse:
     """Serve a registered original only from its governed workspace byte pin."""
     from storage.knowledge_builder_store import KnowledgeBuilderStore
+    from storage.project_continuity_fence import project_fence_enabled, require_project_fence
 
+    protected = project_fence_enabled()
+    if protected:
+        require_project_fence()
+        if ctx.membership_status != "active":
+            raise HTTPException(status_code=404, detail="source document not found")
     registry = KnowledgeBuilderStore(_eos_path(), workspace_root=ctx.workspace_root)
     try:
         _, identity = registry.resolve_source_identity_lineage(
             source_identity_ref=identity_ref, organization_id=ctx.organization_id,
-            workspace_id=ctx.workspace_id,
+            workspace_id=ctx.workspace_id, require_current_scope=protected,
         )
         root = Path(ctx.workspace_root).resolve()
         relative = Path(identity.artifact_ref)

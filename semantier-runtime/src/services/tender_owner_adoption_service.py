@@ -48,6 +48,8 @@ class TenderOwnerAdoptionService:
         scope = self._scope(actor_context)
         candidate = NormativeSemanticProductionService.read_persisted(store=self.store, **scope, candidate_pin=candidate_pin)
         plan = self._get(scope, plan_pin, CompiledRulePlanV1)
+        if candidate.development_eligibility_hash is not None or plan.development_eligibility_hash is not None:
+            raise ValueError('DEV_SOURCE_LOCAL_NOT_INSTITUTIONALLY_ADOPTABLE')
         expected = OntologyRulePlanCompiler(compiler_ref=plan.compiler_ref, compiler_hash=plan.compiler_hash).compile(
             candidate=candidate, validation_contract_ref=plan.validation_contract_ref, validation_contract_hash=plan.validation_contract_hash,
             competency_refs=plan.rules[0].competency_refs, compiled_at=plan.compiled_at, domain_basis=plan.domain_basis)

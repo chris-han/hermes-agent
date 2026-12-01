@@ -14,11 +14,12 @@ _OWNER, _USER, _GROUP, _MASK, _OTHER = 1, 2, 4, 16, 32
 _UNDEFINED = 0xffffffff
 
 
-def _grant(path: Path, uid: int, *, default: bool = False) -> None:
+def _grant(path: Path | int, uid: int, *, default: bool = False) -> None:
     name = 'system.posix_acl_default' if default else 'system.posix_acl_access'
-    mode = path.stat(follow_symlinks=False).st_mode
+    info = os.fstat(path) if isinstance(path, int) else path.stat(follow_symlinks=False)
+    mode = info.st_mode
     try:
-        raw = os.getxattr(path, name, follow_symlinks=False)
+        raw = os.getxattr(path, name) if isinstance(path, int) else os.getxattr(path, name, follow_symlinks=False)
         if struct.unpack('<I', raw[:4])[0] != _VERSION:
             raise RuntimeError(f'UNSUPPORTED_WORKSPACE_ACL:{path}')
         entries = list(struct.iter_unpack('<HHI', raw[4:]))
@@ -40,13 +41,18 @@ def _grant(path: Path, uid: int, *, default: bool = False) -> None:
         # Expanding the mask for this service must not unmask other ACL grants.
         if tag in (_USER, _GROUP, 8):
             perm &= old_mask
-        if tag == _OWNER and path.stat(follow_symlinks=False).st_uid == uid:
+        if tag == _OWNER and info.st_uid == uid:
             perm |= required
         updated.append((tag, perm, identity))
     updated += [(_USER, required, uid), (_MASK, old_mask | required, _UNDEFINED)]
     updated.sort(key=lambda row: (row[0], row[2]))
+    if updated == entries:
+        return
     raw = struct.pack('<I', _VERSION) + b''.join(struct.pack('<HHI', *row) for row in updated)
-    os.setxattr(path, name, raw, follow_symlinks=False)
+    if isinstance(path, int):
+        os.setxattr(path, name, raw)
+    else:
+        os.setxattr(path, name, raw, follow_symlinks=False)
 
 
 def grant_runtime_directory(path: Path, uid: int) -> None:
@@ -54,6 +60,19 @@ def grant_runtime_directory(path: Path, uid: int) -> None:
         raise ValueError('WORKSPACE_PERMISSION_ROOT_INVALID')
     _grant(path, uid)
     _grant(path, uid, default=True)
+
+
+def grant_runtime_directory_fd(fd: int, uid: int) -> None:
+    if uid < 0 or uid >= _UNDEFINED or not stat.S_ISDIR(os.fstat(fd).st_mode):
+        raise ValueError('WORKSPACE_PERMISSION_ROOT_INVALID')
+    _grant(fd, uid)
+    _grant(fd, uid, default=True)
+
+
+def grant_runtime_file_fd(fd: int, uid: int) -> None:
+    if uid < 0 or uid >= _UNDEFINED or not stat.S_ISREG(os.fstat(fd).st_mode):
+        raise ValueError('WORKSPACE_PERMISSION_FILE_INVALID')
+    _grant(fd, uid)
 
 
 

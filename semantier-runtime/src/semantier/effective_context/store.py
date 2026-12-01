@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from storage import hosted_postgres as hosted
 
+from contextlib import contextmanager
 import json
 import sqlite3
 from pathlib import Path
@@ -34,6 +35,22 @@ class EffectiveContextStore:
         if not hosted.is_postgres(conn):
             conn.execute("PRAGMA foreign_keys = ON")
         return conn
+
+    @contextmanager
+    def lock_branch_checkpoint(self, organization_id: str, workspace_id: str, session_id: str):
+        """Serialize branch recovery across hosted Runtime processes."""
+        if not hosted.enabled():
+            yield
+            return
+        key = json.dumps(["effective-context-branch", organization_id, workspace_id, session_id],
+                         separators=(",", ":"))
+        with self._connect() as conn:
+            conn.execute(
+                "SELECT pg_catalog.pg_advisory_xact_lock("
+                "pg_catalog.hashtextextended(pg_catalog.current_schema() || ':' || %s, 0))",
+                (key,),
+            )
+            yield
 
     def ensure_schema(self) -> None:
         with self._connect() as conn:
@@ -318,6 +335,10 @@ class EffectiveContextStore:
     def put_payload(self, organization_id: str, workspace_id: str, payload_type: str, payload: dict[str, Any]) -> str:
         payload_hash = sha256_hex(payload)
         payload_ref = f"payload:{organization_id}:{workspace_id}:{payload_hash}"
+        if len(payload_ref.encode("utf-8")) > 128:
+            # Preserve existing short references. Long canonical identities
+            # remain scope-bound without exceeding the checkpoint ID contract.
+            payload_ref = "payload:v2:" + sha256_hex([organization_id, workspace_id, payload_hash])
         payload_bytes = canonical_json_bytes(payload)
         with self._connect() as conn:
             conn.execute(

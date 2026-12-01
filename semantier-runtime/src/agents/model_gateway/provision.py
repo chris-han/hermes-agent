@@ -25,6 +25,7 @@ async def provision(config,operation,body):
             'grant':{'organization_id','user_id','permissions'},
             'account-access':{'organization_id','user_id','account_id','currency','role','status'},
             'sync-retry':{'organization_id','user_id','account_id','currency'},
+            'restore-unchanged':{'organization_id','user_id','deployment_id','expected_route_revision','expected_model_revision'},
             'bind':{'organization_id','user_id','deployment'}}
     if operation not in fields or set(body)!=fields[operation]:
         raise ValueError('exact finite provisioning fields required')
@@ -54,13 +55,36 @@ async def provision(config,operation,body):
             raise ValueError('explicit permission list required')
         await store.grant(org,user,permissions)
         result={'target_user_id':user,'workspace_id':workspace,'permissions':sorted(permissions)}
+    elif operation=='restore-unchanged':
+        if config.execution_backend!='embedded_sdk':
+            raise ValueError('embedded execution required for unchanged route restoration')
+        routes=[d for d in await store.deployments(org) if d.deployment_id==body['deployment_id']]
+        if len(routes)!=1 or routes[0].enabled or routes[0].revision!=body['expected_route_revision']:
+            raise ValueError('disabled route revision changed')
+        route=routes[0]
+        account=await billing.account_summary(org,route.account_id,route.currency)
+        if account['blocked'] or account['funding_source']!=route.funding:
+            raise ValueError('current account is unavailable or funding changed')
+        from datetime import datetime,timezone
+        now=datetime.now(timezone.utc)
+        for version,kind in ((route.customer_price_version,'customer'),(route.supplier_price_version,'supplier')):
+            if version:
+                price=await billing.get_price(version,kind)
+                start=datetime.fromisoformat(price.effective_from.replace('Z','+00:00'))
+                end=datetime.fromisoformat(price.effective_to.replace('Z','+00:00')) if price.effective_to else None
+                if start>now or (end is not None and now>=end) or (kind=='customer' and price.currency!=route.currency):
+                    raise ValueError('pinned price is not currently effective')
+        result=await store.restore_unchanged_route(organization_id=org,deployment_id=body['deployment_id'],
+            actor_user_id=user,expected_route_revision=body['expected_route_revision'],
+            expected_model_revision=body['expected_model_revision'])
     else:
         data=body['deployment']
         if not isinstance(data,dict) or set(data)-{'deployment_id','alias','native_model_id','revision','account_id','funding','currency','max_cost','provider','region','protocol','credential_binding_id','customer_price_version','supplier_price_version','fx_version','capabilities','model_version','version_status','tokens_per_minute','capability_profile','normalizer_version','inclusion_rules_version'}:
             raise ValueError('unsupported deployment fields')
         proxy=proxy_client(config)
         try:
-            rows=(await proxy.operation('GET','/model/info')).get('data',[])
+            scope={'organization_id':org,'actor_user_id':user} if config.execution_backend=='embedded_sdk' else {}
+            rows=(await proxy.operation('GET','/model/info',**scope)).get('data',[])
         finally:
             await proxy.close()
         native=[r for r in rows if r.get('model_info',{}).get('id')==data.get('native_model_id')]
@@ -85,13 +109,15 @@ async def provision(config,operation,body):
             data['capabilities']=tuple(data['capabilities'])
         deployment=Deployment(**data)
         account=await billing.account_summary(org,deployment.account_id,deployment.currency)
+        if account['blocked']:
+            raise ValueError('account is blocked')
         if account['funding_source']!=deployment.funding:
             raise ValueError('account funding mismatch')
         if deployment.customer_price_version:
             price=await billing.get_price(deployment.customer_price_version)
             if price.currency!=deployment.currency:
                 raise ValueError('customer tariff currency mismatch')
-        await store.bind(deployment)
+        await store.bind(deployment,billing_schema=config.billing_schema,verify_physical=config.execution_backend=='embedded_sdk')
         await store.register_object(org,'model',deployment.native_model_id)
         result={'deployment_id':deployment.deployment_id,'revision':deployment.revision,'native_model_id':deployment.native_model_id,
                 'proxy_model':deployment.proxy_model,'config_fingerprint':deployment.config_fingerprint,'credential_view':'MASKED_NATIVE_REGISTRY'}

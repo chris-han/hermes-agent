@@ -22,10 +22,21 @@ class AttemptCapture:
     provider: str | None = None
     physical_binding: dict | None = None
     diagnostic_output_limit: int | None = None
+    structured_wire: dict | None = None
+    transformation_identity: dict | None = None
 
 
 _attempt: ContextVar[AttemptCapture | None] = ContextVar('semantier_proxy_attempt', default=None)
 MAX_WIRE_BYTES = 8 * 1024 * 1024
+# Persist only established machine vocabulary, never arbitrary supplier strings.
+PROVIDER_ERROR_CODES = frozenset({
+    'Model.AccessDenied', 'AccessDenied', 'Forbidden', 'InvalidApiKey',
+    'InvalidParameter', 'InvalidParameterValue', 'ModelNotFound',
+    'InvalidParameter.ModelNotFound', 'Arrearage', 'Throttling',
+    'Throttling.RateQuota', 'Throttling.AllocationQuota', 'QuotaExceeded',
+    'DataInspectionFailed', 'InternalError', 'ServiceUnavailable',
+    'PermissionDenied', 'UnsupportedOperation', 'InvalidRequest',
+})
 CHAT_PATHS = {'/v1/chat/completions', '/chat/completions'}
 RESPONSES_PATHS = {'/v1/responses', '/responses', '/openai/v1/responses'}
 MESSAGES_PATHS = {'/v1/messages'}
@@ -134,6 +145,7 @@ class ReceiptStream(httpx.AsyncByteStream):
                                status=self.status, request_id=self.request_id)
         usage, complete = None, False
         response_model = None
+        provider_error_code = None
         decoded_digest = None
         failure = 'wire_limit' if self.overflow else None
         if not self.overflow:
@@ -172,7 +184,12 @@ class ReceiptStream(httpx.AsyncByteStream):
                               if line.startswith('data:') and line[5:].strip() not in ('', '[DONE]')]
                     response_model = next((m for m in reversed(models) if isinstance(m,str)), None)
                 elif 'amazon.eventstream' not in self.content_type:
-                    response_model = json.loads(wire).get('model')
+                    payload = json.loads(wire)
+                    response_model = payload.get('model')
+                    error = payload.get('error', payload)
+                    code = error.get('code') if isinstance(error, dict) else None
+                    if self.status >= 400 and isinstance(code, str) and code in PROVIDER_ERROR_CODES:
+                        provider_error_code = code
                 if not isinstance(response_model,str) or len(response_model)>200:
                     response_model = None
                 failure = None if usage else 'missing_usage'
@@ -183,14 +200,21 @@ class ReceiptStream(httpx.AsyncByteStream):
         final = complete and self.status < 400 and (exhausted or native_terminal)
         state = 'FINAL' if final else 'PARTIAL' if usage else 'MISSING'
         digest = self.digest.hexdigest()
+        structured = None
+        if self.attempt.structured_wire is not None and not failure and final:
+            structured = {**self.attempt.structured_wire, 'response_body': wire.decode('utf-8'),
+                          'response_sha256': hashlib.sha256(wire).hexdigest()}
+
         await self.store.append_raw_observation(
             self.attempt.attempt_id, f'native:{self.attempt.sends}:{digest}', self.provider,
             usage, {'transport': 'httpx-native-wire-v2', 'wire_sha256': digest,
                     'content_encoding': self.content_encoding, 'decoded_sha256': decoded_digest,
                     'content_type': self.content_type, 'http_status': self.status,
                     'response_model': response_model, 'response_model_basis': 'provider_reported' if response_model else 'UNRESOLVED',
-                    'provider_request_id': self.request_id, 'body_limit_exceeded': self.overflow,
-                    'capture_failure': failure or (None if final else 'incomplete_response')},
+                    'provider_request_id': self.request_id, 'provider_error_code': provider_error_code,
+                    'body_limit_exceeded': self.overflow,
+                    'capture_failure': failure or (None if final else 'incomplete_response'),
+                    **({'structured_wire': structured} if structured is not None else {})},
             self.attempt.sends, state)
         self.recorded = True
 
@@ -268,6 +292,21 @@ class CaptureTransport(httpx.AsyncBaseTransport):
             if (len(request.content) > MAX_WIRE_BYTES or isinstance(cap, bool) or
                     not isinstance(cap, int) or not 1 <= cap <= attempt.diagnostic_output_limit):
                 raise ValueError('diagnostic native request exceeds its admitted limits')
+        # Capture final bytes after LiteLLM transformation, never reconstructed caller JSON.
+        # Bodies remain protected by the existing tenant-scoped Billing evidence owner.
+        try:
+            body = json.loads(request.content)
+        except (ValueError, UnicodeError):
+            body = {}
+        output_format=body.get('response_format')
+        if isinstance(output_format,dict) and output_format.get('type') in {'json_schema', 'json_object'}:
+            if len(request.content) > MAX_WIRE_BYTES:
+                raise ValueError('structured native request exceeds capture limit')
+            attempt.structured_wire = {'protocol': 'openai_chat_completions',
+                'request_body': request.content.decode('utf-8'),
+                'request_method': request.method, 'request_url': str(request.url),
+                'request_sha256': hashlib.sha256(request.content).hexdigest(),
+                'transformation_identity': attempt.transformation_identity or {'engine': 'UNRESOLVED'}}
         await self.store.claim_native_send(attempt.attempt_id,attempt.invocation_id,provider)
         attempt.sends = 1
         response = await self.native.handle_async_request(request)
@@ -304,12 +343,16 @@ class AdmittedAttemptMiddleware:
             if not message.get('more_body'):
                 break
         body = json.loads(b''.join(m.get('body', b'') for m in messages))
-        attempt_id = body.get('metadata', {}).get('semantier_attempt_id')
-        if not isinstance(attempt_id, str) or not attempt_id or len(attempt_id) > 200:
-            raise ValueError('admitted attempt required')
-        invocation_id = body.get('metadata', {}).get('semantier_invocation_id')
-        if not isinstance(invocation_id,str):
-            raise ValueError('admitted invocation required')
+        metadata = body.get('metadata') if isinstance(body, dict) else None
+        metadata = metadata if isinstance(metadata, dict) else {}
+        attempt_id = metadata.get('semantier_attempt_id')
+        invocation_id = metadata.get('semantier_invocation_id')
+        if (not isinstance(attempt_id, str) or not attempt_id or len(attempt_id) > 200
+                or not isinstance(invocation_id, str) or not invocation_id):
+            from starlette.responses import JSONResponse
+            response = JSONResponse({'error': {'code': 'admitted_attempt_required',
+                'message': 'An admitted invocation and attempt are required.'}}, status_code=403)
+            return await response(scope, receive, send)
         admission = await self.store.capture_admission(attempt_id,invocation_id)
         token = _attempt.set(AttemptCapture(attempt_id,invocation_id=invocation_id,provider=admission['provider'],physical_binding=admission['attribution'].get('physical_binding')))
         iterator = iter(messages)

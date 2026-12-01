@@ -61,8 +61,12 @@ class CoreFileScope:
         if is_postgresql():
             from agents.auth_db_postgres import connection
             with connection() as c:
-                row = c.execute('SELECT workspace_root FROM semantier_identity.workspace_runtime_bindings WHERE user_id=%s AND workspace_id=%s', (ctx.user_id, ctx.workspace_id)).fetchone()
-            if not row or row['workspace_root'] != str(ctx.workspace_root.absolute()):
+                row = c.execute("SELECT to_jsonb(b)->>'workspace_root' AS workspace_root, to_jsonb(b)->>'hermes_home' AS hermes_home FROM semantier_identity.workspace_runtime_bindings b WHERE user_id=%s AND workspace_id=%s", (ctx.user_id, ctx.workspace_id)).fetchone()
+            # The retained task installer owns workspace_root; the Cloud
+            # allocator owns hermes_home. Both are governed database bindings.
+            if (not row or not (row['workspace_root'] or row['hermes_home'])
+                    or (row['workspace_root'] is not None and row['workspace_root'] != str(root))
+                    or (row['hermes_home'] is not None and row['hermes_home'] != str(home))):
                 raise PermissionError('current workspace root binding required')
         workspace_session_segment(ctx.workspace_id, self.session_id)
 

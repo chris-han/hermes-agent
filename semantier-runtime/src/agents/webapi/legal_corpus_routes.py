@@ -31,6 +31,7 @@ ROUTE_ACCEPTANCE_EVIDENCE_EXPORT = "/api/legal-corpus/acceptance-evidence-export
 ROUTE_ACCEPTANCE_EVIDENCE_EXPORTS = "/api/legal-corpus/acceptance-evidence-exports"
 ROUTE_REGISTER_SOURCE = "/api/legal-corpus/sources"
 ROUTE_CREATE_VERSION = "/api/legal-corpus/sources/{source_id}/versions"
+ROUTE_TENDER_LAW_REVIEW = "/api/legal-corpus/sources/{source_id}/tender-law-2017-review"
 ROUTE_PRESERVE_ARTIFACT = "/api/legal-corpus/versions/{version_id}/artifacts"
 ROUTE_UPLOAD_SOURCE_ARTIFACT = "/api/legal-corpus/versions/{version_id}/source-upload"
 ROUTE_MANUAL_FALLBACK = "/api/legal-corpus/sources/{source_id}/manual-fallback"
@@ -323,11 +324,94 @@ async def create_legal_source_version(source_id: str, request: Request):
             source_provenance=body.get("source_provenance") if isinstance(body.get("source_provenance"), dict) else {},
             lifecycle_state=str(body.get("lifecycle_state") or "REGISTERED").strip(),
         )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"ok": True, "version": version.__dict__}
+
+
+@router.post(ROUTE_TENDER_LAW_REVIEW, status_code=201)
+async def review_tender_law_source(source_id: str, request: Request):
+    """Review and register the pinned 2017 Tender Law source in this tenant."""
+    import json
+    from agents.webapi.ontology_workbench_context_routes import _workbench_owner_context
+    from storage.graph_intent_brief_store import GraphIntentBriefStore
+    from services.tender_legal_source_review import register_reviewed_tender_law_2017
+    from starlette.datastructures import UploadFile as StarletteUploadFile
+
+    ctx = _authz(request, "POST", ROUTE_TENDER_LAW_REVIEW)
+    sessions = request.headers.getlist("X-Workbench-Session-Ref")
+    if len(sessions) != 1 or not sessions[0].strip():
+        raise HTTPException(status_code=401, detail="AUTHORITY_CONTEXT_REQUIRED")
+    try:
+        form = await request.form(max_files=1, max_fields=3, max_part_size=12 * 1024 * 1024)
+        if (set(form) != {"original_pdf", "review_inputs", "retrieved_at"}
+                or not isinstance(form["original_pdf"], StarletteUploadFile)):
+            raise ValueError("exact source review upload fields required")
+        review_inputs = json.loads(str(form["review_inputs"]))
+        if (not isinstance(review_inputs, dict)
+                or set(review_inputs) - {"experimental_mvl", "formal_reference_challenge"}
+                != {"review_id", "evidence_refs", "candidate", "retained_admissions"}
+                or not isinstance(review_inputs.get("experimental_mvl", False), bool)
+                or not isinstance(review_inputs.get("formal_reference_challenge", False), bool)
+                or not isinstance(review_inputs["evidence_refs"], list)
+                or not isinstance(review_inputs["candidate"], dict)
+                or not isinstance(review_inputs["retained_admissions"], (list, tuple))
+                or len(review_inputs["retained_admissions"]) not in {0, 2}):
+            raise ValueError("invalid pinned source review inputs")
+        content = await form["original_pdf"].read(12 * 1024 * 1024 + 1)
+        if len(content) > 12 * 1024 * 1024:
+            raise ValueError("source PDF exceeds upload limit")
+        owners = _workbench_owner_context(ctx=ctx, session_locator=sessions[0], channel="web",
+                                           authorization_class="TENANT_ADMIN")
+        try:
+            sources = GraphIntentBriefStore(
+                ctx.workspace_root, organization_id=str(ctx.organization_id),
+                workspace_id=str(ctx.workspace_id), source_registry=owners.source_registry,
+            )
+            result = await register_reviewed_tender_law_2017(
+                ctx, legal_store=_store(), source_id=source_id, original_pdf=content,
+                retrieved_at=str(form["retrieved_at"]), session_key=owners.session_ref,
+                review_id=str(review_inputs["review_id"]), source_store=sources, request=request,
+                evidence_refs=review_inputs["evidence_refs"], candidate=review_inputs["candidate"],
+                retained_admissions=review_inputs["retained_admissions"],
+                experimental_mvl=review_inputs.get("experimental_mvl", False),
+                formal_reference_challenge=review_inputs.get("formal_reference_challenge", False),
+            )
+            if "formal_reference_challenge" in result:
+                from datetime import datetime, timezone
+                from contracts.ontology_certification import TenderFormalReferenceChallengeV1
+                from eos.artifact_hashing import content_hash
+
+                reviewed = result["formal_reference_challenge"]
+                basis = dict(schema_version="tender_formal_reference_challenge.v1",
+                    organization_id=ctx.organization_id, workspace_id=ctx.workspace_id,
+                    reference_sha256=reviewed["reference_sha256"],
+                    formal_cases=review_inputs["candidate"]["formal_cases"],
+                    review_hash=reviewed["review_hash"], review=reviewed["review"],
+                    reviewed_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
+                digest = content_hash(basis)
+                challenge = TenderFormalReferenceChallengeV1(challenge_ref="tender-formal-reference-challenge:" + digest,
+                    challenge_hash="sha256:" + digest, **basis)
+                owners.build_store.put(challenge)
+                reviewed["challenge_pin"] = dict(artifact_kind="tender_formal_reference_challenge",
+                    artifact_ref=challenge.challenge_ref, artifact_hash=challenge.challenge_hash)
+        finally:
+            owners.build_store.close()
+            owners.source_registry.close()
+    except HTTPException:
+        raise
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (KeyError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if "formal_reference_challenge" in result:
+        return {"ok": True, **result}
+    return {"ok": True, "version": result["version"].__dict__,
+            "artifact": result["artifact"], "sections": len(result["sections"])}
 
 
 @router.post(ROUTE_PRESERVE_ARTIFACT)

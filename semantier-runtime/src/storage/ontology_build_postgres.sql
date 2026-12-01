@@ -261,6 +261,24 @@ CREATE TABLE IF NOT EXISTS workspace_artifacts (
                 PRIMARY KEY (organization_id, workspace_id, content_hash)
             );
 
+CREATE TABLE IF NOT EXISTS workspace_projects (
+    project_ref TEXT PRIMARY KEY,
+    organization_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    owner_actor_id TEXT NOT NULL,
+    graph_ref TEXT NOT NULL,
+    graph_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    retired_at TEXT
+);
+
+ALTER TABLE workspace_projects ADD COLUMN IF NOT EXISTS head_ref TEXT;
+ALTER TABLE workspace_projects ADD COLUMN IF NOT EXISTS head_hash TEXT;
+
+CREATE INDEX IF NOT EXISTS workspace_projects_active_owner
+    ON workspace_projects (organization_id, workspace_id, owner_actor_id, project_ref)
+    WHERE retired_at IS NULL;
+
 CREATE TABLE IF NOT EXISTS workspace_operation_request_index (
                 organization_id TEXT NOT NULL,
                 workspace_id TEXT NOT NULL,

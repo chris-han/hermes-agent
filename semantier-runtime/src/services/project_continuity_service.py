@@ -1,0 +1,459 @@
+"""Development-only canonical Project access in the Workspace semantic owner."""
+
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import os
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict
+
+from contracts.ontology_building import ArtifactPinV1
+from contracts.project_continuity import ProjectSemanticHead
+from contracts.semantic_kernel import ContextGraph, DecisionRecord, ReasoningTrace
+from contracts.ontology_workbench_context import WorkspaceArtifactV1
+from contracts.project_graph_evaluation import PROJECT_GRAPH_DEV_VERSION
+from eos.artifact_hashing import content_hash
+from services.normalized_byte_custody import _context
+from services.project_graph_admission_service import ProjectGraphAdmissionService
+from services.workspace_artifact_service import WorkspaceArtifactService
+
+
+class ProjectIdentity(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    project_ref: str
+    organization_id: str
+    workspace_id: str
+    owner_actor_id: str
+    graph: ArtifactPinV1
+
+
+class ProjectContinuityService:
+    """Bind access to the signed current actor and existing Graph authority."""
+
+    def __init__(self, *, store, source_store):
+        self._store = store
+        self._source_store = source_store
+        self._graph = ProjectGraphAdmissionService(store=store, source_store=source_store)
+        self._notes = WorkspaceArtifactService(
+            build_store=store, authority_resolver=self._graph._authority, max_bytes=65536,
+        )
+
+    @staticmethod
+    def _scope(request):
+        if os.environ.get("SEMANTIER_PROJECT_CONTINUITY_DEV") != "1":
+            raise PermissionError("PROJECT_DEV_DISABLED")
+        ctx = _context(request)
+        return ctx.organization_id, ctx.workspace_id, ctx.user_id
+
+    @staticmethod
+    def _session_ref(ctx) -> str:
+        if not ctx.session_token_hash:
+            raise PermissionError("PROJECT_SESSION_REQUIRED")
+        return "project-session:" + content_hash(("project-transport-v1", ctx.session_token_hash))
+
+    @staticmethod
+    def _identity(scope, row):
+        return ProjectIdentity(
+            project_ref=row[0], organization_id=scope[0], workspace_id=scope[1],
+            owner_actor_id=scope[2],
+            graph=ArtifactPinV1(artifact_kind="context_graph", artifact_ref=row[1], artifact_hash=row[2]),
+        )
+
+    def _active_project(self, scope, project_ref):
+        row = self._store._connection.execute(
+            """SELECT project_ref, graph_ref, graph_hash FROM workspace_projects
+               WHERE organization_id=%s AND workspace_id=%s AND owner_actor_id=%s
+                 AND project_ref=%s AND retired_at IS NULL""",
+            (*scope, project_ref),
+        ).fetchone()
+        if row is None:
+            raise PermissionError("PROJECT_UNAVAILABLE")
+        return self._identity(scope, row)
+
+    def _verify_graph(self, request, scope, pin, *, current=True):
+        if self._scope(request) != scope:
+            raise PermissionError("PROJECT_UNAVAILABLE")
+        return self._graph.replay(request, graph_pin=pin, project_context=current)
+
+    def create(self, request, *, graph_pin: ArtifactPinV1) -> ProjectIdentity:
+        scope = self._scope(request)
+        project = self._identity(scope, (f"project:{uuid4().hex}", graph_pin.artifact_ref, graph_pin.artifact_hash))
+        if project.graph != graph_pin:
+            raise ValueError("PROJECT_GRAPH_PIN_INVALID")
+
+        def validate(_):
+            self._verify_graph(request, scope, project.graph)
+            return True
+
+        def insert(conn):
+            conn.execute(
+                """INSERT INTO workspace_projects
+                   (organization_id, workspace_id, owner_actor_id, project_ref, graph_ref, graph_hash, created_at)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                (*scope, project.project_ref, project.graph.artifact_ref, project.graph.artifact_hash,
+                 datetime.now(timezone.utc).isoformat()),
+            )
+
+        self._store.atomic_write(
+            artifacts=(), validate_before_insert=validate, mutate_indexes=insert,
+            project_fence_scope=scope[0],
+        )
+        return project
+
+    def get(self, request, *, project_ref: str) -> ProjectIdentity:
+        scope = self._scope(request)
+        project = self._active_project(scope, project_ref)
+        self._verify_graph(request, scope, project.graph)
+        return project
+
+    def list(self, request) -> tuple[ProjectIdentity, ...]:
+        scope = self._scope(request)
+        rows = self._store._connection.execute(
+            """SELECT project_ref, graph_ref, graph_hash FROM workspace_projects
+               WHERE organization_id=%s AND workspace_id=%s AND owner_actor_id=%s
+                 AND retired_at IS NULL ORDER BY project_ref""",
+            scope,
+        ).fetchall()
+        projects = tuple(self._identity(scope, row) for row in rows)
+        for project in projects:
+            self._verify_graph(request, scope, project.graph)
+        return projects
+
+    def retire(self, request, *, project_ref: str) -> None:
+        scope = self._scope(request)
+
+        def validate(_):
+            project = self._active_project(scope, project_ref)
+            self._verify_graph(request, scope, project.graph, current=False)
+            return True
+
+        def retire_project(conn):
+            result = conn.execute(
+                """UPDATE workspace_projects SET retired_at=%s
+                   WHERE organization_id=%s AND workspace_id=%s AND owner_actor_id=%s
+                     AND project_ref=%s AND retired_at IS NULL""",
+                (datetime.now(timezone.utc).isoformat(), *scope, project_ref),
+            )
+            if result.rowcount != 1:
+                raise PermissionError("PROJECT_UNAVAILABLE")
+
+        self._store.atomic_write(
+            artifacts=(), validate_before_insert=validate, mutate_indexes=retire_project,
+            project_fence_scope=scope[0],
+        )
+
+    def _note(self, request, scope, pin):
+        ctx = _context(request)
+        if (ctx.organization_id, ctx.workspace_id, ctx.user_id) != scope:
+            raise PermissionError("PROJECT_UNAVAILABLE")
+        note = self._notes.resolve(ctx=ctx, artifact_pin=pin)
+        if note.created_by != scope[2] or note.media_type != "text/markdown":
+            raise ValueError("PROJECT_NOTE_INVALID")
+
+    def _pointer(self, scope, project_ref):
+        row = self._store._connection.execute(
+            """SELECT head_ref, head_hash FROM workspace_projects
+               WHERE organization_id=%s AND workspace_id=%s AND owner_actor_id=%s
+                 AND project_ref=%s AND retired_at IS NULL""",
+            (*scope, project_ref),
+        ).fetchone()
+        if row is None:
+            raise PermissionError("PROJECT_UNAVAILABLE")
+        ref, digest = row
+        if (ref is None) != (digest is None):
+            raise ValueError("PROJECT_HEAD_INTEGRITY")
+        return None if ref is None else ArtifactPinV1(
+            artifact_kind=ProjectSemanticHead.ARTIFACT_KIND, artifact_ref=ref, artifact_hash=digest,
+        )
+
+    def _head(self, project, pin):
+        published = self._store._connection.execute(
+            """SELECT 1 FROM workspace_operation_request_index
+               WHERE organization_id=%s AND workspace_id=%s AND actor_ref=%s
+                 AND operation=%s AND receipt_ref=%s AND receipt_hash=%s""",
+            (project.organization_id, project.workspace_id, project.owner_actor_id,
+             self._commit_operation(project.project_ref), pin.artifact_ref, pin.artifact_hash),
+        ).fetchone()
+        if published is None:
+            raise ValueError("PROJECT_HEAD_INTEGRITY")
+        head = self._store.get(
+            organization_id=project.organization_id, workspace_id=project.workspace_id,
+            artifact_ref=pin.artifact_ref, contract_type=ProjectSemanticHead,
+        )
+        if head is None or head.pin() != pin or (
+            head.project_ref, head.owner_actor_id, head.graph
+        ) != (project.project_ref, project.owner_actor_id, project.graph):
+            raise ValueError("PROJECT_HEAD_INTEGRITY")
+        return head
+
+    @staticmethod
+    def _commit_operation(project_ref: str) -> str:
+        return f"PROJECT_HEAD_COMMIT:{project_ref}"
+
+    @staticmethod
+    def _decision(fields, graph, note, scope, now):
+        # The Head carries the authored text. The DecisionRecord binds the same
+        # text through its result code and pins the existing Note and Graph.
+        return DecisionRecord.create(
+            organization_id=scope[0], workspace_id=scope[1], actor_id=scope[2],
+            purpose="EVALUATION", subject=note, context=graph.pin(), ontology=graph.ontology,
+            result_code="PROJECT_DECISION:" + content_hash(fields), epistemic_status="KNOWN",
+            evidence=graph.evidence, reasoning=ReasoningTrace(
+                strategy="authenticated-author-decision", reasoning_version="1", invocations=(),
+            ), reasoner_identity=scope[2], recorded_at=now,
+        )
+
+    def current_head(self, request, *, project_ref: str) -> ProjectSemanticHead | None:
+        scope = self._scope(request)
+        project = self._active_project(scope, project_ref)
+        self._verify_graph(request, scope, project.graph)
+        pin = self._pointer(scope, project_ref)
+        if pin is None:
+            return None
+        return self.replay(request, project_ref=project_ref, head_pin=pin)[0]
+
+    def commit(
+        self, request, *, project_ref: str, request_id: str,
+        expected_head: ArtifactPinV1 | None, note: ArtifactPinV1,
+        goal: str, question: str, claim: str, rationale: str,
+    ) -> ProjectSemanticHead:
+        scope = self._scope(request)
+        session_ref = self._session_ref(_context(request))
+        project = self._active_project(scope, project_ref)
+        if not 1 <= len(request_id) <= 128:
+            raise ValueError("PROJECT_REQUEST_ID_INVALID")
+        fields = dict(goal=goal, question=question, claim=claim, rationale=rationale)
+        if any(not value.strip() for value in fields.values()):
+            raise ValueError("PROJECT_DECISION_TEXT_REQUIRED")
+        note = ArtifactPinV1.model_validate(note)
+        if expected_head is not None:
+            expected_head = ArtifactPinV1.model_validate(expected_head)
+        request_hash = "sha256:" + content_hash({
+            "project": project_ref, "decision": fields, "note": note.model_dump(mode="json"),
+            "parent": expected_head.model_dump(mode="json") if expected_head is not None else None,
+        })
+        operation = dict(
+            organization_id=scope[0], workspace_id=scope[1], actor_ref=scope[2],
+            operation=self._commit_operation(project_ref), request_id=request_id, request_hash=request_hash,
+        )
+        self._verify_graph(request, scope, project.graph)
+        self._note(request, scope, note)
+        graph, admission = self._verify_graph(request, scope, project.graph, current=False)
+        parent = self._head(project, expected_head) if expected_head is not None else None
+        now = datetime.now(timezone.utc)
+        decision = self._decision(fields, graph, note, scope, now)
+        head = ProjectSemanticHead.create(
+            organization_id=scope[0], workspace_id=scope[1], owner_actor_id=scope[2],
+            project_ref=project_ref, revision=1 if parent is None else parent.revision + 1,
+            parent=expected_head, note=note, graph=graph.pin(), admission=admission.pin(),
+            ontology=graph.ontology, evidence=graph.evidence, decision=decision.pin(),
+            transport_session_ref=session_ref, recorded_at=now, **fields,
+        )
+        result = head
+
+        def verify_current():
+            if self._active_project(scope, project_ref) != project:
+                raise PermissionError("PROJECT_UNAVAILABLE")
+            self._verify_graph(request, scope, project.graph)
+            self._note(request, scope, note)
+
+        def validate(_):
+            nonlocal result
+            verify_current()
+            saved = self._store.get_operation_result(**operation, artifact_kind=head.ARTIFACT_KIND)
+            if saved is not None:
+                result = self._head(project, saved)
+                return False
+            if self._pointer(scope, project_ref) != expected_head:
+                raise ValueError("PROJECT_HEAD_CONFLICT")
+            return True
+
+        def publish(conn):
+            match_ref = expected_head.artifact_ref if expected_head is not None else None
+            match_hash = expected_head.artifact_hash if expected_head is not None else None
+            updated = conn.execute(
+                """UPDATE workspace_projects SET head_ref=%s, head_hash=%s
+                   WHERE organization_id=%s AND workspace_id=%s AND owner_actor_id=%s
+                     AND project_ref=%s AND retired_at IS NULL
+                     AND head_ref IS NOT DISTINCT FROM %s AND head_hash IS NOT DISTINCT FROM %s""",
+                (head.artifact_ref, head.artifact_hash, *scope, project_ref, match_ref, match_hash),
+            )
+            if updated.rowcount != 1:
+                raise ValueError("PROJECT_HEAD_CONFLICT")
+            conn.execute(
+                """INSERT INTO workspace_operation_request_index
+                   (organization_id, workspace_id, actor_ref, operation, request_id, request_hash, receipt_ref, receipt_hash)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (*scope, operation["operation"], request_id, request_hash, head.artifact_ref, head.artifact_hash),
+            )
+
+        self._store.atomic_write(
+            artifacts=(decision, head), validate_before_insert=validate, mutate_indexes=publish,
+            verify_before_commit=verify_current, project_fence_scope=scope[0],
+        )
+        return result
+
+    def materials(self, request):
+        scope = self._scope(request)
+        ctx = _context(request)
+        self._graph.require_development_scope(ctx)
+        tenant = dict(organization_id=scope[0], workspace_id=scope[1])
+        graphs, notes = [], []
+        for item in self._store.list_artifact_pins(**tenant, schema_version="semantier.context_graph.v1"):
+            graph = self._store.get(**tenant, artifact_ref=item.artifact_ref, contract_type=ContextGraph)
+            if graph is None or graph.state != "ADMITTED" or graph.formation.formation_policy_version != PROJECT_GRAPH_DEV_VERSION:
+                continue
+            if graph.artifact_hash != item.artifact_hash:
+                raise ValueError("PROJECT_GRAPH_PIN_INVALID")
+            try:
+                self._verify_graph(request, scope, graph.pin())
+            except (ValueError, FileNotFoundError):
+                continue
+            graphs.append({"pin": graph.pin(), "label": graph.intent.goal})
+
+        for item in self._store.list_artifact_pins(**tenant, schema_version="workspace_artifact.v1"):
+            note = self._store.get(**tenant, artifact_ref=item.artifact_ref, contract_type=WorkspaceArtifactV1)
+            if note is None or note.created_by != scope[2] or note.media_type != "text/markdown":
+                continue
+            pin = ArtifactPinV1(artifact_kind="workspace_artifact", artifact_ref=item.artifact_ref,
+                                artifact_hash=item.artifact_hash)
+            try:
+                self._note(request, scope, pin)
+            except (ValueError, FileNotFoundError):
+                continue
+            notes.append({"pin": pin, "label": note.original_name})
+        return {"graphs": graphs, "notes": notes}
+
+    def teach_tutor_objective(self, request, *, project_ref, command, teach, release, infer):
+        from services.tutor_teaching_service import teach_objective
+        from services.tutor_source_service import TutorSourceService
+        from storage.tutor_plan_store import TutorPlanStore
+
+        return teach_objective(request, projects=self, plans=TutorPlanStore(self._store),
+                               sources=TutorSourceService(self._source_store), project_ref=project_ref,
+                               command=command, teach=teach, release=release, infer=infer)
+
+    def prepare_tutor_exercise(self, request, *, project_ref, command, prepare):
+        from services.tutor_practice_service import TutorPracticeService
+        from services.tutor_source_service import TutorSourceService
+        from storage.tutor_plan_store import TutorPlanStore
+
+        service = TutorPracticeService(projects=self, plans=TutorPlanStore(self._store),
+                                       sources=TutorSourceService(self._source_store))
+        return service.prepare(request, project_ref=project_ref, command=command, build_exercise=prepare)
+
+    def assessment_graph(self, request, *, project):
+        graph, _ = self._verify_graph(request, self._scope(request), project.graph, current=False)
+        return graph
+
+    def review_tutor_key(self, request, *, project_ref, command, invoke):
+        from storage.tutor_plan_store import TutorPlanStore
+
+        project = self.get(request, project_ref=project_ref)
+        head = TutorPlanStore(self._store).current(organization_id=project.organization_id,
+            workspace_id=project.workspace_id, learner_id=project.owner_actor_id,
+            project_ref=project_ref, plan_ref=command.plan_ref)
+        assessment = next((a for a in head.assessments if a.value_ref == command.assessment_ref), None) if head else None
+        if assessment is None or assessment.exercise.artifact_ref != command.exercise_ref:
+            raise ValueError("TUTOR_CURRENT_ASSESSMENT_REQUIRED")
+        attempt = next(a for a in head.attempts if a.pin() == assessment.attempt)
+        args = dict(project_ref=project_ref, plan_ref=head.plan_ref, exercise_ref=command.exercise_ref,
+                    expected_revision=command.expected_revision, request_id=command.request_id, answer=attempt.answer)
+        return invoke(args, lambda grade, release: self.submit_tutor_answer(
+            request, project_ref=project_ref, command=command, grade=grade, release=release))
+
+    def submit_tutor_answer(self, request, *, project_ref, command, grade, release):
+        from services.tutor_submission_service import TutorSubmissionService
+        from services.tutor_source_service import TutorSourceService
+        from storage.tutor_plan_store import TutorPlanStore
+
+        service = TutorSubmissionService(projects=self, plans=TutorPlanStore(self._store),
+                                         sources=TutorSourceService(self._source_store))
+        return service.submit(request, project_ref=project_ref, command=command, grade=grade, release=release)
+
+    @contextmanager
+    def _tutor_preparation(self):
+        from services.workspace_artifact_preparation_service import (
+            KnowledgeDesignSourcePreparationAdapter, WorkspaceArtifactPreparationService,
+        )
+        from storage.knowledge_extraction_store import KnowledgeExtractionStore
+
+        extraction = KnowledgeExtractionStore(self._source_store._db_path)
+        try:
+            preparation = WorkspaceArtifactPreparationService(
+                artifact_service=self._notes, design_adapter=KnowledgeDesignSourcePreparationAdapter(
+                    artifact_service=self._notes, knowledge_store=self._source_store, extraction_store=extraction,
+                ),
+            )
+            yield preparation
+        finally:
+            extraction._conn.close()
+
+    def tutor_passages(self, request, *, project_ref, command):
+        from services.tutor_source_service import TutorSourceService
+
+        self.get(request, project_ref=project_ref)
+        with self._tutor_preparation() as preparation:
+            return TutorSourceService(self._source_store).passages(
+                request, preparation_service=preparation, artifact_pin=command.artifact,
+                preparation_pin=command.preparation, offset=command.offset)
+
+    def apply_tutor_plan(self, request, *, project_ref, command):
+        from services.tutor_plan_service import TutorPlanService
+        from services.tutor_source_service import TutorSourceService
+        from storage.tutor_plan_store import TutorPlanStore
+
+        with self._tutor_preparation() as preparation:
+            service = TutorPlanService(projects=self, plans=TutorPlanStore(self._store),
+                                       sources=TutorSourceService(self._source_store), preparation=preparation)
+            return service.apply(request, project_ref=project_ref, command=command)
+
+    def project_tutor_plans(self, project):
+        from storage.tutor_plan_store import TutorPlanStore
+
+        return TutorPlanStore(self._store).project_plans(
+            organization_id=project.organization_id, workspace_id=project.workspace_id,
+            learner_id=project.owner_actor_id, project_ref=project.project_ref)
+
+    def tutor_progress(self, request, *, project_ref, plan_ref):
+        from services.tutor_progress_service import TutorProgressService
+        from services.tutor_source_service import TutorSourceService
+        from storage.tutor_plan_store import TutorPlanStore
+
+        return TutorProgressService(
+            projects=self, plans=TutorPlanStore(self._store), sources=TutorSourceService(self._source_store),
+        ).read(request, project_ref=project_ref, plan_ref=plan_ref)
+
+    def continue_project(self, request, *, project_ref: str):
+        scope = self._scope(request)
+        session_ref = self._session_ref(_context(request))
+        project = self._active_project(scope, project_ref)
+        pin = self._pointer(scope, project_ref)
+        head = None if pin is None else self.replay(request, project_ref=project_ref, head_pin=pin)[0]
+        task = {"task_ref": f"{project_ref}:{session_ref}"}
+        if head is not None:
+            task["task_goal"] = head.goal
+        context = self._graph.replay(request, graph_pin=project.graph, project_context=True, **task)
+        return project, head, context, session_ref
+
+    def replay(
+        self, request, *, project_ref: str, head_pin: ArtifactPinV1,
+    ) -> tuple[ProjectSemanticHead, DecisionRecord]:
+        scope = self._scope(request)
+        project = self._active_project(scope, project_ref)
+        head = self._head(project, head_pin)
+        self._note(request, scope, head.note)
+        graph, admission = self._verify_graph(request, scope, head.graph, current=False)
+        if (head.admission, head.ontology, head.evidence) != (admission.pin(), graph.ontology, graph.evidence):
+            raise ValueError("PROJECT_HEAD_INTEGRITY")
+        decision = self._store.get(
+            organization_id=scope[0], workspace_id=scope[1],
+            artifact_ref=head.decision.artifact_ref, contract_type=DecisionRecord,
+        )
+        fields = head.model_dump(include={"goal", "question", "claim", "rationale"})
+        if decision is None or decision.pin() != head.decision or decision != self._decision(
+            fields, graph, head.note, scope, head.recorded_at,
+        ):
+            raise ValueError("PROJECT_DECISION_INTEGRITY")
+        return head, decision

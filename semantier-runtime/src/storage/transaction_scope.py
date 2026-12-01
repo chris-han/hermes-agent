@@ -25,6 +25,29 @@ class StoreMutationLock:
         self.connection=connection
         self._thread_lock=threading.RLock()
         self._depth=0
+        self.project_fence_scope = None
+
+    @contextmanager
+    def project_fenced(self, organization_id: str):
+        from storage.hosted_postgres import in_transaction
+        from storage.project_continuity_fence import acquire_project_fence
+
+        with self._thread_lock:
+            if self._depth:
+                raise RuntimeError("project fence must precede the store mutation lock")
+            try:
+                if not in_transaction(self.connection):
+                    self.connection.execute("BEGIN")
+                acquire_project_fence(self.connection, organization_id)
+                with self:
+                    self.project_fence_scope = organization_id
+                    try:
+                        yield
+                    finally:
+                        self.project_fence_scope = None
+            except BaseException:
+                self.connection.rollback()
+                raise
 
     def __enter__(self):
         self._thread_lock.acquire()

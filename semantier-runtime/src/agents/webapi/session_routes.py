@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 import hashlib
-from contextlib import contextmanager
+import logging
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ from starlette.concurrency import run_in_threadpool
 
 from agents.hermes_boundary_provider import durable_request_metadata
 from agents.auth_session import RequestContext
+from agents.chat_execution_transport import is_release_smoke_request, require_qualified_chat_transport
 from agents.runtime_memory_boundary import reconcile_retained_context_items
 from agents.governed_context import (
     build_governed_runtime_context_prompt,
@@ -900,17 +902,15 @@ async def create_session(request: Request) -> Any:
     friendly_id = body.get("friendlyId") if isinstance(body, dict) else None
     explicit_id = body.get("id") if isinstance(body, dict) else None
     _prepare_governed_analytics_context(ctx)
-    session = _create_session_record(
-        ctx=ctx,
-        label=normalized_label,
-        session_id=(
-            friendly_id
-            if isinstance(friendly_id, str) and friendly_id.strip()
-            else explicit_id
-            if isinstance(explicit_id, str)
-            else None
-        ),
-    )
+    requested_id = (friendly_id if isinstance(friendly_id, str) and friendly_id.strip()
+                    else explicit_id if isinstance(explicit_id, str) else None)
+    from hermes_state_backend import postgres_enabled
+
+    if postgres_enabled() and os.environ.get("SEMANTIER_SESSIONDB_DEV_EXCLUSIVE_CREATE") == "1":
+        session = await run_in_threadpool(_create_scoped_development_session, ctx,
+                                          label=normalized_label, session_id=requested_id)
+    else:
+        session = _create_session_record(ctx, label=normalized_label, session_id=requested_id)
     return {
         "ok": True,
         "sessionKey": _external_session_id(session["id"], ctx),
@@ -942,7 +942,7 @@ async def branch_session(session_key: str, request: Request) -> Any:
         raise HTTPException(status_code=400, detail="BRANCH_POINT_REQUIRED")
     message_id = str(branch_point.get("messageId") or "").strip()
     sequence = branch_point.get("sequence")
-    if not message_id or not isinstance(sequence, int) or sequence < 1:
+    if not message_id or type(sequence) is not int or sequence < 1:
         raise HTTPException(status_code=409, detail="BRANCH_POINT_NOT_PERSISTED")
 
     requested_session_key = unquote(str(session_key or "")).strip()
@@ -950,7 +950,22 @@ async def branch_session(session_key: str, request: Request) -> Any:
         requested_workspace_id = requested_session_key.split(":", 1)[0].strip()
         if requested_workspace_id and requested_workspace_id != str(ctx.workspace_id).strip():
             raise HTTPException(status_code=404, detail="SOURCE_SESSION_NOT_FOUND")
-    source_id = _resolve_workspace_runtime_session_id(ctx, requested_session_key)
+    from hermes_state_backend import postgres_enabled
+
+    scoped_branch = postgres_enabled() and os.environ.get("SEMANTIER_SESSIONDB_DEV_EXCLUSIVE_CREATE") == "1"
+    if scoped_branch:
+        source_id = _scoped_pg_session_id(ctx, requested_session_key)
+        db = _workspace_session_list_db(ctx)
+        try:
+            source = None if db.development_session_creation_pending(source_id) else db.get_session(source_id)
+        except Exception:
+            raise HTTPException(status_code=503, detail="cloud_sessiondb_isolation_unqualified") from None
+        finally:
+            db.close()
+        if source is None:
+            raise HTTPException(status_code=404, detail="SOURCE_SESSION_NOT_FOUND")
+    else:
+        source_id = _resolve_workspace_runtime_session_id(ctx, requested_session_key)
     if not source_id or not _session_belongs_to_workspace(source_id, ctx):
         raise HTTPException(status_code=404, detail="SOURCE_SESSION_NOT_FOUND")
 
@@ -965,7 +980,8 @@ async def branch_session(session_key: str, request: Request) -> Any:
         ecc_store = EffectiveContextStore()
         ecc_service = EffectiveContextCheckpointService(ecc_store)
         checkpoint = ecc_store.get_checkpoint_by_boundary(
-            organization_id, ctx.workspace_id, session_key.strip(), message_id
+            organization_id, ctx.workspace_id,
+            _external_session_id(source_id, ctx) if scoped_branch else session_key.strip(), message_id
         ) or ecc_store.get_checkpoint_by_boundary(
             organization_id, ctx.workspace_id, source_id, message_id
         )
@@ -981,7 +997,8 @@ async def branch_session(session_key: str, request: Request) -> Any:
         _LOGGER.warning("branch checkpoint verification failed: %s", exc)
         raise HTTPException(status_code=422, detail="BRANCH_CONTEXT_INCOMPLETE") from exc
 
-    source = _get_workspace_session_detail_primary(ctx, source_id)
+    if not scoped_branch:
+        source = _get_workspace_session_detail_primary(ctx, source_id)
     source_title = str((source or {}).get("title") or "").strip()
     requested_title = str(body.get("title") or "").strip()
     title = _normalize_session_label(requested_title or f"⎇ {source_title or 'New Session'}")
@@ -1006,96 +1023,104 @@ async def branch_session(session_key: str, request: Request) -> Any:
     ).hexdigest()
     child_id = f"{ctx.workspace_id}:branch_{hashlib.sha256(idempotency_key.encode('utf-8')).hexdigest()[:24]}"
 
-    db = _workspace_session_db(ctx)
-    try:
-        idempotent_replay = db.get_session(child_id) is not None
-        child = _branch_session_at_message(
-            db,
-            source_id,
-            child_id,
-            title=title or "⎇ New Session",
-            branch_point_message_id=message_id,
-            branch_point_sequence=sequence,
-            idempotency_key=idempotency_key,
-            request_hash=request_hash,
-            authenticated_context=ctx,
+    if scoped_branch:
+        child, child_checkpoint, trajectory_link = await run_in_threadpool(
+            _complete_scoped_development_branch, ctx, source_id, child_id, checkpoint,
+            title=title or "⎇ New Session", branch_point_message_id=message_id,
+            branch_point_sequence=sequence, idempotency_key=idempotency_key, request_hash=request_hash,
         )
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except KeyError as exc:
-        code = str(exc).strip("'")
-        raise HTTPException(
-            status_code=404 if code in {"SOURCE_SESSION_NOT_FOUND", "BRANCH_POINT_NOT_FOUND"} else 409,
-            detail=code,
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    finally:
-        db.close()
-
-    try:
-        child_checkpoint = ecc_service.branch_checkpoint(
-            organization_id=organization_id,
-            workspace_id=ctx.workspace_id,
-            source_checkpoint_id=checkpoint.checkpoint_id,
-            child_session_id=_external_session_id(child_id, ctx),
-            boundary_message_id=message_id,
-            actor_ref=str(ctx.user_id or "workspace-branch"),
-            authority_context_ref=str(
-                ecc_store.get_payload(
-                    organization_id, ctx.workspace_id, checkpoint.authority_pins_ref
-                ).get("historical_admission_proof_ref")
-                or ""
-            ),
-        )
-    except Exception as exc:
-        cleanup_db = _workspace_session_db(ctx)
+        idempotent_replay = child["idempotent"]
+    else:
+        db = _workspace_session_db(ctx)
         try:
-            cleanup_db.delete_session(child_id, sessions_dir=ctx.hermes_home / "sessions")
+            idempotent_replay = db.get_session(child_id) is not None
+            child = _branch_session_at_message(
+                db,
+                source_id,
+                child_id,
+                title=title or "⎇ New Session",
+                branch_point_message_id=message_id,
+                branch_point_sequence=sequence,
+                idempotency_key=idempotency_key,
+                request_hash=request_hash,
+                authenticated_context=ctx,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except KeyError as exc:
+            code = str(exc).strip("'")
+            raise HTTPException(
+                status_code=404 if code in {"SOURCE_SESSION_NOT_FOUND", "BRANCH_POINT_NOT_FOUND"} else 409,
+                detail=code,
+            ) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         finally:
-            cleanup_db.close()
-        _LOGGER.exception("branch checkpoint creation failed for %s", child_id)
-        raise HTTPException(status_code=422, detail="BRANCH_CONTEXT_INCOMPLETE") from exc
+            db.close()
 
-    try:
-        transport = derive_workspace_session_transport_metadata(
-            platform="webchat",
-            session_id=child_id,
-            session_key=_external_session_id(child_id, ctx),
-            platform_session_key=_external_session_id(child_id, ctx),
-            origin_user_id=ctx.user_id,
-        )
-        create_workspace_session_log(
-            ctx.hermes_home,
-            session_id=child_id,
-            title=title,
-            source="api_server",
-            platform="webchat",
-            session_key=transport.platform_session_key,
-            chat_id=transport.chat_id,
-            thread_id=transport.thread_id,
-            origin_user_id=transport.origin_user_id,
-            workspace_id=ctx.workspace_id,
-            workspace_owner_id=ctx.workspace_id,
-        )
-        replace_workspace_session_log_messages(ctx.hermes_home, child_id, [])
-        trajectory_link = link_workspace_session_trajectory(
-            ctx.hermes_home,
-            source_session_id=source_id,
-            child_session_id=child_id,
-            lineage_root_id=str(child.get("lineage_root_id") or source_id),
-            branch_point_message_id=message_id,
-            boundary_message_sequence=sequence,
-        )
-    except Exception as exc:
-        _LOGGER.exception("branch child log creation failed for %s", child_id)
-        cleanup_db = _workspace_session_db(ctx)
         try:
-            cleanup_db.delete_session(child_id, sessions_dir=ctx.hermes_home / "sessions")
-        finally:
-            cleanup_db.close()
-        delete_workspace_session_log(ctx.hermes_home, child_id)
-        raise HTTPException(status_code=500, detail="BRANCH_LINK_FAILED") from exc
+            child_checkpoint = ecc_service.branch_checkpoint(
+                organization_id=organization_id,
+                workspace_id=ctx.workspace_id,
+                source_checkpoint_id=checkpoint.checkpoint_id,
+                child_session_id=_external_session_id(child_id, ctx),
+                boundary_message_id=message_id,
+                actor_ref=str(ctx.user_id or "workspace-branch"),
+                authority_context_ref=str(
+                    ecc_store.get_payload(
+                        organization_id, ctx.workspace_id, checkpoint.authority_pins_ref
+                    ).get("historical_admission_proof_ref")
+                    or ""
+                ),
+            )
+        except Exception as exc:
+            cleanup_db = _workspace_session_db(ctx)
+            try:
+                cleanup_db.delete_session(child_id, sessions_dir=ctx.hermes_home / "sessions")
+            finally:
+                cleanup_db.close()
+            _LOGGER.exception("branch checkpoint creation failed for %s", child_id)
+            raise HTTPException(status_code=422, detail="BRANCH_CONTEXT_INCOMPLETE") from exc
+
+        try:
+            transport = derive_workspace_session_transport_metadata(
+                platform="webchat",
+                session_id=child_id,
+                session_key=_external_session_id(child_id, ctx),
+                platform_session_key=_external_session_id(child_id, ctx),
+                origin_user_id=ctx.user_id,
+            )
+            create_workspace_session_log(
+                ctx.hermes_home,
+                session_id=child_id,
+                title=title,
+                source="api_server",
+                platform="webchat",
+                session_key=transport.platform_session_key,
+                chat_id=transport.chat_id,
+                thread_id=transport.thread_id,
+                origin_user_id=transport.origin_user_id,
+                workspace_id=ctx.workspace_id,
+                workspace_owner_id=ctx.workspace_id,
+            )
+            replace_workspace_session_log_messages(ctx.hermes_home, child_id, [])
+            trajectory_link = link_workspace_session_trajectory(
+                ctx.hermes_home,
+                source_session_id=source_id,
+                child_session_id=child_id,
+                lineage_root_id=str(child.get("lineage_root_id") or source_id),
+                branch_point_message_id=message_id,
+                boundary_message_sequence=sequence,
+            )
+        except Exception as exc:
+            _LOGGER.exception("branch child log creation failed for %s", child_id)
+            cleanup_db = _workspace_session_db(ctx)
+            try:
+                cleanup_db.delete_session(child_id, sessions_dir=ctx.hermes_home / "sessions")
+            finally:
+                cleanup_db.close()
+            delete_workspace_session_log(ctx.hermes_home, child_id)
+            raise HTTPException(status_code=500, detail="BRANCH_LINK_FAILED") from exc
 
     child["id"] = child_id
     child["session_id"] = child_id
@@ -1695,6 +1720,7 @@ def _resolve_or_create_workspace_runtime_session_id(
     create_if_missing: bool,
     title: str | None = None,
 ) -> str:
+    _require_sessiondb_boundary()
     requested = (session_key or "").strip()
     if not requested:
         return ""
@@ -1771,6 +1797,7 @@ def _normalize_workspace_session_route_key(
 
 
 def _resolve_workspace_runtime_session_id(ctx: RequestContext, session_key: str) -> str:
+    _require_sessiondb_boundary()
     requested = _normalize_workspace_session_route_key(ctx, session_key)
     if not requested:
         return ""
@@ -1890,16 +1917,35 @@ def _session_runtime_home() -> Path:
     )
 
 
-def _workspace_session_db(ctx: RequestContext, *, read_only: bool = False):
-    from hermes_state_backend import open_session_db, postgres_enabled
+def _require_sessiondb_boundary():
+    from hermes_state_backend import postgres_enabled
+    # Hosted history has no request-bound PostgreSQL principal yet. Prefix
+    # filtering cannot protect the shared store from foreign SQL access.
+    if postgres_enabled():
+        raise HTTPException(status_code=503, detail="cloud_sessiondb_isolation_unqualified")
 
-    # Sessions are written to the global runtime state.db (under HERMES_HOME /
-    # SEMANTIER_LOCAL_STATE_DIR), not the workspace runtime home state.db.
-    # Session isolation is enforced downstream by _session_belongs_to_workspace
-    # (prefix filter on session IDs), so opening the shared DB here is safe.
+
+def _workspace_session_db(ctx: RequestContext, *, read_only: bool = False):
+    from hermes_state_backend import open_session_db
+
+    _require_sessiondb_boundary()
+    # Standalone SQLite retains its existing local runtime store.
     runtime_home = _session_runtime_home()
     path = runtime_home / "state.db"
-    return open_session_db(db_path=path, read_only=read_only if postgres_enabled() else read_only and path.is_file())
+    return open_session_db(db_path=path, read_only=read_only and path.is_file())
+
+
+def _workspace_session_list_db(ctx: RequestContext):
+    """Use only a fresh, independently credentialed DEVELOPMENT PG store."""
+    from hermes_state_backend import postgres_enabled
+    if not postgres_enabled():
+        return _workspace_session_db(ctx, read_only=True)
+    try:
+        from agents.sessiondb_dev_selector import open_workspace_session_db
+        return open_workspace_session_db(ctx, read_only=True)
+    except Exception:
+        # No raw connection errors or credential material may reach the client.
+        raise HTTPException(status_code=503, detail="cloud_sessiondb_isolation_unqualified") from None
 
 
 def _session_source_to_platform(
@@ -2142,6 +2188,7 @@ def _db_session_to_workspace_record(
         "display_name": display_name,
         "source": source,
         "model": model,
+        "profile_name": session.get("profile_name"),
         **_cloud_session_selection(session),
         "platform": platform,
         "parent_session_id": session.get("parent_session_id"),
@@ -2159,40 +2206,47 @@ def _list_workspace_sessions_primary(
     offset: int = 0,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    db = _workspace_session_db(ctx, read_only=True)
+    db = _workspace_session_list_db(ctx)
     try:
-        db_limit = max(db.session_count(), limit + offset, 1)
-        for session in db.search_sessions(limit=db_limit, offset=0):
-            record = _db_session_to_workspace_record(session)
-            session_id = _session_identifier(record)
-            if not _session_belongs_to_workspace(session_id, ctx):
-                continue
-            rows.append(record)
+        with getattr(db, "workspace_read_batch", nullcontext)():
+            db_limit = max(db.session_count(), limit + offset, 1)
+            for session in db.search_sessions(limit=db_limit, offset=0):
+                record = _db_session_to_workspace_record(session)
+                session_id = _session_identifier(record)
+                if not _session_belongs_to_workspace(session_id, ctx):
+                    continue
+                if hasattr(db, 'development_session_creation_pending') and db.development_session_creation_pending(session_id):
+                    continue
+                rows.append(record)
+            rows.sort(
+                key=lambda item: (
+                    -float(item.get("last_active") or item.get("started_at") or 0),
+                    -float(item.get("started_at") or 0),
+                    str(item.get("session_id") or item.get("id") or ""),
+                )
+            )
+            selected = rows[offset : offset + limit]
+            for record in selected:
+                record.update(_cloud_session_selection(db.get_session(_session_identifier(record)) or {}))
+            return selected
+    except Exception:
+        from hermes_state_backend import postgres_enabled
+        if postgres_enabled():
+            raise HTTPException(status_code=503, detail="cloud_sessiondb_isolation_unqualified") from None
+        raise
     finally:
         db.close()
-
-    rows.sort(
-        key=lambda item: (
-            -float(item.get("last_active") or item.get("started_at") or 0),
-            -float(item.get("started_at") or 0),
-            str(item.get("session_id") or item.get("id") or ""),
-        )
-    )
-    selected=rows[offset : offset + limit]
-    db=_workspace_session_db(ctx,read_only=True)
-    try:
-        for record in selected:
-            record.update(_cloud_session_selection(db.get_session(_session_identifier(record)) or {}))
-    finally:
-        db.close()
-    return selected
 
 
 def _get_workspace_session_detail_primary(
     ctx: RequestContext,
     session_id: str,
+    *,
+    db=None,
 ) -> dict[str, Any] | None:
-    db = _workspace_session_db(ctx, read_only=True)
+    owns_db = db is None
+    if owns_db:
+        db = _workspace_session_db(ctx, read_only=True)
     try:
         session = db.get_session(session_id)
         if session is None:
@@ -2209,7 +2263,8 @@ def _get_workspace_session_detail_primary(
             last_active=last_active,
         )
     finally:
-        db.close()
+        if owns_db:
+            db.close()
 
 
 def _get_workspace_session_messages_primary(
@@ -2219,34 +2274,45 @@ def _get_workspace_session_messages_primary(
     limit: int | None = None,
     offset: int = 0,
     latest: bool = False,
+    after_id: int | None = None,
+    db=None,
 ) -> tuple[str, list[dict[str, Any]]] | None:
-    db = _workspace_session_db(ctx, read_only=True)
+    owns_db = db is None
+    if owns_db:
+        db = _workspace_session_db(ctx, read_only=True)
     try:
         session = db.get_session(session_id)
         if session is not None:
             messages = [
                 _db_message_to_workspace_message(item)
                 for item in db.get_messages(
-                    session_id, limit=limit, offset=offset, latest=latest
+                    session_id, limit=limit, offset=offset, latest=latest,
+                    **({"after_id": after_id} if after_id is not None else {})
                 )
             ]
             return session_id, messages
     finally:
-        db.close()
+        if owns_db:
+            db.close()
     return None
 
 
 def _get_workspace_session_latest_descendant_primary(
     ctx: RequestContext,
     session_id: str,
+    *,
+    db=None,
 ) -> tuple[str, list[str]] | None:
-    db = _workspace_session_db(ctx)
+    owns_db = db is None
+    if owns_db:
+        db = _workspace_session_db(ctx)
     try:
-        sid = db.resolve_session_id(session_id)
+        sid = db.resolve_session_id(session_id) if owns_db else session_id
         if (
             not sid
             or not _session_belongs_to_workspace(sid, ctx)
             or db.get_session(sid) is None
+            or (not owns_db and db.development_session_creation_pending(sid))
         ):
             return None
 
@@ -2261,6 +2327,7 @@ def _get_workspace_session_latest_descendant_primary(
                 and parent_id
                 and _session_belongs_to_workspace(child_id, ctx)
                 and _session_belongs_to_workspace(parent_id, ctx)
+                and (owns_db or not db.development_session_creation_pending(child_id))
             ):
                 children.setdefault(parent_id, []).append(
                     {
@@ -2288,7 +2355,8 @@ def _get_workspace_session_latest_descendant_primary(
             seen.add(current)
         return current, path
     finally:
-        db.close()
+        if owns_db:
+            db.close()
 
 
 def _workspace_session_records(
@@ -2354,6 +2422,7 @@ def _to_semantier_session_summary(
         "source": session.get("source"),
         "platform": session.get("platform"),
         "model": session.get("model"),
+        "profileName": session.get("profile_name"),
         "modelAccountId": session.get("modelAccountId") or _cloud_session_selection(session).get("modelAccountId"),
         "modelRevision": session.get("modelRevision") or _cloud_session_selection(session).get("modelRevision"),
         "isActive": session.get("is_active"),
@@ -2541,6 +2610,97 @@ def _require_managed_conversation(ctx, session_key):
     raise HTTPException(409,"This conversation has no account-bound model. Choose an authorized default and start a new chat; its history is retained.")
 
 
+def _complete_scoped_development_branch(ctx, source_id, child_id, checkpoint, **branch):
+    from agents.auth_db import is_postgresql
+    from agents.sessiondb_dev_fs import _projection_names, create_development_projection
+    from agents.sessiondb_dev_selector import open_workspace_session_db
+    from agents.wiki_task_runtime import bind_wiki_task, wiki_profile_actor
+
+    try:
+        if not is_postgresql():
+            raise PermissionError("scoped branch requires PostgreSQL identity")
+        with open_workspace_session_db(ctx) as db, db._revalidate():
+            if wiki_profile_actor(ctx.workspace_id, source_id):
+                bind_wiki_task(ctx, child_id, "llm-wiki")
+            child = db.prepare_development_branch(
+                source_id, child_id, source_checkpoint_id=checkpoint.checkpoint_id,
+                source_checkpoint_hash=checkpoint.checkpoint_hash, **branch,
+            )
+            trajectory = (source_id, child["lineage_root_id"],
+                          branch["branch_point_message_id"], branch["branch_point_sequence"])
+            create_development_projection(
+                db.home, session_id=child_id, user_id=ctx.user_id, workspace_id=ctx.workspace_id,
+                nonce=child["projection_nonce"], title=branch["title"], exclusive_writer=True,
+                branch=trajectory, sandbox_key=sandbox_key_for_request(SandboxScope(
+                    workspace_id=ctx.workspace_id, lane="interactive_session", scope_id=child_id,
+                    adapter_key=None, network_enabled=False)),
+            )
+            verified = db.complete_development_branch(child_id, branch["request_hash"])
+            _, _, link = _projection_names(child_id, ctx.workspace_id, trajectory)
+            return child, verified, {"trajectoryLinkCount": 1, "parentTrajectoryRef": link["parent_trajectory_ref"]}
+    except KeyError as exc:
+        if exc.args and exc.args[0] in {"SOURCE_SESSION_NOT_FOUND", "BRANCH_POINT_NOT_FOUND"}:
+            raise HTTPException(status_code=404, detail=exc.args[0]) from None
+        raise HTTPException(status_code=503, detail="cloud_sessiondb_isolation_unqualified") from None
+    except Exception:
+        raise HTTPException(status_code=503, detail="cloud_sessiondb_isolation_unqualified") from None
+
+
+def _create_scoped_development_session(ctx, *, label, session_id):
+    from agents.auth_db import is_postgresql
+    from agents.auth_db_postgres import locked_workspace_config
+    from agents.sessiondb_dev_fs import create_development_projection
+    from agents.sessiondb_dev_selector import open_workspace_session_db
+    from agents.sessiondb_principal import development_model_lock
+
+    key = (session_id or "").strip() or f"session_{uuid.uuid4().hex[:12]}"
+    request_key = key
+    if re.fullmatch(r"session_desktop_[A-Za-z0-9_-]{1,96}", key):
+        # Workspace supplies a stable request identity. Keep the native scoped
+        # receipt key shape fixed, and bind the original identity in the receipt.
+        digest = hashlib.sha256(f"{ctx.workspace_id}:{key}".encode()).hexdigest()
+        key = f"session_{digest[:12]}"
+    sid = _scoped_pg_session_id(ctx, key)
+    if not re.fullmatch(r"session_[0-9a-f]{12}", _external_session_id(sid, ctx)):
+        raise HTTPException(status_code=400, detail="Invalid session ID")
+    from agents.webapi.agent_profile_market import selected_market_profile
+
+    try:
+        profile_name = (selected_market_profile(ctx.hermes_home)
+                        if os.environ.get("SEMANTIER_HOSTED_CORE_EXECUTION") == "1" else None)
+    except (OSError, ValueError):
+        raise HTTPException(409, "Selected Agent Profile is unavailable") from None
+    receipt_input = [sid, label] if request_key == key else [sid, label, request_key]
+    if profile_name:
+        receipt_input.append({"profile_name": profile_name})
+    fingerprint = hashlib.sha256(json.dumps(receipt_input, ensure_ascii=False).encode("utf-8")).hexdigest()
+    try:
+        if not is_postgresql():
+            raise PermissionError("scoped creation requires PostgreSQL identity")
+        with open_workspace_session_db(ctx) as db, db._revalidate(), locked_workspace_config(ctx.workspace_id) as config:
+            receipt = db.prepare_development_session(
+                sid, request_fingerprint=fingerprint,
+                **({"profile_name": profile_name} if profile_name else {}),
+            )
+            current = db.get_session(sid)
+            if db.development_session_creation_pending(sid):
+                title = current.get("title") or _set_unique_session_title(db, sid, label)
+                model_lock = development_model_lock(config, ctx.organization_id)
+                if model_lock is not None:
+                    db.update_session_runtime_lock(sid, **model_lock)
+                create_development_projection(
+                    db.home, session_id=sid, user_id=ctx.user_id, workspace_id=ctx.workspace_id,
+                    nonce=receipt["projection_nonce"], title=title, exclusive_writer=True,
+                    sandbox_key=sandbox_key_for_request(SandboxScope(
+                        workspace_id=ctx.workspace_id, lane="interactive_session", scope_id=sid,
+                        adapter_key=None, network_enabled=False)),
+                )
+                db.finalize_development_session(sid, receipt["projection_nonce"], exclusive_writer=True)
+            return _db_session_to_workspace_record(db.get_session(sid))
+    except Exception:
+        raise HTTPException(status_code=503, detail="cloud_sessiondb_isolation_unqualified") from None
+
+
 def _create_session_record(
     ctx: RequestContext,
     *,
@@ -2681,6 +2841,15 @@ def _delete_session_record(ctx: RequestContext, session_key: str) -> None:
         raise HTTPException(status_code=404, detail="Session not found")
 
 
+def _scoped_pg_session_id(ctx: RequestContext, session_id: str) -> str:
+    """Resolve an exact scoped identifier without legacy filesystem aliases."""
+    requested = str(session_id or "").strip()
+    if (not requested or "/" in requested or "\\" in requested
+            or (":" in requested and not requested.startswith(_workspace_session_prefix(ctx)))):
+        raise HTTPException(status_code=404, detail="Session not found")
+    return _internal_session_id(requested, ctx)
+
+
 @router.api_route(
     "/api/sessions",
     methods=["GET", "POST", "PATCH", "DELETE"],
@@ -2729,15 +2898,30 @@ async def api_sessions_search(
     limit: int = Query(default=20, ge=1, le=500),
 ) -> Any:
     ctx = _require_authenticated_context(request)
-    _ensure_repo_hermes_agent_on_path()
-    from hermes_cli.web_routers.sessions import search_sessions
-    from hermes_constants import set_hermes_home_override,reset_hermes_home_override
+    from hermes_state_backend import postgres_enabled
+    if postgres_enabled():
+        db = _workspace_session_list_db(ctx)
+        try:
+            _ensure_repo_hermes_agent_on_path()
+            from hermes_cli.web_routers.sessions import search_sessions_with_database
+            payload = await search_sessions_with_database(q=q, limit=limit, db=db)
+            if isinstance(payload, dict) and isinstance(payload.get('results'), list):
+                payload['results'] = [row for row in payload['results'] if isinstance(row, dict)
+                    and not db.development_session_creation_pending(str(row.get('session_id') or ''))]
+        except Exception:
+            raise HTTPException(status_code=503, detail="cloud_sessiondb_isolation_unqualified") from None
+        finally:
+            db.close()
+    else:
+        _ensure_repo_hermes_agent_on_path()
+        from hermes_cli.web_routers.sessions import search_sessions
+        from hermes_constants import set_hermes_home_override,reset_hermes_home_override
 
-    token=set_hermes_home_override(str(_session_runtime_home()))
-    try:
-        payload = await search_sessions(q=q, limit=limit)
-    finally:
-        reset_hermes_home_override(token)
+        token=set_hermes_home_override(str(_session_runtime_home()))
+        try:
+            payload = await search_sessions(q=q, limit=limit)
+        finally:
+            reset_hermes_home_override(token)
     # Scope results to the authenticated workspace. Workspace-scoped session
     # ids carry a `{workspace_id}:` prefix; older unscoped ids are dropped
     # rather than leaked across tenants.
@@ -2768,14 +2952,133 @@ async def api_session_detail(session_id: str, request: Request) -> Any:
         if request.method == "DELETE":
             _delete_session_record(ctx, session_id)
             return {"ok": True}
-        detail = _get_workspace_session_detail_primary(
-            ctx,
-            _resolve_workspace_runtime_session_id(ctx, session_id),
-        )
+        from hermes_state_backend import postgres_enabled
+        if postgres_enabled():
+            # Fresh scoped PG reads never consult legacy filesystem aliases.
+            # A caller cannot select another workspace by embedding its prefix.
+            requested = _scoped_pg_session_id(ctx, session_id)
+            db = _workspace_session_list_db(ctx)
+            try:
+                detail = None if db.development_session_creation_pending(requested) else _get_workspace_session_detail_primary(ctx, requested, db=db)
+            except Exception:
+                raise HTTPException(status_code=503, detail="cloud_sessiondb_isolation_unqualified") from None
+            finally:
+                db.close()
+        else:
+            detail = _get_workspace_session_detail_primary(
+                ctx,
+                _resolve_workspace_runtime_session_id(ctx, session_id),
+            )
         if not isinstance(detail, dict):
             raise HTTPException(status_code=404, detail="Session not found")
         return _rewrite_session_record_for_workspace(detail, ctx)
     return await run_in_threadpool(execute_in_worker)
+
+
+@router.post("/api/sessions/import")
+async def api_session_import(request: Request) -> Any:
+    """Restore Runtime-issued ordinary backups into the same DEVELOPMENT scope."""
+    from agents.sessiondb_dev_selector import scoped_development_sessiondb_configured
+
+    ctx = await run_in_threadpool(_require_authenticated_context, request)
+    if (not scoped_development_sessiondb_configured()
+            or os.environ.get("SEMANTIER_SESSIONDB_DEV_EXCLUSIVE_CREATE") != "1"):
+        raise HTTPException(status_code=503, detail="cloud_sessiondb_isolation_unqualified")
+    _enforce_rate_limit("session_create_user", request=request, ctx=ctx)
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > 4 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Session backup exceeds the import limit")
+        raw.extend(chunk)
+    try:
+        body = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise HTTPException(status_code=400, detail="Invalid session backup") from None
+    if not isinstance(body, dict) or set(body) != {"backups"} or not isinstance(body["backups"], list):
+        raise HTTPException(status_code=400, detail="Invalid session backup")
+    if not 1 <= len(body["backups"]) <= 50:
+        raise HTTPException(status_code=400, detail="Invalid session backup count")
+    return await run_in_threadpool(_import_scoped_development_backups, ctx, body["backups"])
+
+
+def _import_scoped_development_backups(ctx, backups):
+    from agents.auth_db import is_postgresql
+    from agents.sessiondb_dev_backup import verify_backup_proof
+    from agents.sessiondb_dev_selector import open_workspace_session_db
+
+    try:
+        if not is_postgresql():
+            raise PermissionError("scoped import requires PostgreSQL identity")
+        with open_workspace_session_db(ctx) as db:
+            sessions = []
+            for entry in backups:
+                if not isinstance(entry, dict) or set(entry) != {"session", "proof"}:
+                    raise HTTPException(status_code=400, detail="Invalid session backup")
+                session = entry["session"]
+                if not isinstance(session, dict):
+                    raise HTTPException(status_code=400, detail="Invalid session backup")
+                try:
+                    verified = verify_backup_proof(session, entry["proof"], scope=db.scope, user_id=ctx.user_id)
+                except (ValueError, RecursionError):
+                    verified = False
+                if not verified:
+                    raise HTTPException(status_code=403, detail="Session backup proof mismatch")
+                sid = session.get("id")
+                if (not isinstance(sid, str)
+                        or not re.fullmatch(re.escape(_workspace_session_prefix(ctx)) + r"session_[0-9a-f]{12}", sid)
+                        or session.get("user_id") != ctx.user_id or session.get("source") != "api_server"
+                        or session.get("parent_session_id") is not None or session.get("origin_json") is not None):
+                    raise HTTPException(status_code=422, detail="Session backup requires lineage or ownership reconciliation")
+                sessions.append(session)
+            try:
+                result = db.import_sessions(sessions, require_complete=True)
+            except ValueError:
+                raise HTTPException(status_code=409, detail="Session backup conflicts with retained history") from None
+            if not result["ok"]:
+                raise HTTPException(status_code=422, detail="Session backup could not be restored")
+            return {**result, "imported_ids": [_external_session_id(sid, ctx) for sid in result["imported_ids"]]}
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="cloud_sessiondb_isolation_unqualified") from None
+
+
+@router.get("/api/sessions/{session_id}/export")
+async def api_session_export(session_id: str, request: Request) -> Any:
+    """Export an exact session from the authenticated DEVELOPMENT store."""
+    def read_export():
+        from hermes_state_backend import postgres_enabled
+
+        ctx = _require_authenticated_context(request)
+        if not postgres_enabled():
+            raise HTTPException(status_code=503, detail="cloud_sessiondb_isolation_unqualified")
+        sid = _scoped_pg_session_id(ctx, session_id)
+        db = _workspace_session_list_db(ctx)
+        try:
+            from agents.sessiondb_dev_execution import require_no_pending_api_continuation
+
+            limit = 5000
+            payload = db.read_development_export(sid, message_limit=limit + 1)
+            if payload is None:
+                raise HTTPException(status_code=404, detail="Session not found")
+            require_no_pending_api_continuation(ctx, db, sid)
+            if len(payload["messages"]) > limit:
+                raise HTTPException(status_code=413, detail="Session export exceeds the message limit")
+            from fastapi.encoders import jsonable_encoder
+            from agents.sessiondb_dev_backup import backup_proof
+
+            payload = jsonable_encoder(payload)
+            proof = backup_proof(payload, scope=db.scope, user_id=ctx.user_id)
+            headers = {"X-Semantier-Session-Backup-Proof": proof} if proof else None
+            return JSONResponse(payload, headers=headers)
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(status_code=503, detail="cloud_sessiondb_isolation_unqualified") from None
+        finally:
+            db.close()
+
+    return await run_in_threadpool(read_export)
 
 
 @router.get("/api/sessions/{session_id}/memory-snapshot")
@@ -2810,15 +3113,27 @@ async def api_session_memory_snapshot(session_id: str, request: Request) -> Any:
     methods=["GET"],
 )
 async def api_session_latest_descendant(session_id: str, request: Request) -> Any:
-    ctx = _require_authenticated_context(request)
-    # Resolve through the workspace-scoped resolver first; if the session
-    # does not belong to this workspace, fail closed with 404 rather than
-    # consult the cross-workspace runtime store.
-    runtime_session_id = _resolve_workspace_runtime_session_id(ctx, session_id)
-    prefix = _workspace_session_prefix(ctx)
-    if not runtime_session_id or not runtime_session_id.startswith(prefix):
-        raise HTTPException(status_code=404, detail="Session not found")
-    resolved = _get_workspace_session_latest_descendant_primary(ctx, runtime_session_id)
+    def resolve():
+        from hermes_state_backend import postgres_enabled
+
+        ctx = _require_authenticated_context(request)
+        if postgres_enabled():
+            runtime_session_id = _scoped_pg_session_id(ctx, session_id)
+            db = _workspace_session_list_db(ctx)
+            try:
+                result = _get_workspace_session_latest_descendant_primary(ctx, runtime_session_id, db=db)
+            except Exception:
+                raise HTTPException(status_code=503, detail="cloud_sessiondb_isolation_unqualified") from None
+            finally:
+                db.close()
+        else:
+            runtime_session_id = _resolve_workspace_runtime_session_id(ctx, session_id)
+            if not runtime_session_id.startswith(_workspace_session_prefix(ctx)):
+                raise HTTPException(status_code=404, detail="Session not found")
+            result = _get_workspace_session_latest_descendant_primary(ctx, runtime_session_id)
+        return ctx, runtime_session_id, result
+
+    ctx, runtime_session_id, resolved = await run_in_threadpool(resolve)
     if resolved is None:
         raise HTTPException(status_code=404, detail="Session not found")
     latest, path = resolved
@@ -2842,31 +3157,118 @@ async def api_session_messages(
     limit: int | None = Query(default=None, ge=0),
     offset: int = Query(default=0, ge=0),
     order: str | None = Query(default=None),
+    after_id: int | None = Query(default=None, ge=0),
 ) -> Any:
     if order not in (None, "oldest", "latest"):
         raise HTTPException(
             status_code=400,
             detail="order must be one of: oldest, latest",
         )
+    if after_id is not None and (offset or order == "latest"):
+        raise HTTPException(status_code=400, detail="after_id requires oldest paging without offset")
     default_page = limit is None
     page_limit = 500 if limit is None else min(limit, 500)
-    latest_page = order == "latest" or (order is None and default_page)
-    def context_in_worker():
-        ctx = _require_authenticated_context(request)
-        return ctx, _resolve_workspace_runtime_session_id(ctx, session_id)
-    ctx, runtime_session_id = await run_in_threadpool(context_in_worker)
-    from agents.hermes_embedded_api import recover_authenticated_api_session
-    try:
-        await recover_authenticated_api_session(ctx, runtime_session_id)
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-    payload = await run_in_threadpool(_get_workspace_session_messages_primary,
-        ctx,
-        runtime_session_id,
-        limit=page_limit,
-        offset=offset,
-        latest=latest_page,
-    )
+    latest_page = after_id is None and (order == "latest" or (order is None and default_page))
+    from hermes_state_backend import postgres_enabled
+    if postgres_enabled():
+        import asyncio
+
+        request_loop = asyncio.get_running_loop()
+
+        async def wait_for_disconnect():
+            while (await request.receive())["type"] != "http.disconnect":
+                pass
+
+        async def disconnected():
+            waiter = asyncio.run_coroutine_threadsafe(wait_for_disconnect(), request_loop)
+            await asyncio.wrap_future(waiter)
+
+        def read_scoped():
+            ctx = _require_authenticated_context(request)
+            runtime_session_id = _scoped_pg_session_id(ctx, session_id)
+            from agents.sessiondb_dev_execution import PendingContinuationUnqualified, require_no_pending_api_continuation
+            db = None
+            failure_stage = "reader_selection"
+            try:
+                if os.environ.get("SEMANTIER_SESSIONDB_DEV_DIRECT_HISTORY") == "1":
+                    from agents.sessiondb_dev_selector import open_workspace_session_db
+                    from agents.sessiondb_direct_history import read_with_continuation
+
+                    db = open_workspace_session_db(ctx, history_worker=True)
+                    failure_stage = "direct_history"
+
+                    def read_messages():
+                        if (db.development_session_creation_pending(runtime_session_id)
+                                or db.get_session(runtime_session_id) is None):
+                            return None, runtime_session_id
+                        rows = db.get_messages(
+                            runtime_session_id, limit=page_limit, offset=offset,
+                            latest=latest_page, include_ancestors=False,
+                            **({"after_id": after_id} if after_id is not None else {}),
+                        )
+                        return rows, runtime_session_id
+
+                    rows = read_with_continuation(ctx, db, read_messages)
+                    if rows is None:
+                        return ctx, None
+                    failure_stage = "workspace_projection"
+                    return ctx, (runtime_session_id, [_db_message_to_workspace_message(row) for row in rows])
+                if os.environ.get("SEMANTIER_SESSIONDB_DEV_ISOLATED_HISTORY") == "1":
+                    from agents.sessiondb_dev_history_dispatch import WorkspaceHistoryClientDisconnected, read_workspace_history
+                    from agents.sessiondb_dev_selector import open_workspace_session_db
+
+                    db = open_workspace_session_db(ctx, history_worker=True)
+                    failure_stage = "confined_history"
+                    try:
+                        rows = asyncio.run(read_workspace_history(
+                            ctx, db, runtime_session_id, limit=page_limit, offset=offset,
+                            latest=latest_page, after_id=after_id, disconnected=disconnected,
+                        ))
+                    except WorkspaceHistoryClientDisconnected:
+                        raise HTTPException(status_code=499, detail="client_disconnected") from None
+                    if rows is None:
+                        return ctx, None
+                    failure_stage = "workspace_projection"
+                    return ctx, (runtime_session_id, [_db_message_to_workspace_message(row) for row in rows])
+                db = _workspace_session_list_db(ctx)
+                if db.development_session_creation_pending(runtime_session_id) or db.get_session(runtime_session_id) is None:
+                    raise HTTPException(status_code=404, detail="Session not found")
+                require_no_pending_api_continuation(ctx, db, runtime_session_id)
+                payload = _get_workspace_session_messages_primary(
+                    ctx, runtime_session_id, limit=page_limit, offset=offset,
+                    latest=latest_page, after_id=after_id, db=db)
+                return ctx, payload
+            except HTTPException:
+                raise
+            except PendingContinuationUnqualified:
+                raise HTTPException(status_code=503, detail="cloud_sessiondb_continuation_recovery_unqualified") from None
+            except Exception as error:
+                logging.getLogger(__name__).warning(
+                    "Scoped Main history failed stage=%s category=%s", failure_stage, type(error).__name__,
+                )
+                raise HTTPException(status_code=503, detail="cloud_sessiondb_isolation_unqualified") from None
+            finally:
+                if db is not None:
+                    db.close()
+        ctx, payload = await run_in_threadpool(read_scoped)
+    else:
+        def context_in_worker():
+            ctx = _require_authenticated_context(request)
+            return ctx, _resolve_workspace_runtime_session_id(ctx, session_id)
+        ctx, runtime_session_id = await run_in_threadpool(context_in_worker)
+        from agents.hermes_embedded_api import recover_authenticated_api_session
+        try:
+            await recover_authenticated_api_session(ctx, runtime_session_id)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        payload = await run_in_threadpool(_get_workspace_session_messages_primary,
+            ctx,
+            runtime_session_id,
+            limit=page_limit,
+            offset=offset,
+            latest=latest_page,
+            **({"after_id": after_id} if after_id is not None else {}),
+        )
     if payload is None:
         raise HTTPException(status_code=404, detail="Session not found")
     response_session_id, messages = payload
@@ -2876,7 +3278,9 @@ async def api_session_messages(
         "pagination": {
             "limit": page_limit,
             "offset": offset,
-            "order": order or ("latest" if default_page else "oldest"),
+            "order": "latest" if latest_page else "oldest",
+            "next_cursor": str(max((int(item["id"]) for item in messages), default=after_id or 0)),
+            "has_more": page_limit > 0 and len(messages) == page_limit,
             "returned": len(messages),
         },
     }
@@ -2978,6 +3382,90 @@ def _run_explicit_chat_tool(
         "model_ran": False,
     }
 
+def _scoped_workspace_text_turn_enabled():
+    from agents.sessiondb_dev_selector import scoped_development_sessiondb_configured
+
+    return (os.environ.get("SEMANTIER_SESSIONDB_DEV_WORKSPACE_TURN") == "1"
+            and scoped_development_sessiondb_configured())
+
+
+def _require_scoped_followup_desktop(request, ctx, raw_message):
+    if os.environ.get("SEMANTIER_DEV_PERSISTENT_WORK") == "1" and raw_message.split()[:1] == ["/followup"]:
+        from agents.webapi.wingman_routes import _expect_desktop_scope
+
+        _expect_desktop_scope(request, ctx)
+
+
+def _main_arming_authority(request, message):
+    from agents.persistent_work_command import is_arm_command
+
+    if not is_arm_command(message):
+        return None
+    if not _scoped_workspace_text_turn_enabled() or os.environ.get("SEMANTIER_DEV_PERSISTENT_WORK") != "1":
+        raise HTTPException(503, "Signed scheduled Wingman work unavailable")
+    from agents.webapi.wingman_identity import main_arming_issuer
+
+    return main_arming_issuer(request)
+
+
+async def _run_scoped_workspace_text_turn(
+    ctx, session_id, body, request_metadata, *, composer=False, on_delta=None, arming_issuer=None, request=None,
+):
+    from agents.chat_execution_transport import run_scoped_workspace_turn
+    from agents.task_process_boundary import scoped_runtime_credentials_protected
+
+    if not scoped_runtime_credentials_protected():
+        raise HTTPException(503, "cloud_sessiondb_isolation_unqualified")
+    fields = {"message", "requestIdentity", "requestHash"}
+    expected_model = None
+    if composer:
+        fields.update(("model", "presentation_context", "system_message"))
+        # Workspace serializes its default thinking level in this legacy field.
+        # Custom system instructions and explicit non-default modes are outside this turn.
+        if body.get("system_message") not in (None, "low"):
+            raise HTTPException(400, "Unsupported Composer thinking mode")
+        expected_model = body.get("model")
+        if expected_model is not None and (
+            not isinstance(expected_model, str) or not expected_model or len(expected_model) > 200
+        ):
+            raise HTTPException(400, "Invalid Composer model assertion")
+        page = body.get("presentation_context")
+        if page is not None and (
+            not isinstance(page, dict)
+            or set(page) != {"path", "search"}
+            or page.get("path") not in ("/chat/new", f"/chat/{session_id}")
+            or page.get("search") != ""
+        ):
+            raise HTTPException(400, "Unsupported Composer presentation context")
+    if (set(body) - fields or not request_metadata
+            or len(body["message"]) > 12000):
+        raise HTTPException(400, "Scoped Workspace chat requires bounded text and request identity")
+    internal = _scoped_pg_session_id(ctx, session_id)
+    request_id = request_metadata["durable_request_id"]
+    if (os.environ.get("SEMANTIER_HOSTED_CORE_EXECUTION") == "1"
+            and not is_release_smoke_request(request_id)
+            and body["message"].split()[:1] != ["/followup"]
+            and arming_issuer is None):
+        from agents.hosted_core_execution import dispatch_main_chat
+
+        data = await dispatch_main_chat(
+            request, ctx, internal, request_id, body["message"], expected_model=expected_model,
+            on_delta=on_delta,
+        )
+        return internal, data
+    try:
+        data = await run_scoped_workspace_turn(
+            ctx, internal, body["message"], request_metadata["durable_request_id"],
+            expected_model=expected_model, on_delta=on_delta,
+            **({"arming_issuer": arming_issuer} if arming_issuer is not None else {}),
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "Scoped Workspace chat unavailable") from None
+    return internal, data
+
+
 @router.post("/api/sessions/{session_id}/chat")
 async def api_session_chat(session_id: str, request: Request) -> Any:
     ctx = _require_authenticated_context(request)
@@ -2995,6 +3483,12 @@ async def api_session_chat(session_id: str, request: Request) -> Any:
     if not isinstance(body, dict):
         body = {}
 
+    if ('source_evidence_context' in body or 'source_page_images' in body) and ('tool_action' in body or body.get('runtime_expert') is True):
+        raise HTTPException(status_code=400, detail='source selection requires nonstream Chat')
+
+    if 'images' in body:
+        raise HTTPException(400, 'raw images are unsupported; select registered source_page_images')
+
     workbench_context_json = _resolve_workbench_context_hint(
         ctx, body.get("knowledge_workbench_context")
     )
@@ -3004,9 +3498,14 @@ async def api_session_chat(session_id: str, request: Request) -> Any:
     if not message:
         raise HTTPException(status_code=400, detail="message required")
 
+    if ('source_evidence_context' in body or 'source_page_images' in body) and message.split(maxsplit=1)[0:1] == ['/skills']:
+        raise HTTPException(status_code=400, detail='source selection requires nonstream Chat')
+
     from services.learning_review_commands import maybe_learning_review_command
     review = maybe_learning_review_command(ctx, message, body.get("requestIdentity"))
     if review is not None:
+        if 'source_evidence_context' in body or 'source_page_images' in body:
+            raise HTTPException(status_code=400, detail='source selection requires nonstream Chat')
         return review
 
     try:
@@ -3014,9 +3513,30 @@ async def api_session_chat(session_id: str, request: Request) -> Any:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    arming_issuer = _main_arming_authority(request, raw_message)
+    if "tool_action" in body and arming_issuer is not None:
+        raise HTTPException(400, "Scheduled Wingman arming requires a Main command")
     if "tool_action" in body:
         return _run_explicit_chat_tool(ctx, session_id, message, body["tool_action"])
 
+    if _scoped_workspace_text_turn_enabled():
+        if (is_release_smoke_request(request_metadata.get("durable_request_id"))
+                and os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") != "1"):
+            raise HTTPException(503, "Protected release smoke transport unavailable")
+        _require_scoped_followup_desktop(request, ctx, raw_message)
+        internal, data = await _run_scoped_workspace_text_turn(
+            ctx, session_id, body, request_metadata, arming_issuer=arming_issuer, request=request,
+        )
+        external = _external_session_id(internal, ctx)
+        return {
+            "ok": True, "session_id": external, "run_id": external,
+            "message": data["choices"][0]["message"]["content"], "usage": data.get("usage"),
+        }
+
+    if is_release_smoke_request(request_metadata.get("durable_request_id")):
+        raise HTTPException(503, "Protected release smoke transport unavailable")
+
+    require_qualified_chat_transport()
     _require_managed_conversation(ctx, session_id)
     raw_model = body.get("model")
     model = (
@@ -3046,7 +3566,12 @@ async def api_session_chat(session_id: str, request: Request) -> Any:
     system_message = _append_workbench_context(system_message, workbench_context_json)
 
     _prepare_governed_analytics_context(ctx, user_message=message)
-    internal_session_id = _ensure_runtime_session_hydrated(ctx, session_id)
+    if 'source_evidence_context' in body or 'source_page_images' in body:
+        internal_session_id = _resolve_workspace_runtime_session_id(ctx, session_id)
+        if not internal_session_id:
+            raise HTTPException(status_code=404, detail='Session not found')
+    else:
+        internal_session_id = _ensure_runtime_session_hydrated(ctx, session_id)
     expanded_message, _expanded_skill = _expand_web_skill_slash_command(
         ctx,
         session_id=internal_session_id,
@@ -3062,6 +3587,42 @@ async def api_session_chat(session_id: str, request: Request) -> Any:
     )
     if ctx.organization_id:
         reconcile_retained_context_items(context=ctx)
+    selected_evidence = None
+    source_context = None
+    if 'source_evidence_context' in body:
+        from agents.webapi.evidence_routes import resolve_chat_evidence_selection
+        selected_evidence = resolve_chat_evidence_selection(ctx, session_id, body['source_evidence_context'])
+        as_of = body.get('asOf')
+        if as_of is not None:
+            if not isinstance(as_of, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})?)?', as_of):
+                raise HTTPException(status_code=400, detail='invalid asOf')
+            try:
+                datetime.fromisoformat(as_of.replace('Z', '+00:00'))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail='invalid asOf') from exc
+        source_context = json.dumps({'asOf': as_of, 'sourceEvidence': [
+            {key: value for key, value in item.items() if key != 'reference'}
+            for item in selected_evidence]}, ensure_ascii=False, indent=2)
+    image_records = None
+    chat_kwargs = {}
+    if 'source_page_images' in body:
+        import yaml
+        try:
+            config = yaml.safe_load((Path(ctx.hermes_home) / 'config.yaml').read_text()) or {}
+            selected_model = model or config.get('model', {}).get('default')
+            if (not selected_model or selected_model != config.get('model', {}).get('default')
+                    or config.get('model', {}).get('supports_vision') is not True):
+                raise ValueError('native image capability not configured for selected model')
+        except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError) as exc:
+            raise HTTPException(409, 'native source images require a configured vision model') from exc
+        from agents.webapi.evidence_routes import resolve_chat_source_page_images
+        image_parts, image_records = resolve_chat_source_page_images(ctx, session_id, body['source_page_images'])
+        chat_kwargs['source_image_parts'] = image_parts
+        # Bind image selection to the existing durable source-context identity.
+        source_context = json.dumps({'sourceContext':source_context, 'sourceImages':image_records}, ensure_ascii=False)
+
+    if source_context is not None:
+        chat_kwargs['source_context'] = source_context
     data, response_session_id = await _post_embedded_chat_completion(
         session_id=internal_session_id,
         upload_session_id=session_id,
@@ -3072,8 +3633,9 @@ async def api_session_chat(session_id: str, request: Request) -> Any:
         hermes_home=ctx.hermes_home,
         user_id=ctx.user_id,
         workspace_id=ctx.workspace_id,
+        **chat_kwargs,
     )
-    return {
+    result = {
         "ok": True,
         "session_id": _external_session_id(response_session_id, ctx),
         "run_id": _external_session_id(response_session_id, ctx),
@@ -3082,6 +3644,77 @@ async def api_session_chat(session_id: str, request: Request) -> Any:
         ),
         "usage": data.get("usage"),
     }
+    if selected_evidence is not None:
+        # Re-resolve after the response; stale or changed sources never become citations.
+        verified = resolve_chat_evidence_selection(ctx, session_id, body['source_evidence_context'])
+        by_ref = {item['evidenceRef']: item for item in verified}
+        emitted = set(re.findall(r'(?<![A-Za-z0-9_:])evidence:[0-9a-f]{64}(?![A-Za-z0-9])', str(result['message'] or '')))
+        result['availableEvidence'] = selected_evidence
+        result['citedEvidence'] = [item for item in selected_evidence
+            if item['evidenceRef'] in emitted and by_ref.get(item['evidenceRef']) == item]
+    if image_records is not None:
+        _, current = resolve_chat_source_page_images(ctx, session_id, body['source_page_images'])
+        if current != image_records:
+            raise HTTPException(409, 'source page images changed during chat')
+        result['availableSourceImages'] = image_records
+    return result
+
+
+
+async def _stream_scoped_workspace_turn(ctx, session_id, body, request_metadata, *, arming_issuer=None, request=None):
+    import asyncio
+    from starlette.responses import StreamingResponse
+
+    events = asyncio.Queue()
+
+    async def execute():
+        try:
+            _, data = await _run_scoped_workspace_text_turn(
+                ctx, session_id, body, request_metadata, composer=True,
+                on_delta=lambda text: events.put_nowait(("delta", text)),
+                **({"request": request} if request is not None else {}),
+                **({"arming_issuer": arming_issuer} if arming_issuer is not None else {}))
+            events.put_nowait(("complete", data))
+        except Exception as exc:
+            events.put_nowait(("error", exc))
+
+    async def close():
+        owner.cancel()
+        await asyncio.gather(owner, return_exceptions=True)
+
+    def frame(delta, finish=None, **fields):
+        chunk = {"object": "chat.completion.chunk", "choices": [{
+            "index": 0, "delta": delta, "finish_reason": finish,
+        }], **fields}
+        return f"data: {json.dumps(chunk)}\n\n"
+
+    owner = asyncio.create_task(execute())
+    try:
+        first = await events.get()
+        if first[0] == "error":
+            raise first[1]
+    except BaseException:
+        await close()
+        raise
+
+    async def chunks():
+        sent = False
+        kind, value = first
+        try:
+            while kind == "delta":
+                sent = True
+                yield frame({"content": value})
+                kind, value = await events.get()
+            if kind == "error":
+                yield frame({}, "error", error={"message": "Scoped Workspace inference unavailable"})
+                return
+            delta = {} if sent else value["choices"][0]["message"]
+            yield frame(delta, "stop", id=value["id"], usage=value.get("usage"))
+            yield "data: [DONE]\n\n"
+        finally:
+            await close()
+
+    return StreamingResponse(chunks(), media_type="text/event-stream")
 
 
 @router.post("/api/sessions/{session_id}/chat/stream")
@@ -3123,6 +3756,20 @@ async def api_session_chat_stream(session_id: str, request: Request) -> Response
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    arming_issuer = _main_arming_authority(request, raw_message)
+    if (os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") == "1"
+            and _scoped_workspace_text_turn_enabled()):
+        _require_scoped_followup_desktop(request, ctx, raw_message)
+        return await _stream_scoped_workspace_turn(
+            ctx, session_id, body, request_metadata, arming_issuer=arming_issuer, request=request,
+        )
+    if arming_issuer is not None:
+        raise HTTPException(503, "Signed scheduled Wingman work unavailable")
+
+    if is_release_smoke_request(request_metadata.get("durable_request_id")):
+        raise HTTPException(503, "Protected release smoke transport unavailable")
+
+    require_qualified_chat_transport()
     _require_managed_conversation(ctx, session_id)
     raw_model = body.get("model")
     model = (
@@ -3219,6 +3866,7 @@ async def api_sessions_send(request: Request) -> Any:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    require_qualified_chat_transport()
     _require_managed_conversation(ctx, session_key)
     raw_model = body.get("model")
     model = (

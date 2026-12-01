@@ -35,7 +35,17 @@ def rerate_bundle(bundle):
         native=None
         reported=None
         if supplier_price and normalized.completeness=='PROVIDER_REPORTED':
-            native=rate_usage(normalized,supplier_price)
+            interval = {}
+            if supplier_price.supplier_time_band is not None:
+                from billing.native_evidence import supplier_rating_interval
+
+                attribution = bundle['invocation']['attribution']
+                if (attribution.get('supplier_price_version') != supplier_price.version_id
+                        or attribution.get('provider_model_id') != 'dashscope/'+supplier_price.model):
+                    raise ValueError('scheduled supplier price is not bound to this physical invocation')
+                interval = supplier_rating_interval(bundle['raw_observations'], normalized.provider,
+                                                    obs['raw_usage'], bundle.get('supplier_send_claimed_at'))
+            native=rate_usage(normalized,supplier_price,**interval)
             with localcontext() as context:
                 context.prec=50
                 target=bundle['invocation']['currency']

@@ -11,6 +11,7 @@ from contracts.ontology_building import ArtifactPinV1
 from contracts.runtime_semantic_source_region import RuntimeSemanticSourceRegionV1
 from contracts.semantic_kernel import (
     ContextAssertion,
+    ContextEdge,
     ContextNode,
     ContextWorld,
     Evidence,
@@ -67,13 +68,15 @@ class TenderDecisionContextFormationService:
         )
 
     @staticmethod
-    def formation_policy() -> ArtifactPinV1:
+    def formation_policy(*, include_assertion_edge: bool = False) -> ArtifactPinV1:
         payload = {
             "policy": "tender_decision_context_formation",
             "version": "v1",
             "selection": "exact source-region evidence plus one pinned canonical pattern",
             "authority": "accepted graph release remains source authority",
         }
+        if include_assertion_edge:
+            payload["assertion_edge_projection"] = "v1"
         digest = content_hash(payload)
         return ArtifactPinV1(
             artifact_kind="context_formation_policy",
@@ -142,6 +145,7 @@ class TenderDecisionContextFormationService:
         retrieval_snapshot: RuntimeSemanticRetrievalSnapshotV1,
         canonical_pattern_ref: str,
         formed_at: datetime | None = None,
+        include_assertion_edge: bool = False,
     ) -> WorkingContext:
         formed_at = (formed_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
         if not actor_context.workspace_id:
@@ -171,7 +175,7 @@ class TenderDecisionContextFormationService:
         )
         release_pin = self._release_pin(retrieval_snapshot)
         retrieval_pin = self._retrieval_pin(retrieval_snapshot)
-        policy = self.formation_policy()
+        policy = self.formation_policy(include_assertion_edge=include_assertion_edge)
         intent = IntentSnapshot.create(
             organization_id=actor_context.organization_id,
             workspace_id=actor_context.workspace_id,
@@ -210,6 +214,7 @@ class TenderDecisionContextFormationService:
             evidence=tuple(item.pin() for item in evidence),
             derivation=retrieval_pin,
         )
+        edges = (ContextEdge.from_assertion(assertion),) if include_assertion_edge else ()
         world = ContextWorld(
             source_graph=release_pin,
             mode="current",
@@ -244,7 +249,7 @@ class TenderDecisionContextFormationService:
                     label=canonical_pattern_ref,
                 ),
             ),
-            edges=(),
+            edges=edges,
             assertions=(assertion,),
             selected_evidence=tuple(item.pin() for item in evidence),
             excluded_evidence=(),
@@ -271,7 +276,7 @@ class TenderDecisionContextFormationService:
                     executable_engine=policy,
                     rules=(retrieval_pin,),
                     inputs=(release_pin, retrieval_pin, *tuple(item.pin() for item in evidence)),
-                    outputs=(assertion_id,),
+                    outputs=(assertion_id, *(edge.edge_id for edge in edges)),
                     proof_steps=(
                         "source-region EvidenceRefs converted to exact kernel Evidence",
                         "canonical pattern selected only from the pinned retrieval snapshot",
@@ -292,6 +297,7 @@ class TenderDecisionContextFormationService:
                 "retrieval_snapshot_hash": retrieval_snapshot.snapshot_hash,
                 "canonical_pattern_ref": canonical_pattern_ref,
                 "actor_id": actor_context.actor_id,
+                **({"assertion_edge_policy": policy.artifact_hash} if edges else {}),
             }
         )
         _decision, admitted = kernel.admit_new_context_with_request(
@@ -306,11 +312,12 @@ class TenderDecisionContextFormationService:
             request_hash=request_hash,
             operation="FORM_TENDER_DECISION_CONTEXT",
         )
-        return WorkingContextProjectionService(
+        projection = WorkingContextProjectionService(
             build_store=self._store,
             authority_resolver=self._authority,
             runtime_actor_id=self._runtime_actor_id,
-        ).project_for_reasoning(
+        )
+        selection = dict(
             actor_context=actor_context,
             context=admitted.pin(),
             task_ref=f"tender-semantic:{source_region.source_region_ref}:{canonical_pattern_ref}",
@@ -320,6 +327,13 @@ class TenderDecisionContextFormationService:
             commitment_mode="AUTO",
             formed_at=formed_at,
         )
+        if edges:
+            return projection.project(
+                **selection,
+                selected_node_ids=(target_ref, pattern_node_ref),
+                selected_edge_ids=tuple(edge.edge_id for edge in edges),
+            )
+        return projection.project_for_reasoning(**selection)
 
 
 def snapshot_identity(snapshot: RuntimeSemanticRetrievalSnapshotV1) -> str:

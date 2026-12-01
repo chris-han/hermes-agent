@@ -1,0 +1,1 @@
+Natural-language completion is not sufficient. Finish the missing native workflow steps and submit the complete_workflow audit. This is procedural status only; do not infer semantic definitions or expected answers from it. Continue only within the same original request allocation.

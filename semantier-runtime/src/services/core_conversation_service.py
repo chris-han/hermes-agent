@@ -68,7 +68,8 @@ class CoreConversationService:
     def _sync(self,ctx,row):
         if not row['turns']:return row
         turn=row['turns'][-1]
-        if turn['state'] in ('completed','cancelled','uncertain','failed'):return row
+        if turn.get('release_run_id') or turn['state'] in ('completed','cancelled','failed'):return row
+        if turn['state'] == 'uncertain' and turn.get('connector') != 'weixin_pc':return row
         try:work=self.work.get(ctx,turn['work_id'])
         except KeyError:return row
         execution=work.get('execution',{})
@@ -76,7 +77,7 @@ class CoreConversationService:
             responsibility=self.work.responsibilities.get(self.work._load(ctx,turn['work_id'])['responsibility_id'])
             if responsibility.lease_expires_at and datetime.fromisoformat(responsibility.lease_expires_at.replace('Z','+00:00'))<=datetime.now(timezone.utc):
                 execution={**execution,'state':'uncertain'}
-        state='completed' if work['status']=='completed' else 'cancelled' if work['status']=='cancelled' else 'uncertain' if execution.get('state') in ('uncertain','stopped') else 'running' if execution else 'accepted'
+        state='completed' if work['status']=='completed' else 'cancelled' if work['status']=='cancelled' else 'uncertain' if execution.get('state') in ('uncertain','stopped') else 'waiting_for_owner' if work['status']=='waiting_for_owner' else 'waiting_for_peer' if work['status']=='waiting_for_peer' else 'ready_for_resume' if execution.get('state') in ('waiting','waiting_peer') else 'running' if execution else 'accepted'
         if state=='completed':
             result=work.get('result',{})
             if not execution.get('run_id') or result.get('run_id') != execution['run_id']:
@@ -87,8 +88,32 @@ class CoreConversationService:
                 row['messages'].append({'id':turn['id']+':assistant','role':'assistant','content':text,
                     'turn_id':turn['id'],'work_id':turn['work_id'],'run_id':result['run_id'],'created_at':job_store.utc_now_iso()})
             turn['result_hash']=hashlib.sha256(json.dumps(result,sort_keys=True).encode()).hexdigest()
-        if turn['state']!=state:
-            turn['state']=state;self._cut('before_projection_commit');return self._save(ctx,row)
+        login_state = execution.get("weixin_login") if state == "running" and turn.get("connector") == "weixin_pc" else None
+        active_weixin = state in {"running", "waiting_for_owner", "ready_for_resume"} and turn.get("connector") == "weixin_pc"
+        drafts = {key: execution.get(key) if active_weixin or (
+                    state == "completed" and key == "weixin_file_drafts" and turn.get("connector") == "weixin_pc"
+                  ) else None
+                  for key in ("weixin_text_drafts", "weixin_file_drafts")}
+        agreement_ready = execution.get("weixin_agreement_ready") if turn.get("connector") == "weixin_pc" else None
+        if (turn["state"] != state or turn.get("weixin_login") != login_state
+                or turn.get("weixin_agreement_ready") != agreement_ready
+                or any(turn.get(key) != value for key, value in drafts.items())):
+            for key, value in drafts.items():
+                if value is None:
+                    turn.pop(key, None)
+                else:
+                    turn[key] = value
+            if login_state is None:
+                turn.pop("weixin_login", None)
+            else:
+                turn["weixin_login"] = login_state
+            if agreement_ready:
+                turn["weixin_agreement_ready"] = True
+            else:
+                turn.pop("weixin_agreement_ready", None)
+            turn["state"] = state
+            self._cut("before_projection_commit")
+            return self._save(ctx, row)
         return row
 
     @staticmethod
@@ -295,16 +320,40 @@ class CoreConversationService:
         if raw is None:raise ArtifactReadLimitExceeded('artifact exceeds 1 MiB read limit')
         return raw,actual['media_type']
 
-    def accept(self,ctx,ident,data):
-        if set(data)!={'request_id','content'} or not _ID.fullmatch(data['request_id']) or not isinstance(data['content'],str) or not data['content'].strip() or len(data['content'].encode())>16384:
+    def accept(self,ctx,ident,data,*,native_origin=None):
+        from contracts.release_smoke import release_turn_id
+
+        fields = set(data)
+        if (fields not in (
+                {'request_id', 'content'}, {'request_id', 'content', 'release_run_id'},
+                {'request_id', 'content', 'connector'},
+            )
+                or ('connector' in data and data['connector'] != 'weixin_pc')
+                or not isinstance(data['request_id'], str) or not _ID.fullmatch(data['request_id'])
+                or not isinstance(data['content'], str) or not data['content'].strip()
+                or len(data['content'].encode()) > 16384):
             raise ValueError('bounded message and request_id required')
+        connector = data.get('connector')
+        if native_origin is not None and connector != 'weixin_pc':
+            raise ValueError('Native Wingman origin requires WeChat work')
+        release = 'release_run_id' in data
+        release_run = data.get('release_run_id')
+        if release:
+            if data['request_id'] != release_turn_id(release_run) or len(data['content'].encode()) > 128:
+                raise ValueError('bounded release smoke turn identity required')
         with lock(ctx,'conversation-'+ident):
             row=self._sync(ctx,self._load(ctx,ident))
             prior=next((t for t in row['turns'] if t['id']==data['request_id']),None)
             digest=hashlib.sha256(data['content'].encode()).hexdigest()
             if prior:
-                if prior['message_hash']!=digest:raise ValueError('message identity conflict')
+                if (prior['message_hash'] != digest or prior.get('release_run_id') != release_run
+                        or prior.get('connector') != connector or prior.get('native_origin') != native_origin):
+                    raise ValueError('message identity conflict')
                 return self._project(row)
+            if not release and re.fullmatch(r'release_[a-f0-9]{64}', data['request_id']):
+                raise ValueError('release smoke turn identity is reserved')
+            if release and (row['turns'] or row['messages']):
+                raise ValueError('release smoke requires a new conversation')
             if row['turns'] and row['turns'][-1]['state'] not in ('completed','cancelled','uncertain','failed'):
                 raise ValueError('another turn is pending')
             context=[{'role':m['role'],'content':m['content']} for m in row['messages'] if m.get('role') in ('user','assistant') and (m['role']=='assistant' or any(t['id']==m['turn_id'] and t['state']=='completed' for t in row['turns']))]
@@ -316,18 +365,117 @@ class CoreConversationService:
             work_id='chat_'+hashlib.sha256((ident+':'+data['request_id']).encode()).hexdigest()[:48]
             row['messages'].append({'id':data['request_id']+':user','role':'user','content':data['content'],'turn_id':data['request_id'],'work_id':work_id,'created_at':job_store.utc_now_iso()})
             row['turns'].append({'id':data['request_id'],'state':'accepted','work_id':work_id,'message_hash':digest,'instruction':instruction})
+            if release:
+                row['turns'][-1]['release_run_id'] = release_run
+            if connector:
+                row['turns'][-1]['connector'] = connector
+            if native_origin is not None:
+                row['turns'][-1]['native_origin'] = native_origin
             row=self._save(ctx,row);self._cut('after_message_commit')
             return self._project(row)
+
+    def claim_release_turn(self, ctx, ident, run_id):
+        """Record the release dispatch fence before the transport can send."""
+        from contracts.release_smoke import release_turn_id
+
+        turn_id = release_turn_id(run_id)
+        with lock(ctx, 'release-dispatch-' + turn_id), lock(ctx, 'conversation-' + ident):
+            row = self._load(ctx, ident)
+            turn, = (item for item in row['turns'] if item['id'] == turn_id
+                     and item.get('release_run_id') == run_id)
+            if turn['state'] != 'accepted':
+                return False
+            with job_store._connect() as connection:
+                prior = connection.execute(
+                    """SELECT 1 FROM semantier_jobs
+                        WHERE organization_id=%s AND workspace_id=%s AND user_id=%s
+                          AND payload_json::jsonb->>'kind'=%s
+                          AND payload_json::jsonb->'turns' @> %s::jsonb LIMIT 1""",
+                    (ctx.organization_id, ctx.workspace_id, ctx.user_id, _KIND,
+                     json.dumps([{'release_run_id': run_id, 'release_dispatch_claimed': True}])),
+                ).fetchone()
+            if prior:
+                return False
+            turn['release_dispatch_claimed'] = True
+            turn['state'] = 'running'
+            self._save(ctx, row)
+            return True
+
+    def claim_reconciled_release_turn(self, ctx, ident, run_id):
+        """Claim one owner-authorized continuation of an unchanged uncertain turn."""
+        from contracts.release_smoke import release_turn_id
+
+        turn_id = release_turn_id(run_id)
+        with lock(ctx, 'release-dispatch-' + turn_id), lock(ctx, 'conversation-' + ident):
+            row = self._load(ctx, ident)
+            turn, = (item for item in row['turns'] if item['id'] == turn_id
+                     and item.get('release_run_id') == run_id)
+            if (turn['state'] != 'uncertain' or turn.get('release_dispatch_claimed') is not True
+                    or turn.get('release_recovery_claimed')):
+                return False
+            with job_store._connect() as connection:
+                matches = connection.execute(
+                    """SELECT job_id FROM semantier_jobs
+                        WHERE organization_id=%s AND workspace_id=%s AND user_id=%s
+                          AND payload_json::jsonb->>'kind'=%s
+                          AND payload_json::jsonb->'turns' @> %s::jsonb LIMIT 2""",
+                    (ctx.organization_id, ctx.workspace_id, ctx.user_id, _KIND,
+                     json.dumps([{'release_run_id': run_id, 'release_dispatch_claimed': True}])),
+                ).fetchall()
+            if len(matches) != 1 or matches[0]['job_id'] != ident:
+                return False
+            turn['release_recovery_claimed'] = True
+            turn['state'] = 'running'
+            self._save(ctx, row)
+            return True
+
+    def finish_release_turn(self, ctx, ident, run_id, text):
+        """Record a bounded response, or preserve uncertainty after a lost send."""
+        from contracts.release_smoke import release_turn_id
+
+        turn_id = release_turn_id(run_id)
+        if text is not None and (not isinstance(text, str) or not text.strip()):
+            raise ValueError('release smoke result must be text')
+        with lock(ctx, 'conversation-' + ident):
+            row = self._load(ctx, ident)
+            turn, = (item for item in row['turns'] if item['id'] == turn_id
+                     and item.get('release_run_id') == run_id)
+            if turn['state'] != 'running':
+                raise ValueError('release smoke dispatch claim required')
+            if text is None:
+                turn['state'] = 'uncertain'
+            else:
+                turn['state'] = 'completed'
+                turn['result_hash'] = hashlib.sha256(text.encode()).hexdigest()
+                row['messages'].append({
+                    'id': turn_id + ':assistant', 'role': 'assistant', 'content': text,
+                    'turn_id': turn_id, 'work_id': turn['work_id'], 'run_id': run_id,
+                    'created_at': job_store.utc_now_iso(),
+                })
+            return self._project(self._save(ctx, row))
 
     def prepare(self,ctx,ident,turn_id):
         with lock(ctx,'conversation-'+ident):
             row=self._load(ctx,ident);turn=next(t for t in row['turns'] if t['id']==turn_id)
-            self.work.create(ctx,{'request_id':turn['work_id'],'title':row['title'],'input':{'instruction':turn['instruction'],'conversation_id':ident,'turn_id':turn_id}})
+            if turn.get('release_run_id') is not None:
+                raise ValueError('release smoke requires the bounded inference owner')
+            work_input = {
+                'instruction': turn['instruction'], 'conversation_id': ident, 'turn_id': turn_id,
+            }
+            if turn.get('connector') == 'weixin_pc':
+                work_input['connector'] = 'weixin_pc'
+            if turn.get('native_origin') is not None:
+                work_input['native_origin'] = turn['native_origin']
+            self.work.create(ctx, {
+                'request_id': turn['work_id'], 'title': row['title'], 'input': work_input,
+            })
             self._cut('after_work_association');return turn['work_id']
 
     def cancel(self,ctx,ident,turn_id,execution):
         with lock(ctx,'conversation-'+ident):
             row=self._load(ctx,ident);turn=next(t for t in row['turns'] if t['id']==turn_id)
+            if turn.get('release_run_id'):
+                raise ValueError('release smoke turn must be reconciled by the release owner')
             try:self.work.cancel(ctx,turn['work_id'])
             except KeyError:
                 turn['state']='cancelled';self._save(ctx,row)

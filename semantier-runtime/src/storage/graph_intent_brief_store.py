@@ -18,7 +18,7 @@ from storage.hosted_postgres import enabled,connect_authority,require_tables,sql
 import stat
 import threading
 import time
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from uuid import uuid4
 
 from contracts.canonical_source_ir import CanonicalSourceDocument, source_block_identity
@@ -26,6 +26,8 @@ from contracts.canonical_source_ir import content_hash as canonical_ir_content_h
 from contracts.evidence_location import EvidenceRef, SourceIdentity
 from contracts.graph_intent_brief import (
     GraphIntentBrief,
+    AUTHORED_PROPOSAL_SCHEMA,
+    validate_authored_proposal_evidence,
     GraphIntentReview,
     GraphIntentSourceBinding,
 )
@@ -37,8 +39,10 @@ from semantier.knowledge_feature_packs.canonical_source_ir_adapter import (
 )
 from semantier.knowledge_feature_packs.evidence_selector_builder import (
     evidence_ref_for_block,
+    verify_version_evidence,
 )
-from storage.knowledge_builder_store import KnowledgeBuilderStore
+from storage.knowledge_builder_store import KnowledgeBuilderStore, SOURCE_VERSION_IR_PREFIX
+from storage import project_continuity_fence
 
 
 _ARTIFACT_NAME = "graph_intent_brief.v1.json"
@@ -114,6 +118,7 @@ class GraphIntentPublicationTransaction:
         self._pending_artifacts: list[dict[str, Any]] = []
         self._pending_by_role: dict[str, dict[str, Any]] = {}
         self._manifest: dict[str, str | None] | None = None
+        self._validate_current_source: Callable[[], CanonicalSourceDocument] | None = None
         self._depth = 0
         self._active: GraphIntentPublicationTransaction | None = None
         self._rollback_only = False
@@ -247,8 +252,11 @@ class GraphIntentPublicationTransaction:
             return active.publish(path, encoded, error)
 
     def record_graph_intent(
-        self, brief: GraphIntentBrief, *, source_identity: SourceIdentity
+        self, brief: GraphIntentBrief, *, source_identity: SourceIdentity,
+        validate_current_source: Callable[[], CanonicalSourceDocument] | None = None,
     ) -> None:
+        if brief.source_binding.canonical_source_ir_ref.startswith(SOURCE_VERSION_IR_PREFIX) and validate_current_source is None:
+            raise PermissionError("GraphIntent publication requires current authenticated Source")
         manifest = {
             "publication_kind": self._publication_kind_for_brief(brief),
             "organization_id": brief.source_binding.organization_id,
@@ -264,6 +272,7 @@ class GraphIntentPublicationTransaction:
                 "graph intent transaction cannot publish multiple manifests"
             )
         self._manifest = manifest
+        self._validate_current_source = validate_current_source
 
     @staticmethod
     def _publication_kind_for_brief(brief: GraphIntentBrief) -> str:
@@ -360,9 +369,16 @@ class GraphIntentPublicationTransaction:
         connection = self._connect_manifest_db(self.artifact_root)
         began = False
         try:
+            if self._validate_current_source is not None:
+                project_continuity_fence.require_project_fence()
+                connection.execute("BEGIN")
+                began = True
+                project_continuity_fence.acquire_project_fence(connection, manifest_payload["organization_id"])
             begin_write(connection)
             began = True
             try:
+                if self._validate_current_source is not None:
+                    self._validate_current_source()
                 existing = self._existing_manifest(connection)
                 if existing is not None:
                     self._validate_existing_manifest(
@@ -384,6 +400,16 @@ class GraphIntentPublicationTransaction:
                         decoded_artifacts,
                         artifact_root=self.artifact_root,
                     )
+                    proposal = decoded_artifacts.get('proposal_evidence', {})
+                    if (proposal.get('schema_version') == AUTHORED_PROPOSAL_SCHEMA
+                        and proposal['proposal']['graph_intent_id'] == manifest_payload['predecessor_graph_intent_ref']):
+                        conflict = connection.execute(sql_query(
+                            "SELECT graph_intent_ref FROM graph_intent_publication_manifests WHERE organization_id=? AND workspace_id=? AND predecessor_graph_intent_ref=? AND publication_kind=?",
+                            "SELECT graph_intent_ref FROM graph_intent_publication_manifests WHERE organization_id=%s AND workspace_id=%s AND predecessor_graph_intent_ref=%s AND publication_kind=%s"),
+                            (manifest_payload['organization_id'], manifest_payload['workspace_id'],
+                             manifest_payload['predecessor_graph_intent_ref'], _PUBLICATION_KIND_W2)).fetchone()
+                        if conflict is not None:
+                            raise ValueError('GRAPH_INTENT_AUTHORED_PROPOSAL_CONFLICT')
                     self._publish_final_paths(connection)
                     self._insert_committed_manifest(connection, manifest_payload)
             except BaseException:
@@ -1472,6 +1498,8 @@ class GraphIntentPublicationTransaction:
             != source_binding.get("canonical_source_ir_hash")
         ):
             raise ValueError("graph intent publication manifest authority mismatch")
+        if proposal.get('schema_version') == AUTHORED_PROPOSAL_SCHEMA:
+            validate_authored_proposal_evidence(proposal, GraphIntentBrief.from_dict(brief))
         assessment = decoded_by_role.get("partial_assessment")
         partial_pin = proposal.get("partial_assessment")
         if partial_pin is None:
@@ -1540,6 +1568,34 @@ class GraphIntentPublicationTransaction:
             "predecessor_graph_intent_hash"
         ):
             raise ValueError("graph intent predecessor authority mismatch")
+
+        proposal = decoded_by_role.get('proposal_evidence', {})
+        if proposal.get('schema_version') == AUTHORED_PROPOSAL_SCHEMA:
+            predecessor_artifacts = cls._manifest_artifacts_by_role(predecessor_payload)
+            if predecessor_payload['publication_kind'] == _PUBLICATION_KIND_W1:
+                path = artifact_root / predecessor_artifacts['graph_intent_brief']['artifact_path']
+                original = json.loads(path.read_text(encoding='utf-8'))
+                if proposal['proposal'] != original:
+                    raise ValueError('authored proposal predecessor mismatch')
+                evidence_ref = f'evidence:graph-intent-proposal:{content_hash(proposal)}'
+                if sorted(brief['evidence_refs']) != sorted([*original['evidence_refs'], evidence_ref]):
+                    raise ValueError('authored proposal evidence refs mismatch')
+                review = brief['review']
+                if (review['state'] != 'accepted' or review['reviewed_by'] != 'system'
+                    or review['actor_ref'] != proposal['authorship']['reviewer_ref']
+                    or review['rationale_ref'] != evidence_ref
+                    or review['decision_evidence_refs'] != [evidence_ref]
+                    or review['fallback_reason'] != proposal['authorship']['rationale']):
+                    raise ValueError('authored proposal review provenance mismatch')
+                # First publication changes only evidence/review/lineage metadata.
+                ignored = {'graph_intent_id', 'graph_intent_hash', 'review', 'evidence_refs',
+                           'predecessor_graph_intent_ref', 'successor_graph_intent_refs'}
+                if {k: v for k, v in brief.items() if k not in ignored} != {
+                    k: v for k, v in original.items() if k not in ignored}:
+                    raise ValueError('authored proposal cannot change reviewed semantics')
+            elif (predecessor_artifacts['proposal_evidence']['artifact_hash'] !=
+                  cls._manifest_artifacts_by_role(payload)['proposal_evidence']['artifact_hash']):
+                raise ValueError('graph intent review evidence refs mismatch')
 
     def _cleanup_staged_temps(self) -> None:
         for artifact in self._pending_artifacts:
@@ -1621,6 +1677,7 @@ class GraphIntentBriefStore:
         organization_id: str,
         workspace_id: str,
         source_registry: KnowledgeBuilderStore,
+        request=None,
     ) -> None:
         for field, value in (
             ("organization_id", organization_id),
@@ -1654,12 +1711,15 @@ class GraphIntentBriefStore:
             if workspaces_root not in self.workspace_path.parents:
                 raise ValueError("workspace path escapes governed workspace root")
         self.source_registry = source_registry
+        self._request = request
 
     def create(
         self,
         brief: GraphIntentBrief,
         *,
         source_identity: SourceIdentity,
+        source_publication_receipt_ref: str | None = None,
+        evidence_ref: EvidenceRef | None = None,
     ) -> GraphIntentBrief:
         """Create a proposed root or a proposed source-superseding successor."""
 
@@ -1681,18 +1741,34 @@ class GraphIntentBriefStore:
                 raise ValueError(
                     "source successor predecessor must be compiler-eligible"
                 )
-        return self._persist(brief, source_identity=source_identity)
+        return self._persist(
+            brief, source_identity=source_identity,
+            source_publication_receipt_ref=source_publication_receipt_ref,
+            evidence_ref=evidence_ref,
+        )
 
     def _persist(
         self,
         brief: GraphIntentBrief,
         *,
         source_identity: SourceIdentity,
+        authored_proposal: dict[str, Any] | None = None,
+        source_publication_receipt_ref: str | None = None,
+        evidence_ref: EvidenceRef | None = None,
     ) -> GraphIntentBrief:
         """Persist a verified immutable contract and its replay evidence."""
 
         self._validate_scope(brief)
-        canonical = self._validate_source_binding(brief, source_identity)
+
+        def read_current_source() -> CanonicalSourceDocument:
+            return self._validate_source_binding(
+                brief, source_identity, request=self._request,
+                source_publication_receipt_ref=source_publication_receipt_ref,
+                evidence_ref=evidence_ref,
+            )
+
+        canonical = read_current_source()
+        versioned = brief.source_binding.canonical_source_ir_ref.startswith(SOURCE_VERSION_IR_PREFIX)
         predecessor = self._validate_predecessor(brief)
         if brief.frame_mapping:
             brief.frame_mapping.validate_source(brief.source_binding, canonical)
@@ -1709,6 +1785,9 @@ class GraphIntentBriefStore:
         binding_payload = self._binding_evidence(
             brief, source_identity=source_identity, canonical=canonical
         )
+        if versioned:
+            binding_payload["source_publication_receipt_ref"] = source_publication_receipt_ref
+            binding_payload["evidence_ref"] = evidence_ref.model_dump(mode="json", by_alias=True)
         link_target = (
             self._successor_link_path(
                 brief.predecessor_graph_intent_ref, brief.graph_intent_id
@@ -1746,13 +1825,27 @@ class GraphIntentBriefStore:
                     "successor_link",
                 )
             )
-        publications.extend(self._carried_w2_evidence_publications(brief, predecessor))
+        if authored_proposal is None:
+            publications.extend(self._carried_w2_evidence_publications(brief, predecessor))
+        else:
+            validate_authored_proposal_evidence(authored_proposal, brief, canonical=canonical)
+            if predecessor is None or authored_proposal['proposal'] != predecessor.as_dict():
+                raise ValueError('authored proposal predecessor mismatch')
+            digest = content_hash(authored_proposal)
+            if self._proposal_evidence_refs(brief) != [f'evidence:graph-intent-proposal:{digest}']:
+                raise ValueError('authored proposal evidence pin mismatch')
+            publications.append((self.artifact_root / 'graph-intent-proposals' / digest /
+                'graph_intent_proposal_evidence.v1.json', canonical_json(authored_proposal),
+                'GRAPH_INTENT_PROPOSAL_EVIDENCE_CONFLICT', 'proposal_evidence'))
         with GraphIntentPublicationTransaction(self.artifact_root) as transaction:
             for path, encoded, error, _role in publications:
                 transaction.require_no_conflict(path, encoded, error)
             for path, encoded, error, role in publications:
                 transaction.publish(path, encoded, error, role=role)
-            transaction.record_graph_intent(brief, source_identity=source_identity)
+            transaction.record_graph_intent(
+                brief, source_identity=source_identity,
+                validate_current_source=read_current_source if versioned else None,
+            )
         return brief
 
     def get(
@@ -1807,7 +1900,11 @@ class GraphIntentBriefStore:
             brief,
         )
         identity = SourceIdentity.model_validate(evidence["source_identity"])
-        canonical = self._validate_source_binding(brief, identity)
+        receipt_ref, evidence_ref = self._source_publication_pins(brief, evidence)
+        canonical = self._validate_source_binding(
+            brief, identity, request=self._request,
+            source_publication_receipt_ref=receipt_ref, evidence_ref=evidence_ref,
+        )
         if brief.frame_mapping:
             brief.frame_mapping.validate_source(brief.source_binding, canonical)
             mapping = brief.frame_mapping.as_dict()
@@ -2244,6 +2341,13 @@ class GraphIntentBriefStore:
             return []
         if predecessor is None:
             return []
+        if (
+            brief.source_binding.canonical_source_ir_ref.startswith(SOURCE_VERSION_IR_PREFIX)
+            and brief.source_binding.source_identity_ref != predecessor.source_binding.source_identity_ref
+            and brief.review.state == "proposed"
+        ):
+            # Discovery stages fresh proposal evidence for the Source successor.
+            return []
         if self._proposal_evidence_refs(brief) != self._proposal_evidence_refs(
             predecessor
         ):
@@ -2292,6 +2396,53 @@ class GraphIntentBriefStore:
             for ref in brief.evidence_refs
             if ref.startswith("evidence:graph-intent-proposal:")
         )
+
+    def verify_authored_proposal(
+        self, evidence: dict[str, Any], brief: GraphIntentBrief, *,
+        source_identity: SourceIdentity,
+    ) -> None:
+        canonical = self.verify_source_binding(brief.source_binding, source_identity=source_identity)
+        path = (self.workspace_path / source_identity.artifact_ref).resolve()
+        if not path.is_relative_to(self.workspace_path.resolve()):
+            raise ValueError('authored proposal source escapes governed workspace')
+        if 'sha256:' + sha256(path.read_bytes()).hexdigest() != brief.source_binding.source_hash:
+            raise ValueError('authored proposal source bytes hash mismatch')
+        validate_authored_proposal_evidence(evidence, brief, canonical=canonical)
+
+    def publish_authored_proposal(
+        self, graph_intent_ref: str, *, source_identity: SourceIdentity,
+        author_ref: str, reviewer_ref: str, rationale: str,
+        source_spans: list[dict[str, Any]], profile_pin: dict[str, str],
+    ) -> GraphIntentBrief:
+        """Publish first delegated proposal evidence as an immutable successor.
+
+        No supplier result, catalog admission or human approval is implied.
+        Identical submissions converge through the existing manifest transaction.
+        """
+        predecessor = self.get(graph_intent_ref)
+        binding = predecessor.source_binding.as_dict()
+        evidence = {
+            'schema_version': AUTHORED_PROPOSAL_SCHEMA,
+            'authority_tier': 'T6', 'authoritative': False,
+            'source_pins': {key: binding[key] for key in (
+                'source_identity_ref', 'source_hash', 'canonical_source_ir_ref', 'canonical_source_ir_hash')},
+            **profile_pin,
+            'proposal': predecessor.as_dict(),
+            'authorship': dict(kind='delegated_ai_authoring', author_ref=author_ref,
+                reviewer_ref=reviewer_ref, rationale=rationale),
+            'source_spans': deepcopy(source_spans),
+        }
+        self.verify_authored_proposal(evidence, predecessor, source_identity=source_identity)
+        evidence_ref = f'evidence:graph-intent-proposal:{content_hash(evidence)}'
+        payload = predecessor.as_dict()
+        payload['evidence_refs'] = sorted([*predecessor.evidence_refs, evidence_ref])
+        payload['predecessor_graph_intent_ref'] = predecessor.graph_intent_id
+        payload['successor_graph_intent_refs'] = []
+        payload['review'] = dict(state='accepted', reviewed_by='system', actor_ref=reviewer_ref,
+            operating_mode='assisted', policy_ref=None, rationale_ref=evidence_ref,
+            decision_evidence_refs=[evidence_ref], fallback_reason=rationale)
+        successor = GraphIntentBrief.create(payload)
+        return self._persist(successor, source_identity=source_identity, authored_proposal=evidence)
 
     def review(
         self,
@@ -2344,6 +2495,20 @@ class GraphIntentBriefStore:
             for field in material_changes
         ):
             raise ValueError("edited review requires a material graph intent change")
+        if predecessor.source_binding.canonical_source_ir_ref.startswith(SOURCE_VERSION_IR_PREFIX):
+            from services.normalized_byte_custody import _context
+
+            if review.reviewed_by != "user" or review.actor_ref != _context(self._request).user_id:
+                raise PermissionError("GraphIntent review requires the authenticated reviewer")
+            binding_payload = self._load_binding_evidence_from_text(
+                self.read_committed_artifact(graph_intent_ref, "source_binding_evidence"),
+                predecessor,
+            )
+            receipt_ref, evidence_ref = self._source_publication_pins(predecessor, binding_payload)
+            return self._persist(
+                successor, source_identity=source_identity,
+                source_publication_receipt_ref=receipt_ref, evidence_ref=evidence_ref,
+            )
         return self._persist(successor, source_identity=source_identity)
 
     def successors(self, predecessor_graph_intent_ref: str) -> list[str]:
@@ -2424,6 +2589,10 @@ class GraphIntentBriefStore:
         self,
         brief: GraphIntentBrief,
         source_identity: SourceIdentity,
+        *,
+        request=None,
+        source_publication_receipt_ref: str | None = None,
+        evidence_ref: EvidenceRef | None = None,
     ) -> CanonicalSourceDocument:
         binding = brief.source_binding
         if source_identity.organization_id != self.organization_id:
@@ -2473,6 +2642,28 @@ class GraphIntentBriefStore:
         if supplied_payload != registered_payload:
             raise ValueError("source identity conflict with governed registry")
 
+        if binding.canonical_source_ir_ref.startswith(SOURCE_VERSION_IR_PREFIX):
+            if request is None or not source_publication_receipt_ref or evidence_ref is None:
+                raise PermissionError("authenticated Source publication and Evidence required")
+            if (
+                evidence_ref.source_identity_ref != binding.source_identity_ref
+                or (evidence_ref.organization_id, evidence_ref.workspace_id)
+                != (binding.organization_id, binding.workspace_id)
+                or evidence_ref.provenance.get("canonical_source_ir_ref") != binding.canonical_source_ir_ref
+                or evidence_ref.provenance.get("canonical_source_ir_hash") != binding.canonical_source_ir_hash
+            ):
+                raise ValueError("Source version Evidence provenance mismatch")
+            receipt, document = self._resolve_version_evidence_source(
+                request, identity=registered, lineage_id=binding.lineage_id,
+                canonical_ir_ref=binding.canonical_source_ir_ref,
+                canonical_ir_hash=binding.canonical_source_ir_hash,
+                evidence_provenance=evidence_ref.provenance,
+            )
+            if receipt["receipt_ref"] != source_publication_receipt_ref:
+                raise ValueError("Source version publication receipt mismatch")
+            verify_version_evidence(evidence_ref, document, registered)
+            return document
+
         path = self._resolve_canonical_source_ir(binding.canonical_source_ir_ref)
         payload = json.loads(path.read_text(encoding="utf-8"))
         canonical = CanonicalSourceDocument.model_validate(payload)
@@ -2503,13 +2694,23 @@ class GraphIntentBriefStore:
 
     def resolve_evidence_source(
         self, *, source_identity_ref: str, canonical_source_ir_ref: str,
-        canonical_source_ir_hash: str,
+        canonical_source_ir_hash: str, request=None, evidence_provenance: dict | None = None,
     ) -> tuple[SourceIdentity, CanonicalSourceDocument]:
         """Read an exact published source binding; caller pins never grant authority."""
         lineage_id, identity = self.source_registry.resolve_source_identity_lineage(
             source_identity_ref=source_identity_ref,
             organization_id=self.organization_id, workspace_id=self.workspace_id,
         )
+        if canonical_source_ir_ref.startswith(SOURCE_VERSION_IR_PREFIX):
+            if request is None or evidence_provenance is None:
+                raise PermissionError("authenticated Source version Evidence required")
+            _, document = self._resolve_version_evidence_source(
+                request, identity=identity, lineage_id=lineage_id,
+                canonical_ir_ref=canonical_source_ir_ref,
+                canonical_ir_hash=canonical_source_ir_hash,
+                evidence_provenance=evidence_provenance,
+            )
+            return identity, document
         bindings = [
             brief.source_binding
             for brief in self.list(lineage_id=lineage_id, source_identity_ref=source_identity_ref)
@@ -2517,7 +2718,39 @@ class GraphIntentBriefStore:
             and brief.source_binding.canonical_source_ir_hash == canonical_source_ir_hash
         ]
         if not bindings:
-            raise ValueError("Evidence source has no matching governed canonical source binding")
+            # A completed native Workspace preparation is already a governed
+            # source binding. Reading it does not require authoring a graph intent.
+            from storage.ontology_build_store import OntologyBuildStore, ontology_build_store_path
+            from contracts.ontology_workbench_context import WorkspaceArtifactPreparationAdapterResultV1
+            source = self.source_registry.get_source(lineage_id)
+            if (source is None or source.get('organization_id') != self.organization_id
+                or source.get('workspace_id') != self.workspace_id
+                or not str(source.get('source_ref', '')).startswith('workspace-artifact-prepare:')
+                or (source.get('source_metadata') or {}).get('canonical_ir_ref') != canonical_source_ir_ref):
+                raise ValueError("Evidence source has no matching governed canonical source binding")
+            build = OntologyBuildStore(ontology_build_store_path(self.workspace_path))
+            try:
+                row = build._connection.execute(sql_query(
+                    "SELECT adapter_result_ref,adapter_result_hash FROM workspace_artifact_preparation_operation_index WHERE organization_id=? AND workspace_id=? AND correlation_ref=? AND state='COMPLETE'",
+                    "SELECT adapter_result_ref,adapter_result_hash FROM workspace_artifact_preparation_operation_index WHERE organization_id=%s AND workspace_id=%s AND correlation_ref=%s AND state='COMPLETE'"),
+                    (self.organization_id,self.workspace_id,source['source_ref'])).fetchone()
+                if row is None:
+                    raise ValueError('Evidence source preparation is incomplete')
+                result = build.get(organization_id=self.organization_id,workspace_id=self.workspace_id,
+                    artifact_ref=row[0],contract_type=WorkspaceArtifactPreparationAdapterResultV1)
+                if (result is None or result.adapter_result_hash != row[1] or result.outcome != 'READY'
+                    or result.correlation_ref != source['source_ref'] or result.canonical_source_ir_pin is None
+                    or (result.canonical_source_ir_pin.artifact_ref,result.canonical_source_ir_pin.artifact_hash) != (canonical_source_ir_ref,canonical_source_ir_hash)
+                    or result.source_identity_pin is None or result.source_identity_pin.artifact_ref != identity.source_identity_ref
+                    or result.source_identity_pin.artifact_hash != canonical_ir_content_hash(identity.model_dump(mode='json',by_alias=True,exclude_none=False))):
+                    raise ValueError('Evidence source preparation pin mismatch')
+            finally:
+                build.close()
+            binding = GraphIntentSourceBinding(organization_id=self.organization_id,workspace_id=self.workspace_id,
+                lineage_id=lineage_id,source_identity_ref=identity.source_identity_ref,source_hash=identity.source_hash,
+                source_version=identity.source_version,canonical_source_ir_ref=canonical_source_ir_ref,
+                canonical_source_ir_hash=canonical_source_ir_hash)
+            return identity, self.verify_source_binding(binding,source_identity=identity)
         binding = next((item for item in bindings if item.source_version == identity.source_version), bindings[0])
         if binding.source_version is None and identity.source_version is not None:
             historical = identity.model_copy(update={"source_version": None})
@@ -2528,11 +2761,46 @@ class GraphIntentBriefStore:
                 identity = historical
         return identity, self.verify_source_binding(binding, source_identity=identity)
 
+    def _resolve_version_evidence_source(
+        self, request, *, identity: SourceIdentity, lineage_id: str,
+        canonical_ir_ref: str, canonical_ir_hash: str, evidence_provenance: dict,
+    ) -> tuple[dict, CanonicalSourceDocument]:
+        receipt, document = self.source_registry.resolve_version_canonical_ir(
+            request, identity=identity, canonical_ir_ref=canonical_ir_ref,
+            canonical_ir_hash=canonical_ir_hash,
+        )
+        pins = {
+            "lineage_id": lineage_id,
+            "source_version": identity.source_version,
+            "normalized_custody_ref": receipt["normalized_custody_ref"],
+            "normalized_sha256": receipt["normalized_sha256"],
+        }
+        if any(evidence_provenance.get(key) != value for key, value in pins.items()):
+            raise ValueError("Source version Evidence provenance mismatch")
+        return receipt, document
+
+    def resolve_published_source(
+        self, brief: GraphIntentBrief,
+    ) -> CanonicalSourceDocument:
+        """Resolve the current Source from an exact committed GraphIntent binding."""
+        payload = self._load_binding_evidence_from_text(
+            self.read_committed_artifact(brief.graph_intent_id, "source_binding_evidence"), brief,
+        )
+        receipt_ref, evidence_ref = self._source_publication_pins(brief, payload)
+        return self.verify_source_binding(
+            brief.source_binding,
+            source_identity=SourceIdentity.model_validate(payload["source_identity"]),
+            source_publication_receipt_ref=receipt_ref, evidence_ref=evidence_ref,
+        )
+
     def verify_source_binding(
         self,
         binding: GraphIntentSourceBinding,
         *,
         source_identity: SourceIdentity,
+        request=None,
+        source_publication_receipt_ref: str | None = None,
+        evidence_ref: EvidenceRef | None = None,
     ) -> CanonicalSourceDocument:
         """Verify proposal pins through the same authority boundary used on create."""
 
@@ -2541,7 +2809,12 @@ class GraphIntentBriefStore:
 
         bound = _BoundIntent()
         self._validate_scope(bound)  # type: ignore[arg-type]
-        return self._validate_source_binding(bound, source_identity)  # type: ignore[arg-type]
+        return self._validate_source_binding(
+            bound, source_identity,  # type: ignore[arg-type]
+            request=self._request if request is None else request,
+            source_publication_receipt_ref=source_publication_receipt_ref,
+            evidence_ref=evidence_ref,
+        )
 
     def capture_advisory_publication(
         self,
@@ -3032,6 +3305,17 @@ class GraphIntentBriefStore:
         return self._load_binding_evidence_from_text(
             path.read_text(encoding="utf-8"), brief
         )
+
+    @staticmethod
+    def _source_publication_pins(
+        brief: GraphIntentBrief, binding_payload: dict[str, Any],
+    ) -> tuple[str | None, EvidenceRef | None]:
+        if not brief.source_binding.canonical_source_ir_ref.startswith(SOURCE_VERSION_IR_PREFIX):
+            return None, None
+        receipt_ref = binding_payload.get("source_publication_receipt_ref")
+        if not isinstance(receipt_ref, str) or not receipt_ref:
+            raise ValueError("GraphIntent Source publication receipt is missing")
+        return receipt_ref, EvidenceRef.model_validate(binding_payload.get("evidence_ref"))
 
     def _load_binding_evidence_from_text(
         self, encoded: str, brief: GraphIntentBrief

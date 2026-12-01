@@ -20,7 +20,9 @@ from agents.webapi.password_routes import router as passwords
 
 def context(request):
     ctx = request_context_from_request(request)
-    return validate_task_context(ctx)
+    from agents.task_process_boundary import scoped_runtime_credentials_protected
+
+    return validate_task_context(ctx, hosted=scoped_runtime_credentials_protected())
 
 
 def validate_task_context(ctx, *, hosted=False):
@@ -38,19 +40,29 @@ def validate_task_context(ctx, *, hosted=False):
     except PermissionError as exc:
         raise HTTPException(403, "Current workspace authority required") from exc
     from agents.auth_db_postgres import connection
+    from agents.model_gateway.task_authority import split_inference, task_invocation_scope
 
     with connection() as c:
-        grant = c.execute(
-            "SELECT permissions FROM semantier_gateway.grants WHERE organization_id=%s AND user_id=%s",
-            (ctx.organization_id, ctx.user_id),
-        ).fetchone()
-        access = c.execute(
-            "SELECT 1 FROM semantier_gateway.account_access WHERE organization_id=%s AND user_id=%s AND status='ACTIVE'",
-            (ctx.organization_id, ctx.user_id),
-        ).fetchone()
+        split = hosted and split_inference()
+        if split:
+            root = task_invocation_scope(c, ctx)
+            if root is None:
+                raise HTTPException(403, "Current task execution access required")
+            allowed = True
+        else:
+            grant = c.execute(
+                "SELECT permissions FROM semantier_gateway.grants WHERE organization_id=%s AND user_id=%s",
+                (ctx.organization_id, ctx.user_id),
+            ).fetchone()
+            access = c.execute(
+                "SELECT 1 FROM semantier_gateway.account_access WHERE organization_id=%s AND user_id=%s AND status='ACTIVE'",
+                (ctx.organization_id, ctx.user_id),
+            ).fetchone()
+            allowed = grant and "model:invoke" in grant["permissions"] and access
         if hosted:
             from agents.workspace_storage_provisioning import registered_workspace_scope
-            root=c.execute("SELECT workspace_root FROM semantier_identity.workspace_provisioning_contract WHERE singleton=1").fetchone()
+            if not split:
+                root=c.execute("SELECT workspace_root FROM semantier_identity.workspace_provisioning_contract WHERE singleton=1").fetchone()
             allocated=c.execute("SELECT b.user_id,b.workspace_id,b.tenant_id,b.source_store_id,b.schema_name,b.hermes_home,u.payload_json FROM semantier_identity.workspace_runtime_bindings b JOIN semantier_identity.users u USING(user_id) WHERE b.user_id=%s AND b.workspace_id=%s",(ctx.user_id,ctx.workspace_id)).fetchone()
             try:
                 if not root or not allocated:raise ValueError('Missing allocation')
@@ -63,9 +75,7 @@ def validate_task_context(ctx, *, hosted=False):
                 (ctx.user_id, ctx.workspace_id),
             ).fetchone()
     if (
-        not grant
-        or "model:invoke" not in grant["permissions"]
-        or not access
+        not allowed
         or not binding
         or binding["workspace_root"] != str(ctx.workspace_root.resolve())
     ):
@@ -145,6 +155,8 @@ def create_app(*, core_delivery_transport_factory=None, core_channel_transport_f
     app.include_router(operations_admin_router)
     from agents.webapi.journey_routes import router as journey_router
     app.include_router(journey_router)
+    from agents.webapi.shared_metrics_routes import router as shared_metrics_router
+    app.include_router(shared_metrics_router)
     from agents.webapi.core_feishu_channel_routes import router as channel_router
     app.include_router(channel_router(context=context,service=channel_chat))
     app.state.core_channel_chat=channel_chat
@@ -233,9 +245,13 @@ def create_app(*, core_delivery_transport_factory=None, core_channel_transport_f
     async def decide_meeting_work(case_id: str, request: Request):
         ctx = await asyncio.to_thread(context, request)
         body = await request.json()
-        if (not isinstance(body, dict) or set(body) - {'action', 'slot_id'}
+        if (not isinstance(body, dict) or set(body) - {'action', 'slot_id', 'expected_checkpoint_version'}
             or not isinstance(body.get('action'), str)
             or ('slot_id' in body and not isinstance(body['slot_id'], str))):
+            raise HTTPException(400, 'Invalid meeting decision')
+        version = body.get('expected_checkpoint_version')
+        if ('expected_checkpoint_version' in body
+            and (type(version) is not int or version < 0 or body['action'] == 'requester_cancel')):
             raise HTTPException(400, 'Invalid meeting decision')
         from services.core_meeting_continuation_service import CoreMeetingContinuationService
         try:
@@ -249,7 +265,8 @@ def create_app(*, core_delivery_transport_factory=None, core_channel_transport_f
                 await asyncio.to_thread(owner.cancel, ctx, case_id)
             else:
                 await asyncio.to_thread(CoreMeetingContinuationService(service.store).requester_decision,
-                    ctx, case_id, body.get('action'), slot_id=body.get('slot_id'))
+                    ctx, case_id, body['action'], slot_id=body.get('slot_id'),
+                    expected_checkpoint_version=version)
             return await asyncio.to_thread(service.get, ctx, case_id)
         except KeyError as exc:
             raise HTTPException(404, 'Meeting work not found') from exc

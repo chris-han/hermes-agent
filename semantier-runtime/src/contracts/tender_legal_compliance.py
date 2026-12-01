@@ -63,6 +63,8 @@ class TenderNormativeInputsV1(BaseModel):
 
     @model_validator(mode='after')
     def paired_inputs(self):
+        if any(item.development_eligibility_hash is not None for item in (self.normative_schema,self.candidate,self.plan)):
+            raise ValueError('DEV_SOURCE_LOCAL_NOT_LEGAL_AUTHORITY')
         scope = (self.plan.organization_id, self.plan.workspace_id)
         for value in (self.normative_schema, self.candidate, self.authority, self.facts, self.projection):
             if (value.organization_id, value.workspace_id) != scope:

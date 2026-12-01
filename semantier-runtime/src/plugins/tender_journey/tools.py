@@ -48,3 +48,13 @@ async def tender_journey_resolve(args, **_kwargs):
 
 async def tender_journey_action(args, **_kwargs):
     return await _invoke("action", args)
+
+
+async def tender_journey_route_advisory(args, **_kwargs):
+    """Select an advisory next step; no journey command or tool is executed."""
+    from contracts.agent_dynamic_predicate import route_next_action
+
+    result = route_next_action(args, allowed_actions={'ASK', 'ESCALATE', 'CONTINUE'},
+                               allowed_sources={'user:provided', 'journey:projection', 'tool:observation'})
+    return json.dumps({'ok': 'error' not in result, 'result': result,
+                       'source_attestation': 'NOT_VERIFIED', 'authority': 'ADVISORY_ONLY'}, ensure_ascii=False)

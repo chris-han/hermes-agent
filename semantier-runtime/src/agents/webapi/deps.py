@@ -23,6 +23,7 @@ _RATE_LIMITS: dict[str, tuple[int, int]] = {
     "weixin_reconnect_user": (12, 60),
     "session_create_user": (30, 60),
     "session_create_tenant": (120, 60),
+    "diagnostic_submit_user": (12, 60),
     "chat_user": (120, 60),
     "chat_tenant": (600, 60),
 }

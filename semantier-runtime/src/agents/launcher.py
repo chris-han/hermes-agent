@@ -72,6 +72,7 @@ _TENDER_RUNTIME_EXPERT_PROFILE_NAME = "tender-runtime-expert"
 _RUNTIME_SKILL_PATHS: tuple[tuple[str, ...], ...] = (
     ("productivity", "expense-reimbursement"),
     ("governance", "knowledge-graph-building"),
+    ("governance", "knowledge-formation"),
     ("governance", "tender-review-journey"),
 )
 _LEGACY_RUNTIME_SKILL_PATHS: tuple[tuple[str, ...], ...] = (
@@ -929,10 +930,21 @@ def _workspace_bootstrap_lock(runtime_root: Path):
         if root in held:
             yield
             return
-        with (root / '.semantier-bootstrap.lock').open('a+b') as handle:
+        lock_path = root / '.semantier-bootstrap.lock'
+        if os.name == 'posix':
+            flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
+            opened = os.fdopen(os.open(lock_path, flags, 0o666), 'a+b')
+        else:
+            opened = lock_path.open('a+b')
+        with opened as handle:
             if os.name == 'posix':
                 import fcntl
+
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                runtime_uid = os.environ.get('SEMANTIER_WORKSPACE_RUNTIME_UID')
+                if runtime_uid and os.fstat(handle.fileno()).st_uid == os.geteuid() and int(runtime_uid) != os.geteuid():
+                    from agents.workspace_permissions import grant_runtime_file_fd
+                    grant_runtime_file_fd(handle.fileno(), int(runtime_uid))
                 release = lambda: fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
             elif os.name == 'nt':
                 import errno
@@ -1000,6 +1012,10 @@ def bootstrap_workspace_runtime_home(
     """
     with _workspace_bootstrap_lock(runtime_root):
         runtime_root.mkdir(parents=True, exist_ok=True)
+        runtime_uid = os.environ.get("SEMANTIER_WORKSPACE_RUNTIME_UID")
+        if runtime_uid and os.name == "posix" and runtime_root.stat().st_uid == os.geteuid():
+            from agents.workspace_permissions import grant_runtime_directory
+            grant_runtime_directory(runtime_root, int(runtime_uid))
         _migrate_workspace_config_file_to_db(runtime_root, workspace_id)
         runtime_config = _read_runtime_config(runtime_root)
         db_config = _load_db_workspace_config(workspace_id)
@@ -1848,7 +1864,15 @@ def run_api(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--host", default=os.getenv("SEMANTIER_API_HOST", "0.0.0.0"))
     parser.add_argument("--port", type=int, default=int(os.getenv("SEMANTIER_API_PORT", "8000")))
     parser.add_argument("--reload", action="store_true")
+    parser.add_argument("--fd", type=int, help="Inherited HTTP listener descriptor")
     args = parser.parse_args(list(argv) if argv is not None else sys.argv[1:])
+
+    scoped_handoff = any(name in os.environ for name in (
+        "SEMANTIER_SESSIONDB_DEV_CREDENTIAL_FD",
+        "SEMANTIER_SESSIONDB_DEV_CREDENTIAL_SOCKET",
+    ))
+    if scoped_handoff and args.reload:
+        parser.error("scoped SessionDB credential handoff requires a single process without reload")
 
     import uvicorn
 
@@ -1857,6 +1881,8 @@ def run_api(argv: Sequence[str] | None = None) -> int:
         host=args.host,
         port=args.port,
         reload=args.reload,
+        fd=args.fd,
+        workers=1 if scoped_handoff else None,
         ws="websockets-sansio",
     )
     return 0

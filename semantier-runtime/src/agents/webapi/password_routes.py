@@ -11,6 +11,7 @@ from agents.auth_session import (
     browser_session_nonce,
     browser_session_nonce_hash,
     create_vt_session_token,
+    protected_session_mode,
     request_user_agent_hash,
     session_cookie_max_age,
     session_issue_time,
@@ -86,20 +87,7 @@ async def auth_password_register(request: Request):
             status_code=400, detail="Password confirmation does not match"
         )
     try:
-        from agents.auth_db import is_postgresql
-        if is_postgresql():
-            from agents.trial_invitations import register_invited
-            from agents.webapi.journey_routes import read_journey
-            journey = read_journey(request)
-            if journey is None:
-                await asyncio.to_thread(_registration_observation,request,attempt_ref,failed=True,reason='invitation_required',status='awaiting_invitation')
-                raise HTTPException(403, "Approved trial invitation required")
-            user = await asyncio.to_thread(register_invited, journey_ref=journey, login_name=login, password=password,device_intent=request.query_params.get("intent_ref"),model_preference=model_preference)
-        else:
-            user = await asyncio.to_thread(register_password_user, login_name=login, password=password, model_preference=model_preference)
-    except PermissionError:
-        await asyncio.to_thread(_registration_observation,request,attempt_ref,failed=True,reason='invitation_required',status='awaiting_invitation')
-        raise HTTPException(403, "Approved trial invitation required") from None
+        user = await asyncio.to_thread(register_password_user, login_name=login, password=password, model_preference=model_preference)
     except ValueError as exc:
         await asyncio.to_thread(_registration_observation,request,attempt_ref,failed=True,reason='input_or_login_rejected')
         raise HTTPException(
@@ -149,8 +137,10 @@ async def auth_password_login(request: Request):
     from agents.auth_db import is_postgresql
 
     if is_postgresql():
+        app_state = getattr(request.scope.get("app"), "state", None)
         user = await asyncio.to_thread(
-            repair_personal_billing_account, user_id=user["user_id"]
+            repair_personal_billing_account, user_id=user["user_id"],
+            prepare_workspace=not getattr(app_state, "separate_workspace_filesystem", False),
         )
     return await asyncio.to_thread(_password_session_response, user, request)
 
@@ -170,8 +160,10 @@ def _password_session_response(user: dict[str, Any], request: Request) -> JSONRe
             if device and device['user_id'] in {None,user['user_id']}:surface='windows'
         capture_fact(name='login_completed', user_id=user['user_id'], producer='identity',
                      receipt_ref=browser_session_nonce(), surface=surface)
+    app_state = getattr(request.scope.get("app"), "state", None)
     readiness = account_provisioning_for_user(
-        user_id=user["user_id"], workspace_id=user["workspace_id"]
+        user_id=user["user_id"], workspace_id=user["workspace_id"],
+        workspace_files_owned=not getattr(app_state, "separate_workspace_filesystem", False),
     )
     response = JSONResponse(
         {
@@ -204,11 +196,13 @@ def _password_session_response(user: dict[str, Any], request: Request) -> JSONRe
         issued_at=session_issue_time(),
         browser_session_nonce_hash=browser_session_nonce_hash(browser_nonce),
         user_agent_hash=request_user_agent_hash(request),
+        authentication_method="password",
     )
     response.set_cookie(
         VT_BROWSER_SESSION_COOKIE,
         browser_nonce,
         httponly=True,
+        secure=protected_session_mode(),
         samesite="lax",
         path="/",
         max_age=session_cookie_max_age(),
@@ -217,6 +211,7 @@ def _password_session_response(user: dict[str, Any], request: Request) -> JSONRe
         VT_SESSION_COOKIE,
         token,
         httponly=True,
+        secure=protected_session_mode(),
         samesite="lax",
         path="/",
         max_age=session_cookie_max_age(),

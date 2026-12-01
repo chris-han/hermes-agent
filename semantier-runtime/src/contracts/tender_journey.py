@@ -12,6 +12,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from contracts.ontology_building import ArtifactPinV1
+from contracts.ontology_certification import ReviewedIntentExceptionClosureV1
 from contracts.validation_contract import CaseRuleExpectations
 from contracts.runtime_semantic_inspection_result import (
     RuntimeSemanticInspectionContextV1, RuntimeSemanticInspectionResultV1,
@@ -178,6 +179,9 @@ class TenderJourneyCertifyContextRequestV1(_Contract):
     schema_adequacy_pin: ArtifactPinV1
     representative_evaluation_pin: ArtifactPinV1
     paired_suite_pin: ArtifactPinV1 | None = None
+    experimental_product_execution_v1: ArtifactPinV1 | None = Field(default=None, exclude_if=lambda value: value is None)
+    experimental_formal_review: ArtifactPinV1 | None = None
+    intent_exception_closure: ReviewedIntentExceptionClosureV1 | None = None
     command_id: str = Field(min_length=1)
     idempotency_key: str = Field(min_length=1)
     surface: TenderJourneySurface = "WORKBENCH"
@@ -275,6 +279,8 @@ class TenderAuthoritySelectionV1(_Contract):
     artifact_hash: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
     section_roles: dict[str, tuple[Literal["rule_authority", "scope_authority", "exception_authority", "qualification_authority", "effectivity_authority", "precedence_authority"], ...]]
     section_hashes: dict[str, tuple[str, str]]
+    experimental_review_hash: str | None = Field(
+        default=None, pattern=r"^sha256:[a-f0-9]{64}$", exclude_if=lambda value: value is None)
 
 
 class TenderJourneyPrepareAuthorityRequestV1(_Contract):
@@ -294,6 +300,15 @@ class TenderJourneyReviewCompetencyRequestV1(TenderJourneyRuntimeCommandV1):
     decision_kind: Literal["confirm_criticality", "downgrade_criticality", "exclude_competency", "define_boundary"]
     rationale: str = Field(min_length=1)
 
+    reviewer_kind: Literal["human", "delegated_ai"] = "human"
+    agent_ref: str | None = Field(default=None, pattern=r"^agent:[A-Za-z0-9][A-Za-z0-9._:/@+\-]*$")
+
+    @model_validator(mode="after")
+    def attributed_reviewer(self):
+        if (self.reviewer_kind == "delegated_ai") != (self.agent_ref is not None):
+            raise ValueError("delegated AI competency review requires exact agent attribution")
+        return self
+
 
 class TenderJourneyReviewValidationCasesRequestV1(TenderJourneyRuntimeCommandV1):
     proposal_pin: ArtifactPinV1
@@ -308,7 +323,14 @@ class TenderJourneyReviewCoverageRequestV1(TenderJourneyRuntimeCommandV1):
 
 
 class TenderJourneyProduceNormativeSchemaRequestV1(TenderJourneyRuntimeCommandV1):
-    schema_decision_pin: ArtifactPinV1
+    schema_decision_pin: ArtifactPinV1 | None = None
+    source_scoped_eligibility_hash: str | None = Field(default=None, pattern=r"^sha256:[a-f0-9]{64}$")
+
+    @model_validator(mode="after")
+    def one_schema_input(self):
+        if (self.schema_decision_pin is None) == (self.source_scoped_eligibility_hash is None):
+            raise ValueError("select a schema decision or exact source-scoped eligibility")
+        return self
 
 
 class TenderRuntimeCommandCompletionV1(_Contract):

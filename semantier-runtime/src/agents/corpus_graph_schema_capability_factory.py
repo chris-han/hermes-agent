@@ -44,6 +44,7 @@ class _HermesGraphIntentStructuredProvider:
         instructions: str | None = None,
         repair_template: str | None = None,
         request_context=None,
+        web_request=None,
         max_structured_attempts: int = 2,
         reexecution_control=None, reexecution_evidence=None,
     ) -> None:
@@ -69,7 +70,7 @@ class _HermesGraphIntentStructuredProvider:
         if not self.repair_template.strip():
             raise ValueError("GraphIntent repair instruction asset is empty")
         self.generation_attempts: list[dict[str, Any]] = []
-        self.llm = HermesCurrentAgentStructuredLlm(hermes_home=self.inference_home, request_context=request_context)
+        self.llm = HermesCurrentAgentStructuredLlm(hermes_home=self.inference_home, request_context=request_context, web_request=web_request)
 
     def generate_structured(
         self,
@@ -177,6 +178,7 @@ class _HermesGraphIntentGenerator:
         instructions: str | None = None,
         repair_template: str | None = None,
         request_context=None,
+        web_request=None,
         max_structured_attempts: int = 2,
         reexecution_control=None, reexecution_evidence=None,
     ) -> None:
@@ -187,6 +189,7 @@ class _HermesGraphIntentGenerator:
             instructions=instructions,
             repair_template=repair_template,
             request_context=request_context,
+            web_request=web_request,
             max_structured_attempts=max_structured_attempts,
             reexecution_control=reexecution_control, reexecution_evidence=reexecution_evidence,
         )
@@ -214,6 +217,7 @@ def build_corpus_graph_schema_capability(
     source_registry: KnowledgeBuilderStore | None = None,
     graph_intent_inference_enabled: bool = True,
     request_context=None,
+    request=None,
     max_structured_attempts: int = 2,
     reexecution_control=None,
 ) -> CorpusGraphSchemaCapabilityService:
@@ -237,7 +241,7 @@ def build_corpus_graph_schema_capability(
     if not graph_intent_inference_enabled:
         return CorpusGraphSchemaCapabilityService(workspace_root=workspace_root, workspace_id=workspace_id,
             user_id=user_id, organization_id=organization_id, source_registry=source_registry,
-            graph_intent_inference_enabled=False)
+            graph_intent_inference_enabled=False, request=request)
 
     resolved_inference_home = Path(
         inference_home if inference_home is not None else request_context.hermes_home if request_context is not None else platform_runtime_root()
@@ -253,6 +257,7 @@ def build_corpus_graph_schema_capability(
             organization_id=organization_id,
             graph_intent_llm_provider_model=None,
             source_registry=source_registry,
+            request=request,
         )
 
     binding = HermesCurrentAgentStructuredLlm._load_auxiliary_binding(
@@ -298,6 +303,7 @@ def build_corpus_graph_schema_capability(
             instructions=instructions,
             repair_template=repair_template,
             request_context=request_context,
+            web_request=request,
             max_structured_attempts=max_structured_attempts,
             reexecution_control=reexecution_control, reexecution_evidence=reexecution_evidence,
         ),
@@ -315,6 +321,7 @@ def build_corpus_graph_schema_capability(
         graph_intent_llm_runner=runner,
         graph_intent_llm_provider_model=(provider, model),
         source_registry=source_registry,
+        request=request,
     )
 
 

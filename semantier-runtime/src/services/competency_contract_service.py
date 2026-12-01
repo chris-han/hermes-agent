@@ -257,6 +257,7 @@ class CompetencyContractService:
         self, *, store, authority_resolver, actor_context, competency_pin,
         question_id: str, decision_kind: str, rationale: str, channel: str,
         request_id: str, decided_at: datetime,
+        reviewer_kind: str = "human", agent_ref: str | None = None,
     ) -> CompetencyContractV1:
         from contracts.ontology_building import ArtifactPinV1
         from services.runtime_context_transition_service import RuntimeAuthorityResolver
@@ -264,6 +265,17 @@ class CompetencyContractService:
         if not isinstance(store, OntologyBuildStore) or not isinstance(authority_resolver, RuntimeAuthorityResolver):
             raise TypeError("competency review requires production owners")
         authority_resolver.require_current_actor(actor_context=actor_context)
+        if reviewer_kind not in {"human", "delegated_ai"}:
+            raise ValueError("COMPETENCY_REVIEWER_KIND_INVALID")
+        if (reviewer_kind == "delegated_ai") != (agent_ref is not None):
+            raise ValueError("COMPETENCY_REVIEW_AGENT_REQUIRED")
+        if agent_ref is not None:
+            import re
+            if not re.fullmatch(r"agent:[A-Za-z0-9][A-Za-z0-9._:/@+\-]*", agent_ref):
+                raise ValueError("COMPETENCY_REVIEW_AGENT_INVALID")
+            if not rationale.strip():
+                raise ValueError("COMPETENCY_REVIEW_RATIONALE_REQUIRED")
+            rationale = f"Delegated AI reviewer: {agent_ref}\n" + rationale
         if competency_pin.artifact_kind != "competency_contract":
             raise ValueError("COMPETENCY_PIN_REQUIRED")
         scope = dict(organization_id=actor_context.organization_id, workspace_id=actor_context.workspace_id)
@@ -271,7 +283,8 @@ class CompetencyContractService:
         operation = dict(**scope, actor_ref=actor_ref, operation="REVIEW_CERTIFICATION_COMPETENCY",
             request_id=request_id, request_hash="sha256:" + content_hash(dict(
                 competency=competency_pin.model_dump(mode="json"), question_id=question_id,
-                decision_kind=decision_kind, rationale=rationale, channel=channel)))
+                decision_kind=decision_kind, rationale=rationale, channel=channel,
+                **(dict(reviewer_kind=reviewer_kind, agent_ref=agent_ref) if reviewer_kind != "human" else {}))))
         prior = store.get_operation_result(**operation, artifact_kind="competency_contract")
         if prior is not None:
             return store.get(**scope, artifact_ref=prior.artifact_ref, contract_type=CompetencyContractV1)
@@ -281,7 +294,7 @@ class CompetencyContractService:
         questions = [item for item in contract.questions if item.competency_id == question_id]
         if len(questions) != 1:
             raise ValueError("COMPETENCY_QUESTION_REQUIRED")
-        decision = self.create_decision(**scope, actor_type="human", governed_actor_ref=actor_ref,
+        decision = self.create_decision(**scope, actor_type="human" if reviewer_kind == "human" else "system", governed_actor_ref=actor_ref,
             channel=channel, decision_kind=decision_kind, target_ref=question_id, rationale=rationale,
             evidence_refs=questions[0].evidence_refs, decided_at=decided_at)
         successor = self.apply_decision(contract, decision, actor_authorized=True)

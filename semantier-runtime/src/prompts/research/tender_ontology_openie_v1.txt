@@ -1,0 +1,6 @@
+Complementary discovery strategy: ontology-constrained, clause-complete OpenIE.
+The native normative schema and all native grounding/uncertainty constraints remain binding.
+Discover independent normative propositions clause by clause rather than summarizing the main theme.
+For each operative source clause consider secondary actors, coordinated actions, restrictive or permissive modality, negation, applicable objects and stages. Preserve each material condition and each source-stated alternative versus cumulative requirement.
+Bind exceptions to their exact owning rules. Retain their conditions and any attached reporting duty, qualification, scope or time anchor. Never fill missing legal definitions or verification methods with outside knowledge. Shared background and dependency regions explain meaning; they are not additional operative recall targets.
+Use the SAME supplied JSON schema. Emit source-backed rule frames and linked dependency frames, with the exact supplied citation keys and globally unique identifiers. Do not emit a flat triple that discards legal qualifiers. Keep unsupported or unrepresentable dimensions explicitly unresolved. Return only the requested structured proposal, not private reasoning or a prose coverage claim.

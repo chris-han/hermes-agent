@@ -53,6 +53,105 @@ class TenderFactObservationService:
             / "prompts/tender_fact_observation_v1.txt"
         ).read_text(encoding="utf-8")
 
+    def admit_canonical_dev(self, *, source_bytes, **inputs):
+        """Parse original bytes once, independently verify citation identity, retain DEV candidate."""
+        from semantier.knowledge_feature_packs.canonical_source_ir_native_adapter import adapt_docx_bytes
+        from semantier.knowledge_feature_packs.evidence_resolver import resolve_evidence_ref
+        value=self._canonical_dev_candidate(**inputs)
+        source_region=inputs['source_region']
+        scope=(inputs['ctx'].organization_id,inputs['ctx'].workspace_id)
+        if source_region.source_binding.source_hash!='sha256:'+sha256(source_bytes).hexdigest():
+            raise ValueError('CANONICAL_TENDER_SOURCE_CHANGED')
+        document=adapt_docx_bytes(source_bytes,source_identity_ref=source_region.source_binding.source_identity_ref)
+        ir_hash='sha256:'+content_hash(document.model_dump(mode='json',by_alias=True,exclude_none=False))
+        if ir_hash!=source_region.source_binding.canonical_source_ir.artifact_hash:
+            raise ValueError('CANONICAL_TENDER_IR_PIN_MISMATCH')
+        for anchor in source_region.evidence:
+            if scope!=(anchor.evidence_ref.organization_id,anchor.evidence_ref.workspace_id):
+                raise ValueError('CANONICAL_TENDER_SOURCE_SCOPE_MISMATCH')
+            resolved=resolve_evidence_ref(anchor.evidence_ref,document,
+                artifact_ref=source_region.source_binding.canonical_source_ir.artifact_ref,
+                selector_hash=anchor.evidence_ref.selector_hash)
+            if resolved.status!='exact':
+                raise ValueError('CANONICAL_TENDER_SOURCE_NOT_EXACT')
+        inputs['store'].put(value)
+        return value
+
+    def verify_canonical_dev_observation(self, observation, **inputs):
+        """Artifact-pinned replay: no model, parser or live source retrieval."""
+        from contracts.canonical_structured_inference import TenderCanonicalFactObservationV2
+        value=TenderCanonicalFactObservationV2.model_validate(observation.model_dump(mode='json'))
+        retained=inputs['store'].get(organization_id=inputs['ctx'].organization_id,
+            workspace_id=inputs['ctx'].workspace_id,artifact_ref=value.artifact_ref,contract_type=type(value))
+        expected=self._canonical_dev_candidate(**inputs,current_prompt=False)
+        if retained!=value or expected!=value:
+            raise ValueError('CANONICAL_TENDER_REPLAY_PIN_MISMATCH')
+        return value
+
+    def _canonical_dev_candidate(self, *, ctx, store, receipt, request, material, bundle,
+                            sensor, source_region, development_only=False, current_prompt=True):
+        """Explicit DEV evidence replay; strict observe()/verify_receipt stay unchanged.
+
+        Source verification reopens the original bytes with the canonical parser,
+        rather than trusting the model's evidence keys. This produces a candidate,
+        not a certified or strict-consumer fact. Semantic review remains attributable.
+        """
+        from contracts.canonical_structured_inference import (
+            verify_receipt, TenderCanonicalFactObservationV2)
+        from contracts.tender_observed_facts_projection import TenderFactSensorContractV1
+        from agents.model_gateway.auth import current_membership
+        if (not development_only or not ctx.authenticated or
+                not current_membership(ctx.user_id,ctx.organization_id,ctx.workspace_id)):
+            raise ValueError('CANONICAL_TENDER_DEV_AUTHORITY_REQUIRED')
+        if (Path(ctx.workspace_root).resolve()!=self.workspace_root or not isinstance(store,OntologyBuildStore)
+                or store._path.resolve()!=ontology_build_store_path(self.workspace_root).resolve()):
+            raise ValueError('CANONICAL_TENDER_WORKSPACE_MISMATCH')
+        from contracts.source_grounded_fact import SourceGroundedFactSensorV1
+        if isinstance(sensor, SourceGroundedFactSensorV1):
+            from services.source_grounded_fact_sensor_service import SourceGroundedFactSensorService
+
+            # Revalidate even model_copy/model_construct inputs before trusting a pin.
+            sensor = SourceGroundedFactSensorV1.model_validate(sensor.model_dump(mode='json'))
+            # replay uses only the scoped artifact store, never this source-db path.
+            definition, retained_sensor = SourceGroundedFactSensorService(
+                workspace_root=self.workspace_root, db_path=store._path
+            ).replay(ctx=ctx, store=store, sensor_pin=sensor.pin())
+            if retained_sensor != sensor or definition.source_region != source_region:
+                raise ValueError('CANONICAL_TENDER_DOCUMENTARY_SOURCE_MISMATCH')
+        elif not isinstance(sensor, TenderFactSensorContractV1):
+            raise ValueError('CANONICAL_TENDER_BOOLEAN_SENSOR_REQUIRED')
+        scope=(ctx.organization_id,ctx.workspace_id)
+        if scope!=(sensor.organization_id,sensor.workspace_id):
+            raise ValueError('CANONICAL_TENDER_SENSOR_SCOPE_MISMATCH')
+        verify_receipt(receipt,organization_id=ctx.organization_id,workspace_id=ctx.workspace_id,
+            actor_id=ctx.user_id,request=request,material=material,bundle=bundle)
+        retained=store.get(organization_id=ctx.organization_id,workspace_id=ctx.workspace_id,
+            artifact_ref=receipt.artifact_ref,contract_type=type(receipt))
+        if retained!=receipt:
+            raise ValueError('CANONICAL_TENDER_EXECUTION_NOT_RETAINED')
+        if any((a.evidence_ref.organization_id,a.evidence_ref.workspace_id)!=scope for a in source_region.evidence):
+            raise ValueError('CANONICAL_TENDER_SOURCE_SCOPE_MISMATCH')
+        target=self._source_payload(source_region)
+        payload=__import__('json').loads(material['input_text'])
+        if (payload.get('target')!=target or payload.get('fact_ref')!=sensor.fact_ref
+                or payload.get('source_meaning')!=sensor.source_meaning
+                or payload.get('sensor_pin')!=sensor.pin().model_dump(mode='json')
+                or current_prompt and material['instructions']!=self.instructions
+                or material['json_schema']!=_Result.model_json_schema()):
+            raise ValueError('CANONICAL_TENDER_MATERIAL_MISMATCH')
+        parsed=_Result.model_validate(receipt.parsed)
+        allowed={e['key']:e for e in target['evidence']}
+        if (not set(parsed.evidence_keys)<=allowed.keys() or
+                parsed.semantic_result!='UNKNOWN' and not parsed.evidence_keys):
+            raise ValueError('CANONICAL_TENDER_CITATION_REQUIRED')
+        value=TenderCanonicalFactObservationV2.create(organization_id=ctx.organization_id,
+            workspace_id=ctx.workspace_id,run_id=receipt.run_id,fact_ref=sensor.fact_ref,
+            sensor_pin=sensor.pin().model_dump(mode='json'),
+            execution_pin=self.pin(receipt).model_dump(mode='json'),
+            source_binding=target['source_binding'],citations=tuple({**allowed[k],'quote_sha256':sha256(allowed[k]['text'].encode()).hexdigest()} for k in parsed.evidence_keys),
+            semantic_result=parsed.semantic_result)
+        return value
+
     @staticmethod
     def pin(artifact) -> ArtifactPinV1:
         if isinstance(artifact, (TenderFactObservationReceiptV1, TenderCategoricalFactObservationReceiptV1)):

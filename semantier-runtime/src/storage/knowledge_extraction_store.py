@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -27,7 +29,7 @@ from contracts.contextgraph_reference import (
 from contracts.accepted_graph_release_lineage import AcceptedGraphReleaseLineage
 from storage.accepted_graph_release_origin import record_accepted_release_origin
 from storage.knowledge_feature_pack_store import KnowledgeFeaturePackStore
-from storage.hosted_postgres import enabled,require_tables,sql_query,begin_write
+from storage.hosted_postgres import enabled, require_tables, sql_query, begin_write, in_transaction
 from storage.schema_guard import mark_schema_current, schema_is_current
 
 
@@ -615,6 +617,7 @@ class KnowledgeExtractionStore(KnowledgeFeaturePackStore):
         artifact_ref: str,
         artifact_path: str,
         artifact_content_hash: str,
+        authorize: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         if not isinstance(lineage_id, str) or not lineage_id.strip():
             raise ValueError("lineage_id is required")
@@ -632,14 +635,26 @@ class KnowledgeExtractionStore(KnowledgeFeaturePackStore):
             "artifact_content_hash": artifact_content_hash,
         }
         representation_id = self._representation_id(identity)
-        with self._lock:
+        from storage.project_continuity_fence import project_fence_enabled
+
+        protected = project_fence_enabled()
+        lock = self._lock.project_fenced(organization_id) if protected else self._lock
+        with lock:
+            if authorize is not None:
+                authorize()
             source = self._conn.execute(
-                sql_query("SELECT source_id FROM knowledge_builder_sources "
-                "WHERE source_id = ? AND organization_id = ? AND workspace_id = ?",'SELECT source_id FROM knowledge_builder_sources WHERE source_id = %s AND organization_id = %s AND workspace_id = %s'),
+                sql_query(
+                    "SELECT retirement_state FROM knowledge_builder_sources "
+                    "WHERE source_id = ? AND organization_id = ? AND workspace_id = ?",
+                    "SELECT retirement_state FROM knowledge_builder_sources "
+                    "WHERE source_id = %s AND organization_id = %s AND workspace_id = %s",
+                ),
                 (source_id, organization_id, workspace_id),
             ).fetchone()
             if source is None:
                 raise ValueError("source is not governed by this workspace")
+            if protected and source["retirement_state"] != "active":
+                raise ValueError("retired source cannot register a representation")
             existing = self._conn.execute(
                 sql_query("SELECT * FROM source_representation_edges WHERE representation_id = ?",'SELECT * FROM source_representation_edges WHERE representation_id = %s'),
                 (representation_id,),
@@ -790,20 +805,29 @@ class KnowledgeExtractionStore(KnowledgeFeaturePackStore):
     ) -> dict[str, Any]:
         """Resolve one active normalized artifact inside its governed scope."""
 
+        with self._lock:
+            return self.read_active_source_representation(
+                self._conn, artifact_ref=artifact_ref, organization_id=organization_id, workspace_id=workspace_id,
+            )
+
+    @staticmethod
+    def read_active_source_representation(
+        connection, *, artifact_ref: str, organization_id: str, workspace_id: str,
+    ) -> dict[str, Any]:
+        """Verify an active edge on the caller's existing Source owner transaction."""
         if not isinstance(artifact_ref, str) or not artifact_ref.strip():
             raise ValueError("normalized document artifact ref is required")
-        with self._lock:
-            rows = self._conn.execute(
-                sql_query("SELECT edge.* FROM source_representation_edges edge "
-                "JOIN source_representation_lifecycle_events event "
-                "ON event.event_id = (SELECT latest.event_id "
-                "FROM source_representation_lifecycle_events latest "
-                "WHERE latest.representation_id = edge.representation_id "
-                "ORDER BY latest.created_at DESC, latest.rowid DESC LIMIT 1) "
-                "WHERE edge.artifact_ref = ? AND edge.organization_id = ? "
-                "AND edge.workspace_id = ? AND event.next_state = 'active'","SELECT edge.* FROM source_representation_edges edge JOIN source_representation_lifecycle_events event ON event.event_id = (SELECT latest.event_id FROM source_representation_lifecycle_events latest WHERE latest.representation_id = edge.representation_id ORDER BY latest.created_at DESC, latest.event_sequence DESC LIMIT 1) WHERE edge.artifact_ref = %s AND edge.organization_id = %s AND edge.workspace_id = %s AND event.next_state = 'active'"),
-                (artifact_ref, organization_id, workspace_id),
-            ).fetchall()
+        rows = connection.execute(
+            sql_query("SELECT edge.* FROM source_representation_edges edge "
+            "JOIN source_representation_lifecycle_events event "
+            "ON event.event_id = (SELECT latest.event_id "
+            "FROM source_representation_lifecycle_events latest "
+            "WHERE latest.representation_id = edge.representation_id "
+            "ORDER BY latest.created_at DESC, latest.rowid DESC LIMIT 1) "
+            "WHERE edge.artifact_ref = ? AND edge.organization_id = ? "
+            "AND edge.workspace_id = ? AND event.next_state = 'active'","SELECT edge.* FROM source_representation_edges edge JOIN source_representation_lifecycle_events event ON event.event_id = (SELECT latest.event_id FROM source_representation_lifecycle_events latest WHERE latest.representation_id = edge.representation_id ORDER BY latest.created_at DESC, latest.event_sequence DESC LIMIT 1) WHERE edge.artifact_ref = %s AND edge.organization_id = %s AND edge.workspace_id = %s AND event.next_state = 'active'"),
+            (artifact_ref, organization_id, workspace_id),
+        ).fetchall()
         if len(rows) != 1:
             raise ValueError("active governed normalized representation not found")
         row = dict(rows[0])
@@ -817,7 +841,7 @@ class KnowledgeExtractionStore(KnowledgeFeaturePackStore):
                 "relation_kind", "artifact_ref", "artifact_content_hash",
             )
         }
-        if row["representation_id"] != self._representation_id(identity):
+        if row["representation_id"] != KnowledgeExtractionStore._representation_id(identity):
             raise ValueError("normalized representation identity failure")
         return row
 
@@ -829,24 +853,47 @@ class KnowledgeExtractionStore(KnowledgeFeaturePackStore):
         actor_id: str,
         organization_id: str,
         workspace_id: str,
+        within_transaction: bool = False,
     ) -> int:
-        with self._lock:
-            active = self._active_representation_rows(
-                source_id=source_id,
-                organization_id=organization_id,
-                workspace_id=workspace_id,
-            )
+        from storage.project_continuity_fence import project_fence_enabled
+
+        fenced = project_fence_enabled()
+        lock = self._lock.project_fenced(organization_id) if fenced and not within_transaction else self._lock
+        with lock:
+            if fenced and within_transaction and (
+                self._lock.project_fence_scope != organization_id or not in_transaction(self._conn)
+            ):
+                raise RuntimeError("nested representation retirement requires the scoped project fence")
+            # The fenced saga settles these events with its operation state.
+            # A savepoint keeps a failed metadata stage recoverable.
+            transaction = self._conn.transaction() if within_transaction else nullcontext()
             try:
-                begin_write(self._conn)
-                for row in active:
-                    self._append_representation_event(
-                        row["representation_id"], previous_state="active",
-                        next_state="tombstoned", actor_id=actor_id,
-                        operation_id=operation_id, reason="source retired",
+                with transaction:
+                    if fenced:
+                        owner = self._conn.execute(
+                            sql_query("SELECT organization_id,workspace_id FROM knowledge_builder_sources WHERE source_id=?",
+                                      "SELECT organization_id,workspace_id FROM knowledge_builder_sources WHERE source_id=%s"),
+                            (source_id,),
+                        ).fetchone()
+                        if owner is None or (owner['organization_id'], owner['workspace_id']) != (organization_id, workspace_id):
+                            raise PermissionError("source scope mismatch")
+                    begin_write(self._conn)
+                    active = self._active_representation_rows(
+                        source_id=source_id,
+                        organization_id=organization_id,
+                        workspace_id=workspace_id,
                     )
-                self._conn.commit()
-            except Exception:
-                self._conn.rollback()
+                    for row in active:
+                        self._append_representation_event(
+                            row["representation_id"], previous_state="active",
+                            next_state="tombstoned", actor_id=actor_id,
+                            operation_id=operation_id, reason="source retired",
+                        )
+                    if not within_transaction:
+                        self._conn.commit()
+            except BaseException:
+                if not within_transaction:
+                    self._conn.rollback()
                 raise
             return len(active)
 

@@ -15,7 +15,8 @@ from contracts.evidence_location import SourceIdentity
 from contracts.graph_intent_brief import GraphIntentBrief
 from contracts.knowledge_feature_pack import HumanDecision, HumanLabel, LearningEventEnvelope, LearningEventType
 from contracts.law_provision_witness import (LawProvisionSpanV1, LawProvisionWitnessV1,
-    LawProvisionContrastV1, LawProvisionWitnessManifestV1)
+    LawProvisionContrastV1, LawProvisionWitnessManifestV1,
+    LawProvisionSourceLocalQualificationV1, ProvisionSemanticCoverageV1)
 from contracts.source_semantic_witness import SemanticExpectation, WitnessSourceBinding
 from semantier.knowledge_feature_packs.evidence_selector_builder import evidence_ref_for_block
 from semantier.knowledge_feature_packs.falkordb_backend import InMemoryGraphBackend
@@ -36,7 +37,7 @@ def _text_hash(text):
 class LawProvisionWitnessService:
     def __init__(self, workspace_root: str | Path, *, source_identity: SourceIdentity,
                  document: CanonicalSourceDocument, graph_intent: GraphIntentBrief,
-                 profile_id: str, profile_hash: str):
+                 profile_id: str, profile_hash: str, grounding_db_path: str | Path | None = None):
         self.root = Path(workspace_root).resolve()
         self.source = source_identity
         self.document = document
@@ -44,7 +45,11 @@ class LawProvisionWitnessService:
         self.profile_id = profile_id
         self.profile_hash = profile_hash
         self.taxonomy = KnowledgeRelationTaxonomyService().load_canonical()
-        self.grounding = HumanGroundingStore(self.root / 'eos.db', graph_backend=InMemoryGraphBackend())
+        # Use the source registry's explicitly mapped EOS authority when supplied.
+        # Missing hosted mappings still fail; this is never a local-store fallback.
+        self.grounding = HumanGroundingStore(
+            grounding_db_path if grounding_db_path is not None else self.root / 'eos.db',
+            graph_backend=InMemoryGraphBackend())
         self._validate_source()
 
     def _validate_source(self):
@@ -84,7 +89,8 @@ class LawProvisionWitnessService:
 
     def _load(self, kind, digest):
         cls = {'spans': LawProvisionSpanV1, 'witnesses': LawProvisionWitnessV1,
-               'contrasts': LawProvisionContrastV1, 'manifests': LawProvisionWitnessManifestV1}[kind]
+               'contrasts': LawProvisionContrastV1, 'manifests': LawProvisionWitnessManifestV1,
+               'source-local': LawProvisionSourceLocalQualificationV1}[kind]
         path = self._path(kind, digest)
         if not path.is_file():
             raise ValueError('provision artifact not found')
@@ -202,11 +208,15 @@ class LawProvisionWitnessService:
             self.reconstruct(span)
             scope = ['provision_boundaries', 'law_provisions_source_role']
         else:
-            witness = self._load('witnesses', artifact.positive_witness_hash) if kind == 'contrasts' else artifact
+            witness = (self._load('witnesses', artifact.witness.witness_hash) if kind == 'source-local' else
+                       self._load('witnesses', artifact.positive_witness_hash) if kind == 'contrasts' else artifact)
             span = self._load('spans', witness.span_hash)
             self._verify_span_review(witness)
             self.reconstruct(span)
-            scope = ['hard_negative_distinction'] if kind == 'contrasts' else ['semantic_expectation']
+            scope = (['source_local_semantic_coverage', 'condition_vectors'] if kind == 'source-local' else
+                     ['hard_negative_distinction'] if kind == 'contrasts' else ['semantic_expectation'])
+            if kind == 'source-local':
+                self._verify_source_local(artifact)
         seed = block_hash(dict(kind=kind, digest=digest, actor=actor_ref,
                                reviewer_kind=reviewer_kind, justification=justification))
         event_id = 'event:law-provision-review:' + seed[7:]
@@ -239,6 +249,7 @@ class LawProvisionWitnessService:
             raise ValueError('committed provision review missing')
         outcome = event.get('downstream_outcome') or {}
         scope = (['provision_boundaries', 'law_provisions_source_role'] if kind == 'spans' else
+                 ['source_local_semantic_coverage', 'condition_vectors'] if kind == 'source-local' else
                  ['hard_negative_distinction'] if kind == 'contrasts' else ['semantic_expectation'])
         if (event['event_type'] != LearningEventType.HUMAN_ACCEPT.value
             or not event.get('actor_ref') or event['case_id'] != digest
@@ -253,7 +264,8 @@ class LawProvisionWitnessService:
             or outcome.get('reviewer_kind') not in {'human', 'delegated_ai'}):
             raise ValueError('provision review source/scope binding mismatch')
         artifact = self._load(kind, digest)
-        witness = self._load('witnesses', artifact.positive_witness_hash) if kind == 'contrasts' else artifact
+        witness = (self._load('witnesses', artifact.witness.witness_hash) if kind == 'source-local' else
+                       self._load('witnesses', artifact.positive_witness_hash) if kind == 'contrasts' else artifact)
         span = artifact if kind == 'spans' else self._load('spans', witness.span_hash)
         label = event.get('human_label') or {}
         seed = block_hash(dict(kind=kind, digest=digest, actor=event['actor_ref'],
@@ -404,3 +416,126 @@ class LawProvisionWitnessService:
                 for w in (witnesses[0], composed[0])],
             hard_negative_witness_refs=['law-provision-contrast:'+c.content_hash[7:] for c in contrasts],
             material_mismatches=[])
+
+    def assess_source_local(self, *, witness_hash, witness_review_ref, contrast_reviews,
+                            observed_semantics, coverage, unresolved_states, probe_plan,
+                            cases, evaluated_at):
+        """Persist a proposal; only replay with an exact scoped review qualifies it.
+
+        The probe is authored representation evidence, not normative compilation.
+        Replay uses pinned artifacts and the existing deterministic evaluator only.
+        """
+        result = self._source_local_result(witness_hash=witness_hash,
+            witness_review_ref=witness_review_ref, contrast_reviews=contrast_reviews,
+            observed_semantics=observed_semantics, coverage=coverage,
+            unresolved_states=unresolved_states, probe_plan=probe_plan, cases=cases,
+            evaluated_at=evaluated_at)
+        return self._persist('source-local', result)
+
+    def _source_local_result(self, *, witness_hash, witness_review_ref, contrast_reviews,
+                             observed_semantics, coverage, unresolved_states, probe_plan,
+                             cases, evaluated_at):
+        from datetime import timedelta
+        from services.deterministic_rule_evaluator import DeterministicRuleEvaluator
+        import services.deterministic_rule_evaluator as evaluator_module
+        import contracts.law_provision_witness as contract_module
+        if evaluated_at.tzinfo is None or evaluated_at.utcoffset() != timedelta(0):
+            raise ValueError('source-local evaluation requires timezone-aware UTC')
+        witness, text = self.replay(witness_hash, review_event_ref=witness_review_ref)
+        span = self._load('spans', witness.span_hash)
+        review = self._verify_review('witnesses', witness_hash, witness_review_ref)
+        evidence = {m.evidence.evidence_ref for m in span.members if m.use == 'provision_text'}
+        contrasts = []
+        for digest, ref in contrast_reviews:
+            contrast = self._load('contrasts', digest)
+            event = self._verify_review('contrasts', digest, ref)
+            if contrast.positive_witness_hash != witness_hash:
+                raise ValueError('source-local contrast/witness mismatch')
+            contrasts.append(dict(witness_hash=digest, review_event_ref=ref, review_event_hash=event['event_hash']))
+        if not contrasts or len({c['witness_hash'] for c in contrasts}) != len(contrasts):
+            raise ValueError('distinct reviewed source-local contrast required')
+        if (probe_plan.organization_id != self.source.organization_id
+            or probe_plan.workspace_id != self.source.workspace_id
+            or probe_plan.candidate_set_hash != witness_hash
+            or probe_plan.candidate_set_ref != 'law-provision-witness:' + witness_hash[7:]
+            or not probe_plan.plan_ref.startswith('source-local-probe:')):
+            raise ValueError('source-local probe source/witness binding mismatch')
+        for rule in probe_plan.rules:
+            predicates = (*rule.predicates, *rule.exception_predicates, *(rule.input_requirements or ()))
+            if not set(rule.evidence_refs).issubset(evidence) or any(
+                not set(p.evidence_refs).issubset(evidence) for p in predicates
+            ):
+                raise ValueError('source-local probe evidence outside complete provision')
+        required = set(witness.semantic_expectation.required_dimensions)
+        if not required:
+            raise ValueError('source-local material dimensions required')
+        coverage = {key: ProvisionSemanticCoverageV1.model_validate(value) for key, value in coverage.items()}
+        if set(coverage) - required:
+            raise ValueError('source-local coverage outside reviewed dimensions')
+        if any(value.quote not in text for value in coverage.values()):
+            raise ValueError('source-local coverage quote absent from complete provision')
+        if (len({c.case_id for c in cases}) != len(cases)
+            or not {'MATCH', 'NO_MATCH', 'UNKNOWN'}.issubset({c.expected_result for c in cases})
+            or not {'positive', 'hard_negative', 'ambiguity'}.issubset({c.case_kind for c in cases})):
+            raise ValueError('distinct positive/negative/UNKNOWN source-local vectors required')
+        case_dimensions = set()
+        results, mismatches = [], []
+        if observed_semantics != witness.semantic_expectation:
+            mismatches.append('observed_semantics')
+        rule_ids = {r.rule_id for r in probe_plan.rules}
+        for case in cases:
+            if not set(case.evidence_refs).issubset(evidence):
+                raise ValueError('source-local vector evidence outside complete provision')
+            case_dimensions.update(case.required_semantic_dimensions)
+            result = DeterministicRuleEvaluator().evaluate(plan=probe_plan,
+                execution_epoch_ref='source-local:' + witness_hash[7:], observed_facts=case.observed_facts,
+                target_evidence_refs=case.evidence_refs, evaluated_at=evaluated_at, include_all_rules=True)
+            actual = {r.rule_id: r.outcome for r in result.candidate_rule_evaluations}
+            if len(rule_ids) > 1 and (case.expected_instance_results is None or set(case.expected_instance_results) != rule_ids):
+                raise ValueError('all source-local probe rules require explicit vector expectations')
+            if (result.result != case.expected_result or
+                (case.expected_instance_results is not None and actual != case.expected_instance_results)):
+                mismatches.append('vector:' + case.case_id)
+            results.append(result.model_dump(mode='json'))
+        mismatches.extend('coverage:' + key for key, value in coverage.items() if value.state == 'MATERIAL_MISMATCH')
+        unresolved = sorted((required - set(coverage)) | (required - case_dimensions) |
+                            {key for key, value in coverage.items() if value.state == 'UNRESOLVED'})
+        return LawProvisionSourceLocalQualificationV1.create(dict(
+            schema_version='law_provision_source_local_qualification.v1',
+            claim_scope='single_provision_source_local_fidelity', establishes_legal_effect=False,
+            grants_schema_admission=False, establishes_schema_generalization=False,
+            grants_rule_activation=False, grants_marketplace_publication=False,
+            evidence_kind='reviewed_source_grounded_authored_probe_not_independent_legal_gold',
+            source_version=self.source.source_version,
+            source_identity_hash=block_hash(self.source.model_dump(mode='json', by_alias=True)),
+            span_hash=span.content_hash, complete_text_hash=span.complete_text_hash,
+            witness=dict(witness_hash=witness_hash, review_event_ref=witness_review_ref, review_event_hash=review['event_hash']),
+            contrasts=contrasts, observed_semantics=observed_semantics.model_dump(mode='json'),
+            coverage={key: value.model_dump(mode='json') for key, value in coverage.items()},
+            unresolved_states=unresolved_states, probe_plan=probe_plan.model_dump(mode='json'),
+            cases=[c.model_dump(mode='json') for c in cases], results=results,
+            qualification_owner_hash=_text_hash(Path(__file__).read_text(encoding='utf-8')),
+            evaluator_hash=_text_hash(Path(evaluator_module.__file__).read_text(encoding='utf-8')),
+            contract_hash=_text_hash(Path(contract_module.__file__).read_text(encoding='utf-8')),
+            evaluated_at=evaluated_at.isoformat().replace('+00:00', 'Z'), outcome=('MATERIAL_MISMATCH' if mismatches else 'UNRESOLVED' if unresolved else 'PASS'),
+            material_mismatches=sorted(mismatches), unresolved_coverage=unresolved))
+
+    def _verify_source_local(self, artifact):
+        fresh = self._source_local_result(witness_hash=artifact.witness.witness_hash,
+            witness_review_ref=artifact.witness.review_event_ref,
+            contrast_reviews=[(c.witness_hash, c.review_event_ref) for c in artifact.contrasts],
+            observed_semantics=artifact.observed_semantics, coverage=artifact.coverage,
+            unresolved_states=artifact.unresolved_states, probe_plan=artifact.probe_plan,
+            cases=artifact.cases, evaluated_at=artifact.evaluated_at)
+        if fresh != artifact:
+            raise ValueError('source-local qualification replay/owner pin mismatch')
+
+    def review_source_local(self, digest, *, actor_ref, reviewer_kind, justification):
+        return self._review('source-local', digest, actor_ref=actor_ref,
+                            reviewer_kind=reviewer_kind, justification=justification)
+
+    def replay_source_local(self, digest, *, review_event_ref):
+        artifact = self._load('source-local', digest)
+        self._verify_review('source-local', digest, review_event_ref)
+        self._verify_source_local(artifact)
+        return artifact

@@ -31,7 +31,8 @@ def _selection_payload(item):
     if hasattr(item, "model_dump"):
         return item.model_dump()
     if is_dataclass(item):
-        return asdict(item)
+        return {key: value for key, value in asdict(item).items()
+                if key != "experimental_review_hash" or value is not None}
     raise TypeError("certification selection must be a contract model or dataclass")
 
 
@@ -1137,7 +1138,7 @@ class TenderJourneyService:
         self, *, ctx: RequestContext, journey_id: str, expected_revision: int,
         competency_pin: ArtifactPinV1, question_id: str, decision_kind: str, rationale: str,
         build_store, authority_resolver, command_id: str, idempotency_key: str,
-        surface: TenderJourneySurface,
+        surface: TenderJourneySurface, reviewer_kind: str = "human", agent_ref: str | None = None,
     ) -> TenderJourneyHeadV1:
         from contracts.knowledge_classification import RuntimeContextDTO
         from services.runtime_context_transition_service import RuntimeAuthorityResolver
@@ -1152,7 +1153,8 @@ class TenderJourneyService:
         if surface not in {"CHAT", "WORKBENCH"}:
             raise ValueError("HUMAN_REVIEW_SURFACE_REQUIRED")
         digest = content_hash(dict(competency=competency_pin.model_dump(mode="json"),
-            question_id=question_id, decision_kind=decision_kind, rationale=rationale))
+            question_id=question_id, decision_kind=decision_kind, rationale=rationale,
+            **(dict(reviewer_kind=reviewer_kind, agent_ref=agent_ref) if reviewer_kind != "human" else {})))
         identity = dict(command_id=command_id + ":" + digest, actor_ref=f"user:{ctx.user_id}",
                         surface=surface, cause_code="COMPETENCY_REVIEWED")
         scope = dict(journey_id=journey_id, organization_id=ctx.organization_id, workspace_id=ctx.workspace_id)
@@ -1173,6 +1175,7 @@ class TenderJourneyService:
         result = CompetencyContractService().review_persisted(store=build_store,
             authority_resolver=authority_resolver, actor_context=actor, competency_pin=competency_pin,
             question_id=question_id, decision_kind=decision_kind, rationale=rationale,
+            reviewer_kind=reviewer_kind, agent_ref=agent_ref,
             channel="chat" if surface == "CHAT" else "direct_ui", decided_at=datetime.now(timezone.utc),
             request_id="journey-review-competency:" + content_hash(dict(journey_id=journey_id,
                 idempotency_key=idempotency_key, command_id=identity["command_id"])))
@@ -1237,9 +1240,9 @@ class TenderJourneyService:
 
     async def produce_normative_schema(
         self, *, ctx: RequestContext, journey_id: str, expected_revision: int,
-        schema_decision_pin: ArtifactPinV1, capability, producer,
+        schema_decision_pin: ArtifactPinV1 | None, capability, producer,
         build_store, authority_resolver, command_id: str, idempotency_key: str,
-        surface: TenderJourneySurface,
+        surface: TenderJourneySurface, source_scoped_eligibility_hash=None,
     ) -> TenderJourneyHeadV1:
         from contracts.knowledge_classification import RuntimeContextDTO
         from contracts.ontology_building import CompetencyContractV1
@@ -1260,7 +1263,9 @@ class TenderJourneyService:
             or (capability.organization_id, capability.workspace_id, capability.user_id)
                 != (ctx.organization_id, ctx.workspace_id, ctx.user_id)):
             raise ValueError("JOURNEY_WORKSPACE_OWNER_MISMATCH")
-        identity = dict(command_id=command_id + ":" + content_hash(schema_decision_pin.model_dump(mode="json")),
+        schema_input = (schema_decision_pin.model_dump(mode="json") if schema_decision_pin is not None else
+                        {"source_scoped_eligibility_hash": source_scoped_eligibility_hash})
+        identity = dict(command_id=command_id + ":" + content_hash(schema_input),
             actor_ref=f"user:{ctx.user_id}", surface=surface, cause_code="NORMATIVE_SCHEMA_PRODUCED")
         scope = dict(journey_id=journey_id, organization_id=ctx.organization_id, workspace_id=ctx.workspace_id)
         replay = self._store.replay_command(**scope, idempotency_key=idempotency_key,
@@ -1297,6 +1302,15 @@ class TenderJourneyService:
             from eos.legal_corpus_store import LegalCorpusStore
             parent_inputs = dict(authority_pin=authority_pins[0], coverage_pin=coverage_pins[0],
                 legal_store=LegalCorpusStore())
+        if source_scoped_eligibility_hash:
+            from services.source_scoped_schema_eligibility import SourceScopedSchemaEligibilityService
+
+            discovery = capability.discovery
+            parent_inputs.update(source_scoped_eligibility_hash=source_scoped_eligibility_hash,
+                eligibility_owner=SourceScopedSchemaEligibilityService.for_retained_record(
+                    source_scoped_eligibility_hash, context=ctx,
+                    source_registry=discovery.graph_intent_store.source_registry, discovery=discovery,
+                ))
         schema, report = await producer.produce_persisted(store=build_store, capability=capability,
             competency_pin=pins[0], schema_decision_pin=schema_decision_pin, **parent_inputs,
             request_id="journey-normative-schema:" + content_hash(dict(journey_id=journey_id,
@@ -2039,6 +2053,7 @@ class TenderJourneyService:
         representative_evaluation_pin: ArtifactPinV1, paired_suite_pin: ArtifactPinV1 | None,
         build_store, authority_resolver, command_id: str, idempotency_key: str,
         surface: TenderJourneySurface,
+        experimental_formal_review=None, experimental_product_execution_v1=None, intent_exception_closure=None, source_registry=None,
     ) -> TenderJourneyHeadV1:
         from contracts.knowledge_classification import RuntimeContextDTO
         from contracts.ontology_building import OntologyBuildManifestV1
@@ -2049,18 +2064,26 @@ class TenderJourneyService:
 
         if not isinstance(build_store, OntologyBuildStore) or not isinstance(authority_resolver, RuntimeAuthorityResolver):
             raise TypeError("certification requires production artifact and authority owners")
-        authority_resolver.require_current_actor(actor_context=RuntimeContextDTO(
+        actor = RuntimeContextDTO(
             organization_id=ctx.organization_id, workspace_id=ctx.workspace_id, actor_id=ctx.user_id,
-        ))
+        )
+        authority_resolver.require_current_actor(actor_context=actor)
         if not ctx.authenticated or build_store._path.resolve() != self._store.db_path.resolve() or self._store.db_path.resolve() != ontology_build_store_path(ctx.workspace_root).resolve():
             raise ValueError("JOURNEY_WORKSPACE_OWNER_MISMATCH")
         if competency_pin.artifact_kind != "competency_contract" or authority_pin.artifact_kind != "normative_authority_dependency_set":
             raise ValueError("CERTIFICATION_INPUT_KIND_MISMATCH")
         inputs = (competency_pin, authority_pin, execution_plan_pin, schema_adequacy_pin,
                   representative_evaluation_pin, paired_suite_pin)
-        owner_command_id = "journey-certify:" + content_hash({
+        operation_basis = {
             "command_id": command_id, "inputs": [pin.model_dump(mode="json") if pin else None for pin in inputs],
-        })
+        }
+        if experimental_product_execution_v1 is not None:
+            operation_basis["experimental_product_execution_v1"] = experimental_product_execution_v1.model_dump(mode="json")
+        if experimental_formal_review is not None:
+            operation_basis["experimental_formal_review"] = experimental_formal_review.model_dump(mode="json")
+        if intent_exception_closure is not None:
+            operation_basis["intent_exception_closure"] = intent_exception_closure.model_dump(mode="json")
+        owner_command_id = "journey-certify:" + content_hash(operation_basis)
         scope = dict(journey_id=journey_id, organization_id=ctx.organization_id, workspace_id=ctx.workspace_id)
         replay = self._store.replay_command(**scope, idempotency_key=idempotency_key, command={
             "predecessor_revision": expected_revision, "command_id": owner_command_id,
@@ -2108,12 +2131,15 @@ class TenderJourneyService:
             reviewed_competency_contract_ref=competency_pin.artifact_ref,
             reviewed_competency_contract_hash=competency_pin.artifact_hash,
             authority_dependency_set_ref=authority_pin.artifact_ref, authority_dependency_set_hash=authority_pin.artifact_hash,
+            experimental_formal_review=experimental_formal_review, experimental_product_execution_v1=experimental_product_execution_v1, intent_exception_closure=intent_exception_closure,
         )
         _, receipt = OntologyCertificationSuccessorService().certify_persisted(
             store=build_store, organization_id=ctx.organization_id, workspace_id=ctx.workspace_id,
             command=command, execution_plan_pin=execution_plan_pin, schema_adequacy_pin=schema_adequacy_pin,
             representative_evaluation_pin=representative_evaluation_pin, paired_suite_pin=paired_suite_pin,
             created_at=datetime.now(timezone.utc),
+            authority_resolver=authority_resolver, actor_context=actor,
+            source_registry=source_registry, request_context=ctx,
         )
         return self.select_certification(
             ctx=ctx, journey_id=journey_id, expected_revision=expected_revision,
@@ -2709,59 +2735,12 @@ class TenderJourneyService:
 
     @staticmethod
     def _require_runtime_release_link(*, store, organization_id, workspace_id, build_pin, accepted_graph_release_ref):
-        """Consume an existing admitted release link; never manufacture the bridge."""
-        from contracts.ontology_admission import OntologyReleaseBundleV1, OntologyAdmissionDecisionV1, CertifiedSemanticExecutionPlanV1
-        from contracts.ontology_building import OntologyBuildManifestV1
-        from contracts.ontology_quality import QualityEvaluationRunV1
-        scope = dict(organization_id=organization_id, workspace_id=workspace_id)
-        if build_pin.artifact_kind != "ontology_build_manifest":
-            raise ValueError("RUNTIME_CERTIFIED_BUILD_REQUIRED")
-        manifest = store.get(**scope, artifact_ref=build_pin.artifact_ref, contract_type=OntologyBuildManifestV1)
-        if manifest is None or manifest.build_hash != build_pin.artifact_hash:
-            raise ValueError("RUNTIME_CERTIFIED_BUILD_PIN_MISMATCH")
-        execution = [pin for pin in manifest.child_artifacts if pin.artifact_kind == "certified_semantic_execution_plan"]
-        if manifest.assurance_profile == "A0_EXPLORATORY" or len(execution) != 1:
-            raise ValueError("RUNTIME_CERTIFIED_BUILD_REQUIRED")
-        plan = store.get(**scope, artifact_ref=execution[0].artifact_ref, contract_type=CertifiedSemanticExecutionPlanV1)
-        if plan is None or plan.execution_plan_hash != execution[0].artifact_hash or plan.assurance_profile != manifest.assurance_profile:
-            raise ValueError("RUNTIME_RELEASE_EXECUTION_PIN_MISMATCH")
-        for pin in store.list_artifact_pins(**scope, schema_version="ontology_release_bundle.v1"):
-            bundle = store.get(**scope, artifact_ref=pin.artifact_ref, contract_type=OntologyReleaseBundleV1)
-            if bundle is None or bundle.release_bundle_hash != pin.artifact_hash:
-                raise ValueError("RUNTIME_RELEASE_BUNDLE_PIN_MISMATCH")
-            if (bundle.build_ref, bundle.build_hash, bundle.accepted_graph_release_ref) != (
-                build_pin.artifact_ref, build_pin.artifact_hash, accepted_graph_release_ref
-            ):
-                continue
-            decision = store.get(**scope, artifact_ref=bundle.admission_decision_ref, contract_type=OntologyAdmissionDecisionV1)
-            if decision is None or decision.decision_hash != bundle.admission_decision_hash:
-                raise ValueError("RUNTIME_RELEASE_ADMISSION_PIN_MISMATCH")
-            if (decision.build_ref, decision.build_hash) != (build_pin.artifact_ref, build_pin.artifact_hash):
-                raise ValueError("RUNTIME_RELEASE_ADMISSION_BUILD_MISMATCH")
-            expected = (execution[0].artifact_ref, execution[0].artifact_hash)
-            if (bundle.execution_plan_ref, bundle.execution_plan_hash) != expected or (
-                decision.execution_plan_ref, decision.execution_plan_hash
-            ) != expected:
-                raise ValueError("RUNTIME_RELEASE_EXECUTION_PIN_MISMATCH")
-            if decision.decision != "ADMIT":
-                raise ValueError("RUNTIME_RELEASE_UNRESTRICTED_ADMISSION_REQUIRED")
-            if (decision.assurance_profile != manifest.assurance_profile
-                or decision.quality_evaluation != plan.quality_evaluation
-                or decision.quality_profile != plan.quality_profile):
-                raise ValueError("RUNTIME_RELEASE_ADMISSION_PLAN_MISMATCH")
-            quality = store.get(**scope, artifact_ref=plan.quality_evaluation.artifact_ref, contract_type=QualityEvaluationRunV1)
-            if (quality is None or quality.pin() != plan.quality_evaluation
-                or quality.quality_profile != plan.quality_profile
-                or (quality.validation.artifact_ref, quality.validation.artifact_hash) != (
-                    plan.validation_contract_ref, plan.validation_contract_hash)
-                or quality.disposition not in {"QUALIFIED", "QUALIFIED_WITH_WARNINGS"}
-                or (quality.disposition == "QUALIFIED_WITH_WARNINGS" and not quality.profile_definition.allow_warnings)):
-                raise ValueError("RUNTIME_RELEASE_QUALITY_PIN_MISMATCH")
-            if quality.subject != ArtifactPinV1(artifact_kind="normative_semantic_candidate_set",
-                artifact_ref=plan.canonical_normative_ir_ref, artifact_hash=plan.canonical_normative_ir_hash):
-                raise ValueError("RUNTIME_RELEASE_QUALITY_CANDIDATE_MISMATCH")
-            return
-        raise ValueError("CERTIFIED_RUNTIME_RELEASE_BRIDGE_UNAVAILABLE")
+        from services.ontology_admission_service import OntologyAdmissionService
+
+        return OntologyAdmissionService.require_runtime_release_link(
+            store=store, organization_id=organization_id, workspace_id=workspace_id,
+            build_pin=build_pin, accepted_graph_release_ref=accepted_graph_release_ref,
+        )
 
     def advance(
         self,

@@ -69,6 +69,11 @@ class LineageCascadeRetirementService:
         }
         with store._lock:
             try:
+                from storage.project_continuity_fence import acquire_project_fence, project_fence_enabled
+                if project_fence_enabled():
+                    if not hosted.in_transaction(store._conn):
+                        store._conn.execute("BEGIN")
+                    acquire_project_fence(store._conn, inventory.organization_id)
                 hosted.begin_write(store._conn)
                 for entry in inventory.entries:
                     definition = root_definitions.get(entry.category)
@@ -135,7 +140,7 @@ class LineageCascadeRetirementService:
                                 now=now,
                             )
                 store._conn.commit()
-            except Exception:
+            except BaseException:
                 store._conn.rollback()
                 raise
 

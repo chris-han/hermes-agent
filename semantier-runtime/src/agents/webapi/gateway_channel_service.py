@@ -585,6 +585,7 @@ def _issue_auth_response(
     auth_provider: str,
     request: Request | None = None,
     state: str | None = None,
+    protected_weixin: bool = False,
 ) -> JSONResponse:
     profile_completed = bool(user.get("profile_completed_at"))
     browser_nonce = (
@@ -601,6 +602,8 @@ def _issue_auth_response(
         issued_at=session_issue_time(),
         browser_session_nonce_hash=browser_session_nonce_hash(browser_nonce),
         user_agent_hash=request_user_agent_hash(request),
+        protected_weixin=protected_weixin,
+        authentication_method=auth_provider if protected_weixin else None,
     )
     payload: dict[str, Any] = {
         "status": "confirmed",
@@ -612,18 +615,21 @@ def _issue_auth_response(
             "name": user.get("name") or user["workspace_slug"],
             "workspace_slug": user["workspace_slug"],
             "password_login_name": user.get("password_login_name"),
-            "weixin_user_id": user.get("weixin_user_id"),
+            **({"weixin_user_id": user.get("weixin_user_id")} if not protected_weixin else {}),
             "auth_provider": auth_provider,
             "profile_completed": profile_completed,
         },
     }
     if state is not None:
         payload["state"] = state
+    from agents.auth_session import protected_session_mode
+
     response = JSONResponse(payload)
     response.set_cookie(
         VT_BROWSER_SESSION_COOKIE,
         browser_nonce,
         httponly=True,
+        secure=protected_session_mode(),
         samesite="lax",
         path="/",
         max_age=session_cookie_max_age(),
@@ -632,6 +638,7 @@ def _issue_auth_response(
         VT_SESSION_COOKIE,
         token_value,
         httponly=True,
+        secure=protected_session_mode(),
         samesite="lax",
         path="/",
         max_age=session_cookie_max_age(),
@@ -644,13 +651,20 @@ def _weixin_auth_response(
     *,
     request: Request | None = None,
     state: str | None = None,
+    protected_weixin: bool = False,
 ) -> JSONResponse:
     response = _issue_auth_response(
         user,
         auth_provider="weixin",
         request=request,
         state=state,
+        protected_weixin=protected_weixin,
     )
+    _observe_weixin_authentication(response, request, user, state)
+    return response
+
+
+def _observe_weixin_authentication(response, request, user, state, *, provider="weixin"):
     from agents.auth_db import is_postgresql
     if request is not None and is_postgresql():
         try:
@@ -661,11 +675,10 @@ def _weixin_auth_response(
             link_authenticated_journey(request, user)
             capture_fact(name='login_completed',user_id=user['user_id'],producer='identity',
                          receipt_ref='weixin-login:'+fingerprint(state or browser_session_nonce()),
-                         properties={'auth_provider':'weixin','origin_basis':'verified_provider_callback'})
+                         properties={'auth_provider':provider,'origin_basis':'verified_provider_callback'})
         except Exception:
             import logging
             logging.getLogger(__name__).warning('Weixin login observation unavailable')
-    return response
 
 
 def _read_workspace_weixin_account(ctx: RequestContext) -> dict[str, Any] | None:

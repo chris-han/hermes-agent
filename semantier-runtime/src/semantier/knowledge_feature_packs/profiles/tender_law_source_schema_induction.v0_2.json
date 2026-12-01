@@ -1,0 +1,198 @@
+{
+  "display_name_en": "Tender law Article 25 exploratory concept vocabulary",
+  "display_name_zh": "招投标法规第二十五条探索性概念词表",
+  "graph_intent_catalog": {
+    "admitted_relation_ids": [
+      "ConstrainsEligibility"
+    ],
+    "admitted_representation_kinds": [
+      "frame"
+    ],
+    "admitted_type_ids": [
+      "TenderConstraintScreeningReference",
+      "ProcurementEligibilityConstraint",
+      "ConstraintFrameV01",
+      "ProcurementEligibility",
+      "Applicability",
+      "Modality",
+      "Consequence",
+      "CanonicalExpression",
+      "ReferenceExample",
+      "ApplicabilityScope",
+      "historical_regulation",
+      "procurement_document_content",
+      "procurement_document",
+      "modification_then_retender",
+      "article25_normative_frames",
+      "prohibited_content",
+      "external_basis",
+      "impact",
+      "remedy",
+      "applicability"
+    ],
+    "authority_constraints": {
+      "allowed_source_roles": [
+        "interpretive"
+      ],
+      "establishes_binding_conclusion_allowed": false
+    },
+    "forbidden_vocabulary": [
+      "WorkshopAgenda",
+      "WorkshopSession",
+      "TimeWindow",
+      "WorkshopTopic",
+      "WorkshopAudience",
+      "WorkshopActivity",
+      "SchedulesSession",
+      "hn.topic_vs_session",
+      "Is a topic label itself a session event?",
+      "topic label versus scheduled session event",
+      "hn.audience_vs_activity",
+      "Is an audience description a workshop activity?",
+      "intended audience versus session activity"
+    ],
+    "hard_negative_questions": [
+      {
+        "distinction_to_preserve": "company scale as information versus company scale as an eligibility restriction",
+        "question_id": "hn.company_scale",
+        "text": "Is company scale descriptive information or an eligibility restriction?"
+      },
+      {
+        "distinction_to_preserve": "project/location information versus supplier-location discrimination",
+        "question_id": "hn.supplier_location",
+        "text": "Is location contextual project information or supplier-location discrimination?"
+      },
+      {
+        "distinction_to_preserve": "financial statement evidence versus financial-size threshold",
+        "question_id": "hn.financial_threshold",
+        "text": "Is a financial statement evidence or a financial-size threshold?"
+      },
+      {
+        "distinction_to_preserve": "domain-relevant certificate requirement versus unnecessary qualification restriction",
+        "question_id": "hn.qualification",
+        "text": "Is a certificate domain-relevant or an unnecessary qualification restriction?"
+      },
+      {
+        "distinction_to_preserve": "lowest price as a benchmark versus automatic lowest-price award/rejection logic",
+        "question_id": "hn.lowest_price",
+        "text": "Is lowest price a benchmark or automatic award/rejection logic?"
+      },
+      {
+        "distinction_to_preserve": "brand as example/reference versus mandatory brand designation",
+        "question_id": "hn.brand",
+        "text": "Is a brand an example/reference or a mandatory designation?"
+      }
+    ],
+    "minimum_source_evidence_matches": 2,
+    "relation_admission_bindings": {
+      "ConstrainsEligibility": "tender.constrains_eligibility"
+    },
+    "source_evidence_terms": [
+      "场景分类",
+      "违规敏感词",
+      "违规示例",
+      "必须",
+      "不得"
+    ]
+  },
+  "knowledge_relation_catalog": {
+    "namespace": "tender",
+    "relationTypes": [
+      {
+        "aliases": [],
+        "definitionScope": "profile_defined",
+        "description": "A grounded condition constrains eligibility.",
+        "directed": true,
+        "displayName": "Constrains eligibility",
+        "familyId": "dependency",
+        "inverseRelationTypeId": null,
+        "lifecycleState": "admitted",
+        "namespace": "tender",
+        "projectionShape": "frame",
+        "relationTypeId": "tender.constrains_eligibility",
+        "representationKind": "frame_role",
+        "sourceRoleRefs": [],
+        "sourceTypeRefs": [
+          "tender.constraint_frame"
+        ],
+        "symmetric": false,
+        "targetRoleRefs": [],
+        "targetTypeRefs": [
+          "tender.procurement_eligibility"
+        ],
+        "transitive": false
+      }
+    ],
+    "schemaVersion": "knowledge_relation_profile_catalog.v1",
+    "taxonomyHash": "sha256:9cbd2a479961166de2a1c01ad3f2a543eaf86c51c01d53451e8c2c647fa984e3",
+    "taxonomyRef": "knowledge-relation-taxonomy:semantier.core@v1"
+  },
+  "nary_representation": {
+    "slots": [
+      "target_type_ref",
+      "attribute_ref",
+      "operator_ref",
+      "value_constraint",
+      "modality_ref",
+      "stage_ref",
+      "consequence_ref"
+    ],
+    "type_id": "ConstraintFrameV01"
+  },
+  "nary_signals": [
+    {
+      "dimension": "value_constraint",
+      "patterns": [
+        "万元",
+        "亿元",
+        "以上",
+        "以下",
+        "不少于",
+        "不低于",
+        "超过"
+      ],
+      "signal_id": "numeric_threshold"
+    },
+    {
+      "dimension": "modality",
+      "patterns": [
+        "必须",
+        "须",
+        "应",
+        "不得",
+        "仅限",
+        "不接受"
+      ],
+      "signal_id": "deontic_modality"
+    },
+    {
+      "dimension": "consequence",
+      "patterns": [
+        "否则",
+        "无效投标",
+        "不予受理",
+        "作无效"
+      ],
+      "signal_id": "conditional_consequence"
+    }
+  ],
+  "node_type_by_role": {
+    "canonical_expression": "CanonicalExpression"
+  },
+  "paragraph_role_patterns": [
+    {
+      "pattern": "^(?P<value>第[一二三四五六七八九十百]+条\\s[\\s\\S]*)$",
+      "role_id": "canonical_expression"
+    }
+  ],
+  "profile_id": "tender_law_source_schema_induction.v0_2",
+  "role_relations": [],
+  "semantic_role_by_header": {},
+  "source_kind": "pdf",
+  "predecessor_profile": {
+    "profile_id": "tender_law_source_schema_induction.v0_1",
+    "profile_hash": "sha256:164e47a92ce4bb689f1f1fbedbedde1e0f010b4a06ac0c96496f4aa72435c708",
+    "catalog_hash": "sha256:fcd6afe6d1be3b2ea090fe0e5e3ed8492bec2a290465fe2dd40bc52ccff9dfbc",
+    "change_kind": "additive_graph_intent_types.v1"
+  }
+}

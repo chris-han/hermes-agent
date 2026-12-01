@@ -393,11 +393,28 @@ class TimerOccurrenceStore:
 
     def core_due(self, *, now: str, limit: int = 32, workflow_type="meeting_negotiation"):
         """Bounded owned PG scan; aware instants, never legacy timer adoption."""
+        from agents.corework_execution import scheduler_owner
         from contracts.meeting_delivery import instant
+
         now = instant(now).isoformat()
         if not hosted.enabled():
             raise RuntimeError("core timer provider requires PostgreSQL")
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("bounded timer batch required")
+        query = """SELECT t.* FROM semantier_timer_occurrences t
+            WHERE workflow_type=%s AND state='SCHEDULED'
+            AND provider_ref='core-one-shot:v1:'||timer_id AND core_binding_json IS NOT NULL
+            AND scheduled_at::timestamptz<=%s::timestamptz"""
+        args = [workflow_type, now]
+        owner = scheduler_owner()
+        if owner:
+            query += """ AND EXISTS (
+                SELECT 1 FROM semantier_jobs j
+                WHERE j.organization_id=%s AND j.workspace_id=%s AND j.user_id=%s
+                AND j.job_id=t.core_binding_json::jsonb->>'work_id'
+                AND j.payload_json::jsonb #>> '{schedule,timer_id}'=t.timer_id
+                AND jsonb_typeof(j.payload_json::jsonb #> '{schedule,winman_reminder}')='object')"""
+            args.extend((owner["organization_id"], owner["workspace_id"], owner["user_id"]))
+        query += " ORDER BY scheduled_at::timestamptz,timer_id LIMIT %s"
         with self._connect() as c:
-            return [dict(r) for r in c.execute("SELECT * FROM semantier_timer_occurrences WHERE workflow_type=%s AND state='SCHEDULED' AND provider_ref='core-one-shot:v1:'||timer_id AND core_binding_json IS NOT NULL AND scheduled_at::timestamptz<=%s::timestamptz ORDER BY scheduled_at::timestamptz,timer_id LIMIT %s", (workflow_type,now,limit)).fetchall()]
+            return [dict(row) for row in c.execute(query, (*args, limit)).fetchall()]

@@ -138,8 +138,8 @@ def _certificates(stream):
 
 class TlsFailureTransport(httpx.AsyncHTTPTransport):
     """Same native HTTPX transport/policy, observing only this request's trace."""
-    def __init__(self, correlation):
-        super().__init__(retries=0, trust_env=False)
+    def __init__(self, correlation, *, proxy=None):
+        super().__init__(retries=0, trust_env=False, proxy=proxy)
         self._correlation = correlation
 
     async def handle_async_request(self, request):

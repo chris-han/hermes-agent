@@ -1,0 +1,189 @@
+"""Native transport only; managed authority and semantic work stay in core."""
+import atexit
+from contextlib import contextmanager
+import os
+from threading import RLock
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException
+import httpx
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from hermes_constants import get_hermes_home
+
+# A source-development gateway starts a clean Python process. Bind the core
+# explicitly instead of relying on a launcher's transient PYTHONPATH or copying
+# an evaluator into this plugin. This does not establish tenant/legal authority.
+def _bind_development_core():
+    import importlib.util
+    from pathlib import Path
+    import re
+    import shutil
+    import subprocess
+    import sys
+
+    value = os.environ.get("SEMANTIER_TENDER_DEV_CORE_ROOT", "")
+    expected = os.environ.get("SEMANTIER_TENDER_DEV_CORE_COMMIT", "")
+    if not value or not re.fullmatch(r"[0-9a-f]{40}", expected):
+        raise RuntimeError("NATIVE_DEV_CORE_BINDING_REQUIRED")
+    root = Path(value).resolve(strict=True)
+    source = root / "src"
+    git = shutil.which("git")
+    if not git or not (source / "services/tender_native_dev_execution.py").is_file():
+        raise RuntimeError("NATIVE_DEV_CORE_SOURCE_REQUIRED")
+    observed = subprocess.run([git, "-C", str(root), "rev-parse", "HEAD"],
+        capture_output=True, text=True, timeout=10, check=True).stdout.strip()
+    if observed != expected:
+        raise RuntimeError("NATIVE_DEV_CORE_COMMIT_MISMATCH")
+    sys.path.insert(0, str(source))
+    for name in ("contracts", "services"):
+        spec = importlib.util.find_spec(name)
+        if spec is None or not spec.origin or not Path(spec.origin).resolve().is_relative_to(source):
+            raise RuntimeError("NATIVE_DEV_CORE_NAMESPACE_MISMATCH")
+    return dict(root=str(root), commit=observed)
+
+
+_CORE_BINDING = _bind_development_core()
+
+from contracts.ontology_building import ArtifactPinV1
+from services.tender_native_dev_session import NativeTenderDevSession
+
+router = APIRouter()
+_sessions = {}
+_locks = {}
+_registry_lock = RLock()
+
+
+class Command(BaseModel):
+    model_config = ConfigDict(extra='forbid', hide_input_in_errors=True)
+
+
+class Connect(Command):
+    login: str = Field(min_length=1,max_length=320)
+    password: SecretStr = Field(min_length=1,max_length=4096)
+
+
+class SelectSession(Command):
+    session_ref: str = Field(min_length=1,max_length=500)
+
+
+class Evaluate(Command):
+    cursor_ref: str = Field(min_length=1)
+    expected_material_context_revision: int = Field(strict=True,ge=0)
+    target_artifact_pin: ArtifactPinV1
+    preparation_pin: ArtifactPinV1
+    model_pin: ArtifactPinV1
+    binding_hash: str = Field(pattern=r'^sha256:[0-9a-f]{64}$')
+    subject: dict
+    observations: dict
+    observation_kind: Literal["MANUAL_SOURCE_OBSERVATIONS","COUNTERFACTUAL"]
+    observation_note: str = Field(min_length=1,max_length=4000)
+
+
+class ImportDocx(Command):
+    filename: str = Field(min_length=1,max_length=255)
+    content_base64: str = Field(min_length=1,max_length=27962028)
+    cursor_ref: str = Field(min_length=1)
+    expected_material_context_revision: int = Field(strict=True,ge=0)
+
+
+class Save(Command):
+    preview_pin: ArtifactPinV1
+    user_note: str = Field(max_length=20000)
+    action: Literal["REQUEST_MATERIAL", "LEAVE_UNRESOLVED"] = "LEAVE_UNRESOLVED"
+    requested_material: str = Field(default="",max_length=2000)
+    expected_head_pin: ArtifactPinV1 | None
+
+
+def _profile_key():
+    # Canonical plugin-router dependency scopes this per request, including
+    # multiplexed secondary profiles. A profile name never supplies tenant identity.
+    return str(get_hermes_home().resolve())
+
+
+@contextmanager
+def _session(*, connecting=False):
+    key = _profile_key()
+    with _registry_lock:
+        lock = _locks.setdefault(key,RLock())
+    with lock:
+        try:
+            if connecting:
+                origin = os.environ.get('SEMANTIER_TENDER_DEV_RUNTIME_ORIGIN','')
+                if not origin:raise ValueError('NATIVE_DEV_RUNTIME_NOT_CONFIGURED')
+                old = _sessions.pop(key,None)
+                if old:old.close()
+                _sessions[key] = NativeTenderDevSession(origin)
+            session = _sessions.get(key)
+            if session is None:raise PermissionError('NATIVE_DEV_MANAGED_SIGN_IN_REQUIRED')
+            yield session
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code
+            try:detail = exc.response.json().get('detail','NATIVE_DEV_RUNTIME_REQUEST_FAILED')
+            except ValueError:detail = 'NATIVE_DEV_RUNTIME_REQUEST_FAILED'
+            raise HTTPException(code if 400<=code<500 else 502,detail) from None
+        except httpx.HTTPError:
+            raise HTTPException(502,'NATIVE_DEV_RUNTIME_UNAVAILABLE') from None
+        except PermissionError as exc:
+            raise HTTPException(403,str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(409,str(exc)) from None
+
+
+@router.post('/connect')
+def connect(command: Connect):
+    with _session(connecting=True) as session:
+        return session.connect(command.login,command.password.get_secret_value())
+
+
+@router.post('/disconnect')
+def disconnect():
+    with _session() as session:
+        session.close()
+        _sessions.pop(_profile_key(),None)
+    return {'connected':False}
+
+
+@router.post('/select')
+def select(command: SelectSession):
+    with _session() as session:return session.select(command.session_ref)
+
+
+@router.get('/context')
+def context():
+    with _session() as session:return session.context()
+
+
+@router.post('/evaluate')
+def evaluate(command: Evaluate):
+    with _session() as session:return dict(session.evaluate(**command.model_dump(mode='json')), core_source=_CORE_BINDING)
+
+
+@router.post('/import-docx')
+def import_docx(command: ImportDocx):
+    with _session() as session:return session.import_docx(**command.model_dump())
+
+
+@router.post('/save')
+def save(command: Save):
+    with _session() as session:return session.save(**command.model_dump(mode='json'))
+
+
+@router.post('/reopen')
+def reopen(pin: ArtifactPinV1):
+    with _session() as session:return session.reopen(pin.model_dump(mode='json'))
+
+
+@router.post('/report')
+def report(pin: ArtifactPinV1):
+    with _session() as session:return session.report(pin.model_dump(mode='json'))
+
+
+@router.post('/export')
+def export(pin: ArtifactPinV1):
+    with _session() as session:return session.export(pin.model_dump(mode='json'))
+
+
+@atexit.register
+def _close_sessions():
+    for session in list(_sessions.values()):session.close()
+    _sessions.clear()

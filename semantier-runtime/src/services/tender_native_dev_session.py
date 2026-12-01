@@ -1,0 +1,223 @@
+"""Bounded managed-review adapter for a native Desktop plugin, not a general proxy."""
+import base64
+import hashlib
+import platform
+from urllib.parse import urlsplit, quote
+from uuid import uuid4
+
+import httpx
+
+from contracts.ontology_building import ArtifactPinV1
+from contracts.tender_review import TenderReviewRecordV1
+from services.tender_native_dev_execution import replay_native_preview
+
+
+def _pin(kind, value, prefix):
+    return dict(artifact_kind=kind, artifact_ref=value[prefix+'_ref'], artifact_hash=value[prefix+'_hash'])
+
+
+class NativeTenderDevSession:
+    def __init__(self, origin, *, transport=None):
+        parsed = urlsplit(origin)
+        if (parsed.scheme not in {'https','http'} or not parsed.hostname or parsed.username or parsed.password
+            or parsed.path not in {'','/'} or parsed.query or parsed.fragment
+            or (parsed.scheme == 'http' and parsed.hostname not in {'127.0.0.1','localhost','::1'})):
+            raise ValueError('NATIVE_DEV_TRUSTED_RUNTIME_ORIGIN_REQUIRED')
+        self.origin = origin.rstrip('/')
+        self._client = httpx.Client(base_url=self.origin, transport=transport, timeout=60,
+            follow_redirects=False, trust_env=False,
+            headers={'Origin':self.origin,'X-Semantier-Csrf':'1','User-Agent':'SemantierTenderDesktop/DEV'})
+        self.scope = None
+        self.session_ref = None
+        self.sessions = []
+        self.previews = {}
+
+    def close(self):
+        self.scope = None
+        self.session_ref = None
+        self.previews.clear()
+        self._client.cookies.clear()
+        self._client.close()
+
+    def _request(self, method, path, **kwargs):
+        headers = dict(kwargs.pop('headers', {}))
+        if self.session_ref:headers['X-Workbench-Session-Ref'] = self.session_ref
+        response = self._client.request(method, path, headers=headers, **kwargs)
+        response.raise_for_status()
+        return response
+
+    @staticmethod
+    def _identity(auth):
+        if not auth.get('authenticated'):
+            raise PermissionError('NATIVE_DEV_MANAGED_SIGN_IN_REQUIRED')
+        scope = dict(organization_id=auth.get('organization_id'), workspace_id=auth.get('user',{}).get('workspace_id'),
+            user_id=auth.get('user',{}).get('user_id'))
+        if not all(scope.values()):raise PermissionError('NATIVE_DEV_AUTHENTICATED_SCOPE_REQUIRED')
+        return scope
+
+    def _authorize(self):
+        if self.scope is None:raise PermissionError('NATIVE_DEV_MANAGED_SIGN_IN_REQUIRED')
+        current = self._identity(self._request('GET','/auth/context').json())
+        if current != self.scope:
+            self.scope = None
+            self.previews.clear()
+            self._client.cookies.clear()
+            raise PermissionError('NATIVE_DEV_AUTHENTICATED_SCOPE_CHANGED')
+
+    def connect(self, login, password):
+        self.scope = None
+        self.session_ref = None
+        self.previews.clear()
+        self._client.cookies.clear()
+        self._request('POST','/auth/password/login',json=dict(login=login,password=password))
+        self.scope = self._identity(self._request('GET','/auth/context').json())
+        self.sessions = self._request('GET','/sessions',params={'limit':500}).json()
+        return dict(scope=self.scope,sessions=self.sessions,authority='DEVELOPMENT / NOT LEGALLY CERTIFIED')
+
+    def select(self, session_ref):
+        self._authorize()
+        if session_ref not in {row['key'] for row in self.sessions}:
+            raise ValueError('NATIVE_DEV_SESSION_NOT_LISTED')
+        self.session_ref = session_ref
+        self.previews.clear()
+        return self.context()
+
+    def context(self):
+        self._authorize()
+        if not self.session_ref:raise ValueError('NATIVE_DEV_SESSION_REQUIRED')
+        context = self._request('GET','/api/tender-review/context').json()
+        models = self._request('GET','/api/tender-review/dev-models').json()
+        previews = self._request('GET','/api/tender-review/dev-previews').json()
+        self.previews = {p['preview_ref']:p for p in previews}
+        return dict(scope=self.scope,session_ref=self.session_ref,context=context,models=models,previews=previews)
+
+    def evaluate(self, *, cursor_ref, expected_material_context_revision, target_artifact_pin, preparation_pin,
+                 model_pin, binding_hash, subject, observations, observation_kind, observation_note):
+        current = self.context()
+        context = current['context']
+        if (context['cursor_ref'] != cursor_ref or context['material_context_revision'] != expected_material_context_revision
+            or context['target_artifact_pin'] != target_artifact_pin or context['preparation_pin'] != preparation_pin):
+            raise ValueError('NATIVE_DEV_STALE_CONTEXT')
+        model = next((m for m in current['models'] if m['model_pin']==model_pin), None)
+        if model is None or model['binding_hash'] != binding_hash:
+            raise ValueError('NATIVE_DEV_STALE_MODEL_BINDING')
+        execution = self._request('GET','/api/tender-review/dev-model-execution',params={
+            'model_ref':model_pin['artifact_ref'],'model_hash':model_pin['artifact_hash'],'binding_hash':binding_hash}).json()
+        if execution['binding'] != model:raise ValueError('NATIVE_DEV_STALE_MODEL_BINDING')
+        body = {k:context[k] for k in ('cursor_ref','target_artifact_pin','preparation_pin')}
+        body.update(expected_material_context_revision=context['material_context_revision'],model_pin=model_pin,
+            binding_hash=binding_hash,subject=subject,observations=observations,observation_kind=observation_kind,
+            observation_note=observation_note,request_id='native-dev:'+uuid4().hex)
+        preview = self._request('POST','/api/tender-review/dev-previews',json=body).json()
+        result = replay_native_preview(execution['compiled_plan'],preview,scope=self.scope,
+            model_pin=model_pin,binding_hash=binding_hash)
+        self.previews[preview['preview_ref']] = preview
+        return dict(preview=preview,native_execution=dict(result,host_platform=platform.system(),
+            implementation='services.deterministic_rule_evaluator.DeterministicRuleEvaluator'))
+
+    def import_docx(self, *, filename, content_base64, cursor_ref, expected_material_context_revision):
+        """Byte ingress via governed upload/preparation/binding; never a host path."""
+        import base64
+        import hashlib
+        import json
+        if not filename.lower().endswith('.docx') or '/' in filename or chr(92) in filename:
+            raise ValueError('NATIVE_DEV_DOCX_FILENAME_REQUIRED')
+        data = base64.b64decode(content_base64, validate=True)
+        if not data or len(data) > 20 * 1024 * 1024:
+            raise ValueError('NATIVE_DEV_DOCX_SIZE_LIMIT')
+        self._authorize()
+        context = self._request('GET', '/api/tender-review/context').json()
+        if context['cursor_ref'] != cursor_ref or context['material_context_revision'] != expected_material_context_revision:
+            raise ValueError('NATIVE_DEV_STALE_CONTEXT')
+        def projection():
+            return self._request('GET', '/api/workbench/artifacts', params={'cursor_ref': cursor_ref}).json()
+        def request_fields():
+            ref = 'native-import:' + uuid4().hex
+            return dict(request_id=ref, idempotency_key=ref, ingress='DIRECT')
+        current = projection()
+        mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        command = dict(**request_fields(), schema_version='upload_workspace_artifact_command.v1',
+            expected_collection_revision=current['collection_revision'], original_name=filename,
+            declared_media_type=mime, byte_length=len(data), byte_hash='sha256:' + hashlib.sha256(data).hexdigest())
+        uploaded = self._request('POST', '/api/workbench/artifacts', params={'cursor_ref': cursor_ref},
+            data={'command': json.dumps(command)}, files={'file': (filename, data, mime)}).json()
+        artifact = uploaded['artifact_pin']
+        current = projection()
+        previous = next((p for p in current['preparations'] if p['artifact_pin'] == artifact and p['purpose'] == 'RUNTIME_TARGET'), None)
+        prepared = self._request('POST', '/api/workbench/artifacts/prepare', params={'cursor_ref': cursor_ref},
+            json=dict(**request_fields(), schema_version='prepare_workspace_artifact_command.v1',
+                artifact_pin=artifact, purpose='RUNTIME_TARGET',
+                expected_preparation_pin=None if previous is None else dict(artifact_kind='workspace_artifact_preparation', artifact_ref=previous['preparation_ref'], artifact_hash=previous['preparation_hash']),
+                expected_preparation_revision=None if previous is None else previous['revision'])).json()
+        if prepared['outcome'] != 'READY':
+            raise ValueError('NATIVE_DEV_SOURCE_PREPARATION_UNAVAILABLE')
+        current = projection()
+        if current['cursor_ref'] != cursor_ref or current['material_context_revision'] != expected_material_context_revision:
+            raise ValueError('NATIVE_DEV_STALE_CONTEXT')
+        target = current['runtime_target']
+        self._request('PUT', '/api/workbench/artifact-bindings/RUNTIME/TARGET', json=dict(
+            **request_fields(), schema_version='bind_lifecycle_artifact_command.v1', artifact_pin=artifact,
+            preparation_pin=prepared['preparation_pin'], lifecycle='RUNTIME', role='TARGET',
+            cursor_ref=cursor_ref, expected_projection_hash=current['material_projection_hash'],
+            expected_material_context_revision=current['material_context_revision'], expected_collection_revision=current['collection_revision'],
+            expected_binding_set_pin=dict(artifact_kind='lifecycle_artifact_binding_set', artifact_ref=target['binding_set_ref'], artifact_hash=target['binding_set_hash']),
+            expected_binding_set_revision=target['revision'], insert_at=None, select_after_bind=False,
+            expected_selection_pin=None, expected_selection_revision=None))
+        self.previews.clear()
+        return self.context()
+
+    def save(self, *, preview_pin, user_note, expected_head_pin, action="LEAVE_UNRESOLVED", requested_material=""):
+        if action not in {"LEAVE_UNRESOLVED", "REQUEST_MATERIAL"}:
+            raise ValueError("NATIVE_DEV_REVIEW_ACTION_REQUIRED")
+        self._authorize()
+        pin = ArtifactPinV1.model_validate(preview_pin)
+        preview = self.previews.get(pin.artifact_ref)
+        if pin.artifact_kind != 'tender_dev_preview' or preview is None or preview['preview_hash'] != pin.artifact_hash:
+            raise ValueError('NATIVE_DEV_EXACT_PREVIEW_REQUIRED')
+        context = self._request('GET','/api/tender-review/context').json()
+        body = {k:context[k] for k in ('cursor_ref','target_artifact_pin','preparation_pin')}
+        request = 'native-review:'+uuid4().hex
+        body.update(request_id=request,idempotency_key=request,expected_material_context_revision=context['material_context_revision'],
+            subject=preview['subject'],expected_head_pin=expected_head_pin,dev_preview_pin=preview_pin,status='RECORDED',
+            action=action,user_note=user_note,proposed_replacement='',requested_material=requested_material)
+        value = self._request('POST','/api/tender-review/records',json=body).json()
+        return TenderReviewRecordV1.model_validate(value).model_dump(mode='json')
+
+    def reopen(self, pin):
+        self._authorize()
+        pin = ArtifactPinV1.model_validate(pin)
+        if pin.artifact_kind not in {'tender_review_record','tender_review_report'}:
+            raise ValueError('NATIVE_DEV_REVIEW_PIN_REQUIRED')
+        kind = 'records' if pin.artifact_kind=='tender_review_record' else 'reports'
+        value = self._request('GET','/api/tender-review/'+kind+'/'+quote(pin.artifact_ref,safe=''),
+            params={'hash':pin.artifact_hash}).json()
+        # The server remains the report/version authority; do not reconstruct it.
+        if (value.get('organization_id'),value.get('workspace_id')) != (self.scope['organization_id'],self.scope['workspace_id']):
+            raise PermissionError('NATIVE_DEV_AUTHENTICATED_SCOPE_MISMATCH')
+        return value
+
+    def report(self, record_pin):
+        self._authorize()
+        record = self.reopen(record_pin)
+        if record.get('dev_preview_pin') is None:raise ValueError('NATIVE_DEV_ADVISORY_REQUIRED')
+        context = self._request('GET','/api/tender-review/context').json()
+        request = 'native-report:'+uuid4().hex
+        body = dict(request_id=request,idempotency_key=request,target_artifact_pin=record['target_artifact_pin'],
+            preparation_pin=record['preparation_pin'],review_record_pins=[record_pin],episode_pin=None,
+            expected_material_context_revision=context['material_context_revision'],predecessor_report_pin=None)
+        return self._request('POST','/api/tender-review/reports',json=body).json()
+
+    def export(self, report_pin):
+        self._authorize()
+        report = self.reopen(report_pin)
+        if report.get('episode_pin') or report.get('native_finding_inventory'):
+            raise ValueError('NATIVE_DEV_DOCUMENTARY_REPORT_REQUIRED')
+        derivative = self._request('POST','/api/tender-review/docx',json=report_pin).json()
+        ref = quote(derivative['derivative_ref'],safe='')
+        raw = self._request('GET','/api/tender-review/docx/'+ref+'/download',
+            params={'hash':derivative['derivative_hash']}).content
+        digest = 'sha256:'+hashlib.sha256(raw).hexdigest()
+        if digest != derivative['content_hash']:raise ValueError('NATIVE_DEV_DOCX_HASH_MISMATCH')
+        return dict(derivative=derivative,content_hash=digest,filename='tender-development-'+digest[7:23]+'.docx',
+            media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            content_base64=base64.b64encode(raw).decode('ascii'))

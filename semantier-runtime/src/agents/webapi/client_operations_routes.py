@@ -1,14 +1,15 @@
 """Authenticated release administration; independent public distribution."""
 from datetime import datetime,timedelta,timezone
 import json
+import os
 from uuid import uuid4
 from fastapi import APIRouter,HTTPException,Request,Query
 from typing import Literal
 from fastapi.routing import APIRoute
 from pydantic import ValidationError
-from contracts.client_operations import ReleaseCandidate,Promotion,ChannelControl,EventBatch,Diagnostic,Classification,Identifier,Strict,PublicationIntent,PublicationRetry,TargetBindingAdmission,ManualStage,LegacyRetirement,Manual077Stage
-from agents.client_operations.artifact_io import OperationError
-from agents.webapi.deps import require_authenticated_context
+from client_operations.contracts import ReleaseCandidate,Promotion,ChannelControl,EventBatch,Diagnostic,Classification,Identifier,Strict,PublicationIntent,PublicationRetry,TargetBindingAdmission,ManualStage,LegacyRetirement,Manual077Stage
+from client_operations.artifact_io import OperationError
+from agents.webapi.deps import enforce_rate_limit, require_authenticated_context
 from agents.model_gateway.auth import csrf
 
 
@@ -50,7 +51,9 @@ async def customer(request):
         from types import SimpleNamespace
         owner,principal=capability(request,'diagnostic')
         from agents.gateway_identity import get_user_record
-        if not get_user_record(principal['user_id']):raise OperationError(401,'feedback_identity_unavailable')
+        user=get_user_record(principal['user_id'])
+        if not user or user.get('disabled') or user.get('status','active')!='active':
+            raise OperationError(401,'feedback_identity_unavailable')
         return owner,SimpleNamespace(user_id=principal['user_id']),()
     return browser(request)
 
@@ -77,6 +80,9 @@ def envelope(owner,data,permissions=()):
 
 @router.get('/context')
 def context(request:Request):
+    if getattr(request.app.state,'client_operations',None) is None and os.environ.get('SEMANTIER_CLIENT_OPERATIONS_ENABLED')!='1':
+        require_authenticated_context(request)
+        raise OperationError(404,'client_operations_not_enabled',mutation_outcome='not_started')
     owner,ctx,permissions=browser(request)
     return envelope(owner,{'user_id':ctx.user_id},permissions)
 
@@ -176,7 +182,7 @@ async def control(channel:str,request:Request):
     with owner.store.connection() as c:
         if not c.execute('SELECT pg_try_advisory_xact_lock(hashtext(%s)) AS acquired',(owner.store.schema+':'+channel,)).fetchone()['acquired']:
             raise OperationError(409,'publication_in_progress')
-        from contracts.client_operations import digest
+        from client_operations.contracts import digest
         intent={**data.model_dump(),'control':'pause' if paused else 'resume'}
         previous=c.execute('SELECT * FROM operations WHERE user_id=%s AND idempotency_key=%s',(ctx.user_id,data.idempotency_key)).fetchone()
         if previous:
@@ -333,7 +339,9 @@ async def events(request:Request):
 
 @router.post('/diagnostics')
 async def submit(request:Request):
-    owner,ctx,permissions=await customer(request);data=await body(request,Diagnostic)
+    owner,ctx,permissions=await customer(request)
+    enforce_rate_limit('diagnostic_submit_user',request=request,ctx=ctx)
+    data=await body(request,Diagnostic)
     return envelope(owner,{'receipt':owner.feedback.submit(ctx.user_id,data)})
 
 
@@ -356,8 +364,10 @@ def diagnostics(request:Request,release_id:str|None=None,status:Literal['active'
 def diagnostic(diagnostic_id:str,request:Request):
     owner,ctx,permissions=browser(request,'diagnostic_read')
     with owner.store.connection() as c:
-        row=c.execute('SELECT *,CASE WHEN expires_at>now() AND deleted_at IS NULL THEN payload ELSE NULL END AS payload FROM diagnostics WHERE diagnostic_id=%s',(diagnostic_id,)).fetchone()
+        row=c.execute('SELECT diagnostic_id,release_id,update_id,metadata,classification,revision,received_at,expires_at,deleted_at,CASE WHEN expires_at>now() AND deleted_at IS NULL THEN payload END AS payload FROM diagnostics WHERE diagnostic_id=%s',(diagnostic_id,)).fetchone()
         if not row:raise OperationError(404,'diagnostic_unavailable')
+        if row['payload'] is not None:
+            owner.store.audit(c,ctx.user_id,'diagnostic_payload_read',diagnostic_id,{})
         audit=c.execute('SELECT * FROM audit WHERE object_id=%s ORDER BY created_at',(diagnostic_id,)).fetchall()
     return envelope(owner,{'diagnostic':row,'audit':audit},permissions)
 
@@ -376,8 +386,7 @@ async def erase(diagnostic_id:str,request:Request):
 
 @router.post('/authorizations')
 async def authorization_start(request:Request):
-    from contracts.client_operations import FeedbackAuthorization
-    from agents.webapi.deps import enforce_rate_limit
+    from client_operations.contracts import FeedbackAuthorization
     enforce_rate_limit('auth_public',request=request)
     owner=service(request);data=await body(request,FeedbackAuthorization,8192)
     return envelope(owner,owner.authorization.start(data))
@@ -391,7 +400,7 @@ def authorization_view(intent_ref:str,request:Request):
 
 @router.post('/authorizations/{intent_ref}/decision')
 async def authorization_decide(intent_ref:str,request:Request):
-    from contracts.client_operations import FeedbackDecision
+    from client_operations.contracts import FeedbackDecision
     owner,ctx,permissions=browser(request);data=await body(request,FeedbackDecision,4096)
     return envelope(owner,{**owner.authorization.decide(intent_ref,ctx.user_id,data.decision),'actor_user_id':ctx.user_id})
 
@@ -399,7 +408,37 @@ async def authorization_decide(intent_ref:str,request:Request):
 @router.post('/authorizations/{intent_ref}/poll')
 @router.post('/authorizations/{intent_ref}/cancel')
 async def authorization_possession(intent_ref:str,request:Request):
-    from contracts.client_operations import FeedbackProof
+    from client_operations.contracts import FeedbackProof
     owner=service(request);data=await body(request,FeedbackProof,4096)
     action=owner.authorization.cancel if request.url.path.endswith('/cancel') else owner.authorization.poll
     return envelope(owner,action(intent_ref,data.proof))
+
+
+@router.post('/releases/{release_id}/oss-staging')
+async def admit_oss_staging(release_id:str,request:Request):
+    owner,ctx,permissions=browser(request,'release_manage')
+    staging=getattr(owner,'oss_staging',None)
+    if staging is None:raise OperationError(404,'oss_staging_disabled')
+    import asyncio
+    raw=bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw)>8192:raise OperationError(413,'payload_limit')
+    try:
+        candidate=json.loads(raw) if raw else None
+        result=await asyncio.to_thread(staging.admit,release_id,ctx.user_id,candidate)
+    except OperationError:raise
+    except (ValueError,OSError):raise OperationError(503,'oss_staging_verification_unavailable') from None
+    return envelope(owner,{'staging':result},permissions)
+
+
+@router.get('/releases/{release_id}/oss-download')
+def oss_download(release_id:str,request:Request):
+    from fastapi.responses import JSONResponse
+    owner,ctx,permissions=browser(request,'release_read')
+    staging=getattr(owner,'oss_staging',None)
+    if staging is None:raise OperationError(404,'oss_staging_disabled')
+    try:result=staging.issue(release_id)
+    except OperationError:raise
+    except (ValueError,OSError):raise OperationError(503,'oss_staging_authorization_unavailable') from None
+    return JSONResponse(envelope(owner,{'download':result},permissions),headers={'Cache-Control':'no-store','Pragma':'no-cache','Referrer-Policy':'no-referrer'})

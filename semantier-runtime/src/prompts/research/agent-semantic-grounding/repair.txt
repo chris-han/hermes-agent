@@ -1,0 +1,4 @@
+The research evaluator found this one diagnostic in your initial proposal.
+{diagnostic}
+
+Submit one complete replacement through the same advisory tool. Use the original observed packet for the submitted observation values. Explain the returned advisory result.

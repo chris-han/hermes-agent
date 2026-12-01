@@ -49,6 +49,7 @@ class CandidateAdmissionRoutingService:
         *,
         candidate: ChangeCandidate | ChangeCandidateV2,
         classification: CandidateAdmissionClassificationV1,
+        candidate_service=None,
     ) -> CandidateAdmissionRouteV1:
         candidate_pin = candidate.pin()
         if classification.candidate != candidate_pin:
@@ -59,6 +60,17 @@ class CandidateAdmissionRoutingService:
             raise ValueError("ASSESSMENT_REQUIRED")
         if assessment.disposition != "ACCEPTED_FOR_SUCCESSOR_INPUT":
             raise ValueError("BEHAVIORAL_QUALIFICATION_REQUIRED")
+
+        if classification.disposition in {
+                "PROCEDURAL_SAFE_TO_PROJECT", "SEMANTIC_CHANGE_REQUIRES_ADMISSION"}:
+            from services.change_candidate_service import ChangeCandidateService
+            profile = candidate if isinstance(candidate, ChangeCandidate) else candidate.profile
+            if isinstance(profile, (ChangeCandidate, LearningHypothesisProfileV2)) and profile.target == "WORKFLOW":
+                if candidate_service is None:
+                    raise ValueError("WORKFLOW_COMPARISON_PRODUCER_UNAVAILABLE")
+                if not isinstance(candidate_service, ChangeCandidateService):
+                    raise TypeError("WORKFLOW_CANDIDATE_SERVICE_REQUIRED")
+                candidate_service.require_workflow_qualification(candidate)
 
         if classification.disposition == "PROCEDURAL_SAFE_TO_PROJECT":
             return CandidateAdmissionRouteV1(

@@ -5,9 +5,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
+from contracts.project_graph_evaluation import PROJECT_GRAPH_DEV_VERSION
 from contracts.knowledge_classification import RuntimeContextDTO
 from contracts.ontology_building import ArtifactPinV1
-from contracts.semantic_kernel import ContextGraph, HumanResponsibilityContext, WorkingContext
+from contracts.semantic_kernel import ContextEdge, ContextGraph, HumanResponsibilityContext, WorkingContext
 from services.runtime_context_transition_service import RuntimeAuthorityResolver
 from services.working_context_selection_policy import working_context_selection_policy
 from storage.ontology_build_store import OntologyBuildStore
@@ -22,6 +23,7 @@ class WorkingContextProjectionService:
         build_store: OntologyBuildStore,
         authority_resolver: RuntimeAuthorityResolver,
         runtime_actor_id: str,
+        verify_project_graph=None,
     ) -> None:
         if not isinstance(build_store, OntologyBuildStore):
             raise TypeError("working context projection requires the shared kernel store")
@@ -32,6 +34,7 @@ class WorkingContextProjectionService:
         self._store = build_store
         self._authority = authority_resolver
         self._runtime_actor_id = runtime_actor_id
+        self._verify_project_graph = verify_project_graph
 
     @staticmethod
     def selection_policy() -> ArtifactPinV1:
@@ -58,6 +61,10 @@ class WorkingContextProjectionService:
             raise ValueError("HASH_MISMATCH")
         if context.state != "ADMITTED":
             raise ValueError("ADMITTED_CONTEXT_REQUIRED")
+        if context.formation.formation_policy_version == PROJECT_GRAPH_DEV_VERSION:
+            if self._verify_project_graph is None:
+                raise PermissionError("PROJECT_GRAPH_DEV_SCOPE_REQUIRED")
+            self._verify_project_graph(context)
         return context
 
     def _responsibility(
@@ -126,6 +133,12 @@ class WorkingContextProjectionService:
             edge = edges[edge_id]
             if edge.source_id not in selected_node_set or edge.target_id not in selected_node_set:
                 raise ValueError("SELECTED_EDGE_ENDPOINTS_REQUIRED")
+
+        bound_edges = tuple(edges[edge_id] for edge_id in edge_ids if edges[edge_id].binds_assertion)
+        if bound_edges:
+            projected = {ContextEdge.from_assertion(assertions[item]) for item in assertion_ids}
+            if any(edge not in projected for edge in bound_edges):
+                raise ValueError("SELECTED_EDGE_ASSERTION_REQUIRED")
 
         evidence_by_key = {
             (pin.artifact_kind, pin.artifact_ref, pin.artifact_hash): pin

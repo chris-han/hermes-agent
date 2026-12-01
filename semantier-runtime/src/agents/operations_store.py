@@ -30,6 +30,13 @@ CREATE TABLE IF NOT EXISTS semantier_operations.test_traffic (
 CREATE TABLE IF NOT EXISTS semantier_operations.receipt_counts (
  producer_id text NOT NULL, kind text NOT NULL, count bigint NOT NULL DEFAULT 0,
  last_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(producer_id,kind));
+CREATE TABLE IF NOT EXISTS semantier_operations.shared_metric_packages (
+ package_id uuid PRIMARY KEY,
+ payload_hash text NOT NULL,
+ schema_version text NOT NULL,
+ received_at timestamptz NOT NULL DEFAULT now(),
+ payload jsonb NOT NULL);
+CREATE INDEX IF NOT EXISTS shared_metric_received_at ON semantier_operations.shared_metric_packages(received_at);
 '''
 PRODUCERS = ('landing','invitation','identity','workspace','windows','commerce','entitlement','task')
 
@@ -52,6 +59,7 @@ def migrate(dsn: str, *, app_role='semantier_app'):
         c.execute(sql.SQL('GRANT SELECT ON semantier_operations.test_traffic TO {}').format(sql.Identifier(app_role)))
         c.execute(sql.SQL('GRANT SELECT ON semantier_operations.producers TO {}').format(sql.Identifier(app_role)))
         c.execute(sql.SQL('GRANT SELECT,INSERT,UPDATE ON semantier_operations.receipt_counts TO {}').format(sql.Identifier(app_role)))
+        c.execute(sql.SQL('GRANT SELECT,INSERT ON semantier_operations.shared_metric_packages TO {}').format(sql.Identifier(app_role)))
 
 
 def count_receipt(c, producer, kind):

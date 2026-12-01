@@ -21,6 +21,17 @@ def schedule_admitted_internal_continuation(
     False means no live runner accepted scheduling; the durable row remains
     PENDING and can be retried later.
     """
+    from agents.sessiondb_dev_selector import (
+        development_postgres_sessiondb, scoped_development_sessiondb_configured,
+    )
+    if scoped_development_sessiondb_configured():
+        from agents.hermes_embedded_api import get_embedded_hermes_api_service
+
+        return get_embedded_hermes_api_service().schedule_development_meeting_continuation(
+            state_db_path, continuation_id=continuation_id,
+        )
+    if development_postgres_sessiondb():
+        return False
     store = ContinuationAdmissionStore(state_db_path)
     record = store.get(continuation_id)
     if record is None: raise KeyError(continuation_id)

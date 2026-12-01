@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 from typing import Literal
+from datetime import datetime
+from contracts.ontology_validation import CompiledRulePlanV1, RuntimeSemanticEvaluationBundleV1
+from contracts.validation_contract import SourceValidationCaseV1
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from contracts.evidence_location import EvidenceRef
 from contracts.source_semantic_witness import SemanticExpectation, WitnessSourceBinding, SHA256_PATTERN
@@ -105,4 +108,60 @@ class LawProvisionWitnessManifestV1(_Pinned):
             not e.review_event_ref or not e.review_event_hash for e in self.entries
         ):
             raise ValueError('accepted manifest requires predecessor and exact reviews')
+        return self
+
+
+class ProvisionSemanticCoverageV1(BaseModel):
+    model_config = ConfigDict(extra='forbid', frozen=True)
+    quote: str = Field(min_length=1)
+    state: Literal['COVERED', 'MATERIAL_MISMATCH', 'UNRESOLVED']
+    rationale: str = Field(min_length=1)
+
+
+class LawProvisionSourceLocalQualificationV1(_Pinned):
+    """Reviewed representation evidence only; never a Gate1/certification input."""
+    schema_version: Literal['law_provision_source_local_qualification.v1']
+    claim_scope: Literal['single_provision_source_local_fidelity']
+    establishes_legal_effect: Literal[False]
+    grants_schema_admission: Literal[False]
+    establishes_schema_generalization: Literal[False]
+    grants_rule_activation: Literal[False]
+    grants_marketplace_publication: Literal[False]
+    evidence_kind: Literal['reviewed_source_grounded_authored_probe_not_independent_legal_gold']
+    source_version: str | None
+    source_identity_hash: str = Field(pattern=SHA256_PATTERN)
+    span_hash: str = Field(pattern=SHA256_PATTERN)
+    complete_text_hash: str = Field(pattern=SHA256_PATTERN)
+    witness: ProvisionManifestEntryV1
+    contrasts: tuple[ProvisionManifestEntryV1, ...] = Field(min_length=1)
+    observed_semantics: SemanticExpectation
+    coverage: dict[str, ProvisionSemanticCoverageV1]
+    unresolved_states: dict[str, str]
+    probe_plan: CompiledRulePlanV1
+    cases: tuple[SourceValidationCaseV1, ...] = Field(min_length=1)
+    results: tuple[RuntimeSemanticEvaluationBundleV1, ...] = Field(min_length=1)
+    qualification_owner_hash: str = Field(pattern=SHA256_PATTERN)
+    evaluator_hash: str = Field(pattern=SHA256_PATTERN)
+    contract_hash: str = Field(pattern=SHA256_PATTERN)
+    evaluated_at: datetime
+    outcome: Literal['PASS', 'MATERIAL_MISMATCH', 'UNRESOLVED']
+    material_mismatches: tuple[str, ...]
+    unresolved_coverage: tuple[str, ...]
+
+    @model_validator(mode='after')
+    def local_only(self):
+        from datetime import timedelta
+        from contracts.source_semantic_witness import _require_machine_id
+        if self.evaluated_at.tzinfo is None or self.evaluated_at.utcoffset() != timedelta(0):
+            raise ValueError('qualification requires timezone-aware UTC')
+        for key in (*self.coverage, *self.unresolved_states):
+            _require_machine_id(key, 'source-local semantic dimension')
+        if any(not value.strip() for value in self.unresolved_states.values()):
+            raise ValueError('unresolved states require explicit values')
+        if self.witness.review_event_ref is None or self.witness.review_event_hash is None or any(
+            c.review_event_ref is None or c.review_event_hash is None for c in self.contrasts
+        ):
+            raise ValueError('source-local qualification requires exact reviewed evidence')
+        if len(self.cases) != len(self.results):
+            raise ValueError('source-local vectors/results mismatch')
         return self

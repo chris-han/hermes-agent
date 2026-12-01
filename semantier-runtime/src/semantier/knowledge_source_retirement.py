@@ -29,9 +29,9 @@ a transaction is required (D7).
 from __future__ import annotations
 
 from storage import hosted_postgres as hosted
+from storage.project_continuity_fence import project_fence_enabled, require_project_fence
 
 import json
-from contextlib import contextmanager
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
@@ -118,25 +118,55 @@ class SourceRetirementOrchestrator:
         file_stager: Any | None = None,
         metadata_stage: Callable[[], Any] | None = None,
         artifact_stage: Callable[[], Any] | None = None,
+        authorize: Callable[[str, str], None] | None = None,
+        authorized_scope: tuple[str, str] | None = None,
     ) -> None:
         self._store = extraction_store
         self._file_stager = file_stager
         self._metadata_stage = metadata_stage
         self._artifact_stage = artifact_stage
+        self._authorize = authorize
+        self._authorized_scope = authorized_scope
 
-    @contextmanager
-    def _operation_lock(self):
-        with self._store._lock:
-            if not hosted.is_postgres(self._store._conn):
-                yield
-                return
-            try:
-                hosted.begin_write(self._store._conn)
-                yield
-                self._store._conn.commit()
-            except Exception:
-                self._store._conn.rollback()
-                raise
+    def _authorized_fence_scope(self) -> str | None:
+        if self._authorize is None or not project_fence_enabled():
+            return None
+        require_project_fence()
+        if not self._authorized_scope:
+            raise SourceRetirementOrchestratorError("authorized retirement requires organization scope")
+        return self._authorized_scope[0]
+
+    def _authorize_operation(self, row) -> None:
+        if self._authorize is None:
+            return
+        if row is None or row["retirement_mode"] != "ordinary" or row["inventory_hash"] is not None:
+            raise PermissionError("retirement operation unavailable")
+        stored_scope = row["organization_id"], row["workspace_id"]
+        if (project_fence_enabled() or stored_scope != (None, None)) and stored_scope != self._authorized_scope:
+            raise PermissionError("retirement operation unavailable")
+        self._authorize(row["source_id"], row["actor_id"])
+
+    def _operation(self, operation_id: str):
+        return self._store._conn.execute(
+            hosted.sql_query(
+                "SELECT * FROM source_retirement_operations WHERE operation_id = ?",
+                "SELECT * FROM source_retirement_operations WHERE operation_id = %s",
+            ),
+            (operation_id,),
+        ).fetchone()
+
+    def _require_active_source(self, source_id: str) -> None:
+        row = self._store._conn.execute(
+            "SELECT retirement_state FROM knowledge_builder_sources WHERE source_id = %s",
+            (source_id,),
+        ).fetchone()
+        if row is None or row["retirement_state"] != "active":
+            raise InvalidStateTransition("source is unavailable for new retirement")
+
+    def _operation_lock(self, *, project_fence_scope=None):
+        if project_fence_scope is not None:
+            return self._store._lock.project_fenced(project_fence_scope)
+        return self._store._lock
 
     # ---------------------------------------------------------------- begin
     def begin(
@@ -156,7 +186,20 @@ class SourceRetirementOrchestrator:
         if retirement_mode not in {"ordinary", "governed"}:
             raise ValueError("retirement_mode must be ordinary or governed")
         now = _utc_now()
-        with self._operation_lock():
+        scope = self._authorized_fence_scope()
+        with self._operation_lock(project_fence_scope=scope):
+            if self._authorize is not None:
+                self._authorize(source_id, actor_id)
+            if scope is not None:
+                self._require_active_source(source_id)
+                existing = self._store._conn.execute(
+                    "SELECT 1 FROM source_retirement_operations "
+                    "WHERE source_id = %s AND inventory_hash IS NULL "
+                    "AND state <> 'failed/blocked_authoritative'",
+                    (source_id,),
+                ).fetchone()
+                if existing is not None:
+                    raise InvalidStateTransition("source retirement already exists")
             self._store._conn.execute(
                 hosted.sql_query("INSERT INTO source_retirement_operations ("
                 " operation_id, source_id, actor_id, state, created_at, updated_at,"
@@ -215,13 +258,21 @@ class SourceRetirementOrchestrator:
         metadata_stage = metadata_stage or self._metadata_stage
         artifact_stage = artifact_stage or self._artifact_stage
 
-        with self._operation_lock():
-            row = self._store._conn.execute(
-                hosted.sql_query("SELECT source_id, actor_id, state, staged_path, retirement_mode "
-                "FROM source_retirement_operations "
-                "WHERE operation_id = ?", 'SELECT source_id, actor_id, state, staged_path, retirement_mode FROM source_retirement_operations WHERE operation_id = %s'),
+        project_scope = self._authorized_fence_scope()
+        if project_scope is None and project_fence_enabled():
+            require_project_fence()
+            owner = self._store._conn.execute(
+                hosted.sql_query(
+                    "SELECT source_id FROM source_retirement_operations WHERE operation_id = ?",
+                    "SELECT source_id FROM source_retirement_operations WHERE operation_id = %s"),
                 (operation_id,),
             ).fetchone()
+            if owner is None:
+                raise SourceRetirementOrchestratorError("unknown retirement operation")
+            project_scope = self._source_scope(owner['source_id'])[0]
+        with self._operation_lock(project_fence_scope=project_scope):
+            row = self._operation(operation_id)
+            self._authorize_operation(row)
             if row is None:
                 raise SourceRetirementOrchestratorError(
                     f"unknown operation_id: {operation_id}"
@@ -246,7 +297,11 @@ class SourceRetirementOrchestrator:
             now = _utc_now()
             actor_id = row["actor_id"]
             source_id = row["source_id"]
+            if project_scope is not None and self._source_scope(source_id)[0] != project_scope:
+                raise SourceRetirementOrchestratorError("source organization changed while acquiring project fence")
             staged_path = row["staged_path"]
+            if project_scope is not None and self._authorize is not None and target_state is SourceRetirementState.FILE_STAGED:
+                self._require_active_source(source_id)
 
             try:
                 if target_state is SourceRetirementState.FILE_STAGED:
@@ -266,6 +321,13 @@ class SourceRetirementOrchestrator:
                     # Stage the file. The orchestrator tracks the original path
                     # so restore can put it back on metadata failure.
                     original_path = self._resolve_source_path(source_id)
+                    if project_scope is not None:
+                        # The metadata callback may commit independently.
+                        from storage.project_continuity_fence import acquire_project_fence
+                        if not hosted.in_transaction(self._store._conn):
+                            self._store._conn.execute("BEGIN")
+                        acquire_project_fence(self._store._conn, project_scope)
+                        hosted.begin_write(self._store._conn)
                     scope = self._source_scope(source_id, required=False)
                     representations = (
                         self._store.list_active_source_representations(
@@ -284,11 +346,18 @@ class SourceRetirementOrchestrator:
                         staged_path = file_stager.stage_many(
                             source_id=source_id,
                             original_paths=[original_path, *representation_paths],
+                            operation_id=operation_id,
                         )
                     else:
                         staged_path = file_stager.stage(
                             source_id=source_id,
                             original_path=original_path,
+                        )
+                    if project_scope is not None and self._authorize is not None:
+                        self._store._conn.execute(
+                            "UPDATE knowledge_builder_sources SET retirement_state = 'tombstoned' "
+                            "WHERE source_id = %s",
+                            (source_id,),
                         )
                     self._store._conn.execute(
                         hosted.sql_query("UPDATE source_retirement_operations "
@@ -307,6 +376,7 @@ class SourceRetirementOrchestrator:
                             actor_id=actor_id,
                             organization_id=scope[0],
                             workspace_id=scope[1],
+                            within_transaction=project_scope is not None,
                         )
                 elif target_state is SourceRetirementState.ARTIFACTS_TOMBSTONED:
                     if artifact_stage is None:
@@ -321,6 +391,14 @@ class SourceRetirementOrchestrator:
                         )
                     file_stager.unlink(staged_path=staged_path)
 
+                if project_scope is not None:
+                    # Nested owner stages can commit independently. Reacquire in
+                    # the next transaction before settling this saga state.
+                    from storage.project_continuity_fence import acquire_project_fence
+                    if not hosted.in_transaction(self._store._conn):
+                        self._store._conn.execute("BEGIN")
+                    acquire_project_fence(self._store._conn, project_scope)
+                    hosted.begin_write(self._store._conn)
                 self._store._conn.execute(
                     hosted.sql_query("UPDATE source_retirement_operations SET state = ?, updated_at = ? "
                     "WHERE operation_id = ?", 'UPDATE source_retirement_operations SET state = %s, updated_at = %s WHERE operation_id = %s'),
@@ -411,6 +489,7 @@ class SourceRetirementOrchestrator:
                 self._store._conn.commit()
                 if (
                     target_state is SourceRetirementState.METADATA_TOMBSTONED
+                    and project_scope is None
                     and file_stager is not None
                     and staged_path
                 ):
@@ -449,16 +528,22 @@ class SourceRetirementOrchestrator:
             SourceRetirementState.ARTIFACTS_TOMBSTONED,
             SourceRetirementState.COMPLETED,
         ]
-        current = self._current_state(operation_id)
-        if current in _TERMINAL:
-            return current
-        if current is SourceRetirementState.FAILED_RETRYABLE:
-            with self._operation_lock():
-                row = self._store._conn.execute(
-                    hosted.sql_query("SELECT failure_stage FROM source_retirement_operations "
-                    "WHERE operation_id = ?", 'SELECT failure_stage FROM source_retirement_operations WHERE operation_id = %s'),
-                    (operation_id,),
-                ).fetchone()
+        scope = self._authorized_fence_scope()
+        if self._authorize is not None:
+            self._authorize_operation(self._operation(operation_id))
+        with self._operation_lock(project_fence_scope=scope):
+            row = self._operation(operation_id)
+            self._authorize_operation(row)
+            if row is None:
+                raise SourceRetirementOrchestratorError("unknown retirement operation")
+            current = SourceRetirementState(row["state"])
+            if current in _TERMINAL:
+                return current
+            if current is SourceRetirementState.FAILED_RETRYABLE:
+                if project_fence_enabled() and scope is None:
+                    raise SourceRetirementOrchestratorError(
+                        "protected retirement reopen requires fresh owner authorization"
+                    )
                 try:
                     reopened = SourceRetirementState(str(row["failure_stage"]))
                 except (TypeError, ValueError) as exc:
@@ -480,8 +565,9 @@ class SourceRetirementOrchestrator:
                     "WHERE operation_id = ?", 'UPDATE source_retirement_operations SET state = %s, failure_reason = NULL, failure_stage = NULL, updated_at = %s WHERE operation_id = %s'),
                     (reopened.value, _utc_now(), operation_id),
                 )
-                self._store._conn.commit()
-            current = reopened
+                if not hosted.is_postgres(self._store._conn):
+                    self._store._conn.commit()
+                current = reopened
         for stage in forward_chain:
             if _is_at_or_past(current, stage):
                 continue
@@ -492,6 +578,8 @@ class SourceRetirementOrchestrator:
                 metadata_stage=metadata_stage,
                 artifact_stage=artifact_stage,
             )
+            if current in _TERMINAL or current is SourceRetirementState.FAILED_RETRYABLE:
+                break
         return current
 
     # ------------------------------------------------------------- helpers

@@ -12,16 +12,8 @@ from agents.meeting_workflow_installation import assess as assess_meeting_instal
 from agents.webapi.deps import require_authenticated_context
 from contracts.evidence_location import EvidenceSelector
 from contracts.ontology_building import ArtifactPinV1
-from contracts.semantic_kernel import (
-    ChangeAssessment,
-    ChangeDelta,
-    ChangeObservation,
-    ComparisonExpectation,
-    EvaluationBasis,
-    Evidence,
-    ProtectedInput,
-    WorkflowEditOrigin,
-)
+from contracts.workflow_execution import WorkflowNativeTrial
+from contracts.semantic_kernel import Evidence
 from eos.artifact_hashing import content_hash
 from services.change_candidate_service import ChangeCandidateError, ChangeCandidateService
 from storage.ontology_build_store import OntologyBuildStore, ontology_build_store_path
@@ -44,10 +36,13 @@ class WorkflowLearningCandidateRequest(BaseModel):
     successor_workflow_hash: str = Field(pattern=_SHA256)
     feedback_ref: str = Field(min_length=1)
     feedback_hash: str = Field(pattern=_SHA256)
-    simulation_ref: str = Field(min_length=1)
-    simulation_hash: str = Field(pattern=_SHA256)
-    comparison_ref: str = Field(min_length=1)
-    comparison_hash: str = Field(pattern=_SHA256)
+    simulation_ref: str = ""
+    simulation_hash: str | None = Field(default=None, pattern=_SHA256)
+    comparison_ref: str = ""
+    comparison_hash: str | None = Field(default=None, pattern=_SHA256)
+    trial: WorkflowNativeTrial | None = None
+    task_ref: str | None = None
+    run_ref: str | None = None
     matched_case_ref: str = Field(min_length=1)
     holdout_case_ref: str = Field(min_length=1)
     recorded_at: datetime
@@ -61,18 +56,15 @@ class WorkflowLearningCandidateRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_bounded_workflow_trial(self):
+        if self.trial is not None and any((self.simulation_ref, self.simulation_hash,
+                self.comparison_ref, self.comparison_hash, self.task_ref, self.run_ref)):
+            raise ValueError("NATIVE_TRIAL_AND_RECEIPTS_MUTUALLY_EXCLUSIVE")
         if self.source_workflow_hash == self.successor_workflow_hash:
             raise ValueError("WORKFLOW_SUCCESSOR_MUST_DIFFER")
         if self.matched_case_ref == self.holdout_case_ref:
             raise ValueError("MATCHED_HOLDOUT_OVERLAP")
         if self.provider_calls != 0 or self.external_effects != 0:
             raise ValueError("SIMULATION_SIDE_EFFECT_BOUNDARY_VIOLATION")
-        if not (
-            self.matched_improved
-            and self.independent_holdout_stable
-            and self.unknown_preserved
-        ):
-            raise ValueError("WORKFLOW_COMPARISON_NOT_ADMISSIBLE")
         if self.recorded_at.tzinfo is None or self.recorded_at.utcoffset() is None:
             raise ValueError("RECORDED_AT_MUST_BE_TIMEZONE_AWARE")
         return self
@@ -85,7 +77,12 @@ class WorkflowLearningCandidateResponse(BaseModel):
     observation: ArtifactPinV1
     assessment: ArtifactPinV1
     successor_input: ArtifactPinV1
-    disposition: Literal["ACCEPTED_FOR_SUCCESSOR_INPUT"]
+    disposition: Literal["ACCEPTED_FOR_SUCCESSOR_INPUT", "NOT_YET_ADMISSIBLE"]
+    qualification: Literal["QUALIFIED", "NOT_QUALIFIED"]
+    qualification_reasons: tuple[str, ...]
+    receipts: dict[str, ArtifactPinV1] | None = None
+    task_ref: str | None = None
+    run_ref: str | None = None
 
 
 class WorkflowLearningCandidateVerifyRequest(BaseModel):
@@ -98,15 +95,6 @@ class WorkflowLearningCandidateVerifyResponse(BaseModel):
     assessment: ArtifactPinV1
     successor_input: ArtifactPinV1
     disposition: Literal["ACCEPTED_FOR_SUCCESSOR_INPUT"]
-
-
-def _derived_pin(kind: str, ref_prefix: str, value: object) -> ArtifactPinV1:
-    digest = content_hash(value)
-    return ArtifactPinV1(
-        artifact_kind=kind,
-        artifact_ref=f"{ref_prefix}:{digest}",
-        artifact_hash=f"sha256:{digest}",
-    )
 
 
 def _evidence(
@@ -159,171 +147,18 @@ def post_workflow_learning_candidate(
 
     store = OntologyBuildStore(ontology_build_store_path(ctx.workspace_root))
     try:
-        feedback = _evidence(
-            organization_id=ctx.organization_id,
-            workspace_id=ctx.workspace_id,
-            source_ref=payload.feedback_ref,
-            source_hash=payload.feedback_hash,
-            role="workflow_edit_feedback",
-            recorded_at=payload.recorded_at,
-        )
-        simulation = _evidence(
-            organization_id=ctx.organization_id,
-            workspace_id=ctx.workspace_id,
-            source_ref=payload.simulation_ref,
-            source_hash=payload.simulation_hash,
-            role="workflow_simulation_receipt",
-            recorded_at=payload.recorded_at,
-        )
-        comparison = _evidence(
-            organization_id=ctx.organization_id,
-            workspace_id=ctx.workspace_id,
-            source_ref=payload.comparison_ref,
-            source_hash=payload.comparison_hash,
-            role="workflow_behavior_comparison",
-            recorded_at=payload.recorded_at,
-        )
-        for item in (feedback, simulation, comparison):
-            store.put(item)
-
-        source = ArtifactPinV1(
-            artifact_kind="workflow_definition",
-            artifact_ref=payload.source_workflow_ref,
-            artifact_hash=payload.source_workflow_hash,
-        )
-        successor = ArtifactPinV1(
-            artifact_kind="workflow_definition",
-            artifact_ref=payload.successor_workflow_ref,
-            artifact_hash=payload.successor_workflow_hash,
-        )
-        matched_case = _derived_pin(
-            "case",
-            "workflow-case",
-            {"workflow_id": payload.workflow_id, "case": payload.matched_case_ref},
-        )
-        holdout_case = _derived_pin(
-            "case",
-            "workflow-case",
-            {"workflow_id": payload.workflow_id, "case": payload.holdout_case_ref},
-        )
-        matched_execution = _derived_pin(
-            "execution_attempt",
-            "workflow-simulation-attempt",
-            {"simulation": payload.simulation_hash, "case": payload.matched_case_ref},
-        )
-        holdout_execution = _derived_pin(
-            "execution_attempt",
-            "workflow-simulation-attempt",
-            {"simulation": payload.simulation_hash, "case": payload.holdout_case_ref},
-        )
-        evaluator = _derived_pin(
-            "evaluator",
-            "workflow-evaluator",
-            {"protocol": "paired-workflow-simulation.v1"},
-        )
-        suite = _derived_pin(
-            "obligation_suite",
-            "workflow-obligation-suite",
-            {"matched": payload.matched_case_ref, "holdout": payload.holdout_case_ref},
-        )
-        policy = _derived_pin(
-            "comparison_policy",
-            "workflow-comparison-policy",
-            {
-                "policy": "matched-improves-holdout-stable-unknown-preserved.v1",
-                "provider_calls": 0,
-                "external_effects": 0,
-            },
-        )
-        basis = EvaluationBasis(
-            evaluator=evaluator,
-            obligation_suite=suite,
-            comparison_policy=policy,
-            protected_inputs=(
-                ProtectedInput(slot_id="source_workflow", artifact=source),
-                ProtectedInput(slot_id="workflow_feedback", artifact=feedback.pin()),
-                ProtectedInput(slot_id="paired_simulation", artifact=simulation.pin()),
-            ),
-            runtime_pins=(),
-            provider_pins=(),
-            config_pins=(),
-            candidate_delta_bounds="workflow topology only; semantic factors, Tender context, authority/policy basis, and Skill selection frozen",
-            comparison_expectation=ComparisonExpectation(
-                matched_baseline_result="MISSING_AUTHORITY_RESOLUTION",
-                matched_successor_result="AUTHORITY_RESOLUTION_PRESENT",
-                holdout_policy="UNCHANGED",
-            ),
-        )
-        service = ChangeCandidateService(store=store)
-        proposal = service.propose(
-            organization_id=ctx.organization_id,
-            workspace_id=ctx.workspace_id,
-            origin=WorkflowEditOrigin(
-                workflow=source,
-                evidence=(feedback.pin(), simulation.pin(), comparison.pin()),
-            ),
-            failure_class="STRUCTURE",
-            target="WORKFLOW",
-            hypothesis="The bounded workflow topology correction improves the matched Tender case while preserving the independent holdout and structural UNKNOWN behavior.",
-            evaluation_basis=basis,
-            delta=ChangeDelta(
-                description="Adopt the simulated Tender workflow topology correction only.",
-                claims_semantic_graph_change=False,
-                basis_refs=(feedback.pin(), simulation.pin(), comparison.pin(), source),
-                structural_diff=_derived_pin(
-                    "workflow_diff",
-                    "workflow-diff",
-                    {
-                        "source": payload.source_workflow_hash,
-                        "successor": payload.successor_workflow_hash,
-                    },
-                ),
-            ),
-            matched_cases=(matched_case,),
-            independent_holdout_cases=(holdout_case,),
-            recorded_at=payload.recorded_at,
-        )
-        observation = service.record_observations(
-            proposal=proposal.pin(),
-            observations=(
-                ChangeObservation(
-                    case=matched_case,
-                    execution_attempt=matched_execution,
-                    status="COMPLETE",
-                    metric_refs=(comparison.pin(),),
-                    diagnostics=(),
-                ),
-                ChangeObservation(
-                    case=holdout_case,
-                    execution_attempt=holdout_execution,
-                    status="COMPLETE",
-                    metric_refs=(comparison.pin(),),
-                    diagnostics=(),
-                ),
-            ),
-            recorded_at=payload.recorded_at,
-        )
-        assessment = service.assess(
-            observation_revision=observation.pin(),
-            assessment=ChangeAssessment(
-                trial_validity="VALID",
-                verdict="BETTER",
-                metric_refs=(comparison.pin(),),
-                disposition="ACCEPTED_FOR_SUCCESSOR_INPUT",
-                reason_code="MATCHED_IMPROVED_INDEPENDENT_HOLDOUT_STABLE_UNKNOWN_PRESERVED",
-            ),
-            successor_inputs=(successor,),
-            recorded_at=payload.recorded_at,
-        )
-        return WorkflowLearningCandidateResponse(
-            attribution="local_procedure",
-            candidate_owner="skill_workflow",
-            proposal=proposal.pin(),
-            observation=observation.pin(),
-            assessment=assessment.pin(),
-            successor_input=successor,
-            disposition="ACCEPTED_FOR_SUCCESSOR_INPUT",
-        )
+        claim = payload.model_dump(mode="json")
+        evidence = tuple(_evidence(organization_id=ctx.organization_id, workspace_id=ctx.workspace_id,
+            source_ref=ref or "workflow-claim:" + role + "-not-supplied",
+            source_hash=digest or "sha256:" + content_hash({"ref": ref, "hash": digest}),
+            role=role, recorded_at=payload.recorded_at) for ref, digest, role in (
+                (payload.feedback_ref, payload.feedback_hash, "workflow_edit_feedback"),
+                (payload.simulation_ref, payload.simulation_hash, "workflow_simulation_claim"),
+                (payload.comparison_ref, payload.comparison_hash, "workflow_comparison_claim")))
+        result = ChangeCandidateService(store=store).record_workflow_learning(
+            organization_id=ctx.organization_id, workspace_id=ctx.workspace_id,
+            actor_ref=ctx.user_id, claim=claim, evidence=evidence)
+        return WorkflowLearningCandidateResponse(attribution="local_procedure", candidate_owner="skill_workflow", **result)
     except ChangeCandidateError as exc:
         raise HTTPException(status_code=409, detail=exc.code) from exc
     finally:
@@ -363,6 +198,7 @@ def post_workflow_learning_candidate_verify(
             or candidate.successor_inputs != (payload.successor_input,)
         ):
             raise HTTPException(status_code=409, detail="WORKFLOW_CANDIDATE_NOT_ADMISSIBLE")
+        service.require_workflow_qualification(candidate)
         return WorkflowLearningCandidateVerifyResponse(
             verified=True,
             assessment=candidate.pin(),
@@ -370,7 +206,9 @@ def post_workflow_learning_candidate_verify(
             disposition="ACCEPTED_FOR_SUCCESSOR_INPUT",
         )
     except ChangeCandidateError as exc:
-        raise HTTPException(status_code=404, detail=exc.code) from exc
+        raise HTTPException(status_code=409 if exc.code.startswith("WORKFLOW_") else 404, detail=exc.code) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="WORKFLOW_PRODUCER_EVIDENCE_UNQUALIFIED") from exc
     finally:
         store.close()
 

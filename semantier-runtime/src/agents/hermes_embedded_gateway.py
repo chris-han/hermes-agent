@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import json
 import logging
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -148,7 +147,15 @@ def _patch_gateway_runner_governed_context(gateway_runner_cls: type[Any]) -> Non
             notes = self._consume_pending_turn_sidecar_notes(session_key)
             self._set_pending_turn_sidecar_notes(session_key, [*notes, note])
         try:
-            return await run(self, message, context_prompt, history, source, session_id, **kwargs)
+            from agents.wingman_delegation import native_execution_scope, run_scoped_wingman_continuation
+            scope = await native_execution_scope(self, source, session_id, session_key)
+            with scope:
+                continuation = await run_scoped_wingman_continuation(
+                    self, message, history, source, session_id, session_key,
+                )
+                if continuation is not None:
+                    return continuation
+                return await run(self, message, context_prompt, history, source, session_id, **kwargs)
         finally:
             # Cancellation before the worker consumes the sidecar must not carry
             # this turn's context into a later turn or recovery attempt.
@@ -157,6 +164,16 @@ def _patch_gateway_runner_governed_context(gateway_runner_cls: type[Any]) -> Non
                 self._set_pending_turn_sidecar_notes(
                     session_key, [item for item in remaining if item != note],
                 )
+
+    handle = getattr(gateway_runner_cls, '_handle_message', None)
+    if callable(handle):
+        async def _handle(self, event):
+            from agents.wingman_delegation import native_execution_scope
+            scope = await native_execution_scope(self, event.source,
+                event.metadata.get('gateway_session_id'), event.metadata.get('gateway_session_key'))
+            with scope:
+                return await handle(self, event)
+        gateway_runner_cls._handle_message = _handle
 
     gateway_runner_cls._run_agent_inner = _run
     gateway_runner_cls._semantier_governed_context_patched = True
@@ -272,6 +289,10 @@ class _RunnerRuntime:
     runner: Any
     watch_task: asyncio.Task[None] | None
     runtime_key: str | None = None
+    native_control: Any | None = None
+    native_owned: bool = False
+    host_context: Any | None = None
+    native_cleanup_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 class _ScopedWeixinAdapterProxy:
@@ -282,6 +303,7 @@ class _ScopedWeixinAdapterProxy:
         self._service = service
         self._runtime_session_state = "active"
         self._pending_messages: dict[str, Any] = {}
+        self._message_handler = None
 
     @property
     def name(self) -> str:
@@ -290,6 +312,10 @@ class _ScopedWeixinAdapterProxy:
     @property
     def is_connected(self) -> bool:
         return self._service.has_active_weixin_adapter()
+
+    def set_message_handler(self, handler) -> None:
+        """Honor native drain; ingress remains owned by scoped adapters."""
+        self._message_handler = handler
 
     async def cancel_background_tasks(self) -> None:
         """Satisfy the runner adapter shutdown contract.
@@ -415,6 +441,9 @@ class EmbeddedHermesGatewayService:
     async def ensure_started(self) -> EmbeddedGatewayStatus:
         if not self.is_enabled():
             return EmbeddedGatewayStatus(running=False, enabled_platforms=())
+        from agents.sessiondb_dev_selector import development_postgres_sessiondb
+        if development_postgres_sessiondb():
+            raise RuntimeError("cloud_sessiondb_isolation_unqualified")
         if self._shared_runtime is not None or self._weixin_adapters:
             return self._status_from_runtimes()
 
@@ -438,7 +467,8 @@ class EmbeddedHermesGatewayService:
             from agents.hermes_boundary_provider import SemantierExecutionBoundaryProvider
             from gateway.config import Platform, load_gateway_config
             from gateway.execution_boundary import replace_execution_boundary_provider
-            from gateway.run import GatewayRunner
+            from agents.hermes_embedded_api import _embedded_gateway_runtime
+            GatewayRunner = _embedded_gateway_runtime().GatewayRunner
             from agents.hermes_business_adapter import register_core_work_receipt_tool
 
             register_core_work_receipt_tool()
@@ -484,6 +514,50 @@ class EmbeddedHermesGatewayService:
             await self._stop_weixin_adapter(adapter)
         if runtime is not None:
             await self._stop_runner_runtime(runtime)
+
+    async def ensure_wingman_authority(self, context):
+        """Serve the current owner's existing native profile in this Runtime host."""
+        from hermes_state_backend import postgres_enabled
+        if postgres_enabled():
+            # Wingman still opens and caches its own native profile store. The
+            # workspace request credential does not qualify that source.
+            raise RuntimeError("cloud_sessiondb_isolation_unqualified")
+        from agents.wingman_profile_lifecycle import materialize_wingman_profile
+        from agents.wingman_profile_scope import _require_current_profile_owner, authorize_wingman_author
+        from gateway.run_runtime import reserve_profile_home, release_profile_home, serve_profile_runtime, unserve_profile_runtime
+        from gateway.runtime_ownership import process_ownership
+
+        await asyncio.to_thread(_require_current_profile_owner, context)
+        if self._shared_runtime is None:
+            await self.ensure_started()
+        if self._shared_runtime is None or not self._shared_runtime.native_owned:
+            raise RuntimeError("embedded native gateway authority unavailable")
+        scope = await asyncio.to_thread(materialize_wingman_profile, context)
+        async with self._lock:
+            runtime = self._shared_runtime
+            if runtime is None or not runtime.native_owned or runtime.runner.session_runtime_descriptor.get("state") != "ready":
+                raise RuntimeError("embedded native gateway authority unavailable")
+            await asyncio.to_thread(authorize_wingman_author, context, scope.bot_id)
+            registry = runtime.runner.session_authorities
+            existing = registry.for_home(scope.profile_home)
+            if existing is not None:
+                if getattr(existing, "retiring", False):
+                    raise RuntimeError("Wingman authority is retiring")
+                return existing
+            already_owned = process_ownership.owns(scope.profile_home)
+            try:
+                reserve_profile_home(runtime.runner, scope.profile_home.name, scope.profile_home)
+                authority = await serve_profile_runtime(runtime.runner, scope.profile_home.name, scope.profile_home)
+                await asyncio.to_thread(authorize_wingman_author, context, scope.bot_id)
+                return authority
+            except BaseException:
+                if registry.for_home(scope.profile_home) is not None:
+                    retired = await asyncio.shield(unserve_profile_runtime(runtime.runner, scope.profile_home))
+                else:
+                    retired = True
+                if retired and not already_owned:
+                    release_profile_home(runtime.runner, scope.profile_home)
+                raise
 
     def _status_from_runtimes(self) -> EmbeddedGatewayStatus:
         enabled_platforms: set[str] = set()
@@ -632,10 +706,21 @@ class EmbeddedHermesGatewayService:
 
     async def _watch_runner_shutdown(self, runtime: _RunnerRuntime) -> None:
         try:
-            await runtime.runner.wait_for_shutdown()
+            if runtime.native_owned:
+                from gateway.run_runtime import wait_gateway_runtime
+                with _contextual_platform_hermes_home(str(_shared_runtime_root())):
+                    try:
+                        await wait_gateway_runtime(runtime.runner)
+                    finally:
+                        await runtime.runner.stop()
+            else:
+                await runtime.runner.wait_for_shutdown()
         except asyncio.CancelledError:
             raise
+        except Exception:
+            logger.exception("embedded native gateway listener stopped unexpectedly")
         finally:
+            await asyncio.shield(self._close_native_host(runtime))
             if runtime.runtime_key is None and self._shared_runtime is runtime:
                 self._shared_runtime = None
 
@@ -729,23 +814,83 @@ class EmbeddedHermesGatewayService:
         hermes_home: str | None = None,
     ) -> _RunnerRuntime:
         shared_home = str(_shared_runtime_root())
-        with _temporary_platform_hermes_home(shared_home):
-            runner = GatewayRunner(config)
-        runner._semantier_embedded_boundary_required = True
-        if hermes_home:
-            with _temporary_hermes_home(hermes_home):
-                success = await runner.start()
+        from hermes_state_backend import postgres_enabled
+        native = runtime_key is None and hermes_home is None and postgres_enabled()
+        if native:
+            # This embedded host serves tenant Profiles. Explicit config skips
+            # Hermes' standalone default-mode resolver, so select its native
+            # multiplex isolation before constructing the runner.
+            config.multiplex_profiles = True
+            with _contextual_platform_hermes_home(shared_home):
+                runner = GatewayRunner(config)
         else:
             with _temporary_platform_hermes_home(shared_home):
-                success = await runner.start()
-        if not success:
-            raise RuntimeError("failed to start embedded Hermes gateway")
-
+                runner = GatewayRunner(config)
+        runner._semantier_embedded_boundary_required = True
         runtime = _RunnerRuntime(
             runner=runner,
             watch_task=None,
             runtime_key=runtime_key,
         )
+        try:
+            if native:
+                from contextvars import copy_context
+                from gateway.execution_boundary import current_execution_boundary
+                if current_execution_boundary() is not None:
+                    raise PermissionError("native host bootstrap requires the application owner")
+                with _contextual_platform_hermes_home(shared_home):
+                    runtime.host_context = copy_context()
+                from gateway.run_bootstrap import _start_gateway_start_control_socket
+                from gateway.run_runtime import initialize_gateway_runtime, start_gateway_runtime_api, publish_gateway_runtime_ready
+                from gateway.runtime_ownership import process_ownership
+                with _contextual_platform_hermes_home(shared_home):
+                    from hermes_state_backend import resolve_postgres_scope
+                    launch_scope = resolve_postgres_scope(shared_home)
+                    if (launch_scope.tenant_id, launch_scope.workspace_id) != ("semantier-platform", "platform-assets"):
+                        raise PermissionError("native gateway launch must use the platform-assets scope")
+                    if process_ownership.homes:
+                        raise RuntimeError("native gateway ownership already held in this process")
+                    process_ownership.reserve([Path(shared_home)])
+                    runtime.native_owned = True
+                    await initialize_gateway_runtime(runner)
+                    runtime.native_control = await _start_gateway_start_control_socket(runner, home=Path(shared_home))
+                    if runtime.native_control is None:
+                        raise RuntimeError("native gateway control listener unavailable")
+                    await start_gateway_runtime_api(runner)
+                    from contextlib import contextmanager
+                    from agents.hermes_boundary_provider import native_inventory_boundary
+                    from gateway.session_host_runtime import bind_host_runtime
+                    inventory_source = object()
+                    @contextmanager
+                    def inventory_scope():
+                        with bind_host_runtime(runner, inventory_source, 'platform_inventory', '', {},
+                                boundary=native_inventory_boundary(runner)):
+                            yield
+                    runner._host_inventory_scope = inventory_scope
+                    success = await runner.start()
+                    if not success:
+                        raise RuntimeError("failed to start embedded Hermes gateway")
+                    publish_gateway_runtime_ready(runner)
+            elif hermes_home:
+                with _temporary_hermes_home(hermes_home):
+                    success = await runner.start()
+            else:
+                with _temporary_platform_hermes_home(shared_home):
+                    success = await runner.start()
+            if not success:
+                raise RuntimeError("failed to start embedded Hermes gateway")
+        except BaseException:
+            try:
+                if runtime.native_owned:
+                    with _contextual_platform_hermes_home(shared_home):
+                        await runner.stop()
+                else:
+                    await runner.stop()
+            except Exception:
+                logger.exception("embedded gateway startup cleanup failed")
+            finally:
+                await asyncio.shield(self._close_native_host(runtime))
+            raise
         self._bind_delivery_router(runner)
         runtime.watch_task = asyncio.create_task(self._watch_runner_shutdown(runtime))
         return runtime
@@ -780,8 +925,13 @@ class EmbeddedHermesGatewayService:
 
     async def _stop_runner_runtime(self, runtime: _RunnerRuntime) -> None:
         try:
-            await runtime.runner.stop()
-            await runtime.runner.wait_for_shutdown()
+            if runtime.native_owned:
+                with _contextual_platform_hermes_home(str(_shared_runtime_root())):
+                    await runtime.runner.stop()
+                    await runtime.runner.wait_for_shutdown()
+            else:
+                await runtime.runner.stop()
+                await runtime.runner.wait_for_shutdown()
         finally:
             if runtime.watch_task is not None and not runtime.watch_task.done():
                 runtime.watch_task.cancel()
@@ -789,6 +939,28 @@ class EmbeddedHermesGatewayService:
                     await runtime.watch_task
                 except asyncio.CancelledError:
                     pass
+            await self._close_native_host(runtime)
+
+    async def _close_native_host(self, runtime: _RunnerRuntime) -> None:
+        async with runtime.native_cleanup_lock:
+            if runtime.native_control is not None:
+                await runtime.native_control.stop()
+                runtime.native_control = None
+            if runtime.native_owned:
+                from gateway.runtime_ownership import process_ownership
+                from gateway.run_runtime import _authorities, _authority_tasks, managed_turn_count
+                stop_task = getattr(runtime.runner, "_stop_task", None)
+                stop_failed = (stop_task is not None and stop_task.done()
+                               and (stop_task.cancelled() or stop_task.exception() is not None))
+                if (stop_failed or managed_turn_count(runtime.runner) or getattr(runtime.runner, "_running_agents", {})
+                        or any(not task.done() for authority in _authorities(runtime.runner)
+                               for task in _authority_tasks(authority))):
+                    logger.error("native gateway still has live work; retaining profile ownership")
+                    return
+                process_ownership.close()
+                runtime.native_owned = bool(process_ownership.homes)
+                if runtime.native_owned:
+                    logger.error("native gateway writers still hold profile ownership after shutdown")
 
     async def _ensure_saved_weixin_adapters_started(self, *, runtime_root: Path) -> None:
         for hermes_home, account in _discover_saved_weixin_accounts(runtime_root):
@@ -1140,6 +1312,24 @@ class _temporary_platform_hermes_home:
             os.environ["HERMES_HOME"] = self._previous_home or ""
         else:
             os.environ.pop("HERMES_HOME", None)
+        return False
+
+
+class _contextual_platform_hermes_home:
+    """Scope an asynchronous host bootstrap without mutating process environment."""
+
+    def __init__(self, home: str):
+        self.home = Path(home)
+        self.tokens = []
+
+    def __enter__(self):
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        self.tokens = [(reset_hermes_home_override, set_hermes_home_override(self.home))]
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        for reset, token in reversed(self.tokens):
+            reset(token)
         return False
 
 

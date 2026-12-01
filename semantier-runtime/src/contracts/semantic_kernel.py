@@ -461,6 +461,22 @@ class ContextEdge(_Contract):
     target_id: str = Field(min_length=1)
     relation_type: str = Field(min_length=1)
 
+    @classmethod
+    def from_assertion(cls, assertion: ContextAssertion) -> ContextEdge:
+        """Project an exact evidenced assertion without assigning new semantics."""
+        assertion = ContextAssertion.model_validate(assertion.model_dump(mode="json"))
+        digest = content_hash(assertion.model_dump(mode="json"))
+        return cls(
+            edge_id=f"assertion-edge:v1:{digest}",
+            source_id=assertion.subject_ref,
+            target_id=assertion.object_ref,
+            relation_type=assertion.predicate,
+        )
+
+    @property
+    def binds_assertion(self) -> bool:
+        return self.edge_id.startswith("assertion-edge:v1:")
+
 
 class ContextAssertion(_Contract):
     assertion_id: str = Field(min_length=1)
@@ -597,6 +613,11 @@ class ContextGraph(_ContentAddressed):
         assertion_ids = tuple(item.assertion_id for item in self.assertions)
         if len(assertion_ids) != len(set(assertion_ids)):
             raise ValueError("ContextGraph assertion ids must be unique")
+        bound_edges = tuple(edge for edge in self.edges if edge.binds_assertion)
+        if bound_edges:
+            projected = {ContextEdge.from_assertion(item) for item in self.assertions}
+            if any(edge not in projected for edge in bound_edges):
+                raise ValueError("CONTEXT_EDGE_ASSERTION_BINDING_MISMATCH")
         if self.formation.predecessor_context != self.predecessor:
             raise ValueError("formation predecessor must equal ContextGraph predecessor")
         return self

@@ -12,11 +12,15 @@ from typing import Any, Iterable
 from contracts.canonical_source_ir import CanonicalSourceDocument
 from contracts.canonical_source_ir import content_hash as canonical_ir_content_hash
 from contracts.evidence_location import SourceIdentity
+from contracts.evidence_location import EvidenceRef
+from storage.knowledge_builder_store import SOURCE_VERSION_IR_PREFIX
 from contracts.graph_intent_brief import (
     AlternativeConsidered,
     AuthorityBoundary,
     CompetencyQuestion,
     GraphIntentBrief,
+    AUTHORED_PROPOSAL_SCHEMA,
+    validate_authored_proposal_evidence,
     GraphIntentSourceBinding,
     HardNegativeQuestion,
     IntentTypeDescription,
@@ -233,6 +237,10 @@ class GraphIntentDiscoveryService:
         expected_prompt_asset_hash: str | None = None,
         expected_config_hash: str | None = None,
         attempt_ref: str | None = None,
+        predecessor_graph_intent_ref: str | None = None,
+        predecessor_graph_intent_hash: str | None = None,
+        source_publication_receipt_ref: str | None = None,
+        source_evidence_ref: EvidenceRef | None = None,
     ) -> GraphIntentBrief:
         if attempt_ref is not None:
             self._machine_id(attempt_ref, "attempt_ref")
@@ -256,8 +264,22 @@ class GraphIntentDiscoveryService:
             canonical_source_ir_ref=canonical_source_ir_ref,
             canonical_source_ir_hash=canonical_source_ir_hash,
         )
+        if canonical_source_ir_ref.startswith(SOURCE_VERSION_IR_PREFIX):
+            if not predecessor_graph_intent_ref or not predecessor_graph_intent_hash:
+                raise ValueError("Source version GraphIntent requires exact S1 predecessor pins")
+            predecessor = self.intent_store.get(
+                predecessor_graph_intent_ref, graph_intent_hash=predecessor_graph_intent_hash,
+            )
+            if (
+                not predecessor.compiler_eligible
+                or predecessor.source_binding.lineage_id != lineage_id
+                or predecessor.source_binding.source_identity_ref != source_identity.supersedes_source_identity_ref
+            ):
+                raise ValueError("Source version GraphIntent predecessor is ineligible")
         canonical = self.intent_store.verify_source_binding(
-            binding, source_identity=source_identity
+            binding, source_identity=source_identity,
+            source_publication_receipt_ref=source_publication_receipt_ref,
+            evidence_ref=source_evidence_ref,
         )
         blocks = _proposal_evidence_blocks(canonical)
         if not blocks:
@@ -511,7 +533,7 @@ class GraphIntentDiscoveryService:
                 "decision_evidence_refs": [evidence_ref],
                 "fallback_reason": fallback_reason,
             },
-            "predecessor_graph_intent_ref": None,
+            "predecessor_graph_intent_ref": predecessor_graph_intent_ref,
             "successor_graph_intent_refs": [],
         }
         self._reject_foreign_vocabulary(content, active_catalog=catalog)
@@ -522,10 +544,30 @@ class GraphIntentDiscoveryService:
         ) as transaction:
             for target, encoded, error in pending_artifacts:
                 transaction.require_no_conflict(target, encoded, error)
-            stored = self.intent_store.create(brief, source_identity=source_identity)
+            stored = self.intent_store.create(
+                brief, source_identity=source_identity,
+                source_publication_receipt_ref=source_publication_receipt_ref,
+                evidence_ref=source_evidence_ref,
+            )
             for target, encoded, error in pending_artifacts:
                 self._publish_artifact(target, encoded, error)
         return stored
+
+    def publish_authored_proposal(
+        self, graph_intent_ref: str, *, profile_id: str, source_identity: SourceIdentity,
+        author_ref: str, reviewer_ref: str, rationale: str,
+        source_spans: list[dict[str, Any]],
+    ) -> GraphIntentBrief:
+        """Pin the intended profile without claiming vocabulary admission."""
+        profile = self.profile_registry.resolve(profile_id)
+        self.profile_registry.graph_intent_catalog(profile_id,
+            expected_profile_hash=profile.content_hash,
+            expected_catalog_hash=profile.graph_intent_catalog_hash)
+        return self.intent_store.publish_authored_proposal(graph_intent_ref,
+            source_identity=source_identity, author_ref=author_ref, reviewer_ref=reviewer_ref,
+            rationale=rationale, source_spans=source_spans, profile_pin=dict(
+                profile_id=profile_id, profile_hash=profile.content_hash,
+                catalog_hash=profile.graph_intent_catalog_hash))
 
     def replay(
         self, graph_intent_ref: str, *, graph_intent_hash: str | None = None
@@ -570,6 +612,19 @@ class GraphIntentDiscoveryService:
         ):
             raise ValueError("graph intent proposal source pins mismatch")
         canonical = self._load_bound_canonical_source_ir(brief)
+        if payload.get('schema_version') == AUTHORED_PROPOSAL_SCHEMA:
+            self.profile_registry.graph_intent_catalog(payload['profile_id'],
+                expected_profile_hash=payload['profile_hash'], expected_catalog_hash=payload['catalog_hash'])
+            identity = self.intent_store.source_registry.get_source_identity(
+                source_identity_ref=brief.source_binding.source_identity_ref,
+                organization_id=brief.source_binding.organization_id,
+                workspace_id=brief.source_binding.workspace_id, lineage_id=brief.source_binding.lineage_id)
+            self.intent_store.verify_authored_proposal(payload, brief, source_identity=identity)
+            original = payload['proposal']
+            if self.intent_store.get(original['graph_intent_id'],
+                graph_intent_hash=original['graph_intent_hash']).as_dict() != original:
+                raise ValueError('authored proposal historical identity mismatch')
+            return payload
         self.profile_registry.graph_intent_catalog(
             payload["profile_id"],
             expected_profile_hash=payload["profile_hash"],
@@ -621,6 +676,8 @@ class GraphIntentDiscoveryService:
         read uses committed evidence and never re-runs inference or current policy.
         """
         evidence = self.load_proposal_evidence(brief)
+        if evidence.get('schema_version') == AUTHORED_PROPOSAL_SCHEMA:
+            return None
         if evidence["llm_evidence"]["status"] != "passed":
             return _LLM_UNAVAILABLE
         partial = evidence.get("partial_assessment")
@@ -668,6 +725,8 @@ class GraphIntentDiscoveryService:
     def _load_bound_canonical_source_ir(
         self, brief: GraphIntentBrief
     ) -> CanonicalSourceDocument:
+        if brief.source_binding.canonical_source_ir_ref.startswith(SOURCE_VERSION_IR_PREFIX):
+            return self.intent_store.resolve_published_source(brief)
         path = self.intent_store._resolve_canonical_source_ir(  # noqa: SLF001
             brief.source_binding.canonical_source_ir_ref
         )

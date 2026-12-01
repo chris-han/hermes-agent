@@ -21,6 +21,7 @@ from semantier.governed_upload_ref import (
     decode_governed_upload_ref,
 )
 from storage.graph_schema_discovery_store import GraphSchemaDiscoveryStore
+from semantier.workspace_retirement_stager import is_independently_owned_byte_path
 from semantier.semantica_context_graph.artifact_repository import (
     ContextGraphArtifactRepository,
 )
@@ -495,6 +496,8 @@ class LineageCascadeInventoryService:
         resolved = (self.workspace_root / relative).resolve()
         if resolved != self.workspace_root and self.workspace_root not in resolved.parents:
             raise ValueError("inventory file must use a governed relative path")
+        if is_independently_owned_byte_path(self.workspace_root, resolved):
+            entry = replace(entry, physically_removable=False, shared_container=True)
         return replace(entry, relative_path=relative.as_posix(), file_present=resolved.is_file())
 
     def _collect(self, lineage_id: str) -> tuple[CascadeInventoryEntry, ...]:

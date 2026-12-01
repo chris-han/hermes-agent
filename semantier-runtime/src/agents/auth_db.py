@@ -103,6 +103,7 @@ def _initialize_auth_db() -> None:
     try:
         conn.executescript(
             """
+            CREATE TABLE IF NOT EXISTS revoked_sessions (token_hash TEXT PRIMARY KEY, revoked_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS users (
                 user_id TEXT PRIMARY KEY,
                 payload_json TEXT NOT NULL,
@@ -1006,10 +1007,13 @@ def is_postgresql() -> bool:
     return backend == "postgresql"
 
 
-def identity_write_transaction():
+def identity_write_transaction(*, project_fence_scope=None):
     if is_postgresql():
         from agents.auth_db_postgres import write_transaction
-        return write_transaction()
+        return write_transaction(project_fence_scope=project_fence_scope)
+    if project_fence_scope is not None:
+        from storage.project_continuity_fence import require_project_fence
+        require_project_fence()
     return nullcontext()
 
 
@@ -1018,6 +1022,17 @@ def retain_snapshot(source, values, *, normalized=False):
         from agents.auth_db_postgres import retain_snapshot as retain
         return retain(source, values, normalized=normalized)
     return values
+
+
+def revoke_session(token_hash: str) -> None:
+    with _connect() as conn:
+        conn.execute("INSERT OR IGNORE INTO revoked_sessions(token_hash, revoked_at) VALUES (?, ?)",
+                     (token_hash, _utc_now_iso()))
+
+
+def is_session_revoked(token_hash: str) -> bool:
+    with _connect() as conn:
+        return conn.execute("SELECT 1 FROM revoked_sessions WHERE token_hash=?", (token_hash,)).fetchone() is not None
 
 
 def _postgresql_owner(method):
@@ -1033,7 +1048,7 @@ def _postgresql_owner(method):
 # Finite identity API dispatch. Each hosted method uses native PostgreSQL SQL;
 # SQLite connections and dialect are never translated or exposed to hosted callers.
 for _api in (
-    "ensure_auth_db", "load_users", "insert_password_user", "save_users",
+    "revoke_session", "is_session_revoked", "ensure_auth_db", "load_users", "insert_password_user", "save_users",
     "load_organizations", "save_organizations", "load_organization_events",
     "save_organization_events", "load_gateway_correlations", "save_gateway_correlations",
     "load_weixin_runtime_accounts", "get_weixin_runtime_account",

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import tempfile
 import threading
 import time
 from typing import Any
@@ -102,6 +103,28 @@ def _directory_content_hash(root: Path) -> str:
     return f"sha256:{digest.hexdigest()}"
 
 
+def _pinned_plugin_release(source_dir: Path, identifier: str, selection: dict | None):
+    """Bind the selected catalog release to the package shipped on this host."""
+    catalog = source_dir.parent.parent / "marketplace" / "index.json"
+    entries = json.loads(catalog.read_text())["skills"] if catalog.is_file() else []
+    path = f"plugins/{source_dir.name}"
+    matches = [row for row in entries if row.get("path") == path and "package_ref" in row]
+    manifest = _read_yaml_file(source_dir / "plugin.yaml")
+    if not matches and selection is None and manifest.get("exact_market_release") is not True:
+        return None
+    if len(matches) != 1 or not isinstance(selection, dict):
+        raise HTTPException(409, "Selected plugin release unavailable on this host")
+    row = matches[0]
+    expected = {key: row.get(key) for key in ("id", "source", "path", "version", "package_ref", "content_hash")}
+    if (selection != expected or row.get("type") != "plugin" or identifier != expected["id"]
+            or expected["source"] != "custom-marketplace"
+            or not re.fullmatch(r"[a-f0-9]{40}", str(expected["package_ref"]))
+            or manifest.get("name") != source_dir.name or str(manifest.get("version")) != expected["version"]
+            or expected["content_hash"] != _directory_content_hash(source_dir)):
+        raise HTTPException(409, "Selected plugin release does not match deployed package")
+    return expected
+
+
 def _read_install_lock(target_home: Path) -> dict[str, Any]:
     lock_path = target_home / _INSTALL_LOCK_RELATIVE_PATH
     try:
@@ -132,6 +155,7 @@ def _record_repo_local_plugin_install(
     source_dir: Path,
     identifier: str,
     package_path: str,
+    release: dict | None = None,
 ) -> None:
     manifest = _read_yaml_file(source_dir / "plugin.yaml")
     now = datetime.now(timezone.utc).isoformat()
@@ -145,6 +169,8 @@ def _record_repo_local_plugin_install(
         "content_hash": _directory_content_hash(source_dir),
         "updated_at": now,
     }
+    if release is not None:
+        entry["release"] = release
     lock["plugins"][plugin_name] = {
         key: value for key, value in entry.items() if value is not None
     }
@@ -281,24 +307,74 @@ def _uninstall_repo_local_plugin(
         shutil.rmtree(target_dir)
 
 
+@contextmanager
+def _preserve_pinned_install(home: Path, target: Path, source: Path):
+    """Restore the incumbent package and its profile entries if activation fails."""
+    paths = [target, home / "config.yaml", home / _INSTALL_LOCK_RELATIVE_PATH]
+    skill = _plugin_skill_metadata(source)
+    if skill:
+        paths.append(_materialized_plugin_skill_dir(home, skill_name=skill[0]))
+    if any(not path.resolve().is_relative_to(home.resolve()) or path.is_symlink() for path in paths):
+        raise ValueError("Pinned plugin install path outside the workspace")
+    backup = Path(tempfile.mkdtemp(prefix=".plugin-install-", dir=home))
+    try:
+        for index, path in enumerate(paths):
+            saved = backup / str(index)
+            if path.is_dir():
+                shutil.copytree(path, saved, symlinks=True)
+            elif path.exists():
+                shutil.copy2(path, saved)
+    except BaseException:
+        shutil.rmtree(backup)
+        raise
+    try:
+        yield
+    except BaseException:
+        from hermes_cli.plugins import discover_plugins
+        from runtime_paths import bind_workspace_env
+
+        with bind_workspace_env(home):
+            for index, path in enumerate(paths):
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink(missing_ok=True)
+                saved = backup / str(index)
+                if saved.exists():
+                    saved.replace(path)
+            discover_plugins(force=True)
+        shutil.rmtree(backup)
+        raise
+    else:
+        shutil.rmtree(backup)
+
+
 def install_repo_local_plugin_transaction(
     *, target_home: Path, source_dir: Path, plugin_name: str, force: bool,
-    workspace_id: str | None, identifier: str, package_path: str,
-) -> None:
+    workspace_id: str | None, identifier: str, package_path: str, selection: dict | None = None,
+) -> dict | None:
     from agents.launcher import _workspace_bootstrap_lock
 
     with _workspace_bootstrap_lock(target_home):
-        _install_repo_local_plugin(
-            target_home=target_home, source_dir=source_dir,
-            plugin_name=plugin_name, force=force,
-        )
-        _record_repo_local_plugin_install(
-            target_home=target_home, plugin_name=plugin_name, source_dir=source_dir,
-            identifier=identifier, package_path=package_path,
-        )
-        persist_runtime_config_to_workspace_db(
-            workspace_id=workspace_id, target_home=target_home,
-        )
+        release = _pinned_plugin_release(source_dir, identifier, selection)
+        target = target_home / "plugins" / plugin_name
+        if release and target.exists() and _directory_content_hash(target) != release["content_hash"] and not force:
+            raise HTTPException(409, "Installed plugin differs from selected package")
+        with _preserve_pinned_install(target_home, target, source_dir) if release else nullcontext():
+            _install_repo_local_plugin(
+                target_home=target_home, source_dir=source_dir,
+                plugin_name=plugin_name, force=force,
+            )
+            if release and _directory_content_hash(target) != release["content_hash"]:
+                raise HTTPException(409, "Installed plugin content differs from selected package")
+            _record_repo_local_plugin_install(
+                target_home=target_home, plugin_name=plugin_name, source_dir=source_dir,
+                identifier=identifier, package_path=package_path, release=release,
+            )
+            persist_runtime_config_to_workspace_db(
+                workspace_id=workspace_id, target_home=target_home,
+            )
+        return release
 
 
 def uninstall_repo_local_plugin_transaction(

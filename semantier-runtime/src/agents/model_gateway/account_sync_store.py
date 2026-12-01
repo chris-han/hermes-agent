@@ -53,6 +53,39 @@ def _member(user,org):
             and _normalize_membership_status(str(user.get('membership_status') or 'active'))=='active')
 
 
+def self_account_query(billing_schema, *, schema_parameter=None, user_parameter=None):
+    """All explicit active user bindings, independent of active org/token/hints.
+
+    Platform administrative grants alone are not customer account bindings.
+    Keep privileged account_rows inspection separate from this projection.
+    """
+    return sql.SQL("""SELECT s.organization_id,s.account_id,s.currency,a.funding,a.display_name,x.role,
+        (s.billing_schema={} AND s.funding=a.funding AND a.account_id IS NOT NULL) AS binding_valid
+        FROM semantier_gateway.account_access x
+        JOIN semantier_gateway.account_scopes s USING(organization_id,account_id,currency)
+        LEFT JOIN {}.accounts a USING(organization_id,account_id,currency)
+        WHERE x.user_id={} AND x.status='ACTIVE' ORDER BY s.organization_id,s.account_id,s.currency""").format(
+            schema_parameter or sql.Placeholder(), sql.Identifier(_schema(billing_schema)),
+            user_parameter or sql.Placeholder(),
+        )
+
+
+def resolve_self_account(rows, *, organization_id, account_id=None, currency=None):
+    """Cardinality first. Hints validate identity; they never select a payer."""
+    from fastapi import HTTPException
+    if not rows: raise HTTPException(409, 'billing_account_missing')
+    if len(rows)!=1: raise HTTPException(409, 'billing_account_inconsistent')
+    row=rows[0]
+    if row.get('binding_valid') is not True:
+        raise HTTPException(409, 'billing_account_inconsistent')
+    if row['organization_id']!=organization_id:
+        raise HTTPException(403, 'billing_account_scope_mismatch')
+    if ((account_id is not None and row['account_id']!=account_id)
+            or (currency is not None and row['currency']!=currency)):
+        raise HTTPException(403, 'billing_account_mismatch')
+    return row
+
+
 def _account_query(schema):
     return sql.SQL('SELECT * FROM {}.accounts WHERE organization_id=%s AND account_id=%s AND currency=%s FOR UPDATE').format(sql.Identifier(_schema(schema)))
 
@@ -90,20 +123,39 @@ def seed_personal_sync(c,*,user_id,organization_id,account_id,currency='CNY',fun
     return {'desired_revision':retained['desired_revision'],'gateway_sync_status':retained['status'],'inference_ready':False}
 
 
+def resolve_workspace_self_account(c, *, user_id, organization_id, workspace_id,
+                                  billing_schema, account_id=None, currency=None):
+    """Resolve current Workspace membership and its canonical payer without provisioning."""
+    from fastapi import HTTPException
+
+    user=c.execute('SELECT payload_json FROM semantier_identity.users WHERE user_id=%s',(user_id,)).fetchone()
+    payload=json.loads(user['payload_json']) if user else {}
+    if payload.get('workspace_id') != workspace_id or not _member(payload, organization_id):
+        raise HTTPException(403, 'NO_ACCESS')
+    return resolve_self_account(
+        c.execute(self_account_query(billing_schema), (_schema(billing_schema), user_id)).fetchall(),
+        organization_id=organization_id, account_id=account_id, currency=currency,
+    )
+
+
 def account_provisioning(c,*,user_id,organization_id,workspace_id,billing_schema,account_id=None,currency=None):
     """Read-only customer projection; ambiguity never selects another account."""
-    user=c.execute('SELECT payload_json FROM semantier_identity.users WHERE user_id=%s',(user_id,)).fetchone()
-    if not user:return {'local_status':'REPAIR_REQUIRED','inference_ready':False,'reason':'NO_ACCESS'}
-    payload=json.loads(user['payload_json'])
-    if payload.get('workspace_id')!=workspace_id or not _member(payload,organization_id):
-        return {'local_status':'REPAIR_REQUIRED','inference_ready':False,'reason':'NO_ACCESS'}
+    from fastapi import HTTPException
+    try:
+        resolve_workspace_self_account(c, user_id=user_id, organization_id=organization_id,
+            workspace_id=workspace_id, billing_schema=billing_schema, account_id=account_id, currency=currency)
+    except HTTPException as exc:
+        return {'local_status':'REPAIR_REQUIRED','inference_ready':False,'reason':exc.detail}
     target,namespace=target_configuration()
     rows=c.execute('''SELECT a.account_id,a.currency,p.status,p.desired_revision,p.applied_revision,p.desired_policy,p.last_verified_at,p.desired_policy_hash,p.observed_state
       FROM semantier_gateway.account_access a JOIN semantier_gateway.account_scopes s USING(organization_id,account_id,currency)
       LEFT JOIN semantier_gateway.account_projections p ON p.organization_id=a.organization_id AND p.account_id=a.account_id AND p.currency=a.currency AND p.target_instance_id=%s AND p.environment_namespace=%s
       WHERE a.user_id=%s AND a.organization_id=%s AND a.status='ACTIVE' AND s.billing_schema=%s AND (%s::text IS NULL OR a.account_id=%s) AND (%s::text IS NULL OR a.currency=%s) ORDER BY a.account_id,a.currency''',(target,namespace,user_id,organization_id,_schema(billing_schema),account_id,account_id,currency,currency)).fetchall()
-    if not rows:return {'local_status':'REPAIR_REQUIRED','inference_ready':False,'reason':'NO_ACCOUNT_ACCESS'}
-    if len(rows)!=1:return {'local_status':'READY','organization_id':organization_id,'inference_ready':False,'reason':'ACCOUNT_SELECTOR_REQUIRED','gateway_sync_status':'PENDING'}
+    if not rows:return {'local_status':'REPAIR_REQUIRED','inference_ready':False,'reason':'billing_account_missing'}
+    if len(rows)!=1:return {'local_status':'REPAIR_REQUIRED','organization_id':organization_id,'inference_ready':False,'reason':'billing_account_inconsistent'}
+    if os.environ.get('SEMANTIER_MODEL_GATEWAY_EXECUTION_BACKEND')=='embedded_sdk':
+        from agents.model_gateway.embedded import account_readiness
+        return account_readiness(c,user_id=user_id,organization_id=organization_id,row=rows[0],billing_schema=_schema(billing_schema))
     row=rows[0];ready=row['status']=='SYNCED' and row['desired_revision']==row['applied_revision'] and any(m['user_id']==user_id and m['eligible'] for m in (row['desired_policy'] or {}).get('members',[]))
     credential=None
     if ready:
@@ -200,6 +252,10 @@ class AccountSyncStore:
         identity=await (await c.execute("SELECT to_regclass('semantier_identity.users') AS table_name")).fetchone()
         if not identity['table_name'] and os.environ.get('SEMANTIER_STORAGE_BACKEND')!='postgresql':
             return {'registered':False,'desired_revision':None,'gateway_sync_status':'BLOCKED_DEPENDENCY','inference_eligible':False}
+        if os.environ.get('SEMANTIER_MODEL_GATEWAY_EXECUTION_BACKEND')=='embedded_sdk':
+            registered_scope=await (await c.execute('SELECT billing_schema FROM semantier_gateway.account_scopes WHERE organization_id=%s AND account_id=%s AND currency=%s',(org,aid,currency))).fetchone()
+            policy=await AccountSyncStore._policy(c,org,aid,currency,_schema(billing_schema or registered_scope['billing_schema']))
+            return {'registered':True,'desired_revision':_hash(policy),'gateway_sync_status':'NOT_REQUIRED','inference_eligible':policy['account_eligible']}
         target,namespace=target_configuration()
         return await AccountSyncStore._write_current(c,org,aid,currency,cause,billing_schema=billing_schema,target=target,namespace=namespace)
 

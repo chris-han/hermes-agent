@@ -22,8 +22,16 @@ class AdminFacade:
     def __init__(self, service):
         self.service=service
 
+    async def operation(self, actor, method, path, body=None, params=None):
+        arguments={}
+        if body is not None:arguments['body']=body
+        if params is not None:arguments['params']=params
+        if getattr(self.service.proxy,'execution_backend',None)=='embedded_sdk':
+            arguments.update(organization_id=actor.organization_id,actor_user_id=actor.user_id)
+        return await self.service.proxy.operation(method,path,**arguments)
+
     async def models(self, actor):
-        data=await self.service.proxy.operation('GET','/model/info')
+        data=await self.operation(actor,'GET','/model/info')
         rows=data.get('data',[]) if isinstance(data,dict) else []
         visible=[]
         for row in rows:
@@ -36,10 +44,10 @@ class AdminFacade:
         if not isinstance(body,dict):
             raise HTTPException(422,'object required')
         if delete:
-            if set(body)!={'id'} or not await self.service.store.owns(actor.organization_id,'model',body['id']):
+            if 'id' not in body or set(body)-({'id','revision'} if getattr(self.service.proxy,'execution_backend',None)=='embedded_sdk' else {'id'}) or not await self.service.store.owns(actor.organization_id,'model',body['id']):
                 raise HTTPException(404,'model not found')
             await self.service.store.audit(actor.organization_id,actor.user_id,'model.delete',body['id'])
-            result=await self.service.proxy.operation('POST','/model/delete',body)
+            result=await self.operation(actor,'POST','/model/delete',body)
             await self.service.store.invalidate(actor.organization_id,body['id'])
             return redact(result)
         if set(body)-{'model_name','litellm_params','model_info'}:
@@ -52,8 +60,11 @@ class AdminFacade:
             if not endpoint or endpoint.scheme not in {'http','https'} or not endpoint.netloc or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment:
                 raise HTTPException(422,'provider endpoint must not embed credentials or query parameters')
         info=body.get('model_info',{})
-        if not isinstance(info,dict) or set(info)-{'id'}:
+        if not isinstance(info,dict) or set(info)-{'id','revision','model_version'}:
             raise HTTPException(422,'unsupported model metadata')
+        version=info.get('model_version')
+        if version is not None and (not isinstance(version,str) or not 1<=len(version)<=128 or not version.isascii() or any(c.isspace() for c in version)):
+            raise HTTPException(422,'bounded ASCII model version required')
         timeout = params.get('timeout', 10.0)
         if type(timeout) not in (int, float) or not 1 <= timeout <= 120:
             raise HTTPException(422, 'provider timeout must be between 1 and 120 seconds')
@@ -87,7 +98,7 @@ class AdminFacade:
         body={**body,'model_name':name}
         await self.service.store.audit(actor.organization_id,actor.user_id,'model.update' if mid else 'model.create',mid or body['model_name'],canonical_hash(body))
         body={**body,'litellm_params':{**params,**controlled}}
-        result=await self.service.proxy.operation('PATCH' if mid else 'POST',
+        result=await self.operation(actor,'PATCH' if mid else 'POST',
             '/model/'+quote(mid,safe='')+'/update' if mid else '/model/new',body)
         new_id=(result.get('model_info') or {}).get('id') or result.get('id') or mid
         if not new_id:
@@ -98,7 +109,9 @@ class AdminFacade:
         return redact(result)
 
     async def keys(self,actor):
-        data=await self.service.proxy.operation('GET','/key/list',params={'return_full_object':'true'})
+        if getattr(self.service.proxy,'execution_backend',None)=='embedded_sdk':
+            return {'keys':await self.service.store.client_keys(actor.organization_id)}
+        data=await self.operation(actor,'GET','/key/list',params={'return_full_object':'true'})
         rows=data.get('keys',[]) if isinstance(data,dict) else []
         visible=[]
         for row in rows:
@@ -115,6 +128,9 @@ class AdminFacade:
         return row
 
     async def create_key(self,actor,body):
+        if getattr(self.service.proxy,'execution_backend',None)=='embedded_sdk':
+            from agents.model_gateway.embedded_keys import create
+            return await create(self.service,actor,body)
         if not isinstance(body,dict) or set(body)-{'key_alias','models','duration'}:
             raise HTTPException(422,'unsupported key fields; native financial controls unavailable')
         alias=body.get('key_alias')
@@ -130,7 +146,7 @@ class AdminFacade:
         if not set(models)<=allowed:
             raise HTTPException(403,'foreign model scope')
         await self.service.store.audit(actor.organization_id,actor.user_id,'key.create',str(body.get('key_alias','')))
-        result=await self.service.proxy.operation('POST','/key/generate',{**body,'metadata':{'semantier_organization_id':actor.organization_id}})
+        result=await self.operation(actor,'POST','/key/generate',{**body,'metadata':{'semantier_organization_id':actor.organization_id}})
         # Native operational keys never become client model credentials: all calls use Semantier admission.
         token=result.get('token') or result.get('key')
         if token:
@@ -138,12 +154,12 @@ class AdminFacade:
         return redact(self.key_view(actor,{**result,'semantier_key_id':hashlib.sha256(str(token).encode()).hexdigest() if token else None}))
 
 
-    async def set_model_blocked(self,actor,model_id,blocked):
+    async def set_model_blocked(self,actor,model_id,blocked,*,expected_revision=None):
         if not await self.service.store.owns(actor.organization_id,'model',model_id):
             raise HTTPException(404,'model not found')
         operation='model.block' if blocked else 'model.unblock'
         await self.service.store.audit(actor.organization_id,actor.user_id,operation,model_id)
-        result=await self.service.proxy.operation('POST','/model/block' if blocked else '/model/unblock',{'model_id':model_id})
+        result=await self.operation(actor,'POST','/model/block' if blocked else '/model/unblock',{'model_id':model_id,**({'revision':expected_revision} if getattr(self.service.proxy,'execution_backend',None)=='embedded_sdk' else {})})
         # Unblocking the registry never reactivates an invalidated policy snapshot.
         await self.service.store.invalidate(actor.organization_id,model_id)
         return redact(result)

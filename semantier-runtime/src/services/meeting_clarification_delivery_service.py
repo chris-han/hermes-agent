@@ -92,10 +92,12 @@ class MeetingClarificationDeliveryService:
             raise PermissionError("delivery binding revoked or corrupt")
         return a
 
+    def _authority_valid_until(self, association, case):
+        return association["expires_at"]
+
     def _authority(self, a, *, pending=True, contract=CONTRACT, purpose=PURPOSE):
         from contracts.knowledge_classification import RuntimeContextDTO
         from services.runtime_context_transition_service import RuntimeAuthorityResolver
-        from agents.auth_db import get_feishu_bot_config_for_workspace
         from services.runtime_errors import RuntimeContextError
 
         actor = RuntimeContextDTO(
@@ -114,7 +116,7 @@ class MeetingClarificationDeliveryService:
         if (
             a["contract"] != contract
             or a["purpose"] != purpose
-            or instant(a["expires_at"]) <= datetime.now(timezone.utc)
+            or instant(self._authority_valid_until(a, case)) <= datetime.now(timezone.utc)
             or case["workspace_id"] != a["workspace_id"]
             or case["organization_id"] != a["organization_id"]
             or case["creator_user_id"] != a["principal_id"]
@@ -168,6 +170,12 @@ class MeetingClarificationDeliveryService:
             != a["recipient_id"]
         ):
             raise PermissionError("admitted participant required")
+        return case, self._bot_authority(a)
+
+    def _bot_authority(self, a):
+        """Channel binding seam; common meeting authority is checked first."""
+        from agents.auth_db import get_feishu_bot_config_for_workspace
+
         bot = get_feishu_bot_config_for_workspace(a["workspace_id"]) or {}
         if (
             not bot.get("validated_at")
@@ -196,9 +204,14 @@ class MeetingClarificationDeliveryService:
             )
         ):
             raise PermissionError("bot/app/tenant proof mismatch")
-        return case, bot
+        return bot
 
-    def admit_new_case(self, context, *, monitor_id, event_revision_id, participant_id, retry_policy=None):
+    def _admission_lineage(self, context, session_key, recipient_conversations=None, reminder_offset_seconds=None):
+        if session_key is not None or recipient_conversations is not None or reminder_offset_seconds is not None:
+            raise ValueError("original conversation is unsupported for this channel")
+        return {}
+
+    def admit_new_case(self, context, *, monitor_id, event_revision_id, participant_id, retry_policy=None, original_session_key=None, recipient_conversations=None, reminder_offset_seconds=None):
         # Server ingress supplies the genuine RequestContext; request/model metadata
         # cannot supply definition pins, destination, purpose or contract selection.
         from agents.core_file_scope import CoreFileScope
@@ -213,7 +226,8 @@ class MeetingClarificationDeliveryService:
             or monitor["event_revision_id"] != event_revision_id
         ):
             raise PermissionError("owned admitted meeting required")
-        request_hash = digest(dict(principal_id=context.user_id, organization_id=context.organization_id,
+        lineage = self._admission_lineage(context, original_session_key, recipient_conversations, reminder_offset_seconds)
+        request_hash = digest(dict(**lineage, principal_id=context.user_id, organization_id=context.organization_id,
             workspace_id=context.workspace_id, monitor_id=monitor_id, event_revision_id=event_revision_id,
             participant_id=participant_id, retry_policy=retry_policy))
         # A session advisory lock serializes reservation and recovery across processes;
@@ -247,7 +261,10 @@ class MeetingClarificationDeliveryService:
                     return a
             a = self._issue_new_case(context, monitor_id=monitor_id,
                 event_revision_id=event_revision_id, participant_id=participant_id,
-                allow_reserved_recovery=bool(existing), admission_request_hash=request_hash)
+                allow_reserved_recovery=bool(existing), admission_request_hash=request_hash,
+                contract=getattr(self, "contract", CONTRACT), purpose=getattr(self, "purpose", PURPOSE),
+                admission_lineage=lineage)
+            a.update(lineage)
             if retry_policy is not None:
                 a['retry_policy'] = retry_policy
             with self.store._connect() as c:
@@ -256,6 +273,12 @@ class MeetingClarificationDeliveryService:
             return a
         finally:
             lock_conn.close()
+
+    def _admission_bot_binding(self, context):
+        from agents.auth_db import get_feishu_bot_config_for_workspace
+        bot = get_feishu_bot_config_for_workspace(context.workspace_id) or {}
+        return dict(app_id=bot.get("app_id"), bot_id=bot.get("bot_open_id"),
+                    tenant_key=bot.get("tenant_key"), bot_generation=bot_generation(bot))
 
     def _issue_new_case(
         self,
@@ -268,9 +291,9 @@ class MeetingClarificationDeliveryService:
         purpose=PURPOSE,
         allow_reserved_recovery=False,
         admission_request_hash=None,
+        admission_lineage=None,
     ):
         from agents.core_file_scope import CoreFileScope
-        from agents.auth_db import get_feishu_bot_config_for_workspace
 
         CoreFileScope.issue(context, "meeting-delivery-admission")
         monitor = self.store.get_monitor(monitor_id)
@@ -292,7 +315,6 @@ class MeetingClarificationDeliveryService:
             admission_request_hash=admission_request_hash,
         )
         self._cut('after_admission_case')
-        bot = get_feishu_bot_config_for_workspace(context.workspace_id) or {}
         participant = next(
             (
                 p
@@ -313,6 +335,7 @@ class MeetingClarificationDeliveryService:
             workflow_instance_id=case["negotiation_id"],
         )
         a = dict(
+            **(admission_lineage or {}),
             contract=contract,
             purpose=purpose,
             principal_id=context.user_id,
@@ -333,10 +356,7 @@ class MeetingClarificationDeliveryService:
                     participant_id=participant_id,
                 )
             ),
-            app_id=bot.get("app_id"),
-            bot_id=bot.get("bot_open_id"),
-            tenant_key=bot.get("tenant_key"),
-            bot_generation=bot_generation(bot),
+            **self._admission_bot_binding(context),
             round=int(case["current_round"]) + 1,
             issued_at=utc(),
             expires_at=case["expires_at_utc"],

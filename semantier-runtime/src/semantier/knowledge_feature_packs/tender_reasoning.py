@@ -158,3 +158,80 @@ def compare_evaluation_runs(
             "graph_delta_id": graph_delta_id,
         }),
     }
+
+
+def candidate_decision_basis(*, repository, artifact_id: str, graph_version: str,
+                             graph_hash: str, clause_id: str) -> dict[str, Any]:
+    """Select read-only candidate context from an exact stored checkpoint.
+
+    Diagnostic relation labels carry no ontology or legal authority. Callers
+    must resolve the returned evidence through their authenticated source owner.
+    This does not compile a formal DecisionLocalProjection or a legal verdict.
+    """
+    metadata = repository.get(artifact_id)
+    if (metadata.graph_version, metadata.content_hash) != (graph_version, graph_hash):
+        raise ValueError('candidate graph pin mismatch')
+    if metadata.authority_state != 'candidate':
+        raise ValueError('candidate graph required')
+    graph = repository.load_graph(artifact_id)
+    from contracts.evidence_location import EvidenceRef
+    from semantier.knowledge_feature_packs.evidence_selector_builder import evidence_ref_pin
+    for node in graph.nodes.values():
+        for raw in node.properties.get('evidence_refs', []):
+            ref = EvidenceRef.model_validate(raw)
+            evidence_ref_pin(ref)
+            if (ref.organization_id, ref.workspace_id) != (repository.organization_id, repository.workspace_id):
+                raise ValueError('candidate evidence scope mismatch')
+    if clause_id not in graph.nodes:
+        raise ValueError('candidate clause absent')
+    allowed = {'screened_by', 'conditioned_on', 'contradicted_or_limited_by',
+               'potentially_exempted_by', 'needs_external_confirmation', 'indicates'}
+    reached, selected = {clause_id}, []
+    pending = list(graph.edges)
+    while pending:
+        rest = []
+        for edge in pending:
+            if edge.source_id in reached and edge.edge_type in allowed:
+                selected.append(edge)
+                reached.add(edge.target_id)
+            else:
+                rest.append(edge)
+        if len(rest) == len(pending):
+            break
+        pending = rest
+    relations = [{'id': e.edge_id, 'source': e.source_id, 'target': e.target_id,
+                  'type': e.edge_type, 'properties': e.metadata} for e in selected]
+    nodes = [{'id': n, 'content': graph.nodes[n].content,
+              'properties': graph.nodes[n].properties} for n in sorted(reached)]
+    for edge in selected:
+        if edge.edge_type == 'screened_by':
+            target_refs = graph.nodes[edge.source_id].properties.get('evidence_refs', [])
+            rule_refs = graph.nodes[edge.target_id].properties.get('evidence_refs', [])
+            if (not target_refs or not rule_refs
+                    or any(r['evidenceRole'] != 'source' for r in target_refs)
+                    or any(r['evidenceRole'] != 'reference_example' for r in rule_refs)
+                    or {r['sourceIdentityRef'] for r in target_refs} & {r['sourceIdentityRef'] for r in rule_refs}):
+                raise ValueError('candidate target and screening evidence roles mismatch')
+    types = {e.edge_type for e in selected}
+    complete = {'screened_by', 'conditioned_on', 'potentially_exempted_by',
+                'needs_external_confirmation'} <= types
+    limited = any(e.edge_type == 'contradicted_or_limited_by'
+                  and graph.nodes[e.target_id].properties.get('observation') == 'technical_requirement'
+                  for e in selected)
+    status = ('CONTEXT_INCOMPLETE' if not complete else
+              'NOT_ESTABLISHED' if limited else 'REVIEW_REQUIRED')
+    refs = {r['evidenceRef']: r for n in nodes
+            for r in n['properties'].get('evidence_refs', [])}
+    return {'kind': 'CANDIDATE_DECISION_BASIS',
+            'formalProjection': 'NOT_FORMAL_DECISION_LOCAL_PROJECTION',
+            'authority': 'candidate', 'artifactId': artifact_id,
+            'graphVersion': graph_version, 'graphHash': graph_hash,
+            'clauseId': clause_id, 'selectedNodes': nodes, 'selectedRelations': relations,
+            'omittedEdgeIds': [e.edge_id for e in pending],
+            'evidenceRefs': list(refs.values()), 'status': status,
+            'sourceQuoteSupported': 'REQUIRES_AUTHENTICATED_RESOLUTION',
+            'ruleRowMatched': 'SCREENING_COMPARISON_ONLY',
+            'ruleApplicability': 'NOT_ESTABLISHED', 'legalValidity': 'UNKNOWN',
+            'unknownDependencies': [n['id'] for n in nodes
+                if n['properties'].get('epistemic_status') == 'UNKNOWN'],
+            'selectionHash': content_hash({'nodes': nodes, 'relations': relations})}

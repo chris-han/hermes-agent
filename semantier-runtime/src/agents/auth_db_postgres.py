@@ -22,6 +22,7 @@ from psycopg.rows import dict_row
 SCHEMA = 'semantier_identity'
 VERSION = 1
 _current = ContextVar('semantier_identity_connection', default=None)
+_project_fence_scope = ContextVar('semantier_identity_project_fence_scope', default=None)
 
 
 class IdentityConflict(ValueError):
@@ -52,7 +53,9 @@ def retain_snapshot(source, values, *, normalized=False):
 
 
 def _dsn():
-    value = os.environ.get('SEMANTIER_DATABASE_URL', '').strip()
+    from agents.task_process_boundary import runtime_database_credential
+
+    value = runtime_database_credential('SEMANTIER_DATABASE_URL', '').strip()
     if not value:
         raise RuntimeError('PostgreSQL identity requires SEMANTIER_DATABASE_URL')
     return value
@@ -70,18 +73,25 @@ def connection():
 
 
 @contextmanager
-def write_transaction():
+def write_transaction(*, project_fence_scope=None):
     if _current.get() is not None:
+        if project_fence_scope is not None and _project_fence_scope.get() != project_fence_scope:
+            raise RuntimeError('project continuity fence cannot be added to a nested identity transaction')
         yield
         return
     with connection() as c:
+        if project_fence_scope is not None:
+            from storage.project_continuity_fence import acquire_project_fence
+            acquire_project_fence(c, project_fence_scope)
         # Existing mutations can change several memberships, channels and events.
         # Serialize their read/decide/write boundary across processes, not just threads.
         c.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('semantier-identity-mutation',))
         token = _current.set(c)
+        scope_token = _project_fence_scope.set(project_fence_scope)
         try:
             yield
         finally:
+            _project_fence_scope.reset(scope_token)
             _current.reset(token)
 
 
@@ -89,6 +99,7 @@ def write_transaction():
 # contract. JSON text retains exact password/channel payloads without translation.
 _DDL = '''
 CREATE SCHEMA IF NOT EXISTS semantier_identity;
+CREATE TABLE IF NOT EXISTS semantier_identity.revoked_sessions(token_hash text PRIMARY KEY, revoked_at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS semantier_identity.schema_version(version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS semantier_identity.users(user_id text PRIMARY KEY,payload_json text NOT NULL,updated_at timestamptz);
 CREATE UNIQUE INDEX IF NOT EXISTS identity_password_login_unique ON semantier_identity.users(lower(payload_json::jsonb->>'password_login_name')) WHERE nullif(payload_json::jsonb->>'password_login_name','') IS NOT NULL;
@@ -96,6 +107,46 @@ CREATE TABLE IF NOT EXISTS semantier_identity.organizations(organization_id text
 CREATE TABLE IF NOT EXISTS semantier_identity.organization_events(event_id text PRIMARY KEY,organization_id text,created_at timestamptz,payload_json text NOT NULL);
 CREATE INDEX IF NOT EXISTS identity_org_events ON semantier_identity.organization_events(organization_id,created_at,event_id);
 CREATE TABLE IF NOT EXISTS semantier_identity.gateway_correlations(correlation_key text PRIMARY KEY,platform text,owner_user_id text,status text,updated_at timestamptz,payload_json text NOT NULL);
+CREATE TABLE IF NOT EXISTS semantier_identity.weixin_owner_deletions(
+    correlation_key text PRIMARY KEY, owner_user_id text NOT NULL,
+    owner_workspace_id text NOT NULL, external_user_id text NOT NULL, deleted_at timestamptz NOT NULL
+);
+CREATE OR REPLACE FUNCTION semantier_identity.record_weixin_owner_deletion() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+BEGIN
+    INSERT INTO semantier_identity.weixin_owner_deletions
+    SELECT correlation_key, OLD.user_id, OLD.payload_json::jsonb->>'workspace_id',
+           OLD.payload_json::jsonb->>'weixin_user_id', clock_timestamp()
+    FROM semantier_identity.gateway_correlations
+    WHERE platform='weixin' AND status='active' AND owner_user_id=OLD.user_id
+      AND payload_json::jsonb->>'owner_workspace_id'=OLD.payload_json::jsonb->>'workspace_id'
+      AND payload_json::jsonb->>'linked_external_user_id'=OLD.payload_json::jsonb->>'weixin_user_id'
+    ON CONFLICT DO NOTHING;
+    RETURN OLD;
+END $$;
+REVOKE ALL ON FUNCTION semantier_identity.record_weixin_owner_deletion() FROM PUBLIC;
+DROP TRIGGER IF EXISTS record_weixin_owner_deletion ON semantier_identity.users;
+CREATE TRIGGER record_weixin_owner_deletion AFTER DELETE ON semantier_identity.users
+    FOR EACH ROW EXECUTE FUNCTION semantier_identity.record_weixin_owner_deletion();
+CREATE OR REPLACE FUNCTION semantier_identity.retire_deleted_weixin_binding(binding_key text) RETURNS boolean
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
+    WITH retired AS (
+        UPDATE semantier_identity.gateway_correlations AS g
+        SET status='retired_orphan', updated_at=now(),
+            payload_json=(g.payload_json::jsonb || jsonb_build_object(
+                'status','retired_orphan', 'retired_at', now(), 'owner_deleted_at', d.deleted_at
+            ))::text
+        FROM semantier_identity.weixin_owner_deletions AS d
+        WHERE g.correlation_key=binding_key AND d.correlation_key=g.correlation_key
+          AND g.platform='weixin' AND g.status='active' AND g.owner_user_id=d.owner_user_id
+          AND g.payload_json::jsonb->>'status'='active'
+          AND g.payload_json::jsonb->>'owner_workspace_id'=d.owner_workspace_id
+          AND g.payload_json::jsonb->>'linked_external_user_id'=d.external_user_id
+          AND NOT EXISTS (SELECT 1 FROM semantier_identity.users AS u WHERE u.user_id=d.owner_user_id)
+        RETURNING 1
+    ) SELECT EXISTS(SELECT 1 FROM retired);
+$$;
+REVOKE ALL ON FUNCTION semantier_identity.retire_deleted_weixin_binding(text) FROM PUBLIC;
 CREATE TABLE IF NOT EXISTS semantier_identity.weixin_runtime_accounts(account_id text PRIMARY KEY,owner_user_id text,owner_workspace_id text,external_user_id text,runtime_session_state text,runtime_session_updated_at timestamptz,saved_at timestamptz,payload_json text NOT NULL);
 CREATE TABLE IF NOT EXISTS semantier_identity.weixin_sync_state(account_id text PRIMARY KEY,get_updates_buf text NOT NULL,updated_at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS semantier_identity.weixin_context_tokens(account_id text NOT NULL,user_id text NOT NULL,context_token text NOT NULL,updated_at timestamptz NOT NULL,PRIMARY KEY(account_id,user_id));
@@ -116,6 +167,7 @@ CREATE TABLE IF NOT EXISTS semantier_identity.gateway_projection_intents(user_id
 
 # Exact table metadata is shared by the narrowly scoped importer and row owner.
 _TABLES = {
+    'revoked_sessions': ('token_hash', 'revoked_at'),
     'users': ('user_id', 'payload_json', 'updated_at'),
     'organizations': ('organization_id', 'payload_json', 'updated_at'),
     'organization_events': ('event_id', 'organization_id', 'created_at', 'payload_json'),
@@ -143,6 +195,258 @@ def migrate():
     return {'schema': SCHEMA, 'version': VERSION}
 
 
+def install_scoped_identity_user_guard(c):
+    """Install the split owner lock pairing for scoped SessionDB membership reads."""
+    c.execute("""
+    CREATE OR REPLACE FUNCTION semantier_identity.guard_scoped_identity_user()
+    RETURNS trigger LANGUAGE plpgsql SET search_path TO pg_catalog AS $$
+    BEGIN
+        PERFORM pg_advisory_xact_lock(hashtextextended('semantier-scoped-identity-user:' || OLD.user_id, 0));
+        IF TG_OP = 'DELETE' THEN
+            RETURN OLD;
+        END IF;
+        RETURN NEW;
+    END;
+    $$;
+    DROP TRIGGER IF EXISTS guard_scoped_identity_user ON semantier_identity.users;
+    CREATE TRIGGER guard_scoped_identity_user BEFORE UPDATE OR DELETE ON semantier_identity.users
+    FOR EACH ROW EXECUTE FUNCTION semantier_identity.guard_scoped_identity_user();
+    """)
+
+
+_SCOPED_IDENTITY_GUARD_SQL = """
+    SELECT 1 FROM pg_catalog.pg_trigger
+    WHERE tgrelid = 'semantier_identity.users'::regclass
+      AND tgname = 'guard_scoped_identity_user'
+      AND tgfoid = pg_catalog.to_regprocedure('semantier_identity.guard_scoped_identity_user()')
+      AND tgenabled IN ('O', 'A') AND tgtype = 27
+"""
+_SCOPED_IDENTITY_LOCK_SQL = "SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(%s,0))"
+
+
+def require_scoped_identity_user_guard(c):
+    """Require the installed mutation guard in the current Identity transaction."""
+    guard = c.execute(_SCOPED_IDENTITY_GUARD_SQL).fetchone()
+    if guard is None or c.info.transaction_status != psycopg.pq.TransactionStatus.INTRANS:
+        raise PermissionError('protected scoped Identity user guard unavailable')
+
+
+def lock_scoped_identity_user(c, user_id):
+    """Take a shared membership lock with no grants to lock or mutate user rows."""
+    require_scoped_identity_user_guard(c)
+    c.execute(_SCOPED_IDENTITY_LOCK_SQL, ('semantier-scoped-identity-user:' + user_id,))
+
+
+async def lock_scoped_identity_users_async(c, user_ids):
+    """Use the same Identity membership guard on an existing async transaction."""
+    guard = await (await c.execute(_SCOPED_IDENTITY_GUARD_SQL)).fetchone()
+    if guard is None or c.info.transaction_status != psycopg.pq.TransactionStatus.INTRANS:
+        raise PermissionError('protected scoped Identity user guard unavailable')
+    for user_id in sorted(set(user_ids)):
+        await c.execute(_SCOPED_IDENTITY_LOCK_SQL, ('semantier-scoped-identity-user:' + user_id,))
+
+
+def install_split_password_verifiers(c):
+    """Separate password custody before admitting any users to a fresh split database."""
+    c.execute("LOCK TABLE semantier_identity.users IN ACCESS EXCLUSIVE MODE")
+    if c.execute("SELECT 1 FROM semantier_identity.users LIMIT 1").fetchone() is not None:
+        raise ValueError("Split password verifier installation requires a fresh Identity database")
+    _install_split_password_storage(c)
+
+
+def _install_split_password_storage(c, *, retained=False):
+    store_verifier = sql.SQL("NEW.password_verifier := user_payload->>'password_hash';")
+    if retained:
+        store_verifier = sql.SQL("""
+            IF NEW.retained_identity THEN
+                NEW.quarantined_password_verifier := user_payload->>'password_hash';
+            ELSE
+                {}
+            END IF;
+        """).format(store_verifier)
+    c.execute(sql.SQL("""
+        ALTER TABLE semantier_identity.users ADD COLUMN password_verifier text,
+            ADD CONSTRAINT split_user_payload_has_no_password
+                CHECK (NOT (payload_json::jsonb ? 'password_hash'));
+        CREATE FUNCTION semantier_identity.extract_password_verifier()
+        RETURNS trigger LANGUAGE plpgsql SET search_path TO pg_catalog AS $$
+        DECLARE user_payload jsonb := NEW.payload_json::jsonb;
+        BEGIN
+            IF user_payload ? 'password_hash' THEN
+                {}
+                NEW.payload_json := (user_payload - 'password_hash')::text;
+            END IF;
+            RETURN NEW;
+        END;
+        $$;
+        CREATE TRIGGER extract_password_verifier
+            BEFORE INSERT OR UPDATE OF payload_json ON semantier_identity.users
+            FOR EACH ROW EXECUTE FUNCTION semantier_identity.extract_password_verifier();
+    """).format(store_verifier))
+
+
+def quarantine_retained_password_verifiers(c, *, app_role: str, inference_role: str, identity_role: str) -> None:
+    """Move legacy material into protected custody without making it usable for login."""
+    if c.autocommit or len({app_role, inference_role, identity_role}) != 3:
+        raise ValueError("Retained password custody requires a transaction and distinct principals")
+
+    with c.transaction():
+        c.execute("LOCK TABLE semantier_identity.users IN ACCESS EXCLUSIVE MODE")
+        c.execute("""
+            ALTER TABLE semantier_identity.users
+                ADD COLUMN quarantined_password_verifier text,
+                ADD COLUMN retained_identity boolean NOT NULL DEFAULT true;
+            ALTER TABLE semantier_identity.users ALTER COLUMN retained_identity SET DEFAULT false;
+        """)
+        c.execute("""
+            UPDATE semantier_identity.users
+            SET quarantined_password_verifier = payload_json::jsonb->>'password_hash',
+                payload_json = (payload_json::jsonb - 'password_hash')::text
+            WHERE payload_json::jsonb ? 'password_hash'
+        """)
+        _install_split_password_storage(c, retained=True)
+        c.execute("""
+            ALTER TABLE semantier_identity.users ADD CONSTRAINT retained_user_has_no_split_verifier
+            CHECK (NOT retained_identity OR password_verifier IS NULL)
+        """)
+        for role in (app_role, inference_role):
+            result = c.execute("""
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_roles AS reachable
+                    WHERE pg_has_role(%(role)s, reachable.oid, 'MEMBER')
+                      AND (reachable.oid = %(identity)s::regrole
+                        OR reachable.rolsuper OR reachable.rolcreaterole
+                        OR reachable.rolname IN ('pg_read_all_data', 'pg_write_all_data')
+                        OR has_any_column_privilege(reachable.oid, 'semantier_identity.users', 'INSERT,UPDATE')
+                        OR has_table_privilege(reachable.oid, 'semantier_identity.users', 'DELETE,TRUNCATE,TRIGGER')
+                        OR has_column_privilege(reachable.oid, 'semantier_identity.users', 'password_verifier', 'SELECT,REFERENCES')
+                        OR has_column_privilege(reachable.oid, 'semantier_identity.users', 'quarantined_password_verifier', 'SELECT,REFERENCES'))
+                ) AS unsafe
+            """, {"role": role, "identity": identity_role}).fetchone()
+            unsafe = result["unsafe"] if isinstance(result, dict) else result[0]
+            if unsafe:
+                raise PermissionError("Untrusted principal retains Identity user authority")
+
+
+def load_password_users():
+    """Read password proof under the issuer principal, retaining combined compatibility."""
+    with connection() as c:
+        split = c.execute("""
+            SELECT EXISTS (SELECT FROM pg_catalog.pg_attribute
+            WHERE attrelid = 'semantier_identity.users'::regclass
+              AND attname = 'password_verifier' AND NOT attisdropped) AS enabled
+        """).fetchone()['enabled']
+        if not split:
+            return [
+                json.loads(row['payload_json'])
+                for row in c.execute(
+                    "SELECT payload_json FROM semantier_identity.users ORDER BY user_id",
+                ).fetchall()
+            ]
+        rows = c.execute("""
+            SELECT payload_json, password_verifier
+            FROM semantier_identity.users WHERE password_verifier IS NOT NULL ORDER BY user_id
+        """).fetchall()
+        return [
+            {**json.loads(row['payload_json']), 'password_hash': row['password_verifier']}
+            for row in rows
+        ]
+
+
+
+_CHANNEL_CUSTODY_TABLES = frozenset({
+    "feishu_bot_configs", "feishu_link_states", "gateway_pairing_pending",
+    "weixin_context_tokens", "weixin_runtime_accounts", "weixin_sync_state",
+})
+
+
+def grant_identity_verification_reads(c, role_name, *, channel_reads=False):
+    """Grant existing context and revocation readers access without Identity writes."""
+    role = sql.Identifier(role_name)
+    c.execute(sql.SQL("GRANT USAGE ON SCHEMA semantier_identity TO {}").format(role))
+    excluded = {"users", "weixin_login_states"}
+    if not channel_reads:
+        excluded.update(_CHANNEL_CUSTODY_TABLES)
+    identity_reads = sql.SQL(", ").join(
+        sql.Identifier(SCHEMA, name) for name in (
+            *(name for name in _TABLES if name not in excluded),
+            "schema_version", "workspace_runtime_bindings", "gateway_projection_intents",
+        )
+    )
+    c.execute(sql.SQL("GRANT SELECT ON {} TO {}").format(identity_reads, role))
+    c.execute(sql.SQL(
+        "GRANT SELECT (user_id, payload_json, updated_at) ON semantier_identity.users TO {}"
+    ).format(role))
+
+
+
+def grant_wingman_profile_verification_reads(conn, role_name):
+    """Let the scoped Application resolve a profile without allocator authority."""
+    conn.execute(sql.SQL(
+        "GRANT SELECT (user_id, workspace_id, organization_id, materialized, "
+        "bot_id, tenant_id, source_store_id, schema_name, hermes_home) "
+        "ON semantier_identity.winman_profile_bindings TO {}"
+    ).format(sql.Identifier(role_name)))
+
+
+def grant_protected_password_identity(c, role_name, *, billing_schema="semantier_billing"):
+    """Grant the embedded-SDK password issuer its atomic provisioning path.
+
+    Run as the migration operator against a dedicated login. This grant does
+    not replace role provisioning or remove privileges already assigned.
+    """
+    role = sql.Identifier(role_name)
+    c.execute(sql.SQL("GRANT USAGE ON SCHEMA semantier_gateway, semantier_billing TO {}").format(role))
+    grant_identity_verification_reads(c, role_name)
+    grants = (
+        "GRANT SELECT ON semantier_identity.users TO {}",
+        "GRANT SELECT, INSERT, UPDATE, DELETE ON semantier_identity.weixin_login_states TO {}",
+        "GRANT INSERT ON semantier_identity.gateway_correlations TO {}",
+        "GRANT SELECT ON semantier_identity.weixin_owner_deletions TO {}",
+        "GRANT EXECUTE ON FUNCTION semantier_identity.retire_deleted_weixin_binding(text) TO {}",
+        "GRANT INSERT, UPDATE ON semantier_identity.users, semantier_identity.organizations, semantier_identity.user_settings, semantier_identity.workspace_configs TO {}",
+        "GRANT INSERT ON semantier_identity.revoked_sessions, semantier_identity.gateway_projection_intents TO {}",
+        "GRANT UPDATE (updated_at) ON semantier_identity.gateway_projection_intents TO {}",
+        "GRANT EXECUTE ON FUNCTION semantier_identity.provision_workspace_storage(text,text) TO {}",
+        "GRANT SELECT, INSERT ON semantier_gateway.grants, semantier_gateway.account_scopes, semantier_gateway.account_access TO {}",
+        "GRANT SELECT ON semantier_gateway.account_projections, semantier_gateway.deployments, semantier_gateway.physical_models, semantier_gateway.physical_model_versions TO {}",
+        "GRANT SELECT ON semantier_billing.accounts, semantier_billing.financial_policy_events, semantier_billing.credit_grants TO {}",
+        "GRANT INSERT (organization_id, account_id, currency, funding, budget_limit), UPDATE (display_name, budget_limit) ON semantier_billing.accounts TO {}",
+        "GRANT INSERT ON semantier_billing.financial_policy_events, semantier_billing.commerce_account_bindings TO {}",
+        "GRANT SELECT (user_id, intent_ref, status, expires_at) ON semantier_gateway.device_connections TO {}",
+    )
+    for statement in grants:
+        c.execute(sql.SQL(statement).format(role))
+    schema = sql.Identifier(billing_schema)
+    c.execute(sql.SQL("""
+        CREATE OR REPLACE VIEW {}.identity_customer_prices WITH (security_barrier=true) AS
+        SELECT version_id, kind, payload FROM {}.prices WHERE kind='customer'
+    """).format(schema, schema))
+    c.execute(sql.SQL("""
+        CREATE OR REPLACE VIEW {}.identity_published_offers WITH (security_barrier=true) AS
+        SELECT revision, published, jsonb_build_object(
+            'offers', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                'id', offer->'id', 'state', offer->'state', 'provider_id', offer->'provider_id',
+                'name', offer->'name', 'source_model_id', offer->'source_model_id',
+                'modality', offer->'modality', 'publication_revision', offer->'publication_revision',
+                'customer_price_version', offer->'customer_price_version'))
+                FROM jsonb_array_elements(payload->'offers') AS offer), '[]'::jsonb),
+            'providers', COALESCE((SELECT jsonb_object_agg(id, jsonb_build_object(
+                'id', provider->'id', 'name', provider->'name', 'aliases', provider->'aliases'))
+                FROM jsonb_each(payload->'providers') AS providers(id, provider)), '{{}}'::jsonb)
+        ) AS payload
+        FROM {}.platform_offer_configurations WHERE published
+    """).format(schema, schema))
+    c.execute(sql.SQL(
+        "GRANT USAGE ON SCHEMA {} TO {}"
+    ).format(schema, role))
+    c.execute(sql.SQL(
+        "GRANT SELECT ON {}.identity_customer_prices, {}.identity_published_offers, "
+        "{}.platform_model_price_publications TO {}"
+    ).format(schema, schema, schema, role))
+
+
+
 def ensure_auth_db(*, json_loader=None):
     # Legacy JSON is deliberately ignored in hosted mode: import is an explicit
     # operator action, and an outage/missing schema never creates local authority.
@@ -153,8 +457,18 @@ def ensure_auth_db(*, json_loader=None):
         if c.execute("SELECT to_regprocedure('semantier_identity.provision_workspace_storage(text,text)') IS NOT NULL AS ready").fetchone()['ready'] is not True:
             raise RuntimeError('workspace storage provisioning migration required')
         c.execute('SELECT 1 FROM semantier_identity.workspace_runtime_bindings LIMIT 0')
+        c.execute('SELECT 1 FROM semantier_identity.revoked_sessions LIMIT 0')
         for name in _TABLES:
-            c.execute(sql.SQL('SELECT 1 FROM {}.{} LIMIT 0').format(sql.Identifier(SCHEMA), sql.Identifier(name)))
+            if name in _CHANNEL_CUSTODY_TABLES or name == 'weixin_login_states':
+                exists = c.execute(
+                    "SELECT to_regclass(%s) IS NOT NULL AS ready", (f"{SCHEMA}.{name}",),
+                ).fetchone()['ready']
+                if not exists:
+                    raise RuntimeError(f"Identity channel table migration required: {name}")
+            else:
+                c.execute(sql.SQL('SELECT 1 FROM {}.{} LIMIT 0').format(
+                    sql.Identifier(SCHEMA), sql.Identifier(name),
+                ))
 
 
 def _stamp(value):
@@ -200,6 +514,48 @@ def _load_map(table):
     return SnapshotDict({r[key]: json.loads(r['payload_json']) for r in rows})
 
 
+def _project_identity_context(user):
+    return (
+        user.get('organization_id'),
+        user.get('default_organization_id') or user.get('organization_id'),
+        user.get('workspace_id'),
+        user.get('workspace_slug'),
+        user.get('membership_status'),
+        user.get('member_role'),
+    )
+
+
+def _require_membership_fence(connection, key, before, after, *, blind):
+    """Refuse membership changes without the fence acquired before the owner lock."""
+    from storage.project_continuity_fence import project_fence_enabled
+    if not project_fence_enabled():
+        return
+    row = connection.execute('SELECT payload_json FROM semantier_identity.users WHERE user_id=%s', (key,)).fetchone()
+    actual = json.loads(row['payload_json']) if row else None
+    if actual is None:
+        return  # New user registration does not revoke an existing membership.
+    if blind and _project_fence_scope.get() is None:
+        raise IdentityConflict('unscoped blind user replacement is not fenced')
+    if after is None:
+        raise IdentityConflict('user deletion is not qualified under the project fence')
+    context_changed = _project_identity_context(actual) != _project_identity_context(after)
+    if not context_changed and actual.get('organization_memberships') == after.get('organization_memberships'):
+        return
+    scope = _project_fence_scope.get()
+    if scope is None:
+        raise IdentityConflict('membership change requires a scoped project fence')
+    def membership_map(user):
+        return {str(m.get('organization_id')): (m.get('membership_status'), m.get('member_role'))
+                for m in (user.get('organization_memberships') or ()) if isinstance(m, dict) and m.get('organization_id')}
+    old, new = membership_map(actual), membership_map(after)
+    changed = {org for org in old.keys() | new.keys() if old.get(org) != new.get(org)}
+    if context_changed:
+        changed.update(str(value) for user in (actual, after)
+                       for value in _project_identity_context(user)[:2] if value)
+    if not changed or changed != {scope}:
+        raise IdentityConflict('membership change does not match fenced organization')
+
+
 def _save_map(table, values):
     original = getattr(values, 'original', {})
     baseline = getattr(values, 'baseline', original)
@@ -209,6 +565,8 @@ def _save_map(table, values):
             before, after = original.get(key), values.get(key)
             if baseline.get(key) == after:
                 continue
+            if table == 'users':
+                _require_membership_fence(c, key, before, after, blind=not isinstance(values, SnapshotDict))
             if before is None:
                 _insert(c,table,_payload_row(table,key,after),upsert=not isinstance(values,SnapshotDict))
                 continue
@@ -229,7 +587,31 @@ def _save_map(table, values):
 
 
 def load_users(): return _load_map('users')
-def save_users(users): return _save_map('users',users)
+def save_users(users):
+    from storage.project_continuity_fence import project_fence_enabled
+    if project_fence_enabled() and _current.get() is None and isinstance(users, SnapshotDict):
+        current = load_users()
+        scopes = set()
+        for key, after in users.items():
+            if users.baseline.get(key) == after:
+                continue
+            actual = current.get(key)
+            if not isinstance(actual, dict) or not isinstance(after, dict):
+                continue
+            old_members = {str(m.get('organization_id')): (m.get('membership_status'), m.get('member_role'))
+                           for m in (actual.get('organization_memberships') or ()) if isinstance(m, dict) and m.get('organization_id')}
+            new_members = {str(m.get('organization_id')): (m.get('membership_status'), m.get('member_role'))
+                           for m in (after.get('organization_memberships') or ()) if isinstance(m, dict) and m.get('organization_id')}
+            scopes.update(org for org in old_members.keys() | new_members.keys() if old_members.get(org) != new_members.get(org))
+            if _project_identity_context(actual) != _project_identity_context(after):
+                scopes.update(str(value) for user in (actual, after)
+                              for value in _project_identity_context(user)[:2] if value)
+        if len(scopes) > 1:
+            raise IdentityConflict('membership changes have ambiguous project fence scope')
+        if scopes:
+            with write_transaction(project_fence_scope=next(iter(scopes))):
+                return _save_map('users', users)
+    return _save_map('users', users)
 def load_organizations(): return _load_map('organizations')
 def save_organizations(organizations): return _save_map('organizations',organizations)
 def load_weixin_login_states(): return _load_map('weixin_login_states')
@@ -276,6 +658,49 @@ def save_organization_events(events):
 
 def load_gateway_correlations(): return _load_list('gateway_correlations')
 def save_gateway_correlations(correlations): return _save_list('gateway_correlations',correlations)
+
+
+def observe_protected_weixin_session(token_hash, user_id, workspace_id, organization_id):
+    """Record the first authenticated context read of a newly issued Weixin session."""
+    now = datetime.now(timezone.utc)
+    with connection() as c:
+        c.execute("""
+            UPDATE semantier_identity.weixin_login_states
+            SET updated_at=%s, payload_json=(payload_json::jsonb || %s::jsonb)::text
+            WHERE status='confirmed' AND payload_json::jsonb->>'session_token_hash'=%s
+              AND payload_json::jsonb->>'signed_user_id'=%s
+              AND payload_json::jsonb->>'signed_workspace_id'=%s
+              AND coalesce(payload_json::jsonb->>'signed_organization_id',%s)=%s
+              AND payload_json::jsonb->>'session_observed_at' IS NULL
+              AND created_at >= %s - interval '10 minutes'
+        """, (now, _json({'session_observed_at': now.isoformat(), 'signed_organization_id': organization_id}),
+              token_hash, user_id, workspace_id, organization_id, organization_id, now))
+
+
+def insert_gateway_correlation(correlation):
+    with connection() as c:
+        key = uuid4().hex
+        _insert(c, 'gateway_correlations', _payload_row('gateway_correlations', key, correlation))
+
+
+def deleted_weixin_owner(binding_key, binding):
+    """Verify deletion evidence for this exact retained binding."""
+    with connection() as c:
+        return c.execute("""
+            SELECT 1 FROM semantier_identity.weixin_owner_deletions AS d
+             WHERE d.correlation_key=%s AND d.owner_user_id=%s AND d.owner_workspace_id=%s
+               AND d.external_user_id=%s AND NOT EXISTS (
+                    SELECT 1 FROM semantier_identity.users AS u WHERE u.user_id=d.owner_user_id)
+        """, (binding_key, binding.get('owner_user_id'), binding.get('owner_workspace_id'),
+              binding.get('linked_external_user_id'))).fetchone() is not None
+
+
+def retire_deleted_weixin_binding(binding_key):
+    with connection() as c:
+        retired = c.execute("SELECT semantier_identity.retire_deleted_weixin_binding(%s) AS retired",
+                            (binding_key,)).fetchone()
+        if not retired['retired']:
+            raise IdentityConflict('Deleted Weixin binding changed')
 
 
 def insert_password_user(user):
@@ -350,6 +775,30 @@ def get_user_settings_for_user(user_id): return _config('user_settings',user_id.
 def get_workspace_config(workspace_id): return _config('workspace_configs',workspace_id.strip(),'config_json')
 
 
+def lock_workspace_config(c, workspace_id, *, shared):
+    function = 'pg_advisory_xact_lock_shared' if shared else 'pg_advisory_xact_lock'
+    c.execute(sql.SQL('SELECT pg_catalog.{}(pg_catalog.hashtextextended(%s,0))').format(
+        sql.Identifier(function)), ('semantier-workspace-config:' + workspace_id,))
+
+
+@contextmanager
+def locked_workspace_config(workspace_id):
+    """Hold the current configuration stable through a scoped completion."""
+    workspace_id = workspace_id.strip()
+    if not workspace_id:
+        raise ValueError('workspace ID required')
+    with connection() as c:
+        if c.execute('SHOW transaction_isolation').fetchone()['transaction_isolation'] != 'read committed':
+            raise PermissionError('read committed identity transaction required')
+        lock_workspace_config(c, workspace_id, shared=True)
+        row = c.execute('SELECT config_json FROM semantier_identity.workspace_configs WHERE workspace_id=%s FOR SHARE',
+                        (workspace_id,)).fetchone()
+        config = json.loads(row['config_json']) if row else {}
+        if not isinstance(config, dict):
+            raise PermissionError('workspace configuration unavailable')
+        yield config
+
+
 def upsert_user_settings_for_user(user_id,updates):
     if not user_id.strip(): raise ValueError('user_id required')
     with connection() as c:
@@ -360,6 +809,7 @@ def upsert_user_settings_for_user(user_id,updates):
 def save_workspace_config(workspace_id,config):
     if not workspace_id.strip() or not isinstance(config,dict): raise ValueError('workspace config must be a JSON object with workspace_id')
     with connection() as c:
+        lock_workspace_config(c, workspace_id, shared=False)
         _insert(c,'workspace_configs',{'workspace_id':workspace_id,'config_json':_json(config),'updated_at':datetime.now(timezone.utc)},upsert=True)
     return config
 
@@ -378,13 +828,15 @@ def provision_personal_signup(user, *, insert_user=True):
     financial history and passwords are never replaced by login repair.
     """
     from agents.gateway_identity import _resolve_current_membership
-    if os.environ.get("SEMANTIER_RUNTIME_MODE") == "tasks":
+    if os.environ.get("SEMANTIER_RUNTIME_MODE") == "tasks" or os.environ.get("SEMANTIER_MODEL_GATEWAY_EXECUTION_BACKEND") == "embedded_sdk":
         from agents.model_gateway.account_sync_store import seed_personal_access as seed_personal_sync
     else:
         from agents.model_gateway.account_sync_store import seed_personal_sync
     uid=user['user_id']; org='personal-'+uid
     billing=os.environ.get('SEMANTIER_MODEL_GATEWAY_BILLING_SCHEMA','semantier_billing')
-    with write_transaction(), connection() as c:
+    from storage.project_continuity_fence import project_fence_enabled
+    scope = org if project_fence_enabled() else None
+    with write_transaction(project_fence_scope=scope), connection() as c:
         if insert_user:
             insert_password_user(user)
         row=c.execute('SELECT payload_json FROM semantier_identity.users WHERE user_id=%s FOR UPDATE',(uid,)).fetchone()
@@ -426,6 +878,10 @@ def provision_personal_signup(user, *, insert_user=True):
             c.execute(sql.SQL("INSERT INTO {}.accounts(organization_id,account_id,currency,funding,budget_limit) VALUES(%s,%s,'CNY','SEMANTIER_CREDITS',0)").format(sql.Identifier(billing)),(org,aid))
             event={'currency':'CNY','funding':'SEMANTIER_CREDITS','budget_limit':'0','wallet':'0'}
             c.execute(sql.SQL("INSERT INTO {}.financial_policy_events(event_id,organization_id,actor_user_id,operation,target,payload) VALUES(%s,%s,%s,'account.create',%s,%s::jsonb)").format(sql.Identifier(billing)),(uuid4().hex,org,'server-provisioning',aid,_json(event)))
+        # Persist presentation identity only for the canonical personal account.
+        # Retained financial values and existing explicitly assigned names survive.
+        account_name=(str(canonical.get('name') or canonical.get('workspace_slug') or uid)+"'s billing account")[:200]
+        c.execute(sql.SQL("UPDATE {}.accounts SET display_name=%s WHERE organization_id=%s AND account_id=%s AND currency='CNY' AND display_name IS NULL").format(sql.Identifier(billing)),(account_name,org,aid))
         default_budget_changed=False
         if account is not None:
             # Repair funded, untouched signup defaults during authenticated login;
@@ -456,11 +912,27 @@ def provision_personal_signup(user, *, insert_user=True):
             # in the same PostgreSQL transaction as the credit-budget repair.
             from agents.model_gateway.account_sync_policy import enqueue_membership_change
             enqueue_membership_change(c,uid)
-        if os.environ.get("SEMANTIER_RUNTIME_MODE") == "tasks":
+        if os.environ.get("SEMANTIER_RUNTIME_MODE") == "tasks" or os.environ.get("SEMANTIER_MODEL_GATEWAY_EXECUTION_BACKEND") == "embedded_sdk":
             from agents.task_bootstrap import allocate_signup_storage
+            allocate_signup_storage(c,user)
         else:
             from agents.workspace_storage_provisioning import allocate_signup_storage
-        allocate_signup_storage(c,user)
+            existing = None
+            from agents.sessiondb_dev_selector import scoped_development_sessiondb_configured
+
+            # The scoped DEVELOPMENT lane can reuse an existing canonical
+            # allocation without allocator authority. Validate any retained
+            # static map exactly as the allocator does before this lookup.
+            if (not insert_user and os.environ.get('SEMANTIER_ENVIRONMENT') == 'development'
+                    and scoped_development_sessiondb_configured()):
+                if os.environ.get('HERMES_STATE_SCOPE_MAP'):
+                    from agents.workspace_storage_provisioning import _retained_static_schema
+                    existing = _retained_static_schema(c, user)
+                if existing is None:
+                    from agents.workspace_binding_lookup import existing_allocated_workspace
+                    existing = existing_allocated_workspace(c, user)
+            if existing is None:
+                allocate_signup_storage(c,user)
     return user
 
 
@@ -506,6 +978,10 @@ def import_sqlite(path, *, source_store_id=None):
             if c.execute(sql.SQL('SELECT 1 FROM {}.{} LIMIT 1').format(sql.Identifier(SCHEMA),sql.Identifier(name))).fetchone():
                 raise ValueError('identity import target collision: '+name)
             for row in rows:
+                if name == 'workspace_configs':
+                    lock_workspace_config(c, row['workspace_id'], shared=False)
+                elif name == 'revoked_sessions':
+                    lock_session_revocation(c, row['token_hash'], shared=False)
                 raw_row_hash=table_fingerprint(name,[row])
                 for key,value in row.items():
                     if key.endswith('_at') or key=='runtime_session_updated_at':
@@ -555,8 +1031,27 @@ def merge_workspace_config(workspace_id, updates):
     if not workspace_id.strip() or not isinstance(updates, dict):
         raise ValueError('Workspace configuration patch required')
     with connection() as c:
+        lock_workspace_config(c, workspace_id.strip(), shared=False)
         row = c.execute("""INSERT INTO semantier_identity.workspace_configs(workspace_id,config_json,updated_at)
             VALUES(%s,%s,now()) ON CONFLICT(workspace_id) DO UPDATE SET
             config_json=(semantier_identity.workspace_configs.config_json::jsonb || excluded.config_json::jsonb)::text,
             updated_at=now() RETURNING config_json""", (workspace_id.strip(), _json(updates))).fetchone()
         return json.loads(row['config_json'])
+
+
+def lock_session_revocation(c, token_hash: str, *, shared: bool) -> None:
+    """Serialize this session's revocation with scoped SessionDB transactions."""
+    function = 'pg_advisory_xact_lock_shared' if shared else 'pg_advisory_xact_lock'
+    c.execute(sql.SQL('SELECT pg_catalog.{}(pg_catalog.hashtextextended(%s,0))').format(
+        sql.Identifier(function)), ('semantier-session-revocation:' + token_hash,))
+
+
+def revoke_session(token_hash: str) -> None:
+    with connection() as c:
+        lock_session_revocation(c, token_hash, shared=False)
+        c.execute("INSERT INTO semantier_identity.revoked_sessions(token_hash,revoked_at) VALUES(%s,now()) ON CONFLICT DO NOTHING", (token_hash,))
+
+
+def is_session_revoked(token_hash: str) -> bool:
+    with connection() as c:
+        return c.execute("SELECT 1 FROM semantier_identity.revoked_sessions WHERE token_hash=%s", (token_hash,)).fetchone() is not None

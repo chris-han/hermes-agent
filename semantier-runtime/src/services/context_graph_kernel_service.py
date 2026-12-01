@@ -8,6 +8,7 @@ server-side verifier so a DecisionRecord cannot manufacture authorization.
 from __future__ import annotations
 
 from datetime import datetime
+import os
 from typing import Callable
 
 from contracts.ontology_building import ArtifactPinV1
@@ -29,6 +30,7 @@ from contracts.semantic_kernel import (
     ReasoningTrace,
     validate_context_admission_transition,
 )
+from contracts.project_graph_evaluation import PROJECT_GRAPH_DEV_VERSION, ProjectGraphEvaluation
 from storage.ontology_build_store import OntologyBuildStore
 
 
@@ -109,6 +111,8 @@ class ContextGraphKernelService:
         ontology = self._load_exact(
             scope=scope, pin=formation_input.ontology, model=Ontology
         )
+        if ontology.version == PROJECT_GRAPH_DEV_VERSION:
+            raise KernelContextError("PROJECT_GRAPH_DEV_SCOPE_REQUIRED")
         known_node_types = {item.type_id for item in ontology.entity_types}
         known_relation_types = {item.type_id for item in ontology.relation_types}
         if any(node.node_type not in known_node_types for node in nodes):
@@ -212,6 +216,7 @@ class ContextGraphKernelService:
         request_id: str,
         request_hash: str,
         operation: str = "START_RUNTIME",
+        project_support: tuple[Ontology, Evidence, ProjectGraphEvaluation] | None = None,
     ) -> tuple[DecisionRecord, ContextGraph]:
         """Atomically publish proposal, admission decision, successor and retry binding."""
 
@@ -226,6 +231,28 @@ class ContextGraphKernelService:
             raise KernelContextError("CONTEXT_NOT_PROPOSED")
         if authorization.subject != proposed.pin():
             raise KernelContextError("AUTHORITY_SUBJECT_MISMATCH")
+        if (proposed.formation.formation_policy_version == PROJECT_GRAPH_DEV_VERSION) != (project_support is not None):
+            raise KernelContextError("PROJECT_GRAPH_DEV_SCOPE_REQUIRED")
+        if project_support is not None:
+            from storage.project_continuity_fence import require_project_fence
+
+            require_project_fence()
+            if os.environ.get("SEMANTIER_PROJECT_GRAPH_ADMISSION_DEV") != "1":
+                raise KernelContextError("PROJECT_GRAPH_DEV_DISABLED")
+            ontology, source, evaluation = project_support
+            if (
+                operation != "ADMIT_DESCRIPTIVE_PROJECT_CONTEXT"
+                or proposed.ontology != ontology.pin()
+                or proposed.evidence != (source.pin(),)
+                or proposed.formation.formation_policy != evaluation.pin()
+                or ontology.version != PROJECT_GRAPH_DEV_VERSION
+                or ontology.rules or ontology.semantic_frames
+                or any(
+                    (item.organization_id, item.workspace_id) != (proposed.organization_id, proposed.workspace_id)
+                    for item in project_support
+                )
+            ):
+                raise KernelContextError("PROJECT_GRAPH_DEV_BASIS_MISMATCH")
         self._verify_authorization(authorization)
         selected_keys = {
             (pin.artifact_kind, pin.artifact_ref, pin.artifact_hash)
@@ -286,7 +313,7 @@ class ContextGraphKernelService:
         )
         validate_context_admission_transition(proposed, decision, admitted)
         winner = self._store.put_many_with_operation_result(
-            artifacts=(proposed, decision, admitted),
+            artifacts=(*(project_support or ()), proposed, decision, admitted),
             organization_id=proposed.organization_id,
             workspace_id=proposed.workspace_id,
             actor_ref=actor_id,
@@ -295,6 +322,7 @@ class ContextGraphKernelService:
             request_hash=request_hash,
             result_pin=admitted.pin(),
             verify_before_commit=lambda: self._verify_authorization(authorization),
+            **({"project_fence_scope": proposed.organization_id} if project_support is not None else {}),
         )
         if winner != admitted.pin():
             existing = self._load_exact(
@@ -342,6 +370,8 @@ class ContextGraphKernelService:
             context = self._load_exact(scope=scope, pin=proposed, model=ContextGraph)
         except PermissionError as exc:
             raise KernelContextError("FORBIDDEN_SCOPE") from exc
+        if context.formation.formation_policy_version == PROJECT_GRAPH_DEV_VERSION:
+            raise KernelContextError("PROJECT_GRAPH_DEV_SCOPE_REQUIRED")
         if context.state != "PROPOSED":
             raise KernelContextError("CONTEXT_NOT_PROPOSED")
         if authorization.subject != proposed:

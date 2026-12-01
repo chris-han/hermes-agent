@@ -260,13 +260,15 @@ class PricingAdmin:
     async def capabilities(self, actor):
         operator=await self.store.operator(actor.user_id)
         available=self.service.proxy is not None
+        native=available and getattr(self.service.proxy,'execution_backend',None)!='embedded_sdk'
         return {'collect':True,'view':True,'sync':operator and available,
+            'reload':operator and native,'schedule':operator and native,
             'reason':None if operator and available else 'NATIVE_SERVICE_UNAVAILABLE' if operator else 'PLATFORM_OPERATOR_REQUIRED'}
 
-    async def require_operator(self, actor):
+    async def require_operator(self, actor, *, allow_embedded=False):
         if actor.token_id is not None or not await self.store.operator(actor.user_id):
             raise HTTPException(403,'platform pricing operator grant required')
-        if self.service.proxy is None:
+        if self.service.proxy is None or (getattr(self.service.proxy,'execution_backend',None)=='embedded_sdk' and not allow_embedded):
             raise HTTPException(503,'native pricing service unavailable')
 
     async def collect(self, actor, body):
@@ -350,6 +352,12 @@ class PricingAdmin:
             except (httpx.HTTPError,HTTPException,TimeoutError):
                 result['native_status']='UNAVAILABLE'
             active=await self.store.active()
+            if active and getattr(self.service.proxy,'execution_backend',None)=='embedded_sdk':
+                selected_payload=active.get('payload')
+                if (isinstance(selected_payload,dict) and selected_payload.get('activation_backend')=='embedded_sdk'
+                    and active.get('projection_version')=='sha256:'+digest(selected_payload)):
+                    result['effective']=self.service.proxy.observe_pricing_projection(selected_payload)
+                    result['native_status']='OBSERVED_ONE_PROCESS'
             if active:
                 result['selected']={**{k:active[k] for k in ('projection_version','effective_revision','state')},
                     'excluded':active['payload'].get('excluded',{}),'coverage':active['payload'].get('coverage'),
@@ -377,7 +385,8 @@ class PricingAdmin:
         return result
 
     async def sync(self, actor, body):
-        await self.require_operator(actor)
+        embedded=getattr(self.service.proxy,'execution_backend',None)=='embedded_sdk'
+        await self.require_operator(actor,allow_embedded=embedded)
         if not isinstance(body,dict) or set(body)!={'run_id','fx_quote_id'}:
             raise HTTPException(422,'run and exact FX quote required')
         # The lock covers selection and native observation across backend workers.
@@ -393,11 +402,20 @@ class PricingAdmin:
                 await require_reference(self.service.billing,fx)
             active=await self.store.active()
             prior=active['payload'] if active else {}
+            if embedded and prior and prior.get('activation_backend')!='embedded_sdk':
+                raise HTTPException(409,'legacy pricing selection requires explicit migration')
             base=await self.store.base_map(prior['base_sha256']) if prior else await self.service.proxy.operation('GET','/public/litellm_model_cost_map',params={'catalog_only':'true'})
             adapter=adapter_for(run['provider_id'],run['source_ref'],adapters=self.adapters)
             projection=adapter.project(snapshot,base,fx)
             projection=compose_projection(base,prior,adapter.provider_id+':'+adapter.source_ref,projection,excluded_keys=adapter.excluded_native_keys(projection))
+            if embedded:projection['activation_backend']='embedded_sdk'
             version=await self.store.put_projection(actor.organization_id,body['run_id'],projection,base_map=base)
+            if embedded:
+                await self.store.select(actor.organization_id,version)
+                applied=await self.store.apply_embedded_selected(version,self.service.proxy.adopt_pricing_projection)
+                return {'projection_version':version,'selected_revision':projection['native_revision'],
+                    'effective':applied['effective'],'native':applied,'excluded':projection['excluded'],
+                    'worker_convergence':'UNKNOWN','coverage':projection['coverage'],'account_effective':False}
             # Refuse changing a shared source silently. Native must already be
             # configured to the authenticated backend URL by its runtime owner.
             source=await self.service.proxy.operation('GET','/model/cost_map/source')

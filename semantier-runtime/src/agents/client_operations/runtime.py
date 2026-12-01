@@ -1,25 +1,29 @@
 """Explicit optional composition, migration and bounded maintenance task."""
 import argparse
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import time
 from uuid import uuid4
 from pathlib import Path
-from .store import Store
-from .publication import Publisher
-from .artifact_io import OperationError
+from client_operations.store import Store
+from client_operations.publication import Publisher
+from client_operations.artifact_io import OperationError
 from .feedback import Feedback
-from .targets import DeliveryTargets
-from .publications import Publications
+from client_operations.targets import DeliveryTargets
+from client_operations.publications import Publications
 
 
 class ClientOperations:
     def __init__(self,env):
         self.channel=env['SEMANTIER_CLIENT_CHANNEL']
         self.environment=env['SEMANTIER_CLIENT_ENVIRONMENT']
-        self.store=Store(env['SEMANTIER_DATABASE_URL'],env.get('SEMANTIER_CLIENT_SCHEMA','semantier_client_operations'))
+        from storage.hosted_postgres import database_url
+
+        dsn = database_url() if env is os.environ else env['SEMANTIER_DATABASE_URL']
+        self.store = Store(dsn, env.get('SEMANTIER_CLIENT_SCHEMA', 'semantier_client_operations'))
         key=env.get('SEMANTIER_CLIENT_RECEIPT_KEY','').encode()
         identity=json.loads(env['SEMANTIER_CLIENT_IDENTITY_JSON'])
         target=env.get('SEMANTIER_CLIENT_PUBLICATION_TARGET','filesystem')
@@ -44,13 +48,13 @@ class ClientOperations:
                 raise ValueError('R2 qualified publication base required')
             remote = None
             if kind=='ecs':
-                from .ecs_target import ECSTarget
+                from client_operations.ecs_target import ECSTarget
                 try:remote=ECSTarget.configured(spec,self.store)
                 except (OperationError,ValueError,KeyError,OSError):
                     errors[target_id]='ecs_storage_qualification_unavailable'
                     continue
             if kind=='r2':
-                from .r2_target import R2Target
+                from client_operations.r2_target import R2Target
                 try:
                     remote = R2Target.configured(public_delivery=True)
                 except (OperationError, ValueError, RuntimeError, SystemExit):
@@ -65,6 +69,12 @@ class ClientOperations:
         self.publications = Publications(self.targets)
         self._retention_next_check = 0.0
         self.feedback=Feedback(self.store,self.channel)
+        self.oss_staging = None
+        if env.get('SEMANTIER_OSS_STAGING_ENABLED') == '1':
+            if self.environment != 'DEVELOPMENT':
+                raise ValueError('OSS staging requires DEVELOPMENT environment')
+            from .oss_release import StagingDownloads
+            self.oss_staging = StagingDownloads(self.store, self.channel)
         self.logs=Path(env['SEMANTIER_CLIENT_LOG_ROOT'])
         from .authorization import FeedbackAuthorizations
         self.authorization=FeedbackAuthorizations(self.store,self.channel,bytes.fromhex(env['SEMANTIER_CLIENT_AUTH_KEY']),env['SEMANTIER_CLIENT_PORTAL_ORIGIN'])
@@ -81,8 +91,8 @@ class ClientOperations:
 
     def stage_manual_064(self,actor):
         """Existing operation journal owns manual ZIP staging before R2 lock."""
-        from .r2_target import MANUAL_064
-        from contracts.client_operations import digest
+        from client_operations.r2_target import MANUAL_064
+        from client_operations.contracts import digest
         target=self.targets.owner('channel2');remote=target.remote_target
         if not remote or not remote.control_target or target.base!='https://update2.semantier.com':
             raise OperationError(503,'manual_target_unavailable')
@@ -120,8 +130,8 @@ class ClientOperations:
 
     def stage_manual_077(self, actor, request_id):
         """Journal the pinned 0.0.77 publication and reconcile exact retries."""
-        from .r2_target import MANUAL_077
-        from contracts.client_operations import digest
+        from client_operations.r2_target import MANUAL_077
+        from client_operations.contracts import digest
         if not isinstance(request_id, str) or not 1 <= len(request_id) <= 128:
             raise OperationError(422, 'manual_request_invalid')
         target = self.targets.owner('channel2'); remote = target.remote_target
@@ -171,7 +181,7 @@ class ClientOperations:
 
     def retire_approved_legacy(self, actor, request_id):
         """Journal and reconcile the operator-approved one-time R2 retirement."""
-        from contracts.client_operations import digest
+        from client_operations.contracts import digest
         if not isinstance(request_id, str) or not 1 <= len(request_id) <= 128:
             raise OperationError(422, 'retirement_request_invalid')
         target = self.targets.owner('channel2')
@@ -224,7 +234,7 @@ class ClientOperations:
     def maintain(self):
         self.maintain_retention()
         from .distribution import ingest_logs
-        from .ci import reconcile_candidates
+        from client_operations.ci import reconcile_candidates
         try:
             reconcile_candidates(self)
         except OperationError as error:
@@ -286,7 +296,7 @@ class ClientOperations:
             reservation = {'owner': identity, 'id': uuid4().hex}
             body = {'target_id': target_id, 'remote': [remote.base, remote.bucket, remote.control_target.bucket],
                     'owner_instance': identity, 'remote_lock': reservation}
-            from contracts.client_operations import digest
+            from client_operations.contracts import digest
             with self.store.connection() as c:
                 c.execute("INSERT INTO operations(operation_id,user_id,channel,idempotency_key,request_hash,body,status) "
                           "VALUES(%s,%s,%s,%s,%s,%s::jsonb,'retention_pending')",
@@ -333,20 +343,72 @@ async def stop(app):
 
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('command',choices=['migrate','grant','grant-targets','qualify-channel1','reconcile-channel1-probe','publish-channel1-manual','stage-channel1-manual']);parser.add_argument('--app-role',default='semantier_app');parser.add_argument('--user-id');parser.add_argument('--capability',action='append',default=[]);parser.add_argument('--legacy-target-id', choices=['channel1','channel2','channel3']);parser.add_argument('--delivery-target',action='append',default=[]);parser.add_argument('--action',action='append',default=[]);parser.add_argument('--spec',type=Path);parser.add_argument('--operation-id');args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('command',choices=['migrate','grant','grant-configured-admin','grant-targets','qualify-channel1','reconcile-channel1-probe','publish-channel1-manual','stage-channel1-manual','bind-channel1-first-oss-head']);parser.add_argument('--app-role',default='semantier_app');parser.add_argument('--user-id');parser.add_argument('--capability',action='append',default=[]);parser.add_argument('--legacy-target-id', choices=['channel1','channel2','channel3']);parser.add_argument('--delivery-target',action='append',default=[]);parser.add_argument('--action',action='append',default=[]);parser.add_argument('--spec',type=Path);parser.add_argument('--operation-id')
+    parser.add_argument('--empty-head-sha256')
+    parser.add_argument('--published-head-sha256')
+    parser.add_argument('--incumbent-head-sha256')
+    parser.add_argument('--native-setup-proof', type=Path)
+    parser.add_argument('--native-setup-proof-sha256')
+    args=parser.parse_args()
+    if args.command=='bind-channel1-first-oss-head' and not (
+        args.empty_head_sha256 and args.published_head_sha256 and os.environ.get('SEMANTIER_MIGRATION_DATABASE_URL')
+    ):
+        parser.error('first-head binding requires both exact hashes and the private migration-owner database credential')
+    proof_args = (args.incumbent_head_sha256, args.native_setup_proof, args.native_setup_proof_sha256)
+    setup_proof = None
+    if any(proof_args):
+        if args.command != 'bind-channel1-first-oss-head' or not all(proof_args):
+            parser.error('Setup evidence requires the first-head command, incumbent hash, receipt and receipt hash')
+        try:
+            with os.fdopen(os.open(args.native_setup_proof, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+                raw = stream.read(16 * 1024 + 1)
+            if len(raw) > 16 * 1024 or hashlib.sha256(raw).hexdigest() != args.native_setup_proof_sha256:
+                raise ValueError('Setup receipt hash differs')
+            setup_proof = json.loads(raw)
+        except (OSError, ValueError):
+            parser.error('bounded Setup receipt with the exact SHA-256 is required')
     store=Store(os.environ.get('SEMANTIER_MIGRATION_DATABASE_URL') or os.environ['SEMANTIER_DATABASE_URL'],os.environ.get('SEMANTIER_CLIENT_SCHEMA','semantier_client_operations'))
+    if args.command == 'grant-configured-admin':
+        from agents.gateway_identity import get_user_record
+        from agents.model_platform_admin import (
+            PLATFORM_ADMIN_BOOTSTRAP, PLATFORM_ADMIN_USER_ID, is_platform_admin,
+        )
+        from client_operations.contracts import GRANTS
+
+        if not os.environ.get('SEMANTIER_MIGRATION_DATABASE_URL'):
+            parser.error('Platform grants require the private migration-owner database credential')
+        login = (os.environ.get('SEMANTIER_ADMIN_USERNAME') or '').strip().lower()
+        user = get_user_record(PLATFORM_ADMIN_USER_ID)
+        if (not login or not user or not is_platform_admin(user)
+                or user.get('platform_admin_bootstrap') != PLATFORM_ADMIN_BOOTSTRAP
+                or user.get('password_login_name') != login):
+            parser.error('The configured platform administrator must be bootstrapped first')
+        channel = os.environ['SEMANTIER_CLIENT_CHANNEL']
+        missing = GRANTS - store.permissions(PLATFORM_ADMIN_USER_ID, channel)
+        if missing:
+            store.grant(PLATFORM_ADMIN_USER_ID, missing, channel, additive=True)
+        print('Client Operations platform administrator grants verified')
+        return
     if args.command=='migrate':print(json.dumps(store.migrate(args.app_role,legacy_target_id=args.legacy_target_id)))
     else:
         if not args.user_id:parser.error('--user-id required')
         from agents.gateway_identity import get_user_record
         if not get_user_record(args.user_id):parser.error('existing governed user required')
+        if args.command=='bind-channel1-first-oss-head':
+            owner = ClientOperations({**os.environ, 'SEMANTIER_DATABASE_URL': store.dsn})
+            owner.check()
+            print(json.dumps(owner.publisher.bind_first_oss_head(
+                args.user_id, empty_sha256=args.empty_head_sha256, published_sha256=args.published_head_sha256,
+                setup_proof=setup_proof, incumbent_sha256=args.incumbent_head_sha256,
+            )))
+            return
         if args.command in {'qualify-channel1','reconcile-channel1-probe','publish-channel1-manual','stage-channel1-manual'}:
             if not args.spec:parser.error('--spec required')
-            from .ecs_target import ECSTarget
-            from .ecs_qualification import qualify, reconcile_aborted_probe
+            from client_operations.ecs_target import ECSTarget
+            from client_operations.ecs_qualification import qualify, reconcile_aborted_probe
             spec=json.loads(args.spec.read_text())
             if args.command in {'publish-channel1-manual','stage-channel1-manual'}:
-                from .ecs_manual_admission import publish_channel1_073
+                from client_operations.ecs_manual_admission import publish_channel1_073
                 target=ECSTarget.configured(spec,store)
                 if args.command=='stage-channel1-manual':
                     result=publish_channel1_073(store,target,args.user_id,os.environ['SEMANTIER_CLIENT_CHANNEL'],spec['incoming_root'],stage_only=True)

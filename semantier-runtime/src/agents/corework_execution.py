@@ -1,0 +1,186 @@
+"""Sealed, owner-bound PostgreSQL authority for the existing CoreWork scheduler."""
+
+from contextlib import contextmanager
+from contextvars import Context, ContextVar
+from functools import wraps
+from hashlib import sha256
+import json
+import re
+
+from agents.task_process_boundary import (
+    runtime_database_credential,
+    scoped_runtime_credentials_protected,
+)
+
+_OWNER_KEYS = ("user_id", "workspace_id", "organization_id")
+_TABLES = {
+    "semantier_jobs": {"SELECT", "INSERT", "UPDATE"},
+    "semantier_timer_occurrences": {"SELECT", "INSERT", "UPDATE"},
+    "semantier_responsibilities": {"SELECT", "INSERT", "UPDATE"},
+    "semantier_responsibility_waits": {"SELECT", "INSERT", "UPDATE"},
+    "semantier_responsibility_checkpoints": {"SELECT", "INSERT"},
+    "semantier_responsibility_events": {"SELECT", "INSERT"},
+    "semantier_responsibility_wakes": {"SELECT", "INSERT"},
+}
+_WEIXIN_TABLES = {
+    "semantier_effect_outbox": {"SELECT", "INSERT", "UPDATE"},
+    "semantier_durable_events": {"SELECT", "INSERT"},
+}
+def workspace_corework_ref(schema):
+    return "SEMANTIER_SESSIONDB_DEV_EXECUTION_DSN_COREWORK_" + sha256(schema.encode()).hexdigest().upper()
+
+
+_selected = ContextVar("corework_execution", default=None)
+
+
+@contextmanager
+def scheduler_storage(context=None, *, workspace=False):
+    from agents.job_store import protected_execution_path
+    from storage import hosted_postgres
+
+    if workspace:
+        if context is None or not scoped_runtime_credentials_protected():
+            raise PermissionError("sealed Workspace CoreWork authority required")
+        path = context.workspace_root.resolve() / "state.db"
+    else:
+        path = protected_execution_path()
+    if path is None:
+        yield
+        return
+    try:
+        mapping = hosted_postgres.mapped_store("execution", path)
+    except hosted_postgres.HostedStorageUnavailable:
+        if workspace:
+            raise PermissionError("sealed Workspace CoreWork binding unavailable") from None
+        raise
+    schema = mapping["schema"]
+    if not schema.startswith("hermes_"):
+        if workspace:
+            raise PermissionError("native Workspace CoreWork binding required")
+        yield
+        return
+
+    entry = mapping.get("corework_scheduler")
+    if (not scoped_runtime_credentials_protected()
+            or not isinstance(entry, dict)
+            or set(entry) not in ({"owner", "scope", "role", "dsn_env"}, {"owner", "scope", "role", "dsn_env", "weixin"})
+            or ("weixin" in entry and (entry["weixin"] is not True or not workspace))
+            or not isinstance(entry["owner"], dict)
+            or set(entry["owner"]) != set(_OWNER_KEYS)
+            or any(not isinstance(value, str) or not value for value in entry["owner"].values())
+            or not isinstance(entry["scope"], list)
+            or len(entry["scope"]) != 3
+            or any(not isinstance(value, str) or not value for value in entry["scope"])
+            or not isinstance(entry["role"], str) or not entry["role"]
+            or not isinstance(entry["dsn_env"], str)
+            or not re.fullmatch(r"SEMANTIER_SESSIONDB_DEV_EXECUTION_DSN_[A-Z0-9_]+", entry["dsn_env"])):
+        raise PermissionError("sealed CoreWork scheduler authority required")
+    if context is not None and any(getattr(context, key, None) != entry["owner"][key] for key in _OWNER_KEYS):
+        raise PermissionError("current CoreWork scheduler owner required")
+
+    token = _selected.set((path, schema, entry))
+    try:
+        yield
+    finally:
+        _selected.reset(token)
+
+
+def worker_storage_context():
+    """Carry the selected store binding without carrying open transactions."""
+    context = Context()
+    selected = _selected.get()
+    if selected is not None:
+        context.run(_selected.set, selected)
+    return context
+
+
+def selected_execution_path():
+    selection = _selected.get()
+    return selection[0] if selection else None
+
+
+def scheduler_owner():
+    selection = _selected.get()
+    return selection[2]["owner"] if selection else None
+
+
+def scheduler_operation(*, owned=False):
+    """Select the dedicated connection only for scheduled-work operations."""
+    def decorate(method):
+        @wraps(method)
+        def run(self, *args, **kwargs):
+            context = (args[0] if args else kwargs["ctx"]) if owned else None
+            with scheduler_storage(context):
+                return method(self, *args, **kwargs)
+        return run
+    return decorate
+
+
+def connect_if_selected(path, *, autocommit):
+    """Return a real driver connection and leave its lifetime with the caller."""
+    selection = _selected.get()
+    if selection is None:
+        return None
+    selected_path, schema, entry = selection
+    if path != selected_path:
+        return None
+
+    import psycopg
+    from psycopg import sql
+    from psycopg.rows import dict_row
+
+    from agents.auth_db_postgres import connection
+    from agents.gateway_identity import resolve_workspace_paths
+    from agents.sessiondb_dev_execution import _verify_execution_grants
+    from agents.sessiondb_dev_selector import _lock_workspace_registry, _registered_active_workspace_scope
+    from storage.hosted_postgres import _row_factory
+
+    if not scoped_runtime_credentials_protected():
+        raise PermissionError("sealed CoreWork scheduler authority required")
+    dsn = runtime_database_credential(entry["dsn_env"])
+    if not dsn:
+        raise PermissionError("sealed CoreWork scheduler connection required")
+    owner = entry["owner"]
+    _, home = resolve_workspace_paths(owner["workspace_id"])
+    with connection() as identity:
+        _lock_workspace_registry(identity)
+        scope = _registered_active_workspace_scope(identity, **owner, home=home.resolve())
+        row = identity.execute(
+            "SELECT payload_json FROM semantier_identity.users WHERE user_id=%s",
+            (owner["user_id"],),
+        ).fetchone()
+        user = json.loads(row["payload_json"]) if row else {}
+        if user.get("disabled") or user.get("status", "active") != "active":
+            raise PermissionError("current CoreWork scheduler owner required")
+        if scope.schema != schema or list(scope.identity) != entry["scope"]:
+            raise PermissionError("canonical CoreWork execution scope changed")
+        database = (identity.info.host, identity.info.port, identity.info.dbname)
+
+    try:
+        conn = psycopg.connect(dsn, autocommit=autocommit, row_factory=dict_row, connect_timeout=5,
+                               options="-c search_path=pg_catalog -c timezone=UTC")
+    except psycopg.Error:
+        raise PermissionError("sealed CoreWork scheduler connection unavailable") from None
+    try:
+        if (conn.info.host, conn.info.port, conn.info.dbname) != database:
+            raise PermissionError("CoreWork scheduler database mismatch")
+        tables = _TABLES | _WEIXIN_TABLES if entry.get("weixin") else _TABLES
+        outbox_role = None
+        if entry.get("weixin"):
+            outbox_credential = runtime_database_credential(
+                "SEMANTIER_SESSIONDB_DEV_EXECUTION_DSN_CHAT_OUTBOX_" + schema.upper()
+            )
+            if not outbox_credential:
+                raise PermissionError("sealed Workspace chat outbox credential required")
+            outbox_role = psycopg.conninfo.conninfo_to_dict(outbox_credential).get("user")
+            if not outbox_role or outbox_role == entry["role"]:
+                raise PermissionError("distinct Workspace chat outbox login required")
+        _verify_execution_grants(conn, schema, tables, entry["role"], scheduler=True, shared_outbox_role=outbox_role)
+        conn.execute(sql.SQL("SET search_path TO {},pg_catalog").format(sql.Identifier(schema)))
+        conn.row_factory = _row_factory
+        if not autocommit:
+            conn.commit()
+        return conn
+    except BaseException:
+        conn.close()
+        raise

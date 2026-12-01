@@ -9,7 +9,7 @@ from contracts.evidence_location import EvidenceRef
 from contracts.tender_legal_compliance import TenderFrozenComplianceDecisionV1
 from contracts.tender_review import TenderReviewReportV1
 from eos.artifact_hashing import content_hash
-from plugins.tender_sensitive_term_detection_modeling.docx_output import write_labeled_docx_bytes
+from plugins.tender_sensitive_term_detection_modeling.docx_output import write_labeled_docx_bytes, _parse_preserving_xml, _isolated_xml_namespaces
 from semantier.knowledge_feature_packs.evidence_resolver import resolve_evidence_ref, lineage_for_evidence_ref
 
 NATIVE_DOCX_POLICY = "tender_native_report_docx.v1"
@@ -17,7 +17,7 @@ CONCISE_NATIVE_DOCX_POLICY = "tender_native_report_docx.v2"
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
-def render_native_report_docx(*, report, document, source_bytes):
+def render_native_report_docx(*, report, document, source_bytes, incremental=None):
     """Use frozen decisions only, without legacy detection-run membership."""
     report = TenderReviewReportV1.model_validate(report.model_dump(mode="json"))
     document = CanonicalSourceDocument.model_validate(document.model_dump(mode="json", by_alias=True))
@@ -27,7 +27,7 @@ def render_native_report_docx(*, report, document, source_bytes):
             != report.canonical_source_ir_pin.artifact_hash):
         raise ValueError("REPORT_SOURCE_PIN_MISMATCH")
     if report.episode_pin is None and report.native_basis_snapshot is None and report.records:
-        return _render_opinions(report=report, document=document, source_bytes=source_bytes)
+        return _render_opinions(report=report, document=document, source_bytes=source_bytes, incremental=bool(incremental))
     if report.episode_pin is None or report.native_basis_snapshot is None:
         raise ValueError("NATIVE_REPORT_REQUIRED")
     entries = tuple(TenderFrozenComplianceDecisionV1.model_validate(raw)
@@ -35,7 +35,9 @@ def render_native_report_docx(*, report, document, source_bytes):
     if not entries:
         raise ValueError("FROZEN_COMPLIANCE_DECISIONS_REQUIRED")
     policy = report.native_basis_snapshot.get("docx_projection_policy", NATIVE_DOCX_POLICY)
-    if policy not in {NATIVE_DOCX_POLICY, CONCISE_NATIVE_DOCX_POLICY}:
+    if incremental is None:
+        incremental = policy == "tender_native_report_docx.v3"
+    if policy not in {NATIVE_DOCX_POLICY, CONCISE_NATIVE_DOCX_POLICY, "tender_native_report_docx.v3"}:
         raise ValueError("NATIVE_DOCX_POLICY_UNSUPPORTED")
     selections = report.native_basis_snapshot.get("compliance_selection", ())
     # Only explicit successor edges change legacy annotation selection. Old
@@ -48,7 +50,7 @@ def render_native_report_docx(*, report, document, source_bytes):
         root = ElementTree.fromstring(archive.read("word/document.xml"))
         existing_comments = "word/comments.xml" in archive.namelist() or root.find(".//" + _W + "commentReference") is not None
         body = root.find(_W + "body")
-        body_nodes = [] if body is None else [node for node in body if node.tag in {_W + "p", _W + "tbl"}]
+        body_nodes = [] if body is None else (list(body) if incremental else [node for node in body if node.tag in {_W + "p", _W + "tbl"}])
 
     for entry in entries:
         basis, decision = entry.basis, entry.decision
@@ -75,7 +77,7 @@ def render_native_report_docx(*, report, document, source_bytes):
                 "Unresolved: " + ", ".join((*p.unknowns, *basis.gaps)),
                 *(f"Source: {identity.original_name}; version: {citation['version']}; original: {identity.source_identity_ref} {identity.source_hash}; quote: {evidence.selector.exact_quote}"
                   for identity, ir, evidence, citation in basis.original_provisions())))
-        if policy == CONCISE_NATIVE_DOCX_POLICY and basis.advisory is not None:
+        if policy in {CONCISE_NATIVE_DOCX_POLICY, "tender_native_report_docx.v3"} and basis.advisory is not None:
             # Full conditions, source quotes and compiled plan remain frozen in
             # JSON. Every occurrence still carries a readable source and reason.
             source_groups = {}
@@ -104,7 +106,7 @@ def render_native_report_docx(*, report, document, source_bytes):
             def reject(code):
                 unsupported.append(dict(finding_id=occurrence_id, decision_ref=decision.artifact_ref,
                                         evidence_ref=evidence.evidence_ref, reason=code))
-            if existing_comments:
+            if existing_comments and not incremental:
                 reject("EXISTING_DOCX_COMMENTS_UNSUPPORTED")
                 continue
             resolved = resolve_evidence_ref(evidence, document,
@@ -121,7 +123,8 @@ def render_native_report_docx(*, report, document, source_bytes):
                 continue
             body_index = path[0]
             node = body_nodes[body_index - 1] if 1 <= body_index <= len(body_nodes) else None
-            element = dict(anchor_ref=occurrence_id, text=block.content, body_index=body_index)
+            writer_index = sum(n.tag in {_W+"p", _W+"tbl"} for n in body_nodes[:body_index]) if incremental else body_index
+            element = dict(anchor_ref=occurrence_id, text=block.content, body_index=writer_index)
             paragraph = None
             if block.block_type == "paragraph" and len(path) == 1 and node is not None and node.tag == _W + "p":
                 element["kind"] = "paragraph"
@@ -140,8 +143,8 @@ def render_native_report_docx(*, report, document, source_bytes):
                 element.update(kind="table_cell", table_index=path[2], row_index=path[4], cell_index=path[6])
             # The shared writer splits plain runs. Do not erase fields, hyperlinks,
             # tracked changes, tabs, breaks or multi-paragraph cell content.
-            if (paragraph is None or any(child.tag not in {_W+"pPr", _W+"r"} for child in paragraph)
-                or any(part.tag not in {_W+"rPr", _W+"t"} for run in paragraph.findall(_W+"r") for part in run)):
+            if (paragraph is None or not incremental and (any(child.tag not in {_W+"pPr", _W+"r"} for child in paragraph)
+                or any(part.tag not in {_W+"rPr", _W+"t"} for run in paragraph.findall(_W+"r") for part in run))):
                 reject("DOCX_LOCATION_OR_MARKUP_UNSUPPORTED")
                 continue
             elements.append(element)
@@ -152,16 +155,27 @@ def render_native_report_docx(*, report, document, source_bytes):
     if findings:
         rendered, manifest = write_labeled_docx_bytes(source_docx_bytes=source_bytes,
             canonical_document={"elements": elements}, findings=findings, created_by=report.recorded_by,
-            created_at=report.recorded_at.isoformat())
+            created_at=report.recorded_at.isoformat(), legacy=not incremental)
     else:
         rendered, manifest = source_bytes, dict(comments_written=0, unsupported_findings=[], comment_ranges=[])
-    manifest.update(native_projection_policy=policy, report_pin=report.pin().model_dump(mode="json"),
+    if incremental:
+        manifest["comment_writer_version"] = "native_ooxml_comments.v4"
+    manifest.update(native_projection_policy="tender_native_report_docx.v3" if incremental else policy, report_pin=report.pin().model_dump(mode="json"),
                     decision_pins=[entry.decision.pin().model_dump(mode="json") for entry in entries])
     manifest["unsupported_findings"] = unsupported + manifest["unsupported_findings"]
     return _append_citation_register(rendered, report), manifest
 
 
-def _render_opinions(*, report, document, source_bytes):
+def _readable_location(location):
+    """Present full structured location values without JSON-escaped line feeds in Word comments."""
+    import json
+    return "\n".join(
+        f"{key}: {value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, sort_keys=True)}"
+        for key, value in sorted(location.items())
+    )
+
+
+def _render_opinions(*, report, document, source_bytes, incremental=False):
     """Documentary notes on original bytes; no assessment is manufactured."""
     elements, findings, unsupported = [], [], []
     blocks = {b.block_id:b for b in document.blocks}
@@ -169,19 +183,23 @@ def _render_opinions(*, report, document, source_bytes):
         root = ElementTree.fromstring(archive.read("word/document.xml"))
         existing = "word/comments.xml" in archive.namelist() or root.find(".//"+_W+"commentReference") is not None
         body = root.find(_W+"body")
-        nodes = [] if body is None else [n for n in body if n.tag in {_W+"p",_W+"tbl"}]
+        nodes = [] if body is None else (list(body) if incremental else [n for n in body if n.tag in {_W+"p",_W+"tbl"}])
     for record in report.records:
         location = record.resolved_location
         block = blocks.get(record.subject.source_block_ref)
         path = location.get("structuralPath", [])
         node = nodes[path[0]-1] if path and type(path[0]) is int and 1 <= path[0] <= len(nodes) else None
         reason = None
-        if existing:
+        if existing and not incremental:
             reason = "EXISTING_DOCX_COMMENTS_UNSUPPORTED"
-        elif (location.get("kind") != "docx_structural_range" or block is None or block.block_type != "paragraph"
-              or len(path) != 1 or node is None or node.tag != _W+"p"):
+        elif (location.get("kind") != "docx_structural_range" or block is None or node is None):
             reason = "DOCUMENTARY_DOCX_LOCATION_UNSUPPORTED"
-        elif (any(c.tag not in {_W+"pPr",_W+"r"} for c in node)
+        elif incremental and block.block_type == "cell" and len(path) == 7 and path[1::2] == ["table","row","cell"] and node.tag == _W+"tbl":
+            if not all(type(path[i]) is int and path[i] > 0 for i in (2,4,6)):
+                reason = "DOCX_TABLE_CELL_COORDINATES_REQUIRED"
+        elif block.block_type != "paragraph" or len(path) != 1 or node.tag != _W+"p":
+            reason = "DOCUMENTARY_DOCX_LOCATION_UNSUPPORTED"
+        elif not incremental and (any(c.tag not in {_W+"pPr",_W+"r"} for c in node)
               or any(c.tag not in {_W+"rPr",_W+"t"} for r in node.findall(_W+"r") for c in r)):
             reason = "DOCX_LOCATION_OR_MARKUP_UNSUPPORTED"
         if reason:
@@ -194,33 +212,92 @@ def _render_opinions(*, report, document, source_bytes):
                 f"Source: {citation.source_identity['originalName']}; source/version: {citation.source_identity_ref} {citation.source_hash}",
                 f"IR: {citation.canonical_source_ir_pin.artifact_ref} {citation.canonical_source_ir_pin.artifact_hash}",
                 f"Occurrence: {citation.subject.evidence_ref}; selector: {citation.subject.selector_hash}",
-                "Location: " + __import__('json').dumps(citation.resolved_location, ensure_ascii=False, sort_keys=True),
+                "Location: " + _readable_location(citation.resolved_location),
                 "Quote: " + citation.exact_quote)))
-        note = "\n".join(("Documentary reviewer opinion; no legal conclusion", f"Record: {record.record_ref} {record.record_hash}",
+        development = []
+        if record.dev_preview_snapshot is not None:
+            from contracts.tender_dev_preview import TenderDevPreviewV1
+            preview = TenderDevPreviewV1.model_validate(record.dev_preview_snapshot)
+            binding = preview.model_binding
+            if preview.missing_basis is not None:
+                development = [preview.authority,
+                    ('暂无法完成适用性判断 / Applicability not yet established.' if any(r['outcome'] == 'UNKNOWN' for r in preview.missing_basis['rules']) else 'Scoped DEVELOPMENT conditional evaluation; no legal certification.'),
+                    'UNKNOWN is not a confirmed violation or a legality judgment.',
+                    '机构政策采纳未确认 / Institutional policy adoption is not established.']
+                if preview.missing_basis['status'] != 'LINKED':
+                    development.append('规则执行依据暂不可关联 / Exact rule proof is unavailable.')
+                if preview.missing_basis['status'] != 'LINKED':
+                    development.extend(f"Recorded rule: {r.rule_id}; outcome: {r.outcome}; rule/source association unavailable." for r in preview.evaluation.candidate_rule_evaluations)
+                for rule in preview.missing_basis['rules']:
+                    version = rule['source_version'] if 'sha256:' not in rule['source_version'] else 'Frozen source edition (exact version retained in report)'
+                    development.append(f"Rule: {rule['rule_id']}; outcome: {rule['outcome']}; reason: {rule['reason_code']}; version: {version}")
+                    if rule['conditions'] and rule['jointly_required']:
+                        development.append('All listed mandatory qualifications must be established jointly; one alone cannot qualify the conclusion.')
+                    for i, condition in enumerate(rule['conditions'], 1):
+                        development.extend((f"{i}. {condition['definition']} ({condition['observed_state']})",
+                            'Why required: ' + condition['effect'],
+                            'Evidence to check: ' + condition['recommended_evidence']))
+                        for source in condition['sources']:
+                            development.append(f"Source: {source['identity']['originalName']}; version: {version}; role: {rule['source_role']}; clause: {source['evidence']['selector']['exactQuote']}")
+                development.append('Reviewer may request material or leave this unresolved and continue review.')
+            else:
+                development = [preview.authority,
+                    f"Report: {report.report_ref} {report.report_hash}",
+                    "Previous record: " + (record.predecessor_record_pin.model_dump_json() if record.predecessor_record_pin else "none"),
+                    'Advisory only; UNKNOWN does not establish unlawful conduct; counterfactuals are not document facts.',
+                    f"Preview: {preview.preview_ref} {preview.preview_hash}",
+                    f"Compiled plan: {preview.evaluation.plan_ref} {preview.evaluation.plan_hash}",
+                    f"Binding: {binding['binding_hash']}; source version: {binding['source_version']}; source hash: {binding['source_hash']}",
+                    f"Replay: {preview.evaluation.bundle_ref} {preview.evaluation.bundle_hash}; epoch: {preview.evaluation.execution_epoch_ref}",
+                    f"Target: {record.source_identity_ref} {record.source_hash}; occurrence: {record.subject.evidence_ref}; selector: {record.subject.selector_hash}",
+                    'Observation kind: ' + preview.observation_kind,
+                    'Observed facts: ' + __import__('json').dumps(preview.observations, ensure_ascii=False, sort_keys=True),
+                    'Observation basis: ' + preview.observation_note]
+                for outcome in preview.evaluation.candidate_rule_evaluations:
+                    rule = next(r for r in binding['rules'] if r['rule_id'] == outcome.rule_id)
+                    development.append(f"Rule: {outcome.rule_id}; outcome: {outcome.outcome}; rule hash: {rule['rule_hash']}; frame hash: {rule['frame_hash']}")
+                    for source in binding['source_evidence']:
+                        if source['evidence']['evidenceRef'] in rule['evidence_refs']:
+                            development.append('Source citation: ' + __import__('json').dumps(source, ensure_ascii=False, sort_keys=True))
+        note = "\n".join((*development, "Documentary reviewer opinion; no legal conclusion", ("Exact review and source pins retained in frozen report." if record.dev_preview_snapshot and record.dev_preview_snapshot.get("missing_basis") is not None else f"Record: {record.record_ref} {record.record_hash}"),
             f"Reviewer: {record.recorded_by}; status: {record.status}; action: {record.action}",
-            record.user_note, record.proposed_replacement, record.requested_material, *citations))
-        elements.append(dict(anchor_ref=record.record_ref,kind="paragraph",text=block.content,body_index=path[0]))
+            record.user_note, record.proposed_replacement, record.requested_material,
+            *( [f"Model suggestion (unverified): {record.professional_assessment_pin.artifact_ref} {record.professional_assessment_pin.artifact_hash}"] if record.professional_assessment_pin else []), *citations))
+        # Canonical native positions count every body child, including content
+        # controls. The comment writer counts only direct paragraphs/tables.
+        writer_index = sum(n.tag in {_W+"p", _W+"tbl"} for n in nodes[:path[0]]) if incremental else path[0]
+        element = dict(anchor_ref=record.record_ref,kind="paragraph",text=block.content,body_index=writer_index)
+        if block.block_type == "cell":
+            element.update(kind="table_cell",table_index=path[2],row_index=path[4],cell_index=path[6])
+        elements.append(element)
         findings.append(dict(finding_id=record.record_ref,target_anchor_ref=record.record_ref,
             matched_text=location["exactText"],start_offset=location["startOffset"],end_offset=location["endOffset"],
             issue_type="DOCUMENTARY_OPINION",judgment_basis=note))
     if findings:
         rendered, manifest = write_labeled_docx_bytes(source_docx_bytes=source_bytes, canonical_document={"elements":elements},
-            findings=findings, created_by=report.recorded_by, created_at=report.recorded_at.isoformat())
+            findings=findings, created_by=report.recorded_by, created_at=report.recorded_at.isoformat(), legacy=not incremental)
     else:
         rendered, manifest = source_bytes, dict(comments_written=0,unsupported_findings=[],comment_ranges=[])
-    manifest.update(native_projection_policy="tender_documentary_opinion_docx.v1",report_pin=report.pin().model_dump(mode="json"),
+    if incremental:
+        manifest["comment_writer_version"] = "native_ooxml_comments.v4"
+    manifest.update(native_projection_policy=("tender_documentary_opinion_docx.v3" if any(r.dev_preview_snapshot and r.dev_preview_snapshot.get("missing_basis") is not None for r in report.records) else "tender_documentary_opinion_docx.v2") if incremental else "tender_documentary_opinion_docx.v1",report_pin=report.pin().model_dump(mode="json"),
         decision_pins=[],review_record_pins=[r.pin().model_dump(mode="json") for r in report.records])
+    if manifest['native_projection_policy'] == 'tender_documentary_opinion_docx.v3':
+        manifest['missing_basis_projections'] = [dict(record_pin=r.pin().model_dump(mode='json'),
+            preview_pin=r.dev_preview_pin.model_dump(mode='json'), projection=r.dev_preview_snapshot['missing_basis'])
+            for r in report.records if r.dev_preview_snapshot and r.dev_preview_snapshot.get('missing_basis') is not None]
     manifest["unsupported_findings"] = unsupported + manifest["unsupported_findings"]
     return _append_citation_register(rendered, report), manifest
 
 
+@_isolated_xml_namespaces
 def _append_citation_register(rendered, report):
     """A readable frozen reference register also covers unsupported comment positions."""
     records = [r for r in report.records if r.supporting_citations]
     if not records:
         return rendered  # Keep every historical no-citation byte unchanged.
     with zipfile.ZipFile(BytesIO(rendered)) as archive:
-        root = ElementTree.fromstring(archive.read("word/document.xml"))
+        root = _parse_preserving_xml(archive.read("word/document.xml"))
         body = root.find(_W+"body")
         if body is None:
             raise ValueError("DOCX_BODY_REQUIRED")

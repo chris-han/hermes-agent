@@ -20,6 +20,21 @@ from pathlib import Path
 from typing import Any
 
 
+_BYTE_OWNER_COLLECTIONS = (
+    Path("artifacts/workspace-originals"),
+    Path("artifacts/normalized-source-custody"),
+    Path("artifacts/normalized-source-pins"),
+)
+
+
+def is_independently_owned_byte_path(workspace_root: Path, resolved: Path) -> bool:
+    """Leave byte-store collections to their owners, regardless of lineage references."""
+    return any(
+        resolved.is_relative_to(workspace_root / collection)
+        for collection in _BYTE_OWNER_COLLECTIONS
+    )
+
+
 class RepresentationMissing(FileNotFoundError):
     """A declared member of the governed representation set is unavailable."""
 
@@ -54,10 +69,10 @@ class WorkspaceRetirementStager:
         `original_path` is interpreted relative to the workspace root. Returns
         the absolute staged path as a string.
         """
-        if Path(original_path).is_absolute():
-            raise ValueError("original_path must be workspace-relative")
-        src = self._workspace_root / original_path
-        if not src.exists():
+        src = self._resolve_original(original_path)
+        if is_independently_owned_byte_path(self._workspace_root, src):
+            raise ValueError("independently owned bytes cannot be staged")
+        if not src.is_file():
             raise FileNotFoundError(f"source file not found: {src}")
         dst = self._stage_path(source_id, original_path)
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -93,14 +108,18 @@ class WorkspaceRetirementStager:
     ) -> str:
         """Stage a validated representation set and persist its compensation manifest."""
         paths = list(dict.fromkeys(original_paths))
-        if not paths:
+        if not paths and inventory_hash is None:
             raise ValueError("at least one original_path is required")
         resolved = [(relative, self._resolve_original(relative)) for relative in paths]
-        missing = [relative for relative, path in resolved if not path.is_file()]
+        removable = [
+            (relative, path) for relative, path in resolved
+            if not is_independently_owned_byte_path(self._workspace_root, path)
+        ]
+        missing = [relative for relative, path in removable if not path.is_file()]
         if missing and not self._allow_missing:
             missing_path = self._resolve_original(missing[0])
             raise RepresentationMissing(f"representation file not found: {missing_path}")
-        present = [item for item in resolved if item[1].is_file()]
+        present = [item for item in removable if item[1].is_file()]
 
         operation_root = self._stage_path(source_id, "manifest.json").parent
         operation_root.mkdir(parents=True, exist_ok=False)

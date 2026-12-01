@@ -14,7 +14,15 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 from eos.artifact_hashing import canonical_json, content_hash
-from eos.authority_validation import validate_effectivity_window, validate_source_provenance
+from eos.authority_validation import (
+    EXPERIMENTAL_TENDER_ORGANIZATION,
+    EXPERIMENTAL_TENDER_SOURCE,
+    EXPERIMENTAL_TENDER_SOURCE_PROFILE,
+    EXPERIMENTAL_TENDER_VERSION_STATE,
+    EXPERIMENTAL_TENDER_WORKSPACE,
+    validate_effectivity_window,
+    validate_source_provenance,
+)
 from eos.db import get_conn, now_iso
 from eos.legal_candidate_compilation import LegalSemanticCandidate, validate_candidate
 from eos.legal_text_normalization import LegalSectionAnchor
@@ -1790,6 +1798,7 @@ class LegalCorpusStore:
         effective_to: str | None = None,
         promulgated_at: str | None = None,
         lifecycle_state: str = "REGISTERED",
+        allow_experimental_review: bool = False,
     ) -> LegalSourceVersion:
         self._require_nonempty(
             {
@@ -1807,15 +1816,33 @@ class LegalCorpusStore:
             {"source_provenance": source_provenance},
             prefix="legal source version",
         )
+        experimental = source_provenance["source_type"] == EXPERIMENTAL_TENDER_SOURCE_PROFILE
+        if experimental != allow_experimental_review or (
+            experimental != (lifecycle_state == EXPERIMENTAL_TENDER_VERSION_STATE)
+        ) or (
+            experimental and (
+                source_id != EXPERIMENTAL_TENDER_SOURCE
+                or source_provenance.get("decision") != "SIMULATED_APPROVAL"
+                or source_provenance.get("reviewer_kind") != "delegated_ai"
+                or source_provenance.get("organization_id") != EXPERIMENTAL_TENDER_ORGANIZATION
+                or source_provenance.get("workspace_id") != EXPERIMENTAL_TENDER_WORKSPACE
+            )
+        ):
+            raise PermissionError("experimental Tender provenance requires the scoped review owner")
         version_id = f"legal_source_version_{uuid4().hex}"
         now = now_iso()
         try:
             with self._connect() as conn:
-                if conn.execute(
-                    hosted.sql_query("SELECT 1 FROM legal_sources WHERE source_id = ?", 'SELECT 1 FROM legal_sources WHERE source_id = %s'),
+                source = conn.execute(
+                    hosted.sql_query("SELECT organization_id, workspace_id FROM legal_sources WHERE source_id = ?", 'SELECT organization_id, workspace_id FROM legal_sources WHERE source_id = %s'),
                     (source_id,),
-                ).fetchone() is None:
+                ).fetchone()
+                if source is None:
                     raise KeyError(f"Unknown source_id: {source_id}")
+                if experimental and (source["organization_id"], source["workspace_id"]) != (
+                    EXPERIMENTAL_TENDER_ORGANIZATION, EXPERIMENTAL_TENDER_WORKSPACE,
+                ):
+                    raise PermissionError("experimental Tender source version scope mismatch")
                 conn.execute(
                     hosted.sql_query("""
                     INSERT INTO legal_source_versions (
@@ -3301,7 +3328,17 @@ class LegalCorpusStore:
         )
         with self._connect() as conn:
             for version_id in source_version_ids:
-                self._assert_ref_exists(conn, "legal_source_versions", "version_id", version_id)
+                version = conn.execute(
+                    hosted.sql_query(
+                        "SELECT lifecycle_state FROM legal_source_versions WHERE version_id = ?",
+                        "SELECT lifecycle_state FROM legal_source_versions WHERE version_id = %s",
+                    ),
+                    (version_id,),
+                ).fetchone()
+                if version is None:
+                    raise KeyError(f"Unknown version_id: {version_id}")
+                if version["lifecycle_state"] == EXPERIMENTAL_TENDER_VERSION_STATE:
+                    raise PermissionError("experimental Tender source cannot enter a certified registry snapshot")
             for event_id in certification_event_ids:
                 self._assert_ref_exists(
                     conn,
@@ -4657,7 +4694,7 @@ class LegalCorpusStore:
     def resolve_certification_source_evidence(
         self, *, organization_id: str, workspace_id: str,
         source_id: str, version_id: str, artifact_id: str,
-        artifact_hash: str, section_ids: tuple[str, ...],
+        artifact_hash: str, section_ids: tuple[str, ...], experimental_review_hash: str | None = None,
     ) -> dict[str, Any]:
         """Read one exact legal evidence chain for prerequisite production.
 
@@ -4686,6 +4723,21 @@ class LegalCorpusStore:
             ).fetchone()
             if version is None or artifact is None:
                 raise KeyError("LEGAL_EVIDENCE_CHAIN_NOT_FOUND")
+            provenance = json.loads(version["source_provenance_json"])
+            experimental = provenance.get("source_type") == EXPERIMENTAL_TENDER_SOURCE_PROFILE
+            if experimental and not experimental_review_hash:
+                raise PermissionError("experimental Tender provenance cannot support ordinary certification")
+            if experimental_review_hash and (
+                not experimental
+                or (organization_id, workspace_id, source_id) != (
+                    EXPERIMENTAL_TENDER_ORGANIZATION, EXPERIMENTAL_TENDER_WORKSPACE, EXPERIMENTAL_TENDER_SOURCE,
+                )
+                or version["lifecycle_state"] != EXPERIMENTAL_TENDER_VERSION_STATE
+                or provenance.get("decision") != "SIMULATED_APPROVAL"
+                or provenance.get("review_hash") != experimental_review_hash
+                or "sha256:" + content_hash(provenance.get("review")) != experimental_review_hash
+            ):
+                raise PermissionError("exact experimental Tender source review required")
             if artifact_hash != "sha256:" + str(artifact["content_hash"]):
                 raise ValueError("LEGAL_ARTIFACT_PIN_MISMATCH")
             sections = []

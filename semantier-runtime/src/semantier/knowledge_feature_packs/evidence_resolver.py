@@ -98,6 +98,18 @@ def _location(evidence_ref: EvidenceRef, document: CanonicalSourceDocument, bloc
         location_type = "character_range"
         location = {"kind": "docx_structural_range", "structuralPath": structural_path,
                     "startOffset": start_offset, "endOffset": start_offset + len(exact), "exactText": exact}
+    # Recursive native positions survive renderer expansion of content controls
+    # (e.g. a TOC) that are one body child but contain many paragraphs.
+    maps = [m for m in document.assets if m.get('kind') == 'docx_native_position_map'
+            and m.get('version') == '1' and m.get('source_hash') == locator.source_hash]
+    if len(maps) == 1:
+        positions = maps[0]['positions']
+        matches = [p for p in positions if p['block_ref'] == block.block_id
+                   and p['start_offset'] == start_offset and p['end_offset'] == start_offset + len(exact)]
+        if len(matches) == 1 and all('blank' in p for p in positions):
+            nonempty = [p for p in positions if not p['blank']]
+            if matches[0] in nonempty:
+                location.update(nativeTextOrdinal=nonempty.index(matches[0]) + 1, nativeTextCount=len(nonempty))
     return ResolvedLocation(
         schemaVersion="semantier.resolved_location.v1", evidenceRef=evidence_ref.evidence_ref,
         sourceIdentityRef=evidence_ref.source_identity_ref, representationType="docx_structural",
@@ -212,6 +224,16 @@ def resolve_evidence_ref(evidence_ref: EvidenceRef, document: CanonicalSourceDoc
         locator = resolve_unique_mapping(document, block_id)
     except AmbiguousSourceMapping:
         return _structured(evidence_ref, "ambiguous", artifact, "source mapping is not unique")
+    if evidence_ref.selector.source_element_ref and evidence_ref.selector.source_element_ref != locator.native_id:
+        return _structured(evidence_ref, "unresolved", artifact, "source element mismatch")
+    recorded_locator = evidence_ref.provenance.get("source_locator")
+    if recorded_locator is not None and recorded_locator != locator.model_dump(mode="json", by_alias=True):
+        return _structured(evidence_ref, "unresolved", artifact, "source locator mismatch")
+    if evidence_ref.selector.table is not None:
+        from semantier.knowledge_feature_packs.evidence_selector_builder import build_evidence_selector
+        expected_table = build_evidence_selector(document, block).table
+        if expected_table != evidence_ref.selector.table:
+            return _structured(evidence_ref, "unresolved", artifact, "table cell selector mismatch")
     pdf_location = _pdf_location(evidence_ref, block, locator, artifact_ref=artifact)
     if pdf_location is not None:
         return pdf_location

@@ -22,7 +22,7 @@ from agents.route_policy import classify_authorization_class
 from agents.webapi.deps import require_route_authorization as _require_route_authorization
 from storage.canonical_term_store import CanonicalTermStore
 from storage.knowledge_builder_evaluation_store import KnowledgeBuilderEvaluationStore
-from storage.knowledge_builder_store import KnowledgeBuilderStore
+from storage.knowledge_builder_store import KnowledgeBuilderStore, SOURCE_VERSION_IR_PREFIX
 from storage.runtime_semantic_index_store import RuntimeSemanticIndexStore
 from storage.runtime_feedback_store import RuntimeFeedbackStore
 from storage.semantic_feedback_event_store import SemanticFeedbackEventStore
@@ -1464,6 +1464,7 @@ def _resolve_v3_release_inputs(
     body: dict,
     ctx,
     candidate_graph_id: str,
+    request=None,
 ) -> tuple[
     CorpusGraphSchemaCandidate,
     SchemaDecision,
@@ -1567,20 +1568,23 @@ def _resolve_v3_release_inputs(
             organization_id=str(ctx.organization_id),
             workspace_id=workspace_id,
             source_registry=source_registry,
+            request=request,
         )
         graph_intent = graph_intent_store.get(
             str(intent_binding.get("graph_intent_ref") or ""),
             graph_intent_hash=str(intent_binding.get("graph_intent_hash") or ""),
         )
-        source_identity, _canonical_source = graph_intent_store.resolve_evidence_source(
-            source_identity_ref=graph_intent.source_binding.source_identity_ref,
-            canonical_source_ir_ref=graph_intent.source_binding.canonical_source_ir_ref,
-            canonical_source_ir_hash=graph_intent.source_binding.canonical_source_ir_hash,
-        )
-        graph_intent_store.verify_source_binding(
-            graph_intent.source_binding,
-            source_identity=source_identity,
-        )
+        # get() revalidates the persisted receipt and Evidence for versioned IR.
+        if not graph_intent.source_binding.canonical_source_ir_ref.startswith(SOURCE_VERSION_IR_PREFIX):
+            source_identity, _canonical_source = graph_intent_store.resolve_evidence_source(
+                source_identity_ref=graph_intent.source_binding.source_identity_ref,
+                canonical_source_ir_ref=graph_intent.source_binding.canonical_source_ir_ref,
+                canonical_source_ir_hash=graph_intent.source_binding.canonical_source_ir_hash,
+            )
+            graph_intent_store.verify_source_binding(
+                graph_intent.source_binding,
+                source_identity=source_identity,
+            )
     finally:
         source_registry.close()
     if (
@@ -1631,6 +1635,7 @@ def _materialize_v2_release_from_exact_inputs(
     candidate_graph_id: str,
     human_event_ids: tuple[str, ...],
     ctx,
+    request=None,
 ) -> dict:
     """Route a v4/v3 request through the sole sealed v2 materializer."""
 
@@ -1656,6 +1661,7 @@ def _materialize_v2_release_from_exact_inputs(
         organization_id=str(ctx.organization_id),
         workspace_id=workspace_id,
         graph_backend=_release_graph_backend(),
+        request=request,
     )
     return service.materialize_accepted_graph_release_v2(
         ResolveReviewedPatternInputsCommand(
@@ -1679,7 +1685,7 @@ def _materialize_v2_release_from_exact_inputs(
 
 
 def _retry_v2_release_from_exact_lineage(
-    *, graph_version: str, store: HumanGroundingStore, graph_backend, ctx,
+    *, graph_version: str, store: HumanGroundingStore, graph_backend, ctx, request=None,
 ) -> dict:
     """Resume one failed v2 release from its immutable persisted command pins."""
 
@@ -1732,6 +1738,7 @@ def _retry_v2_release_from_exact_lineage(
         organization_id=organization_id,
         workspace_id=workspace_id,
         graph_backend=graph_backend,
+        request=request,
     )
     bundle = service.materialize_accepted_graph_release_v2(
         ResolveReviewedPatternInputsCommand(
@@ -3596,6 +3603,7 @@ async def create_knowledge_builder_reference_concept_batch_grounding_events(
         lineage_inputs = None
         if request_schema == "learning_event_grounding_batch_request.v2":
             lineage_inputs = _resolve_v3_release_inputs(
+                request=request,
                 body={
                     "schemaVersion": "accepted_graph_release_request.v2",
                     "humanEventId": "batch-pending",
@@ -3708,6 +3716,7 @@ async def create_knowledge_builder_reference_concept_batch_grounding_events(
                     extract_result=extract_result,
                 )
             bundle = _materialize_v2_release_from_exact_inputs(
+                request=request,
                 lineage_inputs=lineage_inputs,
                 candidate_graph_id=candidate_graph_id,
                 human_event_ids=tuple(item["event_id"] for item in persisted),
@@ -3787,6 +3796,8 @@ async def create_knowledge_builder_reference_concept_batch_grounding_events(
             release=release,
             ctx=ctx,
         )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="Graph release Source access denied") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {
@@ -3848,6 +3859,7 @@ async def release_knowledge_builder_reference_concept(
             raise ValueError("canonical graph builds require exact v3 release lineage")
         lineage_inputs = (
             _resolve_v3_release_inputs(
+                request=request,
                 body=body,
                 ctx=ctx,
                 candidate_graph_id=candidate_graph_id,
@@ -3857,6 +3869,7 @@ async def release_knowledge_builder_reference_concept(
         )
         if lineage_inputs is not None:
             bundle = _materialize_v2_release_from_exact_inputs(
+                request=request,
                 lineage_inputs=lineage_inputs,
                 candidate_graph_id=candidate_graph_id,
                 human_event_ids=(human_event_id,),
@@ -3905,6 +3918,8 @@ async def release_knowledge_builder_reference_concept(
             release=release,
             ctx=ctx,
         )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="Graph release Source access denied") from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"ok": True, "graphRelease": release, "graphArtifact": artifact}
@@ -4103,6 +4118,7 @@ async def retry_knowledge_builder_graph_release(graph_version: str, request: Req
         )
         if lineage_contract == "exact_v4_v3":
             bundle = _retry_v2_release_from_exact_lineage(
+                request=request,
                 graph_version=graph_version,
                 store=store,
                 graph_backend=graph_backend,
@@ -4164,6 +4180,8 @@ async def retry_knowledge_builder_graph_release(graph_version: str, request: Req
             if release_lineage is not None
             else None
         )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="Graph release Source access denied") from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"ok": True, "graphRelease": release, "graphArtifact": artifact}
@@ -4197,6 +4215,7 @@ async def release_knowledge_builder_assertion_candidate(assertion_id: str, reque
     try:
         if request_schema == "accepted_graph_release_request.v2":
             lineage_inputs = _resolve_v3_release_inputs(
+                request=request,
                 body=body, ctx=ctx,
                 candidate_graph_id=assertion.candidate_graph_id,
             )
@@ -4206,6 +4225,7 @@ async def release_knowledge_builder_assertion_candidate(assertion_id: str, reque
                 and lineage_inputs[1].schema_version == "schema_decision.v3"
             ):
                 bundle = _materialize_v2_release_from_exact_inputs(
+                    request=request,
                     lineage_inputs=lineage_inputs,
                     candidate_graph_id=assertion.candidate_graph_id,
                     human_event_ids=(human_event_id,), ctx=ctx,
@@ -4238,6 +4258,8 @@ async def release_knowledge_builder_assertion_candidate(assertion_id: str, reque
             organization_id=str(ctx.organization_id),
             workspace_id=str(ctx.workspace_id) if ctx.workspace_id else None,
         )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="Graph release Source access denied") from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"ok": True, "graphRelease": release}

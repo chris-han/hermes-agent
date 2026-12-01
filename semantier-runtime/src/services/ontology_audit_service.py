@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contracts.artifact_pin import ArtifactPinV1
 from contracts.ontology_audit import OntologyAuditArtifactV1, OntologyAuditExportV1
 from contracts.ontology_building import OntologyBuildManifestV1
 from contracts.ontology_build_inputs import OntologyBuildInputEnvelopeV1
@@ -55,6 +56,12 @@ class OntologyAuditService:
                 artifact_hash=pin.artifact_hash, schema_version=raw["schema_version"],
                 payload=raw["payload"],
             ))
+        execution_pins = [pin for pin in manifest.child_artifacts if pin.artifact_kind == "source_validation_execution"]
+        if execution_pins:
+            if len(execution_pins) != 1:
+                raise ValueError("audit requires one exact source validation execution")
+            self._include_source_execution(store, organization_id, workspace_id, execution_pins[0], artifacts)
+            artifacts.sort(key=lambda item: (item.artifact_kind.encode("utf-8"), item.artifact_ref.encode("utf-8")))
         ordered = tuple(sorted(artifacts, key=lambda item: item.artifact_kind.encode("utf-8")))
         basis = {
             "organization_id": organization_id, "workspace_id": workspace_id,
@@ -68,6 +75,65 @@ class OntologyAuditService:
             audit_ref=f"ontology-audit:{digest}", audit_hash=f"sha256:{digest}",
             **basis,
         )
+
+
+    @staticmethod
+    def _include_source_execution(store, organization_id, workspace_id, execution_pin, artifacts):
+        from services.ontology_quality_evaluation_service import QualityEvaluationService
+        from services.validation_contract_review_service import ValidationContractReviewService
+
+        scope = dict(organization_id=organization_id, workspace_id=workspace_id)
+        receipt, run = QualityEvaluationService.read_source_execution(store=store, **scope, execution_pin=execution_pin)
+        review, _ = ValidationContractReviewService.read_source_decision_persisted(
+            store=store, **scope, decision_pin=ArtifactPinV1(artifact_kind="source_validation_review_decision",
+                artifact_ref=receipt.review_pin.artifact_ref, artifact_hash=receipt.review_pin.artifact_hash),
+        )
+        included = {(item.artifact_kind, item.artifact_ref): item for item in artifacts}
+
+        def include(kind, ref, digest, payload_hash=None):
+            raw = store.get_raw(**scope, artifact_ref=ref)
+            if (raw is None or raw["artifact_hash"] != digest
+                    or (payload_hash is not None and "sha256:" + content_hash(raw["payload"]) != payload_hash)):
+                raise ValueError(f"pinned source execution audit dependency is missing or invalid: {kind}")
+            item = OntologyAuditArtifactV1(artifact_kind=kind, artifact_ref=ref, artifact_hash=digest,
+                                           schema_version=raw["schema_version"], payload=raw["payload"])
+            key = (kind, ref)
+            if key in included and included[key] != item:
+                raise ValueError("source execution audit dependency conflicts with manifest")
+            if key not in included:
+                artifacts.append(item)
+                included[key] = item
+            return item.payload
+
+        typed = (
+            ("normative_semantic_candidate_set", receipt.candidate_pin),
+            ("normative_semantic_candidate_set", receipt.predecessor_pin),
+            ("source_validation_review_decision", receipt.review_pin),
+            ("validation_contract", receipt.validation_pin),
+            ("quality_profile", receipt.profile_pin),
+            ("normative_authority_dependency_set", receipt.authority_pin),
+            ("quality_evaluation_run", receipt.run_pin),
+            ("compiled_rule_plan", receipt.plan_pin),
+            *(("runtime_semantic_evaluation_bundle", pin) for pin in receipt.evaluation_pins),
+        )
+        for kind, pin in typed:
+            if pin is not None:
+                include(kind, pin.artifact_ref, pin.artifact_hash, pin.payload_hash)
+        for pin in (*review.case_review_pins, run.profile_definition.applicability_review,
+                    run.profile_definition.predecessor_profile):
+            if pin is not None:
+                include(pin.artifact_kind, pin.artifact_ref, pin.artifact_hash)
+        seen = set()
+        ref, digest = review.proposal_ref, review.proposal_hash
+        while ref not in seen:
+            seen.add(ref)
+            payload = include("source_validation_proposal_evidence", ref, digest)
+            prior = payload.get("predecessor_proposal_pin")
+            if prior is None:
+                break
+            ref, digest = prior["artifact_ref"], prior["artifact_hash"]
+        else:
+            raise ValueError("cyclic source validation proposal lineage")
 
 
 __all__ = ["OntologyAuditService"]

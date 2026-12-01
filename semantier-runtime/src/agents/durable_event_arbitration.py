@@ -276,6 +276,31 @@ class DurableEventInbox:
             if owns_connection:
                 conn.close()
 
+    def latest_event(
+        self, *, workflow_type: str, workflow_id: str, connection=None,
+    ) -> AcceptedEvent | None:
+        if connection is None:
+            conn = self._connect()
+            try:
+                return self.latest_event(
+                    workflow_type=workflow_type, workflow_id=workflow_id, connection=conn,
+                )
+            finally:
+                conn.close()
+        row = connection.execute(
+            hosted.sql_query("""
+            SELECT * FROM semantier_durable_events
+            WHERE workflow_type=? AND workflow_id=?
+            ORDER BY accepted_sequence DESC LIMIT 1
+            """, """
+            SELECT * FROM semantier_durable_events
+            WHERE workflow_type=%s AND workflow_id=%s
+            ORDER BY accepted_sequence DESC LIMIT 1
+            """),
+            (workflow_type, workflow_id),
+        ).fetchone()
+        return None if row is None else self._row_to_event(row)
+
     def list_events(self, *, workflow_type: str, workflow_id: str) -> list[AcceptedEvent]:
         with self._connect() as conn:
             rows = conn.execute(

@@ -20,9 +20,11 @@ from agent.plugin_llm import PluginLlm, PluginLlmTextInput, _extract_text
 
 from contracts.ai_grounding import StructuredGenerationError, StructuredGenerationResult, NoCompatibleModelError
 
+from contracts.model_gateway import CONTEXTGRAPH_AUXILIARY_TASK
+
 
 class HermesCurrentAgentStructuredLlm:
-    _AUXILIARY_TASK = "contextgraph_ai_ground"
+    _AUXILIARY_TASK = CONTEXTGRAPH_AUXILIARY_TASK
 
     def __init__(
         self,
@@ -31,6 +33,7 @@ class HermesCurrentAgentStructuredLlm:
         hermes_home: Path | None = None,
         require_primary_binding: bool = True,
         request_context=None,
+        web_request=None,
     ) -> None:
         self._hermes_home = hermes_home
         self._raw_response = ContextVar("semantier_structured_raw_response", default=None)
@@ -95,7 +98,8 @@ class HermesCurrentAgentStructuredLlm:
                 if execution is None:
                     returned = await structured_chat(request_context, body, key,
                         {"purpose": self._AUXILIARY_TASK},
-                        **({"account_id":binding["account_id"],"expected_profile_revision":binding.get("capability_revision")} if binding.get("account_id") else {}))
+                        **({"account_id":binding["account_id"],"expected_profile_revision":binding.get("capability_revision")} if binding.get("account_id") else {}),
+                        **({"request": web_request} if web_request is not None else {}))
                 else:
                     from agents.model_gateway.runtime import structured_reexecute
                     control, before_dispatch, after_dispatch = execution

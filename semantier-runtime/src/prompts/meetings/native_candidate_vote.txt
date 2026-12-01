@@ -1,0 +1,1 @@
+Can you attend {title} at {start_time} – {end_time} ({timezone})?

@@ -35,7 +35,9 @@ def occurrence(identity, document, ir_pin, block, start, end, quote, *, location
         'exact_quote': quote, 'normalized_quote': None,
         'prefix': block.content[max(0, start-48):start], 'suffix': block.content[end:end+48]})
     evidence = evidence_ref_for_block(document, block, source_identity=identity, created_at=identity.created_at, selector=selector)
-    evidence = evidence.model_copy(update={'provenance': {**evidence.provenance, 'start_offset': start, 'end_offset': end}})
+    evidence = evidence.model_copy(update={'provenance': {**evidence.provenance, 'start_offset': start, 'end_offset': end,
+        'canonical_source_ir_ref': ir_pin.artifact_ref, 'canonical_source_ir_hash': ir_pin.artifact_hash,
+        'source_version': identity.source_version}})
     if location is None:
         resolved = resolve_evidence_ref(evidence, document, artifact_ref=ir_pin.artifact_ref, selector_hash=evidence.selector_hash)
         if resolved.status not in ('exact', 'relocated_exact'):

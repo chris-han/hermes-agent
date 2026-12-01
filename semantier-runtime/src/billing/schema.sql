@@ -275,3 +275,38 @@ CREATE TABLE IF NOT EXISTS platform_model_price_publications (
  FOREIGN KEY(customer_price_version,price_kind) REFERENCES prices(version_id,kind)
 );
 INSERT INTO schema_version(version) VALUES (13) ON CONFLICT DO NOTHING;
+
+-- Response bodies are private, scoped artifacts; no cache hit is implied by insertion.
+CREATE TABLE IF NOT EXISTS response_cache_entries (
+ source_invocation_id text PRIMARY KEY REFERENCES invocations,
+ organization_id text NOT NULL,account_id text NOT NULL,actor_user_id text NOT NULL,workspace_id text NOT NULL,
+ deployment_id text NOT NULL,config_fingerprint text NOT NULL,request_hash text NOT NULL,
+ policy_version text NOT NULL,response_bytes bytea NOT NULL,response_sha256 text NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(),expires_at timestamptz NOT NULL,
+ CHECK(octet_length(response_bytes) BETWEEN 1 AND 1048576),
+ CHECK(response_sha256 ~ '^[0-9a-f]{64}$'), CHECK(expires_at>created_at)
+);
+CREATE INDEX IF NOT EXISTS response_cache_scope ON response_cache_entries
+ (organization_id,account_id,actor_user_id,workspace_id,deployment_id,config_fingerprint,request_hash,policy_version,expires_at);
+INSERT INTO schema_version(version) VALUES (14) ON CONFLICT DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS response_cache_hits (
+ invocation_id text PRIMARY KEY REFERENCES invocations,
+ source_invocation_id text NOT NULL REFERENCES response_cache_entries(source_invocation_id),
+ response_sha256 text NOT NULL,policy_version text NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO schema_version(version) VALUES (15) ON CONFLICT DO NOTHING;
+
+-- Versioned commercial configuration only; monetary rates stay in prices.
+CREATE TABLE IF NOT EXISTS platform_offer_configurations (
+ revision bigint PRIMARY KEY CHECK(revision>0),payload jsonb NOT NULL,
+ published boolean NOT NULL,actor_user_id text NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now()
+);
+-- Additive presentation metadata; historical balances/ledger remain unchanged.
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS display_name text CHECK(display_name IS NULL OR (length(trim(display_name)) BETWEEN 1 AND 200));
+INSERT INTO schema_version(version) VALUES (16) ON CONFLICT DO NOTHING;
+
+-- Combined local Offer Catalog and singleton customer-account schema.
+INSERT INTO schema_version(version) VALUES (17) ON CONFLICT DO NOTHING;

@@ -36,11 +36,211 @@ class NormativeSchemaProductionService:
 
     def __init__(self, *, llm, provider: str, model: str):
         self.llm, self.provider, self.model = llm, provider, model
-        self.instructions = (Path(__file__).resolve().parents[1] /
-            "prompts/normative_schema_production_v13.txt").read_text(encoding="utf-8")
+        prompt_root = Path(__file__).resolve().parents[1] / "prompts"
+        self.instructions = (prompt_root / "normative_schema_production_v13.txt").read_text(encoding="utf-8")
+        self.scoped_instructions = (prompt_root / "normative_schema_production_scoped_v2.txt").read_text(encoding="utf-8")
         self.compiler_hash = "sha256:" + sha256(Path(__file__).read_bytes() + PROMPT_VIEW_HASH.encode('ascii') + LEGAL_SOURCE_CONTEXT_HASH.encode('ascii')).hexdigest()
         self.output_schema = _Proposal.model_json_schema()
         self.output_schema["required"].append("fact_definitions")
+
+    @staticmethod
+    def _draft_source_evidence(document, evidence, source_scopes):
+        """Check exact ranges against the draft's immutable single-source IR."""
+        by_ref = {item["evidenceRef"]: item for item in evidence}
+        blocks = {block.block_id: block for block in document.blocks}
+        selected = {}
+        for scope in source_scopes:
+            ref = scope.get("parent_evidence_ref")
+            if ref not in by_ref:
+                raise ValueError("NORMATIVE_SCHEMA_SOURCE_SCOPE_EVIDENCE_MISMATCH")
+            item = by_ref[ref]
+            block = blocks[item["provenance"]["source_block_id"]]
+            start, end = scope.get("start"), scope.get("end")
+            quote = scope.get("exact_quote")
+            if (scope.get("offset_unit") != "unicode_codepoint" or type(start) is not int
+                    or type(end) is not int or not isinstance(block.content, str)
+                    or not isinstance(quote, str) or not quote.strip()
+                    or not 0 <= start < end <= len(block.content)
+                    or block.content[start:end] != quote):
+                raise ValueError("NORMATIVE_SCHEMA_SOURCE_SCOPE_QUOTE_MISMATCH")
+            selected[ref] = item
+        return list(selected.values())
+
+    @classmethod
+    def review_authored_draft_persisted(cls, *, store, intent_store, authority_resolver,
+        actor_context, origin_pin, competency_pin, output, source_scope, agent_ref,
+        rationale, request_id, reviewed_at, supporting_source_scopes=()):
+        """Retain reviewed authoring inputs without inventing SchemaDecision admission.
+
+        Uses the ordinary proposal and conversation-decision owners. The returned
+        receipt is not a NormativeSchemaContract and cannot certify a rule.
+        """
+        from contracts.ontology_building import OntologyBuildManifestV1
+        from services.competency_contract_service import CompetencyContractService
+        from services.runtime_context_transition_service import RuntimeAuthorityResolver
+        from storage.graph_intent_brief_store import GraphIntentBriefStore
+        import re
+        if (not isinstance(store, OntologyBuildStore) or not isinstance(intent_store, GraphIntentBriefStore)
+            or not isinstance(authority_resolver, RuntimeAuthorityResolver)):
+            raise TypeError("authored schema review requires production owners")
+        authorize = lambda: authority_resolver.require_current_actor(actor_context=actor_context)
+        authorize()
+        scope = dict(organization_id=actor_context.organization_id, workspace_id=actor_context.workspace_id)
+        if ((intent_store.organization_id, intent_store.workspace_id) != (actor_context.organization_id, actor_context.workspace_id)
+            or store._path.resolve() != ontology_build_store_path(intent_store.workspace_path).resolve()):
+            raise ValueError("NORMATIVE_SCHEMA_WORKSPACE_OWNER_MISMATCH")
+        if (reviewed_at.utcoffset() != timedelta(0) or not rationale.strip()
+            or not re.fullmatch(r"agent:[A-Za-z0-9][A-Za-z0-9._:/@+\-]*", agent_ref)):
+            raise ValueError("authored review requires UTC, rationale and exact agent attribution")
+        if origin_pin.artifact_kind != "ontology_build_manifest" or competency_pin.artifact_kind != "competency_contract":
+            raise ValueError("NORMATIVE_SCHEMA_INPUT_KIND_MISMATCH")
+        origin = store.get(**scope, artifact_ref=origin_pin.artifact_ref, contract_type=OntologyBuildManifestV1)
+        competency = store.get(**scope, artifact_ref=competency_pin.artifact_ref, contract_type=CompetencyContractV1)
+        if origin is None or origin.build_hash != origin_pin.artifact_hash:
+            raise ValueError("NORMATIVE_SCHEMA_ORIGIN_PIN_MISMATCH")
+        if competency is None or competency.competency_contract_hash != competency_pin.artifact_hash:
+            raise ValueError("NORMATIVE_SCHEMA_COMPETENCY_PIN_MISMATCH")
+        if any(q.review_state != "confirmed" for q in competency.questions):
+            raise ValueError("NORMATIVE_SCHEMA_COMPETENCY_REVIEW_REQUIRED")
+        CompetencyContractService.verify_applicability_persisted(store=store, contract=competency)
+        brief = intent_store.get(competency.graph_intent_brief_ref, graph_intent_hash=competency.graph_intent_brief_hash)
+        intent_store.require_compiler_eligible(brief.graph_intent_id)
+        required = {("graph_intent_brief", brief.graph_intent_id, brief.graph_intent_hash),
+            ("canonical_evidence_boundary", competency.boundary_ref, competency.boundary_hash)}
+        if not required.issubset({(p.artifact_kind, p.artifact_ref, p.artifact_hash) for p in origin.child_artifacts}):
+            raise ValueError("NORMATIVE_SCHEMA_BUILD_LINEAGE_MISMATCH")
+        snapshots = [p for p in origin.child_artifacts if p.artifact_kind == "exploratory_graph_snapshot"]
+        if len(snapshots) != 1:
+            raise ValueError("NORMATIVE_SCHEMA_BUILD_SNAPSHOT_REQUIRED")
+        snapshot, _ = store.get_verified_exploratory_snapshot(**scope, pin=snapshots[0])
+        if snapshot.build_ref != origin.build_ref:
+            raise ValueError("NORMATIVE_SCHEMA_BUILD_LINEAGE_MISMATCH")
+        binding = brief.source_binding
+        boundary = store.get(**scope, artifact_ref=competency.boundary_ref, contract_type=CanonicalEvidenceBoundaryV1)
+        if boundary is None or boundary.boundary_hash != competency.boundary_hash or any(
+            getattr(boundary, key) != getattr(binding, key) or getattr(snapshot, key) != getattr(binding, key)
+            for key in ("source_identity_ref", "source_hash", "canonical_source_ir_ref", "canonical_source_ir_hash")):
+            raise ValueError("NORMATIVE_SCHEMA_BUILD_SOURCE_MISMATCH")
+        identity = intent_store.source_registry.get_source_identity(**scope,
+            source_identity_ref=binding.source_identity_ref, lineage_id=binding.lineage_id)
+        if identity is None:
+            raise ValueError("NORMATIVE_SCHEMA_SOURCE_IDENTITY_REQUIRED")
+        document = intent_store.verify_source_binding(binding, source_identity=identity)
+        evidence = [evidence_ref_for_block(document, block, source_identity=identity,
+            created_at=boundary.created_at).model_dump(mode="json", by_alias=True) for block in document.blocks]
+        selected = cls._draft_source_evidence(document, evidence, (source_scope, *supporting_source_scopes))
+        parsed = _Proposal.model_validate(output)
+        if (len(parsed.slots) != len(NormativeSchemaContractV1.REQUIRED_DIMENSIONS)
+            or {slot.dimension for slot in parsed.slots} != set(NormativeSchemaContractV1.REQUIRED_DIMENSIONS)
+            or not parsed.fact_definitions):
+            raise ValueError("NORMATIVE_SCHEMA_DRAFT_DIMENSIONS_AND_FACTS_REQUIRED")
+        if len({f.fact_ref for f in parsed.fact_definitions}) != len(parsed.fact_definitions):
+            raise ValueError("NORMATIVE_SCHEMA_DRAFT_DUPLICATE_FACT")
+        refs = tuple(item["evidenceRef"] for item in selected)
+        if any(not set(item.evidence_refs).issubset(refs) for item in (*parsed.slots, *parsed.fact_definitions)):
+            raise ValueError("NORMATIVE_SCHEMA_DRAFT_SOURCE_MISMATCH")
+        if any(slot.epistemic_status == "NONE_EVIDENCED" for slot in parsed.slots):
+            raise ValueError("NORMATIVE_SCHEMA_DRAFT_CANNOT_INVENT_ABSENCE")
+        metadata = dict(reviewer_kind="delegated_ai", agent_ref=agent_ref,
+            actor_ref="user:" + actor_context.actor_id, rationale=rationale)
+        request = dict(authoring_status="UNADMITTED_DRAFT", origin_pin=origin_pin.model_dump(mode="json"),
+            competency=competency.model_dump(mode="json"), graph_intent=brief.as_dict(),
+            source_scope=source_scope, source_evidence=selected, review=metadata)
+        if supporting_source_scopes:
+            request["supporting_source_scopes"] = list(supporting_source_scopes)
+        operation = dict(**scope, actor_ref=metadata["actor_ref"], operation="REVIEW_AUTHORED_NORMATIVE_SCHEMA_DRAFT",
+            request_id=request_id, request_hash="sha256:" + content_hash(dict(input=request, output=output)))
+        previous = store.get_operation_result(**operation, artifact_kind="normative_schema_proposal_evidence")
+        if previous is not None:
+            receipt = store.get(**scope, artifact_ref=previous.artifact_ref, contract_type=NormativeSchemaProposalEvidenceV1)
+        else:
+            basis = dict(schema_version="normative_schema_proposal_evidence.v1", **scope,
+                instructions=(Path(__file__).resolve().parents[1]/"prompts/normative_schema_production_v13.txt").read_text(),
+                input_text=canonical_json(request), output_schema=_Proposal.model_json_schema(), output=output,
+                provider="delegated_ai_authoring", model=agent_ref, compiler_ref="author:source-normative-schema-draft:v1",
+                compiler_hash="sha256:"+sha256(Path(__file__).read_bytes()).hexdigest(),
+                created_at=reviewed_at.isoformat().replace("+00:00", "Z"))
+            digest = content_hash(basis)
+            receipt = NormativeSchemaProposalEvidenceV1(evidence_ref="normative-schema-proposal:"+digest,
+                evidence_hash="sha256:"+digest, **basis)
+        def review_decision(receipt):
+            return CompetencyContractService().create_decision(**scope, actor_type="system",
+                governed_actor_ref=metadata["actor_ref"], channel="chat", decision_kind="define_boundary",
+                target_ref=receipt.evidence_ref, rationale=canonical_json(dict(**metadata,
+                    authoring_status="UNADMITTED_DRAFT", missing_dependencies=["catalog_admission", "schema_decision",
+                        "normative_completeness", "legal_authority_qualification"])),
+                evidence_refs=(origin_pin.artifact_ref, competency_pin.artifact_ref, *refs), decided_at=receipt.created_at)
+        decision = review_decision(receipt)
+        winner = store.put_many_with_operation_result(**operation, artifacts=(receipt, decision), result_pin=cls._pin(
+            "normative_schema_proposal_evidence", receipt, "evidence_ref", "evidence_hash"), verify_before_commit=authorize)
+        receipt = store.get(**scope, artifact_ref=winner.artifact_ref, contract_type=NormativeSchemaProposalEvidenceV1)
+        decision = review_decision(receipt)
+        return receipt, store.get(**scope, artifact_ref=decision.decision_ref, contract_type=ConversationDecisionV1)
+
+    @classmethod
+    def review_development_source_local_persisted(cls, *, store, context, eligibility_owner,
+            eligibility_hash, competency_pin, output, request_id, reviewed_at):
+        """Explicit delegated DEV authoring through the ordinary schema compiler."""
+        from services.dev_source_local_schema_eligibility import DevSourceLocalSchemaEligibilityService
+        from services.public_provision_dev_eligibility import PublicProvisionDevEligibilityService
+        from services.teaching_candidate_scope import require_teaching_scope
+        require_teaching_scope(context, organization_id=context.organization_id, workspace_id=context.workspace_id)
+        if not isinstance(store, OntologyBuildStore) or not isinstance(eligibility_owner, DevSourceLocalSchemaEligibilityService):
+            raise TypeError('DEV source-local production owners required')
+        intent_store = eligibility_owner.intents
+        scope = dict(organization_id=context.organization_id, workspace_id=context.workspace_id)
+        if (store._path.resolve() != ontology_build_store_path(context.workspace_root).resolve()
+            or Path(context.workspace_root).resolve() != intent_store.workspace_path.resolve()
+            or (intent_store.organization_id, intent_store.workspace_id) != (context.organization_id, context.workspace_id)):
+            raise ValueError('DEV_SOURCE_LOCAL_WORKSPACE_MISMATCH')
+        record = eligibility_owner.replay(eligibility_hash)
+        if record.operator_ref != 'user:'+context.user_id or reviewed_at < record.produced_at:
+            raise ValueError('DEV_SOURCE_LOCAL_REVIEW_SCOPE_MISMATCH')
+        p = record.pins
+        competency = store.get(**scope, artifact_ref=competency_pin.artifact_ref, contract_type=CompetencyContractV1)
+        if (competency_pin.artifact_kind != 'competency_contract' or competency is None
+            or competency.competency_contract_hash != competency_pin.artifact_hash
+            or (competency.graph_intent_brief_ref, competency.graph_intent_brief_hash) !=
+                (p['proposal_graph_intent_ref'], p['proposal_graph_intent_hash'])
+            or any(q.review_state != 'confirmed' for q in competency.questions)):
+            raise ValueError('DEV_SOURCE_LOCAL_COMPETENCY_MISMATCH')
+        from services.competency_contract_service import CompetencyContractService
+        CompetencyContractService.verify_applicability_persisted(store=store, contract=competency)
+        boundary = store.get(**scope, artifact_ref=competency.boundary_ref, contract_type=CanonicalEvidenceBoundaryV1)
+        if boundary is None or boundary.boundary_hash != competency.boundary_hash or any(
+            getattr(boundary,k) != p['proposal_source_binding'][k] for k in
+            ('source_identity_ref','source_hash','canonical_source_ir_ref','canonical_source_ir_hash')):
+            raise ValueError('DEV_SOURCE_LOCAL_BOUNDARY_MISMATCH')
+        brief = intent_store.get(p['proposal_graph_intent_ref'], graph_intent_hash=p['proposal_graph_intent_hash'])
+        identity, document = intent_store.resolve_evidence_source(source_identity_ref=brief.source_binding.source_identity_ref,
+            canonical_source_ir_ref=brief.source_binding.canonical_source_ir_ref,
+            canonical_source_ir_hash=brief.source_binding.canonical_source_ir_hash)
+        from contracts.evidence_location import EvidenceRef
+        evidence = [EvidenceRef.model_validate(item['proposal_evidence']).model_dump(mode='json', by_alias=True) for item in record.identity_bridge['occurrences']]
+        refs = [item['evidenceRef'] for item in evidence]
+        objects = set(record.profile_successor['graph_intent_catalog']['admitted_type_ids'])
+        if not isinstance(eligibility_owner, PublicProvisionDevEligibilityService):
+            objects.add(p['relation']['relationTypeId'])
+        request = dict(**scope, boundary=boundary.model_dump(mode='json'), competency=competency.model_dump(mode='json'),
+            graph_intent=brief.as_dict(), canonical_source=document.model_dump(mode='json',by_alias=True),
+            source_evidence=evidence, schema_object_refs=sorted(objects), development_eligibility=record.model_dump(mode='json'),
+            development_eligibility_hash=record.content_hash, teaching_candidate=True,
+            corpus_schema_candidate_ref=p['proposal_ref'], corpus_schema_candidate_hash=p['proposal_hash'],
+            profile_ref=record.profile_successor['profile_id'], profile_hash=record.profile_successor_hash)
+        basis = dict(schema_version='normative_schema_proposal_evidence.v1', **scope,
+            instructions=(Path(__file__).resolve().parents[1]/'prompts/normative_schema_production_v13.txt').read_text(),
+            input_text=canonical_json(request), output_schema=_Proposal.model_json_schema(), output=output,
+            provider='delegated_ai_review', model=record.author_ref, compiler_ref='compiler:dev-source-local-normative-schema:v1',
+            compiler_hash='sha256:'+sha256(Path(__file__).read_bytes()).hexdigest(), created_at=reviewed_at.isoformat().replace("+00:00", "Z"))
+        digest = content_hash(basis)
+        receipt = NormativeSchemaProposalEvidenceV1(evidence_ref='normative-schema-proposal:'+digest,evidence_hash='sha256:'+digest,**basis)
+        schema, report = cls._compile(receipt)
+        operation = dict(**scope, actor_ref=record.operator_ref, operation='REVIEW_DEV_SOURCE_LOCAL_SCHEMA',
+            request_id=request_id, request_hash='sha256:'+content_hash(dict(eligibility=eligibility_hash, competency=competency_pin.model_dump(mode='json'),output=output)))
+        pin = store.put_many_with_operation_result(**operation,artifacts=(receipt,schema,report),
+            result_pin=cls._pin('normative_schema_contract',schema,'schema_ref','schema_hash'),
+            verify_before_commit=lambda: require_teaching_scope(context, **scope))
+        return cls.read_persisted(store=store, **scope, schema_pin=pin)
 
     @staticmethod
     def _pin(kind, artifact, ref_field, hash_field):
@@ -53,7 +253,7 @@ class NormativeSchemaProductionService:
         teaching_candidate_pin: ArtifactPinV1 | None = None, teaching_context=None,
         request_id: str, created_at: datetime,
         authority_pin: ArtifactPinV1 | None = None, coverage_pin: ArtifactPinV1 | None = None,
-        legal_store=None,
+        legal_store=None, source_scoped_eligibility_hash=None, eligibility_owner=None,
     ) -> tuple[NormativeSchemaContractV1, SchemaAdequacyReportV1]:
         if created_at.utcoffset() != timedelta(0):
             raise ValueError("normative schema production requires UTC time")
@@ -65,7 +265,19 @@ class NormativeSchemaProductionService:
             or store._path.resolve() != ontology_build_store_path(intent_store.workspace_path).resolve()):
             raise ValueError("NORMATIVE_SCHEMA_WORKSPACE_OWNER_MISMATCH")
         teaching = teaching_candidate_pin is not None
-        if teaching:
+        scoped = source_scoped_eligibility_hash is not None
+        eligibility = None
+        if scoped:
+            from services.source_scoped_schema_eligibility import SourceScopedSchemaEligibilityService
+            if teaching or schema_decision_pin is not None or authority_pin is None or coverage_pin is None:
+                raise ValueError("NORMATIVE_SCHEMA_SCOPED_INPUT_MISMATCH")
+            if (not isinstance(eligibility_owner, SourceScopedSchemaEligibilityService)
+                    or eligibility_owner.intents is not intent_store):
+                raise ValueError("NORMATIVE_SCHEMA_SCOPED_OWNER_MISMATCH")
+            eligibility = eligibility_owner.replay(source_scoped_eligibility_hash)
+            if eligibility.state != "ELIGIBLE":
+                raise ValueError("NORMATIVE_SCHEMA_SCOPED_REVIEW_REQUIRED")
+        elif teaching:
             from services.teaching_candidate_scope import require_teaching_scope
             require_teaching_scope(teaching_context, **scope)
             if schema_decision_pin is not None or teaching_candidate_pin.artifact_kind != "corpus_graph_schema_candidate":
@@ -78,14 +290,16 @@ class NormativeSchemaProductionService:
         if competency_pin.artifact_kind != "competency_contract":
             raise ValueError("NORMATIVE_SCHEMA_INPUT_KIND_MISMATCH")
         input_pin = teaching_candidate_pin if teaching else schema_decision_pin
+        instructions = self.scoped_instructions if scoped else self.instructions
         if (authority_pin is None) != (coverage_pin is None):
             raise ValueError("NORMATIVE_LEGAL_SOURCE_AUTHORITY_COVERAGE_PAIR_REQUIRED")
         source_pins = (dict(authority=authority_pin.model_dump(mode="json"),
             coverage=coverage_pin.model_dump(mode="json")) if authority_pin is not None else {})
         request_hash = "sha256:" + content_hash(dict(**source_pins,
             competency=competency_pin.model_dump(mode="json"),
-            decision=input_pin.model_dump(mode="json"),
-            instructions=self.instructions, output_schema=self.output_schema,
+            decision=input_pin.model_dump(mode="json") if not scoped else
+                {"source_scoped_eligibility_hash": source_scoped_eligibility_hash},
+            instructions=instructions, output_schema=self.output_schema,
             compiler_hash=self.compiler_hash, provider=self.provider, model=self.model))
         operation = dict(**scope, actor_ref="user:" + capability.user_id,
             operation="PRODUCE_NORMATIVE_SCHEMA", request_id=request_id, request_hash=request_hash)
@@ -111,7 +325,18 @@ class NormativeSchemaProductionService:
         boundary = store.get(**scope, artifact_ref=competency.boundary_ref, contract_type=CanonicalEvidenceBoundaryV1)
         if boundary is None or boundary.boundary_hash != competency.boundary_hash:
             raise ValueError("NORMATIVE_SCHEMA_BOUNDARY_PIN_MISMATCH")
-        if teaching:
+        if scoped:
+            pins = eligibility.pins
+            intent_binding = dict(graph_intent_ref=pins["proposal_graph_intent_ref"],
+                                  graph_intent_hash=pins["proposal_graph_intent_hash"])
+            source_binding = pins["proposal_source_binding"]
+            profile = capability.profile_registry.resolve(pins["profile"]["profile_ref"])
+            if profile.content_hash != pins["profile"]["profile_hash"]:
+                raise ValueError("NORMATIVE_SCHEMA_PROFILE_PIN_MISMATCH")
+            schema_view = self._scoped_schema_view(eligibility)
+            decision_fields = dict(scoped_provider_view_version=2, source_scoped_eligibility_hash=eligibility.content_hash,
+                                   source_scoped_eligibility=eligibility.model_dump(mode="json"))
+        elif teaching:
             candidate = capability.discovery.candidate_store.get_by_hash(input_pin.artifact_hash)
             if candidate["candidate_id"] != input_pin.artifact_ref or candidate["schema_version"] != "corpus_graph_schema_candidate.v3":
                 raise ValueError("NORMATIVE_SCHEMA_CANDIDATE_PIN_MISMATCH")
@@ -135,13 +360,15 @@ class NormativeSchemaProductionService:
                                  graph_intent_hash=competency.graph_intent_brief_hash)
         if not brief.compiler_eligible or intent_binding["graph_intent_ref"] != brief.graph_intent_id or intent_binding["graph_intent_hash"] != brief.graph_intent_hash:
             raise ValueError("NORMATIVE_SCHEMA_INTENT_MISMATCH")
+        candidate_source_binding = source_binding if scoped else candidate["source_binding"]
         for key in ("source_identity_ref", "source_hash", "canonical_source_ir_ref", "canonical_source_ir_hash"):
             if not (getattr(boundary, key) == getattr(brief.source_binding, key)
-                    == source_binding.get(key) == candidate["source_binding"].get(key)):
+                    == source_binding.get(key) == candidate_source_binding.get(key)):
                 raise ValueError("NORMATIVE_SCHEMA_SOURCE_PIN_MISMATCH:" + key)
-        profile = capability.profile_registry.resolve(candidate["compiler_provenance"]["profile_id"])
-        if profile.content_hash != candidate["compiler_provenance"]["profile_hash"]:
-            raise ValueError("NORMATIVE_SCHEMA_PROFILE_PIN_MISMATCH")
+        if not scoped:
+            profile = capability.profile_registry.resolve(candidate["compiler_provenance"]["profile_id"])
+            if profile.content_hash != candidate["compiler_provenance"]["profile_hash"]:
+                raise ValueError("NORMATIVE_SCHEMA_PROFILE_PIN_MISMATCH")
         document = GraphIntentDiscoveryService(
             capability.workspace_root, intent_store=intent_store,
         )._load_bound_canonical_source_ir(brief)
@@ -163,9 +390,11 @@ class NormativeSchemaProductionService:
                 for index, item in enumerate(evidence, start=1)},
             **decision_fields, **{("teaching_schema" if teaching else "approved_schema"): schema_view},
             schema_object_refs=objects,
-            corpus_schema_candidate_ref=candidate["candidate_id"], corpus_schema_candidate_hash=candidate["candidate_hash"],
             profile_ref=profile.profile_id, profile_hash=profile.content_hash,
             required_dimensions=list(NormativeSchemaContractV1.REQUIRED_DIMENSIONS))
+        if not scoped:
+            request.update(corpus_schema_candidate_ref=candidate["candidate_id"],
+                           corpus_schema_candidate_hash=candidate["candidate_hash"])
         if authority_pin is not None:
             from services.normative_legal_source_context import retain_legal_source_context
             request["legal_source_context"] = retain_legal_source_context(store=store, scope=scope,
@@ -173,6 +402,8 @@ class NormativeSchemaProductionService:
                 coverage_pin=coverage_pin, legal_store=legal_store)
             request["source_citation_keys"] = {f"source-evidence:{index:04d}": item["evidenceRef"]
                 for index, item in enumerate(self.source_evidence(request), start=1)}
+        if scoped:
+            self._verify_scoped_request(request, eligibility)
         request["source_reading_index"] = self.source_reading_index(request)
         input_text = canonical_json(request)
         # The exact decision pin already binds these types in the operation hash.
@@ -184,7 +415,7 @@ class NormativeSchemaProductionService:
         rejected_text = None
         usage = None
         try:
-            generated = await self.llm.generate_structured(instructions=self.instructions,
+            generated = await self.llm.generate_structured(instructions=instructions,
                 input_text=provider_input_text(input_text), json_schema=output_schema,
                 schema_name="normative_schema_proposal_v1", purpose="normative_schema_proposal")
             provider, model, output = generated.provider, generated.model, generated.parsed
@@ -199,7 +430,7 @@ class NormativeSchemaProductionService:
         if (provider, model) != (self.provider, self.model):
             raise ValueError("NORMATIVE_SCHEMA_PROVIDER_ATTRIBUTION_MISMATCH")
         basis = dict(schema_version="normative_schema_proposal_evidence.v1", **scope,
-            instructions=self.instructions, input_text=input_text, provider_input_text=provider_input_text(input_text), output_schema=output_schema,
+            instructions=instructions, input_text=input_text, provider_input_text=provider_input_text(input_text), output_schema=output_schema,
             output=output, provider=provider, model=model,
             compiler_ref=self.COMPILER_REF, compiler_hash=self.compiler_hash,
             created_at=created_at.isoformat().replace("+00:00", "Z"))
@@ -267,6 +498,48 @@ class NormativeSchemaProductionService:
         return resolve(output)
 
     @staticmethod
+    def _scoped_schema_view(eligibility):
+        relation = eligibility.pins["relation"]
+        primary = eligibility.identity_bridge["primary_relationship"]
+        representation = eligibility.identity_bridge["representation"]
+        return dict(node_types=[{"type_id": ref} for ref in sorted(
+                        set(primary["source_types"]) | set(primary["target_types"]))],
+                    relation_types=[{"relation_type_id": relation["relationTypeId"], "definition": relation}],
+                    frame_types=[{"type_id": representation["type_id"], "definition": representation}]
+                        if representation["kind"] == "frame" else [],
+                    event_types=[])
+
+    @classmethod
+    def _verify_scoped_request(cls, request, eligibility):
+        pins = eligibility.pins
+        competency = CompetencyContractV1.model_validate(request["competency"])
+        binding = pins["proposal_source_binding"]
+        registration = pins["registration"]
+        section, = pins["registration_snapshot"]["sections"]
+        context = request["legal_source_context"]
+        if (eligibility.state != "ELIGIBLE"
+                or request["source_scoped_eligibility_hash"] != eligibility.content_hash
+                or (request["organization_id"], request["workspace_id"]) !=
+                   (binding["organization_id"], binding["workspace_id"])
+                or (competency.graph_intent_brief_ref, competency.graph_intent_brief_hash) !=
+                   (pins["proposal_graph_intent_ref"], pins["proposal_graph_intent_hash"])
+                or request["graph_intent"]["source_binding"] != binding
+                or (request["profile_ref"], request["profile_hash"]) !=
+                   (pins["profile"]["profile_ref"], pins["profile"]["profile_hash"])
+                or not any(all(row[key] == registration[key] for key in
+                               ("source_id", "version_id", "artifact_id", "artifact_hash"))
+                           and all(row[key] == section[key] for key in
+                                   ("section_id", "text_hash", "local_hash"))
+                           and "rule_authority" in row["dependency_roles"]
+                           for row in context["sections"])):
+            raise ValueError("NORMATIVE_SCHEMA_SCOPED_BINDING_MISMATCH")
+        view = cls._scoped_schema_view(eligibility)
+        objects = sorted({item.get("type_id", item.get("relation_type_id"))
+                          for entries in view.values() for item in entries})
+        if request["approved_schema"] != view or request["schema_object_refs"] != objects:
+            raise ValueError("NORMATIVE_SCHEMA_SCOPED_VOCABULARY_MISMATCH")
+
+    @staticmethod
     def _compile(proposal):
         verify_provider_input(proposal)
         if proposal.rejected_response_text is not None:
@@ -274,6 +547,14 @@ class NormativeSchemaProductionService:
             raise StructuredGenerationError('NORMATIVE_SCHEMA_STRUCTURED_RESPONSE_REJECTED',
                 raw_response=dict(text=proposal.rejected_response_text, provider=proposal.provider, model=proposal.model))
         request = json.loads(proposal.input_text)
+        if request.get("authoring_status") == "UNADMITTED_DRAFT":
+            raise ValueError("NORMATIVE_SCHEMA_AUTHORED_DRAFT_NOT_ELIGIBLE")
+        if "source_scoped_eligibility_hash" in request:
+            if proposal.compiler_ref != NormativeSchemaProductionService.COMPILER_REF:
+                raise ValueError("NORMATIVE_SCHEMA_SCOPED_COMPILER_MISMATCH")
+            from contracts.source_scoped_schema_eligibility import SourceScopedSchemaEligibilityV1
+            eligibility = SourceScopedSchemaEligibilityV1.model_validate(request["source_scoped_eligibility"])
+            NormativeSchemaProductionService._verify_scoped_request(request, eligibility)
         competency = CompetencyContractV1.model_validate(request["competency"])
         boundary = CanonicalEvidenceBoundaryV1.model_validate(request["boundary"])
         output = NormativeSchemaProductionService.resolve_source_citations(proposal.output, request)
@@ -304,8 +585,27 @@ class NormativeSchemaProductionService:
             }
         )
         objects = set(request["schema_object_refs"])
+        dev = request.get('development_eligibility')
+        if dev is not None:
+            from contracts.dev_source_local_schema_eligibility import DevSourceLocalSchemaEligibilityV1
+            dev = DevSourceLocalSchemaEligibilityV1.model_validate(dev)
+            if (proposal.compiler_ref != 'compiler:dev-source-local-normative-schema:v1'
+                or request.get('teaching_candidate') is not True
+                or request.get('development_eligibility_hash') != dev.content_hash
+                or (request['profile_ref'],request['profile_hash']) != (dev.profile_successor['profile_id'],dev.profile_successor_hash)
+                or set(dev.dimension_coverage) != set(NormativeSchemaContractV1.REQUIRED_DIMENSIONS)):
+                raise ValueError('DEV_SOURCE_LOCAL_SCHEMA_BINDING_MISMATCH')
         for slot in parsed.slots:
-            if slot.epistemic_status == "NONE_EVIDENCED" or slot.search_coverage_ref is not None:
+            if dev is not None:
+                row = dev.dimension_coverage[slot.dimension]
+                if slot.epistemic_status != row['state']:
+                    raise ValueError('DEV_SOURCE_LOCAL_DIMENSION_COVERAGE_MISMATCH')
+                if slot.epistemic_status == 'NONE_EVIDENCED':
+                    if (slot.search_coverage_ref,slot.search_coverage_hash) != (
+                        'dev-source-local-coverage:'+dev.content_hash[7:]+':'+slot.dimension,
+                        'sha256:'+content_hash(row)):
+                        raise ValueError('DEV_SOURCE_LOCAL_ABSENCE_COVERAGE_MISMATCH')
+            elif slot.epistemic_status == "NONE_EVIDENCED" or slot.search_coverage_ref is not None:
                 raise ValueError("normative schema proposal cannot invent audited absence")
             if not set(slot.schema_object_refs).issubset(objects):
                 raise ValueError("normative schema object is outside the approved schema")
@@ -320,8 +620,9 @@ class NormativeSchemaProductionService:
             competency_contract_hash=competency.competency_contract_hash,
             graph_intent_brief_ref=competency.graph_intent_brief_ref,
             graph_intent_brief_hash=competency.graph_intent_brief_hash,
-            **{key: request[key] for key in ("schema_decision_ref", "schema_decision_hash", "teaching_candidate",
-                "corpus_schema_candidate_ref", "corpus_schema_candidate_hash", "profile_ref", "profile_hash") if key in request},
+            **{key: request[key] for key in ("schema_decision_ref", "schema_decision_hash", "teaching_candidate", "development_eligibility_hash",
+                "corpus_schema_candidate_ref", "corpus_schema_candidate_hash", "profile_ref", "profile_hash",
+                "source_scoped_eligibility_hash") if key in request},
             compiler_ref=proposal.compiler_ref, compiler_hash=proposal.compiler_hash,
             proposal_evidence_ref=proposal.evidence_ref, proposal_evidence_hash=proposal.evidence_hash,
             slots=[slot.model_dump(mode="json") for slot in sorted(parsed.slots, key=lambda item: item.dimension)])
@@ -384,6 +685,8 @@ class NormativeSchemaProductionService:
     def _absence_coverage(schema, proposal, decision, dimension):
         from services.competency_contract_service import CompetencyContractService
         request = json.loads(proposal.input_text)
+        if request.get("authoring_status") == "UNADMITTED_DRAFT":
+            raise ValueError("NORMATIVE_SCHEMA_AUTHORED_DRAFT_NOT_ELIGIBLE")
         regions = tuple(block["blockId"] for block in request["canonical_source"]["blocks"])
         if not regions or decision.evidence_refs != regions:
             raise ValueError("source absence requires exact complete ordered source coverage")

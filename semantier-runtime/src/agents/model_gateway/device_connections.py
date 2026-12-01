@@ -30,8 +30,10 @@ def origin(value):
 
 
 class DeviceConnections:
-    def __init__(self, store, keyring):
+    def __init__(self, store, keyring, *, billing_schema):
+        from agents.model_gateway.account_sync_store import _schema
         self.store, self.keyring = store, keyring
+        self.billing_schema = _schema(billing_schema)
 
     @staticmethod
     def envelope(row, status=None, data=None):
@@ -86,6 +88,8 @@ class DeviceConnections:
             self.bind_actor(row, actor)
             if continuation is None and account is None and decision is None:
                 return self.envelope(row, data=self.browser_data(row))
+            if account is not None and row['account_id'] is not None and (row['account_id'],row['currency']) != (account['account_id'],account['currency']):
+                raise HTTPException(409,'account_mismatch')
             if row['status'] != 'pending':
                 if decision and (row['status'] not in ({'approved','claimed','installed'} if decision == 'approve' else {'denied'}) or row['account_id'] != account['account_id']):
                     raise HTTPException(409, 'decision_conflict')
@@ -123,6 +127,10 @@ class DeviceConnections:
         grant = await (await c.execute('SELECT permissions FROM semantier_gateway.grants WHERE organization_id=%s AND user_id=%s FOR SHARE', (org, uid))).fetchone()
         if not access or access['status'] != 'ACTIVE' or not grant or 'model:invoke' not in grant['permissions']:
             raise HTTPException(403, 'current_account_access_required')
+        from agents.model_gateway.account_sync_store import self_account_query, resolve_self_account
+        schema=self.billing_schema
+        rows=await (await c.execute(self_account_query(schema),(schema,uid))).fetchall()
+        resolve_self_account(rows,organization_id=org,account_id=aid,currency=currency)
         return sorted(set(grant['permissions']) & {'model:invoke', 'billing:read', 'usage:read_self'})
 
     async def poll(self, ref, proof):

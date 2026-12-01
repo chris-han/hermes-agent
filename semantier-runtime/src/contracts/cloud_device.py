@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 CONTRACT = 'semantier-cloud-device-connection/v1'
-REVISION = '1.0.1'
+REVISION = '1.0.2'
 Opaque = Annotated[str, Field(pattern=r'^[A-Za-z0-9_.:-]{1,128}$')]
 Proof = Annotated[str, Field(pattern=r'^[A-Za-z0-9_-]{43,128}$')]
 
@@ -35,7 +35,7 @@ class DeviceContinue(Wire):
 
 
 class DeviceApprove(Wire):
-    account_id: Opaque
+    account_id: Opaque | None = None
     decision: Literal['approve', 'deny']
 
 
@@ -111,7 +111,7 @@ class BrowserData(BaseModel):
     continuation: dict
     account_id: str | None
     currency: str | None
-    accounts: list[dict] = Field(default_factory=list)
+    billing_account: dict | None = None
 
 
 class StartEnvelope(DeviceEnvelope):

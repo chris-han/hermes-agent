@@ -4,6 +4,12 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 
+DASHSCOPE_REPORTING_TOTALS_V4_MODELS = frozenset({
+    'dashscope/qwen3.5-plus', 'dashscope/qwen3.8-max',
+    'dashscope/deepseek-v4.1-flash-1017',
+})
+
+
 class BillingError(ValueError):
     def __init__(self, code: str, detail: str | None = None):
         self.code = code

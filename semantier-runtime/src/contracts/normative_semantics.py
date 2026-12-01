@@ -9,6 +9,7 @@ from typing import Annotated, Literal, Union
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from eos.artifact_hashing import content_hash
 from contracts.ontology_building import ArtifactPinV1
+from contracts.legal_evidence_recovery import LegalEvidenceResultV1, RequirementObservationV1
 
 
 SHA256_PATTERN = r"^sha256:[0-9a-f]{64}$"
@@ -29,6 +30,8 @@ class _Contract(BaseModel):
         frame_id = getattr(self, "frame_id", None)
         if frame_id is not None and ASCII_ID.fullmatch(frame_id) is None:
             raise ValueError("frame_id must be an ASCII-stable machine identifier")
+        if getattr(self, 'development_eligibility_hash', None) is not None and not getattr(self, 'teaching_candidate', None):
+            raise ValueError('DEV source-local eligibility requires non-authoritative teaching marker')
         return self
 
 
@@ -132,7 +135,7 @@ class PrecedenceFrameV1(_Frame):
 class TemporalConditionFrameV1(_Frame):
     frame_kind: Literal["temporal_condition"] = "temporal_condition"
     effective_from: str
-    effective_until: str
+    effective_until: str | None
     event_time_ref: str
 
 
@@ -184,6 +187,20 @@ NormativeFrameV1 = Annotated[
 ]
 
 
+class NormativeDiscoverySupportV1(_Contract):
+    """Reviewed source packet for one material requirement."""
+    observation: RequirementObservationV1
+    source_result: LegalEvidenceResultV1
+
+    @model_validator(mode="after")
+    def exact_support(self):
+        if self.observation.state != "RECOVERED" or self.source_result.observations != (self.observation,):
+            raise ValueError("discovery support requires an exact retained recovery observation")
+        if set(self.observation.basis_refs) & set(self.observation.evidence_refs):
+            raise ValueError("discovery support must add evidence beyond the original basis")
+        return self
+
+
 class NormativeSemanticCorrectionReviewV1(_Contract):
     """Explicit actor-authored correction; no certification/admission authority."""
     schema_version: Literal["normative_semantic_correction_review.v1"] = "normative_semantic_correction_review.v1"
@@ -200,6 +217,7 @@ class NormativeSemanticCorrectionReviewV1(_Contract):
     compiler_hash: str = Field(pattern=SHA256_PATTERN)
     reviewed_at: datetime
     predecessor_candidate_pin: ArtifactPinV1 | None = Field(default=None, exclude_if=lambda value: value is None)
+    discovery_support: NormativeDiscoverySupportV1 | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def exact_review_identity(self):
@@ -210,7 +228,9 @@ class NormativeSemanticCorrectionReviewV1(_Contract):
 
 
 class NormativeSemanticCandidateSetV1(_Contract):
+    authoring_status: Literal["UNADMITTED_DRAFT"] | None = Field(default=None, exclude_if=lambda value: value is None)
     teaching_candidate: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
+    development_eligibility_hash: str | None = Field(default=None, pattern=SHA256_PATTERN, exclude_if=lambda value: value is None)
     schema_version: Literal["normative_semantic_candidate_set.v1"] = (
         "normative_semantic_candidate_set.v1"
     )
@@ -250,6 +270,18 @@ class NormativeSemanticCandidateSetV1(_Contract):
 
     @model_validator(mode="after")
     def exact_identity_and_ordering(self) -> "NormativeSemanticCandidateSetV1":
+        if self.authoring_status is not None and (
+            self.completeness_state != "UNRESOLVED" or not self.unresolved_slot_refs
+            or self.source_review_ref is None or self.proposal_evidence_ref is None
+        ):
+            raise ValueError("authored drafts must remain unresolved with proposal and review pins")
+        if self.authoring_status is not None:
+            if self.teaching_candidate or not self.normative_schema_ref.startswith("normative-schema-proposal:"):
+                raise ValueError("authored draft must pin a schema proposal without teaching authority")
+            digest = content_hash(self.model_dump(mode="json", exclude={"candidate_set_ref", "candidate_set_hash"}))
+            if (self.candidate_set_ref, self.candidate_set_hash) != (
+                "normative-semantic-candidates:"+digest, "sha256:"+digest):
+                raise ValueError("authored draft candidate hash mismatch")
         if (self.proposal_evidence_ref is None) != (self.proposal_evidence_hash is None):
             raise ValueError("proposal evidence ref/hash must be supplied together")
         if (self.source_review_ref is None) != (self.source_review_hash is None):

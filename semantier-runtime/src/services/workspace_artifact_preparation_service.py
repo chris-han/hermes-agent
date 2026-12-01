@@ -297,9 +297,14 @@ class WorkspaceArtifactPreparationService:
         preparation, _ = self._resolve(ctx=ctx, artifact_pin=artifact_pin, preparation_pin=preparation_pin, purpose=purpose)
         return preparation
 
+    def resolve_prepared_design_source(self, *, ctx, artifact_pin, preparation_pin):
+        """Return the verified preparation and its native identity/document together."""
+        return self._resolve(ctx=ctx, artifact_pin=artifact_pin, preparation_pin=preparation_pin,
+                             purpose="DESIGN_SOURCE")
+
     def resolve_design_source(self, *, ctx, artifact_pin, preparation_pin, expected_ir_pin=None):
         """Return the exact verified native identity/IR pair for source consumers."""
-        preparation, source = self._resolve(ctx=ctx, artifact_pin=artifact_pin, preparation_pin=preparation_pin, purpose="DESIGN_SOURCE")
+        preparation, source = self.resolve_prepared_design_source(ctx=ctx, artifact_pin=artifact_pin, preparation_pin=preparation_pin)
         if expected_ir_pin is not None and preparation.canonical_source_ir_pin != expected_ir_pin:
             raise ValueError("ARTIFACT_PIN_MISMATCH")
         return source

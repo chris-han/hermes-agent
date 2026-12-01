@@ -1,6 +1,6 @@
 """Pure native-schema normalization and artifact-pinned Decimal rating.
 
-These four explicit schema families are authored protocol contracts, not a live
+These versioned schema families are authored protocol contracts, not a live
 provider qualification or an assertion that every native usage field is supported.
 """
 from dataclasses import dataclass, replace
@@ -59,12 +59,88 @@ def _normalize_usage_v1(provider: str, raw: dict) -> NormalizedUsage:
     return NormalizedUsage(provider,total,output,ordinary,read,write,reasoning,complete,missing,tuple(sorted(unknown)))
 
 
+def _normalize_reporting_totals_v4(provider: str, raw: dict) -> NormalizedUsage:
+    """Qualified DashScope text details are independent reporting subsets; totals own billing."""
+    if provider not in ('dashscope', 'alibaba') or not isinstance(raw, dict):
+        raise ValueError('v4 requires qualified DashScope OpenAI-compatible text usage')
+    if any(key in raw for key in ('input_tokens', 'output_tokens', 'input_tokens_details',
+                                  'output_tokens_details', 'cached_tokens')):
+        raise ValueError('unsupported mixed native usage schema')
+    clean = dict(raw)
+    for key, total_key in (('prompt_tokens_details', 'prompt_tokens'),
+                           ('completion_tokens_details', 'completion_tokens')):
+        detail = raw.get(key)
+        if detail is not None and not isinstance(detail, dict):
+            raise ValueError('native token details must be objects or null')
+        detail = dict(detail or {})
+        total = _counter(raw.get(total_key))
+        if 'text_tokens' in detail:
+            text = _counter(detail.pop('text_tokens'))
+            if text is None or (total is not None and text > total):
+                raise ValueError('reporting text subset exceeds total or is missing')
+        if 'image_tokens' in detail:
+            image = _counter(detail['image_tokens'])
+            if image == 0:
+                detail.pop('image_tokens')
+        clean[key] = detail
+    usage = _normalize_usage_v1(provider, clean)
+    missing = list(usage.missing_fields)
+    if raw.get('total_tokens') is None:
+        missing.append('total_tokens')
+    completeness = usage.completeness
+    if completeness == 'PROVIDER_REPORTED' and missing:
+        completeness = 'PARTIAL'
+    return replace(usage, completeness=completeness, missing_fields=tuple(missing),
+                   normalizer_version='native-usage.v4',
+                   inclusion_rules_version='provider-inclusion.v4')
+
+
 def normalize_usage(provider: str, raw: dict, *, normalizer_version='native-usage.v1',
                     inclusion_rules_version='provider-inclusion.v1') -> NormalizedUsage:
     """Fixed replay dispatch; the v1 interpretation and defaults remain frozen."""
     versions = (normalizer_version, inclusion_rules_version)
     if versions == ('native-usage.v1', 'provider-inclusion.v1'):
         return _normalize_usage_v1(provider, raw)
+    if versions == ('native-usage.v4', 'provider-inclusion.v4'):
+        return _normalize_reporting_totals_v4(provider, raw)
+    openai_cache_writes = versions == ('native-usage.v5', 'provider-inclusion.v5')
+    if versions == ('native-usage.v3', 'provider-inclusion.v3') or openai_cache_writes:
+        if provider!='openai' or not isinstance(raw,dict):
+            raise ValueError('v3 requires OpenAI chat completion usage')
+        clean=dict(raw)
+        unsupported=set()
+        for key, reporting_only in (
+                ('prompt_tokens_details',{'audio_tokens'}),
+                ('completion_tokens_details',{'audio_tokens','accepted_prediction_tokens','rejected_prediction_tokens'})):
+            details=raw.get(key)
+            if details is not None and not isinstance(details,dict):
+                raise ValueError('native token details must be objects or null')
+            details=dict(details or {})
+            known=reporting_only | ({'cached_tokens'} if key=='prompt_tokens_details' else {'reasoning_tokens'})
+            if openai_cache_writes and key == 'prompt_tokens_details':
+                known |= {'cache_write_tokens'}
+            unsupported.update(key+'.'+field for field in set(details)-known)
+            if openai_cache_writes and key == 'prompt_tokens_details' and 'cache_write_tokens' in details:
+                if 'cache_creation_tokens' in details:
+                    raise ValueError('conflicting cache write counters')
+                write = _counter(details.pop('cache_write_tokens'))
+                if write is None:
+                    raise ValueError('reported cache_write_tokens requires an integer')
+                details['cache_creation_tokens'] = write
+            # Unsupported non-text dimensions remain visible and unrated.
+            # Only explicit integer zero ancillary counters can be ignored.
+            for field in reporting_only:
+                if field in details and type(details[field]) is int and details[field]==0:
+                    details.pop(field)
+            clean[key]=details
+        usage=_normalize_usage_v1('azure',clean)
+        unsupported.update(usage.unsupported_fields)
+        missing=list(usage.missing_fields)
+        if raw.get('total_tokens') is None:missing.append('total_tokens')
+        return replace(usage,provider=provider,
+            completeness='PARTIAL' if (missing or unsupported) and usage.completeness=='PROVIDER_REPORTED' else usage.completeness,
+            missing_fields=tuple(missing),unsupported_fields=tuple(sorted(unsupported)),normalizer_version=normalizer_version,
+            inclusion_rules_version=inclusion_rules_version)
     if versions != ('native-usage.v2', 'provider-inclusion.v2'):
         raise ValueError('unsupported pinned normalizer version')
     if provider not in ('dashscope', 'alibaba'):
@@ -123,6 +199,7 @@ class PriceVersion:
     effective_from: str = '1970-01-01T00:00:00Z'
     effective_to: str | None = None
     provenance: str = 'authored-fixture'
+    supplier_time_band: Mapping | None = None
 
     def __post_init__(self):
         if not self.version_id or not self.provenance or self.unit <= 0 or self.min_input < 0 or (self.max_input is not None and self.max_input < self.min_input):
@@ -140,9 +217,38 @@ class PriceVersion:
                 object.__setattr__(self,key,datetime.fromisoformat(stamp.replace('Z','+00:00')).astimezone(timezone.utc).isoformat().replace('+00:00','Z'))
         if self.effective_to and self.effective_to<=self.effective_from: raise ValueError('empty price interval')
         object.__setattr__(self,'rates',MappingProxyType(dict(self.rates)))
+        if self.supplier_time_band is not None:
+            import re
+
+            band = self.supplier_time_band
+            dimensions = {'uncached_input', 'cache_read_input', 'output_total'}
+            if ((self.provider, self.model, self.region, self.currency) !=
+                    ('dashscope', 'deepseek-v4.1-flash-1017', 'cn-beijing', 'CNY')
+                    or self.unit != 1000000 or decimal_amount(self.fixed_fee) != 0
+                    or not isinstance(band, Mapping)
+                    or set(band) != {'window', 'offpeak_rates', 'source_version'}
+                    or not isinstance(band['window'], Mapping)
+                    or not isinstance(band['offpeak_rates'], Mapping)
+                    or not re.fullmatch(r'sha256:[a-f0-9]{64}', str(band['source_version']))
+                    or band['window'] != {
+                        'timezone': 'Asia/Shanghai', 'offpeak_start': '22:00', 'offpeak_end': '08:00',
+                        'source_ref': 'https://help.aliyun.com/zh/model-studio/model-pricing#deepseek',
+                        'parser_version': 'alibaba-official-tables.v2'}
+                    or set(self.rates) != dimensions or set(band['offpeak_rates']) != dimensions
+                    or any(decimal_amount(band['offpeak_rates'][k]) > decimal_amount(self.rates[k]) for k in dimensions)):
+                raise ValueError('unqualified Beijing supplier time-band price')
+            object.__setattr__(self, 'supplier_time_band', MappingProxyType({
+                **band, 'window': MappingProxyType(dict(band['window'])),
+                'offpeak_rates': MappingProxyType(dict(band['offpeak_rates'])),
+            }))
 
     def to_dict(self):
-        return {key: (dict(value) if key == 'rates' else value) for key,value in self.__dict__.items()}
+        value = {key: (dict(item) if key == 'rates' else item) for key,item in self.__dict__.items()
+                 if key != 'supplier_time_band'}
+        if self.supplier_time_band is not None:
+            value['supplier_time_band'] = {k:dict(v) if isinstance(v, Mapping) else v
+                                           for k,v in self.supplier_time_band.items()}
+        return value
 
 
 def resolve_price(prices, input_total, *, at: str | None = None) -> PriceVersion:
@@ -157,10 +263,19 @@ def resolve_price(prices, input_total, *, at: str | None = None) -> PriceVersion
     return selected[0]
 
 
-def rate_usage(usage: NormalizedUsage, price: PriceVersion) -> Decimal:
+def rate_usage(usage: NormalizedUsage, price: PriceVersion, *, at=None, until=None) -> Decimal:
     if usage.completeness not in ('PROVIDER_REPORTED', 'RECONCILED'):
         raise ValueError('price cannot finalize incomplete native usage')
-    resolve_price([price],usage.input_total)
+    resolve_price([price],usage.input_total,at=at)
+    rates = price.rates
+    if price.supplier_time_band is not None:
+        from billing.supplier_catalog import supplier_time_band
+
+        if until is None:
+            raise ValueError('BILLING_TIME_UNAVAILABLE')
+        resolve_price([price],usage.input_total,at=until)
+        if supplier_time_band(at, price.supplier_time_band['window'], until=until) == 'offpeak':
+            rates = price.supplier_time_band['offpeak_rates']
     with localcontext() as ctx:
         ctx.prec = 50
         cost = decimal_amount(price.fixed_fee)
@@ -169,9 +284,9 @@ def rate_usage(usage: NormalizedUsage, price: PriceVersion) -> Decimal:
             if quantity is None:
                 raise ValueError('price cannot finalize missing counter')
             if quantity:
-                if key not in price.rates:
+                if key not in rates:
                     raise ValueError('price unavailable for '+key)
-                cost += Decimal(quantity)*decimal_amount(price.rates[key])/Decimal(price.unit)
+                cost += Decimal(quantity)*decimal_amount(rates[key])/Decimal(price.unit)
         return cost.quantize(Decimal('.000000000001'),rounding=ROUND_HALF_EVEN)
 
 
@@ -235,3 +350,23 @@ def realized_report(cost,currency,total_tokens,period,allocation_policy,fx=None,
     if not period or not allocation_policy or cost_status not in ('ESTIMATED','RATED','RECONCILED'):
         raise ValueError('realized cost requires a pinned period and allocation basis')
     return effective_usd_per_million(cost,currency,total_tokens,fx,complete=complete) | {'period':period,'allocation_policy':allocation_policy,'tax_basis':tax_basis,'discount_basis':discount_basis,'cost_status':cost_status}
+
+
+def conservative_reservation(input_bound: int, output_bound: int, price: PriceVersion) -> Decimal:
+    """Price a conservative request bound, never fabricate a provider usage receipt."""
+    from decimal import ROUND_CEILING
+    if any(type(n) is not int or n < 0 for n in (input_bound, output_bound)):
+        raise ValueError('bounded token counts required')
+    if price.min_input != 0 or price.max_input is not None and input_bound > price.max_input:
+        raise ValueError('reservation price tier unavailable')
+    keys = ('uncached_input', 'cache_read_input', 'cache_write_input', 'output_total')
+    if price.supplier_time_band is not None:
+        # The source declares implicit cache only. Peak rates cover both bands.
+        keys = ('uncached_input', 'cache_read_input', 'output_total')
+    if set(price.rates) != set(keys):
+        raise ValueError('reservation pricing dimensions unavailable')
+    with localcontext() as context:
+        context.prec = 50
+        rate = max(Decimal(price.rates[k]) for k in keys[:-1])
+        amount = Decimal(price.fixed_fee) + (input_bound * rate + output_bound * Decimal(price.rates['output_total'])) / Decimal(price.unit)
+        return amount.quantize(Decimal('.000000000001'), rounding=ROUND_CEILING)

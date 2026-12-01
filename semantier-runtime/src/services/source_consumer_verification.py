@@ -831,6 +831,8 @@ def _verify_procurement_plan(b):
         for ref in f.temporal_condition_refs:
             frame=frames[ref]
             for op,value in [('DATE_ON_OR_AFTER',frame.effective_from),('DATE_ON_OR_BEFORE',frame.effective_until)]:
+                if value is None:
+                    continue
                 pid='predicate:temporal:'+content_hash(dict(rule=f.frame_id,frame=ref,operator=op))
                 conditions.append(CompiledPredicateV1(predicate_id=pid,operator=op,fact_ref=frame.event_time_ref,expected_value=value,ir_node_ref=ref,evidence_refs=frame.evidence_refs))
         for ref in f.qualification_refs:inputs.extend(predicate(ref,p) for p in frames[ref].conditions or ())

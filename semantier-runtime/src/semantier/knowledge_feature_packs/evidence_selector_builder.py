@@ -53,15 +53,9 @@ def _selector(block: SourceBlock, locator: SourceLocator, parent: SourceBlock | 
 
 
 def build_evidence_selector(document: CanonicalSourceDocument, block: SourceBlock) -> EvidenceSelector:
-    locator = _locator_for(document, block)
-    parent = next((candidate for candidate in document.blocks if candidate.block_id == block.parent_block_id), None) if block.parent_block_id else None
-    headers = []
-    if block.block_type == "cell":
-        table_id = locator.table_id
-        cells = [b for b in document.blocks if b.block_type == "cell" and _locator_for(document, b).table_id == table_id]
-        headers = [str(b.content) for b in sorted(cells, key=lambda b: b.ordinal)
-                   if _locator_for(document, b).row_id == f"{table_id}.r1"]
-    return _selector(block, locator, parent, headers)
+    # Use the existing indexed builder even for one block. Repeated table-cell
+    # resolution must not rescan every mapping for every header candidate.
+    return build_evidence_selectors(document, [block])[block.block_id]
 
 
 def build_evidence_selectors(document: CanonicalSourceDocument, blocks: list[SourceBlock]) -> dict[str, EvidenceSelector]:
@@ -155,3 +149,20 @@ def evidence_ref_for_block(document: CanonicalSourceDocument, block: SourceBlock
         selector=selector, evidenceRole=evidence_role, provenance=provenance,
         createdAt=created_at or datetime.now(timezone.utc),
     )
+
+
+def verify_version_evidence(
+    ref: EvidenceRef, document: CanonicalSourceDocument, identity: SourceIdentity,
+) -> None:
+    """Verify that a versioned EvidenceRef selects its original owned block."""
+    evidence_ref_pin(ref)
+    block_id = ref.provenance.get("source_block_id")
+    matches = [block for block in document.blocks if block.block_id == block_id]
+    if len(matches) != 1:
+        raise ValueError("Source version Evidence block mismatch")
+    expected = evidence_ref_for_block(
+        document, matches[0], source_identity=identity, evidence_role=ref.evidence_role,
+    )
+    if (ref.selector != expected.selector or
+            any(ref.provenance.get(key) != value for key, value in expected.provenance.items())):
+        raise ValueError("Source version Evidence selector or locator mismatch")

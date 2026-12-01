@@ -165,3 +165,23 @@ class SemantierExecutionBoundaryProvider:
                 "WIKI_PATH": str(resolved_wiki),
             },
         )
+
+
+def native_inventory_boundary(runner):
+    """Read-only host inventory of native authorities this Runtime actually owns."""
+    from pathlib import Path
+    from gateway.runtime_ownership import process_ownership
+    from hermes_state_backend import resolve_postgres_scope
+    authorities = runner.session_authorities
+    home = Path(authorities.launch.profile_id).resolve()
+    scope = resolve_postgres_scope(home)
+    roots = tuple(Path(authority.profile_id).resolve() for authority in authorities.serving())
+    if ((scope.tenant_id, scope.workspace_id) != ('semantier-platform', 'platform-assets')
+            or not roots or any(not process_ownership.owns(root) for root in roots)):
+        raise PermissionError('owned platform native inventory required')
+    return ExecutionBoundary(source='semantier_native_inventory',
+        paths=BoundaryPaths(profile_owner_root=home),
+        policy=BoundaryPolicy(provider_fallback_enabled=False, require_boundary=True,
+            allowed_read_roots=roots, allowed_write_roots=(), allowed_tool_names=()),
+        audit_metadata={'authority_source':'semantier_platform_inventory',
+            'native_instance_id':runner.session_runtime_descriptor['instance_id']})

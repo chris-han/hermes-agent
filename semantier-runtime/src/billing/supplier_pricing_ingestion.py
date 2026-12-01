@@ -23,7 +23,7 @@ def catalog_endpoint(api_base):
 from billing.supplier_pricing_projection import digest
 from billing.supplier_pricing_document import normalize_api, parse_document, DOCUMENT_URL, PARSER, NORMALIZER
 
-MODELS = ('qwen3.5-plus','qwen3.8-max','deepseek-v4.1-flash-1017')
+MODELS = ('qwen3.5-plus','qwen3.8-max','deepseek-v4.1-flash-1017','deepseek-v4-flash-0731')
 async def _get(client, url, *, params=None, remaining, limit, api_key=None):
     async with client.stream('GET',url,params=params,follow_redirects=False,
             headers={'Accept-Encoding':'identity', **({'Authorization':'Bearer '+api_key} if api_key else {})}, timeout=httpx.Timeout(30,connect=5)) as response:

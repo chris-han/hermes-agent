@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 import hashlib
 import os
 import re
@@ -11,7 +12,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, NamedTuple
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
@@ -204,6 +205,74 @@ def get_user_record(user_id: str) -> dict[str, Any] | None:
         return None
     record = users.get(user_id)
     return record if isinstance(record, dict) else None
+
+
+def set_user_model_preference(user_id: str, model: str) -> None:
+    """Persist a logical choice only; callers qualify its published offer separately."""
+    from agents.model_gateway.default_models import normalize_preference
+    selected = normalize_preference(model)
+    with _WRITE_LOCK, identity_write_transaction():
+        _ensure_auth_store()
+        users = load_users()
+        user = users.get(user_id)
+        if not isinstance(user, dict):
+            raise KeyError(user_id)
+        users[user_id] = {**user, "model_preference": selected, "updated_at": _now_iso()}
+        save_users(users)
+
+
+def _wingman_preference_owner(users, context):
+    """Recheck the current account scope against the identity owner, not caller input."""
+    if not getattr(context, 'authenticated', False) or not getattr(context, 'organization_id', None):
+        raise PermissionError('current Wingman account required')
+    user = users.get(context.user_id)
+    if not isinstance(user, dict) or user.get('workspace_id') != context.workspace_id:
+        raise PermissionError('current Wingman account required')
+    membership = _resolve_current_membership(user)
+    if membership.get('organization_id') != context.organization_id or membership.get('membership_status') != 'active':
+        raise PermissionError('current Wingman account required')
+    return user
+
+
+def _wingman_preference(user, context):
+    entries = user.get('winman_desired_states_v1', [])
+    if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
+        raise ValueError('Wingman desired state unavailable')
+    matches = [entry for entry in entries if isinstance(entry, dict)
+               and entry.get('workspace_id') == context.workspace_id and entry.get('organization_id') == context.organization_id]
+    if not matches:
+        return {'version': 1, 'enabled': False, 'revision': 0}
+    if (len(matches) != 1 or set(matches[0]) != {'workspace_id', 'organization_id', 'version', 'enabled', 'revision'}
+            or type(matches[0]['version']) is not int or matches[0]['version'] != 1
+            or type(matches[0]['enabled']) is not bool or type(matches[0]['revision']) is not int or matches[0]['revision'] < 1):
+        raise ValueError('Wingman desired state unavailable')
+    return {key: matches[0][key] for key in ('version', 'enabled', 'revision')}
+
+
+def read_wingman_desired_state(context):
+    _ensure_auth_store()
+    users = load_users()
+    return _wingman_preference(_wingman_preference_owner(users, context), context)
+
+
+def set_wingman_desired_state(context, enabled):
+    if type(enabled) is not bool:
+        raise ValueError('Wingman desired state must be boolean')
+    with _WRITE_LOCK, identity_write_transaction():
+        _ensure_auth_store()
+        users = load_users()
+        user = _wingman_preference_owner(users, context)
+        current = _wingman_preference(user, context)
+        if current['enabled'] == enabled:
+            return current
+        updated = {'version': 1, 'enabled': enabled, 'revision': current['revision'] + 1}
+        entries = [entry for entry in user.get('winman_desired_states_v1', []) if not (
+            isinstance(entry, dict) and entry.get('workspace_id') == context.workspace_id
+            and entry.get('organization_id') == context.organization_id)]
+        entries.append({'workspace_id': context.workspace_id, 'organization_id': context.organization_id, **updated})
+        users[context.user_id] = {**user, 'winman_desired_states_v1': entries, 'updated_at': _now_iso()}
+        save_users(users)
+        return updated
 
 
 def list_user_records() -> list[dict[str, Any]]:
@@ -458,16 +527,30 @@ def _load_organizations() -> dict[str, dict[str, Any]]:
     payload = load_organizations_db()
     if not isinstance(payload, dict):
         return {}
+    # Demo metadata is a single read snapshot, never a membership cache. Reading
+    # its manifests for every organization stalls concurrent authenticated UI IO.
+    profiles = _load_seeded_organization_profiles()
+    aliases = {str(old).strip(): str(seed.get("organization_id") or "").strip()
+               for seed in profiles if str(seed.get("organization_id") or "").strip()
+               for old in seed.get("legacy_organization_ids") or () if str(old).strip()}
+    seeds = {}
+    for seed in profiles:
+        seeds.setdefault(str(seed.get("organization_id") or "").strip(), seed)
     organizations: dict[str, dict[str, Any]] = {}
     for key, value in payload.items():
         if not isinstance(value, dict):
             continue
-        org_id = _canonical_organization_id(str(value.get("organization_id") or key))
+        raw_id = _normalize_optional_text(str(value.get("organization_id") or key))
+        org_id = aliases.get(raw_id, raw_id)
         if org_id is None:
             continue
         display_name = _normalize_optional_text(str(value.get("display_name") or "")) or org_id
-        display_name = _canonical_seeded_display_name(org_id, display_name) or org_id
-        seed = _seeded_profile_by_org_id(org_id) or {}
+        seed = seeds.get(org_id) or {}
+        seeded_name = _normalize_optional_text(str(seed.get("display_name") or ""))
+        legacy_names = tuple(_normalize_optional_text(str(item)) or ""
+                             for item in seed.get("legacy_display_names") or ())
+        if seeded_name and (display_name == org_id or display_name in legacy_names):
+            display_name = seeded_name
         organizations[org_id] = {
             **value,
             "organization_id": org_id,
@@ -826,7 +909,9 @@ def _sync_user_membership_fields(user: dict[str, Any]) -> dict[str, Any]:
     return user
 
 
-def get_user_organization_context(user_id: str) -> dict[str, Any] | None:
+def get_user_organization_context(
+    user_id: str, *, include_dataset_context: bool = True,
+) -> dict[str, Any] | None:
     user = get_user_record(user_id)
     if not isinstance(user, dict):
         return None
@@ -840,7 +925,7 @@ def get_user_organization_context(user_id: str) -> dict[str, Any] | None:
         ),
         workspace_id=(str(user.get("workspace_id")) if user.get("workspace_id") else None),
         legacy_membership=current,
-    )
+    ) if include_dataset_context else {}
     can_invite_members, can_change_settings = _membership_capabilities(current)
     memberships = _organization_memberships(user)
     return {
@@ -1222,8 +1307,20 @@ def update_membership_role(
     if normalized_role is None:
         raise ValueError("member_role required")
 
-    with _WRITE_LOCK, identity_write_transaction():
+    from storage.project_continuity_fence import project_fence_enabled
+    protected = project_fence_enabled()
+    transaction = (identity_write_transaction(project_fence_scope=normalized_org_id)
+                   if protected else identity_write_transaction())
+    with _WRITE_LOCK, transaction:
         users, correlations = _load_user_state()
+        if protected:
+            actor = _resolve_current_membership(users.get(actor_user_id) or {})
+            if (
+                actor["organization_id"] != normalized_org_id
+                or actor["membership_status"] != "active"
+                or actor["member_role"] not in {"admin", "owner"}
+            ):
+                raise PermissionError("active tenant administrator required")
         user = users.get(target_user_id)
         if not isinstance(user, dict):
             raise KeyError(target_user_id)
@@ -1524,6 +1621,9 @@ def switch_user_organization(
     normalized_org_id = _canonical_organization_id(organization_id)
     if normalized_org_id is None:
         raise ValueError("organization_id required")
+    from storage.project_continuity_fence import project_fence_enabled
+
+    protected = project_fence_enabled()
     with _WRITE_LOCK, identity_write_transaction():
         users, correlations = _load_user_state()
         user = users.get(user_id)
@@ -1532,7 +1632,10 @@ def switch_user_organization(
         memberships = _organization_memberships(user)
         if not any(item["organization_id"] == normalized_org_id for item in memberships):
             raise ValueError("membership not found")
-        target = next(item for item in memberships if item["organization_id"] == normalized_org_id)
+        if protected:
+            if _resolve_current_membership(user)["organization_id"] != normalized_org_id:
+                raise ValueError("organization switch requires multiple project fence scopes")
+            return user
         user["default_organization_id"] = normalized_org_id
         user["updated_at"] = _now_iso()
         users[user_id] = _sync_user_membership_fields(user)
@@ -1592,14 +1695,29 @@ def update_membership_status(
     membership_status: str,
     member_role: str | None,
     actor_user_id: str,
+    require_active_admin: bool = False,
 ) -> dict[str, Any]:
     normalized_org_id = _normalize_optional_text(organization_id)
     if normalized_org_id is None:
         raise ValueError("organization_id required")
     normalized_status = _normalize_membership_status(membership_status)
     normalized_role = _normalize_member_role(member_role)
-    with _WRITE_LOCK, identity_write_transaction():
+    from storage.project_continuity_fence import project_fence_enabled
+    scope = normalized_org_id if project_fence_enabled() else None
+    transaction = (
+        identity_write_transaction(project_fence_scope=scope)
+        if scope is not None else identity_write_transaction()
+    )
+    with _WRITE_LOCK, transaction:
         users, correlations = _load_user_state()
+        if require_active_admin:
+            actor = _resolve_current_membership(users.get(actor_user_id) or {})
+            if (
+                actor["organization_id"] != normalized_org_id
+                or actor["membership_status"] != "active"
+                or actor["member_role"] not in {"admin", "owner"}
+            ):
+                raise PermissionError("active tenant administrator required")
         user = users.get(target_user_id)
         if not isinstance(user, dict):
             raise KeyError(target_user_id)
@@ -1717,6 +1835,15 @@ def verify_local_password_hash(password_hash: str, password: str) -> bool:
         return False
 
 
+def _reject_reserved_password_login(login: str) -> None:
+    from agents.model_platform_admin import MODEL_ADMIN_LOGIN
+    from agents.operations_admin import OPS_LOGIN
+
+    configured = os.environ.get("SEMANTIER_ADMIN_USERNAME", "").strip().lower()
+    if login in {MODEL_ADMIN_LOGIN, OPS_LOGIN, configured}:
+        raise ValueError("Reserved platform administrator login")
+
+
 def register_password_user(*, login_name: str, password: str, model_preference: str = "platform_recommended") -> dict[str, Any]:
     from agents.model_gateway.default_models import normalize_preference
     model_preference = normalize_preference(model_preference)
@@ -1725,6 +1852,7 @@ def register_password_user(*, login_name: str, password: str, model_preference: 
         raise ValueError("Use 3–32 letters, numbers, or single hyphens for the login name")
     if not 8 <= len(password.strip()) <= 256:
         raise ValueError("Password must contain 8–256 characters")
+    _reject_reserved_password_login(login)
     password_hash = hash_local_password(password.strip())
     with _WRITE_LOCK, identity_write_transaction():
         _ensure_auth_store()
@@ -1749,7 +1877,7 @@ def register_password_user(*, login_name: str, password: str, model_preference: 
     return user
 
 
-def repair_personal_billing_account(*, user_id: str) -> dict[str, Any]:
+def repair_personal_billing_account(*, user_id: str, prepare_workspace: bool = True) -> dict[str, Any]:
     """Authenticated POST repair for one canonical user, never a GET side effect."""
     with _WRITE_LOCK:
         user=get_user_record(user_id)
@@ -1757,12 +1885,13 @@ def repair_personal_billing_account(*, user_id: str) -> dict[str, Any]:
         if is_postgresql():
             from agents.auth_db_postgres import provision_personal_signup
             provision_personal_signup(user,insert_user=False)
-    ensure_workspace_paths(user['workspace_id'])
+    if prepare_workspace:
+        ensure_workspace_paths(user['workspace_id'])
     return user
 
 
 def account_provisioning_for_user(*, user_id: str, organization_id=None, workspace_id=None,
-                                  account_id=None, currency=None):
+                                  account_id=None, currency=None, workspace_files_owned=True):
     """Bounded read-only readiness; no materialization or synchronization wake-up."""
     if not is_postgresql():return None
     from agents.auth_db_postgres import connection
@@ -1782,9 +1911,21 @@ def account_provisioning_for_user(*, user_id: str, organization_id=None, workspa
         result=account_provisioning(c,user_id=user_id,organization_id=organization_id,
             workspace_id=workspace_id,billing_schema=os.environ.get('SEMANTIER_MODEL_GATEWAY_BILLING_SCHEMA','semantier_billing'),
             account_id=account_id,currency=currency)
-    root,home=resolve_workspace_paths(str(workspace_id))
-    if result.get('local_status')=='READY' and (not root.is_dir() or not (home/'config.yaml').is_file()):
-        result={**result,'local_status':'REPAIR_REQUIRED','inference_ready':False,'reason':'WORKSPACE_SETUP_REQUIRED'}
+        if result.get('local_status') != 'READY':
+            return result
+        if not workspace_files_owned:
+            binding = c.execute(
+                'SELECT 1 FROM semantier_identity.workspace_runtime_bindings WHERE user_id=%s AND workspace_id=%s',
+                (user_id, workspace_id),
+            ).fetchone()
+    if workspace_files_owned:
+        root, home = resolve_workspace_paths(str(workspace_id))
+        workspace_ready = root.is_dir() and (home / 'config.yaml').is_file()
+    else:
+        workspace_ready = binding is not None
+    if not workspace_ready:
+        return {**result, 'local_status': 'REPAIR_REQUIRED', 'inference_ready': False,
+                'reason': 'WORKSPACE_SETUP_REQUIRED'}
     return result
 
 
@@ -1811,6 +1952,8 @@ def complete_user_profile(
 
         if normalized_login_name is not None:
             slug_login_name = _slug_login(normalized_login_name)
+            if slug_login_name != user.get("password_login_name"):
+                _reject_reserved_password_login(slug_login_name)
             for candidate_id, candidate in users.items():
                 if candidate_id == user_id or not isinstance(candidate, dict):
                     continue
@@ -1834,7 +1977,11 @@ def authenticate_password_user(
     password: str,
 ) -> dict[str, Any] | None:
     normalized_login_name = _normalize_optional_text(login_name)
-    users = list_user_records()
+    if is_postgresql():
+        from agents.auth_db_postgres import load_password_users
+        users = load_password_users()
+    else:
+        users = list_user_records()
     candidates: list[dict[str, Any]] = []
     if normalized_login_name is not None:
         expected = _slug_login(normalized_login_name)
@@ -1968,7 +2115,7 @@ def resolve_feishu_owner_correlation(
     return matched_rows[0]
 
 
-def get_active_weixin_correlation_for_user(user_id: str) -> dict[str, Any] | None:
+def get_active_weixin_correlation_for_user(user_id: str, *, provider: str = "weixin") -> dict[str, Any] | None:
     owner_id = _normalize_optional_text(user_id)
     if owner_id is None:
         return None
@@ -1978,7 +2125,7 @@ def get_active_weixin_correlation_for_user(user_id: str) -> dict[str, Any] | Non
     for entry in correlations:
         if not isinstance(entry, dict):
             continue
-        if entry.get("platform") != "weixin":
+        if entry.get("platform") != provider:
             continue
         if str(entry.get("status") or "").strip() != "active":
             continue
@@ -1991,6 +2138,22 @@ def get_active_weixin_correlation_for_user(user_id: str) -> dict[str, Any] | Non
     if len(matched_rows) > 1:
         raise ValueError("multiple active Weixin correlations found for owner")
     return matched_rows[0]
+
+
+def get_returning_weixin_pc_scope():
+    """Resolve the hosted QR entry from an unambiguous durable PC binding."""
+    users, correlations = _load_user_state()
+    active = [entry for entry in correlations
+              if entry.get("platform") == "weixin_pc" and entry.get("status") == "active"]
+    if len(active) != 1:
+        return None
+    binding = active[0]
+    user_id, workspace_id = binding.get("owner_user_id"), binding.get("owner_workspace_id")
+    user = users.get(user_id)
+    if not _active_weixin_account_owner(user, (user or {}).get("weixin_user_id") or None, workspace_id):
+        return None
+    return {"user_id": user_id, "workspace_id": workspace_id,
+            "organization_id": _resolve_current_membership(user)["organization_id"]}
 
 
 def unlink_weixin_owner(*, user_id: str) -> dict[str, Any]:
@@ -2165,6 +2328,17 @@ def upsert_weixin_owner(
         return user
 
 
+def _supersede_protected_weixin_states(states, nonce_hash, agent_hash, now):
+    if not nonce_hash or not agent_hash:
+        return
+    for previous in states.values():
+        if (previous.get("protected_identity") is True and not previous.get("consumed_at")
+                and previous.get("prelogin_session_nonce_hash") == nonce_hash
+                and previous.get("request_user_agent_hash") == agent_hash):
+            previous.update(status="expired", consumed_at=now, consumed_reason="superseded",
+                            resolution=None, updated_at=now)
+
+
 def create_weixin_login_state(
     *,
     qrcode: str,
@@ -2176,8 +2350,16 @@ def create_weixin_login_state(
     bind_user_id: str | None = None,
     prelogin_session_nonce_hash: str | None = None,
     request_user_agent_hash: str | None = None,
+    protected: bool = False,
+    bind_workspace_id: str | None = None,
+    bind_organization_id: str | None = None,
+    bind_session_hash: str | None = None,
+    provider: str = "weixin",
+    pc_scope: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     from agents.model_gateway.default_models import normalize_preference
+    if provider not in {"weixin", "weixin_pc"} or (provider == "weixin_pc" and not protected):
+        raise ValueError("Unsupported protected Weixin provider")
     model_preference = normalize_preference(model_preference)
     with _WRITE_LOCK, identity_write_transaction():
         _ensure_auth_store()
@@ -2185,6 +2367,14 @@ def create_weixin_login_state(
         if not isinstance(states, dict):
             states = {}
         states = _prune_weixin_login_states(states)
+        if provider == "weixin_pc" and pc_scope and prelogin_session_nonce_hash and request_user_agent_hash:
+            for existing in states.values():
+                if (existing.get("provider") == provider and not existing.get("consumed_at")
+                        and existing.get("pc_scope") == pc_scope
+                        and existing.get("prelogin_session_nonce_hash") == prelogin_session_nonce_hash
+                        and existing.get("request_user_agent_hash") == request_user_agent_hash
+                        and existing.get("bind_session_hash") == bind_session_hash):
+                    return existing
         state = secrets.token_urlsafe(24)
         now = time.time()
         payload = {
@@ -2196,7 +2386,7 @@ def create_weixin_login_state(
             "redirect_base_url": "",
             "model_preference": model_preference,
             "bot_type": bot_type,
-            "status": "wait",
+            "status":"preparing" if protected and not qrcode else "wait",
             "bind_user_id": bind_user_id,
             "prelogin_session_nonce_hash": prelogin_session_nonce_hash or "",
             "request_user_agent_hash": request_user_agent_hash or "",
@@ -2205,6 +2395,15 @@ def create_weixin_login_state(
             "created_at": now,
             "updated_at": now,
         }
+        if protected:
+            payload["protected_identity"] = True
+            if provider == "weixin_pc":
+                payload["provider"] = provider
+                payload["pc_scope"] = pc_scope
+            payload["bind_workspace_id"] = bind_workspace_id
+            payload["bind_organization_id"] = bind_organization_id
+            payload["bind_session_hash"] = bind_session_hash
+            _supersede_protected_weixin_states(states, prelogin_session_nonce_hash, request_user_agent_hash, now)
         states[state] = payload
         save_weixin_login_states(states)
         return payload
@@ -2266,6 +2465,269 @@ def consume_weixin_login_state(
         states[state] = payload
         save_weixin_login_states(states)
         return payload
+
+
+def complete_protected_weixin_qr(state, *, qrcode, qrcode_url, qr_scan_data):
+    with _WRITE_LOCK, identity_write_transaction():
+        pending = get_weixin_login_state(state)
+        if (not pending or pending.get("protected_identity") is not True
+                or pending.get("status") != "preparing" or pending.get("consumed_at")):
+            return None
+        return update_weixin_login_state(state, status="wait", qrcode=qrcode,
+                                        qrcode_url=qrcode_url, qr_scan_data=qr_scan_data)
+
+
+class ProtectedWeixinResult(NamedTuple):
+    status: Literal[
+        "confirmed", "linked", "expired", "binding_mismatch", "replay_blocked",
+        "identity_recovery_blocked", "existing_account_choice_required", "orphan_recovery_choice_required",
+        "link_required",
+    ]
+    user: dict[str, Any] | None = None
+    response: Any = None
+
+
+def claim_protected_weixin_login(
+    *, state: str, nonce_hash: str, user_agent_hash: str,
+    account_id: str | None = None, external_user_id: str | None = None,
+    bind_session_hash: str | None = None, allow_enrollment: bool = False,
+    action: str | None = None, current_session_hash: str | None = None, issue_session=None,
+    provider: str = "weixin",
+) -> ProtectedWeixinResult:
+    """Resolve a confirmed browser-bound proof in the canonical Identity transaction."""
+    from agents.auth_db_postgres import (
+        connection, deleted_weixin_owner, insert_gateway_correlation, is_session_revoked,
+        lock_session_revocation, provision_personal_signup, retire_deleted_weixin_binding, revoke_session,
+    )
+    from storage.project_continuity_fence import project_fence_enabled
+
+    if not is_postgresql():
+        raise RuntimeError("Protected Weixin login requires PostgreSQL")
+    if provider not in {"weixin", "weixin_pc"}:
+        raise ValueError("Unsupported protected Weixin provider")
+    blocked = ProtectedWeixinResult("identity_recovery_blocked")
+    new_user_id = uuid.uuid4().hex
+    fence = 'personal-' + new_user_id if provider == "weixin" and allow_enrollment and project_fence_enabled() else None
+    with _WRITE_LOCK, identity_write_transaction(project_fence_scope=fence):
+        pending = get_weixin_login_state(state)
+        if not pending or pending.get("protected_identity") is not True:
+            return ProtectedWeixinResult("expired")
+        if (pending.get("provider", "weixin") != provider or not nonce_hash or not user_agent_hash
+                or pending.get("prelogin_session_nonce_hash") != nonce_hash
+                or pending.get("request_user_agent_hash") != user_agent_hash):
+            return ProtectedWeixinResult("binding_mismatch")
+        if pending.get("consumed_at"):
+            if (action and pending.get("resolution_action") == action and current_session_hash
+                    and current_session_hash == pending.get("session_token_hash")
+                    and not is_session_revoked(current_session_hash)):
+                return ProtectedWeixinResult("confirmed")
+            return ProtectedWeixinResult("replay_blocked")
+
+        link_user_id = pending.get("bind_user_id")
+        if link_user_id:
+            if not bind_session_hash or pending.get("bind_session_hash") != bind_session_hash:
+                return ProtectedWeixinResult("binding_mismatch")
+            with connection() as conn:
+                lock_session_revocation(conn, bind_session_hash, shared=action is None)
+                if is_session_revoked(bind_session_hash):
+                    return ProtectedWeixinResult("binding_mismatch")
+
+        decision = pending.get("resolution")
+        if decision:
+            if datetime.now(timezone.utc) >= datetime.fromisoformat(decision["expires_at"]):
+                consume_weixin_login_state(state, status="expired", consumed_reason="resolution_expired", resolution=None)
+                return ProtectedWeixinResult("expired")
+            if action is None:
+                return ProtectedWeixinResult(decision["status"])
+            if action != decision["action"]:
+                return blocked
+            account_id, external_user_id = decision["bot"], decision["subject"]
+        elif action or not pending.get("qrcode"):
+            return blocked
+        if not all(isinstance(value, str) and 0 < len(value) <= 256
+                   for value in (account_id, external_user_id)):
+            return blocked
+
+        users, correlations = _load_user_state()
+        if provider == "weixin_pc":
+            return _claim_protected_weixin_pc(
+                state, pending, users, correlations, account_id, external_user_id, issue_session,
+            )
+        if link_user_id and not _active_weixin_link_source(users.get(link_user_id), pending):
+            return blocked
+
+        matches = [entry for entry in correlations
+                   if entry.get("platform") == "weixin" and entry.get("status") != "retired_orphan"
+                   and (entry.get("linked_account_id") == account_id
+                        or entry.get("linked_external_user_id") == external_user_id)]
+        user = None
+        create = False
+        if matches:
+            if len(matches) != 1:
+                return blocked
+            match = matches[0]
+            if (match.get("status") != "active" or not match.get("linked_account_id")
+                    or match.get("linked_external_user_id") != external_user_id):
+                return blocked
+            owner_id = match.get("owner_user_id")
+            user = users.get(owner_id)
+            if any(uid != owner_id and u.get("weixin_user_id") == external_user_id for uid, u in users.items()):
+                return blocked
+            key = correlations.identities[id(match)]
+            if user is None:
+                if not allow_enrollment or not deleted_weixin_owner(key, match):
+                    return blocked
+                if action is None:
+                    return _offer_weixin_resolution(state, account_id, external_user_id, [key, owner_id],
+                                                   "create_new_and_rebind", "orphan_recovery_choice_required")
+                if action != "create_new_and_rebind" or decision["target"] != [key, owner_id]:
+                    return blocked
+                retire_deleted_weixin_binding(key)
+                create = True
+            elif not _active_weixin_account_owner(user, external_user_id, match.get("owner_workspace_id")):
+                return blocked
+            elif link_user_id and owner_id != link_user_id:
+                target = [key, owner_id, user["workspace_id"], _resolve_current_membership(user).get("organization_id")]
+                if action is None:
+                    return _offer_weixin_resolution(state, account_id, external_user_id, target,
+                                                   "switch_existing", "existing_account_choice_required")
+                if action != "switch_existing" or decision["target"] != target:
+                    return blocked
+            elif action is not None:
+                return blocked
+        else:
+            if action or any(user.get("weixin_user_id") == external_user_id for user in users.values()):
+                return blocked
+            if link_user_id:
+                user = users[link_user_id]
+                if (user.get("weixin_user_id") or any(entry.get("platform") == "weixin"
+                        and entry.get("status") == "active" and entry.get("owner_user_id") == link_user_id
+                        for entry in correlations)):
+                    return blocked
+                user.update(weixin_user_id=external_user_id, updated_at=_now_iso())
+                save_users(users)
+            elif allow_enrollment:
+                create = True
+            else:
+                return blocked
+
+        now = _now_iso()
+        if create:
+            user = {
+                "user_id": new_user_id, "workspace_id": new_user_id, "workspace_slug": f"user-{new_user_id}",
+                "name": "Weixin account", "display_name": None, "password_login_name": None,
+                "password_hash": None, "profile_completed_at": None, "auth_provider": "weixin",
+                "weixin_user_id": external_user_id, "feishu_open_id": "",
+                "model_preference": pending["model_preference"], "created_at": now, "updated_at": now,
+            }
+            provision_personal_signup(user)
+        if create or not matches:
+            insert_gateway_correlation({
+                "platform": "weixin", "owner_user_id": user["user_id"], "owner_workspace_id": user["workspace_id"],
+                "linked_account_id": account_id, "linked_external_user_id": external_user_id,
+                "status": "active", "created_at": now, "updated_at": now,
+            })
+        linked = link_user_id and action is None
+        flow = ("orphan_recovery" if create and action else "signup" if create
+                else "switch" if action else "link" if linked else "returning")
+        changes = {"resolution": None, "resolution_action": action, "weixin_authentication_flow": flow}
+        response = None
+        if not linked and issue_session:
+            organization = _resolve_current_membership(user)["organization_id"]
+            response, token_hash = issue_session(user)
+            changes.update(session_token_hash=token_hash, signed_user_id=user["user_id"],
+                           signed_workspace_id=user["workspace_id"], signed_organization_id=organization)
+        if link_user_id and action:
+            revoke_session(bind_session_hash)
+        consume_weixin_login_state(state, status="confirmed", consumed_reason="confirmed", **changes)
+        return ProtectedWeixinResult("linked" if linked else "confirmed", user, response)
+
+
+def _claim_protected_weixin_pc(state, pending, users, correlations, account_id, subject, issue_session):
+    from agents.auth_db_postgres import insert_gateway_correlation
+
+    link_user_id = pending.get("bind_user_id")
+    blocked = ProtectedWeixinResult("identity_recovery_blocked")
+    matches = [
+        binding for binding in correlations
+        if binding.get("platform") == "weixin_pc" and (
+            binding.get("linked_account_id") == account_id
+            or binding.get("linked_external_user_id") == subject
+            or (link_user_id and binding.get("owner_user_id") == link_user_id)
+        )
+    ]
+    if matches:
+        if len(matches) != 1:
+            return blocked
+        binding = matches[0]
+        owner_id = binding.get("owner_user_id")
+        if (binding.get("status") != "active" or binding.get("linked_account_id") != account_id
+                or binding.get("linked_external_user_id") != subject
+                or (link_user_id and link_user_id != owner_id)):
+            return blocked
+        workspace_id = binding.get("owner_workspace_id")
+    elif link_user_id:
+        owner_id = link_user_id
+        workspace_id = pending.get("bind_workspace_id")
+    else:
+        consume_weixin_login_state(state, status="link_required", consumed_reason="link_required")
+        return ProtectedWeixinResult("link_required")
+
+    user = users.get(owner_id)
+    if not _active_weixin_account_owner(user, (user or {}).get("weixin_user_id") or None, workspace_id):
+        return blocked
+    organization_id = _resolve_current_membership(user)["organization_id"]
+    pc_scope = pending.get("pc_scope")
+    if pc_scope is not None and pc_scope != {"user_id": owner_id, "workspace_id": workspace_id,
+                                             "organization_id": organization_id}:
+        return blocked
+    if link_user_id and (pending.get("bind_workspace_id") != workspace_id
+                         or pending.get("bind_organization_id") != organization_id):
+        return blocked
+    if not matches:
+        now = _now_iso()
+        insert_gateway_correlation({
+            "platform": "weixin_pc", "owner_user_id": owner_id, "owner_workspace_id": workspace_id,
+            "linked_account_id": account_id, "linked_external_user_id": subject,
+            "status": "active", "created_at": now, "updated_at": now,
+        })
+
+    response = None
+    changes = {"weixin_authentication_flow": "link" if link_user_id else "returning"}
+    if not link_user_id and issue_session:
+        response, token_hash = issue_session(user)
+        changes.update(session_token_hash=token_hash, signed_user_id=owner_id,
+                       signed_workspace_id=workspace_id, signed_organization_id=organization_id)
+    consume_weixin_login_state(state, status="confirmed", consumed_reason="confirmed", **changes)
+    return ProtectedWeixinResult("linked" if link_user_id else "confirmed", user, response)
+
+
+def _offer_weixin_resolution(state, account_id, external_user_id, target, action, status):
+    update_weixin_login_state(state, status=status, resolution={
+        "bot": account_id, "subject": external_user_id, "target": target,
+        "action": action, "status": status,
+        "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat(),
+    })
+    return ProtectedWeixinResult(status)
+
+
+def _active_weixin_link_source(user, pending):
+    if not user or not user.get("password_login_name"):
+        return False
+    membership = _resolve_current_membership(user)
+    return (_active_weixin_account_owner(user, user.get("weixin_user_id") or None, pending.get("bind_workspace_id"))
+            and (not pending.get("bind_organization_id")
+                 or membership.get("organization_id") == pending["bind_organization_id"]))
+
+
+def _active_weixin_account_owner(user, external_user_id, workspace_id):
+    membership = _resolve_current_membership(user) if user else {}
+    return bool(
+        user and not user.get("disabled") and user.get("status", "active") == "active"
+        and user.get("workspace_id") and user["workspace_id"] == workspace_id
+        and (user.get("weixin_user_id") or None) == external_user_id
+        and membership.get("organization_id") and membership.get("membership_status") == "active"
+    )
 
 
 def delete_weixin_login_state(state: str) -> None:

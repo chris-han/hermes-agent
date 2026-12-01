@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import zipfile
 from copy import deepcopy
+from functools import wraps
+from threading import RLock
 from datetime import datetime, timezone
 from io import BytesIO
 from typing import Any
@@ -9,7 +11,7 @@ from xml.etree import ElementTree
 
 from services.governed_artifact_service import StoreBackedGovernedArtifactService
 
-COMMENT_WRITER_VERSION = "native_ooxml_comments.v2"
+COMMENT_WRITER_VERSION = "native_ooxml_comments.v4"
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -22,6 +24,24 @@ _XML = f"{{{_XML_NS}}}"
 
 ElementTree.register_namespace("w", _W_NS)
 ElementTree.register_namespace("r", _R_NS)
+
+
+# ElementTree's prefix registry is process-global. Source-specific prefixes must
+# not alter later exports (including frozen legacy projections).
+_NAMESPACE_LOCK = RLock()
+
+
+def _isolated_xml_namespaces(writer):
+    @wraps(writer)
+    def write(*args, **kwargs):
+        with _NAMESPACE_LOCK:
+            previous = ElementTree._namespace_map.copy()
+            try:
+                return writer(*args, **kwargs)
+            finally:
+                ElementTree._namespace_map.clear()
+                ElementTree._namespace_map.update(previous)
+    return write
 
 
 def _now_iso() -> str:
@@ -115,6 +135,19 @@ def _comments_xml(comments: list[dict[str, Any]]) -> bytes:
         text = ElementTree.SubElement(run, f"{_W}t")
         text.text = str(comment["text"])
     return ElementTree.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def _append_readable_comment_text(comment_node: ElementTree.Element, value: str) -> None:
+    """Represent comment line feeds with WordprocessingML breaks, not raw w:t whitespace."""
+    paragraph = ElementTree.SubElement(comment_node, f"{_W}p")
+    run = ElementTree.SubElement(paragraph, f"{_W}r")
+    for index, line in enumerate(value.replace("\r\n", "\n").replace("\r", "\n").split("\n")):
+        if index:
+            ElementTree.SubElement(run, f"{_W}br")
+        text = ElementTree.SubElement(run, f"{_W}t")
+        if line[:1].isspace() or line[-1:].isspace():
+            text.set(_XML + "space", "preserve")
+        text.text = line
 
 
 def _append_comment_reference(paragraph: ElementTree.Element, comment_id: int) -> None:
@@ -238,6 +271,198 @@ def _comment_text(finding: dict[str, Any]) -> str:
     return f"{issue}: {finding.get('matched_text', '')}. {evidence} {basis}".strip()
 
 
+def _parse_preserving_xml(raw):
+    # Keep extension prefixes (including mc:Ignorable values), comments and PIs.
+    namespaces = {}
+    for _event, pair in ElementTree.iterparse(BytesIO(raw), events=("start-ns",)):
+        prefix, uri = pair
+        if prefix in namespaces and namespaces[prefix] != uri:
+            raise ValueError("DOCX_NAMESPACE_REBINDING_UNSUPPORTED")
+        namespaces[prefix] = uri
+        if not (prefix.startswith("ns") and prefix[2:].isdigit()):
+            ElementTree.register_namespace(prefix, uri)
+    root = ElementTree.fromstring(raw, parser=ElementTree.XMLParser(
+        target=ElementTree.TreeBuilder(insert_comments=True, insert_pis=True)))
+    used = {node.tag.split("}")[0][1:] for node in root.iter() if isinstance(node.tag,str) and node.tag.startswith("{")}
+    used.update(key.split("}")[0][1:] for node in root.iter() for key in node.attrib if key.startswith("{"))
+    for prefix, uri in namespaces.items():
+        if uri not in used and prefix != "xml":
+            root.set("xmlns:"+prefix if prefix else "xmlns", uri)
+    return root
+
+
+def _legacy_comment_graph(source, root):
+    names = source.namelist()
+    comments = _parse_preserving_xml(source.read("word/comments.xml")) if "word/comments.xml" in names else ElementTree.Element(_W+"comments")
+    if comments.tag != _W+"comments":
+        raise ValueError("DOCX_EXISTING_COMMENTS_MALFORMED:ROOT")
+    definitions = {}
+    for node in comments.findall(_W+"comment"):
+        value = node.get(_W+"id", "")
+        if not value.isascii() or not value.lstrip("+-").isdecimal() or value[:1] in "+-" and value[1:2] in "+-" or int(value) in definitions:
+            raise ValueError("DOCX_EXISTING_COMMENTS_MALFORMED:ID")
+        definitions[int(value)] = node
+    markers = {kind:{} for kind in ("commentRangeStart","commentRangeEnd","commentReference")}
+    stack = []
+    positions = {}
+    offset = 0
+    for node in root.iter():
+        if node.tag == _W+"t":
+            offset += len(node.text or "")
+        for kind, values in markers.items():
+            if node.tag != _W+kind:
+                continue
+            value = node.get(_W+"id", "")
+            if not value.isascii() or not value.lstrip("+-").isdecimal() or value[:1] in "+-" and value[1:2] in "+-" or int(value) not in definitions or int(value) in values:
+                raise ValueError("DOCX_EXISTING_COMMENTS_MALFORMED:REFERENCE")
+            key = int(value)
+            values[key] = offset
+            if kind == "commentRangeStart":
+                stack.append(key)
+            elif kind == "commentRangeEnd":
+                if not stack or stack.pop() != key:
+                    raise ValueError("DOCX_EXISTING_COMMENTS_MALFORMED:CROSSING_RANGE")
+                positions[key] = (markers["commentRangeStart"][key],offset)
+    if stack or set(markers["commentReference"]) != set(definitions) or set(markers["commentRangeStart"]) != set(markers["commentRangeEnd"]):
+        raise ValueError("DOCX_EXISTING_COMMENTS_MALFORMED:UNBALANCED")
+    if any(markers["commentReference"][key] < end for key,(_start,end) in positions.items()):
+        raise ValueError("DOCX_EXISTING_COMMENTS_MALFORMED:REFERENCE_ORDER")
+    if "word/comments.xml" in names:
+        rels = ElementTree.fromstring(source.read("word/_rels/document.xml.rels")) if "word/_rels/document.xml.rels" in names else None
+        links = [] if rels is None else [r for r in rels if r.get("Type", "").endswith("/comments")]
+        if len(links) != 1 or links[0].get("Target") not in {"comments.xml","/word/comments.xml"} or links[0].get("TargetMode") == "External":
+            raise ValueError("DOCX_EXISTING_COMMENTS_MALFORMED:RELATIONSHIP")
+        types = ElementTree.fromstring(source.read("[Content_Types].xml"))
+        entries = [n for n in types if n.get("PartName") == "/word/comments.xml"]
+        if len(entries) != 1 or entries[0].get("ContentType") != "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml":
+            raise ValueError("DOCX_EXISTING_COMMENTS_MALFORMED:CONTENT_TYPE")
+    return comments, set(definitions), positions
+
+
+def _splittable_text_run(run):
+    seen_text = False
+    for child in run:
+        if child.tag == _W+"t":
+            seen_text = True
+        elif child.tag != _W+"rPr" and (child.tag != _W+"lastRenderedPageBreak" or seen_text):
+            return False
+    return True
+
+
+def _incremental_target_reason(paragraph, start, end, root, *, tracked=False):
+    for cell in root.iter(_W+"tc"):
+        if paragraph in list(cell):
+            if len(cell.findall(_W+"p")) != 1 or cell.find(_W+"tbl") is not None:
+                return "DOCX_COMPLEX_TABLE_CELL_UNSUPPORTED"
+    if any(n.tag in {_W+"fldChar",_W+"instrText",_W+"fldSimple"} for n in paragraph.iter()):
+        return "DOCX_FIELD_TARGET_UNSUPPORTED"
+    cursor = 0
+    for child in paragraph:
+        size = len(_paragraph_text(child))
+        intersects = start < cursor+size and end > cursor
+        if child.tag not in {_W+"pPr",_W+"r",_W+"commentRangeStart",_W+"commentRangeEnd"}:
+            if intersects or not size and start < cursor < end:
+                return "DOCX_LOCATION_OR_MARKUP_UNSUPPORTED"
+        elif child.tag == _W+"r" and intersects:
+            if not _splittable_text_run(child):
+                return "DOCX_LOCATION_OR_MARKUP_UNSUPPORTED"
+            if child.find(_W+"lastRenderedPageBreak") is not None and (not tracked or start < cursor):
+                return "DOCX_LOCATION_OR_MARKUP_UNSUPPORTED"
+        cursor += size
+    return None
+
+
+def _apply_tracked_replacement(paragraph, runs, item):
+    deletion = ElementTree.Element(_W+"del", {
+        _W+"id": str(item["deletion_id"]), _W+"author": item["author"], _W+"date": item["date"],
+    })
+    insertion = ElementTree.Element(_W+"ins", {
+        **deletion.attrib, _W+"id": str(item["insertion_id"]),
+    })
+    insert_run = _text_run(item["replacement_text"])
+    properties = runs[0].find(_W+"rPr")
+    if properties is not None:
+        insert_run.insert(0, deepcopy(properties))
+    insertion.append(insert_run)
+    index = list(paragraph).index(runs[0])
+    for run in runs:
+        paragraph.remove(run)
+        for node in run.findall(_W+"t"):
+            node.tag = _W+"delText"
+        deletion.append(run)
+    paragraph.insert(index, deletion)
+    paragraph.insert(index+1, insertion)
+    return deletion, insertion
+
+
+def _apply_incremental_ranges(paragraph, ranges):
+    # Split only text runs containing a boundary. Keep every original non-text
+    # child in its original order, including all legacy anchors/references.
+    boundaries = {int(r[k]) for r in ranges for k in ("start_offset","end_offset")}
+    cursor = 0
+    for run in list(paragraph):
+        size = len(_paragraph_text(run))
+        cuts = sorted(b-cursor for b in boundaries if cursor < b < cursor+size)
+        tracked = any("replacement_text" in item and item["start_offset"] < cursor+size
+                      and item["end_offset"] > cursor for item in ranges)
+        if size and (cuts or tracked) and run.findall(_W+"lastRenderedPageBreak"):
+            # Word's cached break belongs before the original text, outside the revision.
+            marker_run = deepcopy(run)
+            for node in marker_run.findall(_W+"t"):
+                marker_run.remove(node)
+            for node in run.findall(_W+"lastRenderedPageBreak"):
+                run.remove(node)
+            paragraph.insert(list(paragraph).index(run), marker_run)
+        if cuts:
+            if run.tag != _W+"r" or not _splittable_text_run(run):
+                raise ValueError("DOCX_UNSAFE_RUN_SPLIT")
+            index = list(paragraph).index(run)
+            paragraph.remove(run)
+            text = _run_text(run)
+            points = [0,*cuts,size]
+            for a,b in zip(points,points[1:]):
+                clone = deepcopy(run)
+                text_cursor = 0
+                for node in list(clone.findall(_W+"t")):
+                    value = node.text or ""
+                    lo,hi = max(a,text_cursor), min(b,text_cursor+len(value))
+                    if lo >= hi:
+                        clone.remove(node)
+                    else:
+                        node.text = value[lo-text_cursor:hi-text_cursor]
+                        if node.text[:1].isspace() or node.text[-1:].isspace():
+                            node.set(_XML+"space","preserve")
+                    text_cursor += len(value)
+                paragraph.insert(index,clone); index += 1
+        cursor += size
+    # Reverse processing leaves earlier offsets unchanged and handles adjacency.
+    for item in sorted(ranges,key=lambda r:int(r["start_offset"]),reverse=True):
+        cursor = 0
+        first = last = None
+        for child in paragraph:
+            size = len(_paragraph_text(child))
+            if size and cursor == item["start_offset"]:
+                first = child
+            if size and cursor+size == item["end_offset"]:
+                last = child
+            cursor += size
+        if first is None or last is None:
+            raise ValueError("DOCX_EXACT_BOUNDARY_REQUIRED")
+        if "replacement_text" in item:
+            children = list(paragraph)
+            first, last = _apply_tracked_replacement(
+                paragraph, children[children.index(first):children.index(last)+1], item,
+            )
+        cid = str(item["comment_id"])
+        paragraph.insert(list(paragraph).index(first),ElementTree.Element(_W+"commentRangeStart",{_W+"id":cid}))
+        index = list(paragraph).index(last)+1
+        paragraph.insert(index,ElementTree.Element(_W+"commentRangeEnd",{_W+"id":cid}))
+        ref = ElementTree.Element(_W+"r")
+        ElementTree.SubElement(ref,_W+"commentReference",{_W+"id":cid})
+        paragraph.insert(index+1,ref)
+
+
+@_isolated_xml_namespaces
 def write_labeled_docx_bytes(
     *,
     source_docx_bytes: bytes,
@@ -245,6 +470,7 @@ def write_labeled_docx_bytes(
     findings: list[dict[str, Any]],
     created_by: str,
     created_at: str | None = None,
+    legacy: bool = False,
 ) -> tuple[bytes, dict[str, Any]]:
     if created_at is not None:
         instant = datetime.fromisoformat(created_at)
@@ -275,7 +501,40 @@ def write_labeled_docx_bytes(
     output_buffer = BytesIO()
     with zipfile.ZipFile(BytesIO(source_docx_bytes)) as source:
         document_root, paragraphs, table_cells = _docx_targets_by_body_index(source.read("word/document.xml"))
-        for finding in findings:
+        legacy_comments, occupied, legacy_positions = ElementTree.Element(_W+"comments"), set(), {}
+        if not legacy:
+            try:
+                document_root = _parse_preserving_xml(source.read("word/document.xml"))
+                legacy_comments, occupied, legacy_positions = _legacy_comment_graph(source, document_root)
+            except (ValueError, ElementTree.ParseError) as exc:
+                diagnostic = str(exc) if str(exc).startswith("DOCX_") else "DOCX_EXISTING_COMMENTS_MALFORMED:XML"
+                return source_docx_bytes, dict(comment_writer_version=COMMENT_WRITER_VERSION,comments_written=0,
+                    comments_preserved=0,comment_ranges=[],unsupported_findings=[dict(finding_id=str(f.get("finding_id") or ""),reason=diagnostic) for f in findings])
+            # Target lookup must refer to the preserving tree, not a second parse.
+            body = document_root.find(_W+"body")
+            paragraphs, table_cells = {}, {}
+            table_index = 0
+            for index,node in enumerate([n for n in body if n.tag in {_W+"p",_W+"tbl"}],1):
+                if node.tag == _W+"p":
+                    paragraphs[index] = node
+                else:
+                    table_index += 1
+                    for ri,row in enumerate(node.findall(_W+"tr"),1):
+                        for ci,cell in enumerate(row.findall(_W+"tc"),1):
+                            para = cell.find(_W+"p")
+                            if para is not None:
+                                table_cells[table_index,ri,ci] = para
+        # Revision IDs share Word's annotation ID space. Leave existing markup intact.
+        next_revision_id = 1 + max(
+            (int(value) for node in document_root.iter()
+             if (value := node.get(_W+"id")) and value.isdecimal()), default=0,
+        ) + len(findings)
+        def occurrence_order(finding):
+            element = elements_by_anchor.get(str(finding.get("target_anchor_ref") or ""), {})
+            return (int(element.get("body_index") or 0), int(element.get("table_index") or 0),
+                int(element.get("row_index") or 0), int(element.get("cell_index") or 0),
+                str(finding.get("start_offset", "")).zfill(12), str(finding.get("finding_id") or ""))
+        for finding in findings if legacy else sorted(findings,key=occurrence_order):
             element = elements_by_anchor.get(str(finding.get("target_anchor_ref") or ""))
             finding_id = str(finding.get("finding_id") or "")
             if not element:
@@ -332,6 +591,46 @@ def write_labeled_docx_bytes(
             if matched_text and paragraph_text[absolute_start:absolute_end] != matched_text:
                 unsupported.append({"finding_id": finding_id, "reason": "DOCX_FINDING_RANGE_TEXT_MISMATCH"})
                 continue
+            if not legacy:
+                reason = _incremental_target_reason(
+                    paragraph, absolute_start, absolute_end, document_root,
+                    tracked="replacement_text" in finding,
+                )
+                # Compare absolute text positions for legacy/new crossing ranges.
+                base = 0
+                for node in document_root.iter():
+                    if node is paragraph:
+                        break
+                    if node.tag == _W+"t":
+                        base += len(node.text or "")
+                a,b = base+absolute_start,base+absolute_end
+                if any(x <= a < y < b or a < x < b <= y for x,y in legacy_positions.values()):
+                    reason = "DOCX_EXISTING_COMMENT_RANGE_CROSSING_UNSUPPORTED"
+                if reason:
+                    unsupported.append(dict(finding_id=finding_id,reason=reason))
+                    continue
+            revision = {}
+            if "replacement_text" in finding:
+                replacement = finding["replacement_text"]
+                if (legacy or not isinstance(replacement, str) or not replacement.strip()
+                        or any(c in replacement for c in "\r\n\t")
+                        or not matched_text or replacement == matched_text):
+                    unsupported.append(dict(finding_id=finding_id, reason="DOCX_TRACKED_REPLACEMENT_INVALID"))
+                    continue
+                cursor = 0
+                formats = set()
+                for node in paragraph:
+                    size = len(_paragraph_text(node))
+                    if size and absolute_start < cursor + size and absolute_end > cursor:
+                        properties = node.find(_W+"rPr")
+                        formats.add(ElementTree.tostring(properties) if properties is not None and len(properties) else b"")
+                    cursor += size
+                if len(formats) != 1 or any(a < y and b > x for x, y in legacy_positions.values()):
+                    unsupported.append(dict(finding_id=finding_id, reason="DOCX_TRACKED_REPLACEMENT_MARKUP_UNSUPPORTED"))
+                    continue
+                revision = dict(replacement_text=replacement, deletion_id=next_revision_id,
+                                insertion_id=next_revision_id+1, author=created_by, date=created_at or _now_iso())
+                next_revision_id += 2
             ranges = pending_ranges_by_target.setdefault(target_key, [])
             if any(
                 absolute_start < int(item["end_offset"]) and absolute_end > int(item["start_offset"])
@@ -339,7 +638,10 @@ def write_labeled_docx_bytes(
             ):
                 unsupported.append({"finding_id": finding_id, "reason": "DOCX_FINDING_RANGE_OVERLAP_UNSUPPORTED"})
                 continue
-            comment_id = len(paragraph_comments)
+            comment_id = len(paragraph_comments) if legacy else 0
+            while comment_id in occupied:
+                comment_id += 1
+            occupied.add(comment_id)
             ranges.append(
                 {
                     "finding_id": finding_id,
@@ -347,13 +649,15 @@ def write_labeled_docx_bytes(
                     "target_anchor_ref": str(finding.get("target_anchor_ref") or ""),
                     "start_offset": absolute_start,
                     "end_offset": absolute_end,
+                    **revision,
                 }
             )
             paragraph_comments.append(
                 {
+                    "comment_id": comment_id,
                     "author": created_by,
                     "created_at": created_at if created_at is not None else _now_iso(),
-                    "text": _comment_text(finding),
+                    "text": finding.get("comment_text") or _comment_text(finding),
                 }
             )
         for target_key, ranges in pending_ranges_by_target.items():
@@ -362,12 +666,21 @@ def write_labeled_docx_bytes(
             else:
                 paragraph = table_cells.get(target_key[1])  # type: ignore[arg-type]
             if paragraph is not None:
-                _apply_paragraph_comment_ranges(paragraph, ranges)
+                (_apply_paragraph_comment_ranges if legacy else _apply_incremental_ranges)(paragraph, ranges)
+        if not legacy and not paragraph_comments:
+            return source_docx_bytes, dict(comment_writer_version=COMMENT_WRITER_VERSION,
+                comment_projection_schema_version="tender_docx_comment_projection.v1",comments_written=0,
+                comments_preserved=len(legacy_comments.findall(_W+"comment")),unsupported_findings=unsupported,comment_ranges=[])
+        if not legacy:
+            for comment in paragraph_comments:
+                node = ElementTree.SubElement(legacy_comments,_W+"comment",{_W+"id":str(comment["comment_id"]),
+                    _W+"author":comment["author"],_W+"date":comment["created_at"]})
+                _append_readable_comment_text(node, comment["text"])
         replacements = {
             "word/document.xml": ElementTree.tostring(
                 document_root, encoding="utf-8", xml_declaration=True
             ),
-            "word/comments.xml": _comments_xml(paragraph_comments),
+            "word/comments.xml": _comments_xml(paragraph_comments) if legacy else ElementTree.tostring(legacy_comments,encoding="utf-8",xml_declaration=True),
         }
         try:
             content_types_xml = source.read("[Content_Types].xml")
@@ -385,6 +698,12 @@ def write_labeled_docx_bytes(
         except KeyError:
             rels_xml = None
         replacements["word/_rels/document.xml.rels"] = _ensure_comments_relationship(rels_xml)
+        if not legacy:
+            # Existing registrations are immutable if already correct.
+            if rels_xml and any(r.get("Type","").endswith("/comments") for r in ElementTree.fromstring(rels_xml)):
+                replacements.pop("word/_rels/document.xml.rels")
+            if any(n.get("PartName") == "/word/comments.xml" for n in ElementTree.fromstring(content_types_xml)):
+                replacements.pop("[Content_Types].xml")
 
         with zipfile.ZipFile(output_buffer, "w", compression=zipfile.ZIP_DEFLATED) as output:
             def write_replacement(name, data):
@@ -407,7 +726,7 @@ def write_labeled_docx_bytes(
                     write_replacement(name, data)
     projection_manifest = {
         "comment_projection_schema_version": "tender_docx_comment_projection.v1",
-        "comment_writer_version": COMMENT_WRITER_VERSION,
+        "comment_writer_version": "native_ooxml_comments.v2" if legacy else COMMENT_WRITER_VERSION,
         "comments_written": len(paragraph_comments),
         "unsupported_findings": unsupported,
         "comment_ranges": [
@@ -417,11 +736,14 @@ def write_labeled_docx_bytes(
                 "target_anchor_ref": str(item["target_anchor_ref"]),
                 "start_offset": int(item["start_offset"]),
                 "end_offset": int(item["end_offset"]),
+                **{key: item[key] for key in ("deletion_id", "insertion_id") if key in item},
             }
             for ranges in pending_ranges_by_target.values()
             for item in sorted(ranges, key=lambda value: int(value["comment_id"]))
         ],
     }
+    if not legacy:
+        projection_manifest["comments_preserved"] = len(legacy_comments.findall(_W+"comment"))-len(paragraph_comments)
     return output_buffer.getvalue(), projection_manifest
 
 

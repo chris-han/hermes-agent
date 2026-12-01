@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from contracts.tutor_learning import TutorPlanRevision
+from contracts.project_continuity import ProjectSemanticHead
+from contracts.project_graph_evaluation import ProjectGraphEvaluation
+from contracts.personal_capability_sync import PERSONAL_CAPABILITY_ARTIFACT_MODELS
+
 from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime, timezone
 import json
@@ -40,6 +45,7 @@ from contracts.runtime_restriction_perception import (
     RuntimeRestrictionPerceptionRequestV1, RuntimeRestrictionPerceptionAttemptV1,
     RuntimeRestrictionPerceptionResponseV1, RuntimeRestrictionPerceptionResponseV2,
 )
+from contracts.canonical_structured_inference import CanonicalStructuredExecutionV2, TenderCanonicalFactObservationV2
 from contracts.runtime_judgment_execution import (
     RuntimeJudgmentAttemptV1,
     RuntimeJudgmentRequestV1,
@@ -84,6 +90,7 @@ from contracts.runtime_learning_paired_evaluation import (
     RuntimeRepairPairedEvaluationReportV1,
     RuntimeRepairPairedComparisonViewV1,
 )
+from contracts.source_grounded_fact import SourceGroundedFactDefinitionV1, SourceGroundedFactSensorV1
 from contracts import runtime_inspection_report as report_contracts
 from contracts import runtime_report_export as export_contracts
 from contracts.runtime_learning_trial import (
@@ -594,11 +601,14 @@ def ontology_build_store_path(workspace_root: str | Path) -> Path:
 
 
 LEARNING_ARTIFACT_MODELS = {
-    **SKILL_ARTIFACT_MODELS, **LEARNING_TRACE_ARTIFACT_MODELS, **RETAINED_CONTEXT_ARTIFACT_MODELS, **LEARNED_SKILL_ARTIFACT_MODELS,
+    **PERSONAL_CAPABILITY_ARTIFACT_MODELS, **SKILL_ARTIFACT_MODELS, **LEARNING_TRACE_ARTIFACT_MODELS, **RETAINED_CONTEXT_ARTIFACT_MODELS, **LEARNED_SKILL_ARTIFACT_MODELS,
 }
 
 
 _KERNEL_ARTIFACT_MODELS: dict[str, type[BaseModel]] = {
+    "semantier.project_semantic_head.v1": ProjectSemanticHead,
+    "semantier.tutor_plan_revision.v1": TutorPlanRevision,
+    "semantier.project_graph_evaluation.v1": ProjectGraphEvaluation,
     "semantier.ontology.v1": kernel_contracts.Ontology,
     "semantier.evidence.v1": kernel_contracts.Evidence,
     "semantier.context_graph.v1": kernel_contracts.ContextGraph,
@@ -613,6 +623,9 @@ _IDENTITY_FIELDS: dict[str, tuple[str, str]] = {
     "quality_profile.v1": ("profile_ref", "profile_hash"),
     "quality_profile_applicability_review.v1": ("review_ref", "review_hash"),
     "quality_evaluation_run.v1": ("run_ref", "run_hash"),
+    "semantier.project_semantic_head.v1": ("artifact_ref", "artifact_hash"),
+    "semantier.tutor_plan_revision.v1": ("artifact_ref", "artifact_hash"),
+    "semantier.project_graph_evaluation.v1": ("artifact_ref", "artifact_hash"),
     "semantier.ontology.v1": ("artifact_ref", "artifact_hash"),
     "semantier.evidence.v1": ("artifact_ref", "artifact_hash"),
     "semantier.context_graph.v1": ("artifact_ref", "artifact_hash"),
@@ -669,6 +682,7 @@ _IDENTITY_FIELDS: dict[str, tuple[str, str]] = {
     "ontology_capability_profile.v1": ("profile_ref", "profile_hash"),
     "ontology_build_inputs.v1": ("envelope_ref", "envelope_hash"),
     "normative_authority_dependency_set.v1": ("set_ref", "set_hash"),
+    "tender_formal_reference_challenge.v1": ("challenge_ref", "challenge_hash"),
     "ontology_certification_readiness.v1": ("readiness_ref", "readiness_hash"),
     "ontology_certification_receipt.v1": ("receipt_ref", "receipt_hash"),
     "ontology_hub_snapshot.v1": ("snapshot_ref", "snapshot_hash"),
@@ -709,7 +723,20 @@ _IDENTITY_FIELDS: dict[str, tuple[str, str]] = {
     _EXPLORATORY_INTEGRITY_SCHEMA: ("integrity_ref", "integrity_hash"),
 }
 
+from contracts.tender_review import TenderScopedReviewContextV1, TenderPocReviewV1, TenderProfessionalRequestV1, TenderProfessionalResponseV1, TenderProfessionalCorrectionRequestV1, TenderProfessionalCorrectionV1
+
+from contracts.tender_dev_preview import TenderDevPreviewV1
+
 _WORKSPACE_ARTIFACT_MODELS = {
+    "source_grounded_fact_definition.v1": (SourceGroundedFactDefinitionV1, "artifact_ref", "artifact_hash"),
+    "source_grounded_fact_sensor.v1": (SourceGroundedFactSensorV1, "artifact_ref", "artifact_hash"),
+    'tender_dev_preview.v1': (TenderDevPreviewV1, 'preview_ref', 'preview_hash'),
+    "tender_professional_correction_request.v1": (TenderProfessionalCorrectionRequestV1, "artifact_ref", "artifact_hash"),
+    "tender_professional_correction.v1": (TenderProfessionalCorrectionV1, "artifact_ref", "artifact_hash"),
+    "tender_professional_request.v1": (TenderProfessionalRequestV1, "artifact_ref", "artifact_hash"),
+    "tender_professional_response.v1": (TenderProfessionalResponseV1, "artifact_ref", "artifact_hash"),
+    "tender_scoped_review_context.v1": (TenderScopedReviewContextV1, "review_ref", "review_hash"),
+    "tender_poc_review.v1": (TenderPocReviewV1, "review_ref", "review_hash"),
     "tender_fact_observation_receipt.v2": (TenderFactObservationReceiptV2, "receipt_ref", "receipt_hash"),
     "tender_observed_facts_projection_receipt.v2": (TenderObservedFactsProjectionReceiptV2, "projection_ref", "projection_hash"),
     "etl_run_receipt.v1": (EtlReceipt, "receipt_ref", "receipt_hash"),
@@ -726,6 +753,8 @@ _WORKSPACE_ARTIFACT_MODELS = {
         "observation_ref",
         "observation_hash",
     ),
+    "tender_canonical_fact_observation.v2": (TenderCanonicalFactObservationV2, "artifact_ref", "artifact_hash"),
+    "canonical_structured_execution.v2": (CanonicalStructuredExecutionV2, "artifact_ref", "artifact_hash"),
     "runtime_judgment_request.v1": (
         RuntimeJudgmentRequestV1,
         "artifact_ref",
@@ -3759,6 +3788,7 @@ class OntologyBuildStore:
         request_hash: str,
         result_pin: ArtifactPinV1,
         verify_before_commit=None,
+        project_fence_scope: str | None = None,
     ) -> ArtifactPinV1:
         """Atomically publish artifacts and bind one idempotent operation result.
 
@@ -3767,10 +3797,19 @@ class OntologyBuildStore:
         result pin before any candidate artifacts are inserted.
         """
 
+        if project_fence_scope is not None and (
+            project_fence_scope != organization_id or not callable(verify_before_commit)
+        ):
+            raise ValueError("protected operation requires matching scope and authorization verifier")
+
         winner = result_pin
 
         def validate_before_insert(connection):
             nonlocal winner
+            if project_fence_scope is not None:
+                # Retry returns before the insert/commit callback. Authenticate
+                # under the shared fence before revealing any receipt or conflict.
+                verify_before_commit()
             row = connection.execute(
                 sql_query("SELECT request_hash,receipt_ref,receipt_hash FROM workspace_operation_request_index "
                 "WHERE organization_id=? AND workspace_id=? AND actor_ref=? AND operation=? AND request_id=?",'SELECT request_hash,receipt_ref,receipt_hash FROM workspace_operation_request_index WHERE organization_id=%s AND workspace_id=%s AND actor_ref=%s AND operation=%s AND request_id=%s'),
@@ -3815,6 +3854,7 @@ class OntologyBuildStore:
             validate_before_insert=validate_before_insert,
             mutate_indexes=mutate_indexes,
             verify_before_commit=verify_before_commit,
+            project_fence_scope=project_fence_scope,
         )
         return winner
 
@@ -3940,6 +3980,7 @@ class OntologyBuildStore:
         validate_before_insert: Callable[[sqlite3.Connection], bool],
         mutate_indexes: Callable[[sqlite3.Connection], None],
         verify_before_commit: Callable[[], None] | None = None,
+        project_fence_scope: str | None = None,
     ) -> None:
         """Validate and publish one bounded workspace operation atomically."""
 
@@ -3948,6 +3989,7 @@ class OntologyBuildStore:
             validate_before_insert=validate_before_insert,
             mutate_indexes=mutate_indexes,
             verify_before_commit=verify_before_commit,
+            project_fence_scope=project_fence_scope,
         )
 
     def _publish_advisory_context(
@@ -4104,12 +4146,22 @@ class OntologyBuildStore:
         mutate_indexes,
         verify_before_commit=None,
         advisory_actor=None,
+        project_fence_scope=None,
     ) -> AdvisoryNextProposalReceiptV1 | None:
 
         if in_transaction(self._connection):
             raise RuntimeError("atomic_write cannot nest inside an active transaction")
-        begin_write(self._connection)
+        if project_fence_scope is not None:
+            from storage.project_continuity_fence import acquire_project_fence, require_project_fence
+            require_project_fence()
+            self._connection.execute("BEGIN")
+            try:
+                acquire_project_fence(self._connection, project_fence_scope)
+            except BaseException:
+                self._connection.rollback()
+                raise
         try:
+            begin_write(self._connection)
             if advisory_actor is not None and any(
                 getattr(value, "schema_version", None) in _ADVISORY_PROPOSAL_MODELS
                 for value in artifacts

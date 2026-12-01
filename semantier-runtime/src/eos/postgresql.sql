@@ -2341,6 +2341,20 @@ CREATE TABLE IF NOT EXISTS knowledge_builder_source_identities (
               UNIQUE(organization_id, workspace_id, lineage_id, source_version)
             );
 
+CREATE TABLE IF NOT EXISTS knowledge_builder_version_ir_publications (
+    organization_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    source_identity_ref TEXT NOT NULL,
+    source_version TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    receipt_json TEXT NOT NULL,
+    canonical_ir_json TEXT NOT NULL,
+    PRIMARY KEY (organization_id, workspace_id, source_identity_ref),
+    UNIQUE (organization_id, workspace_id, request_id),
+    FOREIGN KEY (organization_id, workspace_id, source_identity_ref)
+        REFERENCES knowledge_builder_source_identities(organization_id, workspace_id, source_identity_ref)
+);
+
 CREATE TABLE IF NOT EXISTS knowledge_source_activation (
               activation_id TEXT PRIMARY KEY,
               knowledge_source_id TEXT NOT NULL,

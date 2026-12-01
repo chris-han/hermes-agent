@@ -43,13 +43,24 @@ class OntologyRulePlanCompiler:
         compiled_at: datetime,
         teaching_context=None,
         domain_basis=None,
+        source_local_owner=None,
+        semantic_profile="semantier_deterministic_v1",
     ) -> CompiledRulePlanV1:
+        if semantic_profile not in {"semantier_deterministic_v1", "semantier_deterministic_v2"}:
+            raise ValueError("unsupported deterministic semantic profile")
+        if candidate.development_eligibility_hash is not None:
+            from services.dev_source_local_schema_eligibility import DevSourceLocalSchemaEligibilityService
+            if not isinstance(source_local_owner, DevSourceLocalSchemaEligibilityService):
+                raise ValueError('DEV_SOURCE_LOCAL_REPLAY_OWNER_REQUIRED')
+            source_local_owner.require_candidate(candidate.development_eligibility_hash, candidate)
+            if semantic_profile != 'semantier_deterministic_v2':
+                raise ValueError('DEV_SOURCE_LOCAL_REQUIRES_V2_SEMANTICS')
         if domain_basis is not None:
             domain_basis.verify_candidate(candidate)
         if candidate.teaching_candidate:
             from services.teaching_candidate_scope import require_teaching_scope
             require_teaching_scope(teaching_context, organization_id=candidate.organization_id, workspace_id=candidate.workspace_id)
-        if candidate.completeness_state != "COMPLETE":
+        if candidate.authoring_status is not None or candidate.completeness_state != "COMPLETE":
             raise ValueError("runtime plans require complete normative semantics")
         exceptions = {
             frame.frame_id: frame
@@ -104,12 +115,15 @@ class OntologyRulePlanCompiler:
                     continue
                 try:
                     start = date.fromisoformat(temporal.effective_from)
-                    end = date.fromisoformat(temporal.effective_until)
-                    if start.isoformat() != temporal.effective_from or end.isoformat() != temporal.effective_until or start > end:
+                    end = date.fromisoformat(temporal.effective_until) if temporal.effective_until is not None else None
+                    if start.isoformat() != temporal.effective_from or (
+                            end is not None and (end.isoformat() != temporal.effective_until or start > end)):
                         raise ValueError("invalid date interval")
                 except ValueError as exc:
                     raise ValueError(f"runtime plan temporal interval invalid: {ref}") from exc
                 for operator, value in (("DATE_ON_OR_AFTER", temporal.effective_from), ("DATE_ON_OR_BEFORE", temporal.effective_until)):
+                    if value is None:
+                        continue
                     temporal_predicates.append(CompiledPredicateV1(
                         predicate_id="predicate:temporal:" + content_hash(dict(rule=frame.frame_id, frame=ref, operator=operator)),
                         operator=operator, fact_ref=temporal.event_time_ref, expected_value=value,
@@ -197,19 +211,22 @@ class OntologyRulePlanCompiler:
             "validation_contract_hash": validation_contract_hash,
             "compiler_ref": self._compiler_ref,
             "compiler_hash": self._compiler_hash,
-            "semantic_profile": "semantier_deterministic_v1",
+            "semantic_profile": semantic_profile,
             "rules": [rule.model_dump(mode="json") for rule in rules],
         }
         if domain_basis is not None:
             basis["domain_basis"] = domain_basis.model_dump(mode="json")
         if candidate.teaching_candidate:
             basis["teaching_candidate"] = True
+        if candidate.development_eligibility_hash is not None:
+            basis['development_eligibility_hash'] = candidate.development_eligibility_hash
         if precedences:
             basis["precedences"] = [item.model_dump(mode="json") for item in precedences]
         # Production time is persisted payload and must distinguish fresh generations.
         digest = content_hash(dict(basis, compiled_at=compiled_at.isoformat()))
         return CompiledRulePlanV1(
-            plan_ref=f"compiled-rule-plan:{digest}",
+            plan_ref=(f"compiled-rule-plan:dev-source-local:{digest}" if candidate.development_eligibility_hash
+                else f"compiled-rule-plan:{digest}"),
             plan_hash=f"sha256:{digest}",
             organization_id=candidate.organization_id,
             workspace_id=candidate.workspace_id,

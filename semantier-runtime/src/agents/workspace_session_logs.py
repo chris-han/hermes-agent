@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -140,6 +141,19 @@ def _session_segment(hermes_home: Path, session_id: str) -> str:
         if tail:
             normalized = tail
     return _session_file_key(normalized)
+
+
+def _require_safe_session_paths(hermes_home: Path, session_id: str) -> None:
+    """Reject existing symlinks before path helpers create session directories."""
+    root = Path(hermes_home).resolve()
+    sessions = root / 'sessions'
+    session = sessions / _session_segment(root, session_id)
+    for path in (sessions, sessions / 'sessions.json', sessions / 'sessions.json.lock', session, session / 'logs'):
+        try:
+            if path.is_symlink() or not path.resolve().is_relative_to(root):
+                raise WorkspaceSessionResolutionError('unsafe session directory')
+        except (OSError, RuntimeError):
+            raise WorkspaceSessionResolutionError('unsafe session directory') from None
 
 
 def _session_id_variants_for_legacy_lookup(hermes_home: Path, session_id: str) -> list[str]:
@@ -390,6 +404,24 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
         encoding="utf-8",
     )
     tmp.replace(path)
+
+
+def _atomic_create_json(path: Path, payload: Any) -> None:
+    """Install a complete new file without replacing a concurrent occupant."""
+    fd, temporary = tempfile.mkstemp(prefix='.session-create-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2, sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, path, follow_symlinks=False)
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        os.unlink(temporary)
 
 
 def _now_iso() -> str:
@@ -663,6 +695,9 @@ def _resolve_workspace_session_id_from_index(
 
     direct_log = _existing_session_log_path(hermes_home, candidate)
     direct_jsonl = _existing_session_jsonl_path(hermes_home, candidate)
+    root = Path(hermes_home).resolve()
+    if any(path.is_symlink() or not path.resolve().is_relative_to(root) for path in (direct_log, direct_jsonl)):
+        raise WorkspaceSessionResolutionError("unsafe session log path")
     if direct_log.exists():
         payload = _read_json(direct_log, None)
         if isinstance(payload, dict):
@@ -765,7 +800,12 @@ def _create_workspace_session_log_unlocked(
     adapter_key: str | None = None,
     delivery_adapter_key: str | None = None,
     workspace_owner_id: str | None = None,
+    development_projection_nonce: str | None = None,
 ) -> dict[str, Any]:
+    path = _session_log_path(hermes_home, session_id)
+    if (not path.resolve().is_relative_to(Path(hermes_home).resolve())
+            or path.is_symlink() or path.exists()):
+        raise WorkspaceSessionResolutionError("session log already exists or has an unsafe path")
     now = _now_iso()
     normalized_title = _normalize_text(title)
     normalized_session_key = _normalize_text(session_key) or session_id
@@ -797,7 +837,14 @@ def _create_workspace_session_log_unlocked(
         "message_count": 0,
         "messages": [],
     }
-    _atomic_write_json(_session_log_path(hermes_home, session_id), payload)
+    if development_projection_nonce is not None:
+        payload['development_projection_nonce'] = development_projection_nonce
+        try:
+            _atomic_create_json(path, payload)
+        except FileExistsError:
+            raise WorkspaceSessionResolutionError('session log already exists') from None
+    else:
+        _atomic_write_json(path, payload)
     existing_entry = index.get(session_id, {})
     if not isinstance(existing_entry, dict):
         existing_entry = {}
@@ -935,6 +982,11 @@ def _refresh_workspace_session_payload_unlocked(
             workspace_owner_id=workspace_owner_id,
         )
     else:
+        for key, requested in (("workspace_id", workspace_id), ("workspace_owner_id", workspace_owner_id)):
+            existing = _normalize_text(payload.get(key))
+            requested = _normalize_text(requested)
+            if existing and requested and existing != requested:
+                raise WorkspaceSessionResolutionError("existing session workspace owner mismatch")
         preserve_channel_transport = _should_preserve_channel_transport_metadata(
             payload,
             source=source,
@@ -1507,10 +1559,53 @@ def create_workspace_session_log(
     adapter_key: str | None = None,
     delivery_adapter_key: str | None = None,
     workspace_owner_id: str | None = None,
+    development_projection_nonce: str | None = None,
 ) -> dict[str, Any]:
+    _require_safe_session_paths(hermes_home, session_id)
+    if development_projection_nonce is not None and not re.fullmatch(r'[0-9a-f]{64}', development_projection_nonce):
+        raise WorkspaceSessionResolutionError('invalid development projection nonce')
     lock_path = _session_index_lock_path(hermes_home)
     with _AdvisoryFileLock(lock_path):
         index = _load_session_index(hermes_home)
+        path = _session_log_path(hermes_home, session_id)
+        if not path.resolve().is_relative_to(Path(hermes_home).resolve()) or path.is_symlink():
+            raise WorkspaceSessionResolutionError("unsafe session log path")
+        if path.exists():
+            payload = _read_json(path, None)
+            expected = {"session_id": session_id, "workspace_id": workspace_id,
+                        "workspace_owner_id": workspace_owner_id, "origin_user_id": origin_user_id}
+            if (not isinstance(payload, dict) or any(
+                value is not None and _normalize_text(payload.get(key)) != _normalize_text(value)
+                for key, value in expected.items()
+            )):
+                raise WorkspaceSessionResolutionError("existing session log owner mismatch")
+            existing_nonce = payload.get('development_projection_nonce')
+            if existing_nonce != development_projection_nonce and (existing_nonce is not None or development_projection_nonce is not None):
+                raise WorkspaceSessionResolutionError('session projection receipt mismatch')
+            requested_sandbox = _normalize_text(sandbox_key)
+            existing_sandbox = _normalize_text(payload.get("sandbox_key"))
+            if requested_sandbox and existing_sandbox and requested_sandbox != existing_sandbox:
+                raise WorkspaceSessionResolutionError("existing session sandbox mismatch")
+            missing_metadata = {"sandbox_key": requested_sandbox, "chat_id": _normalize_text(chat_id),
+                                "thread_id": _normalize_text(thread_id), "adapter_key": _normalize_text(adapter_key),
+                                "delivery_adapter_key": _normalize_text(delivery_adapter_key)}
+            changed = False
+            for key, value in missing_metadata.items():
+                if value and not _normalize_text(payload.get(key)):
+                    payload[key] = value
+                    changed = True
+            if changed:
+                _atomic_write_json(path, payload)
+            entry = index.get(session_id, {})
+            index[session_id] = _build_or_refresh_index_entry_for_session(
+                session_id, payload, entry if isinstance(entry, dict) else {},
+                session_key=_normalize_text(payload.get("session_key")) or session_id,
+            )
+            _store_session_index(hermes_home, index)
+            return payload
+        if development_projection_nonce is not None and _resolve_workspace_session_id_from_index(
+                hermes_home, index, session_id, exact=True):
+            raise WorkspaceSessionResolutionError('unattributed legacy session collision')
         payload = _create_workspace_session_log_unlocked(
             hermes_home,
             index,
@@ -1527,6 +1622,7 @@ def create_workspace_session_log(
             adapter_key=adapter_key,
             delivery_adapter_key=delivery_adapter_key,
             workspace_owner_id=workspace_owner_id,
+            development_projection_nonce=development_projection_nonce,
         )
         _store_session_index(hermes_home, index)
         return payload
@@ -2047,6 +2143,19 @@ def list_workspace_session_trajectory(
     return rows
 
 
+def _session_lineage_record(source_session_id, child_session_id, lineage_root_id,
+                            branch_point_message_id, boundary_message_sequence, parent_ref):
+    return {
+        "record_type": "session_lineage",
+        "session_id": child_session_id,
+        "parent_session_id": source_session_id,
+        "lineage_root_id": lineage_root_id,
+        "branch_point_message_id": branch_point_message_id,
+        "branch_point_message_sequence": boundary_message_sequence,
+        "parent_trajectory_ref": parent_ref,
+    }
+
+
 def link_workspace_session_trajectory(
     hermes_home: Path,
     *,
@@ -2067,15 +2176,8 @@ def link_workspace_session_trajectory(
     except ValueError:
         parent_ref = parent_path.name
 
-    record = {
-        "record_type": "session_lineage",
-        "session_id": child_session_id,
-        "parent_session_id": source_session_id,
-        "lineage_root_id": lineage_root_id,
-        "branch_point_message_id": branch_point_message_id,
-        "branch_point_message_sequence": boundary_message_sequence,
-        "parent_trajectory_ref": parent_ref,
-    }
+    record = _session_lineage_record(source_session_id, child_session_id, lineage_root_id,
+                                     branch_point_message_id, boundary_message_sequence, parent_ref)
     child_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = child_path.with_suffix(child_path.suffix + ".lock")
     with _AdvisoryFileLock(lock_path):

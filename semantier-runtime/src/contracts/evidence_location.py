@@ -89,6 +89,8 @@ class EvidenceRef(_Contract):
 class DocxStructuralRange(_Contract):
     kind: Literal["docx_structural_range"]
     structural_path: list[int | str] = Field(alias="structuralPath", min_length=1)
+    native_text_ordinal: int | None = Field(default=None, alias="nativeTextOrdinal", strict=True, ge=1)
+    native_text_count: int | None = Field(default=None, alias="nativeTextCount", strict=True, ge=1)
     start_offset: int = Field(alias="startOffset", ge=0)
     end_offset: int = Field(alias="endOffset", gt=0)
     exact_text: str = Field(alias="exactText", min_length=1)

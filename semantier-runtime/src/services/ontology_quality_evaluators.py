@@ -116,8 +116,9 @@ class GroundingQualityEvaluator:
                 if frame is None:
                     time_failures.append('grounding:missing-world-time-frame:' + ref)
                 elif frame.frame_kind == 'temporal_condition':
-                    expected = {(frame.event_time_ref, 'DATE_ON_OR_AFTER', frame.effective_from),
-                                (frame.event_time_ref, 'DATE_ON_OR_BEFORE', frame.effective_until)}
+                    expected = {(frame.event_time_ref, 'DATE_ON_OR_AFTER', frame.effective_from)}
+                    if frame.effective_until is not None:
+                        expected.add((frame.event_time_ref, 'DATE_ON_OR_BEFORE', frame.effective_until))
                     actual = {(p.fact_ref, p.operator, p.expected_value) for p in rule.predicates if p.ir_node_ref == ref}
                     if actual != expected:
                         time_failures.append('grounding:world-time-binding-mismatch:' + ref)
@@ -129,6 +130,12 @@ class GroundingQualityEvaluator:
             sources = [item for item in authority.dependencies
                        if (item.source_id, item.source_content_hash or item.artifact_hash) ==
                        (candidate.source_identity_ref, candidate.source_hash)]
+            registered_sources = [
+                item for item in authority.dependencies
+                if item.source_content_hash == candidate.source_hash
+                and (authority.boundary_ref, authority.boundary_hash) ==
+                    (validation.boundary_ref, validation.boundary_hash)
+            ]
             for frame in candidate.frames:
                 if frame.frame_kind not in {'rule', 'precedence'}:
                     continue
@@ -140,6 +147,25 @@ class GroundingQualityEvaluator:
                     for item in sources if item.source_content_hash is not None
                     for section in item.sections if role in section.dependency_roles
                     and section.stable_locator.startswith('canonical-region:'))
+                regions.update(
+                    "legal-section:" + section.section_id
+                    for item in registered_sources for section in item.sections
+                    if role in section.dependency_roles
+                )
+                if frame.frame_kind == "precedence":
+                    higher = by_id.get(frame.higher_priority_ref)
+                    lower = by_id.get(frame.lower_priority_ref)
+                    if (higher is not None and higher.frame_kind == "exception" and lower is not None
+                            and lower.frame_kind == "rule" and higher.applies_to_rule_ref == lower.frame_id
+                            and higher.frame_id in lower.exception_refs and frame.frame_id in lower.precedence_refs
+                            and set(frame.condition_refs) == {p.predicate_id for p in higher.conditions}
+                            and higher.conditions):
+                        regions.update(
+                            "legal-section:" + section.section_id
+                            for item in registered_sources for section in item.sections
+                            if "exception_authority" in section.dependency_roles
+                            and "legal-section:" + section.section_id in higher.source_region_refs
+                        )
                 if not set(frame.source_region_refs).issubset(regions):
                     authority_failures.append('grounding:authority-rule-binding-mismatch:' + frame.frame_id)
             authority_evidence = (ArtifactPinV1(artifact_kind='normative_authority_dependency_set',
@@ -163,7 +189,8 @@ class ReplayQualityEvaluator:
             expected = OntologyRulePlanCompiler(compiler_ref=plan.compiler_ref, compiler_hash=plan.compiler_hash).compile(
                 candidate=candidate, validation_contract_ref=validation.validation_contract_ref,
                 validation_contract_hash=validation.validation_contract_hash,
-                competency_refs=plan.rules[0].competency_refs, compiled_at=plan.compiled_at, domain_basis=plan.domain_basis)
+                competency_refs=plan.rules[0].competency_refs, compiled_at=plan.compiled_at, domain_basis=plan.domain_basis,
+                semantic_profile=plan.semantic_profile)
             if expected != plan:
                 reconstruction_failures.append('replay:projection-mismatch')
         except (ValueError, IndexError) as exc:

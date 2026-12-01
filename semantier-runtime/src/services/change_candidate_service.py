@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from contracts.change_candidate_v2 import (
     ChangeCandidateV2,
+    LearningHypothesisProfileV2,
     validate_change_candidate_v2_revision,
 )
 from contracts.ontology_building import ArtifactPinV1
@@ -27,6 +28,7 @@ from contracts.semantic_kernel import (
     EvaluationBasis,
     Evidence,
     PreContextOrigin,
+    ProtectedInput,
     WorkflowEditOrigin,
     validate_change_candidate_revision,
 )
@@ -82,6 +84,330 @@ class ChangeCandidateService:
         if not isinstance(store, OntologyBuildStore):
             raise TypeError("ChangeCandidate requires the shared kernel store")
         self._store = store
+
+    def require_workflow_qualification(self, candidate):
+        """Resolve/reproduce native evidence for current use; raw replay is separate."""
+        profile = candidate if isinstance(candidate, ChangeCandidate) else candidate.profile
+        if not isinstance(profile, (ChangeCandidate, LearningHypothesisProfileV2)) or profile.target != "WORKFLOW":
+            return None
+        inputs = {item.slot_id: item.artifact for item in profile.evaluation_basis.protected_inputs}
+        required = {"workflow_execution_receipt", "workflow_comparison_receipt", "workflow_successor"}
+        if not required <= inputs.keys() or not isinstance(profile.origin, WorkflowEditOrigin):
+            raise ChangeCandidateError("WORKFLOW_COMPARISON_PRODUCER_UNAVAILABLE")
+        scope = (candidate.organization_id, candidate.workspace_id)
+        execution, body = self._workflow_snapshot_read(scope, inputs["workflow_execution_receipt"],
+            "workflow_native_execution")
+        try:
+            result = self._qualify_workflow_receipts(scope=scope,
+                execution=execution.pin(), comparison=inputs["workflow_comparison_receipt"],
+                expected={"source_workflow_ref": profile.origin.workflow.artifact_ref,
+                    "source_workflow_hash": profile.origin.workflow.artifact_hash,
+                    "source_workflow_version": body["source"]["version"],
+                    "successor_workflow_ref": inputs["workflow_successor"].artifact_ref,
+                    "successor_workflow_hash": inputs["workflow_successor"].artifact_hash,
+                    "successor_workflow_version": body["successor"]["version"],
+                    "workflow_id": body["scope"]["workflow_id"], "owner_ref": body["scope"]["owner_ref"],
+                    "matched_case_ref": body["trial"]["matched"]["case_ref"],
+                    "holdout_case_ref": body["trial"]["holdout"]["case_ref"],
+                    "task_ref": body["task_ref"], "run_ref": body["run_ref"]},
+                )
+        except (KeyError, TypeError) as exc:
+            raise ChangeCandidateError("WORKFLOW_RECEIPT_PAYLOAD_INVALID") from exc
+        if (profile.evaluation_basis != result["basis"]
+                or profile.matched_cases != (result["matched_case"],)
+                or profile.independent_holdout_cases != (result["holdout_case"],)
+                or not {execution.pin(), result["comparison"].pin()} <= set(profile.origin.evidence)
+                or candidate.recorded_at < execution.recorded_at
+                or candidate.recorded_at < result["comparison"].recorded_at):
+            raise ChangeCandidateError("WORKFLOW_ASSESSMENT_BASIS_MISMATCH")
+        expected_observations = result["observations"]
+        if profile.observations and any(
+                (actual.case, actual.execution_attempt, actual.status, actual.metric_refs) !=
+                (expected.case, expected.execution_attempt, expected.status, expected.metric_refs)
+                for actual, expected in zip(profile.observations, expected_observations)):
+            raise ChangeCandidateError("WORKFLOW_EXECUTION_BINDING_MISMATCH")
+        if profile.observations and len(profile.observations) != len(expected_observations):
+            raise ChangeCandidateError("WORKFLOW_EXECUTION_BINDING_MISMATCH")
+        if profile.assessment is not None:
+            expected_assessment = result["assessment"]
+            if ((profile.assessment.trial_validity, profile.assessment.verdict,
+                 profile.assessment.disposition, profile.assessment.metric_refs) !=
+                (expected_assessment.trial_validity, expected_assessment.verdict,
+                 expected_assessment.disposition, expected_assessment.metric_refs)
+                    or profile.successor_inputs != result["successor_inputs"]):
+                raise ChangeCandidateError("WORKFLOW_COMPARISON_OUTCOME_MISMATCH")
+        return result
+
+    @staticmethod
+    def _workflow_snapshot(*, scope, body, role, source_ref, recorded_at, provenance=()):
+        from contracts.evidence_location import EvidenceSelector
+        from eos.artifact_hashing import canonical_json
+        from contracts.workflow_execution import hash_value
+        quote = canonical_json(body)
+        selector = EvidenceSelector(schema_version="semantier.evidence_selector.v1", selector_kind="quote",
+            exact_quote=quote, normalized_quote=quote, prefix=None, suffix=None, structural_path=[],
+            table=None, source_element_ref=None)
+        return Evidence.create(organization_id=scope[0], workspace_id=scope[1], source_ref=source_ref,
+            source_hash=hash_value(body), selector=selector, selector_hash=selector.selector_hash(),
+            evidence_role=role, provenance=provenance, observed_at=recorded_at,
+            source_time=None, recorded_at=recorded_at)
+
+    def _workflow_snapshot_read(self, scope, pin, role):
+        import json
+        from contracts.workflow_execution import hash_value
+        from eos.artifact_hashing import canonical_json
+        try:
+            value = self._load(scope=scope, pin=pin, model=Evidence)
+        except (ChangeCandidateError, PermissionError, ValidationError):
+            raise ChangeCandidateError("WORKFLOW_RECEIPT_UNRESOLVED") from None
+        if (value.organization_id, value.workspace_id) != scope or value.evidence_role != role:
+            raise ChangeCandidateError("WORKFLOW_RECEIPT_CATEGORY_UNSUPPORTED")
+        try:
+            body = json.loads(value.selector.exact_quote or "")
+        except (ValueError, TypeError):
+            raise ChangeCandidateError("WORKFLOW_RECEIPT_PAYLOAD_INVALID") from None
+        if not isinstance(body, dict):
+            raise ChangeCandidateError("WORKFLOW_RECEIPT_PAYLOAD_INVALID")
+        if value.source_hash != hash_value(body) or value.selector.exact_quote != canonical_json(body):
+            raise ChangeCandidateError("WORKFLOW_RECEIPT_HASH_MISMATCH")
+        return value, body
+
+    def _qualify_workflow_receipts(self, *, scope, execution, comparison, expected):
+        from contracts.workflow_execution import (WorkflowNativeTrial, produce_workflow_trial,
+            workflow_trial_evaluator, workflow_trial_pin, hash_value)
+        from contracts.artifact_pin import ArtifactPinV1
+        execution, body = self._workflow_snapshot_read(scope, execution, "workflow_native_execution")
+        comparison, comparison_body = self._workflow_snapshot_read(scope, comparison, "workflow_native_comparison")
+        try:
+            if body.get("schema_version") != "workflow_learning_execution.v1":
+                raise ChangeCandidateError("WORKFLOW_RECEIPT_CATEGORY_UNSUPPORTED")
+            if (body["scope"]["organization_id"], body["scope"]["workspace_id"]) != scope:
+                raise ChangeCandidateError("WORKFLOW_RECEIPT_UNRESOLVED")
+            if (not expected.get("task_ref") or not expected.get("run_ref")
+                    or (body["task_ref"], body["run_ref"]) != (expected["task_ref"], expected["run_ref"])):
+                raise ChangeCandidateError("WORKFLOW_RECEIPT_TASK_RUN_MISMATCH")
+            for role, prefix in (("source", "source"), ("successor", "successor")):
+                if body[role] != {"ref": expected[prefix + "_workflow_ref"],
+                        "version": expected[prefix + "_workflow_version"], "hash": expected[prefix + "_workflow_hash"]}:
+                    raise ChangeCandidateError("WORKFLOW_TRIAL_SOURCE_VERSION_HASH_MISMATCH")
+            if (body["scope"]["workflow_id"], body["scope"]["owner_ref"],
+                body["trial"]["matched"]["case_ref"], body["trial"]["holdout"]["case_ref"]) != (
+                    expected["workflow_id"], expected["owner_ref"], expected["matched_case_ref"], expected["holdout_case_ref"]):
+                raise ChangeCandidateError("WORKFLOW_TRIAL_CASE_OR_OWNER_MISMATCH")
+            for operation, artifact, payload in (("WORKFLOW_TRIAL_EXECUTION", execution, body),
+                    ("WORKFLOW_TRIAL_COMPARISON", comparison, comparison_body)):
+                row = self._store._connection.execute(sql_query(
+                    "SELECT request_hash,receipt_ref,receipt_hash FROM workspace_operation_request_index WHERE organization_id=? AND workspace_id=? AND actor_ref=? AND operation=? AND request_id=?",
+                    "SELECT request_hash,receipt_ref,receipt_hash FROM workspace_operation_request_index WHERE organization_id=%s AND workspace_id=%s AND actor_ref=%s AND operation=%s AND request_id=%s"),
+                    (*scope, body["scope"]["actor_ref"], operation, body["run_ref"])).fetchone()
+                if row is None or tuple(row) != (hash_value(payload), artifact.artifact_ref, artifact.artifact_hash):
+                    raise ChangeCandidateError("WORKFLOW_PRODUCER_WRITE_UNRESOLVED")
+            if body["evaluator"] != workflow_trial_evaluator():
+                raise ChangeCandidateError("WORKFLOW_EVALUATOR_VERSION_UNAVAILABLE")
+            trial = WorkflowNativeTrial.model_validate(body["trial"])
+            replayed, measured = produce_workflow_trial(trial=trial, source=body["source"], successor=body["successor"],
+                scope=body["scope"], task_ref=body["task_ref"], run_ref=body["run_ref"], recorded_at=body["recorded_at"])
+            expected_comparison = {"schema_version": "workflow_learning_comparison.v1", "execution_receipt": execution.pin().model_dump(mode="json"),
+                "task_ref": body["task_ref"], "run_ref": body["run_ref"], "comparison": measured}
+            from datetime import datetime
+            produced = datetime.fromisoformat(body["recorded_at"].replace("Z", "+00:00"))
+            if (body != replayed or comparison_body != expected_comparison
+                    or execution.recorded_at != produced or comparison.recorded_at != produced
+                    or execution.source_ref != "workflow-native-execution:" + body["run_ref"]
+                    or comparison.source_ref != "workflow-native-comparison:" + body["run_ref"]
+                    or execution.provenance or comparison.provenance != (execution.pin(),)):
+                raise ChangeCandidateError("WORKFLOW_PRODUCER_REPRODUCTION_MISMATCH")
+        except (KeyError, TypeError, ValidationError) as exc:
+            raise ChangeCandidateError("WORKFLOW_RECEIPT_PAYLOAD_INVALID") from exc
+        return self._workflow_qualification_view(execution, comparison, body, measured)
+
+    @staticmethod
+    def _workflow_qualification_view(execution, comparison, body, measured):
+        """Prepare canonical values; this does not publish or authorize current use."""
+        from contracts.workflow_execution import workflow_trial_pin, hash_value
+        def pin(kind, ref, value):
+            return ArtifactPinV1.model_validate(workflow_trial_pin(kind, ref, value))
+        source_pin = ArtifactPinV1(artifact_kind="workflow_definition", artifact_ref=body["source"]["ref"], artifact_hash=body["source"]["hash"])
+        successor_pin = ArtifactPinV1(artifact_kind="workflow_definition", artifact_ref=body["successor"]["ref"], artifact_hash=body["successor"]["hash"])
+        basis = EvaluationBasis(evaluator=pin("evaluator", "semantier:workflow-controller-simulation.v1", body["evaluator"]),
+            obligation_suite=pin("obligation_suite", "workflow-trial-suite:" + hash_value(body["trial"]),
+                {key: body["trial"][key] for key in ("matched", "holdout")}),
+            comparison_policy=pin("comparison_policy", "semantier:workflow-obligation-coverage.v1", body["evaluator"]),
+            protected_inputs=(ProtectedInput(slot_id="source_workflow", artifact=source_pin),
+                ProtectedInput(slot_id="workflow_successor", artifact=successor_pin),
+                ProtectedInput(slot_id="workflow_execution_receipt", artifact=execution.pin()),
+                ProtectedInput(slot_id="workflow_comparison_receipt", artifact=comparison.pin())),
+            runtime_pins=(pin("runtime_environment", "semantier:workflow-native-environment", body["evaluator"]["environment"]),),
+            config_pins=(pin("workflow_trial_run", body["task_ref"] + ":" + body["run_ref"],
+                {key: body[key] for key in ("scope", "task_ref", "run_ref")}),),
+            candidate_delta_bounds="Only workflow controllers under frozen declared structural obligations; simulation, not semantic truth or authority")
+        cases = tuple(pin("case", body["trial"][role]["case_ref"], body["trial"][role]) for role in ("matched", "holdout"))
+        observations = tuple(ChangeObservation(case=case, execution_attempt=pin("workflow_simulation_receipt",
+                execution.artifact_ref + "#" + role + "_successor", body["executions"][role + "_successor"]),
+            status="COMPLETE" if body["executions"][role + "_successor"]["complete"] else "INCONCLUSIVE",
+            metric_refs=(comparison.pin(),), diagnostics=()) for role, case in zip(("matched", "holdout"), cases))
+        assessment = ChangeAssessment(trial_validity=measured["trial_validity"], verdict=measured["verdict"],
+            disposition=measured["disposition"], metric_refs=(comparison.pin(),), reason_code="NATIVE_WORKFLOW_STRUCTURAL_COMPARISON")
+        return {"execution": execution, "comparison": comparison, "body": body, "basis": basis,
+            "matched_case": cases[0], "holdout_case": cases[1], "observations": observations,
+            "assessment": assessment, "comparison_result": measured,
+            "successor_inputs": (successor_pin,) if measured["disposition"] == "ACCEPTED_FOR_SUCCESSOR_INPUT" else ()}
+
+    def record_workflow_learning(self, *, organization_id, workspace_id, actor_ref, claim, evidence):
+        """One authoritative producer, one atomic immutable learning closure."""
+        from datetime import timezone
+        from uuid import uuid4
+        from eos.artifact_hashing import canonical_json
+        from contracts.workflow_execution import (WorkflowNativeTrial, produce_workflow_trial,
+            workflow_trial_pin, hash_value)
+        scope = (organization_id, workspace_id)
+        staged = list(evidence)
+        incoming = dict(claim)
+        qualification = None
+        generated = False
+        reasons = []
+        now = datetime.now(timezone.utc)
+        if claim.get("trial") is not None:
+            try:
+                if (claim["trial"]["matched"]["case_ref"], claim["trial"]["holdout"]["case_ref"]) != (
+                        claim["matched_case_ref"], claim["holdout_case_ref"]):
+                    raise ChangeCandidateError("WORKFLOW_TRIAL_CASE_OR_OWNER_MISMATCH")
+                task_ref, run_ref = "workflow-task:" + uuid4().hex, "workflow-run:" + uuid4().hex
+                body, measured = produce_workflow_trial(trial=WorkflowNativeTrial.model_validate(claim["trial"]),
+                    source={"ref": claim["source_workflow_ref"], "version": claim["source_workflow_version"], "hash": claim["source_workflow_hash"]},
+                    successor={"ref": claim["successor_workflow_ref"], "version": claim["successor_workflow_version"], "hash": claim["successor_workflow_hash"]},
+                    scope={"organization_id": organization_id, "workspace_id": workspace_id,
+                        "actor_ref": actor_ref, "workflow_id": claim["workflow_id"], "owner_ref": claim["owner_ref"]},
+                    task_ref=task_ref, run_ref=run_ref, recorded_at=now.isoformat())
+                execution = self._workflow_snapshot(scope=scope, body=body, role="workflow_native_execution",
+                    source_ref="workflow-native-execution:" + run_ref, recorded_at=now)
+                comparison_body = {"schema_version": "workflow_learning_comparison.v1",
+                    "execution_receipt": execution.pin().model_dump(mode="json"),
+                    "task_ref": task_ref, "run_ref": run_ref, "comparison": measured}
+                comparison = self._workflow_snapshot(scope=scope, body=comparison_body, role="workflow_native_comparison",
+                    source_ref="workflow-native-comparison:" + run_ref, recorded_at=now, provenance=(execution.pin(),))
+                staged.extend((execution, comparison))
+                incoming.update(task_ref=task_ref, run_ref=run_ref, simulation_ref=execution.artifact_ref,
+                    simulation_hash=execution.artifact_hash, comparison_ref=comparison.artifact_ref,
+                    comparison_hash=comparison.artifact_hash)
+                generated = True
+            except ValueError as exc:
+                reasons.append(str(exc))
+        if generated:
+            qualification = self._workflow_qualification_view(execution, comparison, body, measured)
+        elif incoming.get("simulation_ref") and incoming.get("comparison_ref"):
+            try:
+                qualification = self._qualify_workflow_receipts(scope=scope,
+                    execution=ArtifactPinV1(artifact_kind="evidence", artifact_ref=incoming["simulation_ref"], artifact_hash=incoming["simulation_hash"]),
+                    comparison=ArtifactPinV1(artifact_kind="evidence", artifact_ref=incoming["comparison_ref"], artifact_hash=incoming["comparison_hash"]),
+                    expected=incoming)
+            except (ValueError, PermissionError) as exc:
+                reasons.append(exc.code if isinstance(exc, ChangeCandidateError) else "WORKFLOW_RECEIPT_UNRESOLVED")
+        def pin(kind, ref, value):
+            return ArtifactPinV1.model_validate(workflow_trial_pin(kind, ref, value))
+        source = ArtifactPinV1(artifact_kind="workflow_definition", artifact_ref=claim["source_workflow_ref"], artifact_hash=claim["source_workflow_hash"])
+        successor = ArtifactPinV1(artifact_kind="workflow_definition", artifact_ref=claim["successor_workflow_ref"], artifact_hash=claim["successor_workflow_hash"])
+        recorded_at = now if qualification else datetime.fromisoformat(claim["recorded_at"].replace("Z", "+00:00"))
+        if qualification:
+            origin_evidence = (evidence[0], qualification["execution"], qualification["comparison"])
+            basis = qualification["basis"]
+            cases = (qualification["matched_case"], qualification["holdout_case"])
+            observations = qualification["observations"]
+            assessment = qualification["assessment"]
+            successor_inputs = qualification["successor_inputs"]
+            staged = list(origin_evidence)
+            measured_flags = qualification["comparison_result"]["receipt"]
+            if tuple(claim[key] for key in ("matched_improved", "independent_holdout_stable", "unknown_preserved")) != tuple(
+                    measured_flags[key] for key in ("matchedImproved", "independentHoldoutStable", "unknownPreserved")):
+                reasons.append("CALLER_ASSERTION_DIFFERS_FROM_NATIVE_COMPARISON")
+            if assessment.trial_validity != "VALID":
+                reasons.append("NATIVE_WORKFLOW_TRIAL_INCOMPLETE")
+            elif assessment.disposition != "ACCEPTED_FOR_SUCCESSOR_INPUT":
+                reasons.append("NATIVE_WORKFLOW_COMPARISON_NO_VERIFIED_IMPROVEMENT")
+        else:
+            reasons.extend(self.workflow_claim_qualification(organization_id=organization_id, workspace_id=workspace_id,
+                execution_ref=claim.get("simulation_ref", ""), execution_hash=claim.get("simulation_hash"),
+                comparison_ref=claim.get("comparison_ref", ""), comparison_hash=claim.get("comparison_hash")))
+            origin_evidence = evidence
+            staged = list(evidence)  # Unsupported execution never invents a producer receipt.
+            basis = EvaluationBasis(evaluator=pin("evaluator", "workflow-claim:unqualified", {"protocol": "caller-observation.v1"}),
+                obligation_suite=pin("obligation_suite", "workflow-claim:cases", {"matched": claim["matched_case_ref"], "holdout": claim["holdout_case_ref"]}),
+                comparison_policy=pin("comparison_policy", "workflow-claim:comparison", {"protocol": "unqualified-observation.v1"}),
+                protected_inputs=(ProtectedInput(slot_id="source_workflow", artifact=source),
+                    *tuple(ProtectedInput(slot_id="claim:" + str(index), artifact=item.pin()) for index, item in enumerate(evidence))),
+                candidate_delta_bounds="Caller-declared workflow observation only; no verified execution or improvement")
+            cases = tuple(pin("case", "workflow-case:" + role, {"workflow_id": claim["workflow_id"], "case": claim[role + "_case_ref"]}) for role in ("matched", "holdout"))
+            observations = tuple(ChangeObservation(case=case,
+                execution_attempt=pin("workflow_claim", "workflow-claim-attempt:" + role, {"claim": claim, "role": role}),
+                status="INCONCLUSIVE", metric_refs=(evidence[2].pin(),), diagnostics=()) for role, case in zip(("matched", "holdout"), cases))
+            assessment = ChangeAssessment(trial_validity="INCOMPLETE_EVIDENCE", verdict="INDETERMINATE", metric_refs=(evidence[2].pin(),),
+                disposition="NOT_YET_ADMISSIBLE", reason_code="WORKFLOW_PRODUCER_EVIDENCE_UNQUALIFIED")
+            successor_inputs = ()
+        reasons = tuple(dict.fromkeys(reasons))
+        diagnostics = (*reasons, "CALLER_OBSERVATION:" + canonical_json(claim))
+        observations = tuple(item.model_copy(update={"diagnostics": diagnostics}) for item in observations)
+        proposal = ChangeCandidate.create(schema_version="semantier.change_candidate.v1", organization_id=organization_id,
+            workspace_id=workspace_id, revision=0, stage="PROPOSAL", predecessor=None,
+            origin=WorkflowEditOrigin(workflow=source, evidence=tuple(item.pin() for item in origin_evidence)),
+            failure_class="STRUCTURE", target="WORKFLOW",
+            hypothesis="Test the declared workflow controller correction under its frozen simulation obligations.",
+            evaluation_basis=basis, delta=ChangeDelta(description="Workflow controller correction only.",
+                claims_semantic_graph_change=False, basis_refs=(source, *(item.pin() for item in origin_evidence))),
+            matched_cases=(cases[0],), independent_holdout_cases=(cases[1],), observations=(), assessment=None,
+            successor_inputs=(), recorded_at=recorded_at)
+        observation = ChangeCandidate.create(**self._revision_values(proposal), revision=1, stage="OBSERVATION",
+            predecessor=proposal.pin(), observations=observations, assessment=None, successor_inputs=(), recorded_at=recorded_at)
+        current = ChangeCandidate.create(**self._revision_values(observation), revision=2, stage="ASSESSMENT",
+            predecessor=observation.pin(), observations=observations, assessment=assessment,
+            successor_inputs=successor_inputs, recorded_at=recorded_at)
+        validate_change_candidate_revision(proposal, observation)
+        validate_change_candidate_revision(observation, current)
+        def publish_producer_index(connection):
+            if generated and qualification:
+                for operation, artifact, payload in (("WORKFLOW_TRIAL_EXECUTION", qualification["execution"], qualification["body"]),
+                        ("WORKFLOW_TRIAL_COMPARISON", qualification["comparison"], comparison_body)):
+                    connection.execute(sql_query(
+                        "INSERT INTO workspace_operation_request_index (organization_id,workspace_id,actor_ref,operation,request_id,request_hash,receipt_ref,receipt_hash) VALUES (?,?,?,?,?,?,?,?)",
+                        "INSERT INTO workspace_operation_request_index (organization_id,workspace_id,actor_ref,operation,request_id,request_hash,receipt_ref,receipt_hash) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)"),
+                        (*scope, actor_ref, operation, qualification["body"]["run_ref"], hash_value(payload), artifact.artifact_ref, artifact.artifact_hash))
+        # Existing artifact batch and operation index commit or roll back together.
+        self._store.atomic_write(artifacts=(*staged, proposal, observation, current),
+            validate_before_insert=lambda connection: True, mutate_indexes=publish_producer_index,
+            verify_before_commit=(lambda: self.require_workflow_qualification(current)) if qualification else None)
+        return {"proposal": proposal.pin(), "observation": observation.pin(), "assessment": current.pin(),
+            "successor_input": successor, "disposition": assessment.disposition,
+            "qualification": "QUALIFIED" if qualification and assessment.trial_validity == "VALID" else "NOT_QUALIFIED",
+            "qualification_reasons": reasons,
+            "receipts": {"execution": qualification["execution"].pin(), "comparison": qualification["comparison"].pin()} if qualification else None,
+            "task_ref": qualification["body"]["task_ref"] if qualification else None,
+            "run_ref": qualification["body"]["run_ref"] if qualification else None}
+
+    def workflow_claim_qualification(
+        self, *, organization_id: str, workspace_id: str,
+        execution_ref: str, execution_hash: str,
+        comparison_ref: str, comparison_hash: str,
+    ) -> tuple[str, ...]:
+        """Resolve local identity only; explicitly decline empirical qualification.
+
+        Foreign and absent objects have the same result. A content match is
+        reported as unsupported, never treated as evidence of actual execution.
+        """
+        reasons = ["WORKFLOW_COMPARISON_PRODUCER_UNAVAILABLE"]
+        for role, ref, digest in (("EXECUTION", execution_ref, execution_hash),
+                                  ("COMPARISON", comparison_ref, comparison_hash)):
+            try:
+                row = self._store.get_raw(organization_id=organization_id,
+                    workspace_id=workspace_id, artifact_ref=ref) if ref else None
+            except PermissionError:
+                row = None
+            if row is None:
+                state = "UNRESOLVED" if ref else "NOT_SUPPLIED"
+            elif row["artifact_hash"] != digest:
+                state = "HASH_MISMATCH"
+            else:
+                state = "UNSUPPORTED_RECEIPT_CATEGORY"
+            reasons.append(role + "_" + state)
+        return tuple(reasons)
 
     def _load(self, *, scope: tuple[str, str], pin: ArtifactPinV1, model):
         if pin.artifact_kind != model.ARTIFACT_KIND:
@@ -656,6 +982,14 @@ class ChangeCandidateService:
             raise ChangeCandidateError("OBSERVATION_REVISION_REQUIRED")
         if previous.evaluation_basis.obligation_suite.artifact_kind == "runtime_context_reference_panel":
             raise ChangeCandidateError("REFERENCE_BOUND_PAIR_INGRESS_REQUIRED")
+        if (assessment.trial_validity == "VALID" or assessment.verdict == "BETTER"
+                or assessment.disposition == "ACCEPTED_FOR_SUCCESSOR_INPUT"):
+            qualified = self.require_workflow_qualification(previous)
+            if qualified and ((assessment.trial_validity, assessment.verdict, assessment.disposition, assessment.metric_refs) !=
+                    (qualified["assessment"].trial_validity, qualified["assessment"].verdict,
+                     qualified["assessment"].disposition, qualified["assessment"].metric_refs)
+                    or successor_inputs != qualified["successor_inputs"]):
+                raise ChangeCandidateError("WORKFLOW_COMPARISON_OUTCOME_MISMATCH")
         observed = {_key(item.case): item for item in previous.observations}
         required_matched = {_key(pin) for pin in previous.matched_cases}
         required_holdout = {_key(pin) for pin in previous.independent_holdout_cases}
@@ -987,6 +1321,14 @@ class ChangeCandidateService:
         accepted = []
         unqualified = []
         for item in accepted_records:
+            if item.target == "WORKFLOW":
+                try:
+                    self.require_workflow_qualification(item)
+                except (ValueError, PermissionError):
+                    unqualified.append(item)
+                else:
+                    accepted.append(item)
+                continue
             if context_evaluator is None or actor_context is None:
                 unqualified.append(item)
                 continue
@@ -1011,9 +1353,10 @@ class ChangeCandidateService:
                 for pin in item.assessment.metric_refs:
                     if pin.artifact_kind == "decision_record": decisions.add(_key(pin))
         return EpistemicLearningProjectionV1(
-            current_context=current_context, accepted_candidates=accepted_records,
+            current_context=current_context,
+            accepted_candidates=tuple(item for item in accepted_records if item.target != "WORKFLOW" or item in accepted),
             qualified_successor_inputs=tuple(pin for item in accepted for pin in item.successor_inputs),
-            rejected_candidates=rejected, pending_candidates=pending,
+            rejected_candidates=rejected, pending_candidates=(*pending, *(item for item in unqualified if item.target == "WORKFLOW")),
             candidate_lineage=chains,
             evidence_pins=tuple(ArtifactPinV1(artifact_kind=k, artifact_ref=r, artifact_hash=h) for k,r,h in sorted(evidence)),
             decision_pins=tuple(ArtifactPinV1(artifact_kind=k, artifact_ref=r, artifact_hash=h) for k,r,h in sorted(decisions)),

@@ -1,0 +1,316 @@
+import { createElement as h, useEffect, useRef, useState } from 'react'
+import {
+  Button, Input, Textarea, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+  host, useValue, ROUTES_AREA, SIDEBAR_NAV_AREA, PALETTE_AREA
+} from '@hermes/plugin-sdk'
+
+const WARNING = 'DEVELOPMENT / NOT LEGALLY CERTIFIED'
+const stack = { display: 'grid', gap: 12 }
+const mono = { fontFamily: 'var(--font-mono)', fontSize: 11, overflowWrap: 'anywhere' }
+const quoteStyle = { whiteSpace: 'pre-wrap', lineHeight: 1.7, margin: 0, overflowWrap: 'anywhere' }
+const pin = (kind, value, prefix) => ({
+  artifact_kind: kind, artifact_ref: value[prefix + '_ref'], artifact_hash: value[prefix + '_hash']
+})
+const sameSubject = (a, b) => a?.evidence_ref === b?.evidence_ref && a?.selector_hash === b?.selector_hash
+const field = (title, control) => h('label', { style: { ...stack, gap: 8 } }, h('span', null, title), control)
+const select = (label, value, options, onChange, disabled) => h(Select, { value, onValueChange: onChange, disabled },
+  h(SelectTrigger, { 'aria-label': label }, h(SelectValue, { placeholder: label })),
+  h(SelectContent, null, ...options.map(([id, text]) => h(SelectItem, { key: id, value: id }, text))))
+const json = value => JSON.stringify(value, null, 2)
+
+function MissingBasis({ projection }) {
+  if (!projection || projection.status !== 'LINKED') return h('p', { role: 'status' },
+    '规则执行依据暂不可关联 / Exact rule proof unavailable. Missing conditions are not inferred.')
+  const reasonText = { RULE_CONDITIONS_SATISFIED: 'Recorded rule conditions are satisfied', QUALIFIED_INPUT_NOT_ESTABLISHED: 'Mandatory qualification evidence is not established', MISSING_MATERIAL_INPUT: 'A material input remains unresolved', UNSUPPORTED_SEMANTICS: 'Rule semantics are unsupported', RULE_CONDITIONS_NOT_SATISFIED: 'A necessary condition is not satisfied', EXPLICIT_EXCEPTION_APPLIES: 'A recorded exception is satisfied' }
+  const count = projection.rules.reduce((n, r) => n + r.conditions.length, 0)
+  return h('section', { 'data-testid': 'native-tender-missing-basis' },
+    count > 0 && h('h3', null, '暂无法完成适用性判断 / Applicability not yet established'),
+    count > 0 && h('p', null, `${count} linked necessary conditions remain unresolved. UNKNOWN is not a confirmed violation or legality judgment. Policy adoption is not established.`),
+    ...projection.rules.map(rule => h('section', { key: rule.rule_id },
+      h('p', null, reasonText[rule.reason_code] || `Recorded rule outcome: ${rule.outcome}`),
+      h('details', null, h('summary', null, 'Rule, version and full proof'), h('pre', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, json({ ...rule, conditions: undefined }))),
+      rule.jointly_required && rule.conditions.length > 0 && h('p', null, 'All mandatory qualifications must be established jointly; one alone cannot qualify the conclusion.'),
+      h('ol', null, ...rule.conditions.map(condition => h('li', { key: condition.predicate_id },
+        h('p', null, `${condition.definition} · ${condition.observed_state}`),
+        h('p', null, condition.effect), h('p', null, condition.recommended_evidence),
+        ...condition.sources.map(source => h('details', { key: source.evidence.evidenceRef },
+          h('summary', null, `${source.identity.originalName} · ${rule.source_version.includes('sha256:') ? 'Frozen source edition' : rule.source_version} · ${rule.source_role}`),
+          h('blockquote', { style: { whiteSpace: 'pre-wrap' } }, source.evidence.selector.exactQuote),
+          h('pre', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, JSON.stringify({ source, check: condition.check, proof: rule.proof }, null, 2))))))))))
+}
+
+function TenderPage({ api }) {
+  const profile = useValue(host.state.profile)
+  const [connection, setConnection] = useState(null)
+  const [data, setData] = useState(null)
+  const [session, setSession] = useState('')
+  const [login, setLogin] = useState('')
+  const [password, setPassword] = useState('')
+  const [search, setSearch] = useState('')
+  const [item, setItem] = useState(null)
+  const [modelRef, setModelRef] = useState('')
+  const [facts, setFacts] = useState('{}')
+  const [kind, setKind] = useState('MANUAL_SOURCE_OBSERVATIONS')
+  const [basis, setBasis] = useState('')
+  const [evaluation, setEvaluation] = useState(null)
+  const [note, setNote] = useState('')
+  const [disposition, setDisposition] = useState('LEAVE_UNRESOLVED')
+  const [requestedMaterial, setRequestedMaterial] = useState('')
+  const [record, setRecord] = useState(null)
+  const [report, setReport] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [status, setStatus] = useState('')
+  const generation = useRef(0)
+  const context = data?.context
+  const model = data?.models.find(m => m.model_pin.artifact_ref === modelRef)
+
+  function clearReview() {
+    setData(null); setConnection(null); setSession(''); setItem(null); setEvaluation(null)
+    setRecord(null); setReport(null); setNote(''); setModelRef(''); setFacts('{}'); setBasis('')
+    setKind('MANUAL_SOURCE_OBSERVATIONS'); setDisposition('LEAVE_UNRESOLVED'); setRequestedMaterial('')
+    setLogin(''); setPassword(''); setSearch(''); setStatus('')
+  }
+
+  async function perform(action) {
+    const token = ++generation.current
+    setBusy(true); setError(''); setStatus('')
+    try { await action(() => token === generation.current) }
+    catch (e) { if (token === generation.current) {
+      const message = String(e.message || e)
+      if (/AUTHENTICATED_SCOPE_CHANGED|MANAGED_SIGN_IN_REQUIRED/.test(message)) clearReview()
+      setError(message)
+    } }
+    finally { if (token === generation.current) setBusy(false) }
+  }
+  useEffect(() => {
+    ++generation.current
+    clearReview()
+    perform(async live => {
+      try {
+        const value = await api('/context')
+        if (live()) { setData(value); setSession(value.session_ref) }
+      } catch (e) {
+        if (!/SIGN_IN_REQUIRED|SESSION_REQUIRED|403/.test(String(e))) throw e
+      }
+    })
+    return () => { ++generation.current }
+  }, [profile])
+
+  function chooseItem(value) {
+    setItem(value); setEvaluation(null); setReport(null); setFacts('{}'); setBasis(''); setKind('MANUAL_SOURCE_OBSERVATIONS')
+    const latest = context.records.filter(r => sameSubject(r.subject, value.subject))
+      .sort((a, b) => b.recorded_at.localeCompare(a.recorded_at))[0] || null
+    setRecord(latest); setNote(latest?.user_note || ''); setDisposition(latest?.action || 'LEAVE_UNRESOLVED'); setRequestedMaterial(latest?.requested_material || '')
+    if (latest?.dev_preview_snapshot) {
+      setEvaluation({ preview: latest.dev_preview_snapshot, native_execution: null })
+      setFacts(json(latest.dev_preview_snapshot.observations)); setBasis(latest.dev_preview_snapshot.observation_note); setKind(latest.dev_preview_snapshot.observation_kind)
+    }
+  }
+  async function refresh() {
+    await perform(async live => {
+      const value = await api('/context')
+      if (live()) { setData(value); setItem(null); setRecord(null); setReport(null); setEvaluation(null); setNote('') }
+    })
+  }
+  const action = (label, onClick, disabled = false) => h(Button, { type: 'button', onClick, disabled: busy || disabled }, label)
+  const allItems = context?.source_items || []
+  const items = allItems.filter(i => !search || i.exact_quote.includes(search)).slice(0, 60)
+  const preview = evaluation?.preview
+  const savedReports = (context?.reports || []).filter(r => r.schema_version === 'tender_review_report.v1' && r.records?.some(record => record.dev_preview_snapshot))
+
+  return h('main', { 'data-testid': 'native-tender-page', style: { ...stack, padding: 24, height: '100%', overflow: 'auto', alignContent: 'start' } },
+    h('header', { style: stack },
+      h('h1', { style: { margin: 0, fontSize: 22, fontWeight: 600 } }, 'Tender review'),
+      h('strong', { role: 'note' }, WARNING),
+      h('p', { style: { margin: 0 } }, 'Review the selected source with a pinned development model. UNKNOWN means the required facts are not established; it is not a finding of unlawful conduct.')),
+    error && h('div', { role: 'alert', style: { whiteSpace: 'pre-wrap' } }, error),
+    status && h('div', { role: 'status' }, status),
+    busy && h('div', { role: 'status' }, 'Working…'),
+    !data && h('section', { style: { ...stack, maxWidth: 520 } },
+      h('h2', { style: { margin: 0, fontSize: 16 } }, 'Managed DEVELOPMENT sign-in'),
+      h('p', { style: { margin: 0 } }, 'Use the retained managed review account. Native profile tickets and model-provider credentials do not grant access to its documents.'),
+      field('Account', h(Input, { 'aria-label': 'Tender account', value: login, autoComplete: 'username', disabled: busy, onChange: e => setLogin(e.target.value) })),
+      field('Password', h(Input, { 'aria-label': 'Tender password', type: 'password', value: password, autoComplete: 'current-password', disabled: busy, onChange: e => setPassword(e.target.value) })),
+      action('Sign in to DEVELOPMENT review', () => perform(async live => {
+        try {
+          const value = await api('/connect', { method: 'POST', body: { login, password } })
+          if (live()) { setConnection(value); setPassword(''); setStatus('Signed in. Select the retained Tender review session.') }
+        } finally { setPassword('') }
+      }), !login || !password),
+      connection && select('Tender review session', session, connection.sessions.map(s => [s.key, s.title]), setSession, busy),
+      connection && action('Open review session', () => perform(async live => {
+        const value = await api('/select', { method: 'POST', body: { session_ref: session } })
+        if (live()) { setData(value); setStatus('Retained document and exact model catalog loaded.') }
+      }), !session)),
+    data && h('section', { style: stack },
+      h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' } },
+        h('span', null, 'Organization: ' + data.scope.organization_id),
+        h('span', { style: mono }, 'Workspace: ' + data.scope.workspace_id),
+        h('span', null, 'Native profile: ' + profile),
+        action('Reload saved review', refresh),
+        action('Disconnect review', () => perform(async live => {
+          await api('/disconnect', { method: 'POST' }); if (live()) clearReview()
+        }))),
+      field('Open original DOCX with native file picker', h('input', { type: 'file', accept: '.docx',
+        'aria-label': 'Open original DOCX', disabled: busy,
+        onChange: event => {
+          const file = event.target.files?.[0]
+          event.target.value = ''
+          if (!file) return
+          perform(async live => {
+            if (file.size > 20 * 1024 * 1024) throw Error('DOCX size exceeds 20 MiB')
+            const bytes = new Uint8Array(await file.arrayBuffer())
+            let binary = ''
+            for (let offset = 0; offset < bytes.length; offset += 8192) binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192))
+            const value = await api('/import-docx', { method: 'POST', body: {
+              filename: file.name, content_base64: btoa(binary), cursor_ref: context.cursor_ref,
+              expected_material_context_revision: context.material_context_revision } })
+            if (live()) { setData(value); setItem(null); setEvaluation(null); setRecord(null); setReport(null); setNote(''); setStatus('Original DOCX imported through governed upload and preparation.') }
+          })
+        } })),
+      h('div', { style: mono }, 'Document: ' + json(context.target_artifact_pin)),
+      savedReports.length > 0 && h('details', null,
+        h('summary', null, 'Saved DEVELOPMENT review reports'),
+        ...savedReports.map(saved => action('Open saved report ' + saved.recorded_at, () => perform(async live => {
+          const value = await api('/reopen', { method: 'POST', body: pin('tender_review_report', saved, 'report') })
+          if (live()) {
+            setReport(value)
+            const reviewed = value.records.find(r => r.dev_preview_snapshot) || null
+            setRecord(reviewed); setNote(reviewed?.user_note || '')
+            setItem(reviewed ? context.source_items.find(i => sameSubject(i.subject, reviewed.subject)) || null : null)
+            setModelRef(reviewed?.dev_preview_snapshot?.model_binding.model_pin.artifact_ref || '')
+            setFacts(json(reviewed?.dev_preview_snapshot?.observations || {})); setBasis(reviewed?.dev_preview_snapshot?.observation_note || ''); setKind(reviewed?.dev_preview_snapshot?.observation_kind || 'MANUAL_SOURCE_OBSERVATIONS')
+            setDisposition(reviewed?.action || 'LEAVE_UNRESOLVED'); setRequestedMaterial(reviewed?.requested_material || '')
+            setEvaluation(reviewed ? { preview: reviewed.dev_preview_snapshot, native_execution: null } : null)
+            setStatus('Exact immutable saved report reopened; its original pins and derivative remain unchanged.')
+          }
+        })))),
+      h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(300px,1fr))', gap: 24, alignItems: 'start' } },
+        h('section', { style: stack },
+          h('h2', { style: { margin: 0, fontSize: 16 } }, 'Document source'),
+          field('Find a clause', h(Input, { 'aria-label': 'Find tender clause', value: search, disabled: busy, onChange: e => setSearch(e.target.value) })),
+          h('div', { 'data-testid': 'native-tender-sources', style: { ...stack, maxHeight: 240, overflow: 'auto', gap: 4 } },
+            ...items.map(i => h(Button, { key: i.subject.evidence_ref, type: 'button', variant: 'ghost', disabled: busy,
+              style: { textAlign: 'left', whiteSpace: 'normal', justifyContent: 'flex-start' },
+              onClick: () => chooseItem(i), 'aria-pressed': sameSubject(item?.subject, i.subject) }, i.exact_quote))),
+          h('small', null, 'Showing up to 60 matching source occurrences; search covers the retained document.'),
+          item && h('section', { style: stack, 'data-testid': 'native-tender-document-evidence' },
+            h('h3', { style: { margin: 0 } }, 'Selected original clause'),
+            h('blockquote', { style: quoteStyle }, item.exact_quote),
+            h('details', null, h('summary', null, 'Document occurrence and exact anchor'),
+              h('pre', { style: { ...mono, whiteSpace: 'pre-wrap' } }, json({ subject: item.subject, location: item.resolved_location }))))),
+        h('section', { style: stack },
+          h('h2', { style: { margin: 0, fontSize: 16 } }, 'Development model'),
+          select('Development model', modelRef, data.models.map(m => [m.model_pin.artifact_ref, 'DEV · ' + m.model_pin.artifact_hash]), value => { setModelRef(value); setEvaluation(null) }, busy),
+          model && h('div', { 'data-testid': 'native-tender-model', style: { ...stack, gap: 8 } },
+            h('div', { style: mono }, model.model_pin.artifact_ref),
+            h('div', { style: mono }, 'Binding: ' + model.binding_hash),
+            h('div', null, 'Semantics: ' + model.semantic_profile),
+            h('div', { style: mono }, 'Source version: ' + model.source_version)),
+          field('Observation mode', select('Observation mode', kind,
+            [['MANUAL_SOURCE_OBSERVATIONS', 'Observed document facts'], ['COUNTERFACTUAL', 'Counterfactual — not document facts']],
+            value => { setKind(value); setEvaluation(null) }, busy)),
+          field('Development facts', h(Textarea, { 'aria-label': 'Native development facts', value: facts, disabled: busy,
+            style: { minHeight: 110, ...mono }, onChange: e => { setFacts(e.target.value); setEvaluation(null) } })),
+          field('Observation basis', h(Textarea, { 'aria-label': 'Native observation basis', value: basis, disabled: busy, onChange: e => setBasis(e.target.value) })),
+          action('Evaluate selected DEV model', () => perform(async live => {
+            const value = await api('/evaluate', { method: 'POST', body: {
+              cursor_ref: context.cursor_ref, expected_material_context_revision: context.material_context_revision,
+              target_artifact_pin: context.target_artifact_pin, preparation_pin: context.preparation_pin,
+              model_pin: model.model_pin, binding_hash: model.binding_hash,
+              subject: item.subject, observations: JSON.parse(facts), observation_kind: kind, observation_note: basis } })
+            if (live()) { setEvaluation(value); setStatus('Evaluated and verified by the local native deterministic runtime.'); setReport(null) }
+          }), !item || !model || !basis))),
+      preview && h('section', { style: stack, 'data-testid': 'native-tender-result' },
+        h('h2', { style: { margin: 0, fontSize: 16 } }, 'Rule outcomes and evidence'),
+        h('div', null, preview.observation_kind === 'COUNTERFACTUAL' ? 'COUNTERFACTUAL — these are not observed document facts.' : 'Observed facts only; missing inputs remain UNKNOWN.'),
+        evaluation.native_execution && h('div', { 'data-testid': 'native-tender-execution', style: mono },
+          'Local native execution: ' + evaluation.native_execution.host_platform + ' · ' + evaluation.native_execution.implementation + ' · ' + preview.evaluation.bundle_hash),
+        !evaluation.native_execution && h('div', null, 'Reopened immutable review. The stored evaluation is shown with its original pins.'),
+        h('details', null, h('summary', null, 'Execution receipt'),
+          h('pre', { 'data-testid': 'native-tender-receipt', style: { ...mono, whiteSpace: 'pre-wrap' } },
+            json({ authority: WARNING, preview_pin: pin('tender_dev_preview', preview, 'preview'),
+              model_pin: preview.model_binding.model_pin, binding_hash: preview.model_binding.binding_hash,
+              source_version: preview.model_binding.source_version, source_hash: preview.model_binding.source_hash,
+              observations: preview.observations, core_source: evaluation.core_source || null, native_execution: evaluation.native_execution }))),
+        h(MissingBasis, { projection: preview.missing_basis }),
+        ...preview.evaluation.candidate_rule_evaluations.map(rule => h('details', { key: rule.rule_id, 'data-testid': 'native-rule-' + rule.rule_id },
+          h('summary', { style: { cursor: 'pointer', paddingBlock: 8 } }, rule.rule_id + ' — ' + rule.outcome),
+          h('pre', { style: { ...mono, whiteSpace: 'pre-wrap' } }, json(rule)),
+          h('h3', null, 'Source law and rule lineage'),
+          ...preview.model_binding.source_evidence.filter(s => preview.model_binding.rules.find(r => r.rule_id === rule.rule_id)?.evidence_refs.includes(s.evidence.evidenceRef))
+            .map(s => h('section', { key: s.evidence.evidenceRef, style: stack },
+              h('blockquote', { style: quoteStyle }, s.location.exactText || ''),
+              h('div', { style: mono }, s.evidence.evidenceRef),
+              h('pre', { style: { ...mono, whiteSpace: 'pre-wrap' } }, json({ source: s.identity, location: s.location, rule: preview.model_binding.rules.find(r => r.rule_id === rule.rule_id) })))))),
+        select('Reviewer disposition', disposition, [['LEAVE_UNRESOLVED', 'Leave unresolved'], ['REQUEST_MATERIAL', 'Request material']], setDisposition, busy),
+        disposition === 'REQUEST_MATERIAL' && field('Requested material', h(Textarea, { 'aria-label': 'Requested material', value: requestedMaterial, disabled: busy, onChange: e => setRequestedMaterial(e.target.value) })),
+        field('Advisory note', h(Textarea, { 'aria-label': 'Native advisory note', value: note, disabled: busy, style: { minHeight: 140 }, onChange: e => setNote(e.target.value) })),
+        action('Save development review', () => perform(async live => {
+          const value = await api('/save', { method: 'POST', body: { preview_pin: pin('tender_dev_preview', preview, 'preview'),
+            user_note: note, action: disposition, requested_material: requestedMaterial, expected_head_pin: record ? pin('tender_review_record', record, 'record') : null } })
+          if (live()) { setRecord(value); setStatus('Review saved with the exact model, evidence and native-replayed preview.'); setReport(null) }
+        }), !note || (disposition === 'REQUEST_MATERIAL' && !requestedMaterial.trim()) || !item || !sameSubject(preview.subject, item.subject))),
+      record && h('section', { style: stack, 'data-testid': 'native-tender-record' },
+        h('h2', { style: { margin: 0, fontSize: 16 } }, 'Saved review'),
+        h('div', { style: mono }, record.record_ref + ' · ' + record.record_hash),
+        h('div', null, 'Author: ' + record.recorded_by + ' · ' + record.recorded_at),
+        action('Reopen saved review', () => perform(async live => {
+          const value = await api('/reopen', { method: 'POST', body: pin('tender_review_record', record, 'record') })
+          if (live()) { setRecord(value); setNote(value.user_note); setDisposition(value.action); setRequestedMaterial(value.requested_material); setEvaluation({ preview: value.dev_preview_snapshot, native_execution: null }); setStatus('Exact saved review reopened.') }
+        })),
+        action('Generate development report', () => perform(async live => {
+          const value = await api('/report', { method: 'POST', body: pin('tender_review_record', record, 'record') })
+          if (live()) { setReport(value); setStatus('Immutable documentary report saved.') }
+        }))),
+      report && h('section', { style: stack, 'data-testid': 'native-tender-report' },
+        h('h2', { style: { margin: 0, fontSize: 16 } }, 'Annotated DOCX'),
+        h('p', null, 'Frozen report: current selections do not rebind its source or review snapshot.'),
+        ...report.records.map(r => h('blockquote', { key: r.record_ref, style: quoteStyle }, r.exact_quote)),
+        h('div', { style: mono }, report.report_ref + ' · ' + report.report_hash),
+        action('Reopen saved report', () => perform(async live => {
+          const value = await api('/reopen', { method: 'POST', body: pin('tender_review_report', report, 'report') })
+          if (live()) { setReport(value); setStatus('Exact saved report reopened.') }
+        })),
+        action('Export annotated DOCX', () => perform(async live => {
+          const value = await api('/export', { method: 'POST', body: pin('tender_review_report', report, 'report') })
+          if (!live()) return
+          const bytes = Uint8Array.from(atob(value.content_base64), c => c.charCodeAt(0))
+          const url = URL.createObjectURL(new Blob([bytes], { type: value.media_type }))
+          const link = document.createElement('a'); link.href = url; link.download = value.filename
+          document.body.appendChild(link); link.click(); link.remove()
+          setTimeout(() => URL.revokeObjectURL(url), 60000)
+          setStatus('DOCX download requested. Verified content: ' + value.content_hash)
+        }))),
+      h('details', null, h('summary', null, 'Saved report history'),
+        ...(context.reports || []).filter(r => r.records?.some(v => v.dev_preview_pin)).map(r => h('div', { key: r.report_ref, style: { marginBlock: 8 } },
+          action(r.recorded_at + ' · ' + r.report_ref.slice(-12), () => perform(async live => {
+            const value = await api('/reopen', { method: 'POST', body: pin('tender_review_report', r, 'report') })
+            if (live()) { setReport(value); setStatus('Historical immutable report reopened.') }
+          }))))),
+      h('details', null, h('summary', null, 'Saved review history'),
+        ...(context.records || []).filter(r => r.dev_preview_pin).map(r => h('div', { key: r.record_ref, style: { marginBlock: 8 } },
+          action(r.recorded_at + ' · ' + r.record_ref.slice(-12), () => perform(async live => {
+            const value = await api('/reopen', { method: 'POST', body: pin('tender_review_record', r, 'record') })
+            if (live()) {
+              setRecord(value); setNote(value.user_note); setReport(null)
+              setItem(allItems.find(i => sameSubject(i.subject, value.subject)) || null)
+              setEvaluation({ preview: value.dev_preview_snapshot, native_execution: null })
+            }
+          })))))))
+}
+
+export default {
+  id: 'tender_journey',
+  name: 'Tender DEVELOPMENT',
+  description: 'Pinned development model review, evidence and annotated DOCX through managed owners.',
+  defaultEnabled: false,
+  register(ctx) {
+    ctx.registerMany([
+      { id: 'page', area: ROUTES_AREA, data: { path: '/tender-development' }, render: () => h(TenderPage, { api: ctx.rest }) },
+      { id: 'nav', area: SIDEBAR_NAV_AREA, data: { icon: 'law', label: 'Tender DEVELOPMENT', path: '/tender-development' } },
+      { id: 'open', area: PALETTE_AREA, data: { id: 'tender-development.open', label: 'Open Tender DEVELOPMENT review', keywords: ['tender', 'development', 'review'], run: () => host.navigate('/tender-development') } }
+    ])
+  }
+}

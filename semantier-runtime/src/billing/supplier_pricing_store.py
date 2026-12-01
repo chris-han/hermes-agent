@@ -118,6 +118,33 @@ class SupplierPricingStore:
             row=await (await c.execute('SELECT a.*,p.payload FROM supplier_pricing_active a JOIN supplier_pricing_projections p ON p.organization_id=a.organization_id AND p.version_id=a.projection_version WHERE a.singleton')).fetchone()
             return _wire(row) if row else None
 
+    async def apply_embedded_selected(self, version, adopt):
+        """Adopt the still-selected embedded map under the existing pointer lock."""
+        async with self.billing.connection() as c:
+            await c.execute('SELECT pg_advisory_xact_lock(hashtext(%s))',('supplier-pricing-global-pointer',))
+            row=await (await c.execute('''SELECT a.projection_version,a.state,p.payload
+                FROM supplier_pricing_active a LEFT JOIN supplier_pricing_projections p
+                ON p.organization_id=a.organization_id AND p.version_id=a.projection_version
+                WHERE a.singleton FOR UPDATE OF a''')).fetchone()
+            if not row or row['projection_version']!=version or row['state']!='SELECTED':
+                raise ValueError('embedded pricing selection changed or is not pending')
+            payload=row.get('payload')
+            if (not isinstance(payload,dict) or payload.get('activation_backend')!='embedded_sdk'
+                or version!='sha256:'+digest(payload)):
+                raise ValueError('embedded pricing projection identity mismatch')
+            observed=adopt(payload)
+            if (observed.get('projection_sha256')!=payload.get('sha256')
+                or observed.get('native_revision')!=payload.get('native_revision')
+                or observed.get('account_effective') is not False):
+                raise ValueError('embedded pricing adoption identity mismatch')
+            exact=observed.get('observed_sha256')==payload.get('sha256')
+            state='EFFECTIVE_ONE_WORKER' if exact else 'OBSERVATION_UNKNOWN'
+            await c.execute('''UPDATE supplier_pricing_active SET state=%s,
+                effective_revision=CASE WHEN %s THEN %s ELSE effective_revision END,updated_at=now()
+                WHERE singleton AND projection_version=%s''',(state,exact,payload['native_revision'],version))
+            return {'effective':exact,'worker_convergence':'ONE_PROCESS' if exact else 'UNKNOWN',
+                    'observed_sha256':observed.get('observed_sha256'),'account_effective':False}
+
     async def effective(self, version, revision, success, *, unknown=False):
         async with self.billing.connection() as c:
             state = 'EFFECTIVE_ONE_WORKER' if success else 'OBSERVATION_UNKNOWN' if unknown else 'SYNC_FAILED'

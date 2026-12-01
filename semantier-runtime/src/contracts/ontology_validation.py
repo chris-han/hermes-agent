@@ -27,6 +27,8 @@ class _Contract(BaseModel):
                 value.tzinfo is None or value.utcoffset() != timedelta(0)
             ):
                 raise ValueError(f"{name} must be timezone-aware UTC")
+        if getattr(self, 'development_eligibility_hash', None) is not None and not getattr(self, 'teaching_candidate', None):
+            raise ValueError('DEV source-local eligibility requires non-authoritative teaching marker')
         return self
 
 
@@ -100,6 +102,7 @@ class CompiledPrecedenceV1(_Contract):
 class CompiledRulePlanV1(_Contract):
     domain_basis: NormativeDomainBasisV2 | None = Field(default=None, exclude_if=lambda v: v is None)
     teaching_candidate: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
+    development_eligibility_hash: str | None = Field(default=None, pattern=SHA256_PATTERN, exclude_if=lambda value: value is None)
     schema_version: Literal["compiled_rule_plan.v1"] = "compiled_rule_plan.v1"
     plan_ref: str = Field(min_length=1)
     plan_hash: str = Field(pattern=SHA256_PATTERN)
@@ -111,7 +114,7 @@ class CompiledRulePlanV1(_Contract):
     validation_contract_hash: str = Field(pattern=SHA256_PATTERN)
     compiler_ref: str = Field(min_length=1)
     compiler_hash: str = Field(pattern=SHA256_PATTERN)
-    semantic_profile: Literal["semantier_deterministic_v1"]
+    semantic_profile: Literal["semantier_deterministic_v1", "semantier_deterministic_v2"]
     rules: tuple[CompiledRuleV1, ...] = Field(min_length=1)
     precedences: tuple[CompiledPrecedenceV1, ...] | None = Field(
         default=None, exclude_if=lambda value: value is None)

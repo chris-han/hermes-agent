@@ -10,6 +10,7 @@ from psycopg.types.json import Jsonb
 from billing.store import _wire
 
 VERSION='development-v2'
+PERSONAL_VIRTUAL_KEY='personal-virtual-credits-100-v1'
 FIXTURE_TERMS={'terms_version':'local-test-terms-v1','manual_renewal':True,
                'allowance_expiry':'cycle_end','refund_policy':'local-test-no-real-refund-v1',
                'tax_basis':'local-test-no-tax-invoice'}
@@ -27,10 +28,13 @@ def month(at, n):
     return at.replace(year=y,month=m+1,day=min(at.day,calendar.monthrange(y,m+1)[1]))
 
 class CommerceService:
-    def __init__(self,billing,*,development=False,channels=None):
+    def __init__(self,billing,*,development=False,channels=None,personal_virtual_checkout=False):
         self.billing=billing
         self.development=development
         self.channels=dict(channels or {}) if development else {}
+        if personal_virtual_checkout and (not development or self.channels):
+            raise ValueError('personal virtual checkout requires the local simulator')
+        self.personal_virtual_checkout=personal_virtual_checkout
 
     @property
     def payment_environment(self):
@@ -43,7 +47,7 @@ class CommerceService:
     def catalog(self):
         return {'version':VERSION,'environment':self.payment_environment if self.development else 'UNAVAILABLE',
                 'available':self.development,'merchant':{'id':self.merchant_id,'display_name':'ALIPAY SANDBOX — virtual funds only' if self.payment_environment=='ALIPAY_SANDBOX' else 'LOCAL DEVELOPMENT — no real merchant'} if self.development else None,
-                'products':[(p|{'purchasable':p['purchasable'] and (self.payment_environment!='ALIPAY_SANDBOX' or p['product_id'] in {'professional_monthly','credits_100'})}) for p in PRODUCTS] if self.development else [],
+                'products':[(p|{'purchasable':p['purchasable'] and (self.payment_environment!='ALIPAY_SANDBOX' or p['product_id'] in {'professional_monthly','credits_100'})}) for p in PRODUCTS if not self.personal_virtual_checkout or p['product_id']=='credits_100'] if self.development else [],
                 'payment_methods':list(self.channels) or ['wechat_test','alipay_test'] if self.development else [],'overseas_available':False}
 
     def enabled(self):
@@ -81,6 +85,8 @@ class CommerceService:
 
     async def quote(self,org,aid,product_id):
         self.enabled()
+        if self.personal_virtual_checkout and product_id!='credits_100':
+            raise ValueError('only CNY 100 virtual credits are available')
         if self.payment_environment=='ALIPAY_SANDBOX' and product_id not in {'professional_monthly','credits_100'}:raise ValueError('sandbox product unavailable')
         product=next((p for p in PRODUCTS if p['product_id']==product_id and p['purchasable']),None)
         if product is None and product_id!='enterprise': raise ValueError('product unavailable')
@@ -110,15 +116,19 @@ class CommerceService:
     async def order(self,org,aid,quote_id,key,confirmed):
         self.enabled()
         if confirmed is not True or not isinstance(key,str) or not 1<=len(key)<=128: raise ValueError('explicit confirmation and bounded idempotency key required')
+        if self.personal_virtual_checkout:
+            key=PERSONAL_VIRTUAL_KEY
         async with self.billing.connection() as c:
             await c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(str([org,aid,key]),))
             old=await self.billing._one(c,'SELECT * FROM commerce_orders WHERE organization_id=%s AND account_id=%s AND idempotency_key=%s',(org,aid,key),required=False)
             if old:
+                self.require_personal_virtual_product(old)
                 if old['quote_id']!=quote_id: raise ValueError('idempotency conflict')
                 return self.wire_order(old)
             q=await self.billing._one(c,'SELECT * FROM commerce_quotes WHERE organization_id=%s AND account_id=%s AND quote_id=%s',(org,aid,quote_id))
             if q['expires_at']<=datetime.now(timezone.utc): raise ValueError('quote expired; reconfirm required')
             if q['product']['version']!=VERSION: raise ValueError('quote version changed; reconfirm required')
+            self.require_personal_virtual_product(q)
             overlap=await self.billing._one(c,'SELECT order_id FROM commerce_subscriptions WHERE organization_id=%s AND account_id=%s AND ends_at>now()',(org,aid),required=False)
             if overlap and q['product']['months']: raise ValueError('active subscription; renewal unavailable until expiry')
             row=await self.billing._one(c,'INSERT INTO commerce_orders(order_id,organization_id,account_id,quote_id,idempotency_key,product) VALUES(%s,%s,%s,%s,%s,%s) RETURNING *',(uuid4().hex,org,aid,quote_id,key,Jsonb(q['product'])))
@@ -126,6 +136,29 @@ class CommerceService:
             await capture(c,row,'checkout_started')
             await capture(c,row,'order_created',status='pending')
             return self.wire_order(row)
+
+    async def read_order(self, org, account_id, order_id):
+        """Read an account-scoped order without running payment recovery."""
+        async with self.billing.connection() as conn:
+            await conn.execute("SET TRANSACTION READ ONLY")
+            order = await self.billing._one(
+                conn,
+                """SELECT * FROM commerce_orders
+                   WHERE organization_id=%s AND account_id=%s AND order_id=%s""",
+                (org, account_id, order_id),
+            )
+            attempt = await self.billing._one(
+                conn,
+                """SELECT *, expires_at<=now() AS expired_for_read
+                   FROM commerce_payment_attempts WHERE order_id=%s
+                   ORDER BY created_at DESC, attempt_id DESC LIMIT 1""",
+                (order_id,), required=False,
+            )
+        if attempt is not None:
+            expired_for_read = attempt.pop("expired_for_read")
+            if expired_for_read and attempt["status"] == "AWAITING_PAYMENT":
+                attempt["status"] = "EXPIRED"
+        return self.wire_order(order) | {"payment_attempt": _wire(attempt)}
 
     async def get_order(self,org,aid,oid):
         async with self.billing.connection() as c:
@@ -159,6 +192,7 @@ class CommerceService:
         if method not in {'wechat_test','alipay_test'} or self.channels: raise ValueError('payment method unavailable')
         async with self.billing.connection() as c:
             o=await self.billing._one(c,'SELECT * FROM commerce_orders WHERE organization_id=%s AND account_id=%s AND order_id=%s FOR UPDATE',(org,aid,oid))
+            self.require_personal_virtual_product(o)
             await self.binding(c,org,aid)
             if o['product'].get('channel_bindings'):raise ValueError('quoted SDK channel cannot use simulator')
             if o['status']!='PENDING_PAYMENT': raise ValueError('order already paid; refresh status')
@@ -180,6 +214,7 @@ class CommerceService:
         expired=False
         async with self.billing.connection() as c:
             order=await self.billing._one(c,'SELECT * FROM commerce_orders WHERE organization_id=%s AND account_id=%s AND order_id=%s FOR UPDATE',(org,aid,oid))
+            self.require_personal_virtual_product(order)
             if order['product'].get('channel_bindings'):raise ValueError('quoted SDK channel cannot use simulator')
             await self.binding(c,org,aid)
             await self.payment_attempt(c,oid)
@@ -201,6 +236,20 @@ class CommerceService:
             await self.ingest(self.fixture_event(order),verified=True)
             await self.fulfill(oid)
         return await self.get_order(org,aid,oid)
+
+    def require_personal_virtual_product(self, record):
+        if not self.personal_virtual_checkout:
+            return
+        product = record['product']
+        if (
+            product.get('product_id') != 'credits_100'
+            or product.get('environment') != 'DEVELOPMENT'
+            or product.get('merchant_id') != 'local-development'
+            or product.get('amount') != '100.00' or product.get('currency') != 'CNY'
+            or product.get('months') != 0 or product.get('channel_bindings')
+            or ('order_id' in record and record.get('idempotency_key') != PERSONAL_VIRTUAL_KEY)
+        ):
+            raise ValueError('selected CNY 100 virtual checkout required')
 
     async def test_payment(self,org,aid,oid,method='wechat_test'):
         """Compatibility helper for controlled fixtures; UI uses explicit attempts."""
@@ -396,10 +445,10 @@ class CommerceService:
             if changed:
                 await self.billing._enqueue_account_sync(c,org,aid,'CNY','allowance_cycle')
 
-    async def state(self,org,aid):
+    async def state(self,org,aid,*,read_only=False):
         async with self.billing.connection() as c:
             a=await self.billing._one(c,'SELECT * FROM accounts WHERE organization_id=%s AND account_id=%s',(org,aid))
-        if a['currency']=='CNY' and self.development: await self.cycles(org,aid)
+        if not read_only and a['currency']=='CNY' and self.development: await self.cycles(org,aid)
         summary=await self.billing.account_summary(org,aid,a['currency'])
         async with self.billing.connection() as c:
             binding=await self.billing._one(c,'SELECT merchant_id FROM commerce_account_bindings WHERE organization_id=%s AND account_id=%s',(org,aid),required=False)
@@ -409,6 +458,69 @@ class CommerceService:
         now=datetime.now(timezone.utc)
         subscription=None if not s else {'plan':s['product']['plan'],'term':s['product']['term'],'status':'active' if s['ends_at']>now else 'expired','starts_at':_wire(s['starts_at']),'ends_at':_wire(s['ends_at']),'manual_renewal':True}
         return {'schema_version':'semantier.billing.v2','backend':'semantier','organization':{'id':org},'billing_account_id':aid,'currency':a['currency'],'environment':'DEVELOPMENT' if self.development else 'UNAVAILABLE','subscription':subscription,'merchant':{'id':binding['merchant_id'],'display_name':'LOCAL DEVELOPMENT — no real merchant'} if binding and self.development else None,'credits':{'allowance':{'amount':amounts.get('allowance','0'),'currency':a['currency']},'purchased':{'amount':amounts.get('purchased','0'),'currency':a['currency']},'held':summary['held'],'available':summary['available']},'usage':{'known_cost':{'amount':summary['budget']['spent'],'currency':a['currency']},'period':'lifetime'},'as_of':now.isoformat()}
+
+
+    async def _personal_test_scope(self,c,actor,account_id,currency):
+        self.enabled()
+        if self.channels or actor.token_id is not None:
+            raise ValueError('operator-only DEVELOPMENT test issuer required')
+        from agents.model_gateway.auth import current_membership
+        from agents.model_gateway.account_sync_store import self_account_query,resolve_self_account
+        from billing.personal_entitlements import lock_personal_capabilities
+        if not current_membership(actor.user_id,actor.organization_id,actor.workspace_id):
+            raise ValueError('current personal owner required')
+        await lock_personal_capabilities(c,actor.user_id)
+        rows=await (await c.execute(self_account_query(self.billing.schema),(self.billing.schema,actor.user_id))).fetchall()
+        account=resolve_self_account(rows,organization_id=actor.organization_id,account_id=account_id,currency=currency)
+        grant=await (await c.execute('SELECT permissions FROM semantier_gateway.grants WHERE organization_id=%s AND user_id=%s FOR SHARE',
+            (actor.organization_id,actor.user_id))).fetchone()
+        if account['role'] not in {'owner','billing_admin'} or not grant or 'billing:manage' not in grant['permissions']:
+            raise ValueError('current Billing management required')
+        await self.billing._account(c,actor.organization_id,account_id,currency)
+
+    async def issue_personal_test_grant(self,actor,*,account_id,currency,reference,entries,starts_at,ends_at):
+        """Operator-only noncommercial fixture; no offer/order/payment or ledger mutation."""
+        from billing.personal_entitlements import _utc,project_entitlements
+        from contracts.model_gateway import canonical_hash
+        _utc(starts_at)
+        _utc(ends_at)
+        if (not isinstance(reference,str) or not 1<=len(reference)<=128 or starts_at>=ends_at
+                or ends_at<=datetime.now(timezone.utc) or ends_at-starts_at>timedelta(days=31)):
+            raise ValueError('bounded DEVELOPMENT grant reference and period required')
+        project_entitlements([dict(order_id='validation-only',product={'personal_entitlements':entries},
+                                  starts_at=starts_at,ends_at=ends_at)],now=starts_at)
+        if not entries:
+            raise ValueError('explicit test entitlement required')
+        payload=dict(schema_version='personal_test_entitlement.v1',source='DEVELOPMENT_TEST_ISSUER',
+                     user_id=actor.user_id,workspace_id=actor.workspace_id,account_id=account_id,currency=currency,
+                     reference=reference,personal_entitlements=entries,starts_at=starts_at.isoformat(),ends_at=ends_at.isoformat(),
+                     payment_received=False)
+        ref='pte_'+canonical_hash([actor.organization_id,actor.user_id,account_id,currency,reference])
+        async with self.billing.connection() as c:
+            await self._personal_test_scope(c,actor,account_id,currency)
+            old=await self.billing._one(c,'SELECT payload FROM financial_policy_events WHERE event_id=%s',(ref,),required=False)
+            if old and old['payload']!=payload:
+                raise ValueError('test entitlement idempotency conflict')
+            if not old:
+                await c.execute('''INSERT INTO financial_policy_events
+                    (event_id,organization_id,actor_user_id,operation,target,payload)
+                    VALUES(%s,%s,%s,'personal_entitlement.test_issue',%s,%s)''',
+                    (ref,actor.organization_id,actor.user_id,account_id,Jsonb(payload)))
+        return {'grant_ref':ref,'environment':'DEVELOPMENT','payment_received':False,'commercial_status':'NOT_QUALIFIED'}
+
+    async def revoke_personal_test_grant(self,actor,grant_ref,*,account_id,currency):
+        async with self.billing.connection() as c:
+            await self._personal_test_scope(c,actor,account_id,currency)
+            grant=await self.billing._one(c,"SELECT payload FROM financial_policy_events WHERE event_id=%s AND organization_id=%s AND operation='personal_entitlement.test_issue'",
+                (grant_ref,actor.organization_id))
+            payload=grant['payload']
+            if (payload['user_id'],payload['workspace_id'],payload['account_id'],payload['currency']) != (actor.user_id,actor.workspace_id,account_id,currency):
+                raise ValueError('test entitlement owner mismatch')
+            await c.execute('''INSERT INTO financial_policy_events
+                (event_id,organization_id,actor_user_id,operation,target,payload)
+                VALUES(%s,%s,%s,'personal_entitlement.test_revoke',%s,%s) ON CONFLICT DO NOTHING''',
+                (grant_ref+':revoked',actor.organization_id,actor.user_id,grant_ref,Jsonb({'source':'DEVELOPMENT_TEST_ISSUER','payment_received':False})))
+        return {'grant_ref':grant_ref,'status':'revoked','environment':'DEVELOPMENT'}
 
 
 def configured(billing,*,channels=None):

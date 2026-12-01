@@ -924,3 +924,66 @@ __all__ = [
     "SourceRoleInterpretation",
     "UnresolvedQuestion",
 ]
+
+
+AUTHORED_PROPOSAL_SCHEMA = 'graph_intent_authored_proposal_evidence.v1'
+
+
+def validate_authored_proposal_evidence(
+    payload: dict[str, Any], brief: GraphIntentBrief, *, canonical: Any = None,
+) -> None:
+    """Validate delegated authorship independently of supplier response evidence.
+
+    Exact quotation proves grounding, not the legal truth of an interpretation.
+    The embedded immutable proposal retains its original review and unknowns.
+    """
+    if set(payload) != {'schema_version', 'authority_tier', 'authoritative',
+                        'source_pins', 'proposal', 'authorship', 'source_spans',
+                        'profile_id', 'profile_hash', 'catalog_hash'}:
+        raise ValueError('authored proposal evidence shape mismatch')
+    if (payload['schema_version'] != AUTHORED_PROPOSAL_SCHEMA
+        or payload['authority_tier'] != 'T6' or payload['authoritative'] is not False):
+        raise ValueError('authored proposal evidence authority mismatch')
+    _machine_id(payload['profile_id'], 'authored proposal profile')
+    _sha256(payload['profile_hash'], 'authored proposal profile hash')
+    _sha256(payload['catalog_hash'], 'authored proposal catalog hash')
+    proposal = GraphIntentBrief.from_dict(payload['proposal'])
+    if (not proposal.compiler_eligible or any(
+        ref.startswith('evidence:graph-intent-proposal:') for ref in proposal.evidence_refs
+    )):
+        raise ValueError('authored proposal requires a reviewed predecessor without proposal evidence')
+    pins = {key: brief.source_binding.as_dict()[key] for key in (
+        'source_identity_ref', 'source_hash', 'canonical_source_ir_ref', 'canonical_source_ir_hash')}
+    if payload['source_pins'] != pins or proposal.source_binding != brief.source_binding:
+        raise ValueError('authored proposal source pins mismatch')
+    authorship = payload['authorship']
+    if not isinstance(authorship, dict) or set(authorship) != {
+        'kind', 'author_ref', 'reviewer_ref', 'rationale'}:
+        raise ValueError('authored proposal provenance shape mismatch')
+    if authorship['kind'] != 'delegated_ai_authoring':
+        raise ValueError('authored proposal provenance kind mismatch')
+    for key in ('author_ref', 'reviewer_ref'):
+        ref = _machine_id(authorship[key], key)
+        if not ref.startswith('agent:') or len(ref) == len('agent:'):
+            raise ValueError('authored proposal requires actual delegated agent attribution')
+    _required(authorship['rationale'], 'authored proposal review rationale')
+    spans = payload['source_spans']
+    if not isinstance(spans, list) or not spans:
+        raise ValueError('authored proposal requires source spans')
+    blocks = {block.block_id: block for block in canonical.blocks} if canonical is not None else None
+    for span in spans:
+        if not isinstance(span, dict) or set(span) != {'block_id', 'content_hash', 'start', 'end', 'quote'}:
+            raise ValueError('authored proposal source span shape mismatch')
+        _machine_id(span['block_id'], 'source span block')
+        _sha256(span['content_hash'], 'source span content hash')
+        if (type(span['start']) is not int or type(span['end']) is not int
+            or span['start'] < 0 or span['end'] <= span['start']
+            or not isinstance(span['quote'], str)
+            or len(span['quote']) != span['end'] - span['start']):
+            raise ValueError('authored proposal source span mismatch')
+        if blocks is not None:
+            block = blocks.get(span['block_id'])
+            if (block is None or block.content_hash != span['content_hash']
+                or span['end'] > len(block.content or '')
+                or block.content[span['start']:span['end']] != span['quote']):
+                raise ValueError('authored proposal source quote or hash mismatch')

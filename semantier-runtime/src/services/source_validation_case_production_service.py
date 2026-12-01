@@ -16,6 +16,7 @@ from storage.ontology_build_store import OntologyBuildStore
 
 class SourceValidationCaseProductionService:
     COMPILER_REF = "compiler:source-validation-cases:v3"
+    SCOPED_COMPILER_REF = "compiler:source-validation-cases:v4"
 
     def __init__(self, *, llm, provider: str, model: str):
         self.llm, self.provider, self.model = llm, provider, model
@@ -28,14 +29,20 @@ class SourceValidationCaseProductionService:
     def _request(source, schema, compiler_ref):
         if compiler_ref == "compiler:source-validation-cases:v1":
             vocabulary = schema.model_dump(mode="json")
-        elif compiler_ref in {"compiler:source-validation-cases:v2", "compiler:source-validation-cases:v3"}:
+        elif compiler_ref in {"compiler:source-validation-cases:v2", "compiler:source-validation-cases:v3",
+                              SourceValidationCaseProductionService.SCOPED_COMPILER_REF}:
             # Share observable inputs, not implementation-adequacy conclusions.
             vocabulary = schema.model_dump(mode="json", include={"schema_ref", "schema_hash",
                 "competency_contract_ref", "competency_contract_hash",
                 "graph_intent_brief_ref", "graph_intent_brief_hash", "fact_definitions"})
         else:
             raise ValueError("SOURCE_VALIDATION_COMPILER_UNSUPPORTED")
-        return dict(source_context=source, normative_schema=vocabulary)
+        request = dict(source_context=source, normative_schema=vocabulary)
+        if compiler_ref == SourceValidationCaseProductionService.SCOPED_COMPILER_REF:
+            if schema.source_scoped_eligibility_hash is None:
+                raise ValueError("SOURCE_VALIDATION_SCOPED_SCHEMA_REQUIRED")
+            request["scoped_validation_provider_view_version"] = 1
+        return request
 
     @staticmethod
     def _pin(receipt):
@@ -112,6 +119,8 @@ class SourceValidationCaseProductionService:
         if created_at.utcoffset() != timedelta(0):
             raise ValueError("validation case production requires UTC time")
         scope = dict(organization_id=organization_id, workspace_id=workspace_id)
+        schema, _ = NormativeSchemaProductionService.read_persisted(store=store, **scope, schema_pin=schema_pin)
+        compiler_ref = self.SCOPED_COMPILER_REF if schema.source_scoped_eligibility_hash else self.COMPILER_REF
         request_hash = "sha256:" + content_hash(dict(schema=schema_pin.model_dump(mode="json"),
             instructions=self.instructions, output_schema=self.output_schema,
             compiler_hash=self.compiler_hash, provider=self.provider, model=self.model))
@@ -120,12 +129,11 @@ class SourceValidationCaseProductionService:
         prior = store.get_operation_result(**operation, artifact_kind="source_validation_proposal_evidence")
         if prior is not None:
             return self.read_persisted(store=store, **scope, proposal_pin=prior)
-        schema, _ = NormativeSchemaProductionService.read_persisted(store=store, **scope, schema_pin=schema_pin)
         if schema.fact_definitions is None:
             raise ValueError("SOURCE_VALIDATION_FACT_DEFINITIONS_REQUIRED")
         source_receipt = store.get(**scope, artifact_ref=schema.proposal_evidence_ref,
             contract_type=NormativeSchemaProposalEvidenceV1)
-        input_text = canonical_json(self._request(json.loads(source_receipt.input_text), schema, self.COMPILER_REF))
+        input_text = canonical_json(self._request(json.loads(source_receipt.input_text), schema, compiler_ref))
         from contracts.ai_grounding import StructuredGenerationError
         rejected_text = None
         try:
@@ -144,7 +152,7 @@ class SourceValidationCaseProductionService:
         basis = dict(schema_version="source_validation_proposal_evidence.v1", **scope,
             instructions=self.instructions, input_text=input_text, provider_input_text=provider_input_text(input_text), output_schema=self.output_schema,
             output=output, provider=provider, model=model,
-            compiler_ref=self.COMPILER_REF, compiler_hash=self.compiler_hash,
+            compiler_ref=compiler_ref, compiler_hash=self.compiler_hash,
             created_at=created_at.isoformat().replace("+00:00", "Z"))
         if rejected_text is not None:
             basis['rejected_response_text'] = rejected_text
@@ -179,7 +187,8 @@ class SourceValidationCaseProductionService:
             if case.case_id in ids:
                 raise ValueError("SOURCE_VALIDATION_DUPLICATE_CASE")
             ids.add(case.case_id)
-            if receipt.compiler_ref == "compiler:source-validation-cases:v3" and (
+            if receipt.compiler_ref in {"compiler:source-validation-cases:v3",
+                    SourceValidationCaseProductionService.SCOPED_COMPILER_REF} and (
                 (case.case_kind == "positive" and case.expected_result != "MATCH")
                 or (case.case_kind == "hard_negative" and case.expected_result != "NO_MATCH")):
                 raise ValueError("SOURCE_VALIDATION_UNKNOWN_IS_NOT_CONTRAST")
@@ -229,7 +238,7 @@ class SourceValidationCaseProductionService:
         if receipt is None or receipt.evidence_hash != proposal_pin.artifact_hash:
             raise ValueError("SOURCE_VALIDATION_PROPOSAL_PIN_MISMATCH")
         request = json.loads(receipt.input_text)
-        if receipt.compiler_ref not in {"compiler:source-validation-cases:v1", "compiler:source-validation-cases:v2", "compiler:source-validation-cases:v3"}:
+        if receipt.compiler_ref not in {"compiler:source-validation-cases:v1", "compiler:source-validation-cases:v2", "compiler:source-validation-cases:v3", cls.SCOPED_COMPILER_REF}:
             raise ValueError("SOURCE_VALIDATION_COMPILER_UNSUPPORTED")
         retained_schema = request["normative_schema"]
         schema, _ = NormativeSchemaProductionService.read_persisted(store=store, **scope,
