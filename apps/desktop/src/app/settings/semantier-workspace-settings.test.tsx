@@ -137,6 +137,18 @@ it('keeps a signed project selectable when its materials request times out', asy
     }
   })
   render(<SemantierWorkspaceSettings connections={[]} projectsOnly />)
-  expect(await screen.findByRole('option', { name: projectRef })).toBeTruthy()
   expect((await screen.findByRole('alert')).textContent).toContain('Project materials unavailable')
+  const scrollIntoView = vi.fn()
+  const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView })
+  try {
+    fireEvent.keyDown(await screen.findByRole('combobox', { name: 'Project' }), { key: 'Enter' })
+    expect(await screen.findByRole('option', { name: projectRef })).toBeTruthy()
+  } finally {
+    if (original) {
+      Object.defineProperty(Element.prototype, 'scrollIntoView', original)
+    } else {
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+    }
+  }
 })
