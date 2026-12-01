@@ -769,8 +769,11 @@ def _commit_selection(package, facts: Facts, change, *, enabled: list[str], stam
     from hermes_cli.runtime_state import finish_publication, recover_publication
 
     try:
+        profile_ids = getattr(change, "profile_ids", None)
+        explicit_profiles = {"profile_ids": profile_ids} if profile_ids is not None else {}
         result = {} if current else (package.apply(enabled, explicit=explicit,
-                                                   skip_invalid_secondary=skip_invalid_secondary, **inputs) or {})
+                                                   skip_invalid_secondary=skip_invalid_secondary,
+                                                   **inputs, **explicit_profiles) or {})
         if not repair and package.expected_stamp(enabled, **inputs) != stamp:
             raise ValueError("Dependency inputs changed while preparing publication; retry.")
         if change is not None:

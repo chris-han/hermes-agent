@@ -166,7 +166,7 @@ def _is_member_candidate(plugin_dir: Path) -> bool:
 
 def enabled_plugin_entries(*, proposed_home=None, enabled=None, disabled=None,
                            installing: Path | None = None,
-                           skip_invalid_secondary: bool = False) -> list[tuple[Path, str, Path]]:
+                           skip_invalid_secondary: bool = False, profile_ids=None) -> list[tuple[Path, str, Path]]:
     """``(home plugins dir, selection key, plugin dir)`` for every selected plugin, in config order.
 
     The key is what the home's config names, so a caller can edit that home's selection.
@@ -175,7 +175,7 @@ def enabled_plugin_entries(*, proposed_home=None, enabled=None, disabled=None,
 
     selection = enabled_plugins_ordered(
         proposed_home=proposed_home, enabled=enabled, disabled=disabled, installing=installing,
-        skip_invalid_secondary=skip_invalid_secondary,
+        skip_invalid_secondary=skip_invalid_secondary, profile_ids=profile_ids,
     )
     entries = []
     for plugins_dir, names in selection.items():
@@ -193,10 +193,10 @@ def enabled_plugin_entries(*, proposed_home=None, enabled=None, disabled=None,
 
 
 def enabled_plugin_dirs(*, proposed_home=None, enabled=None, disabled=None,
-                        installing: Path | None = None, skip_invalid_secondary: bool = False) -> list[Path]:
+                        installing: Path | None = None, skip_invalid_secondary: bool = False, profile_ids=None) -> list[Path]:
     """Resolve the effective plugin selection without filtering dependency declarations."""
     entries = enabled_plugin_entries(proposed_home=proposed_home, enabled=enabled, disabled=disabled,
-                                     installing=installing, skip_invalid_secondary=skip_invalid_secondary)
+                                     installing=installing, skip_invalid_secondary=skip_invalid_secondary, profile_ids=profile_ids)
     return list(dict.fromkeys(plugin_dir for _plugins_dir, _name, plugin_dir in entries))
 
 

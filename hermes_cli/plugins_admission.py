@@ -1,6 +1,8 @@
 """Submit proposed plugin selections to the independent PM publisher."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -47,6 +49,19 @@ def candidate_member_dirs(
     )
 
 
+_managed_profiles = ContextVar("managed_plugin_profile_inventory", default=None)
+
+
+@contextmanager
+def managed_plugin_profile_inventory(home: Path, profile_ids: tuple[str, ...], parent_stamp: tuple[int, int, int, int]):
+    """Carry a trusted host owner's complete named-profile inventory into PM."""
+    token = _managed_profiles.set((home.resolve(), {"ids": list(profile_ids), "parent_stamp": list(parent_stamp)}))
+    try:
+        yield
+    finally:
+        _managed_profiles.reset(token)
+
+
 def admit_plugin_set_change(
     candidate_enabled: set,
     candidate_disabled: set,
@@ -67,8 +82,13 @@ def admit_plugin_set_change(
 
     home = Path(active_plugins_dir).parent if active_plugins_dir is not None else get_hermes_home()
     try:
+        inventory = _managed_profiles.get()
+        selected_home = home.resolve()
+        if inventory is not None and inventory[0] != selected_home:
+            raise ValueError("managed profile inventory belongs to another home")
         sync_venv(explicit=True, plugins=Selection({
-            "home": str(home.resolve()), "enabled": sorted(candidate_enabled),
+            **({"profile_ids": inventory[1]} if inventory is not None else {}),
+            "home": str(selected_home), "enabled": sorted(candidate_enabled),
             "disabled": sorted(candidate_disabled), "extra_dirs": [str(Path(d).resolve()) for d in extra_dirs],
             **({"expected_config": expected_config} if expected_config is not None else {}),
         }))

@@ -44,9 +44,9 @@ def candidate_members(extra_dirs=(), **selection):
     return members
 
 
-def selection_snapshot() -> dict[Path, bytes | None]:
+def selection_snapshot(*, profile_ids=None) -> dict[Path, bytes | None]:
     from pm.plugins_state import dependency_homes
-    return {home / "config.yaml": read_bytes_or_none(home / "config.yaml") for home in dependency_homes()}
+    return {home / "config.yaml": read_bytes_or_none(home / "config.yaml") for home in dependency_homes(profile_ids=profile_ids)}
 
 
 def validate_manifest(source: Path) -> dict:
@@ -63,7 +63,8 @@ class PluginSelection:
     def __init__(self, selection: dict):
         from hermes_yaml import roundtrip_yaml
 
-        self.configs = selection_snapshot()
+        self.profile_ids = selection.get("profile_ids")
+        self.configs = selection_snapshot(profile_ids=self.profile_ids)
         self.home = Path(selection["home"]).resolve()
         if not self.home.is_relative_to(dependency_home_root().resolve()):
             raise ValueError("config path is outside Hermes state")
@@ -88,10 +89,10 @@ class PluginSelection:
         yaml.dump(config, output)
         self.proposed = output.getvalue().encode("utf-8")
         self.members = candidate_members(selection.get("extra_dirs", ()), proposed_home=self.home,
-                                         enabled=selection["enabled"], disabled=selection["disabled"])
+                                         enabled=selection["enabled"], disabled=selection["disabled"], profile_ids=self.profile_ids)
 
     def publish(self, project: Path) -> None:
-        if selection_snapshot() != self.configs or read_bytes_or_none(self.path) != self.previous:
+        if selection_snapshot(profile_ids=self.profile_ids) != self.configs or read_bytes_or_none(self.path) != self.previous:
             raise ValueError("plugin configuration changed while preparing publication; retry")
         row = {"config": str(self.path),
                "previous": base64.b64encode(self.previous).decode() if self.previous is not None else None,

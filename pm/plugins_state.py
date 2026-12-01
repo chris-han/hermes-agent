@@ -8,6 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 import logging
+from stat import S_ISDIR
 
 LOG = logging.getLogger(__name__)
 
@@ -90,7 +91,14 @@ def _is_directory(path: Path) -> bool:
         raise ValueError(f"could not inspect plugin directory: {path}") from exc
 
 
-def dependency_homes() -> list[Path]:
+def profile_parent_stamp(root: Path) -> tuple[int, int, int, int]:
+    info = root.lstat()
+    if not S_ISDIR(info.st_mode):
+        raise ValueError("managed profile parent must be a real directory")
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
+
+
+def dependency_homes(*, profile_ids=None) -> list[Path]:
     """Every home whose selection feeds the shared venv: the default home plus each LIVE profile.
     Enumerates the complete union or refuses; a partial scan cannot remove members.
 
@@ -103,6 +111,26 @@ def dependency_homes() -> list[Path]:
 
     homes = [dependency_home_root()]
     root = _profiles_root()
+    if profile_ids is not None:
+        if not isinstance(profile_ids, dict) or set(profile_ids) != {"ids", "parent_stamp"}:
+            raise ValueError("invalid managed profile inventory")
+        expected = profile_ids["parent_stamp"]
+        profile_ids = profile_ids["ids"]
+        if not isinstance(expected, list) or len(expected) != 4 or any(type(value) is not int for value in expected):
+            raise ValueError("invalid managed profile parent stamp")
+        if tuple(expected) != profile_parent_stamp(root):
+            raise ValueError("managed profile directory changed")
+        if (not isinstance(profile_ids, list) or any(
+                not isinstance(name, str) or name == "default" or not PROFILE_ID_RE.fullmatch(name)
+                for name in profile_ids) or len(set(profile_ids)) != len(profile_ids)):
+            raise ValueError("invalid managed profile inventory")
+        profiles = [root / name for name in sorted(profile_ids)]
+        if any(profile.is_symlink() or not _is_directory(profile) or not named_profile_is_live(profile)
+               for profile in profiles):
+            raise ValueError(f"managed profile inventory changed at {root}")
+        if tuple(expected) != profile_parent_stamp(root):
+            raise ValueError("managed profile directory changed")
+        return homes + profiles
     try:
         profiles = sorted(root.iterdir(), key=str)
     except FileNotFoundError:
@@ -117,7 +145,7 @@ def dependency_homes() -> list[Path]:
 
 def enabled_plugins_ordered(*, proposed_home=None, enabled=None, disabled=None,
                             installing: Path | None = None,
-                            skip_invalid_secondary: bool = False) -> dict[Path, list[str]]:
+                            skip_invalid_secondary: bool = False, profile_ids=None) -> dict[Path, list[str]]:
     """plugins_dir → ordered enabled list, per home. Keyed by the
     PLUGINS DIR (where the member dirs live), not the home itself.
 
@@ -127,7 +155,7 @@ def enabled_plugins_ordered(*, proposed_home=None, enabled=None, disabled=None,
     the union. Admission refuses a conflicting candidate without changing
     the active environment or disabling an existing provider."""
     out: dict[Path, list[str]] = {}
-    homes = dependency_homes()
+    homes = dependency_homes(profile_ids=profile_ids)
     for home in homes:
         # ONE parse per home feeds both queries (enabled + provider).
         try:
