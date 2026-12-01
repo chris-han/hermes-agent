@@ -101,7 +101,7 @@ export function useStatusSnapshot(
       // reply that lands after a source/profile switch must not repaint the
       // shared atom the new run already answered.
       const [inferenceResult] = await Promise.allSettled([
-        evaluateRuntimeReadiness(requestGateway),
+        evaluateRuntimeReadiness(requestGateway, { shouldContinue: () => !cancelled }),
         refreshFreeTierStatus(requestGateway, () => !cancelled)
       ])
 

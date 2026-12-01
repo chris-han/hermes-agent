@@ -138,4 +138,32 @@ describe('fresh Semantier product account readiness', () => {
     expect(result.modelService?.state).toBe('setup')
     expect(calls).toEqual(['setup.status', 'setup.runtime_check', 'billing.state'])
   })
+
+  it('does not carry a stale Cloud result into Billing after the active Gateway switches to Local', async () => {
+    let activeGateway: 'cloud' | 'local' = 'cloud'
+    let resolveCloudRuntime!: (value: unknown) => void
+    const cloudRuntime = new Promise(resolve => { resolveCloudRuntime = resolve })
+    const billingRoutes: string[] = []
+
+    const request = async <T = unknown>(method: string) => {
+      if (method === 'setup.status') { return { provider_configured: true } as T }
+
+      if (method === 'setup.runtime_check') { return cloudRuntime as T }
+
+      if (method === 'billing.state') {
+        billingRoutes.push(activeGateway)
+
+        return { ok: false, backend: 'semantier', schema_version: 'semantier.billing.v1', error: 'network_unavailable' } as T
+      }
+
+      throw new Error(`Unexpected request: ${method}`)
+    }
+
+    const readiness = evaluateRuntimeReadiness(request, { shouldContinue: () => activeGateway === 'cloud' })
+    activeGateway = 'local'
+    resolveCloudRuntime({ ok: false, provider: 'semantier-cloud', source: 'semantier-cloud', error: 'Cloud unreachable' })
+    await readiness
+
+    expect(billingRoutes).toEqual([])
+  })
 })

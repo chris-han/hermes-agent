@@ -44,6 +44,9 @@ export interface RuntimeReadinessSignals {
 export interface RuntimeReadinessOptions {
   defaultReason?: string
   requestedProvider?: string
+  /** A scope may change while runtime_check is pending; do not continue into
+   * Cloud-only readiness work for a result that no longer belongs to it. */
+  shouldContinue?: () => boolean
   unknownReady?: boolean
 }
 
@@ -213,7 +216,7 @@ export async function evaluateRuntimeReadiness(
   const signals = await fetchRuntimeReadinessSignals(requestGateway, options.requestedProvider)
   const result = interpretRuntimeReadiness(signals, options)
 
-  if (signals.runtime?.source !== 'semantier-cloud') { return result }
+  if (signals.runtime?.source !== 'semantier-cloud' || options.shouldContinue?.() === false) { return result }
 
   // Only the selected Cloud route reads Cloud account readiness. BYOK/local
   // routes never enumerate other provider accounts or perform inference probes.
