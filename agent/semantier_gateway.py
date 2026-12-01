@@ -428,6 +428,11 @@ def configure_cloud_request(kwargs, *, base_url, settings=None, expected_revisio
         return kwargs
     options = {'settings':settings} if settings is not None else {}
     profile = cloud_model_profile(kwargs.get('model'),**options)
+    return configure_cloud_model_request(kwargs, profile=profile, expected_revision=expected_revision)
+
+
+def configure_cloud_model_request(kwargs, *, profile, expected_revision=None):
+    """Compile the wire request against a model profile resolved by the caller's owner."""
     if expected_revision and profile['revision'] != expected_revision:
         raise ValueError('Cloud selection changed; refresh and start a new chat.')
     context, output = profile.get('context_window'), profile.get('max_output_tokens')
