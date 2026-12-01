@@ -409,6 +409,15 @@ def cloud_model_profile(model, *, refresh=False, settings=None):
     row = (snapshot.model_profiles or {}).get(model)
     rows = [deepcopy(row)] if isinstance(row, dict) else []
     if len(rows) != 1:
+        if snapshot.state == 'error' and snapshot.status in {
+            'cloud_catalog_timeout', 'cloud_metadata_timeout', 'cloud_metadata_unavailable',
+            'cloud_request_timeout', 'cloud_dns_failed', 'cloud_network_unavailable', 'cloud_server_error',
+        }:
+            from hermes_cli.cloud_device_client import CloudConnectionError
+            raise CloudConnectionError(
+                snapshot.status, 'Semantier Cloud model metadata is temporarily unavailable.',
+                503, retryable=True,
+            )
         raise ValueError('Selected Semantier Model Provider model is unavailable; refresh models.')
     return resolve_cloud_profile(rows[0])
 
