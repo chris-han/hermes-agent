@@ -5,7 +5,7 @@ import { BrowserWindow, ipcMain, session } from 'electron'
 import type {ManagedDeviceEnrollment} from './managed-device-enrollment'
 import type {PersonalCapabilitySync,PersonalPin,PersonalSnapshot} from './personal-capability-sync'
 import type { TutorProgress } from './semantier-workspace-client'
-import { assertWorkspaceScope, createSemantierWorkspaceClient, type ManagedDeviceInventory, type ManagedDevicePermission, type PersistentFollowup, requireNativeCompletion, requireWorkspaceCompletion, type WingmanCapability, WORKSPACE_USER_STOP_ERROR, workspaceDesktopRead, type WorkspaceHistory, type WorkspaceIdentity, type WorkspaceMainContext, type WorkspaceNativeCancellation, type WorkspaceNativeSnapshot, type WorkspaceNativeSubmission, type WorkspaceScope, workspaceSidebarSessions, type WorkspaceWingmanProfile } from './semantier-workspace-client'
+import { assertWorkspaceScope, createSemantierWorkspaceClient, type ManagedDeviceInventory, type ManagedDevicePermission, type PersistentFollowup, requireNativeCompletion, requireWorkspaceCompletion, type WingmanCapability, WORKSPACE_USER_STOP_ERROR, workspaceDesktopRead, type WorkspaceHistory, type WorkspaceIdentity, type WorkspaceMainContext, type WorkspaceNativeCancellation, type WorkspaceNativeSnapshot, type WorkspaceNativeSubmission, type WorkspaceScope, workspaceSidebarSessions, type WorkspaceWeixinApproval, type WorkspaceWeixinAssignment, type WorkspaceWeixinWork, type WorkspaceWingmanProfile } from './semantier-workspace-client'
 import type { WorkspaceProject, WorkspaceProjectCommit, WorkspaceProjectContinuation, WorkspaceProjectHead, WorkspaceProjectMaterials, WorkspaceProjectPin } from './semantier-workspace-client'
 
 export { assertWorkspaceScope } from './semantier-workspace-client'
@@ -36,14 +36,20 @@ export interface DesktopWorkspaceApi {
   passwordLogin: (origin: string, login: string, password: string) => Promise<WorkspaceIdentity>
   saveAccount: (origin: string, scope: WorkspaceScope, displayName: string) => Promise<WorkspaceIdentity>
   openWorkspace: (origin: string, scope: WorkspaceScope) => Promise<string>
-  startWeixin: (origin: string) => Promise<{ state: string; scanData: string }>
-  weixinStatus: (origin: string, state: string) => Promise<{ status: string; resolution?: string }>
+  startWeixin: (origin: string, provider?: 'weixin' | 'weixin_pc', purpose?: 'login' | 'link') => Promise<{ state: string; status: string; scanData: string }>
+  weixinStatus: (origin: string, state: string) => Promise<{ status: string; resolution?: string; qrImage?: string }>
   resolveWeixin: (origin: string, resolution: string, action: 'switch_existing' | 'create_new_and_rebind') => Promise<WorkspaceIdentity>
   onIdentityChanged: (callback: (origin: string) => void) => () => void
   wingmanCapability: (origin: string, scope: WorkspaceScope, enabled?: boolean) => Promise<WingmanCapability>
   persistentFollowups: (origin: string, scope: WorkspaceScope) => Promise<{ items: PersistentFollowup[] }>
   persistentReminder: (origin: string, scope: WorkspaceScope, workId: string) => Promise<string | null>
   ensureWingmanChat: (origin: string, scope: WorkspaceScope) => Promise<WorkspaceWingmanProfile>
+  createWeixinWork: (origin: string, scope: WorkspaceScope, conversationId: string, turnId: string, title: string, text: string, assignment?: WorkspaceWeixinAssignment) => Promise<WorkspaceWeixinWork>
+  weixinWork: (origin: string, scope: WorkspaceScope, conversationId: string, turnId: string) => Promise<WorkspaceWeixinWork>
+  updateWeixinWork: (origin: string, scope: WorkspaceScope, conversationId: string, turnId: string, action: 'resume' | 'cancel') => Promise<WorkspaceWeixinWork>
+  approveWeixin: (origin: string, scope: WorkspaceScope, conversationId: string, turnId: string,
+    proposal: WorkspaceWeixinApproval) => Promise<void>
+  weixinWorkQr: (origin: string, scope: WorkspaceScope, conversationId: string, turnId: string) => Promise<string | null>
   createSession: (origin: string, scope: WorkspaceScope, label: string, requestIdentity: string) => Promise<WorkspaceHistory>
   sessions: (origin: string, scope: WorkspaceScope) => Promise<{ sessions: Array<{ key: string; title?: string }> }>
   history: (origin: string, scope: WorkspaceScope, sessionId: string, afterId?: string) => Promise<WorkspaceHistory>
@@ -344,17 +350,25 @@ return personal}
 
     return signedIdentity(target)
   })
-  ipcMain.handle('hermes:workspace:start-weixin', async (_event, origin: string) => {
+  ipcMain.handle('hermes:workspace:start-weixin', async (_event, origin: string,
+    provider: 'weixin' | 'weixin_pc' = 'weixin', purpose: 'login' | 'link' = 'login') => {
+    if ((provider !== 'weixin' && provider !== 'weixin_pc') ||
+      (purpose !== 'login' && purpose !== 'link')) {
+      throw new Error('Unsupported Weixin QR action')
+    }
     const target = workspace(origin)
-    await beforeAccountChange?.(target.origin)
+    if (purpose === 'login') {await beforeAccountChange?.(target.origin)}
 
-    return target.client.startWeixin()
+    const result = await target.client.startWeixin(provider, purpose)
+    if (result.status === 'linked') {await signedIdentity(target)}
+
+    return result
   })
   ipcMain.handle('hermes:workspace:weixin-status', async (_event, origin: string, state: string) => {
     const target = workspace(origin)
     const status = await target.client.weixinStatus(state)
 
-    if (status.status === 'confirmed') {await signedIdentity(target)}
+    if (status.status === 'confirmed' || status.status === 'linked') {await signedIdentity(target)}
 
     return status
   })
@@ -455,6 +469,50 @@ return personal}
     const { client } = workspace(origin)
     assertWorkspaceScope(await client.identity(), scope)
     const result = await client.ensureWingmanChat()
+    assertWorkspaceScope(await client.identity(), scope)
+
+    return result
+  })
+  ipcMain.handle('hermes:workspace:create-weixin-work', async (_event, origin: string, scope: WorkspaceScope,
+    conversationId: string, turnId: string, title: string, text: string, assignment?: WorkspaceWeixinAssignment) => {
+    const { client } = workspace(origin)
+    assertWorkspaceScope(await client.identity(), scope)
+    const result = await client.createWeixinWork(scope, conversationId, turnId, title, text, assignment)
+    assertWorkspaceScope(await client.identity(), scope)
+
+    return result
+  })
+  ipcMain.handle('hermes:workspace:weixin-work', async (_event, origin: string, scope: WorkspaceScope,
+    conversationId: string, turnId: string) => {
+    const { client } = workspace(origin)
+    assertWorkspaceScope(await client.identity(), scope)
+    const result = await client.weixinWork(scope, conversationId, turnId)
+    assertWorkspaceScope(await client.identity(), scope)
+
+    return result
+  })
+  ipcMain.handle('hermes:workspace:update-weixin-work', async (_event, origin: string, scope: WorkspaceScope,
+    conversationId: string, turnId: string, action: 'resume' | 'cancel') => {
+    const { client } = workspace(origin)
+    assertWorkspaceScope(await client.identity(), scope)
+    const result = await client.updateWeixinWork(scope, conversationId, turnId, action)
+    assertWorkspaceScope(await client.identity(), scope)
+
+    return result
+  })
+  ipcMain.handle('hermes:workspace:approve-weixin', async (_event, origin: string, scope: WorkspaceScope,
+    conversationId: string, turnId: string, proposal: WorkspaceWeixinApproval) => {
+    const {client} = workspace(origin)
+
+    assertWorkspaceScope(await client.identity(), scope)
+    await client.approveWeixin(scope, conversationId, turnId, proposal)
+    assertWorkspaceScope(await client.identity(), scope)
+  })
+  ipcMain.handle('hermes:workspace:weixin-work-qr', async (_event, origin: string, scope: WorkspaceScope,
+    conversationId: string, turnId: string) => {
+    const { client } = workspace(origin)
+    assertWorkspaceScope(await client.identity(), scope)
+    const result = await client.weixinWorkQr(scope, conversationId, turnId)
     assertWorkspaceScope(await client.identity(), scope)
 
     return result

@@ -63,7 +63,7 @@ _inflight_lock = threading.Lock()
 _inflight: dict[str, Future[ProviderSnapshot]] = {}
 _cloud_rows: dict[str, dict] = {}
 _cloud_generation = 0
-_cloud_failures: dict[str, float] = {}
+_cloud_failures: dict[str, tuple[float, str | None]] = {}
 
 
 def clear_cloud_snapshots():
@@ -187,9 +187,10 @@ def read_provider_snapshot(*, provider: str, base_url: str, api_key: str | None,
         return ProviderSnapshot(previous, "stale" if previous is not None else "error", key,
                                 previous_row.get("fetched_at") if previous_row else None, status, model_profiles=previous_profiles)
     with _inflight_lock:
-        if adapter == 'cloud' and not refresh and _cloud_failures.get(key, 0) > monotonic():
+        backoff_until, failure_status = _cloud_failures.get(key, (0, None)) if adapter == 'cloud' else (0, None)
+        if not refresh and backoff_until > monotonic():
             return ProviderSnapshot(previous, 'stale' if previous is not None else 'error', key,
-                                    model_profiles=previous_profiles, status='cloud_refresh_backoff')
+                                    model_profiles=previous_profiles, status=failure_status)
         if refresh_if_missing and not refresh:
             latest = cached()
             if latest is not None:
@@ -317,7 +318,7 @@ def read_provider_snapshot(*, provider: str, base_url: str, api_key: str | None,
         if adapter == 'cloud' and generation != _cloud_generation:
             snapshot = ProviderSnapshot(None, 'error', key, status='cloud_scope_changed')
         if adapter == 'cloud' and generation == _cloud_generation and snapshot.state in {'error', 'stale'}:
-            _cloud_failures[key] = monotonic() + 5
+            _cloud_failures[key] = (monotonic() + 5, snapshot.status)
         future.set_result(snapshot)
         return snapshot
     finally:

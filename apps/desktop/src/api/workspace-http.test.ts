@@ -480,3 +480,34 @@ it('reads Billing state through the selected signed Workspace route', async () =
     forgetWorkspaceReadScope('local-docker')
   }
 })
+
+it('assigns explicit WeChat work from Main through the server-owned Wingman binding', async () => {
+  const canonical_session = {id: 'wingman-root', resolved_id: 'wingman-active'}
+  const ensureWingmanChat = vi.fn().mockResolvedValue({profile: {canonical_session}})
+
+  const bindNativeContext = vi.fn().mockResolvedValue({
+    user_id: scope.userId, workspace_id: scope.workspaceId, organization_id: scope.organizationId,
+    binding_id: 'bound', original_conversation: {session_key: 'main'},
+  })
+
+  const createWeixinWork = vi.fn().mockResolvedValue({workId: 'managed'})
+  const ordinary = vi.fn()
+
+  Object.defineProperty(window, 'hermesDesktop', {configurable: true, value: {workspace: {
+    identity: vi.fn().mockResolvedValue(identity), nativeContext: vi.fn(), ensureWingmanChat,
+    bindNativeContext, createWeixinWork, send: ordinary, sendNative: ordinary,
+  }}})
+  const gateway = new HermesGateway()
+
+  try {
+    await gateway.connectWorkspace('https://cloud.example', scope)
+    await expect(gateway.request('weixin.work.create', {session_id: 'main', conversation_id: 'conversation',
+      turn_id: 'turn', text: 'Check WeChat'})).resolves.toEqual({workId: 'managed'})
+    expect(bindNativeContext).toHaveBeenCalledWith('https://cloud.example', scope, 'wingman-active', 'main')
+    expect(createWeixinWork).toHaveBeenCalledWith('https://cloud.example', scope, 'conversation', 'turn',
+      'WeChat task', 'Check WeChat', {sessionId: 'wingman-active', bindingId: 'bound'})
+    expect(ordinary).not.toHaveBeenCalled()
+  } finally {
+    gateway.close()
+  }
+})

@@ -11,7 +11,7 @@ import { map, type MapStore } from 'nanostores'
 
 import type { HermesApiRequest } from '@/global'
 
-import { assertWorkspaceScope, WORKSPACE_USER_STOP_ERROR, type WorkspaceMainContext, workspaceTranscript } from '../../electron/semantier-workspace-client'
+import { assertWorkspaceScope, WORKSPACE_USER_STOP_ERROR, type WorkspaceMainContext, workspaceTranscript, type WorkspaceWeixinApproval } from '../../electron/semantier-workspace-client'
 import type { WorkspaceScope } from '../../electron/semantier-workspace-ipc'
 
 import { CANONICAL_GATEWAY_PROTOCOL, CanonicalDesktopProtocol, canonicalProfile, canonicalSessionKey, recordCanonicalOwner, splitRewindSubmit } from './canonical-protocol'
@@ -285,6 +285,71 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     const pendingKey = JSON.stringify([new URL(connection.origin).origin, connection.scope.userId,
       connection.scope.workspaceId, connection.scope.organizationId, sessionId])
+
+    if (method === 'weixin.work.create' || method === 'weixin.work.read' || method === 'weixin.work.qr' || method === 'weixin.work.resume' || method === 'weixin.work.cancel' || method === 'weixin.work.approve') {
+      const conversationId = String(params.conversation_id || '')
+      const turnId = String(params.turn_id || '')
+
+      if (method === 'weixin.work.create') {
+        if (!bridge.nativeContext || !bridge.createWeixinWork || !sessionId) {
+          throw new Error('WeChat task assignment requires the current Cloud Wingman conversation.')
+        }
+
+        let wingmanSessionId = sessionId
+        let context: WorkspaceMainContext | null
+
+        if ((params.profile || connection.profile || 'default') === 'default') {
+          const wingman = await bridge.ensureWingmanChat(connection.origin, connection.scope)
+          this.requireConnectionGeneration(generation)
+          signal?.throwIfAborted()
+          const canonical = wingman.profile.canonical_session
+
+          if (!canonical?.id) { throw new Error('The canonical Wingman conversation is unavailable.') }
+          wingmanSessionId = canonical.resolved_id || canonical.id
+          context = await bridge.bindNativeContext(connection.origin, connection.scope, wingmanSessionId, sessionId)
+        } else {
+          context = await bridge.nativeContext(connection.origin, connection.scope, sessionId)
+        }
+
+        this.requireConnectionGeneration(generation)
+        signal?.throwIfAborted()
+
+        if (!context) { throw new Error('Open Wingman from the original Main conversation first.') }
+        this.rememberWorkspaceOriginal(wingmanSessionId, context)
+
+        const result = await bridge.createWeixinWork(connection.origin, connection.scope, conversationId, turnId,
+          'WeChat task', String(params.text || ''), {sessionId: wingmanSessionId, bindingId: context.binding_id})
+
+        this.requireConnectionGeneration(generation)
+
+        return result as T
+      }
+
+      if (method === 'weixin.work.resume' || method === 'weixin.work.cancel') {
+        const action = method === 'weixin.work.resume' ? 'resume' : 'cancel'
+        const result = await bridge.updateWeixinWork(connection.origin, connection.scope, conversationId, turnId, action)
+
+        this.requireConnectionGeneration(generation)
+
+        return result as T
+      }
+
+      if (method === 'weixin.work.approve') {
+        await bridge.approveWeixin(connection.origin, connection.scope, conversationId, turnId,
+          params.proposal as WorkspaceWeixinApproval)
+        this.requireConnectionGeneration(generation)
+
+        return undefined as T
+      }
+
+      const result = method === 'weixin.work.read'
+        ? await bridge.weixinWork(connection.origin, connection.scope, conversationId, turnId)
+        : await bridge.weixinWorkQr(connection.origin, connection.scope, conversationId, turnId)
+
+      this.requireConnectionGeneration(generation)
+
+      return result as T
+    }
 
     if (method === 'billing.state') {
       const schema = params.schema_version

@@ -308,3 +308,97 @@ it('reads persisted managed model selection from the signed catalog when the Wor
   })
   await expect(workspaceDesktopRead(client, '/api/config', 'default')).resolves.toEqual({ agent: { reasoning_effort: 'medium' } })
 })
+
+it('retains scoped WeChat work identity and reads its owner QR', async () => {
+  const scope = {userId: 'user', workspaceId: 'workspace', organizationId: 'org'}
+
+  const turn = {id: 'turn', work_id: 'managed-work', connector: 'weixin_pc',
+    state: 'running', weixin_login: 'pending'}
+
+  const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1])
+
+  const transport = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({id: 'conversation'}))
+    .mockResolvedValueOnce(Response.json({id: 'conversation', turns: [turn]}))
+    .mockResolvedValueOnce(new Response(null, {status: 204}))
+    .mockResolvedValueOnce(new Response(png, {headers: {'Content-Type': 'image/png'}}))
+    .mockResolvedValueOnce(Response.json({id: 'foreign', turns: [turn]}))
+
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+  await expect(client.createWeixinWork(scope, 'conversation', 'turn', 'WeChat task', 'Check WeChat',
+    {sessionId: 'native-session', bindingId: 'bound'}))
+    .resolves.toEqual({conversationId: 'conversation', turnId: 'turn', workId: 'managed-work',
+      state: 'running', awaitingScan: true})
+  expect(JSON.parse(String(transport.mock.calls[1][1]?.body))).toEqual({
+    request_id: 'turn', content: 'Check WeChat', connector: 'weixin_pc',
+    native_wingman: {session_id: 'native-session', binding_id: 'bound'},
+  })
+  expect(transport.mock.calls[1][1]?.headers).toMatchObject({
+    'X-Semantier-Workspace-Id': 'workspace', 'X-Semantier-CSRF': '1',
+  })
+  await expect(client.weixinWorkQr(scope, 'conversation', 'turn')).resolves.toBeNull()
+  await expect(client.weixinWorkQr(scope, 'conversation', 'turn')).resolves.toMatch(/^data:image\/png;base64,/)
+  expect(transport.mock.calls[3][0]).toBe('https://cloud.example/api/conversations/conversation/turns/turn/weixin-qr')
+  await expect(client.weixinWork(scope, 'conversation', 'turn')).rejects.toThrow('unavailable')
+  await expect(client.weixinWorkQr(scope, 'conversation', '../other')).rejects.toThrow('Invalid')
+  expect(transport).toHaveBeenCalledTimes(5)
+})
+
+it('posts only the exact retained WeChat proposal for approval', async () => {
+  const scope = {userId: 'user', workspaceId: 'workspace', organizationId: 'org'}
+  const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json({state: 'approved'}))
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+  const draft = {round: 1, peer_name: 'Fixture peer', text: 'Exact proposal'}
+
+  await client.approveWeixin(scope, 'conversation', 'turn', {kind: 'text', ...draft})
+  expect(transport).toHaveBeenCalledTimes(1)
+  const [url, options] = transport.mock.calls[0]
+
+  expect(url).toBe('https://cloud.example/api/conversations/conversation/turns/turn/weixin-text-approval')
+  expect(JSON.parse(String(options?.body))).toEqual(draft)
+  expect(options?.headers).toMatchObject({'X-Semantier-CSRF': '1', 'X-Semantier-Workspace-Id': 'workspace'})
+})
+
+it('waits for the Workspace proxy to read a retained Weixin task', async () => {
+  const timeout = vi.spyOn(AbortSignal, 'timeout')
+
+  const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+    id: 'conversation',
+    turns: [{ id: 'turn', work_id: 'work', connector: 'weixin_pc', state: 'uncertain' }],
+  }))
+
+  const scope = {userId: 'user', workspaceId: 'workspace', organizationId: 'org'}
+
+  try {
+    const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+    await expect(client.weixinWork(scope, 'conversation', 'turn')).resolves.toMatchObject({ workId: 'work' })
+    expect(timeout).toHaveBeenCalledWith(70_000)
+  } finally {
+    timeout.mockRestore()
+  }
+})
+
+it('posts the retained FileX path and digest to the file approval route', async () => {
+  const scope = {userId: 'user', workspaceId: 'workspace', organizationId: 'org'}
+  const draft = {round: 1, peer_name: 'Fixture peer', path: 'published/agenda.docx', sha256: 'a'.repeat(64)}
+
+  const transport = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({id: 'conversation', turns: [{id: 'turn', work_id: 'work',
+      connector: 'weixin_pc', state: 'waiting_for_owner', weixin_file_drafts: [{...draft, approved: false}]}]}))
+    .mockResolvedValueOnce(Response.json({state: 'approved'}))
+
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+
+  await expect(client.weixinWork(scope, 'conversation', 'turn')).resolves.toMatchObject({
+    drafts: [{kind: 'file', ...draft, approved: false}],
+  })
+
+  await expect(client.approveWeixin(scope, 'conversation', 'turn',
+    {kind: 'file', ...draft, path: '../agenda.docx'})).rejects.toThrow('exact WeChat proposal')
+  await client.approveWeixin(scope, 'conversation', 'turn', {kind: 'file', ...draft})
+  expect(transport).toHaveBeenCalledTimes(2)
+  const [url, options] = transport.mock.calls[1]
+
+  expect(url).toBe('https://cloud.example/api/conversations/conversation/turns/turn/weixin-file-approval')
+  expect(JSON.parse(String(options?.body))).toEqual(draft)
+})
