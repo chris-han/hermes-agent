@@ -207,3 +207,18 @@ async def test_request_owned_gateway_does_not_bypass_its_execution_hook(monkeypa
 
     with pytest.raises(RuntimeStoreError, match="unsupported_execution_policy"):
         await execute_admission(authority, SessionRef("profile", "chat"), {})
+
+
+def test_request_owned_gateway_does_not_park_its_own_in_process_admission():
+    from types import SimpleNamespace
+    from gateway.session_authority import SessionAuthority
+
+    runner = SimpleNamespace(
+        _require_in_process_admission=True,
+        _is_session_running=lambda route: True,
+        _hm_evict_idle_stale_agent=lambda route: None,
+        _hm_evict_reaped_agent=lambda route: None,
+    )
+    authority = SimpleNamespace(runner=runner, _classic_evict_at={})
+
+    assert SessionAuthority._classic_turn_holds(authority, "local/default") is False

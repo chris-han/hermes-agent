@@ -673,6 +673,11 @@ class SessionAuthority:
         its own previous turn released the slot before this claim). Leaked and reaped slots are
         evicted first, so they never block the FIFO; the reaped check reads state.db at most 1/s."""
         runner = self.runner
+        # A request-owned authority is constructed with exclusive profile ownership and exists
+        # only to execute its admitted turn in this process.  Its restored agent is the executor
+        # for this FIFO, not an ambient classic turn that can legitimately hold the route.
+        if getattr(runner, "_require_in_process_admission", False) is True:
+            return False
         running = getattr(runner, '_is_session_running', None)
         if running is None or not running(route):
             return False
