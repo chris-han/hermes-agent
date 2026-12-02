@@ -40,6 +40,10 @@ export function useStatusSnapshot(
     // lifetime is exactly this run's — the same run that clears the status on
     // entry — so the two can never disagree.
     let readinessAnswered = false
+    // Focus and visibility commonly fire together. Keep the ambient status
+    // round single-flight so one return-to-app seam cannot multiply readiness
+    // RPCs or let older answers race a newer route's presentation.
+    let refreshInFlight = false
 
     const publishInferenceStatus = (next: RuntimeReadinessResult | null): void => {
       readinessAnswered = next !== null
@@ -123,11 +127,17 @@ export function useStatusSnapshot(
     }
 
     const refresh = async ({ readiness, force = false }: { readiness: boolean; force?: boolean }) => {
+      if (refreshInFlight) {
+        return
+      }
+
       if (!force && !isViewed()) {
         scheduleRefresh()
 
         return
       }
+
+      refreshInFlight = true
 
       try {
         // Wait for every leg before scheduling the next refresh. setInterval
@@ -162,6 +172,7 @@ export function useStatusSnapshot(
           }
         }
       } finally {
+        refreshInFlight = false
         scheduleRefresh()
       }
     }

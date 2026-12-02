@@ -2506,6 +2506,64 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     expect($gatewayState.get()).toBe('open')
   })
 
+  it('wake probe: focus and visibility recovery signals share one in-flight primary probe', async () => {
+    render(<Harness />)
+    await flushAsync()
+    expect($gatewayState.get()).toBe('open')
+    const socketCountBefore = FakeWebSocket.instances.length
+
+    FakeWebSocket.pingMode = 'silent'
+
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+      globalThis.document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_100)
+    })
+    await advanceBackoff()
+
+    // Both return-to-app signals describe one recovery seam. They must not
+    // create two timeout callbacks that successively retire the same route.
+    expect(FakeWebSocket.instances.length).toBe(socketCountBefore + 1)
+    expect($gatewayState.get()).toBe('open')
+  })
+
+  it('wake probe: a failed probe from the previous route cannot close the applied route', async () => {
+    const desktop = fakeDesktop()
+
+    const local = {
+      ...primaryConn,
+      baseUrl: 'http://127.0.0.1:9000',
+      connectionId: 'local',
+      mode: 'local' as const,
+      wsUrl: 'ws://127.0.0.1:9000/api/ws?token=local'
+    }
+
+    desktop.getConnection.mockResolvedValueOnce(remotePrimaryConn).mockResolvedValue(local)
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+
+    render(<Harness />)
+    await flushAsync()
+    const cloudSocket = FakeWebSocket.instances.at(-1)!
+    FakeWebSocket.pingMode = 'silent'
+
+    act(() => window.dispatchEvent(new Event('focus')))
+    act(() => connectionApplied?.())
+    await flushAsync()
+
+    const localSocket = FakeWebSocket.instances.at(-1)!
+    expect(localSocket).not.toBe(cloudSocket)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_100)
+    })
+
+    // The Cloud probe owns neither the Local route nor its socket.
+    expect(localSocket.readyState).toBe(FakeWebSocket.OPEN)
+    expect($gatewayState.get()).toBe('open')
+  })
+
   it('wake probe: a pre-ping backend (-32601) is healthy, not reconnected', async () => {
     render(<Harness />)
     await flushAsync()

@@ -350,6 +350,10 @@ export function useGatewayBoot({
     // socket while turns are in flight. Reset on any successful probe or a
     // clean socket open.
     let livenessProbeFailures = 0
+    // Focus, visibility, online and power-resume commonly arrive as one burst.
+    // They all describe the same recovery seam, so only one primary ping may
+    // own the close/reconnect decision at a time.
+    let livenessProbeInFlight = false
     // Bounded re-probe scheduled instead of an immediate teardown when a
     // probe times out mid-turn (see gateway-liveness-policy.ts).
     let livenessReprobeTimer: ReturnType<typeof setTimeout> | null = null
@@ -664,6 +668,13 @@ export function useGatewayBoot({
         return
       }
 
+      if (livenessProbeInFlight) {
+        return
+      }
+
+      livenessProbeInFlight = true
+      const probeRouteRevision = primaryRouteRevision
+
       // The socket reports open, but sleep/wake (or a silent network drop)
       // can leave a half-open TCP connection: no close event fires, so
       // connectionState stays 'open' while every RPC hangs until its per-call
@@ -682,8 +693,25 @@ export function useGatewayBoot({
       // only an exhausted streak (or no in-flight work) closes.
       try {
         await gateway.request('ping', {}, LIVENESS_PROBE_TIMEOUT_MS)
+
+        if (cancelled || probeRouteRevision !== primaryRouteRevision || $gatewaySwitching.get()) {
+          return
+        }
+
         livenessProbeFailures = 0
       } catch (probeErr) {
+        // The Gateway client object is reused across route applies. A ping
+        // started on Cloud can therefore reject after Local has already been
+        // connected; that old callback must never close the new route.
+        if (
+          cancelled ||
+          probeRouteRevision !== primaryRouteRevision ||
+          $gatewaySwitching.get() ||
+          !gatewayOpen()
+        ) {
+          return
+        }
+
         // A version-skewed backend that predates the ping method answers
         // -32601 (method not found) — a HEALTHY response, not a dead socket.
         // Force-closing on it would spin the reconnect loop forever. Every
@@ -711,6 +739,8 @@ export function useGatewayBoot({
         livenessProbeFailures = 0
         ownCloseReason = 'timeout'
         gateway.close()
+      } finally {
+        livenessProbeInFlight = false
       }
     }
 

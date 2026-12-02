@@ -160,6 +160,36 @@ describe('useStatusSnapshot', () => {
     expect(requestGateway).toHaveBeenCalledTimes(3)
   })
 
+  it('coalesces focus and visibility while a status refresh is already in flight', async () => {
+    const status = deferred<{ version: string }>()
+
+    vi.mocked(getStatus).mockImplementation(() => status.promise as never)
+    const requestGateway = vi.fn(
+      async (method: string) =>
+        (method === 'setup.runtime_check' ? { ok: true } : { provider_configured: true }) as never
+    ) as unknown as GatewayRequester
+
+    renderHook(() => useStatusSnapshot('open', requestGateway))
+    await flushAsync()
+    expect(getStatus).toHaveBeenCalledOnce()
+
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await flushAsync()
+
+    // One return-to-app seam must not multiply the same backend probes while
+    // the initial round is still awaiting its status leg.
+    expect(getStatus).toHaveBeenCalledOnce()
+    expect(requestGateway).toHaveBeenCalledTimes(3)
+
+    await act(async () => {
+      status.resolve({ version: '1.0.0' })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+  })
+
   it('keeps the last authoritative readiness through a transient RPC failure', async () => {
     let refresh = 0
 
