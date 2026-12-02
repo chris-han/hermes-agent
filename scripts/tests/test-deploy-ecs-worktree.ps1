@@ -71,7 +71,10 @@ try {
   $script:busyPath=$BuildCache
   function Get-CimInstance {param($ClassName) return @([pscustomobject]@{ProcessId=123456;ParentProcessId=0;CreationDate=[datetime]::UtcNow;ExecutablePath='';Name='fixture';CommandLine=$script:busyPath})}
   try {Assert-StageInactive $script:sourceOwner}
-  finally {. $savedGetCim}
+  finally {
+    Remove-Item Function:Get-CimInstance
+    if($savedGetCim){Set-Item Function:Get-CimInstance $savedGetCim}
+  }
   Write-Output 'SHARED_CACHE_PROCESS_IGNORED: PASS'
   $prepared=Join-Path $Output 'desktop-job/prepared.json'
   $null=[IO.Directory]::CreateDirectory((Split-Path -Parent $prepared))
