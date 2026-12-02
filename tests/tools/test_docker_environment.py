@@ -452,6 +452,30 @@ def test_snap_compat_drops_only_init_and_no_new_privileges(monkeypatch):
     assert strip(default) == strip(compat)
 
 
+def test_ephemeral_container_preserves_image_root_files(monkeypatch):
+    """An ephemeral task image may carry its benchmark inputs under /root.
+
+    Mounting a fresh tmpfs over /root hides those immutable image files before
+    the agent can read them.  The container layer is already disposable, so
+    leave /root visible while retaining the separate /home and /workspace
+    tmpfs mounts.
+    """
+    monkeypatch.setattr(docker_env, "find_docker", lambda: "/usr/bin/docker")
+    calls = _mock_subprocess_run(monkeypatch)
+
+    _make_dummy_env(persistent_filesystem=False)
+
+    run_args = _run_args_from_calls(calls)
+    tmpfs_vals = [
+        run_args[index + 1]
+        for index, value in enumerate(run_args[:-1])
+        if value == "--tmpfs"
+    ]
+    assert not any(value.startswith("/root:") for value in tmpfs_vals)
+    assert any(value.startswith("/home:") for value in tmpfs_vals)
+    assert any(value.startswith("/workspace:") for value in tmpfs_vals)
+
+
 # ── run_as_host_user tests ────────────────────────────────────────
 
 

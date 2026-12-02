@@ -890,7 +890,10 @@ class DockerEnvironment(BaseEnvironment):
                 writable_args += ["-v", f"{self._workspace_dir}:/workspace"]
         else:
             writable_args += ["--tmpfs", "/workspace:rw,exec,size=10g"] if mount_workspace else []
-            writable_args += ["--tmpfs", "/home:rw,exec,size=1g", "--tmpfs", "/root:rw,exec,size=1g"]
+            # Keep immutable task inputs baked into the image under /root
+            # visible. The writable container layer is discarded with the
+            # ephemeral sandbox, so a separate /root tmpfs is unnecessary.
+            writable_args += ["--tmpfs", "/home:rw,exec,size=1g"]
 
         if bind_target:
             logger.info("Mounting configured host cwd to %s: %s", bind_target, host_cwd_abs)
