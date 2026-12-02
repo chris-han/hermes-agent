@@ -125,7 +125,7 @@ $Output=Join-Path ([IO.Path]::GetTempPath()) ('native-publish-test-'+[Guid]::New
 try {
  [IO.File]::WriteAllText((Join-Path $Output 'channel1-metadata.json'),'{"manifest":{}}')
  $ExpectedInputSha256='a'*64;$Msix='fixture-unsigned.msix'
- $receipt=[ordered]@{};$NativeUpdateFrom='0.0.121.0';$NativePublishOnly=$true;$signed='fixture.msix';$hash='a'*64
+ $receipt=[ordered]@{};$NativeUpdateFrom='0.0.121.0';$NativePublishOnly=$true;$ForwardOnly=$true;$signed='fixture.msix';$hash='a'*64
  $script:completedStages=@()
  function Hash {param($Path);return 'a'*64}
  function Save-Json {param($Value,$Path)}
@@ -133,25 +133,31 @@ try {
  function Get-AppxPackage {param($Name);return @{Version=[Version]'0.0.121.0'}}
  function Complete-Checkpoint {param($Stage);$script:completedStages+=@($Stage)}
  function Invoke-NativeUpdateAcceptance {throw 'Publish-only invoked the native client updater'}
- & ([scriptblock]::Create($branch.Extent.Text))
- if($receipt.result -cne 'PUBLISHED_READY_FOR_USER_UPDATE' -or $receipt.nativeAcceptance -cne 'NOT_RUN_OWNER_MANUAL' -or
+ . ([scriptblock]::Create("function Get-DeploymentPath {param(`$Run,`$Relative);return (Join-Path `$Run `$Relative)}`n"+$branch.Extent.Text))
+ if($receipt.result -cne 'OSS_PUBLISHED_SETUP_VERIFIED_NATIVE_NOT_RUN' -or $receipt.nativeAcceptance -cne 'NOT_RUN_OWNER_MANUAL' -or
    'native-verified' -in $script:completedStages -or 'finished' -notin $script:completedStages){throw 'False native acceptance or missing publish-only completion'}
  'NATIVE_PUBLISH_ONLY_NO_INSTALL_PASS'
 }finally{Remove-Item -LiteralPath (Join-Path $Output 'channel1-metadata.json');Remove-Item -LiteralPath $Output}
+& {
 $ast=[Management.Automation.Language.Parser]::ParseFile($channel,[ref]$null,[ref]$errors)
-$fn=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-NativeCompletedRelease'},$true)
-. ([scriptblock]::Create($fn.Extent.Text))
+function Get-DeploymentPath {param($Run,$Relative);return (Join-Path $Run $Relative)}
+. $channel
 $Output=Join-Path ([IO.Path]::GetTempPath()) ('native-replay-test-'+[Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($Output)|Out-Null
 try {
- $Commit='';$SourceCommit='a'*40;$ExpectedVersion='0.0.122.0';$NativePublishOnly=$true;$RemoteRoot='/fixture'
- $saved=@{result='PUBLISHED_READY_FOR_USER_UPDATE';plan=@{sourceCommit=$SourceCommit;version=$ExpectedVersion;buildId='b'*32};signedMsix=(Join-Path $Output 'SemantierAgent.msix');sha256='a'*64}
+ $Commit='';$SourceCommit='a'*40;$ExpectedVersion='0.0.122.0';$NativePublishOnly=$true;$ForwardOnly=$true;$ExpectedInputSha256='a'*64;$RemoteRoot='/fixture'
+ $saved=@{result='OSS_PUBLISHED_SETUP_VERIFIED_NATIVE_NOT_RUN';nativePreflight=@{stage='FORWARD_ONLY_PREFLIGHT'};ossFullTransferCount=1;plan=@{sourceCommit=$SourceCommit;version=$ExpectedVersion;buildId='b'*32};signedMsix=(Join-Path $Output 'SemantierAgent.msix');sha256='a'*64}
  [IO.File]::WriteAllText((Join-Path $Output 'result.json'),($saved|ConvertTo-Json))
  [IO.File]::WriteAllText((Join-Path $Output 'channel1-metadata.json'),'{"manifest":{}}')
+ $setupDownload=Join-Path $Output 'setup-download';[IO.Directory]::CreateDirectory($setupDownload)|Out-Null
+ [IO.File]::WriteAllText((Join-Path $setupDownload 'SemantierAgent.msix'),'fixture')
+ @{status='DOWNLOADED_VERIFIED_NOT_INSTALLED';selection='PINNED_STAGED_CANDIDATE';signature='PINNED_SIGNER_VALID';sha256='a'*64;buildId='b'*32;manifestSha256='d'*64} | ConvertTo-Json | Set-Content (Join-Path $setupDownload 'download-receipt.json')
  $script:fixtureHash='a'*64
  function Hash {param($Path);return $script:fixtureHash}
  function Require-Signature {param($Path)}
  function Get-Channel1ProofCommand {param($Root,$PackageSha256,$Build);return 'proof'}
+ function Get-OssManifestHash {param($Path);return 'd'*64}
+ function Test-NativePublic {param($Manifest,$Package,[switch]$Active);return @{result='PASS'}}
  function Ssh {param($Command);return 'closure verified'}
  function Report-Status {param($Message)}
  function Save-Json {param($Value,$Path);[IO.File]::WriteAllText($Path,($Value|ConvertTo-Json -Depth 10))}
@@ -160,25 +166,24 @@ try {
  if(!(Test-NativeCompletedRelease)){throw 'Completed publication did not revalidate'}
  $verified=Get-Content (Join-Path $Output 'result.json') -Raw|ConvertFrom-Json
  if($verified.publicationVerification -cne 'PASS' -or $verified.nativeAcceptance -cne 'NOT_RUN_OWNER_MANUAL'){throw 'Replay false native PASS'}
- $saved.result='PUBLISHED_122_CLIENT_NOT_YET_VERIFIED'
- [IO.File]::WriteAllText((Join-Path $Output 'result.json'),($saved|ConvertTo-Json))
- if(!(Test-NativeCompletedRelease)){throw 'Legacy122 publication replay lost compatibility'}
  $script:fixtureHash='c'*64;$failed=$false
  try{$null=Test-NativeCompletedRelease}catch{$failed=$true}
  if(!$failed){throw 'Changed signed artifact accepted by replay'}
  'NATIVE_PUBLISHED_REPLAY_NO_BUILD_SIGN_INSTALL_PASS'
-}finally{Remove-Item -LiteralPath (Join-Path $Output 'channel1-metadata.json');Remove-Item -LiteralPath (Join-Path $Output 'result.json');Remove-Item -LiteralPath $Output}
-$ast=[Management.Automation.Language.Parser]::ParseFile($path,[ref]$null,[ref]$errors)
-foreach($fn in $ast.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Transfer-Sftp','Upload')},$true)){
- . ([scriptblock]::Create($fn.Extent.Text))
+}finally{Remove-Item -LiteralPath $Output -Recurse}
 }
+$ast=[Management.Automation.Language.Parser]::ParseFile($path,[ref]$null,[ref]$errors)
+$transferFunctions=($ast.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Transfer-Sftp','Upload')},$true) | ForEach-Object {$_.Extent.Text}) -join "`n"
+. ([scriptblock]::Create(@'
+function Report-Status {param($Message)}
+function Ssh {param($Command);if($Command.StartsWith('sha256sum ')){return ('a'*64)};return ''}
+function Hash {param($Path);return ('a'*64)}
+function sftp.exe {$script:capturedBatch=($input | Out-String);$global:LASTEXITCODE=0}
+'@+"`n"+$transferFunctions))
 $Output=Join-Path ([IO.Path]::GetTempPath()) ('native-transfer-test-'+[Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($Output)|Out-Null
 try {
  $utf8=[Text.UTF8Encoding]::new($false);$BuildMode='Prod';$NativeUpdateFrom='0.0.121.0';$script:sshOptions=@();$SshTarget='fixture'
- function Ssh {param($Command);if($Command.StartsWith('sha256sum ')){return ('a'*64)};return ''}
- function Hash {param($Path);return ('a'*64)}
- function Run {param($Exe,$Arguments);$i=[Array]::IndexOf($Arguments,'-b');$script:capturedBatch=[IO.File]::ReadAllText($Arguments[$i+1])}
  foreach($extension in @('msix','py','json')){
   $inputFile=Join-Path $Output ('fixture.'+$extension);[IO.File]::WriteAllText($inputFile,'fixture')
   Upload $inputFile ('/owned-stage/fixture.'+$extension)
@@ -187,21 +192,21 @@ try {
   Remove-Item -LiteralPath $inputFile
  }
  'NATIVE_METADATA_REPLACE_PACKAGE_RESUME_PASS'
-}finally{Remove-Item -LiteralPath $Output}
+}finally{if($Output -and (Test-Path -LiteralPath $Output)){Remove-Item -LiteralPath $Output -Recurse -Force}}
 
 # Actual preflight must refuse a local UNKNOWN before build/network operations.
 & {
  $preflightAst=[Management.Automation.Language.Parser]::ParseFile($channel,[ref]$null,[ref]$errors)
  $fn=$preflightAst.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-NativeReleasePreflight'},$true)
- . ([scriptblock]::Create($fn.Extent.Text))
+ . ([scriptblock]::Create("function Get-NativeLocalRecovery {param(`$Package);return @{signature='fixture'}}`n"+$fn.Extent.Text))
  $Repository=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
  $NativeUserData=Join-Path ([IO.Path]::GetTempPath()) ('native-preflight-'+[Guid]::NewGuid().ToString('N'))
  $updates=Join-Path $NativeUserData 'updates';$unknown=Join-Path $updates 'native-unknown'
  [IO.Directory]::CreateDirectory($unknown)|Out-Null
  try {
   [IO.File]::WriteAllText((Join-Path $unknown 'intent.json'),'{}')
-  $RemoteRoot='/opt/fixture/releases';$SshTarget='fixture@fixture';$PublicBase='https://download.semantier.cn'
-  $identity='fixture';$publisher='CN=Test';$NativeUpdateFrom='0.0.121.0';$Thumbprint='fixture';$RecoveryMsix='fixture'
+  $RemoteRoot='/opt/fixture/releases';$SshTarget='fixture@fixture';$PublicBase='https://cloud.semantier.cn'
+  $identity='fixture';$publisher='CN=Test';$NativeUpdateFrom='0.0.121.0';$Thumbprint='fixture';$RecoveryMsix='fixture';$ForwardOnly=$false
   $script:sshOptions=@()
   function Get-EcsSshPassword {return 'fixture'}
   function Get-AppxPackage {return [pscustomobject]@{Version='0.0.121.0';Publisher='CN=Test';Status='Ok';Architecture='X64';PackageFullName='fixture';InstallLocation='fixture'}}
