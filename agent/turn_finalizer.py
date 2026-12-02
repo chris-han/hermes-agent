@@ -20,6 +20,7 @@ from agent.context_compressor import _DB_PERSISTED_MARKER
 from agent.message_content import flatten_message_text
 from agent.message_metadata import append_message, stamp_message_timestamp
 from agent.message_sanitization import _sanitize_surrogates
+from agent.review_signals import build_review_signals, skill_review_due
 from agent.served_model import result_model_fields
 
 # Verification-continuation nudges (verify-on-stop / pre_verify) must be stripped from
@@ -452,7 +453,7 @@ def _last_turn_reasoning(messages) -> Optional[Any]:
 
 def _apply_output_hooks(
     agent, final_response, logger, *, platform, effective_task_id, turn_id, original_user_message,
-    messages,
+    messages, memory_review_due=False, skill_review_due=False,
 ) -> tuple[Any, bool, Optional[Any]]:
     """Resolve the turn's ``transform_llm_output`` outcome, then fire ``post_llm_call`` once per
     turn after the tool loop. Returns ``(final_response, transformed, pre_transform_response)``.
@@ -466,6 +467,10 @@ def _apply_output_hooks(
     )
     # Detached forks are internal work and must not publish turns under the parent's session ID.
     if not getattr(agent, "_persist_disabled", False):
+        from hermes_cli.lifecycle import has_hook
+        review_signals = build_review_signals(
+            agent, memory_review_due=memory_review_due, skill_review_due=skill_review_due,
+        ) if has_hook("post_llm_call") else None
         _invoke_hook_safely(
             "post_llm_call", logger,
             session_id=agent.session_id,
@@ -476,6 +481,7 @@ def _apply_output_hooks(
             conversation_history=list(messages),
             model=agent.model,
             platform=platform,
+            review_signals=review_signals,
         )
     return final_response, transformed, pre_transform
 
@@ -651,6 +657,8 @@ def finalize_turn(
             agent, final_response, _turn_exit_reason, preserved_verification_fallback, logger,
         )
 
+    # Decide once so plugins and the background-review spawn observe the same cadence.
+    _should_review_skills = skill_review_due(agent)
     _platform = getattr(agent, "platform", None) or ""
     _response_transformed = False
     _pre_transform_response = None
@@ -658,6 +666,7 @@ def finalize_turn(
         final_response, _response_transformed, _pre_transform_response = _apply_output_hooks(
             agent, final_response, logger, platform=_platform, effective_task_id=effective_task_id,
             turn_id=turn_id, original_user_message=original_user_message, messages=messages,
+            memory_review_due=_should_review_memory, skill_review_due=_should_review_skills,
         )
 
     # Context engine observation hook: the turn finished with the finalized transcript.
@@ -759,12 +768,6 @@ def finalize_turn(
     from agent.voice_turn_route import end_voice_turn_route
     end_voice_turn_route(agent)
 
-    # Skill trigger is checked NOW — based on how many tool iterations THIS turn used.
-    _should_review_skills = (
-        agent._skill_nudge_interval > 0
-        and agent._iters_since_skill >= agent._skill_nudge_interval
-        and "skill_manage" in agent.valid_tool_names
-    )
     if _should_review_skills:
         agent._iters_since_skill = 0
 
