@@ -313,10 +313,14 @@ def cloud_catalog(*, refresh=False, settings=None):
     try:
         from hermes_cli.cloud_device_client import _cloud_http
         requests, options = _cloud_http(settings.base_url[:-3])
+        endpoint = urlsplit(settings.base_url)
+        private_hosted = (endpoint.scheme == 'http'
+                          and endpoint.hostname not in {'localhost', '127.0.0.1', '::1'})
         with requests.Session(**options) as client:
             client.trust_env = False
             response = client.get(settings.base_url[:-3]+'/api/cloud-provider/catalog',
-                headers={'Authorization':'Bearer '+settings.api_key}, timeout=5, allow_redirects=False)
+                headers={'Authorization':'Bearer '+settings.api_key},
+                timeout=12 if private_hosted else 5, allow_redirects=False)
         if response.status_code != 200:
             logging.getLogger(__name__).warning('Cloud catalog rejected status=%s',response.status_code)
             failure = CloudDeviceError(response.status_code)
@@ -347,7 +351,7 @@ def cloud_catalog(*, refresh=False, settings=None):
             error = _transport_error(cause, transport='http3' if options.get('http_version') == 'v3only' else 'http')
         else:
             error = CloudConnectionError('cloud_response_invalid', 'Model catalog has an unsupported response. Refresh models.', 502)
-        error.diagnostics.update(operation='catalog')
+        error.diagnostics.update(operation='catalog', cause=type(cause).__name__)
         pending.set_exception(error)
         raise error from None
     finally:
@@ -414,10 +418,13 @@ def cloud_model_profile(model, *, refresh=False, settings=None):
             'cloud_request_timeout', 'cloud_dns_failed', 'cloud_network_unavailable', 'cloud_server_error',
         }:
             from hermes_cli.cloud_device_client import CloudConnectionError
-            raise CloudConnectionError(
+            failure = CloudConnectionError(
                 snapshot.status, 'Semantier Cloud model metadata is temporarily unavailable.',
                 503, retryable=True,
             )
+            if snapshot.diagnostics:
+                failure.diagnostics.update(snapshot.diagnostics)
+            raise failure
         raise ValueError('Selected Semantier Model Provider model is unavailable; refresh models.')
     return resolve_cloud_profile(rows[0])
 

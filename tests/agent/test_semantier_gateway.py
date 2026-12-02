@@ -30,6 +30,109 @@ def test_explicit_profile_config_and_no_ambient_mutation(tmp_path, monkeypatch):
     assert sg.billing_backend() == 'nous'
 
 
+@pytest.mark.parametrize(("base_url", "expected_timeout"), [
+    ("http://runtime:8180/v1", 12),
+    ("https://cloud.example/v1", 5),
+])
+def test_cloud_catalog_uses_hosted_private_deadline_only_for_internal_route(
+        monkeypatch, base_url, expected_timeout):
+    from hermes_cli import cloud_device_client
+
+    seen = []
+
+    class Response:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"object": "list", "data": []}
+
+    class Session:
+        trust_env = True
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def get(self, url, **kwargs):
+            seen.append((url, kwargs["timeout"]))
+            return Response()
+
+    class Requests:
+        exceptions = __import__("requests").exceptions
+
+        @staticmethod
+        def Session(**kwargs):
+            return Session()
+
+    monkeypatch.setattr(cloud_device_client, "_cloud_http", lambda origin: (Requests, {}))
+    sg.clear_cloud_catalog()
+
+    assert sg.cloud_catalog(settings=sg.GatewaySettings(base_url, "secret")) == {
+        "object": "list", "data": [],
+    }
+    assert seen == [(base_url.removesuffix("/v1") + "/api/cloud-provider/catalog", expected_timeout)]
+
+
+def test_cloud_catalog_preserves_underlying_timeout_diagnostic(monkeypatch):
+    import requests
+    from hermes_cli import cloud_device_client
+    from hermes_cli.cloud_device_client import CloudConnectionError
+
+    class Session:
+        trust_env = True
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def get(self, *args, **kwargs):
+            raise requests.ReadTimeout("private catalog")
+
+    class Requests:
+        exceptions = requests.exceptions
+
+        @staticmethod
+        def Session(**kwargs):
+            return Session()
+
+    monkeypatch.setattr(cloud_device_client, "_cloud_http", lambda origin: (Requests, {}))
+    sg.clear_cloud_catalog()
+
+    with pytest.raises(CloudConnectionError) as captured:
+        sg.cloud_catalog(settings=sg.GatewaySettings("http://runtime:8180/v1", "secret"))
+
+    assert captured.value.diagnostics["operation"] == "catalog"
+    assert captured.value.diagnostics["cause"] == "ReadTimeout"
+
+
+def test_cloud_model_profile_preserves_snapshot_timeout_diagnostic(monkeypatch):
+    from hermes_cli import desktop_model_discovery
+    from hermes_cli.cloud_device_client import CloudConnectionError
+    from hermes_cli.desktop_model_discovery import ProviderSnapshot
+
+    monkeypatch.setattr(
+        desktop_model_discovery,
+        "read_cloud_snapshot",
+        lambda *args, **kwargs: ProviderSnapshot(
+            None, "error", status="cloud_request_timeout",
+            diagnostics={"operation": "catalog", "cause": "ReadTimeout"},
+        ),
+    )
+
+    with pytest.raises(CloudConnectionError) as captured:
+        sg.cloud_model_profile(
+            "fixture", settings=sg.GatewaySettings("http://runtime:8180/v1", "secret"),
+        )
+
+    assert captured.value.diagnostics["operation"] == "catalog"
+    assert captured.value.diagnostics["cause"] == "ReadTimeout"
+
+
 def test_correlation_only_on_exact_configured_route(tmp_path, monkeypatch):
     configure(tmp_path, monkeypatch)
     kwargs = {'extra_headers': {'X-Existing': 'ok'}}

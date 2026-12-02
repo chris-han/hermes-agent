@@ -25,6 +25,7 @@ class ProviderSnapshot:
     fetched_at: str | None = None
     status: str | None = None
     model_profiles: dict[str, dict] | None = None
+    diagnostics: dict[str, object] | None = None
 
 
 _CLOUD_METADATA_FIELDS = frozenset({
@@ -176,7 +177,7 @@ def read_provider_snapshot(*, provider: str, base_url: str, api_key: str | None,
         return ProviderSnapshot(previous, state if previous is not None else "missing", key,
                                 previous_row.get("fetched_at") if previous_row else None, model_profiles=previous_profiles)
 
-    def failed(status: str = "unknown") -> ProviderSnapshot:
+    def failed(status: str = "unknown", diagnostics=None) -> ProviderSnapshot:
         if previous is not None:
             with owner._cache_write_lock, _inflight_lock:
                 if adapter == 'cloud' and generation != _cloud_generation:
@@ -185,7 +186,8 @@ def read_provider_snapshot(*, provider: str, base_url: str, api_key: str | None,
                 if current is not None:
                     store({**current, "last_refresh_failed": True})
         return ProviderSnapshot(previous, "stale" if previous is not None else "error", key,
-                                previous_row.get("fetched_at") if previous_row else None, status, model_profiles=previous_profiles)
+                                previous_row.get("fetched_at") if previous_row else None, status,
+                                model_profiles=previous_profiles, diagnostics=deepcopy(diagnostics))
     with _inflight_lock:
         backoff_until, failure_status = _cloud_failures.get(key, (0, None)) if adapter == 'cloud' else (0, None)
         if not refresh and backoff_until > monotonic():
@@ -314,7 +316,10 @@ def read_provider_snapshot(*, provider: str, base_url: str, api_key: str | None,
         except Exception as exc:  # health: allow BLE001 -- Provider adapters are external boundaries; only sanitized status leaves this query.
             from hermes_cli.models_probe import probe_failure_status
             from hermes_cli.cloud_device_client import CloudConnectionError
-            snapshot = failed(exc.code if isinstance(exc, CloudConnectionError) else probe_failure_status(exc))
+            snapshot = failed(
+                exc.code if isinstance(exc, CloudConnectionError) else probe_failure_status(exc),
+                exc.diagnostics if isinstance(exc, CloudConnectionError) else None,
+            )
         if adapter == 'cloud' and generation != _cloud_generation:
             snapshot = ProviderSnapshot(None, 'error', key, status='cloud_scope_changed')
         if adapter == 'cloud' and generation == _cloud_generation and snapshot.state in {'error', 'stale'}:
