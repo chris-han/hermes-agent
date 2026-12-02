@@ -67,6 +67,12 @@ try {
   $common=Assert-RegisteredSource $BuildSource $Commit
   Require ($common -ceq (Get-SourceGit $Repository @('rev-parse','--path-format=absolute','--git-common-dir'))) 'Objects not shared'
   Write-Output ('COMMON_DIR_EQUAL: '+$common)
+  $savedGetCim=${function:Get-CimInstance}
+  $script:busyPath=$BuildCache
+  function Get-CimInstance {param($ClassName) return @([pscustomobject]@{ProcessId=123456;ParentProcessId=0;CreationDate=[datetime]::UtcNow;ExecutablePath='';Name='fixture';CommandLine=$script:busyPath})}
+  try {Assert-StageInactive $script:sourceOwner}
+  finally {. $savedGetCim}
+  Write-Output 'SHARED_CACHE_PROCESS_IGNORED: PASS'
   $prepared=Join-Path $Output 'desktop-job/prepared.json'
   $null=[IO.Directory]::CreateDirectory((Split-Path -Parent $prepared))
   [IO.File]::WriteAllText($prepared,'stale paths')
@@ -150,7 +156,7 @@ try {
     $null=[IO.Directory]::CreateDirectory((Join-Path $BuildSource 'node_modules'))
     [IO.File]::WriteAllText((Join-Path $BuildSource 'node_modules/generated'),'retained dependencies')
   }
-  foreach($case in @('missing-owner','foreign-owner','run','commit','version','build-id','unexpected','link','registration','cache-lock','stage-process','cache-process')){
+  foreach($case in @('missing-owner','foreign-owner','run','commit','version','build-id','unexpected','link','registration','cache-lock','stage-process')){
     New-ResidueFixture ('reject-'+$case)
     $extraLease=$null
     switch($case){
@@ -181,10 +187,6 @@ try {
         $script:busyPath=$BuildSource
         function Get-CimInstance {param($ClassName) return @([pscustomobject]@{ProcessId=123456;ParentProcessId=0;CreationDate=[datetime]::UtcNow;ExecutablePath='';Name='fixture';CommandLine=$script:busyPath})}
       }
-      'cache-process' {
-        $script:busyPath=$BuildCache
-        function Get-CimInstance {param($ClassName) return @([pscustomobject]@{ProcessId=123456;ParentProcessId=0;CreationDate=[datetime]::UtcNow;ExecutablePath='';Name='fixture';CommandLine=$script:busyPath})}
-      }
     }
     $before=[IO.File]::ReadAllText($script:statusLog);$ledgerHash=Hash $VersionState
     try {
@@ -197,7 +199,7 @@ try {
       if($extraLease){$extraLease.Dispose()}
       if($script:sourceLease){$script:sourceLease.Dispose();$script:sourceLease=$null}
       $script:sourceOwner=$null
-      if($case -in @('stage-process','cache-process')){
+      if($case -eq 'stage-process'){
         Remove-Item Function:Get-CimInstance
         if(!$native){function Get-CimInstance {param($ClassName) return @()}}
       }

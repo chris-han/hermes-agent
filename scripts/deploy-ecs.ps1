@@ -749,10 +749,8 @@ function Assert-StageInactive($Owner) {
       (!$process.CommandLine -or $process.CommandLine.IndexOf($Owner.source,[StringComparison]::OrdinalIgnoreCase) -lt 0)){continue}
     if(($process.ProcessId -eq $Owner.pid -and $process.CreationDate.ToUniversalTime().ToString('o') -ceq $Owner.started) -or
        ($process.ParentProcessId -eq $Owner.pid -and $process.CreationDate.ToUniversalTime() -ge [datetime]$Owner.started) -or
-       ($process.ExecutablePath -and ($process.ExecutablePath.StartsWith($Owner.source+'\',[StringComparison]::OrdinalIgnoreCase) -or
-         $process.ExecutablePath.StartsWith($Owner.cache+'\',[StringComparison]::OrdinalIgnoreCase))) -or
-       ($process.CommandLine -and ($process.CommandLine.IndexOf($Owner.source,[StringComparison]::OrdinalIgnoreCase) -ge 0 -or
-         $process.CommandLine.IndexOf($Owner.cache,[StringComparison]::OrdinalIgnoreCase) -ge 0))){
+       ($process.ExecutablePath -and $process.ExecutablePath.StartsWith($Owner.source+'\',[StringComparison]::OrdinalIgnoreCase)) -or
+       ($process.CommandLine -and $process.CommandLine.IndexOf($Owner.source,[StringComparison]::OrdinalIgnoreCase) -ge 0)){
       throw "Stage may have active children or an active previous operator ($($process.ProcessId) $($process.Name)); cleanup/recovery deferred."
     }
   }
@@ -1062,6 +1060,13 @@ function Initialize-LocalBuildSource([string]$Source,[string]$Revision) {
     # retirement. Never prune unrelated registrations.
     if(Get-SourceRegistration $Source $Revision){Run 'git.exe' @('-C',$Repository,'worktree','remove','--force',$Source)}
     Run 'git.exe' @('-C',$Repository,'-c','core.autocrlf=false','worktree','add','--detach',$Source,$Revision)
+    # A submodule repository can carry a maintained-checkout core.worktree in
+    # its common config. Give this linked stage its own root before validating
+    # the registration; never change the maintained checkout's configuration.
+    $reported=[IO.Path]::GetFullPath((Get-SourceGit $Source @('rev-parse','--show-toplevel')))
+    if($reported -ine [IO.Path]::GetFullPath($Source)){
+      Run 'git.exe' @('-C',$Source,'config','--worktree','core.worktree',$Source)
+    }
     $script:sourceRecreated=$true
   }
   $common=Assert-RegisteredSource $Source $Revision
