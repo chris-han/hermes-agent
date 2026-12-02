@@ -91,13 +91,17 @@ export function getStatus(): Promise<StatusResponse> {
   })
 }
 
-export function getLogs(params: {
-  component?: string
-  file?: string
-  level?: string
-  lines?: number
-  search?: string
-}, scope?: ProfileScope, options: { passive?: boolean } = {}): Promise<LogsResponse> {
+export function getLogs(
+  params: {
+    component?: string
+    file?: string
+    level?: string
+    lines?: number
+    search?: string
+  },
+  scope?: ProfileScope,
+  options: { passive?: boolean } = {}
+): Promise<LogsResponse> {
   const query = new URLSearchParams()
 
   if (params.file) {
@@ -264,7 +268,9 @@ export function validateProviderCredential(
 }
 
 export function validateSavedProviderCredential(
-  provider: string, key: string, profile?: ProfileScope
+  provider: string,
+  key: string,
+  profile?: ProfileScope
 ): Promise<{ ok: boolean; reachable: boolean; message: string; status?: string }> {
   return window.hermesDesktop.api<{ ok: boolean; reachable: boolean; message: string; status?: string }>({
     ...capabilityScoped(profile),

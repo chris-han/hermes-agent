@@ -114,7 +114,11 @@ function versionItem(
   return {
     className: status.hasUpdate ? 'text-primary hover:text-primary' : undefined,
     hidden: status.unknown,
-    icon: applying ? <Loader2 className="size-3 animate-spin" /> : target === 'client' && window.hermesDesktop?.semantierProduct ? undefined : <Hash className="size-3" />,
+    icon: applying ? (
+      <Loader2 className="size-3 animate-spin" />
+    ) : target === 'client' && window.hermesDesktop?.semantierProduct ? undefined : (
+      <Hash className="size-3" />
+    ),
     id: `version-${target}`,
     label: status.label,
     // Update state is not a preference: hiding it is how a user misses that
@@ -299,7 +303,10 @@ export function useStatusbarItems({
   const projectPath = projectTree.find(project => project.id === projectScope && !project.isNoProject)?.path
 
   const cwdMatchesProject = Boolean(
-    currentCwd && projectPath && !focusedWorkspaceRemote && offerLocalReveal &&
+    currentCwd &&
+    projectPath &&
+    !focusedWorkspaceRemote &&
+    offerLocalReveal &&
     comparisonPath(cleanPath(currentCwd)) === comparisonPath(cleanPath(projectPath))
   )
 
@@ -489,33 +496,35 @@ export function useStatusbarItems({
 
   const coreLeftStatusbarItems = useMemo<readonly StatusbarItem[]>(
     () => [
-      asimov ? {
-        accessibleLabel: settingsLabel,
-        actionId: 'nav.settings',
-        className: 'asimov-statusbar-settings w-7 justify-center px-0',
-        icon: <TitlebarIcon name="settings-gear" />,
-        id: 'settings',
-        lockedVisible: true,
-        onSelect: () => {
-          triggerHaptic('open')
-          navigate(SETTINGS_ROUTE)
-        },
-        title: settingsLabel,
-        toggleLabel: settingsLabel,
-        variant: 'action'
-      } : {
-        className: `w-7 justify-center px-0${commandCenterOpen ? ' bg-accent/55 text-foreground' : ''}`,
-        icon: <Command className="size-3.5" />,
-        id: 'command-center',
-        hidden: Boolean(window.hermesDesktop?.semantierProduct),
-        // The system icon: the way into every other surface, including the
-        // settings that would bring a hidden item back. Never hideable.
-        lockedVisible: true,
-        onSelect: toggleCommandCenter,
-        title: commandCenterOpen ? copy.closeCommandCenter : copy.openCommandCenter,
-        toggleLabel: copy.toggleCommandCenter,
-        variant: 'action'
-      },
+      asimov
+        ? {
+            accessibleLabel: settingsLabel,
+            actionId: 'nav.settings',
+            className: 'asimov-statusbar-settings w-7 justify-center px-0',
+            icon: <TitlebarIcon name="settings-gear" />,
+            id: 'settings',
+            lockedVisible: true,
+            onSelect: () => {
+              triggerHaptic('open')
+              navigate(SETTINGS_ROUTE)
+            },
+            title: settingsLabel,
+            toggleLabel: settingsLabel,
+            variant: 'action'
+          }
+        : {
+            className: `w-7 justify-center px-0${commandCenterOpen ? ' bg-accent/55 text-foreground' : ''}`,
+            icon: <Command className="size-3.5" />,
+            id: 'command-center',
+            hidden: Boolean(window.hermesDesktop?.semantierProduct),
+            // The system icon: the way into every other surface, including the
+            // settings that would bring a hidden item back. Never hideable.
+            lockedVisible: true,
+            onSelect: toggleCommandCenter,
+            title: commandCenterOpen ? copy.closeCommandCenter : copy.openCommandCenter,
+            toggleLabel: copy.toggleCommandCenter,
+            variant: 'action'
+          },
       {
         hidden: !asimov && !sessionsShowing,
         id: 'gateway-switcher',
@@ -592,7 +601,9 @@ export function useStatusbarItems({
         // the shared display formatter (home → ~) so statusbar and branch bar
         // agree on how a path looks.
         label: asimov
-          ? cwdMatchesProject || !currentCwd ? undefined : `CWD · ${pathLeaf(currentCwd)}`
+          ? cwdMatchesProject || !currentCwd
+            ? undefined
+            : `CWD · ${pathLeaf(currentCwd)}`
           : projectName || (currentCwd ? pathLeaf(currentCwd) : undefined),
         menuItems: currentCwd
           ? [
@@ -821,7 +832,15 @@ export function useStatusbarItems({
   return { leftStatusbarItems, statusbarItems }
 }
 
-function StatusbarGatewaySwitcher({ readiness, onDiagnostics, showOrigin }: { readiness?: string; onDiagnostics: () => void; showOrigin: boolean }) {
+function StatusbarGatewaySwitcher({
+  readiness,
+  onDiagnostics,
+  showOrigin
+}: {
+  readiness?: string
+  onDiagnostics: () => void
+  showOrigin: boolean
+}) {
   const navigate = useNavigate()
 
   return (

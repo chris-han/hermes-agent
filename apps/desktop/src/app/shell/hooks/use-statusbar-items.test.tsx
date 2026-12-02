@@ -134,6 +134,7 @@ afterEach(() => {
 describe('statusbar update channel vocabulary', () => {
   it('shows the Semantier client version without a decorative hash icon', () => {
     vi.stubGlobal('hermesDesktop', { semantierProduct: true })
+
     try {
       $desktopVersion.set({
         appVersion: '0.0.162',

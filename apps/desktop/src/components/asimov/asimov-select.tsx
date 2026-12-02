@@ -30,10 +30,23 @@ export function AsimovSelect({
 }) {
   return (
     <Select disabled={disabled} onValueChange={onValueChange} value={value}>
-      <SelectTrigger aria-label={label} chevron={<ChevronDown aria-hidden className="size-2.5 shrink-0 transition-transform group-data-[state=open]:rotate-180" />} className={cn('asimov-native-select group max-w-full px-2', className)}>
+      <SelectTrigger
+        aria-label={label}
+        chevron={
+          <ChevronDown
+            aria-hidden
+            className="size-2.5 shrink-0 transition-transform group-data-[state=open]:rotate-180"
+          />
+        }
+        className={cn('asimov-native-select group max-w-full px-2', className)}
+      >
         <SelectValue className="min-w-0 truncate" placeholder={placeholder} />
       </SelectTrigger>
-      <SelectContent align="start" className="asimov-native-select-popup w-(--radix-select-trigger-width) min-w-0" sideOffset={placement === 'adjacent' ? 4 : -24}>
+      <SelectContent
+        align="start"
+        className="asimov-native-select-popup w-(--radix-select-trigger-width) min-w-0"
+        sideOffset={placement === 'adjacent' ? 4 : -24}
+      >
         {options.map(option => (
           <SelectItem disabled={option.disabled} key={option.value} value={option.value}>
             {option.label}
