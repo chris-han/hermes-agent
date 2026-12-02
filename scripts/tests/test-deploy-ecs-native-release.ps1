@@ -30,6 +30,22 @@ $BuildMode='Prod';$ExpectedVersion='0.0.121.0';$failed=$false;try{Assert-NativeR
 if(!$failed){throw 'Same-version candidate accepted'}
 $ExpectedVersion='0.0.122.0';$NativePublishOnly=$true;$Commit=''
 Assert-NativeReleaseOptions
+$ForwardOnly=$true;$OssSetupQualification=$true;$RecoveryMsix='';$Version=$ExpectedVersion
+$ExpectedInputSha256='c'*64;$NativeUserData='';$ProfileSampleManifest='';$CriticalFileManifest=''
+Assert-NativeReleaseOptions
+foreach($name in @('ForwardOnly','OssSetupQualification','NativePublishOnly','SkipLocalInstall','ExpectedInputSha256','ExpectedChannelSha256','NativeUpdateFrom')){
+ $old=Get-Variable $name -ValueOnly;Set-Variable $name ''
+ $failed=$false;try{Assert-NativeReleaseOptions}catch{$failed=$true}
+ Set-Variable $name $old
+ if(!$failed){throw "Missing forward-only binding accepted: $name"}
+}
+foreach($name in @('Commit','RecoveryMsix','ChannelRecoveryMsix','ResumeSigned')){
+ Set-Variable $name ('a'*40)
+ $failed=$false;try{Assert-NativeReleaseOptions}catch{$failed=$true}
+ Set-Variable $name ''
+ if(!$failed){throw "Conflicting forward-only input accepted: $name"}
+}
+$ForwardOnly=$false;$OssSetupQualification=$false
 $NativePublishOnly=$true;$Commit='a'*40
 'NATIVE_RELEASE_OPTIONS_PASS'
 $channel=Join-Path $PSScriptRoot '../deploy-ecs-channel1.ps1'

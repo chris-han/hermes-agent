@@ -164,9 +164,9 @@ def test_live_route_uses_restart_only_when_admin_is_disabled(tmp_path, monkeypat
                         ['docker', 'exec', 'edge-id', 'caddy', 'reload', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile'])
 
 
-@pytest.mark.parametrize('legacy',[False,True])
+@pytest.mark.parametrize('legacy, metadata_only', [(False, False), (True, False), (False, True)])
 @pytest.mark.parametrize('failure', ['421', 'http1', 'wrong-bytes', 'wrong-graph', None])
-def test_native_public_probe_checks_real_response_predicates(tmp_path, monkeypatch, failure,legacy,capsys):
+def test_native_public_probe_checks_real_response_predicates(tmp_path, monkeypatch, failure,legacy,metadata_only,capsys):
     _, _, _ = package(tmp_path/'new', 122)
     data = json.loads((tmp_path/'new/channel1-metadata.json').read_bytes())
     manifest = data['manifest']; graph = protocol.canonical_json(data['graph'])
@@ -194,6 +194,7 @@ def test_native_public_probe_checks_real_response_predicates(tmp_path, monkeypat
             if url.endswith('native-graph.json'):
                 content = graph if failure != 'wrong-graph' else b'changed'
             if url.endswith('.msix'):
+                assert not metadata_only, 'Predecessor package must not be read'
                 start, end = map(int, kwargs['headers']['Range'][6:].split('-'))
                 content = probe.read_bytes()[start:end+1]
                 if failure == 'wrong-bytes': content = b'changed'
@@ -202,8 +203,13 @@ def test_native_public_probe_checks_real_response_predicates(tmp_path, monkeypat
             return types.SimpleNamespace(status_code=status, content=content, headers=headers,
                                          http_version=2 if failure == 'http1' else self.version)
     monkeypatch.setitem(sys.modules, 'curl_cffi', types.SimpleNamespace(requests=types.SimpleNamespace(Session=Session), CurlOpt=types.SimpleNamespace(PROXY=1,MAXFILESIZE_LARGE=2)))
-    monkeypatch.setattr(sys, 'argv', ['probe', __import__('base64').b64encode(json.dumps(manifest).encode()).decode(), str(probe), 'False', str(legacy)])
-    if failure:
+    monkeypatch.setattr(sys, 'argv', ['probe', __import__('base64').b64encode(json.dumps(manifest).encode()).decode(), str(probe), 'False', str(legacy), str(metadata_only)])
+    if metadata_only and failure not in ('http1', 'wrong-graph'):
+        with pytest.raises(SystemExit) as exit_info:
+            exec(code, {})
+        assert exit_info.value.code == 0
+        assert json.loads(capsys.readouterr().out)['result'] == 'CLOUD_METADATA_PASS'
+    elif failure:
         with pytest.raises(AssertionError): exec(code, {})
     else:
         exec(code, {})
