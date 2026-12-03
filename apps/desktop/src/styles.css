@@ -4526,16 +4526,21 @@ html[data-hud-window] [data-slot='popover-content'] {
   visibility: hidden;
 }
 
-[data-asimov-sessions-rail] {
-  --rail-seam-direction: -1;
+[data-asimov-sessions-rail] [role='tab'][data-active='true']::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  top: 50%;
+  right: 0;
+  width: var(--asimov-line-tab-indicator-size);
+  height: 16px; /* Match the collapsed navigation glyphs, not the hit area. */
+  transform: translateY(-50%);
+  background: var(--asimov-tab-indicator);
 }
 
-[data-asimov-sessions-rail='right'] {
-  --rail-seam-direction: 1;
-}
-
-[data-asimov-sessions-rail] [role='tab'][data-active='true'] {
-  box-shadow: inset calc(var(--rail-seam-direction) * 3px) 0 var(--asimov-tab-indicator);
+[data-asimov-sessions-rail='right'] [role='tab'][data-active='true']::after {
+  right: auto;
+  left: 0;
 }
 
 :root[data-hermes-design='asimov'] [data-sessions-rail-tabs='true'] {
@@ -4728,10 +4733,7 @@ html[data-hud-window] [data-slot='popover-content'] {
   flex-shrink: 0;
 }
 
-/* The footer and rail start at the same inset, but their controls are 28px and 36px wide. */
-:root[data-hermes-design='asimov'] .asimov-statusbar-settings .codicon {
-  translate: 4px 0;
-}
+/* Footer Settings and collapsed Sessions use the same 28px control width and inset. */
 
 /* Review presents its file list and selected diff as peer cards. */
 [data-asimov-layout='true'] [data-tree-group][data-asimov-rail-stack]:not([data-pane-host]) {

@@ -52,8 +52,8 @@ import {
 } from './track-model'
 import { TreeNode } from './tree-node'
 
-// A 36px control rail plus the existing 4px lane margin on each edge.
-const SESSIONS_RAIL_TRACK = '44px'
+// A 28px control rail plus the existing 4px lane margin on each edge.
+const SESSIONS_RAIL_TRACK = '36px'
 
 /** The single group id a subtree resolves to, or null when it holds several
  *  zones — the sash can only collapse a boundary that IS exactly one zone. */

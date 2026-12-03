@@ -131,7 +131,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent }: {
             {!collapsed && user && <span className="truncate">{label}</span>}
           </>}
           label={user || collapsed ? label : zh ? '账号菜单' : 'Account menu'}
-          triggerClassName={collapsed ? 'size-9' : user ? 'h-8 w-full justify-start gap-2 px-1' : 'size-8 shrink-0'}
+          triggerClassName={collapsed ? 'h-9 w-7 px-0' : user ? 'h-8 w-full justify-start gap-2 px-1' : 'size-8 shrink-0'}
         >
           {user ? (
             <>
