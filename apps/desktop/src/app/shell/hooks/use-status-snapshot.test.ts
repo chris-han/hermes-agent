@@ -164,6 +164,7 @@ describe('useStatusSnapshot', () => {
     const status = deferred<{ version: string }>()
 
     vi.mocked(getStatus).mockImplementation(() => status.promise as never)
+
     const requestGateway = vi.fn(
       async (method: string) =>
         (method === 'setup.runtime_check' ? { ok: true } : { provider_configured: true }) as never

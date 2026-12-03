@@ -10,7 +10,16 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type CSSProperties, Fragment, type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from 'react'
+import {
+  type CSSProperties,
+  Fragment,
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useEffect,
+  useRef,
+  useState
+} from 'react'
 import type { ComponentType } from 'react'
 
 import { ShellMenuItems } from '@/app/context-menu/shell-menu-items'
@@ -273,10 +282,12 @@ function SessionsAccount({ collapsed, wingman }: { collapsed: boolean; wingman: 
   return items.map(item => {
     const { Account } = (item.data ?? {}) as { Account?: ComponentType<{ collapsed: boolean; wingman: boolean }> }
 
-    return Account && (
-      <ContribBoundary id={item.id} key={item.id} variant="chip">
-        <Account collapsed={collapsed} wingman={wingman} />
-      </ContribBoundary>
+    return (
+      Account && (
+        <ContribBoundary id={item.id} key={item.id} variant="chip">
+          <Account collapsed={collapsed} wingman={wingman} />
+        </ContribBoundary>
+      )
     )
   })
 }
@@ -344,7 +355,9 @@ export function TreeGroup({
   // Edit mode (in Advanced) forces toggle-hidden panes visible so they can be
   // rearranged (mirrors tree-split's paneGone) — restores itself on exit.
   const paneShown = (id: string) =>
-    Boolean(paneFor(id)) && (revealsHidden || !hiddenPanes.has(id)) && !(narrow && !collapsedSessions && paneChrome(paneFor(id)).collapsible)
+    Boolean(paneFor(id)) &&
+    (revealsHidden || !hiddenPanes.has(id)) &&
+    !(narrow && !collapsedSessions && paneChrome(paneFor(id)).collapsible)
 
   const contextualGroup = asimov && isDefaultAsimovWorkGroup(node)
   const visiblePanes = node.panes.filter(paneShown)
@@ -425,11 +438,17 @@ export function TreeGroup({
   // keep-alive panes mounted (the embedded Browser's <webview> would otherwise
   // be destroyed and rebuilt on restore — fresh document, lost automation
   // target). Every other pane parks on hide exactly as before.
-  const mountedPanes = narrow && collapsedSessions ? [] : node.minimized
-    ? keptPanes.filter(id => Boolean(paneChrome(paneFor(id)).lifecycleKeepAlive))
-    : keptPanes
+  const mountedPanes =
+    narrow && collapsedSessions
+      ? []
+      : node.minimized
+        ? keptPanes.filter(id => Boolean(paneChrome(paneFor(id)).lifecycleKeepAlive))
+        : keptPanes
 
-  const hostedPanes = stableHosts && !(narrow && collapsedSessions) ? node.panes.filter(id => paneChrome(paneFor(id)).lifecycleKeepAlive) : []
+  const hostedPanes =
+    stableHosts && !(narrow && collapsedSessions)
+      ? node.panes.filter(id => paneChrome(paneFor(id)).lifecycleKeepAlive)
+      : []
   const inlinePanes = mountedPanes.filter(id => !stableHosts || !paneChrome(paneFor(id)).lifecycleKeepAlive)
 
   // ONE header style: the app's compact pane-header. Whether this zone shows
@@ -455,20 +474,43 @@ export function TreeGroup({
   const verticalCollapse = !collapsedSessions && Boolean(node.minimized) && parentAxis === 'row' && !isEmpty
 
   // A minimized group IS its header, so it shows one regardless.
-  const loneChat = asimov && !editMode && shown.length === 1 && shown[0] === 'workspace' &&
+  const loneChat =
+    asimov &&
+    !editMode &&
+    shown.length === 1 &&
+    shown[0] === 'workspace' &&
     effectiveTabStripMode(node.tabStrip) !== 'always'
 
-  const asimovSessionsHeader = asimov && !topEdge && sidebarGroup && node.panes.includes('sessions') &&
+  const asimovSessionsHeader =
+    asimov &&
+    !topEdge &&
+    sidebarGroup &&
+    node.panes.includes('sessions') &&
     (collapsedSessions || (!node.minimized && shown.includes('sessions')))
 
   const headerVisible =
-    collapsedSessions || (!isEmpty && !verticalCollapse && (Boolean(node.minimized) || (!loneChat && stripVisible) || asimovWorkStrip || asimovSessionsHeader || Boolean(pageHeader)))
+    collapsedSessions ||
+    (!isEmpty &&
+      !verticalCollapse &&
+      (Boolean(node.minimized) ||
+        (!loneChat && stripVisible) ||
+        asimovWorkStrip ||
+        asimovSessionsHeader ||
+        Boolean(pageHeader)))
 
   // Only suppress the ordinary titlebar control when the compact strip really
   // renders its replacement; hidden strips and page headers need the fallback.
   const integratedSessionsHeader =
-    isWindowsPlatform() && leftSideOpen && topEdge && railSide === 'left' && sidebarGroup && !narrow && !node.minimized &&
-    shown.includes('sessions') && headerVisible && !pageHeader
+    isWindowsPlatform() &&
+    leftSideOpen &&
+    topEdge &&
+    railSide === 'left' &&
+    sidebarGroup &&
+    !narrow &&
+    !node.minimized &&
+    shown.includes('sessions') &&
+    headerVisible &&
+    !pageHeader
 
   const tabsBelowControls = topEdge && !integratedSessionsHeader && (sidebarGroup || measuredBelowControls)
   const tabsInTitlebar = topEdge && !tabsBelowControls
@@ -536,10 +578,13 @@ export function TreeGroup({
   const openNarrowSessions = (paneId: string, focus: 'fold' | 'tab') => {
     window.dispatchEvent(new CustomEvent(PANE_TOGGLE_REVEAL_EVENT, { detail: { id: paneId, mode: 'open' } }))
     requestAnimationFrame(() => {
-      const selector = focus === 'fold' ? 'button[aria-expanded="true"]' : `[data-narrow-overlay-tab="${CSS.escape(paneId)}"]`
+      const selector =
+        focus === 'fold' ? 'button[aria-expanded="true"]' : `[data-narrow-overlay-tab="${CSS.escape(paneId)}"]`
 
-      ref.current?.closest('[data-asimov-layout]')
-        ?.querySelector<HTMLElement>(`[data-asimov-sessions-overlay] ${selector}`)?.focus()
+      ref.current
+        ?.closest('[data-asimov-layout]')
+        ?.querySelector<HTMLElement>(`[data-asimov-sessions-overlay] ${selector}`)
+        ?.focus()
     })
   }
 
@@ -589,18 +634,14 @@ export function TreeGroup({
       // handler reads the anchor.)
       onPointerDownCapture={() => noteActiveTreeGroup(node.id)}
     >
-      <PaneStripGlyph
-        icon={<Codicon name="add" size="0.8125rem" />}
-        label={newTab.label}
-        onSelect={newTab.onSelect}
-      />
+      <PaneStripGlyph icon={<Codicon name="add" size="0.8125rem" />} label={newTab.label} onSelect={newTab.onSelect} />
     </span>
   )
 
   return (
     <div
       className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--ui-editor-surface-background)"
-      data-asimov-rail-stack={asimov && activeId === 'review' && !asimovWorkStrip || undefined}
+      data-asimov-rail-stack={(asimov && activeId === 'review' && !asimovWorkStrip) || undefined}
       data-asimov-sessions-rail={collapsedSessions ? sidebarSide() : undefined}
       data-asimov-work-card={asimovWorkStrip || undefined}
       data-compact-sessions-header={integratedSessionsHeader || undefined}
@@ -645,7 +686,9 @@ export function TreeGroup({
               // Strip line faces the content the zone collapsed away from.
               railSide === 'right' ? PANE_TAB_STRIP_LINE_LEFT : PANE_TAB_STRIP_LINE_RIGHT
             )}
-            data-collapsed-sessions-rail={isWindowsPlatform() && railSide === 'left' && shown.includes('sessions') || undefined}
+            data-collapsed-sessions-rail={
+              (isWindowsPlatform() && railSide === 'left' && shown.includes('sessions')) || undefined
+            }
             onClick={() => restoreTreePane(activeId)}
             title={t.zones.restore}
           >
@@ -693,13 +736,14 @@ export function TreeGroup({
           style={topEdge ? { height: TITLEBAR_HEIGHT + (tabsBelowControls && headerVisible ? 28 : 0) } : undefined}
         >
           {topEdge && (
-            <div aria-hidden="true" className="shrink-0" style={{ width: integratedSessionsHeader ? 0 : 'var(--panel-titlebar-left, 100%)' }} />
+            <div
+              aria-hidden="true"
+              className="shrink-0"
+              style={{ width: integratedSessionsHeader ? 0 : 'var(--panel-titlebar-left, 100%)' }}
+            />
           )}
           {integratedSessionsHeader && (
-            <div
-              className="flex shrink-0 items-center px-2 [-webkit-app-region:drag]"
-              data-window-drag-handle=""
-            >
+            <div className="flex shrink-0 items-center px-2 [-webkit-app-region:drag]" data-window-drag-handle="">
               {/* 34px titlebar with 4px clearance on each edge. */}
               <OrganizationBrand compact markClassName="size-6.5" markOnly />
             </div>
@@ -719,7 +763,7 @@ export function TreeGroup({
               <PaneTabStrip
                 className={cn('flex-1', tabsBelowControls && 'absolute inset-x-0 bottom-0')}
                 // data-zone-tabstrip: a drop over here STACKS (drag-session reads it).
-                data-sessions-rail-tabs={asimovSessionsHeader && !collapsedSessions || undefined}
+                data-sessions-rail-tabs={(asimovSessionsHeader && !collapsedSessions) || undefined}
                 data-zone-tabstrip={node.id}
                 leading={asimovWorkStrip ? <AsimovWorkMenu panes={shown} /> : collapsedSessions && sessionsFold}
                 listRef={tabsRef}
@@ -736,7 +780,12 @@ export function TreeGroup({
                   }
                 }}
                 ref={stripRef}
-                style={{ cursor: collapsedSessions ? undefined : 'grab', WebkitAppRegion: dragging ? 'no-drag' : undefined } as CSSProperties}
+                style={
+                  {
+                    cursor: collapsedSessions ? undefined : 'grab',
+                    WebkitAppRegion: dragging ? 'no-drag' : undefined
+                  } as CSSProperties
+                }
                 titlebar={tabsInTitlebar}
                 trailing={
                   <>
@@ -824,9 +873,16 @@ export function TreeGroup({
                               return
                             }
 
-                            const target = event.key === 'ArrowDown' ? (index + 1) % shown.length
-                              : event.key === 'ArrowUp' ? (index + shown.length - 1) % shown.length
-                              : event.key === 'Home' ? 0 : event.key === 'End' ? shown.length - 1 : null
+                            const target =
+                              event.key === 'ArrowDown'
+                                ? (index + 1) % shown.length
+                                : event.key === 'ArrowUp'
+                                  ? (index + shown.length - 1) % shown.length
+                                  : event.key === 'Home'
+                                    ? 0
+                                    : event.key === 'End'
+                                      ? shown.length - 1
+                                      : null
 
                             if (target !== null) {
                               event.preventDefault()
@@ -851,12 +907,19 @@ export function TreeGroup({
                       data-tree-tab={paneId}
                       key={paneId}
                       onClose={closeable ? () => closeTab(paneId) : undefined}
-                      onKeyDown={integratedSessionsHeader || asimovSessionsHeader ? event => {
-                        if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
-                          event.preventDefault()
-                          onTap()
-                        }
-                      } : undefined}
+                      onKeyDown={
+                        integratedSessionsHeader || asimovSessionsHeader
+                          ? event => {
+                              if (
+                                event.target === event.currentTarget &&
+                                (event.key === 'Enter' || event.key === ' ')
+                              ) {
+                                event.preventDefault()
+                                onTap()
+                              }
+                            }
+                          : undefined
+                      }
                       onPointerDown={e => {
                         // Chrome's tab-selection grammar, ahead of activate/drag:
                         // Shift-click ranges from the anchor, ⌥-click (Ctrl-click

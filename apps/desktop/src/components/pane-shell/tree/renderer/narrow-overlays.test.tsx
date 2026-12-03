@@ -197,10 +197,18 @@ describe('narrow overlay of a stacked zone', () => {
 })
 
 it('uses localized pane titles and supports keyboard activation in the narrow navigation', () => {
-  registerPane('localized-wingman', 'Wingman', {
-    collapsible: true, placement: 'left', width: '260px',
-    tabTitle: () => <span>僚机</span>, tabTitleText: () => '僚机'
-  }, 'localized roster')
+  registerPane(
+    'localized-wingman',
+    'Wingman',
+    {
+      collapsible: true,
+      placement: 'left',
+      width: '260px',
+      tabTitle: () => <span>僚机</span>,
+      tabTitleText: () => '僚机'
+    },
+    'localized roster'
+  )
   $layoutTree.set(split('row', [group(['sessions', 'localized-wingman']), group(['workspace'])]))
   const view = render(<NarrowOverlays />)
   revealPane('sessions')

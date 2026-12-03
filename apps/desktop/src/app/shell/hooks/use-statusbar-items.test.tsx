@@ -137,6 +137,7 @@ describe('statusbar update channel vocabulary', () => {
     { semantierProduct: false, appVersion: 'git.3a5a3c8.dirty' }
   ])('shows the client version without a decorative hash icon ($appVersion)', ({ semantierProduct, appVersion }) => {
     vi.stubGlobal('hermesDesktop', { semantierProduct })
+
     try {
       $desktopVersion.set({
         appVersion,
