@@ -789,6 +789,37 @@ class ClientLifecycleMixin:
         logger.info("Applied updated .env credentials for %s: endpoint %s", self.provider, self.base_url)
         return True
 
+    def _try_refresh_cloud_client_credentials(self) -> bool:
+        """Adopt a rotated protected Cloud credential before the next request.
+
+        Desktop agents are cached across turns while the device credential may be
+        replaced by reconnect/renewal.  Resolve the profile-owned pointer again at
+        the turn boundary so an old agent never sends its init-time bearer.
+        """
+        if self.api_mode != "chat_completions" or getattr(self, "_fallback_activated", False):
+            return False
+        from agent.semantier_gateway import gateway_settings, is_gateway_route
+        if not is_gateway_route(str(self.base_url or "")):
+            return False
+        settings = gateway_settings()
+        if settings is None or settings.base_url.rstrip("/") != str(self.base_url or "").rstrip("/"):
+            return False
+        fresh_key = str(settings.api_key or "").strip()
+        if not fresh_key or fresh_key == str(self.api_key or "").strip():
+            return False
+        prior_api_key, prior_base_url = self.api_key, self.base_url
+        prior_client_kwargs = dict(self._client_kwargs)
+        self.api_key, self.base_url = fresh_key, settings.base_url.rstrip("/")
+        self._sync_client_kwargs_credentials()
+        if not self._replace_primary_openai_client(reason="cloud_credential_refresh"):
+            self.api_key, self.base_url = prior_api_key, prior_base_url
+            self._client_kwargs.clear()
+            self._client_kwargs.update(prior_client_kwargs)
+            return False
+        self._semantier_cloud_settings = settings
+        logger.info("Applied updated protected Cloud credential for endpoint %s", self.base_url)
+        return True
+
     def _try_refresh_vertex_client_credentials(self) -> bool:
         """Re-mint the Vertex OAuth2 token (~1h TTL; long sessions 401 on the expired bearer) and rebuild the client."""
         if self.api_mode != "chat_completions" or self.provider != "vertex":

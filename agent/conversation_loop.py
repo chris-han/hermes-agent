@@ -1596,6 +1596,10 @@ def _run_conversation_turn(
         agent._try_refresh_env_client_credentials()
     except Exception:
         logger.debug("per-turn env credential refresh failed", exc_info=True)
+    try:
+        agent._try_refresh_cloud_client_credentials()
+    except Exception:
+        logger.debug("per-turn protected Cloud credential refresh failed", exc_info=True)
 
     # Per-turn setup: build_turn_context mutates ``agent`` and returns the locals the loop reads.
     try:

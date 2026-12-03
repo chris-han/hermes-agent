@@ -452,10 +452,15 @@ def configure_cloud_model_request(kwargs, *, profile, expected_revision=None):
     result.update(extra)
     caps = profile['capabilities']
     for capability, fields in {'tools':('tools','tool_choice','parallel_tool_calls'),
-        'reasoning':('reasoning_effort','enable_thinking'), 'structured_output':('response_format',)}.items():
-        if caps.get(capability) is not True or capability == 'reasoning' and not profile['request_parameters']['reasoning_controls']:
+        'structured_output':('response_format',)}.items():
+        if caps.get(capability) is not True:
             for field in fields:
                 result.pop(field,None)
+    reasoning_controls = set(profile['request_parameters']['reasoning_controls']) \
+        if caps.get('reasoning') is True else set()
+    for field in ('reasoning_effort','enable_thinking'):
+        if field not in reasoning_controls:
+            result.pop(field,None)
     messages = result.get('messages',[])
     if caps.get('vision') is not True and any(isinstance(m.get('content'),list) and any(
             isinstance(c,dict) and c.get('type') in {'image_url','input_image'} for c in m['content']) for m in messages):

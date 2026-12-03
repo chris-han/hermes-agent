@@ -6,6 +6,38 @@ import pytest
 import yaml
 
 
+def test_profile_keeps_only_declared_reasoning_controls():
+    from agent.semantier_gateway import configure_cloud_model_request
+
+    profile = {
+        'id': 'qwen3.5-plus',
+        'revision': 'r1',
+        'context_window': 8000,
+        'max_output_tokens': 100,
+        'capabilities': {
+            'tools': True,
+            'vision': False,
+            'reasoning': True,
+            'structured_output': False,
+            'stream': True,
+        },
+        'request_parameters': {
+            'output': 'max_tokens',
+            'reasoning_controls': ['enable_thinking'],
+        },
+    }
+
+    body = configure_cloud_model_request({
+        'model': 'qwen3.5-plus',
+        'messages': [{'role': 'user', 'content': 'hello'}],
+        'reasoning_effort': 'medium',
+        'extra_body': {'enable_thinking': False},
+    }, profile=profile)
+
+    assert body['enable_thinking'] is False
+    assert 'reasoning_effort' not in body
+
+
 def test_profile_scoped_catalog_and_actual_request_fields(tmp_path, monkeypatch):
     from hermes_cli.config import load_config_readonly
     from agent.semantier_gateway import cloud_catalog, configure_cloud_request

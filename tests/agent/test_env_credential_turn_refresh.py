@@ -206,6 +206,34 @@ class TestFailedRebuildRetries:
         assert agent._client_kwargs["base_url"] == LOCAL_BASE
 
 
+class TestProtectedCloudCredentialRefresh:
+    def test_cached_agent_adopts_rotated_protected_credential(self, monkeypatch):
+        """A Desktop worker cached before Cloud reconnect must use the live
+        protected device credential before its next supplier request."""
+        cloud_base = "https://cloud.semantier.example/v1"
+        agent = _make_agent(provider="custom", base_url=cloud_base, api_key="stale-device-token")
+        monkeypatch.setattr(
+            "agent.semantier_gateway.gateway_settings",
+            lambda: type("Settings", (), {"base_url": cloud_base, "api_key": "fresh-device-token"})(),
+        )
+        monkeypatch.setattr("agent.semantier_gateway.is_gateway_route", lambda value: value == cloud_base)
+
+        assert agent._try_refresh_cloud_client_credentials() is True
+        assert agent.api_key == "fresh-device-token"
+        assert agent._client_kwargs["api_key"] == "fresh-device-token"
+        agent._replace_primary_openai_client.assert_called_once_with(
+            reason="cloud_credential_refresh"
+        )
+
+    def test_non_cloud_custom_route_is_untouched(self, monkeypatch):
+        agent = _make_agent(provider="custom", base_url=CUSTOM_BASE, api_key="custom-key")
+        monkeypatch.setattr("agent.semantier_gateway.is_gateway_route", lambda _value: False)
+
+        assert agent._try_refresh_cloud_client_credentials() is False
+        assert agent.api_key == "custom-key"
+        agent._replace_primary_openai_client.assert_not_called()
+
+
 
 
 CUSTOM_BASE = "https://api.longcat.example/openai/v1"
