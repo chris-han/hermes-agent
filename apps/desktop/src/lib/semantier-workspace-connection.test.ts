@@ -22,6 +22,8 @@ describe('workspaceAccountScope', () => {
 
   it('does not resolve scope for unauthenticated or incomplete account context', () => {
     expect(workspaceAccountScope({ authenticated: false })).toBeNull()
-    expect(workspaceAccountScope({ authenticated: true, user: { user_id: 'user-a', workspace_id: 'workspace-a' } })).toBeNull()
+    expect(
+      workspaceAccountScope({ authenticated: true, user: { user_id: 'user-a', workspace_id: 'workspace-a' } })
+    ).toBeNull()
   })
 })

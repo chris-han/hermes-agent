@@ -67,6 +67,7 @@ function mountStatusbar() {
   const hook = renderHook(() => useStatusbarItems(options), {
     wrapper: ({ children }: { children: ReactNode }) => <MemoryRouter>{children}</MemoryRouter>
   })
+
   const meter = () => hook.result.current.statusbarItems.find(item => item.id === 'context-usage')!
 
   return { ...hook, meter, pending, requestGateway }

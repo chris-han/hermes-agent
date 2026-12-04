@@ -45,7 +45,15 @@ import { $titlebarAppActionsSide, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-
 import { useTheme } from '@/themes'
 
 import { ASIMOV_TITLEBAR_CSS_HEIGHT } from '../../../electron/window-controls'
-import { appViewForPath, hidesFixedTitlebarClusters, isOverlayView, navigateToWorkspacePage, NEW_CHAT_ROUTE, routePathname, SETTINGS_ROUTE } from '../routes'
+import {
+  appViewForPath,
+  hidesFixedTitlebarClusters,
+  isOverlayView,
+  navigateToWorkspacePage,
+  NEW_CHAT_ROUTE,
+  routePathname,
+  SETTINGS_ROUTE
+} from '../routes'
 
 import { AsimovProjectSelector } from './asimov-project-selector'
 import {
@@ -187,17 +195,19 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   // from the live tree (see toggleLeftSide / toggleRightSide) — the browser
   // column, the sessions column, whatever is physically left / right. Never an
   // active highlight — plain show/hide affordances.
-  const browserEdge = asimov && browserRail
-    ? { open: browserRail.open, toggle: () => setTreeGroupMinimized(browserRail.groupId, browserRail.open) }
-    : null
+  const browserEdge =
+    asimov && browserRail
+      ? { open: browserRail.open, toggle: () => setTreeGroupMinimized(browserRail.groupId, browserRail.open) }
+      : null
 
-  const leftEdge = browserEdge && browserRail?.side === 'left'
-    ? browserEdge
-    : { open: leftSideOpen, toggle: toggleLeftSide }
+  const leftEdge =
+    browserEdge && browserRail?.side === 'left' ? browserEdge : { open: leftSideOpen, toggle: toggleLeftSide }
 
-  const rightEdge = asimov ? { open: contextualLaneOpen, toggle: toggleAsimovRightLane } : browserEdge && browserRail?.side === 'right'
-    ? browserEdge
-    : { open: fileBrowserOpen, toggle: toggleRightSide }
+  const rightEdge = asimov
+    ? { open: contextualLaneOpen, toggle: toggleAsimovRightLane }
+    : browserEdge && browserRail?.side === 'right'
+      ? browserEdge
+      : { open: fileBrowserOpen, toggle: toggleRightSide }
 
   const leftLabel = leftEdge.open ? t.titlebar.hideSidebar : t.titlebar.showSidebar
   const rightLabel = rightEdge.open ? t.titlebar.hideRightSidebar : t.titlebar.showRightSidebar
@@ -250,7 +260,9 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
       actionId: 'nav.settings',
       icon: <TitlebarIcon name="settings-gear" />,
       id: 'settings',
-      label: window.hermesDesktop?.semantierProduct ? semantierWorkspaceCopy(locale).configurationCenter : t.titlebar.openSettings,
+      label: window.hermesDesktop?.semantierProduct
+        ? semantierWorkspaceCopy(locale).configurationCenter
+        : t.titlebar.openSettings,
       onSelect: () => {
         triggerHaptic('open')
         onOpenSettings()
@@ -355,9 +367,11 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           {tools.filter(visibleTool).map(tool => (
             <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
           ))}
-          {systemTools.filter(tool => tool.id === 'hud' && visibleTool(tool)).map(tool => (
-            <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
-          ))}
+          {systemTools
+            .filter(tool => tool.id === 'hud' && visibleTool(tool))
+            .map(tool => (
+              <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
+            ))}
           <AsimovIconMenu icon={<TitlebarIcon name="layout" />} label={t.titlebar.layoutEditor}>
             <DropdownMenuItem onSelect={() => toggleLayoutEditMode()}>{t.titlebar.layoutEditor}</DropdownMenuItem>
             {visibleTool(flipTool) && (
@@ -377,12 +391,15 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
             collapsed
             icon={<Translate aria-hidden className="size-3.5" />}
           />
-          <TitlebarToolButton navigate={navigate} tool={{
-            id: 'theme',
-            icon: nextMode === 'dark' ? <Moon aria-hidden /> : <Sun aria-hidden />,
-            label: t.settings.modeOptions[nextMode].label,
-            onSelect: () => setMode(nextMode)
-          }} />
+          <TitlebarToolButton
+            navigate={navigate}
+            tool={{
+              id: 'theme',
+              icon: nextMode === 'dark' ? <Moon aria-hidden /> : <Sun aria-hidden />,
+              label: t.settings.modeOptions[nextMode].label,
+              onSelect: () => setMode(nextMode)
+            }}
+          />
           <TitlebarToolButton navigate={navigate} tool={rightSidebarTool} />
           <span aria-hidden="true" className="mx-2 h-3 w-px shrink-0 bg-border" />
         </div>
@@ -480,12 +497,13 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const items = useSidebarNavigation('advanced')
   const chat = appViewForPath(pathname) === 'chat'
 
-  const destinations = items.flatMap(item => item.route
-    ? [{ value: item.route, label: t.sidebar.nav[item.id] ?? item.label }]
-    : [])
+  const destinations = items.flatMap(item =>
+    item.route ? [{ value: item.route, label: t.sidebar.nav[item.id] ?? item.label }] : []
+  )
 
-  const value = chat ? NEW_CHAT_ROUTE
-    : destinations.find(option => routePathname(option.value) === pathname)?.value ?? ''
+  const value = chat
+    ? NEW_CHAT_ROUTE
+    : (destinations.find(option => routePathname(option.value) === pathname)?.value ?? '')
 
   return (
     <ContextMenu>
@@ -503,7 +521,6 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
               if (action) {
                 recordAction(action, 'click')
               }
-
 
               navigateToWorkspacePage(navigate, next === NEW_CHAT_ROUTE ? chatPath.current : next)
             }}

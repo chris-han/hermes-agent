@@ -7,7 +7,14 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type PointerEvent as ReactPointerEvent, useCallback, useContext, useMemo, useRef, useSyncExternalStore } from 'react'
+import {
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useContext,
+  useMemo,
+  useRef,
+  useSyncExternalStore
+} from 'react'
 
 import { beginSashDrag, endSashDrag } from '@/components/pane-shell/geometry'
 import { useContributions } from '@/contrib/react/use-contributions'
@@ -151,7 +158,9 @@ export function TreeSplit({
   // (unregistered) or narrow-collapsed panes stay gone. Restores itself on exit
   // (render-only).
   const paneGone = (id: string) =>
-    !paneFor(id) || (!revealsHidden && hiddenPanes.has(id)) || (narrow && (Boolean(paneChrome(paneFor(id)).collapsible) || (asimov && asimovPaneSide(id) === 'right')))
+    !paneFor(id) ||
+    (!revealsHidden && hiddenPanes.has(id)) ||
+    (narrow && (Boolean(paneChrome(paneFor(id)).collapsible) || (asimov && asimovPaneSide(id) === 'right')))
 
   const trackCtx: TrackContext = { paneFor, paneGone, overrides }
 
@@ -690,7 +699,8 @@ export function TreeSplit({
     const minimized = isMinimized(child)
     const sideCollapsed = sideGone(i)
 
-    const showRail = collapsedSessions ||
+    const showRail =
+      collapsedSessions ||
       (asimov && !topEdge && rootRow && horizontal && !editMode && (sideCollapsed || narrow || minimized))
 
     const ids = showRail ? allPaneIds(child) : []
@@ -739,7 +749,8 @@ export function TreeSplit({
   // The center gets the width released by the rail before the flex tracks
   // share their usual space. This also holds a flexible right deck in place.
   const foldedLane = horizontal && !narrow && !collapsedSessions ? tracks.find(t => t.rail)?.child : undefined
-  const expandedLane = foldedLane?.type === 'group' && foldedLane.minimized ? { ...foldedLane, minimized: false } : foldedLane
+  const expandedLane =
+    foldedLane?.type === 'group' && foldedLane.minimized ? { ...foldedLane, minimized: false } : foldedLane
   const expandedLaneWidth = expandedLane && fixedTrackSize(expandedLane, axis, trackCtx)
 
   // The seam partner for a visible child: the nearest VISIBLE previous
@@ -778,11 +789,16 @@ export function TreeSplit({
 
         const centerTrack = asimov && !topEdge && rootRow && horizontal && allPaneIds(child).includes('workspace')
 
-        const centerBasis = expandedLaneWidth && !track && centerTrack
-          ? `max(0px, calc(${expandedLaneWidth} - ${SESSIONS_RAIL_TRACK}))`
-          : '0px'
+        const centerBasis =
+          expandedLaneWidth && !track && centerTrack
+            ? `max(0px, calc(${expandedLaneWidth} - ${SESSIONS_RAIL_TRACK}))`
+            : '0px'
 
-        const sideTrack = horizontal && rootRow && !editMode && !narrow &&
+        const sideTrack =
+          horizontal &&
+          rootRow &&
+          !editMode &&
+          !narrow &&
           (paneRootSide(allPaneIds(child)[0]) !== null ||
             (child.type === 'group' && child.active?.startsWith(`${PREVIEW_TILE_PREFIX}:url:`)))
 
@@ -797,7 +813,13 @@ export function TreeSplit({
               collapsed
                 ? { display: 'none', flexBasis: 0 }
                 : minimized
-                  ? { flex: rail ? (horizontal ? `0 0 ${SESSIONS_RAIL_TRACK}` : '1 1 0px') : `0 0 ${horizontal ? MINIMIZED_TRACK : 'auto'}` }
+                  ? {
+                      flex: rail
+                        ? horizontal
+                          ? `0 0 ${SESSIONS_RAIL_TRACK}`
+                          : '1 1 0px'
+                        : `0 0 ${horizontal ? MINIMIZED_TRACK : 'auto'}`
+                    }
                   : {
                       // One flexbox formula for everything: a sized zone is
                       // grow-0 shrink-1 from its preferred basis (it yields

@@ -8,17 +8,17 @@ import { Codicon } from '@/components/ui/codicon'
 import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
 import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
-import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin, workspaceAccountScope } from '@/lib/semantier-workspace-connection'
+import {
+  DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin,
+  workspaceAccountScope
+} from '@/lib/semantier-workspace-connection'
 import { $previewTabs, closeRightRailTab, openBrowserTab, openPreview } from '@/store/preview'
 
 import type { WorkspaceIdentity } from '../../../../electron/semantier-workspace-client'
 
 import { CloudAccountDialog } from './cloud-account-dialog'
 
-export function SidebarAccountMenu({ collapsed, onEditAgent }: {
-  collapsed: boolean
-  onEditAgent?: () => void
-}) {
+export function SidebarAccountMenu({ collapsed, onEditAgent }: { collapsed: boolean; onEditAgent?: () => void }) {
   const { locale, t } = useI18n()
   const navigate = useNavigate()
   const copy = semantierWorkspaceCopy(locale)
@@ -38,19 +38,24 @@ export function SidebarAccountMenu({ collapsed, onEditAgent }: {
   const refresh = useCallback(() => {
     const current = ++revision.current
 
-    return api?.identity(origin).then(value => {
-      if (current === revision.current) {
-        setIdentity(value.authenticated ? value : null)
+    return api
+      ?.identity(origin)
+      .then(value => {
+        if (current === revision.current) {
+          setIdentity(value.authenticated ? value : null)
 
-        if (!value.authenticated) {
-          for (const tab of $previewTabs.get().filter(item => item.target.workspaceOrigin === origin)) {
-            closeRightRailTab(tab.id)
+          if (!value.authenticated) {
+            for (const tab of $previewTabs.get().filter(item => item.target.workspaceOrigin === origin)) {
+              closeRightRailTab(tab.id)
+            }
           }
         }
-      }
-    }).catch(() => {
-      if (current === revision.current) {setIdentity(null)}
-    })
+      })
+      .catch(() => {
+        if (current === revision.current) {
+          setIdentity(null)
+        }
+      })
   }, [api])
 
   const closeDialog = useCallback(() => {
@@ -93,7 +98,9 @@ export function SidebarAccountMenu({ collapsed, onEditAgent }: {
     try {
       await action()
     } catch {
-      if (mounted.current) {setError(failure)}
+      if (mounted.current) {
+        setError(failure)
+      }
     } finally {
       if (mounted.current) {
         await refresh()
@@ -116,56 +123,89 @@ export function SidebarAccountMenu({ collapsed, onEditAgent }: {
         <AsimovIconMenu
           align="start"
           compact
-          icon={<>
-            {(photo && photo !== failedImage) || user?.name?.trim() ? (
-              <AvatarChip aria-hidden className="size-6 overflow-hidden rounded-full" name={user?.name || ''}>
-                {photo && photo !== failedImage
-                  ? <img alt="" className="size-full object-cover" onError={() => setFailedImage(photo)} referrerPolicy="no-referrer" src={photo} />
-                  : undefined}
-              </AvatarChip>
-            ) : (
-              <span aria-hidden className="inline-grid size-6 shrink-0 place-items-center">
-                <Codicon name="account" size={20} />
-              </span>
-            )}
-            {!collapsed && user && <span className="truncate">{label}</span>}
-          </>}
+          icon={
+            <>
+              {(photo && photo !== failedImage) || user?.name?.trim() ? (
+                <AvatarChip aria-hidden className="size-6 overflow-hidden rounded-full" name={user?.name || ''}>
+                  {photo && photo !== failedImage ? (
+                    <img
+                      alt=""
+                      className="size-full object-cover"
+                      onError={() => setFailedImage(photo)}
+                      referrerPolicy="no-referrer"
+                      src={photo}
+                    />
+                  ) : undefined}
+                </AvatarChip>
+              ) : (
+                <span aria-hidden className="inline-grid size-6 shrink-0 place-items-center">
+                  <Codicon name="account" size={20} />
+                </span>
+              )}
+              {!collapsed && user && <span className="truncate">{label}</span>}
+            </>
+          }
           label={user || collapsed ? label : zh ? '账号菜单' : 'Account menu'}
-          triggerClassName={collapsed ? 'h-9 w-7 px-0' : user ? 'h-8 w-full justify-start gap-2 px-1' : 'size-8 shrink-0'}
+          triggerClassName={
+            collapsed ? 'h-9 w-7 px-0' : user ? 'h-8 w-full justify-start gap-2 px-1' : 'size-8 shrink-0'
+          }
         >
           {user ? (
             <>
-              <DropdownMenuItem disabled={!scope || busy || !api} onSelect={() => {
-                if (scope && api) {
-                  void run(async () => {
-                    const workspacePartition = await api.openWorkspace(origin, scope)
+              <DropdownMenuItem
+                disabled={!scope || busy || !api}
+                onSelect={() => {
+                  if (scope && api) {
+                    void run(async () => {
+                      const workspacePartition = await api.openWorkspace(origin, scope)
 
-                    openPreview({
-                      kind: 'url',
-                      label: zh ? '云工作区' : 'Cloud Workspace',
-                      source: new URL('/tasks', origin).href,
-                      url: new URL('/tasks', origin).href,
-                      workspaceOrigin: origin,
-                      workspacePartition
+                      openPreview({
+                        kind: 'url',
+                        label: zh ? '云工作区' : 'Cloud Workspace',
+                        source: new URL('/tasks', origin).href,
+                        url: new URL('/tasks', origin).href,
+                        workspaceOrigin: origin,
+                        workspacePartition
+                      })
+                      openBrowserTab()
                     })
-                    openBrowserTab()
-                  })
-                }
-              }}>{zh ? '打开云工作区' : 'Open Cloud Workspace'}</DropdownMenuItem>
-              <DropdownMenuItem disabled={!scope || busy} onSelect={() => navigate(`${SETTINGS_ROUTE}?tab=vault&page=cloud-account`)}>{editAccount}</DropdownMenuItem>
+                  }
+                }}
+              >
+                {zh ? '打开云工作区' : 'Open Cloud Workspace'}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={!scope || busy}
+                onSelect={() => navigate(`${SETTINGS_ROUTE}?tab=vault&page=cloud-account`)}
+              >
+                {editAccount}
+              </DropdownMenuItem>
             </>
           ) : (
-            <DropdownMenuItem disabled={busy || !api} onSelect={openSignIn}>{signIn}</DropdownMenuItem>
+            <DropdownMenuItem disabled={busy || !api} onSelect={openSignIn}>
+              {signIn}
+            </DropdownMenuItem>
           )}
-          <DropdownMenuItem disabled={!onEditAgent} onSelect={onEditAgent}>{editAgent}</DropdownMenuItem>
-          {user && <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem disabled={busy || !api} onSelect={() => {
-              setIdentity(null)
+          <DropdownMenuItem disabled={!onEditAgent} onSelect={onEditAgent}>
+            {editAgent}
+          </DropdownMenuItem>
+          {user && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                disabled={busy || !api}
+                onSelect={() => {
+                  setIdentity(null)
 
-              if (api) {void run(() => api.logout(origin))}
-            }}>{copy.signOut}</DropdownMenuItem>
-          </>}
+                  if (api) {
+                    void run(() => api.logout(origin))
+                  }
+                }}
+              >
+                {copy.signOut}
+              </DropdownMenuItem>
+            </>
+          )}
         </AsimovIconMenu>
         {!collapsed && !user && (
           <button
@@ -173,17 +213,22 @@ export function SidebarAccountMenu({ collapsed, onEditAgent }: {
             disabled={busy || !api}
             onClick={openSignIn}
             type="button"
-          >{label}</button>
+          >
+            {label}
+          </button>
         )}
       </div>
-      {dialog && api && (
-        <CloudAccountDialog
-          api={api}
-          onClose={closeDialog}
-        />
+      {dialog && api && <CloudAccountDialog api={api} onClose={closeDialog} />}
+      {error && (
+        <span className={collapsed ? 'sr-only' : 'block text-xs text-destructive'} role="alert">
+          {error}
+        </span>
       )}
-      {error && <span className={collapsed ? 'sr-only' : 'block text-xs text-destructive'} role="alert">{error}</span>}
-      {busy && <span className="sr-only" role="status">{t.common.loading}</span>}
+      {busy && (
+        <span className="sr-only" role="status">
+          {t.common.loading}
+        </span>
+      )}
     </div>
   )
 }
