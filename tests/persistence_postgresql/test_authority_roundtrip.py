@@ -101,6 +101,86 @@ def test_session_admission_receipt_survives_backend_restart(monkeypatch, tmp_pat
     reopened_backend.close()
 
 
+def test_postgresql_releases_only_matching_moved_binding_receipts(monkeypatch, tmp_path, pg_roles):
+    import psycopg
+    from psycopg import sql
+
+    from dataclasses import replace
+    from persistence import AuthorityRefusal, FenceStale, ProfileScope, SessionId
+    from persistence.conversation.sessions import NewSession
+    from persistence.postgresql.migration import PostgreSQLScope, provision_scope
+    from tests.contracts.authority.test_bindings_contract import make_binding
+    import persistence_assembly as assembly
+
+    migration_dsn, dsn, app_role = pg_roles
+    governed = PostgreSQLScope("tenant-dev", "workspace-dev", f"handoff-{uuid.uuid4().hex}")
+    provision_scope(migration_dsn, governed, app_role=app_role)
+    profile = tmp_path / "profiles" / "handoff-worker"
+    profile.mkdir(parents=True)
+    scope = ProfileScope(profile_dir=profile, name="handoff-worker")
+    monkeypatch.setenv("HERMES_DATABASE_URL", dsn)
+    monkeypatch.setenv("HERMES_STATE_SCOPE_MAP", json.dumps({str(profile.resolve()): {
+        "tenant_id": governed.tenant_id,
+        "workspace_id": governed.workspace_id,
+        "source_store_id": governed.source_store_id,
+    }}))
+
+    backend = assembly._assemble("postgresql", {scope.hermes_home_key: profile / "state.db"})
+    store = backend.open(scope)
+    store.ready()
+    owner, target, other = "handoff-owner", "handoff-target", "handoff-other"
+    epoch = store.runtime.begin_epoch(instance_id="handoff-gateway-one")
+    store.sessions.create(NewSession(session_id=SessionId(owner), source="cli"))
+    binding = replace(make_binding(owner, route="local-route"), legacy_session_id=owner)
+    store.bindings.reserve(epoch=epoch, binding=binding, owner=None)
+    store.bindings.reset_target(
+        epoch=epoch, parent_session_id=SessionId(owner),
+        entry={**dict(binding.entry), "session_id": target},
+    )
+    store.sessions.set_title(SessionId(owner), "Named chat")
+    store.bindings.reserve(epoch=epoch, binding=make_binding(other, route="other-route"), owner=None)
+
+    # The lane route move is the prerequisite normally performed by the gateway; seed only that row state.
+    with psycopg.connect(dsn) as connection:
+        connection.execute(sql.SQL(
+            "UPDATE {} SET session_key='telegram-route',source='telegram',user_id='lane-user',"
+            "chat_id='lane-chat',chat_type='dm',thread_id='lane-thread',display_name='Telegram',"
+            "origin_json=%s WHERE id=%s",
+        ).format(sql.Identifier(governed.schema, "sessions")),
+            (json.dumps({"platform": "telegram", "user_id": "lane-user", "chat_id": "lane-chat"}), target),
+        )
+
+    assert store.bindings.release_handed_off_receipts(epoch=epoch, lanes=frozenset({"discord"})) == {}
+    assert store.bindings.receipt(SessionId(owner)).current_target == target
+    owner_before_stale_call = store.sessions.get(SessionId(owner))
+    stale_epoch = epoch
+    epoch = store.runtime.begin_epoch(instance_id="handoff-gateway-two")
+    with pytest.raises(FenceStale):
+        store.bindings.release_handed_off_receipts(epoch=stale_epoch, lanes=frozenset({"telegram"}))
+    assert store.bindings.receipt(SessionId(owner)).current_target == target
+    assert store.bindings.binding_marks(SessionId(owner)).legacy is True
+    owner_after_stale_call = store.sessions.get(SessionId(owner))
+    assert (owner_after_stale_call.session_key, owner_after_stale_call.source, owner_after_stale_call.title) == (
+        owner_before_stale_call.session_key, owner_before_stale_call.source, owner_before_stale_call.title,
+    )
+
+    handed = store.bindings.release_handed_off_receipts(epoch=epoch, lanes=frozenset({"telegram"}))
+    assert handed == {owner: (target, "telegram")}
+    assert store.bindings.release_handed_off_receipts(epoch=epoch, lanes=frozenset({"telegram"})) == {}
+    with pytest.raises(AuthorityRefusal, match="storage_unavailable"):
+        store.bindings.receipt(SessionId(owner))
+    assert store.bindings.receipt(SessionId(other)).session_id == other
+    assert store.bindings.binding_marks(SessionId(owner)).legacy is False
+    owner_row = store.sessions.get(SessionId(owner))
+    target_row = store.sessions.get(SessionId(target))
+    assert (owner_row.session_key, owner_row.source, owner_row.user_id, owner_row.chat_id,
+            owner_row.chat_type, owner_row.thread_id, owner_row.display_name) == (
+        "telegram-route", "telegram", "lane-user", "lane-chat", "dm", "lane-thread", "Telegram",
+    )
+    assert target_row.title == "Named chat"
+    backend.close()
+
+
 def test_concurrent_postgresql_claim_has_one_owner(monkeypatch, tmp_path, pg_roles):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier

@@ -1813,6 +1813,81 @@ class _Bindings:
             connection.execute("UPDATE state_meta SET value=%s WHERE key=%s", (canonical_json(receipt), key))
             connection.execute("UPDATE gateway_routing SET entry_json=%s WHERE scope='' AND session_key=%s", (canonical_json(entry), receipt["route"]))
 
+    def release_handed_off_receipts(
+        self, *, epoch: int, lanes: frozenset[str],
+    ) -> dict[str, tuple[str, str]]:
+        """Retire moved local receipts and transfer their lineage to the target's messaging identity."""
+        from persistence.core.canonical import canonical_json
+
+        with self.store._write() as connection:
+            self.store.admissions._epoch(connection, epoch)
+            rows = connection.execute(
+                "SELECT key,value FROM state_meta WHERE key LIKE 'gateway.local_policy.v1:%' ORDER BY key",
+            ).fetchall()
+            handed = {}
+            for saved in rows:
+                try:
+                    receipt = json.loads(saved["value"])
+                    owner = receipt["session_id"]
+                    route = receipt["route"]
+                    target = receipt["entry"]["session_id"]
+                    lineage = receipt.get("lineage", [owner])
+                    if (not isinstance(owner, str) or not isinstance(route, str) or not isinstance(target, str)
+                            or not isinstance(lineage, list) or not all(isinstance(item, str) for item in lineage)):
+                        continue
+                except (TypeError, ValueError, KeyError):
+                    continue
+                target_row = connection.execute(
+                    "SELECT id,source,session_key,user_id,chat_id,chat_type,thread_id,display_name,origin_json "
+                    "FROM sessions WHERE id=%s FOR UPDATE", (target,),
+                ).fetchone()
+                if (target_row is None or target_row["session_key"] is None or target_row["session_key"] == route
+                        or target_row["source"] not in lanes):
+                    continue
+
+                segments = list(dict.fromkeys([owner, *lineage]))
+                connection.execute(
+                    "UPDATE sessions SET session_key=%s,source=%s,user_id=%s,chat_id=%s,chat_type=%s,thread_id=%s,"
+                    "display_name=%s,origin_json=%s WHERE id=ANY(%s) AND id<>%s",
+                    (target_row["session_key"], target_row["source"], target_row["user_id"], target_row["chat_id"],
+                     target_row["chat_type"], target_row["thread_id"], target_row["display_name"],
+                     target_row["origin_json"], segments, target),
+                )
+
+                lineage_rows = connection.execute(
+                    "SELECT id,end_reason FROM sessions WHERE id=ANY(%s)", (segments,),
+                ).fetchall()
+                end_reasons = {row["id"]: row["end_reason"] for row in lineage_rows}
+                title_head = target
+                if target in segments:
+                    index = segments.index(target)
+                    while index > 0 and end_reasons.get(segments[index - 1]) == "compression":
+                        index -= 1
+                    title_head = segments[index]
+                owner_title = connection.execute(
+                    "SELECT title,title_source FROM sessions WHERE id=%s", (owner,),
+                ).fetchone()
+                target_title = connection.execute(
+                    "SELECT title,title_source FROM sessions WHERE id=%s", (title_head,),
+                ).fetchone()
+                if owner_title and owner_title["title"]:
+                    ranks = {"derived": 0, "llm": 1, "user": 2}
+                    owner_rank = ranks.get(owner_title["title_source"], 2)
+                    target_rank = ranks.get(target_title["title_source"], 2) if target_title and target_title["title"] else -1
+                    if target_title is not None and target_rank < owner_rank:
+                        connection.execute("UPDATE sessions SET title=NULL,title_source=NULL WHERE id=%s", (owner,))
+                        connection.execute(
+                            "UPDATE sessions SET title=%s,title_source=%s WHERE id=%s",
+                            (owner_title["title"], owner_title["title_source"], title_head),
+                        )
+
+                connection.execute("DELETE FROM state_meta WHERE key=%s", (saved["key"],))
+                connection.execute(
+                    "DELETE FROM state_meta WHERE key=%s", ("gateway.local_binding.v1:" + owner,),
+                )
+                handed[owner] = (target, target_row["source"])
+            return handed
+
     def receipt(self, session_id):
         from persistence import AuthorityRefusal
         with self.store._read() as connection:
