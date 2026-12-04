@@ -73,7 +73,7 @@ CREATE INDEX IF NOT EXISTS session_admissions_fifo
 """
 
 
-def provision_scope(dsn: str, scope: PostgreSQLScope) -> None:
+def provision_scope(dsn: str, scope: PostgreSQLScope, *, app_role: str | None = None) -> None:
     """Migration-owner operation for an isolated already-authorized scope."""
     import psycopg
     from psycopg import sql
@@ -92,3 +92,20 @@ def provision_scope(dsn: str, scope: PostgreSQLScope) -> None:
         ).fetchone()
         if tuple(row) != (*scope.identity, 1):
             raise ValueError("governed PostgreSQL scope binding conflict")
+        if app_role is not None:
+            role = sql.Identifier(app_role)
+            schema = sql.Identifier(scope.schema)
+            connection.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(schema, role))
+            grants = {
+                "scope_binding": "SELECT",
+                "runtime_authority": "SELECT, INSERT, UPDATE",
+                "sessions": "SELECT, INSERT, UPDATE",
+                "session_admissions": "SELECT, INSERT, UPDATE",
+                "worker_executions": "SELECT, INSERT, UPDATE",
+                "worker_receipts": "SELECT, INSERT",
+            }
+            for table, privileges in grants.items():
+                connection.execute(sql.SQL("GRANT {} ON {} TO {}").format(
+                    sql.SQL(privileges), sql.Identifier(scope.schema, table), role,
+                ))
+            connection.execute(sql.SQL("GRANT USAGE ON ALL SEQUENCES IN SCHEMA {} TO {}").format(schema, role))

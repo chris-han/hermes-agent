@@ -4,16 +4,16 @@ import uuid
 import pytest
 
 
-def test_session_admission_receipt_survives_backend_restart(monkeypatch, tmp_path, real_postgres_dsn):
+def test_session_admission_receipt_survives_backend_restart(monkeypatch, tmp_path, pg_roles):
     from persistence import ProfileScope
     from persistence.conversation.sessions import NewSession
     from persistence.postgresql.migration import PostgreSQLScope, provision_scope
     import persistence_assembly as assembly
 
-    dsn = real_postgres_dsn
+    migration_dsn, dsn, app_role = pg_roles
     identity = f"thin-fork-{uuid.uuid4().hex}"
     governed = PostgreSQLScope("tenant-dev", "workspace-dev", identity)
-    provision_scope(dsn, governed)
+    provision_scope(migration_dsn, governed, app_role=app_role)
     profile = tmp_path / "profiles" / "named-worker"
     profile.mkdir(parents=True)
     scope = ProfileScope(profile_dir=profile, name="named-worker")
@@ -67,20 +67,20 @@ def test_session_admission_receipt_survives_backend_restart(monkeypatch, tmp_pat
     reopened_backend.close()
 
 
-def test_profile_scopes_are_isolated_and_stale_epoch_is_refused(monkeypatch, tmp_path, real_postgres_dsn):
+def test_profile_scopes_are_isolated_and_stale_epoch_is_refused(monkeypatch, tmp_path, pg_roles):
     from persistence import FenceStale, ProfileScope
     from persistence.conversation.sessions import NewSession
     from persistence.postgresql.migration import PostgreSQLScope, provision_scope
     import persistence_assembly as assembly
 
-    dsn = real_postgres_dsn
+    migration_dsn, dsn, app_role = pg_roles
     profiles = {}
     mapping = {}
     for name in ("worker-a", "worker-b"):
         home = tmp_path / "profiles" / name
         home.mkdir(parents=True)
         governed = PostgreSQLScope("tenant-dev", "workspace-dev", f"{name}-{uuid.uuid4().hex}")
-        provision_scope(dsn, governed)
+        provision_scope(migration_dsn, governed, app_role=app_role)
         profiles[name] = ProfileScope(profile_dir=home, name=name)
         mapping[str(home.resolve())] = {
             "tenant_id": governed.tenant_id,
@@ -111,18 +111,18 @@ def test_profile_scopes_are_isolated_and_stale_epoch_is_refused(monkeypatch, tmp
     backend.close()
 
 
-def test_turn_fence_is_checked_inside_real_postgresql_write(monkeypatch, tmp_path, real_postgres_dsn):
+def test_turn_fence_is_checked_inside_real_postgresql_write(monkeypatch, tmp_path, pg_roles):
     from hermes_scope import Fence as ScopeFence, TurnMark, push_state
     from persistence import ProfileScope, TurnFenceSuperseded
     from persistence.conversation.sessions import NewSession
     from persistence.postgresql.migration import PostgreSQLScope, provision_scope
     import persistence_assembly as assembly
 
-    dsn = real_postgres_dsn
+    migration_dsn, dsn, app_role = pg_roles
     profile = tmp_path / "profiles" / "fenced-worker"
     profile.mkdir(parents=True)
     governed = PostgreSQLScope("tenant-dev", "workspace-dev", f"fence-{uuid.uuid4().hex}")
-    provision_scope(dsn, governed)
+    provision_scope(migration_dsn, governed, app_role=app_role)
     scope = ProfileScope(profile_dir=profile, name="fenced-worker")
     monkeypatch.setenv("HERMES_DATABASE_URL", dsn)
     monkeypatch.setenv("HERMES_STATE_SCOPE_MAP", json.dumps({str(profile.resolve()): {

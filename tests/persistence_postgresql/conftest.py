@@ -11,12 +11,12 @@ def pytest_addoption(parser):
 
 
 @pytest.fixture(scope="session")
-def real_postgres_dsn(request):
+def pg_roles():
     fixture = os.environ.get("HERMES_PG_TEST_FIXTURE")
     if not fixture:
         pytest.skip("HERMES_PG_TEST_FIXTURE must name a private disposable PostgreSQL fixture")
     values = json.loads(Path(fixture).read_text())
     try:
-        return values["dsns"]["semantier_migrate"]
+        return values["dsns"]["semantier_migrate"], values["dsns"]["semantier_app"], values["app_role"]
     except KeyError as exc:
         pytest.fail(f"PostgreSQL task fixture lacks {exc.args[0]}")
