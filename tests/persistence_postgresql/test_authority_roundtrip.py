@@ -101,6 +101,48 @@ def test_session_admission_receipt_survives_backend_restart(monkeypatch, tmp_pat
     reopened_backend.close()
 
 
+def test_concurrent_postgresql_claim_has_one_owner(monkeypatch, tmp_path, pg_roles):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from persistence import ProfileScope
+    from persistence.conversation.sessions import NewSession
+    from persistence.postgresql import PostgreSQLBackend
+    from persistence.postgresql.migration import PostgreSQLScope, provision_scope
+
+    migration_dsn, dsn, app_role = pg_roles
+    governed = PostgreSQLScope("tenant-dev", "workspace-dev", f"claim-race-{uuid.uuid4().hex}")
+    provision_scope(migration_dsn, governed, app_role=app_role)
+    monkeypatch.setenv("HERMES_DATABASE_URL", dsn)
+    backend = PostgreSQLBackend({}, scope_resolver=lambda _: governed)
+    scope = ProfileScope(tmp_path, "claim-race")
+    first = backend.open(scope)
+    second = backend.open(scope)
+    first.sessions.create(NewSession(session_id="raced-session", source="kanban"))
+    epoch = first.runtime.begin_epoch(instance_id="claim-race")
+    admission, created = first.admissions.admit(
+        epoch=epoch, principal_id="profile:claim-race", session_id="raced-session",
+        request_id="raced-request", payload={"text": "single owner"},
+    )
+    assert created
+
+    barrier = Barrier(2)
+
+    def claim(store):
+        barrier.wait(timeout=10)
+        return store.admissions.claim(epoch=epoch, session_id="raced-session", head=admission.admission_id)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(claim, (first, second)))
+
+    owners = [item for item in results if item is not None and item is not False]
+    assert len(owners) == 1
+    assert owners[0].admission_id == admission.admission_id
+    assert owners[0].generation == 1
+    assert sum(item is None for item in results) == 1
+    backend.close()
+
+
 def test_profile_scopes_are_isolated_and_stale_epoch_is_refused(monkeypatch, tmp_path, pg_roles):
     from persistence import FenceStale, ProfileScope, UnknownExecution
     from persistence.conversation.sessions import NewSession

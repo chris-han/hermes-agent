@@ -10,6 +10,8 @@ The latest focused registered-provider run across runtime, delete footprint, bin
 
 The PostgreSQL plugin registers the PR #160383 provider class through the single trusted PR #157399 registry. Auxiliary-store routing and full-provider qualification remain outside this slice.
 
+The connected PostgreSQL roundtrip now also races two independent store handles at the native admission-claim boundary. The two contenders start behind a barrier; exactly one receives the queued admission at generation 1 and the other observes the started owner. The focused real-PostgreSQL run passed this race and the cold-reopen receipt roundtrip (2 passed). A fresh attempt at the host-registry revocation case did not complete: the candidate and current main Hermes module trees were mixed by the test import path (`hermes_state_postgresql` from main with `hermes_state_common` from the candidate), causing an import error before the host-registry assertion. That case remains unqualified on this candidate; prior registry-backed evidence is retained as historical evidence only.
+
 ## Contract coverage and source reuse
 
 Count public methods on each annotated protocol in `PersistenceStore`, including inherited protocol methods once per attribute. The denominator includes the health protocol (2 methods) alongside the 22 repository attributes. Presence counts below include partial signatures and the no-op owner backfill. They measure code surface, not conformance.
