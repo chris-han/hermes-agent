@@ -260,7 +260,7 @@ def test_a_config_the_process_cannot_open_is_refused_when_hosted(tmp_path, monke
     def unreadable(_fh):
         raise PermissionError("denied")
 
-    monkeypatch.setattr(utils, "fast_safe_load", unreadable)
+    monkeypatch.setattr(utils, "load_yaml_file_readonly", unreadable)
     assert persistence_assembly._provider_for_home(home) == "sqlite"
     token = push_state(scope=hosted_scope())
     try:

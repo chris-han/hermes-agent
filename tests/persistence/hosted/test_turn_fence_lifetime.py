@@ -380,7 +380,7 @@ def test_work_that_outlives_the_turn_survives_the_next_claim_but_not_a_takeover(
 
 
 def test_an_async_delegation_runs_as_work_that_outlives_its_turn(claimed, monkeypatch):
-    import tools.async_delegation as ad
+    import agent.subagents.background as ad
     store, _epoch, row = claimed
     seen, done = [], threading.Event()
 
@@ -403,7 +403,7 @@ def test_an_async_delegation_runs_as_work_that_outlives_its_turn(claimed, monkey
 
 
 def test_a_stalled_delegations_forced_completion_outlives_its_turn(claimed, monkeypatch):
-    import tools.async_delegation as ad
+    import agent.subagents.background as ad
     store, _epoch, row = claimed
     seen = []
     monkeypatch.setattr(ad, "_finalize", lambda *a: seen.append(current_turn()))
