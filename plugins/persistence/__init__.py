@@ -78,6 +78,21 @@ class _Registration(_loader.NoopPluginContext):
             raise TypeError("register_persistence_backend needs a callable backend factory")
         self.factory = factory
 
+    def register_persistence_provider(self, provider) -> None:
+        """Adapt a provider object to the existing trusted registry's assembly call."""
+        from persistence.core.provider import PersistenceProvider
+
+        if not isinstance(provider, PersistenceProvider):
+            raise TypeError("expected a PersistenceProvider")
+
+        def assemble(stores, *, settings=None, read_only=False, read_patience_s=None, **options):
+            return provider.assemble(
+                stores, settings if settings is not None else {}, read_only=read_only,
+                read_patience_s=read_patience_s, **options,
+            )
+
+        self.register_persistence_backend(assemble)
+
 
 def _load_bundled(name: str, plugin_dir: Path) -> Any:
     module = _loader.load_plugin_module(f"{__name__}.{name}", plugin_dir, parents=("plugins", __name__),
