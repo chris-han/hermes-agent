@@ -121,8 +121,8 @@ class _Admissions:
     def _epoch(connection, epoch):
         row = connection.execute("SELECT epoch FROM runtime_authority WHERE singleton=1").fetchone()
         if row is None or int(row["epoch"]) != epoch:
-            from persistence import FenceStale
-            raise FenceStale("runtime_epoch", expected=epoch, actual=None if row is None else int(row["epoch"]))
+            from persistence import FenceStale, StaleFenceKind
+            raise FenceStale(StaleFenceKind.STALE_EPOCH, "runtime_epoch", "singleton")
 
     def admit(self, *, epoch, principal_id, session_id, request_id, payload, intent="queue", gate=None,
               replaces=None, supersedes=None, api_target=None, rewrite=None, hosted=None, fold=None):
@@ -188,8 +188,8 @@ class _Admissions:
                 (outcome, json.dumps(result) if result is not None else "null", admission_id, epoch, generation),
             ).fetchone()
             if row is None:
-                from persistence import FenceStale
-                raise FenceStale("execution_generation", expected=generation, actual=None)
+                from persistence import FenceStale, StaleFenceKind
+                raise FenceStale(StaleFenceKind.STALE_GENERATION, "admission", str(admission_id))
             connection.execute(
                 "UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=%s", (row["target_session_id"],),
             )

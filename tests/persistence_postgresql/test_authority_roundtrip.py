@@ -1,22 +1,16 @@
 import json
-import os
 import uuid
 
 import pytest
 
 
-pytestmark = pytest.mark.skipif(
-    not os.environ.get("HERMES_TEST_POSTGRES_DSN"), reason="real PostgreSQL DSN required"
-)
-
-
-def test_session_admission_receipt_survives_backend_restart(monkeypatch, tmp_path):
+def test_session_admission_receipt_survives_backend_restart(monkeypatch, tmp_path, real_postgres_dsn):
     from persistence import ProfileScope
     from persistence.conversation.sessions import NewSession
     from persistence.postgresql import PostgreSQLBackend
     from persistence.postgresql.migration import PostgreSQLScope, provision_scope
 
-    dsn = os.environ["HERMES_TEST_POSTGRES_DSN"]
+    dsn = real_postgres_dsn
     identity = f"thin-fork-{uuid.uuid4().hex}"
     governed = PostgreSQLScope("tenant-dev", "workspace-dev", identity)
     provision_scope(dsn, governed)
@@ -61,4 +55,48 @@ def test_session_admission_receipt_survives_backend_restart(monkeypatch, tmp_pat
     )
     assert not replay_created and replay.admission_id == claimed.admission_id
     reopened_backend.close()
+
+
+def test_profile_scopes_are_isolated_and_stale_epoch_is_refused(monkeypatch, tmp_path, real_postgres_dsn):
+    from persistence import FenceStale, ProfileScope
+    from persistence.conversation.sessions import NewSession
+    from persistence.postgresql import PostgreSQLBackend
+    from persistence.postgresql.migration import PostgreSQLScope, provision_scope
+
+    dsn = real_postgres_dsn
+    profiles = {}
+    mapping = {}
+    for name in ("worker-a", "worker-b"):
+        home = tmp_path / "profiles" / name
+        home.mkdir(parents=True)
+        governed = PostgreSQLScope("tenant-dev", "workspace-dev", f"{name}-{uuid.uuid4().hex}")
+        provision_scope(dsn, governed)
+        profiles[name] = ProfileScope(profile_dir=home, name=name)
+        mapping[str(home.resolve())] = {
+            "tenant_id": governed.tenant_id,
+            "workspace_id": governed.workspace_id,
+            "source_store_id": governed.source_store_id,
+        }
+    monkeypatch.setenv("HERMES_DATABASE_URL", dsn)
+    monkeypatch.setenv("HERMES_STATE_SCOPE_MAP", json.dumps(mapping))
+
+    backend = PostgreSQLBackend({scope.hermes_home_key: scope.profile_dir / "state.db"
+                                 for scope in profiles.values()})
+    first = backend.open(profiles["worker-a"])
+    second = backend.open(profiles["worker-b"])
+    epoch = first.runtime.begin_epoch(instance_id="gateway-old")
+    first.sessions.create(NewSession(session_id="private-session", source="kanban", profile_name="worker-a"))
+    assert second.sessions.get("private-session") is None
+
+    current = first.runtime.begin_epoch(instance_id="gateway-current")
+    assert current == epoch + 1
+    with pytest.raises(FenceStale):
+        first.admissions.admit(
+            epoch=epoch, principal_id="profile:worker-a", session_id="private-session",
+            request_id="stale", payload={"text": "must-not-commit"},
+        )
+    assert first.admissions.find(
+        principal_id="profile:worker-a", session_id="private-session", request_id="stale"
+    ) is None
+    backend.close()
 
