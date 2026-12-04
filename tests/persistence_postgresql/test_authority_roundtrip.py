@@ -355,7 +355,7 @@ def test_incumbent_admission_digest_replays(tmp_path, pg_roles, monkeypatch):
 
     import psycopg
     from psycopg import sql
-    from persistence import Conflict, ProfileScope
+    from persistence import AuthorityRefusal, ProfileScope
     from persistence.authority.vocabulary import admission_fingerprint
     from persistence.conversation.sessions import NewSession
     from persistence.postgresql import PostgreSQLBackend
@@ -405,7 +405,7 @@ def test_incumbent_admission_digest_replays(tmp_path, pg_roles, monkeypatch):
         args = dict(epoch=epoch, principal_id="owner", session_id="session", request_id="request")
         row, created = store.admissions.admit(**args, payload=payload)
         assert not created and row.admission_id == "admission" and row.payload == payload
-        with pytest.raises(Conflict):
+        with pytest.raises(AuthorityRefusal, match="^admission_conflict$"):
             store.admissions.admit(**args, payload={"text": "changed"})
         claim = store.admissions.claim(epoch=epoch, session_id="session", head=row.admission_id)
         assert claim and claim.generation == 1

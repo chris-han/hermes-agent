@@ -113,6 +113,10 @@ CREATE TABLE IF NOT EXISTS messages (
     compressed_summary boolean NOT NULL DEFAULT false, active boolean NOT NULL DEFAULT true,
     compacted boolean NOT NULL DEFAULT false, finish_reason text
 );
+CREATE TABLE IF NOT EXISTS retired_media_candidates (
+    kind text NOT NULL CHECK (kind IN ('media','spillover')), candidate_key text NOT NULL, value_json text NOT NULL,
+    PRIMARY KEY(kind,candidate_key)
+);
 CREATE INDEX IF NOT EXISTS session_admissions_fifo
     ON session_admissions(target_session_id, seq);
 """
@@ -166,6 +170,7 @@ def provision_scope(dsn: str, scope: PostgreSQLScope, *, app_role: str | None = 
                 "session_mutation_receipts": "SELECT, INSERT",
                 "session_retirements": "SELECT, INSERT, UPDATE",
                 "messages": "SELECT, INSERT, UPDATE",
+                "retired_media_candidates": "SELECT, INSERT, DELETE",
             }
             for table, privileges in grants.items():
                 connection.execute(sql.SQL("GRANT {} ON {} TO {}").format(

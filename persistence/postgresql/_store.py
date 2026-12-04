@@ -75,6 +75,12 @@ def _session(row) -> SessionRecord:
     return SessionRecord(**data)
 
 
+def _record_retired_media(connection, references):
+    for ref in references:
+        key="gateway.media.retired.v1."+hashlib.sha256(ref["path"].encode()).hexdigest()
+        connection.execute("INSERT INTO retired_media_candidates(kind,candidate_key,value_json) VALUES('media',%s,%s) ON CONFLICT(kind,candidate_key) DO NOTHING",(key,json.dumps(ref,separators=(",",":"),ensure_ascii=False)))
+
+
 class _Sessions:
     def __init__(self, store): self.store = store
 
@@ -123,6 +129,22 @@ class _Sessions:
         with self.store._write() as connection:
             row=connection.execute("UPDATE sessions SET archived=%s,auto_archived=false WHERE id=%s AND NOT retired RETURNING id",(bool(archived),str(session_id))).fetchone()
         return row is not None
+
+    def delete(self, session_id, *, media_root=None, **kwargs):
+        from session_rules.media import hosted_document_references
+        with self.store._write() as connection:
+            if media_root is not None:
+                rows=connection.execute("SELECT request_id,payload_json FROM session_admissions WHERE target_session_id=%s",(str(session_id),)).fetchall()
+                refs=[]
+                for row in rows:
+                    payload=json.loads(row["payload_json"]) if isinstance(row["payload_json"],str) else row["payload_json"]
+                    refs.extend(hosted_document_references(row["request_id"],payload,media_root))
+                _record_retired_media(connection,refs)
+            result=connection.execute("UPDATE sessions SET retired=true WHERE id=%s AND NOT retired RETURNING id",(str(session_id),)).fetchone()
+            if result:
+                connection.execute("INSERT INTO session_retirements(session_id,expires) VALUES(%s,false) ON CONFLICT(session_id) DO NOTHING",(str(session_id),))
+                connection.execute("UPDATE session_admissions SET payload_json='{}' WHERE target_session_id=%s AND status='terminal'",(str(session_id),))
+        return result is not None
 
     def get_by_title(self, title):
         with self.store._read() as connection:
@@ -283,7 +305,7 @@ class _Runtime:
             raise AuthorityRefusal("invalid_params")
         if parsed.operation in _GENERATION_REQUIRED and expected_generation is None:
             raise AuthorityRefusal("invalid_params")
-        if any(value is not None for value in (history, prepared, media_root)):
+        if history is not None or prepared is not None or (media_root is not None and not isinstance(command, Delete)):
             raise AuthorityRefusal("invalid_params")
         payload = parsed.payload()
         key, digest = mutation_receipt_key(
@@ -377,8 +399,17 @@ class _Runtime:
                 ).fetchone()
                 if busy is not None:
                     raise AuthorityRefusal("session_busy")
+                if media_root is not None:
+                    from session_rules.media import hosted_document_references
+                    rows=connection.execute("SELECT request_id,payload_json FROM session_admissions WHERE target_session_id=%s",(session_id,)).fetchall()
+                    refs=[]
+                    for row in rows:
+                        saved=json.loads(row["payload_json"]) if isinstance(row["payload_json"],str) else row["payload_json"]
+                        refs.extend(hosted_document_references(row["request_id"],saved,media_root))
+                    _record_retired_media(connection,refs)
                 connection.execute("UPDATE sessions SET retired=true WHERE id=%s", (session_id,))
                 connection.execute("INSERT INTO session_retirements(session_id,expires) VALUES(%s,false) ON CONFLICT(session_id) DO NOTHING",(session_id,))
+                connection.execute("UPDATE session_admissions SET payload_json='{}' WHERE target_session_id=%s AND status='terminal'",(session_id,))
                 projection["deleted_ids"] = [session_id]
                 gone = SessionGone((session_id,), "delete")
             else:
@@ -487,15 +518,24 @@ class _Admissions:
     @staticmethod
     def _epoch(connection, epoch):
         row = connection.execute("SELECT epoch FROM runtime_epoch WHERE singleton=1").fetchone()
-        if row is None or int(row["epoch"]) != epoch:
+        if type(epoch) is not int or row is None or int(row["epoch"]) != epoch:
             from persistence import FenceStale, StaleFenceKind
             raise FenceStale(StaleFenceKind.STALE_EPOCH, "runtime_epoch", "singleton")
 
     def admit(self, *, epoch, principal_id, session_id, request_id, payload, intent="queue", gate=None,
               replaces=None, supersedes=None, api_target=None, rewrite=None, hosted=None, fold=None):
         from persistence.authority.vocabulary import ADMISSION_QUEUE_MAX
+        from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
         from persistence import AuthorityRefusal
-        digest = admission_fingerprint(canonical_target=session_id, payload={"input": payload, "intent": intent})
+        for value in (principal_id,session_id,request_id):
+            if not isinstance(value,str) or not value or len(value)>1024: raise AuthorityRefusal("invalid_params")
+        if intent not in ("queue","steer","redirect"): raise AuthorityRefusal("invalid_params")
+        try: json.dumps(payload,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False)
+        except (TypeError,ValueError,UnicodeError) as exc: raise AuthorityRefusal("invalid_params") from exc
+        replay=self.retired_replay(epoch=epoch,principal_id=principal_id,session_id=session_id,request_id=request_id,payload=payload,intent=intent)
+        if replay is not None:return replay,False
+        from persistence.authority.vocabulary import retry_input
+        digest = admission_fingerprint(canonical_target=session_id, payload={"input": retry_input(payload), "intent": intent})
         with self.store._write() as connection:
             self._epoch(connection, epoch)
             existing = connection.execute(
@@ -504,14 +544,12 @@ class _Admissions:
             ).fetchone()
             if existing:
                 if existing["payload_digest"] not in (digest, _prototype_fingerprint(session_id, payload, intent)):
-                    from persistence import Conflict
-                    raise Conflict("admission", request_id)
+                    raise AuthorityRefusal("admission_conflict",**ADMITTED_REQUEST_CONFLICT)
                 if replaces is not None and existing.get("replaces_admission_id") != replaces.admission_id:
                     raise AuthorityRefusal("admission_conflict")
                 return _admission(existing), False
             if connection.execute("SELECT 1 FROM sessions WHERE id=%s AND NOT retired", (session_id,)).fetchone() is None:
-                from persistence import NotFound
-                raise NotFound("session", session_id)
+                raise AuthorityRefusal("not_found")
             queued=connection.execute("SELECT count(*) AS n FROM session_admissions WHERE target_session_id=%s AND status='queued'",(session_id,)).fetchone()["n"]
             if queued>=ADMISSION_QUEUE_MAX: raise AuthorityRefusal("queue_full")
             raise_gate(gate)
@@ -567,9 +605,10 @@ class _Admissions:
             if session is None or not session["retired"]: return None
             row=connection.execute("SELECT * FROM session_admissions WHERE principal_id=%s AND target_session_id=%s AND request_id=%s",(principal_id,session_id,request_id)).fetchone()
             if row is None: raise AuthorityRefusal("not_found")
-            expected=admission_fingerprint(canonical_target=session_id,payload={"input":payload,"intent":intent})
+            from persistence.authority.vocabulary import retry_input,ADMITTED_REQUEST_CONFLICT
+            expected=admission_fingerprint(canonical_target=session_id,payload={"input":retry_input(payload),"intent":intent})
             if row["payload_digest"] not in (expected,_prototype_fingerprint(session_id,payload,intent)):
-                raise AuthorityRefusal("admission_conflict")
+                raise AuthorityRefusal("admission_conflict",**ADMITTED_REQUEST_CONFLICT)
             return _admission(row)
 
     def mark_unknown(self, *, epoch, admission_id, generation, transfers=None):
@@ -653,10 +692,10 @@ class _Admissions:
         with self.store._write() as connection:
             self._epoch(connection, epoch)
             raise_gate(gate)
-            from persistence import NotFound, UnknownExecution
+            from persistence import AuthorityRefusal, UnknownExecution
 
             if connection.execute("SELECT 1 FROM sessions WHERE id=%s", (session_id,)).fetchone() is None:
-                raise NotFound("session", session_id)
+                raise AuthorityRefusal("not_found")
             statuses = connection.execute(
                 "SELECT status FROM session_admissions WHERE target_session_id=%s "
                 "AND status IN ('started','unknown') UNION ALL "
@@ -722,7 +761,7 @@ class _Admissions:
             return cur.rowcount>0
 
     def cancel(self, *, epoch, admission_id):
-        from persistence import AuthorityRefusal, NotFound, FenceStale, StaleFenceKind
+        from persistence import AuthorityRefusal, FenceStale, StaleFenceKind, UnknownExecution
 
         with self.store._write() as connection:
             self._epoch(connection, epoch)
@@ -731,11 +770,11 @@ class _Admissions:
                 (admission_id,),
             ).fetchone()
             if row is None:
-                raise NotFound("admission", admission_id)
+                raise AuthorityRefusal("not_found")
             if row["status"] == "unknown":
-                raise AuthorityRefusal("unknown_execution")
+                raise UnknownExecution("admission",admission_id)
             if row["status"] == "started":
-                raise AuthorityRefusal("stale_generation")
+                raise FenceStale(StaleFenceKind.STALE_GENERATION,"admission",admission_id)
             if row["outcome"] == "steering":
                 raise FenceStale(StaleFenceKind.STALE_GENERATION,"admission",admission_id)
             if row["status"] == "queued":
@@ -747,7 +786,7 @@ class _Admissions:
         return _admission(row)
 
     def settle(self, *, epoch, admission_id, generation, outcome, result=None, transfers=None, boundary=None):
-        from persistence import AuthorityRefusal, FenceStale, NotFound, StaleFenceKind
+        from persistence import AuthorityRefusal, FenceStale, StaleFenceKind
 
         if outcome not in ("completed", "interrupted", "rejected", "failed"):
             raise AuthorityRefusal("invalid_params")
@@ -757,14 +796,14 @@ class _Admissions:
                 "SELECT * FROM session_admissions WHERE admission_id=%s", (admission_id,),
             ).fetchone()
             if admission is None:
-                raise NotFound("admission", admission_id)
+                raise AuthorityRefusal("not_found")
             session_id = admission["target_session_id"]
             session = connection.execute(
                 "SELECT runtime_generation FROM sessions WHERE id=%s", (session_id,),
             ).fetchone()
             if session is None:
-                raise NotFound("session", session_id)
-            if (admission["status"] != "started" or admission["owner_epoch"] != epoch
+                raise AuthorityRefusal("not_found")
+            if type(generation) is not int or (admission["status"] != "started" or admission["owner_epoch"] != epoch
                     or admission["generation"] != generation or session["runtime_generation"] != generation):
                 raise FenceStale(StaleFenceKind.STALE_GENERATION, "admission", admission_id)
             connection.execute(
@@ -775,7 +814,7 @@ class _Admissions:
             row = connection.execute(
                 "UPDATE session_admissions SET status='terminal',outcome=%s,result_json=%s::jsonb "
                 "WHERE admission_id=%s RETURNING *",
-                (outcome, json.dumps(result), admission_id),
+                (outcome, None if result is None else json.dumps(result), admission_id),
             ).fetchone()
             if boundary is not None:
                 self.store.messages._failed_turn(connection,session_id,boundary.notice,boundary.replace_after,boundary.display_metadata)
@@ -794,16 +833,17 @@ class _Admissions:
     def find(self, *, principal_id, session_id, request_id):
         with self.store._read() as connection:
             row = connection.execute(
-                "SELECT * FROM session_admissions WHERE principal_id=%s AND target_session_id=%s AND request_id=%s",
+                "SELECT a.* FROM session_admissions a JOIN sessions s ON s.id=a.target_session_id WHERE a.principal_id=%s AND a.target_session_id=%s AND a.request_id=%s AND NOT s.retired",
                 (principal_id, session_id, request_id),
             ).fetchone()
         return _admission(row) if row else None
 
     def match(self, *, request_id=None, admission_id=None, principal_id=None, session_id=None, include_retired=False):
         where=[]; params=[]
+        if not include_retired: where.append("NOT s.retired")
         for col,value in (("request_id",request_id),("admission_id",admission_id),("principal_id",principal_id),("target_session_id",session_id)):
-            if value is not None: where.append(col+"=%s");params.append(value)
-        query="SELECT * FROM session_admissions"+(" WHERE "+" AND ".join(where) if where else "")+" ORDER BY seq"
+            if value is not None: where.append("a."+col+"=%s");params.append(value)
+        query="SELECT a.* FROM session_admissions a JOIN sessions s ON s.id=a.target_session_id"+(" WHERE "+" AND ".join(where) if where else "")+" ORDER BY a.seq"
         with self.store._read() as connection: rows=connection.execute(query,params).fetchall()
         return [_admission(r) for r in rows]
 
@@ -813,10 +853,10 @@ class _Admissions:
         return _admission(row) if row else None
 
     def list(self, *, session_id, pending_only=True):
-        suffix = " AND status IN ('queued','started','unknown')" if pending_only else ""
+        suffix = " AND a.status IN ('queued','started','unknown')" if pending_only else ""
         with self.store._read() as connection:
             rows = connection.execute(
-                "SELECT * FROM session_admissions WHERE target_session_id=%s" + suffix + " ORDER BY seq", (session_id,),
+                "SELECT a.* FROM session_admissions a JOIN sessions s ON s.id=a.target_session_id WHERE a.target_session_id=%s AND NOT s.retired" + suffix + " ORDER BY a.seq", (session_id,),
             ).fetchall()
         return [_admission(row) for row in rows]
 
@@ -825,16 +865,14 @@ class _Admissions:
         return [_admission(r) for r in rows]
 
     def settled_result(self, *, admission_id, epoch=None, generation=None):
-        from persistence import AuthorityRefusal, FenceStale, StaleFenceKind, NotFound
+        from persistence import AuthorityRefusal, FenceStale, StaleFenceKind
         if (epoch is None)!=(generation is None): raise ValueError("settled_result takes epoch and generation together or not at all")
         if epoch is not None:
             with self.store._read() as connection:self._epoch(connection,epoch)
         with self.store._read() as connection:
             row = connection.execute("SELECT * FROM session_admissions WHERE admission_id=%s", (admission_id,)).fetchone()
-        if row is None:
-            if epoch is not None: raise NotFound("admission",admission_id)
-            return None
-        if epoch is not None and (row["owner_epoch"]!=epoch or row["generation"]!=generation): raise FenceStale(StaleFenceKind.STALE_GENERATION,"admission",admission_id)
+        if row is None: raise AuthorityRefusal("not_found")
+        if epoch is not None and (type(generation) is not int or row["owner_epoch"]!=epoch or row["generation"]!=generation): raise FenceStale(StaleFenceKind.STALE_GENERATION,"admission",admission_id)
         if row["status"]!="terminal": return AdmissionResult(record=_admission(row),result=None) if epoch is not None else None
         if row["result_json"] is None:
             if epoch is not None: raise AuthorityRefusal("storage_unavailable")
@@ -910,6 +948,84 @@ class _Admissions:
             if r["status"]=="terminal" and r["principal_id"]=="api" and isinstance(d,dict) and (("media" in d and "data:image/" in canonical_json(p).lower()) or (isinstance(d.get("history"),list) and not r["request_id"].lower().startswith("responses:"))): out.append(r["admission_id"])
         return out
 
+    @staticmethod
+    def _media(payload,holder):
+        value=payload.get(holder) if isinstance(payload,dict) else None
+        media=value.get("media") if isinstance(value,dict) else None
+        return list(media) if isinstance(media,list) else []
+
+    def history_mentions(self,references):
+        import json as _json
+        from pathlib import Path
+        needles={}
+        for ref in references:
+            raw=ref["path"]
+            for sep in ("/","\\"):
+                tail=ref["sha256"]+sep+Path(raw).name
+                needles[tail]=raw;needles[_json.dumps(tail,ensure_ascii=False)[1:-1]]=raw
+        with self.store._read() as connection: rows=connection.execute("SELECT id,content_json FROM messages ORDER BY id").fetchall()
+        watermark=0;mentioned=set()
+        for row in rows:
+            watermark=max(watermark,row["id"])
+            content=_json.loads(row["content_json"])
+            text=content if isinstance(content,str) else _json.dumps(content,ensure_ascii=False)
+            mentioned.update(raw for needle,raw in needles.items() if needle in text)
+        return watermark,frozenset(mentioned)
+
+    def unheld_media(self,references,*,after_id,retain_history,media_root):
+        from pathlib import Path
+        from session_rules.media import hosted_document_references
+        from persistence import PermanentStoreError
+        import json as _json
+        needles={}
+        for ref in references:
+            raw=ref["path"]
+            for sep in ("/","\\"):
+                tail=ref["sha256"]+sep+Path(raw).name
+                needles[tail]=raw;needles[_json.dumps(tail,ensure_ascii=False)[1:-1]]=raw
+        held=set()
+        with self.store._read() as connection:
+            rows=connection.execute("SELECT request_id,payload_json,status FROM session_admissions ORDER BY seq").fetchall()
+            for row in rows:
+                payload=json.loads(row["payload_json"]) if isinstance(row["payload_json"],str) else row["payload_json"]
+                refs=self._media(payload,"api_turn_v1")
+                if row["status"]!="terminal":
+                    refs+=self._media(payload,"attachments_v1")+self._media(payload,"native_text_v1")
+                    refs+=hosted_document_references(row["request_id"],payload,media_root)
+                for ref in refs:
+                    if not isinstance(ref,dict) or "path" not in ref: raise PermanentStoreError("admission media reference is corrupt")
+                    held.add(ref["path"])
+            if retain_history and needles:
+                for message in connection.execute("SELECT id,content_json FROM messages ORDER BY id").fetchall():
+                    if message["id"]<=after_id:continue
+                    content=_json.loads(message["content_json"])
+                    text=content if isinstance(content,str) else _json.dumps(content,ensure_ascii=False)
+                    held.update(raw for needle,raw in needles.items() if needle in text)
+        from persistence.authority.admissions import UnheldMedia
+        return UnheldMedia(candidates=tuple(dict(r) for r in references if r["path"] not in held),held=frozenset(held))
+
+    def record_retired_media(self,references):
+        with self.store._write() as connection:
+            _record_retired_media(connection,references)
+
+    def drop_retired_candidates(self,keys):
+        if not keys:return
+        with self.store._write() as connection:connection.execute("DELETE FROM retired_media_candidates WHERE candidate_key=ANY(%s)",(list(keys),))
+
+    def settled_media(self):
+        with self.store._read() as connection:rows=connection.execute("SELECT payload_json FROM session_admissions WHERE status='terminal' ORDER BY seq").fetchall()
+        result=[]
+        for row in rows:
+            p=json.loads(row["payload_json"]) if isinstance(row["payload_json"],str) else row["payload_json"]
+            if any(isinstance(p.get(holder),dict) and "media" in p[holder] for holder in ("attachments_v1","native_text_v1")):
+                result.append(self._media(p,"attachments_v1")+self._media(p,"native_text_v1"))
+        return result
+
+    def retired_candidates(self,kind):
+        if kind not in ("media","spillover"):raise ValueError("unsupported retired candidate kind")
+        with self.store._read() as connection:rows=connection.execute("SELECT candidate_key,value_json FROM retired_media_candidates WHERE kind=%s ORDER BY candidate_key",(kind,)).fetchall()
+        return [(r["candidate_key"],json.loads(r["value_json"])) for r in rows]
+
     def compact_api_payloads(self, *, admission_ids):
         from persistence.core.canonical import canonical_json
         from session_rules.api_payloads import compacted_api_payload
@@ -955,7 +1071,7 @@ class PostgreSQLStore:
         self.executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="hermes-postgresql")
         self.capabilities = PersistenceCapabilities(
             full_text_search=False, substring_search=False, transactional_claims=False, cross_process=True,
-            remote=True, reopen_durability=True, authority_fences=False, durable_admissions=False,
+            remote=True, reopen_durability=True, authority_fences=True, durable_admissions=True,
             receipted_writes=False, physical_admin=False, scope_pinning=False,
         )
         self.aio = AwaitableStore(self)

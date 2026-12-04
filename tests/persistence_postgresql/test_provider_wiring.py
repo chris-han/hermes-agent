@@ -65,7 +65,9 @@ def test_selected_core_store_does_not_claim_full_gateway_protocol(monkeypatch, t
     assert "worker_executions" in PersistenceStore.__annotations__
     assert not isinstance(store, PersistenceStore)
     assert not store.capabilities.scope_pinning
-    assert not store.capabilities.durable_admissions
+    # Durable admission lifecycle is independently qualified; it does not imply
+    # the complete Gateway protocol or hosted scope pinning.
+    assert store.capabilities.durable_admissions
     assert not store.capabilities.receipted_writes
 
 
