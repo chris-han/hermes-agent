@@ -904,6 +904,47 @@ class WorkerExecutions:
         return self._compression_state(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,
             sequence=sequence,operation="compression.lock.holder",payload={},apply=apply)["value"]
 
+    def _turn_lease(self, *, epoch, execution_id, session_id, generation, sequence, lease, renew=False):
+        import math,time
+        holder=getattr(lease,"holder",None); ttl=getattr(lease,"ttl_seconds",None)
+        if not isinstance(holder,str) or not holder or len(holder)>1024 or type(ttl) not in (int,float) or not math.isfinite(ttl) or not 0.1<=ttl<=3600:
+            raise AuthorityRefusal("invalid_params")
+        operation="turn.renew" if renew else "turn.acquire"
+        def apply(c,p):
+            if set(p)!={"holder","ttl_seconds"}: raise AuthorityRefusal("invalid_params")
+            from process_identity import holder_process_is_dead
+            now=time.time(); key=self._store.coordination._turn_key(c,session_id)
+            if renew:
+                row=c.execute("UPDATE session_turn_leases SET expires_at=%s WHERE session_id=%s AND holder=%s RETURNING session_id",(now+ttl,key,holder)).fetchone()
+                return {"value":row is not None},row is not None
+            row=c.execute("SELECT holder,expires_at FROM session_turn_leases WHERE session_id=%s FOR UPDATE",(key,)).fetchone()
+            if row is None:
+                c.execute("INSERT INTO session_turn_leases(session_id,holder,expires_at) VALUES(%s,%s,%s)",(key,holder,now+ttl)); value=True
+            elif row["holder"]==holder:
+                value=True
+            elif row["expires_at"]<=now or holder_process_is_dead(row["holder"]):
+                c.execute("UPDATE session_turn_leases SET holder=%s,expires_at=%s WHERE session_id=%s",(holder,now+ttl,key)); value=True
+            else: value=False
+            return {"value":value},value
+        return self._receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,
+            operation=operation,payload={"holder":holder,"ttl_seconds":ttl},apply=apply)["value"]
+
+    def acquire_turn_lease(self, **kwargs): return self._turn_lease(**kwargs)
+    def renew_turn_lease(self, **kwargs): return self._turn_lease(**kwargs,renew=True)
+
+    def cleanup_turn_lease(self, *, epoch, execution_id, session_id, generation, sequence, target_session_id, holder):
+        target=str(target_session_id)
+        if not target or len(target)>1024 or not isinstance(holder,str) or not holder or len(holder)>1024: raise AuthorityRefusal("invalid_params")
+        def apply(c,p):
+            if set(p)!={"target","holder"}: raise AuthorityRefusal("invalid_params")
+            target=p["target"]
+            if target not in self._readable_ids(c,session_id): raise AuthorityRefusal("permission_denied")
+            if self._store.coordination._turn_key(c,session_id)!=self._store.coordination._turn_key(c,target): raise AuthorityRefusal("permission_denied")
+            c.execute("DELETE FROM session_turn_leases WHERE session_id=%s AND holder=%s",(self._store.coordination._turn_key(c,target),p["holder"]))
+            return {"released":True},True
+        self._receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,
+            operation="turn.cleanup",payload={"target":target,"holder":holder},apply=apply)
+
     def _compression_lock(self, *, epoch, execution_id, session_id, generation, sequence, lease, renew=False):
         import time
         from process_identity import holder_process_is_dead

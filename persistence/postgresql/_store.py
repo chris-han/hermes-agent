@@ -322,7 +322,7 @@ class _Messages:
                 if lock is None or lock["holder"]!=lock_holder or lock["expires_at"]<=time.time(): raise CompressionInProgress(str(session_id))
             tail=[] if mark is None else connection.execute("SELECT * FROM messages WHERE session_id=%s AND active AND id>%s ORDER BY id",(str(session_id),mark)).fetchall()
             if mark is None:
-                connection.execute("UPDATE messages SET active=false,compacted=false WHERE session_id=%s AND active",(str(session_id),))
+                connection.execute("UPDATE messages SET active=false,compacted=(id NOT IN (SELECT id FROM messages WHERE session_id=%s AND active ORDER BY id DESC LIMIT %s)) WHERE session_id=%s AND active",(str(session_id),carried_tail_count,str(session_id)))
             else:
                 connection.execute("UPDATE messages SET active=false,compacted=(id<=%s AND id NOT IN (SELECT id FROM messages WHERE session_id=%s AND active AND id<=%s ORDER BY id DESC LIMIT %s)) WHERE session_id=%s AND active",(mark,str(session_id),mark,carried_tail_count,str(session_id)))
             for message in replacement:
@@ -1489,6 +1489,16 @@ class _Coordination:
         with self.store._write() as connection:
             sid=self._turn_key(connection,session_id)
             row = connection.execute("DELETE FROM session_turn_leases WHERE session_id=%s AND holder=%s RETURNING session_id", (sid, holder)).fetchone()
+        return row is not None
+
+    def refresh_turn_lease(self, *, session_id, holder, ttl_seconds):
+        import math,time
+        if not isinstance(holder,str) or not holder or type(ttl_seconds) not in (int,float) or not math.isfinite(ttl_seconds) or not 0.1<=ttl_seconds<=3600:
+            from persistence import AuthorityRefusal
+            raise AuthorityRefusal("invalid_params")
+        with self.store._write() as connection:
+            key=self._turn_key(connection,session_id)
+            row=connection.execute("UPDATE session_turn_leases SET expires_at=%s WHERE session_id=%s AND holder=%s RETURNING session_id",(time.time()+ttl_seconds,key,holder)).fetchone()
         return row is not None
 
     def try_acquire_compression_lock(self, *, session_id, holder, ttl_seconds=300.0):
