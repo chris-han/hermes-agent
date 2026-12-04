@@ -64,6 +64,56 @@ def test_only_live_profiles_join_the_dependency_union(homes):
     assert set(by_root) == {default_home / "plugins", profile_home / "plugins"}
 
 
+def test_managed_inventory_preserves_union_without_listing_parent(homes, monkeypatch):
+    default_home, profile_home = homes
+    profiles = profile_home.parent
+    _write_config(default_home, ["default-plug"])
+    _write_config(profile_home, ["sibling-plug"])
+    stamp = list(pstate.profile_parent_stamp(profiles))
+
+    original_iterdir = Path.iterdir
+
+    def refuse_parent_listing(path):
+        if path == profiles:
+            raise PermissionError("traversal-only parent")
+        return original_iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", refuse_parent_listing)
+    by_root = pstate.enabled_plugins_ordered(
+        profile_ids={"ids": ["work"], "parent_stamp": stamp},
+    )
+
+    assert by_root == {
+        default_home / "plugins": ["default-plug"],
+        profile_home / "plugins": ["sibling-plug"],
+    }
+    with pytest.raises(ValueError, match="could not enumerate profiles"):
+        pstate.enabled_plugins_ordered()
+
+
+@pytest.mark.parametrize(
+    "inventory",
+    [
+        {"ids": ["work", "work"], "parent_stamp": None},
+        {"ids": ["../work"], "parent_stamp": None},
+        {"ids": ["absent"], "parent_stamp": None},
+    ],
+)
+def test_managed_inventory_rejects_invalid_or_absent_ids(homes, inventory):
+    _default_home, profile_home = homes
+    inventory["parent_stamp"] = list(pstate.profile_parent_stamp(profile_home.parent))
+    with pytest.raises(ValueError, match="managed profile inventory"):
+        pstate.dependency_homes(profile_ids=inventory)
+
+
+def test_managed_inventory_rejects_changed_parent_stamp(homes):
+    _default_home, profile_home = homes
+    stamp = list(pstate.profile_parent_stamp(profile_home.parent))
+    stamp[1] += 1
+    with pytest.raises(ValueError, match="managed profile directory changed"):
+        pstate.dependency_homes(profile_ids={"ids": ["work"], "parent_stamp": stamp})
+
+
 @pytest.mark.parametrize("boundary", ["profile-listing", "profile-stat", "plugin-stat", "manifest-read", "manifest-stat", "provider-stat"])
 def test_unreadable_profile_state_is_not_an_empty_selection(homes, monkeypatch, boundary):
     from pm.workspace import enabled_member_dirs

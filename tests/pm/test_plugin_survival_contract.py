@@ -184,6 +184,28 @@ def _latest_receipt(home: Path) -> dict:
     return receipt
 
 
+def test_managed_profile_inventory_is_scoped_to_matching_home(tmp_path, monkeypatch):
+    from hermes_cli import plugins_admission as admission
+    from pm.plugin_inputs import Selection
+
+    home = tmp_path / "home"
+    other = tmp_path / "other"
+    captured: list[Selection] = []
+    monkeypatch.setattr("pm.client.sync_venv", lambda **kwargs: captured.append(kwargs["plugins"]))
+
+    with admission.managed_plugin_profile_inventory(home, ("worker",), (1, 2, 3, 4)):
+        admission.admit_plugin_set_change({"tutor"}, set(), active_plugins_dir=home / "plugins")
+        with pytest.raises(admission.AdmissionRefused, match="another home"):
+            admission.admit_plugin_set_change(set(), set(), active_plugins_dir=other / "plugins")
+
+    admission.admit_plugin_set_change(set(), set(), active_plugins_dir=home / "plugins")
+    assert captured[0].data["profile_ids"] == {
+        "ids": ["worker"],
+        "parent_stamp": [1, 2, 3, 4],
+    }
+    assert "profile_ids" not in captured[1].data
+
+
 @pytest.mark.skipif(not _uv_available(), reason="uv not on PATH")
 def test_conflicting_candidate_refused_unenabled_and_unimported(admission_env):
     """Public admission of an unsatisfiable union: AdmissionRefused with
