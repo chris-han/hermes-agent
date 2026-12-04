@@ -188,7 +188,7 @@ class _Messages:
         with self.store._read() as connection:
             rows=connection.execute("SELECT * FROM messages WHERE "+where+" ORDER BY id",params).fetchall()
         selected=rows[request.offset:]
-        if request.latest and request.limit is not None: selected=selected[-request.limit:]
+        if request.latest and request.limit is not None: selected=selected[-request.limit:] if request.limit>0 else []
         elif request.limit is not None: selected=selected[:request.limit]
         return tuple(TranscriptRow(id=r["id"],session_id=r["session_id"],role=r["role"],content=json.loads(r["content_json"]),timestamp=r["timestamp"],visibility=RowVisibility.ACTIVE if r["active"] else RowVisibility.REWOUND,tool_calls=json.loads(r["tool_calls_json"]) if r["tool_calls_json"] else None,tool_name=r["tool_name"],tool_call_id=r["tool_call_id"],display_kind=r["display_kind"],display_metadata=json.loads(r["display_metadata_json"]) if r["display_metadata_json"] else None,compressed_summary=r["compressed_summary"],finish_reason=r["finish_reason"]) for r in selected)
 
