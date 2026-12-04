@@ -11,7 +11,7 @@ from typing import Any, Mapping, Optional
 
 from persistence import AwaitableStore, PersistenceCapabilities, ProfileScope
 from persistence.authority.admissions import (
-    AdmissionRecord, AdmissionResult, ClaimedAdmission, raise_gate,
+    ANY_HEAD, AdmissionRecord, AdmissionResult, ClaimedAdmission, raise_gate,
 )
 from persistence.conversation.sessions import NewSession, SessionLineageKind, SessionRecord
 
@@ -144,21 +144,32 @@ class _Admissions:
             ).fetchone()
         return _admission(row), True
 
-    def claim(self, *, epoch, session_id, gate=None, head=None):
+    def claim(self, *, epoch, session_id, gate=None, head=ANY_HEAD):
         with self.store._write() as connection:
             self._epoch(connection, epoch)
             raise_gate(gate)
-            live = connection.execute(
-                "SELECT 1 FROM session_admissions WHERE target_session_id=%s AND status IN ('started','unknown') LIMIT 1",
-                (session_id,),
-            ).fetchone()
-            if live: return None
+            from persistence import NotFound, UnknownExecution
+
+            if connection.execute("SELECT 1 FROM sessions WHERE id=%s", (session_id,)).fetchone() is None:
+                raise NotFound("session", session_id)
+            statuses = connection.execute(
+                "SELECT status FROM session_admissions WHERE target_session_id=%s "
+                "AND status IN ('started','unknown') UNION ALL "
+                "SELECT status FROM worker_executions WHERE session_id=%s AND status!='terminal'",
+                (session_id, session_id),
+            ).fetchall()
+            if any(row["status"] == "unknown" for row in statuses):
+                raise UnknownExecution("session", session_id)
+            if statuses:
+                return None
             row = connection.execute(
                 "SELECT * FROM session_admissions WHERE target_session_id=%s AND status='queued' ORDER BY seq FOR UPDATE LIMIT 1",
                 (session_id,),
             ).fetchone()
-            if row is None: return None
-            if head is not None and str(head) != str(row["admission_id"]): return False
+            if head is not ANY_HEAD and head != (None if row is None else row["admission_id"]):
+                return False
+            if row is None:
+                return None
             generation = connection.execute(
                 "UPDATE sessions SET runtime_generation=runtime_generation+1 WHERE id=%s RETURNING runtime_generation",
                 (session_id,),

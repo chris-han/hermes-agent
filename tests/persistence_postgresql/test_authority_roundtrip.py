@@ -34,7 +34,8 @@ def test_session_admission_receipt_survives_backend_restart(monkeypatch, tmp_pat
         request_id="task-one:run-one", payload={"text": "deterministic fixture"},
     )
     assert created and queued.status == "queued"
-    claimed = store.admissions.claim(epoch=epoch, session_id="session-one")
+    assert store.admissions.claim(epoch=epoch, session_id="session-one", head=None) is False
+    claimed = store.admissions.claim(epoch=epoch, session_id="session-one", head=queued.admission_id)
     assert claimed and claimed.generation == 1 and claimed.status == "started"
     assignment = store.worker_executions.reserve_for_admission(
         epoch=epoch, admission_id=claimed.admission_id, principal_id="profile:named-worker",
@@ -68,7 +69,7 @@ def test_session_admission_receipt_survives_backend_restart(monkeypatch, tmp_pat
 
 
 def test_profile_scopes_are_isolated_and_stale_epoch_is_refused(monkeypatch, tmp_path, pg_roles):
-    from persistence import FenceStale, ProfileScope
+    from persistence import FenceStale, ProfileScope, UnknownExecution
     from persistence.conversation.sessions import NewSession
     from persistence.postgresql.migration import PostgreSQLScope, provision_scope
     import persistence_assembly as assembly
@@ -98,8 +99,16 @@ def test_profile_scopes_are_isolated_and_stale_epoch_is_refused(monkeypatch, tmp
     first.sessions.create(NewSession(session_id="private-session", source="kanban", profile_name="worker-a"))
     assert second.sessions.get("private-session") is None
 
+    first.admissions.admit(
+        epoch=epoch, principal_id="profile:worker-a", session_id="private-session",
+        request_id="original", payload={"text": "fixture"},
+    )
+    assert first.admissions.claim(epoch=epoch, session_id="private-session")
     current = first.runtime.begin_epoch(instance_id="gateway-current")
     assert current == epoch + 1
+    assert first.admissions.recover(epoch=current) == 1
+    with pytest.raises(UnknownExecution):
+        first.admissions.claim(epoch=current, session_id="private-session")
     with pytest.raises(FenceStale):
         first.admissions.admit(
             epoch=epoch, principal_id="profile:worker-a", session_id="private-session",
