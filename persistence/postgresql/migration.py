@@ -56,6 +56,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     lineage_kind text NOT NULL DEFAULT 'none', model_config jsonb NOT NULL DEFAULT '{}'::jsonb,
     title text, title_source text,
     last_activity_at double precision, last_activity_description text, last_activity_provenance text,
+    compression_failure_cooldown_until double precision, compression_failure_error text,
+    compression_fallback_streak integer NOT NULL DEFAULT 0, compression_ineffective_count integer NOT NULL DEFAULT 0,
+    compression_recovery_deadline double precision,
     archived boolean NOT NULL DEFAULT false, auto_archived boolean NOT NULL DEFAULT false,
     pinned boolean NOT NULL DEFAULT false, hidden boolean NOT NULL DEFAULT false,
     last_read_at double precision, project_id text,
@@ -98,6 +101,11 @@ ALTER TABLE sessions
     ADD COLUMN IF NOT EXISTS last_activity_at double precision,
     ADD COLUMN IF NOT EXISTS last_activity_description text,
     ADD COLUMN IF NOT EXISTS last_activity_provenance text,
+    ADD COLUMN IF NOT EXISTS compression_failure_cooldown_until double precision,
+    ADD COLUMN IF NOT EXISTS compression_failure_error text,
+    ADD COLUMN IF NOT EXISTS compression_fallback_streak integer NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS compression_ineffective_count integer NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS compression_recovery_deadline double precision,
     ADD COLUMN IF NOT EXISTS archived boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS auto_archived boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS pinned boolean NOT NULL DEFAULT false,
@@ -156,6 +164,10 @@ CREATE TABLE IF NOT EXISTS session_turn_leases (
     session_id text PRIMARY KEY REFERENCES sessions(id) ON DELETE RESTRICT,
     holder text NOT NULL, expires_at double precision NOT NULL
 );
+CREATE TABLE IF NOT EXISTS compression_locks (
+    session_id text PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    holder text NOT NULL, expires_at double precision NOT NULL
+);
 CREATE TABLE IF NOT EXISTS session_model_usage (
     session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     model text NOT NULL, billing_provider text NOT NULL DEFAULT '', billing_base_url text NOT NULL DEFAULT '',
@@ -187,6 +199,10 @@ CREATE TABLE IF NOT EXISTS messages (
     message_uid text, absorbed_message_uids text, db_row_snapshot text,
     compressed_summary boolean NOT NULL DEFAULT false, active boolean NOT NULL DEFAULT true,
     compacted boolean NOT NULL DEFAULT false, finish_reason text
+);
+CREATE TABLE IF NOT EXISTS conversation_generations (
+    source text NOT NULL, session_key text NOT NULL, generation bigint NOT NULL CHECK (generation > 0),
+    PRIMARY KEY(source, session_key)
 );
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS api_content text;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS message_uid text;
@@ -250,10 +266,12 @@ def provision_scope(dsn: str, scope: PostgreSQLScope, *, app_role: str | None = 
                 "state_meta": "SELECT, INSERT, UPDATE, DELETE",
                 "gateway_routing": "SELECT, INSERT, UPDATE, DELETE",
                 "session_turn_leases": "SELECT, INSERT, UPDATE, DELETE",
+                "compression_locks": "SELECT, INSERT, UPDATE, DELETE",
                 "async_delegations": "SELECT, INSERT, UPDATE, DELETE",
                 "session_model_usage": "SELECT, INSERT, UPDATE, DELETE",
                 "session_retirements": "SELECT, INSERT, UPDATE",
                 "messages": "SELECT, INSERT, UPDATE",
+                "conversation_generations": "SELECT, INSERT, UPDATE",
                 "retired_media_candidates": "SELECT, INSERT, DELETE",
             }
             for table, privileges in grants.items():

@@ -12,7 +12,7 @@ from persistence.workers.executions import (
 from persistence.core.fences import AuthorityEpoch, ExecutionGeneration
 from persistence.core.identity import SessionId
 from persistence.workers.sessions import RowAnnotation, WorkerAppendResult
-from persistence.workers.vocabulary import RECEIPT_PAYLOAD_MAX_BYTES, TRANSCRIPT_BATCH_MAX, WORKER_MESSAGE_FIELDS, row_annotations
+from persistence.workers.vocabulary import HANDOFF_MESSAGE_FIELDS, RECEIPT_PAYLOAD_MAX_BYTES, TRANSCRIPT_BATCH_MAX, WORKER_MESSAGE_FIELDS, row_annotations
 from session_rules.legacy_local import same_owner
 
 
@@ -654,6 +654,204 @@ class WorkerExecutions:
         return self._receipt(epoch=epoch, execution_id=execution_id, session_id=session_id, generation=generation,
                              sequence=sequence, operation="compression.context", payload={"target": target_session_id},
                              apply=apply)["session"]
+
+    def compact_transcript(self, *, epoch, execution_id, session_id, generation, sequence, compaction):
+        from persistence.workers.compaction import WorkerArchiveResult
+        from persistence.workers.vocabulary import SIDECAR_KEYS, ROW_ANNOTATION_KEYS
+        from persistence.workers.sessions import RowAnnotation
+        payload=compaction.payload()
+        def apply(c,p):
+            required={"messages","model_config_patch","watermark","lock_holder","tail_count","carried_messages","covered_ids","unresolved_held","held_for_cas"}
+            if set(p)!=required or not isinstance(p["messages"],list): raise AuthorityRefusal("invalid_params")
+            if p["model_config_patch"] is not None and (not isinstance(p["model_config_patch"],dict) or set(p["model_config_patch"])-SIDECAR_KEYS): raise AuthorityRefusal("invalid_params")
+            if p["watermark"] is not None and (type(p["watermark"]) is not int or p["watermark"]<0): raise AuthorityRefusal("invalid_params")
+            if type(p["tail_count"]) is not int or p["tail_count"]<0: raise AuthorityRefusal("invalid_params")
+            for name in ("carried_messages","unresolved_held","held_for_cas"):
+                if p[name] is not None and (not isinstance(p[name],list) or any(not isinstance(m,dict) for m in p[name])): raise AuthorityRefusal("invalid_params")
+            if p["covered_ids"] is not None and (not isinstance(p["covered_ids"],list) or any(type(i) is not int or i<=0 for i in p["covered_ids"])): raise AuthorityRefusal("invalid_params")
+            holder=p["lock_holder"]
+            if holder is not None and (not isinstance(holder,str) or not holder): raise AuthorityRefusal("invalid_params")
+            for message in p["messages"]:
+                if not isinstance(message,dict) or set(message)-WORKER_MESSAGE_FIELDS or message.get("role") not in {"user","assistant","system","tool"}: raise AuthorityRefusal("invalid_params")
+                row_id=message.get("_row_id")
+                if row_id is not None and (type(row_id) is not int or not c.execute("SELECT 1 FROM messages WHERE session_id=%s AND id=%s",(str(session_id),row_id)).fetchone()): raise AuthorityRefusal("permission_denied")
+            result=self._store.messages.compact(str(session_id),p["messages"],watermark=p["watermark"],carried_tail_count=p["tail_count"],lock_holder=holder,model_config_patch=p["model_config_patch"],carried=p["carried_messages"] or (),coverage=p["covered_ids"],held_for_cas=p["held_for_cas"] or (),_connection=c)
+            annotations=[]
+            for stamp in result.rows:
+                item={key:None for key in ROW_ANNOTATION_KEYS}
+                item.update(_row_id=stamp.id,timestamp=stamp.timestamp,_db_row_snapshot=stamp.db_row_snapshot,message_uid=stamp.message_uid)
+                annotations.append(item)
+            return {"value":result.active_count,"annotations":annotations},True
+        result=self._receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="compression.archive",payload=payload,apply=apply)
+        return WorkerArchiveResult(value=int(result["value"]),annotations=tuple(RowAnnotation.from_wire(a) for a in result["annotations"]))
+
+    def append_compression_transcript(self, *, epoch, execution_id, session_id, generation, sequence,
+                                      messages, compression_lock_holder, turn_lease_holder,
+                                      turn_lease_ttl_seconds):
+        from persistence.workers.sessions import WorkerAppendResult, RowAnnotation
+        payload={"messages":[dict(m) for m in messages],"compression_lock_holder":compression_lock_holder,
+                 "turn_lease_holder":turn_lease_holder,"turn_lease_ttl_seconds":turn_lease_ttl_seconds}
+        def apply(c,p):
+            import math,time
+            if set(p)!={"messages","compression_lock_holder","turn_lease_holder","turn_lease_ttl_seconds"} or not isinstance(p["messages"],list) or len(p["messages"])>TRANSCRIPT_BATCH_MAX: raise AuthorityRefusal("invalid_params")
+            for key in ("compression_lock_holder","turn_lease_holder"):
+                if p[key] is not None and (not isinstance(p[key],str) or not p[key] or len(p[key])>1024): raise AuthorityRefusal("invalid_params")
+            ttl=p["turn_lease_ttl_seconds"]
+            if type(ttl) not in (int,float) or not math.isfinite(ttl) or not 0.1<=ttl<=3600: raise AuthorityRefusal("invalid_params")
+            for m in p["messages"]:
+                if not isinstance(m,dict) or set(m)-HANDOFF_MESSAGE_FIELDS or m.get("role") not in {"user","assistant","system","tool"}: raise AuthorityRefusal("invalid_params")
+            turn=c.execute("SELECT holder,expires_at FROM session_turn_leases WHERE session_id=%s FOR UPDATE",(str(session_id),)).fetchone()
+            if turn and (turn["expires_at"]<=time.time() or turn["holder"]!=p["turn_lease_holder"]):
+                from persistence.core.errors import TurnLeaseLost
+                raise TurnLeaseLost(str(session_id))
+            from persistence.conversation.messages import NewMessage
+            annotations=[]
+            for m in p["messages"]:
+                values={k:v for k,v in m.items() if k in NewMessage.__dataclass_fields__}
+                row=self._store.messages._append(c,str(session_id),NewMessage(**values))
+                annotations.append({"_row_id":row["id"],"timestamp":m.get("timestamp"),"message_uid":row["message_uid"],"_db_row_snapshot":None,"_canonical_row":None,"_tool_call_uids":None,"_tool_call_uid":None})
+            return {"count":len(annotations),"annotations":annotations},bool(annotations)
+        result=self._receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="compression.append",payload=payload,apply=apply)
+        return WorkerAppendResult(count=result["count"],annotations=tuple(RowAnnotation.from_wire(a) for a in result["annotations"]))
+
+    def _compression_state(self, *, epoch, execution_id, session_id, generation, sequence,
+                           operation, payload, apply):
+        return self._receipt(epoch=epoch, execution_id=execution_id, session_id=session_id,
+                             generation=generation, sequence=sequence, operation=operation,
+                             payload=payload, apply=apply)
+
+    def compression_lock_holder(self, *, epoch, execution_id, session_id, generation, sequence):
+        import time
+        def apply(c, p):
+            if p: raise AuthorityRefusal("invalid_params")
+            row=c.execute("SELECT holder FROM compression_locks WHERE session_id=%s AND expires_at>%s",
+                          (str(session_id),time.time())).fetchone()
+            return {"value":row["holder"] if row else None},False
+        return self._compression_state(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,
+            sequence=sequence,operation="compression.lock.holder",payload={},apply=apply)["value"]
+
+    def _compression_lock(self, *, epoch, execution_id, session_id, generation, sequence, lease, renew=False):
+        import time
+        from process_identity import holder_process_is_dead
+        holder=getattr(lease,"holder",None); ttl=getattr(lease,"ttl_seconds",None)
+        if not isinstance(holder,str) or not holder or type(ttl) not in (int,float) or not 0.1<=ttl<=3600:
+            raise AuthorityRefusal("invalid_params")
+        operation="compression.lock.renew" if renew else "compression.lock.acquire"
+        def apply(c,p):
+            if set(p)!={"holder","ttl_seconds"}: raise AuthorityRefusal("invalid_params")
+            now=time.time()
+            if renew:
+                row=c.execute("UPDATE compression_locks SET expires_at=%s WHERE session_id=%s AND holder=%s RETURNING holder",
+                              (now+ttl,str(session_id),holder)).fetchone()
+                return {"value":row is not None},row is not None
+            row=c.execute("SELECT holder,expires_at FROM compression_locks WHERE session_id=%s FOR UPDATE",(str(session_id),)).fetchone()
+            if row and row["holder"]!=holder and row["expires_at"]>now and not holder_process_is_dead(row["holder"]):
+                return {"value":False},False
+            if row:
+                c.execute("UPDATE compression_locks SET holder=%s,expires_at=%s WHERE session_id=%s",
+                          (holder,now+ttl,str(session_id)))
+            else:
+                c.execute("INSERT INTO compression_locks(session_id,holder,expires_at) VALUES(%s,%s,%s)",
+                          (str(session_id),holder,now+ttl))
+            return {"value":True},True
+        return self._compression_state(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,
+            sequence=sequence,operation=operation,payload={"holder":holder,"ttl_seconds":ttl},apply=apply)["value"]
+
+    def acquire_compression_lock(self, **kwargs): return self._compression_lock(**kwargs)
+    def renew_compression_lock(self, **kwargs): return self._compression_lock(**kwargs,renew=True)
+
+    def _compression_scalar(self, *, epoch, execution_id, session_id, generation, sequence, operation, value, column):
+        import math
+        if value is not None and (type(value) not in (int,float) or not math.isfinite(value)):
+            raise AuthorityRefusal("invalid_params")
+        if column!="compression_recovery_deadline" and (type(value) is not int or value<0):
+            raise AuthorityRefusal("invalid_params")
+        def apply(c,p):
+            if set(p)!={"value"}: raise AuthorityRefusal("invalid_params")
+            c.execute(f"UPDATE sessions SET {column}=%s WHERE id=%s",(p["value"],str(session_id)))
+            return {"value":None},True
+        return self._compression_state(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,
+            sequence=sequence,operation=operation,payload={"value":value},apply=apply)
+
+    def set_compression_fallback_streak(self, *, epoch, execution_id, session_id, generation, sequence, streak):
+        self._compression_scalar(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="compression.fallback",value=streak,column="compression_fallback_streak")
+    def set_compression_ineffective_count(self, *, epoch, execution_id, session_id, generation, sequence, count):
+        self._compression_scalar(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="compression.ineffective",value=count,column="compression_ineffective_count")
+    def set_compression_recovery_deadline(self, *, epoch, execution_id, session_id, generation, sequence, deadline):
+        self._compression_scalar(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="compression.recovery",value=deadline,column="compression_recovery_deadline")
+
+    def record_compression_cooldown(self, *, epoch, execution_id, session_id, generation, sequence, cooldown):
+        payload={"cooldown_until":cooldown.cooldown_until,"error":cooldown.error}
+        def apply(c,p):
+            if set(p)!={"cooldown_until","error"}: raise AuthorityRefusal("invalid_params")
+            if type(p["cooldown_until"]) not in (int,float) or not __import__("math").isfinite(p["cooldown_until"]) or (p["error"] is not None and not isinstance(p["error"],str)): raise AuthorityRefusal("invalid_params")
+            c.execute("UPDATE sessions SET compression_failure_cooldown_until=GREATEST(COALESCE(compression_failure_cooldown_until,%s),%s),compression_failure_error=%s WHERE id=%s",(p["cooldown_until"],p["cooldown_until"],p["error"],str(session_id)))
+            return {"value":None},True
+        self._compression_state(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="compression.cooldown.record",payload=payload,apply=apply)
+
+    def clear_compression_cooldown(self, *, epoch, execution_id, session_id, generation, sequence):
+        def apply(c,p):
+            if p: raise AuthorityRefusal("invalid_params")
+            c.execute("UPDATE sessions SET compression_failure_cooldown_until=NULL,compression_failure_error=NULL WHERE id=%s",(str(session_id),))
+            return {"value":None},True
+        self._compression_state(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="compression.cooldown.clear",payload={},apply=apply)
+
+    def restore_compression_cooldown(self, *, epoch, execution_id, session_id, generation, sequence, snapshot):
+        from persistence.core.errors import CooldownRestoreRefused
+        payload={"snapshot":{"session_exists":snapshot.session_exists,"cooldown_until":snapshot.cooldown_until,"error":snapshot.error}}
+        def apply(c,p):
+            item=p.get("snapshot")
+            if set(p)!={"snapshot"} or not isinstance(item,dict) or set(item)!={"session_exists","cooldown_until","error"}: raise AuthorityRefusal("invalid_params")
+            if type(item["session_exists"]) is not bool: raise AuthorityRefusal("invalid_params")
+            if not item["session_exists"]: raise CooldownRestoreRefused(str(session_id),"cannot restore absent compression cooldown row: session now exists")
+            deadline,error=item["cooldown_until"],item["error"]
+            if deadline is not None and (type(deadline) not in (int,float) or not __import__("math").isfinite(deadline)): raise AuthorityRefusal("invalid_params")
+            if error is not None and not isinstance(error,str): raise AuthorityRefusal("invalid_params")
+            row=c.execute("UPDATE sessions SET compression_failure_cooldown_until=%s,compression_failure_error=%s WHERE id=%s RETURNING compression_failure_cooldown_until,compression_failure_error",(deadline,error,str(session_id))).fetchone()
+            if row is None or (row["compression_failure_cooldown_until"],row["compression_failure_error"])!=(deadline,error): raise CooldownRestoreRefused(str(session_id),"compression cooldown rollback verification failed")
+            return {"value":None},True
+        self._compression_state(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="compression.cooldown.restore",payload=payload,apply=apply)
+
+    def compression_boundary(self, *, epoch, execution_id, session_id, generation, sequence, peer):
+        def apply(c,p):
+            if set(p)!={"session_key","source"}: raise AuthorityRefusal("invalid_params")
+            own=c.execute("SELECT session_key,source FROM sessions WHERE id=%s AND NOT retired",(str(session_id),)).fetchone()
+            if own is None or (own["session_key"],own["source"])!=(p["session_key"],p["source"]): raise AuthorityRefusal("permission_denied")
+            row=c.execute("SELECT generation FROM conversation_generations WHERE source=%s AND session_key=%s",(p["source"],p["session_key"])).fetchone()
+            value=row["generation"] if row and row["generation"]>0 else None
+            return {"value":value},False
+        return self._compression_state(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="compression.boundary",payload={"session_key":peer.session_key,"source":peer.source},apply=apply)["value"]
+
+    def cleanup_compression_lock(self, *, epoch, execution_id, session_id, generation, sequence, target_session_id, holder):
+        import time
+        if not isinstance(holder,str) or not holder: raise AuthorityRefusal("invalid_params")
+        def apply(c,p):
+            if set(p)!={"target","holder"}: raise AuthorityRefusal("invalid_params")
+            target=p["target"]
+            if target not in self._runtime_lineage(c,session_id): raise AuthorityRefusal("permission_denied")
+            target_row=c.execute("SELECT session_key,source FROM sessions WHERE id=%s",(target,)).fetchone()
+            own=c.execute("SELECT session_key,source FROM sessions WHERE id=%s",(str(session_id),)).fetchone()
+            if target_row is None or own is None or (target_row["session_key"],target_row["source"])!=(own["session_key"],own["source"]): raise AuthorityRefusal("permission_denied")
+            c.execute("DELETE FROM compression_locks WHERE session_id=%s AND holder=%s",(target,p["holder"]))
+            return {"value":None},True
+        self._compression_state(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="compression.cleanup",payload={"target":str(target_session_id),"holder":holder},apply=apply)
+
+    def reopen_orphaned_compression(self, *, epoch, execution_id, session_id, generation, sequence):
+        import time
+        from persistence.core.errors import AuthorityRefusal
+        def apply(c,p):
+            if p: raise AuthorityRefusal("invalid_params")
+            row=c.execute("SELECT ended_at,end_reason FROM sessions WHERE id=%s FOR UPDATE",(str(session_id),)).fetchone()
+            if row is None or row["ended_at"] is None or row["end_reason"]!="compression": return {"value":False},False
+            child=c.execute("SELECT 1 FROM sessions WHERE parent_session_id=%s AND lineage_kind NOT IN ('continuation') LIMIT 1",(str(session_id),)).fetchone()
+            if child: return {"value":False},False
+            lock=c.execute("SELECT holder,expires_at FROM compression_locks WHERE session_id=%s FOR UPDATE",(str(session_id),)).fetchone()
+            now=time.time()
+            if lock and (lock["expires_at"] is None or lock["expires_at"]>=now): return {"value":False},False
+            if lock: c.execute("DELETE FROM compression_locks WHERE session_id=%s AND holder=%s AND expires_at=%s",(str(session_id),lock["holder"],lock["expires_at"]))
+            c.execute("UPDATE sessions SET ended_at=NULL,end_reason=NULL WHERE id=%s AND ended_at IS NOT NULL AND end_reason='compression'",(str(session_id),))
+            return {"value":True},True
+        return self._compression_state(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="compression.reopen",payload={},apply=apply)["value"]
 
     def reserve_child(self, *, epoch, execution_id, session_id, generation, sequence, secret,
                       profile_id, pid, birth, principal, max_concurrent_children, max_spawn_depth, refused=None):

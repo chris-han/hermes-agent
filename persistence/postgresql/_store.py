@@ -145,11 +145,15 @@ class _Sessions:
 
     def end(self, session_id, reason):
         with self.store._write() as connection:
-            connection.execute(
+            row=connection.execute(
                 "UPDATE sessions SET ended_at=extract(epoch from now()),end_reason=%s "
-                "WHERE id=%s AND ended_at IS NULL AND NOT retired",
+                "WHERE id=%s AND ended_at IS NULL AND NOT retired RETURNING source,session_key",
                 (reason, str(session_id)),
-            )
+            ).fetchone()
+            if row and reason in ("session_reset","session_switch","idle","daily","suspended","resume_pending_expired") and row["session_key"]:
+                connection.execute("INSERT INTO conversation_generations(source,session_key,generation) VALUES(%s,%s,1) "
+                    "ON CONFLICT(source,session_key) DO UPDATE SET generation=conversation_generations.generation+1",
+                    (row["source"],row["session_key"]))
 
     def set_title(self, session_id, title):
         value = sanitize_title(title)
@@ -228,6 +232,81 @@ class _Messages:
             row=self._append(connection,session_id,message)
         return int(row["id"])
 
+    def append_batch(self, session_id, messages):
+        with self.store._write() as connection:
+            rows=tuple(self._append(connection,session_id,message) for message in messages)
+        return tuple(int(row["id"]) for row in rows)
+
+    def latest_conversation_boundary(self, peer):
+        with self.store._read() as connection:
+            row=connection.execute("SELECT generation FROM conversation_generations WHERE source=%s AND session_key=%s",
+                                   (peer.source,peer.session_key)).fetchone()
+        return int(row["generation"]) if row and row["generation"] else None
+
+    def read_compression_cooldown_snapshot(self, session_id):
+        from persistence.conversation.messages import CooldownSnapshot
+        with self.store._read() as connection:
+            row=connection.execute("SELECT compression_failure_cooldown_until,compression_failure_error FROM sessions WHERE id=%s AND NOT retired",(str(session_id),)).fetchone()
+        return CooldownSnapshot(present=False) if row is None else CooldownSnapshot(present=True,until=row["compression_failure_cooldown_until"],error=row["compression_failure_error"])
+
+    def active_watermark(self, session_id):
+        from persistence.conversation.messages import Watermark
+        with self.store._read() as connection:
+            row=connection.execute("SELECT MAX(id) AS last FROM messages WHERE session_id=%s AND active",(str(session_id),)).fetchone()
+        return Watermark(row["last"] if row and row["last"] is not None else None)
+
+    def compact(self, session_id, replacement, *, watermark=None, carried_tail_count=0, lock_holder=None,
+                model_config_patch=None, carried=(), coverage=None, held_for_cas=None, _connection=None):
+        """Archive one transcript snapshot and install its replacement rows atomically.
+
+        This provider slice supports the base compaction transaction and a numeric append watermark;
+        held-row coverage and lock-qualified compaction are refused until their native PostgreSQL
+        repository paths are present.
+        """
+        from persistence import AuthorityRefusal
+        from persistence.conversation.messages import CompactionResult, RowStamp, Watermark
+        from persistence.core.errors import CompressionInProgress
+        if carried or coverage is not None or held_for_cas:
+            raise CompressionInProgress(str(session_id))
+        mark=getattr(watermark,"last_active",watermark)
+        if mark is not None and (type(mark) is not int or mark<0): raise AuthorityRefusal("invalid_params")
+        if type(carried_tail_count) is not int or carried_tail_count<0: raise AuthorityRefusal("invalid_params")
+        stamps=[]
+        from contextlib import nullcontext
+        with (self.store._write() if _connection is None else nullcontext(_connection)) as connection:
+            session=connection.execute("SELECT id,model_config FROM sessions WHERE id=%s AND NOT retired FOR UPDATE",(str(session_id),)).fetchone()
+            if session is None: raise AuthorityRefusal("not_found")
+            if lock_holder is not None:
+                lock=connection.execute("SELECT holder,expires_at FROM compression_locks WHERE session_id=%s FOR UPDATE",(str(session_id),)).fetchone()
+                import time
+                if lock is None or lock["holder"]!=lock_holder or lock["expires_at"]<=time.time(): raise CompressionInProgress(str(session_id))
+            tail=[] if mark is None else connection.execute("SELECT * FROM messages WHERE session_id=%s AND active AND id>%s ORDER BY id",(str(session_id),mark)).fetchall()
+            if mark is None:
+                connection.execute("UPDATE messages SET active=false,compacted=false WHERE session_id=%s AND active",(str(session_id),))
+            else:
+                connection.execute("UPDATE messages SET active=false,compacted=(id<=%s AND id NOT IN (SELECT id FROM messages WHERE session_id=%s AND active AND id<=%s ORDER BY id DESC LIMIT %s)) WHERE session_id=%s AND active",(mark,str(session_id),mark,carried_tail_count,str(session_id)))
+            for message in replacement:
+                from persistence.conversation.messages import NewMessage
+                if isinstance(message,dict):
+                    fields={k:v for k,v in message.items() if k in NewMessage.__dataclass_fields__}
+                    message=NewMessage(**fields)
+                row=self._append(connection,str(session_id),message)
+                stored=connection.execute("SELECT id,timestamp,message_uid,db_row_snapshot FROM messages WHERE id=%s",(row["id"],)).fetchone()
+                snapshot=hashlib.blake2b((message.role+"\0"+json.dumps(message.content,separators=(",",":"),ensure_ascii=False)).encode("utf-8",errors="surrogatepass"),digest_size=16).hexdigest()
+                connection.execute("UPDATE messages SET db_row_snapshot=%s WHERE id=%s",(snapshot,stored["id"]))
+                stamps.append(RowStamp(id=stored["id"],timestamp=stored["timestamp"],db_row_snapshot=snapshot,message_uid=stored["message_uid"]))
+            for old in tail:
+                connection.execute("INSERT INTO messages(session_id,role,content_json,timestamp,tool_calls_json,tool_name,tool_call_id,display_kind,display_metadata_json,api_content,message_uid,absorbed_message_uids,db_row_snapshot,compressed_summary,active,compacted,finish_reason) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,true,false,%s)",tuple(old[key] for key in ("session_id","role","content_json","timestamp","tool_calls_json","tool_name","tool_call_id","display_kind","display_metadata_json","api_content","message_uid","absorbed_message_uids","db_row_snapshot","compressed_summary","finish_reason")))
+            if model_config_patch is not None:
+                config=session["model_config"] or {}; config=json.loads(config) if isinstance(config,str) else dict(config)
+                for key,value in model_config_patch.items():
+                    if value is None: config.pop(key,None)
+                    else: config[key]=value
+                connection.execute("UPDATE sessions SET model_config=%s::jsonb WHERE id=%s",(json.dumps(config,separators=(",",":"),ensure_ascii=False),str(session_id)))
+            connection.execute("UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=%s",(str(session_id),))
+            count=connection.execute("SELECT COUNT(*) AS n FROM messages WHERE session_id=%s AND active",(str(session_id),)).fetchone()["n"]
+        return CompactionResult(active_count=count,rows=tuple(stamps))
+
     @staticmethod
     def _append(connection,session_id,message):
         from persistence.sqlite.conversation._store.messages_sql import _scrub_surrogates
@@ -257,7 +336,7 @@ class _Messages:
         selected=rows[request.offset:]
         if request.latest and request.limit is not None: selected=selected[-request.limit:] if request.limit>0 else []
         elif request.limit is not None: selected=selected[:request.limit]
-        return tuple(TranscriptRow(id=r["id"],session_id=r["session_id"],role=r["role"],content=json.loads(r["content_json"]),timestamp=r["timestamp"],visibility=RowVisibility.ACTIVE if r["active"] else RowVisibility.REWOUND,tool_calls=json.loads(r["tool_calls_json"]) if r["tool_calls_json"] else None,tool_name=r["tool_name"],tool_call_id=r["tool_call_id"],display_kind=r["display_kind"],display_metadata=json.loads(r["display_metadata_json"]) if r["display_metadata_json"] else None,compressed_summary=r["compressed_summary"],finish_reason=r["finish_reason"],api_content=r["api_content"],message_uid=r["message_uid"]) for r in selected)
+        return tuple(TranscriptRow(id=r["id"],session_id=r["session_id"],role=r["role"],content=json.loads(r["content_json"]),timestamp=r["timestamp"],visibility=RowVisibility.ACTIVE if r["active"] else RowVisibility.COMPACTION_ARCHIVED if r["compacted"] else RowVisibility.REWOUND,tool_calls=json.loads(r["tool_calls_json"]) if r["tool_calls_json"] else None,tool_name=r["tool_name"],tool_call_id=r["tool_call_id"],display_kind=r["display_kind"],display_metadata=json.loads(r["display_metadata_json"]) if r["display_metadata_json"] else None,compressed_summary=r["compressed_summary"],finish_reason=r["finish_reason"],api_content=r["api_content"],message_uid=r["message_uid"]) for r in selected)
 
     def active_message_ids(self,session_id):
         with self.store._read() as connection: rows=connection.execute("SELECT id FROM messages WHERE session_id=%s AND active ORDER BY id",(str(session_id),)).fetchall()
@@ -1341,6 +1420,33 @@ class _Coordination:
             row = connection.execute("DELETE FROM session_turn_leases WHERE session_id=%s AND holder=%s RETURNING session_id", (str(session_id), holder)).fetchone()
         return row is not None
 
+    def try_acquire_compression_lock(self, *, session_id, holder, ttl_seconds=300.0):
+        import time
+        now=time.time(); sid=str(session_id)
+        with self.store._write() as connection:
+            connection.execute("DELETE FROM compression_locks WHERE session_id=%s AND expires_at<=%s",(sid,now))
+            row=connection.execute("INSERT INTO compression_locks(session_id,holder,expires_at) VALUES(%s,%s,%s) ON CONFLICT(session_id) DO NOTHING RETURNING session_id",(sid,holder,now+ttl_seconds)).fetchone()
+            if row is None:
+                current=connection.execute("SELECT holder FROM compression_locks WHERE session_id=%s",(sid,)).fetchone()
+                return bool(current and current["holder"]==holder)
+        return True
+
+    def refresh_compression_lock(self, *, session_id, holder, ttl_seconds=300.0):
+        import time
+        with self.store._write() as connection:
+            row=connection.execute("UPDATE compression_locks SET expires_at=%s WHERE session_id=%s AND holder=%s RETURNING session_id",(time.time()+ttl_seconds,str(session_id),holder)).fetchone()
+        return row is not None
+
+    def release_compression_lock(self, *, session_id, holder):
+        with self.store._write() as connection:
+            connection.execute("DELETE FROM compression_locks WHERE session_id=%s AND holder=%s",(str(session_id),holder))
+
+    def get_compression_lock_holder(self, *, session_id):
+        import time
+        with self.store._read() as connection:
+            row=connection.execute("SELECT holder FROM compression_locks WHERE session_id=%s AND expires_at>%s",(str(session_id),time.time())).fetchone()
+        return row["holder"] if row else None
+
     def record_delegation_dispatch(self, *, delegation_id, origin_session, origin_ui_session_id,
                                    parent_session_id, dispatched_at, owner, task, origin_session_id=""):
         import time
@@ -2004,6 +2110,18 @@ class _Usage:
     def __init__(self, store):
         self.store = store
 
+    def prompt_cache_generation(self, session_id):
+        with self.store._read() as connection:
+            row=connection.execute("SELECT COUNT(*) AS n FROM messages WHERE session_id=%s AND NOT active AND compacted",(str(session_id),)).fetchone()
+        return int(row["n"]) if row else 0
+
+    def prompt_cache_clock(self, session_id):
+        from persistence.conversation.usage import PromptCacheClockRecord
+        with self.store._read() as connection:
+            row=connection.execute("SELECT prompt_cache_clock,CASE WHEN cache_read_tokens+cache_write_tokens>0 THEN (SELECT MAX(timestamp) FROM messages WHERE session_id=s.id AND role='assistant' AND active) END AS last_assistant_at FROM sessions s WHERE id=%s",(str(session_id),)).fetchone()
+        if row is None: return None
+        return PromptCacheClockRecord(clock=row["prompt_cache_clock"],last_assistant_at=row["last_assistant_at"],generation=self.prompt_cache_generation(session_id))
+
     def recent_route(self, session_id):
         from persistence.conversation.usage import BillingRoute, RouteUsage
 
@@ -2089,6 +2207,18 @@ class _Usage:
         return True
 
 
+class _Lineage:
+    def __init__(self, store): self.store=store
+    def _value(self, session_id, column, clamp=False):
+        with self.store._read() as connection:
+            row=connection.execute(f"SELECT {column} AS value FROM sessions WHERE id=%s AND NOT retired",(str(session_id),)).fetchone()
+        value=row["value"] if row else None
+        return max(0.0,float(value or 0)) if clamp else (value or 0)
+    def compression_fallback_streak(self, session_id): return self._value(session_id,"compression_fallback_streak")
+    def compression_ineffective_count(self, session_id): return self._value(session_id,"compression_ineffective_count")
+    def compression_recovery_deadline(self, session_id): return self._value(session_id,"compression_recovery_deadline",clamp=True)
+
+
 class PostgreSQLStore:
     """One profile-bound native PostgreSQL store.
 
@@ -2114,6 +2244,7 @@ class PostgreSQLStore:
         self.aio = AwaitableStore(self)
         self.sessions = _Sessions(self)
         self.messages = _Messages(self)
+        self.lineage = _Lineage(self)
         self.runtime = _Runtime(self)
         self.bindings = _Bindings(self)
         self.routing = _Routing(self)
