@@ -1190,9 +1190,65 @@ class _Bindings:
             targets = self.store.runtime._delete_targets
             with self.store._read() as connection:
                 result = targets(connection, str(receipt.session_id))
-                if not set(map(str, receipt.lineage)).issubset(result): raise AuthorityRefusal("storage_unavailable")
+                lineage = list(map(str, receipt.lineage))
+                if (not lineage or lineage[0] != str(receipt.session_id)
+                        or lineage[-1] != str(receipt.entry.get("session_id"))
+                        or not set(lineage).issubset(result)):
+                    raise AuthorityRefusal("storage_unavailable")
+                for parent_id, child_id in zip(lineage, lineage[1:]):
+                    parent = connection.execute("SELECT end_reason FROM sessions WHERE id=%s", (parent_id,)).fetchone()
+                    child = connection.execute("SELECT parent_session_id,model_config FROM sessions WHERE id=%s", (child_id,)).fetchone()
+                    if parent is None or child is None or child["parent_session_id"] != parent_id:
+                        raise AuthorityRefusal("storage_unavailable")
+                    config = child["model_config"] or {}
+                    reset = (parent["end_reason"] == "session_reset" and config.get("_reset_from") == parent_id)
+                    compressed = parent["end_reason"] == "compression"
+                    if not (reset or compressed):
+                        raise AuthorityRefusal("storage_unavailable")
+                if connection.execute(
+                    "SELECT 1 FROM sessions child JOIN sessions parent ON parent.id=child.parent_session_id "
+                    "WHERE parent.id=%s AND (parent.end_reason='compression' OR "
+                    "(parent.end_reason='session_reset' AND child.model_config->>'_reset_from'=parent.id)) LIMIT 1",
+                    (lineage[-1],),
+                ).fetchone():
+                    raise AuthorityRefusal("storage_unavailable")
             return SessionId(str(receipt.lineage[-1]))
         except AuthorityRefusal: raise
+
+    def authorize_history(self, *, session_id, profile_id, subject, may_create, native_transport=None, owner):
+        import json
+        from persistence import AuthorityRefusal
+        from persistence.authority.runtime import HistoryActor
+        from session_rules.legacy_local import binding_names, legacy_account_label, legacy_history_row, same_owner
+        from session_rules.legacy_local import login_label
+
+        actor = HistoryActor(profile_id, subject, login_label(subject), may_create)
+        sid = str(session_id)
+        binding_key = "gateway.history_control.v1:" + sid
+        with self.store._read() as connection:
+            row = connection.execute("SELECT * FROM sessions WHERE id=%s", (sid,)).fetchone()
+            if row is None:
+                return False
+            if row["session_key"] or row["chat_id"] or row["origin_json"]:
+                return False
+            saved = connection.execute("SELECT value FROM state_meta WHERE key=%s", (binding_key,)).fetchone()
+            own_profile = row["profile_name"] in (None, "", self.store.scope.name)
+            owner_user = None if legacy_account_label(dict(row)) else row["user_id"]
+            if native_transport is not None and saved is None and not (
+                own_profile and owner_user and same_owner(row["user_id"], actor.subject, owner)
+            ) and not native_transport:
+                raise AuthorityRefusal("permission_denied")
+            if saved is not None:
+                if not binding_names(saved["value"], actor.subject, owner):
+                    raise AuthorityRefusal("permission_denied")
+                return True
+            if not (row["source"] == "import" or legacy_history_row(dict(row), owner)):
+                return False
+            if owner_user and not same_owner(row["user_id"], actor.subject, owner):
+                raise AuthorityRefusal("permission_denied")
+            if not actor.may_create:
+                raise AuthorityRefusal("permission_denied")
+            return True
 
     def history_binding(self, session_id):
         with self.store._read() as connection:

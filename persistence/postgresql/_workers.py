@@ -691,6 +691,27 @@ class WorkerExecutions:
             if not same_owner(admission["principal_id"], principal_id, owner):
                 raise AuthorityRefusal("permission_denied")
             session_id = admission["target_session_id"]
+            binding = conn.execute(
+                "SELECT value FROM state_meta WHERE key=%s", ("gateway.local_policy.v1:" + session_id,),
+            ).fetchone()
+            if binding is not None:
+                try:
+                    receipt = json.loads(binding["value"])
+                    lineage = receipt.get("lineage", [receipt["session_id"]])
+                    physical = str(receipt["entry"]["session_id"])
+                    if (not lineage or lineage[0] != receipt["session_id"] or lineage[-1] != physical
+                            or physical not in self._runtime_lineage(conn, session_id)):
+                        raise AuthorityRefusal("storage_unavailable")
+                    if conn.execute(
+                        "SELECT 1 FROM sessions c JOIN sessions p ON p.id=c.parent_session_id "
+                        "WHERE p.id=%s AND (p.end_reason='compression' OR "
+                        "(p.end_reason='session_reset' AND c.model_config->>'_reset_from'=p.id)) LIMIT 1",
+                        (physical,),
+                    ).fetchone():
+                        raise AuthorityRefusal("storage_unavailable")
+                    session_id = physical
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise AuthorityRefusal("storage_unavailable") from exc
             generation = admission["generation"]
             session = conn.execute(
                 "SELECT runtime_generation FROM sessions WHERE id=%s", (session_id,),
@@ -724,6 +745,39 @@ class WorkerExecutions:
                 (execution_id, session_id, epoch, generation, hashlib.sha256(claim.encode()).hexdigest()),
             )
             return AdmissionWorkerScope(**scope, epoch=epoch)
+
+    def lose_reservation(self, *, epoch, admission_id, execution_id, generation):
+        with self._store._write() as connection:
+            self._store.admissions._epoch(connection, epoch)
+            admission = connection.execute(
+                "SELECT * FROM session_admissions WHERE admission_id=%s", (str(admission_id),),
+            ).fetchone()
+            if admission is None:
+                raise AuthorityRefusal("not_found")
+            if (admission["status"] != "started" or admission["owner_epoch"] != epoch
+                    or admission["generation"] != generation):
+                raise AuthorityRefusal("stale_generation")
+            worker = connection.execute(
+                "SELECT * FROM worker_executions WHERE execution_id=%s", (str(execution_id),),
+            ).fetchone()
+            if (worker is None or worker["generation"] != generation or worker["owner_epoch"] != epoch
+                    or worker["status"] not in ("registered", "running", "unknown")):
+                raise AuthorityRefusal("stale_generation")
+            connection.execute(
+                "UPDATE worker_executions SET status='terminal' WHERE execution_id=%s", (str(execution_id),),
+            )
+            connection.execute(
+                "UPDATE worker_receipts SET result_json=%s WHERE execution_id=%s "
+                "AND (result_json::jsonb ? 'session' OR result_json::jsonb ? 'messages')",
+                ('{"retired":true}', str(execution_id)),
+            )
+            connection.execute(
+                "UPDATE session_admissions SET status='unknown' WHERE admission_id=%s", (str(admission_id),),
+            )
+            connection.execute(
+                "UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=%s",
+                (admission["target_session_id"],),
+            )
 
     def finish(self, *, epoch, execution_id, session_id, generation, sequence) -> None:
         import time
