@@ -1,0 +1,144 @@
+import json
+import uuid
+
+import pytest
+
+
+def test_session_admission_receipt_survives_backend_restart(monkeypatch, tmp_path, real_postgres_dsn):
+    from persistence import ProfileScope
+    from persistence.conversation.sessions import NewSession
+    from persistence.postgresql.migration import PostgreSQLScope, provision_scope
+    import persistence_assembly as assembly
+
+    dsn = real_postgres_dsn
+    identity = f"thin-fork-{uuid.uuid4().hex}"
+    governed = PostgreSQLScope("tenant-dev", "workspace-dev", identity)
+    provision_scope(dsn, governed)
+    profile = tmp_path / "profiles" / "named-worker"
+    profile.mkdir(parents=True)
+    scope = ProfileScope(profile_dir=profile, name="named-worker")
+    monkeypatch.setenv("HERMES_DATABASE_URL", dsn)
+    monkeypatch.setenv("HERMES_STATE_SCOPE_MAP", json.dumps({str(profile.resolve()): {
+        "tenant_id": governed.tenant_id,
+        "workspace_id": governed.workspace_id,
+        "source_store_id": governed.source_store_id,
+    }}))
+
+    backend = assembly._assemble("postgresql", {scope.hermes_home_key: profile / "state.db"})
+    store = backend.open(scope)
+    store.ready()
+    epoch = store.runtime.begin_epoch(instance_id="gateway-one")
+    store.sessions.create(NewSession(session_id="session-one", source="kanban", profile_name="named-worker"))
+    queued, created = store.admissions.admit(
+        epoch=epoch, principal_id="profile:named-worker", session_id="session-one",
+        request_id="task-one:run-one", payload={"text": "deterministic fixture"},
+    )
+    assert created and queued.status == "queued"
+    claimed = store.admissions.claim(epoch=epoch, session_id="session-one")
+    assert claimed and claimed.generation == 1 and claimed.status == "started"
+    terminal = store.admissions.settle(
+        epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+        outcome="completed", result={"final_response": "fixture-ok", "physical_sends": 1},
+    )
+    assert terminal.status == "terminal"
+    backend.close()
+
+    reopened_backend = assembly._assemble("postgresql", {scope.hermes_home_key: profile / "state.db"})
+    reopened = reopened_backend.open(scope)
+    saved = reopened.admissions.settled_result(admission_id=claimed.admission_id)
+    assert reopened.sessions.get("session-one").profile_name == "named-worker"
+    assert saved.record.generation == 1
+    assert saved.result == {"final_response": "fixture-ok", "physical_sends": 1}
+    replay, replay_created = reopened.admissions.admit(
+        epoch=epoch, principal_id="profile:named-worker", session_id="session-one",
+        request_id="task-one:run-one", payload={"text": "deterministic fixture"},
+    )
+    assert not replay_created and replay.admission_id == claimed.admission_id
+    reopened_backend.close()
+
+
+def test_profile_scopes_are_isolated_and_stale_epoch_is_refused(monkeypatch, tmp_path, real_postgres_dsn):
+    from persistence import FenceStale, ProfileScope
+    from persistence.conversation.sessions import NewSession
+    from persistence.postgresql.migration import PostgreSQLScope, provision_scope
+    import persistence_assembly as assembly
+
+    dsn = real_postgres_dsn
+    profiles = {}
+    mapping = {}
+    for name in ("worker-a", "worker-b"):
+        home = tmp_path / "profiles" / name
+        home.mkdir(parents=True)
+        governed = PostgreSQLScope("tenant-dev", "workspace-dev", f"{name}-{uuid.uuid4().hex}")
+        provision_scope(dsn, governed)
+        profiles[name] = ProfileScope(profile_dir=home, name=name)
+        mapping[str(home.resolve())] = {
+            "tenant_id": governed.tenant_id,
+            "workspace_id": governed.workspace_id,
+            "source_store_id": governed.source_store_id,
+        }
+    monkeypatch.setenv("HERMES_DATABASE_URL", dsn)
+    monkeypatch.setenv("HERMES_STATE_SCOPE_MAP", json.dumps(mapping))
+
+    backend = assembly._assemble("postgresql", {scope.hermes_home_key: scope.profile_dir / "state.db"
+                                                for scope in profiles.values()})
+    first = backend.open(profiles["worker-a"])
+    second = backend.open(profiles["worker-b"])
+    epoch = first.runtime.begin_epoch(instance_id="gateway-old")
+    first.sessions.create(NewSession(session_id="private-session", source="kanban", profile_name="worker-a"))
+    assert second.sessions.get("private-session") is None
+
+    current = first.runtime.begin_epoch(instance_id="gateway-current")
+    assert current == epoch + 1
+    with pytest.raises(FenceStale):
+        first.admissions.admit(
+            epoch=epoch, principal_id="profile:worker-a", session_id="private-session",
+            request_id="stale", payload={"text": "must-not-commit"},
+        )
+    assert first.admissions.find(
+        principal_id="profile:worker-a", session_id="private-session", request_id="stale"
+    ) is None
+    backend.close()
+
+
+def test_turn_fence_is_checked_inside_real_postgresql_write(monkeypatch, tmp_path, real_postgres_dsn):
+    from hermes_scope import Fence as ScopeFence, TurnMark, push_state
+    from persistence import ProfileScope, TurnFenceSuperseded
+    from persistence.conversation.sessions import NewSession
+    from persistence.postgresql.migration import PostgreSQLScope, provision_scope
+    import persistence_assembly as assembly
+
+    dsn = real_postgres_dsn
+    profile = tmp_path / "profiles" / "fenced-worker"
+    profile.mkdir(parents=True)
+    governed = PostgreSQLScope("tenant-dev", "workspace-dev", f"fence-{uuid.uuid4().hex}")
+    provision_scope(dsn, governed)
+    scope = ProfileScope(profile_dir=profile, name="fenced-worker")
+    monkeypatch.setenv("HERMES_DATABASE_URL", dsn)
+    monkeypatch.setenv("HERMES_STATE_SCOPE_MAP", json.dumps({str(profile.resolve()): {
+        "tenant_id": governed.tenant_id,
+        "workspace_id": governed.workspace_id,
+        "source_store_id": governed.source_store_id,
+    }}))
+    backend = assembly._assemble("postgresql", {scope.hermes_home_key: profile / "state.db"})
+    store = backend.open(scope)
+    epoch = store.runtime.begin_epoch(instance_id="gateway-old")
+    store.sessions.create(NewSession(session_id="fenced-session", source="kanban"))
+    admission, _ = store.admissions.admit(
+        epoch=epoch, principal_id="profile:fenced-worker", session_id="fenced-session",
+        request_id="fence-run", payload={"text": "fixture"},
+    )
+    claimed = store.admissions.claim(epoch=epoch, session_id="fenced-session")
+    assert claimed and claimed.generation == 1
+
+    store.runtime.begin_epoch(instance_id="gateway-new")
+    stale_turn = TurnMark(
+        session="fenced-session", turn="old-turn",
+        fence=ScopeFence(epoch=epoch, generation=claimed.generation), store=scope.store_key,
+    )
+    with push_state(turn=stale_turn):
+        with pytest.raises(TurnFenceSuperseded):
+            store.sessions.create(NewSession(session_id="late-write", source="kanban"))
+    assert store.sessions.get("late-write") is None
+    backend.close()
+
