@@ -188,7 +188,9 @@ def test_turn_fence_is_checked_inside_real_postgresql_write(monkeypatch, tmp_pat
 
 
 
-def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles):
+def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles, second_pg_login):
+    import psycopg
+    from psycopg import sql
     from hermes_scope import Principal, Scope, push_state
     from persistence import ProfileScope, ScopePinRefused, StorePin
     from persistence.conversation.sessions import NewSession
@@ -199,11 +201,11 @@ def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles)
     actor = Principal("fixture-owner")
     first_pin, second_pin = (StorePin(tenant, "agent") for tenant in ("first", "second"))
     scopes = {}
-    for pin in (first_pin, second_pin):
+    for pin, (login, role) in zip((first_pin, second_pin), ((dsn, app_role), second_pg_login), strict=True):
         scope = PostgreSQLScope(pin.tenant, "workspace", "fixture-store")
-        provision_scope(migration_dsn, scope, app_role=app_role)
-        scopes[pin] = scope
-    backend = PostgreSQLBackend({}, pinned_resolver=lambda pin: (scopes[pin], dsn))
+        provision_scope(migration_dsn, scope, app_role=role)
+        scopes[pin] = (scope, login)
+    backend = PostgreSQLBackend({}, pinned_resolver=scopes.__getitem__)
     first_profile = ProfileScope(tmp_path, "agent", pin=first_pin)
     second_profile = ProfileScope(tmp_path, "agent", pin=second_pin)
     with push_state(scope=Scope("first", "agent", actor, owner=actor, can_administer=True)):
@@ -215,3 +217,9 @@ def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles)
             backend.open(first_profile)
         with pytest.raises(ScopePinRefused):
             first.sessions.get("private")
+    with psycopg.connect(second_pg_login[0]) as conn:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute(sql.SQL("SELECT id FROM {}").format(
+                sql.Identifier(scopes[first_pin][0].schema, "sessions"),
+            ))
+        conn.rollback()
