@@ -21,6 +21,18 @@ class _ContractBackend:
 
     def open(self, scope: ProfileScope):
         store = self._backend.open(scope)
+        # Match the SQLite/reference contract seams for local policy receipt
+        # setup. These are fixture hooks; runtime clients do not call them.
+        store.owner_profile = scope.name
+        def seed_local_receipt(session_id, receipt):
+            from persistence.core.canonical import canonical_json
+            with store._write() as connection:
+                connection.execute(
+                    "INSERT INTO state_meta(key,value) VALUES(%s,%s) "
+                    "ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",
+                    ("gateway.local_policy.v1:" + str(session_id), canonical_json(dict(receipt))),
+                )
+        store.runtime.seed_local_receipt = seed_local_receipt
         self._stores.append(store)
         return store
 

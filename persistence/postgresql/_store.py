@@ -21,6 +21,10 @@ from persistence.conversation.sessions import (
 
 from .migration import PostgreSQLScope
 
+_POLICY_PREFIX = "gateway.local_policy.v1:"
+_DEFERRED_PICK_PREFIX = "gateway.deferred_pick.v1."
+_VIEWER_CLOSE_PREFIX = "gateway.viewer_close.v1:"
+
 
 def _prototype_fingerprint(session_id: str, payload: Mapping[str, Any], intent: str) -> str:
     encoded = json.dumps(
@@ -284,12 +288,375 @@ class _Runtime:
             row = connection.execute("SELECT epoch FROM runtime_epoch WHERE singleton=1").fetchone()
         return int(row["epoch"]) if row else None
 
+    @staticmethod
+    def _meta_json(value):
+        from persistence.core.canonical import canonical_json
+        return canonical_json(value)
+
+    @staticmethod
+    def _replay_pick(connection, key, digest):
+        from persistence import AuthorityRefusal
+        row = connection.execute("SELECT value FROM state_meta WHERE key=%s", (key,)).fetchone()
+        if row is None:
+            return None
+        saved = json.loads(row["value"])
+        if saved.get("digest") != digest:
+            raise AuthorityRefusal("admission_conflict")
+        return saved["result"]
+
+    def defer_model_pick(self, epoch, *, key, digest, session_id, pick):
+        from persistence import AuthorityRefusal
+        from persistence.authority.runtime import parse_mutation
+        parsed = parse_mutation(pick.operation, dict(pick.payload))
+        pick_data = {
+            "principal_id": pick.principal_id, "request_id": pick.request_id,
+            "payload": dict(parsed.payload()), "application_id": "deferred-pick:" + pick.request_id,
+        }
+        with self.store._write() as connection:
+            self.store.admissions._epoch(connection, epoch)
+            replay = self._replay_pick(connection, key, digest)
+            if replay is not None:
+                return replay
+            old_receipt = connection.execute(
+                "SELECT digest,result_json FROM session_mutation_receipts WHERE principal_id=%s AND session_id=%s AND request_id=%s",
+                (pick.principal_id, session_id, pick.request_id),
+            ).fetchone()
+            if old_receipt is not None:
+                if old_receipt["digest"] != digest:
+                    raise AuthorityRefusal("admission_conflict")
+                result = old_receipt["result_json"]
+                return json.loads(result) if isinstance(result, str) else result
+            session = connection.execute(
+                "SELECT runtime_revision,runtime_generation FROM sessions WHERE id=%s", (session_id,),
+            ).fetchone()
+            if session is None:
+                raise AuthorityRefusal("not_found")
+            slot_key = _DEFERRED_PICK_PREFIX + session_id
+            row = connection.execute("SELECT value FROM state_meta WHERE key=%s", (slot_key,)).fetchone()
+            current = json.loads(row["value"]) if row else {}
+            if pick.operation == "reasoning":
+                current.get("payload", {}).pop("reasoning", None)
+                value, picked = {**current, "reasoning": pick_data}, {"effort": parsed.payload()["effort"]}
+            else:
+                older = "reasoning" in current and "reasoning" not in pick_data["payload"]
+                value = {**pick_data, **({"reasoning": current["reasoning"]} if older else {})}
+                picked = {"model": pick.shown or pick_data["payload"]["model"]}
+            result = {
+                "session_id": session_id, "operation": pick.operation, "status": "deferred",
+                **picked, "revision": session["runtime_revision"],
+                "execution_generation": session["runtime_generation"],
+            }
+            connection.execute(
+                "INSERT INTO state_meta(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",
+                (slot_key, self._meta_json(value)),
+            )
+            connection.execute(
+                "INSERT INTO state_meta(key,value) VALUES(%s,%s)",
+                (key, self._meta_json({"digest": digest, "result": result})),
+            )
+            connection.execute(
+                "INSERT INTO session_mutation_receipts(principal_id,session_id,request_id,digest,result_json) "
+                "VALUES(%s,%s,%s,%s,%s)",
+                (pick.principal_id, session_id, pick.request_id, digest, json.dumps(result, separators=(",", ":"))),
+            )
+            return result
+
+    def deferred_pick(self, session_id):
+        from persistence.authority.runtime import StoredDeferredPick
+        with self.store._read() as connection:
+            row = connection.execute(
+                "SELECT value FROM state_meta WHERE key=%s", (_DEFERRED_PICK_PREFIX + str(session_id),),
+            ).fetchone()
+        if row is None:
+            return None
+        raw = row["value"]
+        return StoredDeferredPick(pick=json.loads(raw), stored=raw)
+
+    def forget_deferred_pick(self, session_id, *, stored):
+        with self.store._write() as connection:
+            connection.execute(
+                "DELETE FROM state_meta WHERE key=%s AND value=%s",
+                (_DEFERRED_PICK_PREFIX + str(session_id), stored),
+            )
+
+    def replace_deferred_pick(self, session_id, *, stored, pick):
+        from persistence import AuthorityRefusal
+        if not isinstance(pick, Mapping):
+            raise AuthorityRefusal("invalid_params")
+        value = self._meta_json(dict(pick))
+        with self.store._write() as connection:
+            connection.execute(
+                "UPDATE state_meta SET value=%s WHERE key=%s AND value=%s",
+                (value, _DEFERRED_PICK_PREFIX + str(session_id), stored),
+            )
+        return value
+
+    def mark_deferred_pick_asked(self, session_id, *, stored, confirm):
+        from persistence import AuthorityRefusal
+        try:
+            pick = json.loads(stored)
+        except (TypeError, ValueError) as exc:
+            raise AuthorityRefusal("invalid_params") from exc
+        if not isinstance(pick, dict):
+            raise AuthorityRefusal("invalid_params")
+        value = self._meta_json({**pick, "awaiting_confirm": confirm})
+        with self.store._write() as connection:
+            connection.execute(
+                "UPDATE state_meta SET value=%s WHERE key=%s AND value=%s",
+                (value, _DEFERRED_PICK_PREFIX + str(session_id), stored),
+            )
+
+    def prepare_chat_pick(self, epoch, *, key, digest, session_id, params):
+        from persistence import AuthorityRefusal, FenceStale, StaleFenceKind
+        from persistence.authority.runtime import SessionRuntimeState
+        with self.store._read() as connection:
+            self.store.admissions._epoch(connection, epoch)
+            replay = self._replay_pick(connection, key, digest)
+            if replay is not None:
+                return replay
+            row = connection.execute(
+                "SELECT runtime_revision,runtime_generation FROM sessions WHERE id=%s", (session_id,),
+            ).fetchone()
+        if row is None:
+            raise AuthorityRefusal("not_found")
+        if row["runtime_revision"] != params.expected_revision:
+            raise FenceStale(StaleFenceKind.REVISION_CONFLICT, "session", session_id)
+        if row["runtime_generation"] != params.expected_generation:
+            raise FenceStale(StaleFenceKind.STALE_GENERATION, "session", session_id)
+        return SessionRuntimeState(revision=row["runtime_revision"], generation=row["runtime_generation"])
+
+    def commit_chat_pick(self, epoch, *, key, digest, session_id, params, result):
+        from persistence import AuthorityRefusal, FenceStale, StaleFenceKind
+        with self.store._write() as connection:
+            self.store.admissions._epoch(connection, epoch)
+            replay = self._replay_pick(connection, key, digest)
+            if replay is not None:
+                return replay
+            row = connection.execute(
+                "SELECT runtime_revision,runtime_generation FROM sessions WHERE id=%s FOR UPDATE", (session_id,),
+            ).fetchone()
+            if row is None:
+                raise AuthorityRefusal("not_found")
+            if row["runtime_revision"] != params.expected_revision:
+                raise FenceStale(StaleFenceKind.REVISION_CONFLICT, "session", session_id)
+            if row["runtime_generation"] != params.expected_generation:
+                raise FenceStale(StaleFenceKind.STALE_GENERATION, "session", session_id)
+            connection.execute("UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=%s", (session_id,))
+            revision = row["runtime_revision"] + 1
+            committed = {**dict(result), "revision": revision}
+            connection.execute(
+                "INSERT INTO state_meta(key,value) VALUES(%s,%s)",
+                (key, self._meta_json({"digest": digest, "result": committed})),
+            )
+            return committed
+
+    def store_viewer_close(self, epoch, *, session_id, record):
+        with self.store._write() as connection:
+            self.store.admissions._epoch(connection, epoch)
+            connection.execute(
+                "INSERT INTO state_meta(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",
+                (_VIEWER_CLOSE_PREFIX + str(session_id), record),
+            )
+
+    def forget_viewer_close(self, epoch, *, session_id, record):
+        with self.store._write() as connection:
+            self.store.admissions._epoch(connection, epoch)
+            result = connection.execute(
+                "DELETE FROM state_meta WHERE key=%s AND value=%s",
+                (_VIEWER_CLOSE_PREFIX + str(session_id), record),
+            )
+        return result.rowcount > 0
+
+    def forget_finished_viewer_closes(self, epoch):
+        with self.store._write() as connection:
+            self.store.admissions._epoch(connection, epoch)
+            closes = connection.execute(
+                "SELECT key FROM state_meta WHERE key LIKE %s", (_VIEWER_CLOSE_PREFIX + "%",),
+            ).fetchall()
+            removed = 0
+            for close in closes:
+                sid = close["key"][len(_VIEWER_CLOSE_PREFIX):]
+                saved = connection.execute(
+                    "SELECT value FROM state_meta WHERE key=%s", (_POLICY_PREFIX + sid,),
+                ).fetchone()
+                if saved is None:
+                    continue
+                try:
+                    receipt = json.loads(saved["value"])
+                    target = receipt["entry"]["session_id"]
+                except (TypeError, ValueError, KeyError):
+                    continue
+                session = connection.execute(
+                    "SELECT ended_at,end_reason FROM sessions WHERE id=%s", (target,),
+                ).fetchone()
+                if session is None or session["ended_at"] is None or session["end_reason"] == "compression":
+                    continue
+                busy = connection.execute(
+                    "SELECT 1 FROM session_admissions WHERE target_session_id=ANY(%s) AND status IN ('queued','started','unknown') "
+                    "UNION ALL SELECT 1 FROM worker_executions WHERE session_id=ANY(%s) AND status IN ('registered','running','unknown') LIMIT 1",
+                    ([sid, target], [sid, target]),
+                ).fetchone()
+                if busy:
+                    continue
+                removed += connection.execute(
+                    "DELETE FROM state_meta WHERE key=%s", (_VIEWER_CLOSE_PREFIX + sid,),
+                ).rowcount
+            return removed
+
+    def viewer_close(self, session_id):
+        with self.store._read() as connection:
+            row = connection.execute(
+                "SELECT value FROM state_meta WHERE key=%s", (_VIEWER_CLOSE_PREFIX + str(session_id),),
+            ).fetchone()
+        return row["value"] if row else None
+
+    def viewer_closes(self):
+        with self.store._read() as connection:
+            rows = connection.execute(
+                "SELECT key,value FROM state_meta WHERE key LIKE %s ORDER BY key",
+                (_VIEWER_CLOSE_PREFIX + "%",),
+            ).fetchall()
+        return [(row["key"][len(_VIEWER_CLOSE_PREFIX):], row["value"]) for row in rows]
+
+    def _local_snapshot(self, connection, session_id):
+        from persistence import AuthorityRefusal
+        row = connection.execute(
+            "SELECT value FROM state_meta WHERE key=%s", (_POLICY_PREFIX + str(session_id),),
+        ).fetchone()
+        if row is None:
+            raise AuthorityRefusal("runtime_coordination_required")
+        receipt = json.loads(row["value"])
+        entry = receipt.get("entry") if isinstance(receipt, dict) else None
+        target = entry.get("session_id") if isinstance(entry, dict) else None
+        lineage = receipt.get("lineage") if isinstance(receipt, dict) else None
+        if (receipt.get("session_id") != str(session_id) or not isinstance(target, str)
+                or not isinstance(lineage, list) or str(session_id) not in lineage or target not in lineage):
+            raise AuthorityRefusal("storage_unavailable")
+        target_row = connection.execute(
+            "SELECT runtime_revision FROM sessions WHERE id=%s AND NOT retired", (target,),
+        ).fetchone()
+        if target_row is None:
+            raise AuthorityRefusal("storage_unavailable")
+        states = connection.execute(
+            "SELECT status FROM session_admissions WHERE target_session_id=ANY(%s) AND status IN ('started','unknown') "
+            "UNION ALL SELECT status FROM worker_executions WHERE session_id=ANY(%s) AND status IN ('registered','running','unknown')",
+            ([str(session_id), target], [str(session_id), target]),
+        ).fetchall()
+        if any(row["status"] == "unknown" for row in states):
+            raise AuthorityRefusal("unknown_execution")
+        if states:
+            raise AuthorityRefusal("session_busy")
+        return receipt, target, target_row["runtime_revision"]
+
+    def prepare_mutation(self, epoch, *, principal_id, session_id, request_id, expected_revision,
+                         command, expected_generation=None, live_guard=None):
+        from persistence import AuthorityRefusal, FenceStale, StaleFenceKind
+        from persistence.authority.runtime import LocalSnapshot, MutationOutcome, mutation_receipt_key, parse_mutation
+        for value in (principal_id, session_id, request_id):
+            if not isinstance(value, str) or not value or len(value) > 1024:
+                raise AuthorityRefusal("invalid_params")
+        if type(expected_revision) is not int or expected_revision < 0:
+            raise AuthorityRefusal("invalid_params")
+        operation = getattr(command, "operation", None)
+        payload_fn = getattr(command, "payload", None)
+        parsed = parse_mutation(operation, payload_fn() if callable(payload_fn) else None)
+        if expected_generation is not None and (type(expected_generation) is not int or expected_generation < 0):
+            raise AuthorityRefusal("invalid_params")
+        key, digest = mutation_receipt_key(
+            principal_id, session_id, request_id, operation=parsed.operation,
+            payload=parsed.payload(), expected_revision=expected_revision,
+            expected_generation=expected_generation,
+        )
+        with self.store._read() as connection:
+            self.store.admissions._epoch(connection, epoch)
+            receipt = connection.execute(
+                "SELECT digest,result_json FROM session_mutation_receipts WHERE principal_id=%s AND session_id=%s AND request_id=%s",
+                (principal_id, session_id, request_id),
+            ).fetchone()
+            if receipt is not None:
+                if receipt["digest"] != digest:
+                    raise AuthorityRefusal("admission_conflict")
+                result = receipt["result_json"]
+                if isinstance(result, str):
+                    result = json.loads(result)
+                return MutationOutcome(result=result, replayed=True, gone=None)
+            row = connection.execute(
+                "SELECT runtime_revision,runtime_generation FROM sessions WHERE id=%s AND NOT retired",
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                raise AuthorityRefusal("not_found")
+            if row["runtime_revision"] != expected_revision:
+                raise FenceStale(StaleFenceKind.REVISION_CONFLICT, "session", session_id)
+            if expected_generation is not None and row["runtime_generation"] != expected_generation:
+                raise FenceStale(StaleFenceKind.STALE_GENERATION, "session", session_id)
+            if live_guard is not None:
+                raise live_guard.refusal()
+            receipt_value, target, revision = self._local_snapshot(connection, session_id)
+            return LocalSnapshot(receipt=receipt_value, target=target, target_revision=revision)
+
+    def commit_refreshed_policy(self, epoch, *, session_id, old, new, generation):
+        from persistence import AuthorityRefusal, FenceStale, StaleFenceKind
+        with self.store._write() as connection:
+            self.store.admissions._epoch(connection, epoch)
+            receipt, target, _ = self._local_snapshot(connection, session_id)
+            self._require_idle(connection, [str(session_id), target])
+            row = connection.execute(
+                "SELECT runtime_generation FROM sessions WHERE id=%s FOR UPDATE", (str(session_id),),
+            ).fetchone()
+            if receipt.get("policy") != dict(old) or row is None:
+                raise FenceStale(StaleFenceKind.REVISION_CONFLICT, "session", str(session_id))
+            if type(generation) is not int or row["runtime_generation"] != generation:
+                raise FenceStale(StaleFenceKind.STALE_GENERATION, "session", str(session_id))
+            receipt["policy"] = dict(new)
+            connection.execute(
+                "UPDATE state_meta SET value=%s WHERE key=%s",
+                (self._meta_json(receipt), _POLICY_PREFIX + str(session_id)),
+            )
+            connection.execute(
+                "UPDATE sessions SET runtime_generation=runtime_generation+1 WHERE id=%s", (str(session_id),),
+            )
+            return generation + 1
+
+    @staticmethod
+    def _require_idle(connection, session_ids):
+        from persistence import AuthorityRefusal
+        states = connection.execute(
+            "SELECT status FROM session_admissions WHERE target_session_id=ANY(%s) AND status IN ('queued','started','unknown') "
+            "UNION ALL SELECT status FROM worker_executions WHERE session_id=ANY(%s) AND status IN ('registered','running','unknown')",
+            (list(session_ids), list(session_ids)),
+        ).fetchall()
+        if any(row["status"] == "unknown" for row in states):
+            raise AuthorityRefusal("unknown_execution")
+        if states:
+            raise AuthorityRefusal("session_busy")
+
+    def policy_picks(self, session_id):
+        with self.store._read() as connection:
+            rows = connection.execute(
+                "SELECT result_json FROM session_mutation_receipts WHERE session_id=%s", (str(session_id),),
+            ).fetchall()
+            policy = connection.execute(
+                "SELECT value FROM state_meta WHERE key=%s", (_POLICY_PREFIX + str(session_id),),
+            ).fetchone()
+        result = set()
+        for row in rows:
+            saved = row["result_json"]
+            if isinstance(saved, str):
+                saved = json.loads(saved)
+            if saved.get("operation") in ("model", "reasoning", "workspace") and saved.get("status") != "deferred":
+                result.add(saved["operation"])
+        if policy:
+            saved = json.loads(policy["value"])
+            result.update(saved.get("picks", ()))
+        return result
+
     def mutate(self, epoch, *, principal_id, session_id, request_id, expected_revision,
                command, expected_generation=None, live_guard=None, history=None,
                prepared=None, media_root=None, owner=None):
         from persistence import AuthorityRefusal, FenceStale, StaleFenceKind
         from persistence.authority.runtime import (
-            _GENERATION_REQUIRED, Archive, Delete, MutationOutcome, Rename,
+            _GENERATION_REQUIRED, Archive, Delete, MutationOutcome, PreparedMutation, Rename,
             SessionGone, Sidebar, mutation_receipt_key, parse_mutation,
         )
 
@@ -305,7 +672,7 @@ class _Runtime:
             raise AuthorityRefusal("invalid_params")
         if parsed.operation in _GENERATION_REQUIRED and expected_generation is None:
             raise AuthorityRefusal("invalid_params")
-        if history is not None or prepared is not None or (media_root is not None and not isinstance(command, Delete)):
+        if history is not None or (prepared is not None and not isinstance(prepared, PreparedMutation)) or (media_root is not None and not isinstance(command, Delete)):
             raise AuthorityRefusal("invalid_params")
         payload = parsed.payload()
         key, digest = mutation_receipt_key(
@@ -338,6 +705,43 @@ class _Runtime:
                 raise FenceStale(StaleFenceKind.STALE_GENERATION, "session", session_id)
             if live_guard is not None:
                 raise live_guard.refusal()
+
+            if prepared is not None:
+                from persistence.authority.runtime import LocalSnapshot, ModelPick, ReasoningPick
+                if not isinstance(command, (ModelPick, ReasoningPick)) or not isinstance(prepared.snapshot, LocalSnapshot):
+                    raise AuthorityRefusal("invalid_params")
+                receipt_value, target, target_revision = self._local_snapshot(connection, session_id)
+                current_snapshot = {"receipt": receipt_value, "target": target, "target_revision": target_revision}
+                supplied_snapshot = {
+                    "receipt": dict(prepared.snapshot.receipt), "target": prepared.snapshot.target,
+                    "target_revision": prepared.snapshot.target_revision,
+                }
+                if current_snapshot != supplied_snapshot:
+                    raise FenceStale(StaleFenceKind.REVISION_CONFLICT, "session", session_id)
+                policy = prepared.values.get("policy")
+                if not isinstance(policy, Mapping):
+                    raise AuthorityRefusal("invalid_params")
+                receipt_value["policy"] = dict(policy)
+                connection.execute(
+                    "UPDATE state_meta SET value=%s WHERE key=%s",
+                    (self._meta_json(receipt_value), _POLICY_PREFIX + session_id),
+                )
+                connection.execute(
+                    "UPDATE sessions SET runtime_generation=runtime_generation+1 WHERE id=%s", (session_id,),
+                )
+                projection = ({"model": payload["model"]} if parsed.operation == "model"
+                              else {"effort": payload["effort"]})
+                updated_generation = session["runtime_generation"] + 1
+                result = {
+                    "session_id": session_id, "revision": session["runtime_revision"],
+                    "execution_generation": updated_generation, "operation": parsed.operation, **projection,
+                }
+                connection.execute(
+                    "INSERT INTO session_mutation_receipts(principal_id,session_id,request_id,digest,result_json) "
+                    "VALUES(%s,%s,%s,%s,%s)",
+                    (principal_id, session_id, request_id, digest, json.dumps(result, separators=(",", ":"))),
+                )
+                return MutationOutcome(result=result, replayed=False, gone=None)
 
             affected = set()
             projection = {}

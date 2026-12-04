@@ -103,6 +103,9 @@ CREATE TABLE IF NOT EXISTS session_mutation_receipts (
     digest text NOT NULL, result_json jsonb NOT NULL,
     PRIMARY KEY (principal_id, session_id, request_id)
 );
+CREATE TABLE IF NOT EXISTS state_meta (
+    key text PRIMARY KEY, value text NOT NULL
+);
 CREATE TABLE IF NOT EXISTS session_retirements (
     session_id text PRIMARY KEY, expires boolean NOT NULL DEFAULT false
 );
@@ -168,6 +171,7 @@ def provision_scope(dsn: str, scope: PostgreSQLScope, *, app_role: str | None = 
                 "worker_executions": "SELECT, INSERT, UPDATE",
                 "worker_receipts": "SELECT, INSERT",
                 "session_mutation_receipts": "SELECT, INSERT",
+                "state_meta": "SELECT, INSERT, UPDATE, DELETE",
                 "session_retirements": "SELECT, INSERT, UPDATE",
                 "messages": "SELECT, INSERT, UPDATE",
                 "retired_media_candidates": "SELECT, INSERT, DELETE",
