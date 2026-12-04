@@ -224,6 +224,8 @@ export async function evaluateRuntimeReadiness(
     import('@/app/settings/billing/api'), import('./model-service-status')
   ])
 
+  if (options.shouldContinue?.() === false) { return result }
+
   const modelService = cloudServiceStatus(await createBillingApi(requestGateway).fetchBillingState())
 
   const ready = result.ready && modelService.state === 'ready'

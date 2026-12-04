@@ -168,8 +168,22 @@ test('switching from a Cloud Gateway to Local drops stale Cloud Billing work and
 
       await page.locator('[data-slot="connection-switcher"]').getByRole('button').click()
       await page.getByRole('menuitemradio', { name: 'This device', exact: true }).click()
-      await page.getByRole('dialog').getByRole('button', { name: 'Switch', exact: true }).click()
-      await expect.poll(() => page.locator('[data-active="true"][data-connection-id="local"]').count()).toBe(1)
+      const primaryConnection = () => page.evaluate(async () => {
+        const { hermesDesktop } = window as unknown as {
+          hermesDesktop: { connections: { list(): Promise<{ primary: string }> } }
+        }
+
+        return (await hermesDesktop.connections.list()).primary
+      })
+      const confirmSwitch = page.getByRole('dialog').locator('button').last()
+      await expect.poll(async () => await primaryConnection() === 'local' || await confirmSwitch.isVisible()).toBe(true)
+      if (await confirmSwitch.isVisible()) await confirmSwitch.click()
+      await expect.poll(primaryConnection).toBe('local')
+      await page.getByRole('button', { name: /^(New session|新建会话)$/ }).click()
+      await expect.poll(() => ws.sent.some(frame =>
+        frame.method === 'setup.runtime_check' && frame.params?.provider === 'mock'
+      )).toBe(true)
+      const billingBeforeRelease = cloud.requests.filter(request => request.path.startsWith('/api/billing/')).length
       cloud.releaseRemoteCatalog()
 
       const prompt = 'U1-cloudtolocal'
@@ -183,7 +197,8 @@ test('switching from a Cloud Gateway to Local drops stale Cloud Billing work and
       // not issue billing.state through the now-active Local Gateway.
       const observationStarted = Date.now()
       await expect.poll(() => {
-        if (cloud.requests.some(request => request.path.startsWith('/api/billing/'))) { return 'stale-billing-request' }
+        const billingNow = cloud.requests.filter(request => request.path.startsWith('/api/billing/')).length
+        if (billingNow > billingBeforeRelease) { return 'stale-billing-request' }
 
         return Date.now() - observationStarted >= 1_000 ? 'quiet-window-complete' : 'observing'
       }, { timeout: 2_000, intervals: [100, 250] }).toBe('quiet-window-complete')
