@@ -32,6 +32,7 @@ import {
   $fileBrowserOpen,
   $leftSideOpen,
   $panesFlipped,
+  SIDEBAR_DEFAULT_WIDTH,
   toggleAsimovRightLane,
   toggleLeftSide,
   togglePanesFlipped,
@@ -330,7 +331,15 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
         data-asimov-global-header=""
         style={{ height: ASIMOV_TITLEBAR_CSS_HEIGHT }}
       >
-        <OrganizationBrand compact markClassName="size-6" wordmarkClassName="truncate text-xs" />
+        {/* The pane's 237px default plus its 9px titlebar inset aligns the card's outer edge. */}
+        <div
+          className="flex h-full shrink-0 items-center justify-between"
+          data-titlebar-left-slot=""
+          style={{ width: SIDEBAR_DEFAULT_WIDTH + 9 }}
+        >
+          <OrganizationBrand compact markClassName="size-6" wordmarkClassName="truncate text-xs" />
+          <TitlebarToolButton navigate={navigate} tool={sidebarTool} />
+        </div>
         <div className="flex shrink-0 items-center">
           {[...leftTools].filter(visibleTool).map(tool => (
             <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
@@ -511,13 +520,21 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild><nav aria-label={t.keybinds.categories.navigation} className="flex h-full items-center gap-1">
-      <Button aria-current={chat ? 'page' : undefined} className={titlebarButtonClass} onClick={() => navigateTo(NEW_CHAT_ROUTE)} size="sm" variant="ghost">{t.settings.sections.chat}</Button>
-      {groups.map(group => <DropdownMenu key={group.label}>
-        <DropdownMenuTrigger asChild><Button aria-haspopup="menu" className={titlebarButtonClass} size="sm" variant="ghost">{group.label}</Button></DropdownMenuTrigger>
+      <Button aria-current={chat ? 'page' : undefined} className={cn(titlebarButtonClass, chat && 'text-foreground')} onClick={() => navigateTo(NEW_CHAT_ROUTE)} size="sm" variant="ghost">{t.settings.sections.chat}</Button>
+      {groups.map(group => {
+        const active = group.items.some(item => {
+          const path = pathOf(item)
+
+          return pathname === path || (path !== '/' && pathname.startsWith(`${path}/`))
+        })
+
+        return <DropdownMenu key={group.label}>
+        <DropdownMenuTrigger asChild><Button aria-current={active ? 'page' : undefined} aria-haspopup="menu" className={cn(titlebarButtonClass, active && 'text-foreground')} size="sm" variant="ghost">{group.label}</Button></DropdownMenuTrigger>
         <DropdownMenuContent align="start">
           {group.items.map(option => <DropdownMenuItem aria-current={routePathname(option.value) === pathname ? 'page' : undefined} key={option.value} onSelect={() => navigateTo(option.value)}>{option.label}</DropdownMenuItem>)}
         </DropdownMenuContent>
-      </DropdownMenu>)}
+      </DropdownMenu>
+      })}
       </nav></ContextMenuTrigger>
       <ContextMenuContent aria-label={t.keybinds.categories.navigation}>
         {destinations.map(option => <SplitSubmenu key={option.value} kit={CONTEXT_SPLIT_KIT} label={`${option.label} · ${t.sidebar.row.openInSplit}`} onSplit={direction => openRouteTile(option.value, direction)} />)}
