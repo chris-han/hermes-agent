@@ -181,18 +181,38 @@ class _Admissions:
         return _admission(row, claimed=True)
 
     def settle(self, *, epoch, admission_id, generation, outcome, result=None, transfers=None, boundary=None):
+        from persistence import AuthorityRefusal, FenceStale, NotFound, StaleFenceKind
+
+        if outcome not in ("completed", "interrupted", "rejected", "failed"):
+            raise AuthorityRefusal("invalid_params")
         if transfers or boundary:
             raise NotImplementedError("settlement transfers/boundary are not in the selected fixture")
         with self.store._write() as connection:
             self._epoch(connection, epoch)
+            admission = connection.execute(
+                "SELECT * FROM session_admissions WHERE admission_id=%s", (admission_id,),
+            ).fetchone()
+            if admission is None:
+                raise NotFound("admission", admission_id)
+            session_id = admission["target_session_id"]
+            session = connection.execute(
+                "SELECT runtime_generation FROM sessions WHERE id=%s", (session_id,),
+            ).fetchone()
+            if session is None:
+                raise NotFound("session", session_id)
+            if (admission["status"] != "started" or admission["owner_epoch"] != epoch
+                    or admission["generation"] != generation or session["runtime_generation"] != generation):
+                raise FenceStale(StaleFenceKind.STALE_GENERATION, "admission", admission_id)
+            connection.execute(
+                "UPDATE worker_executions SET status='terminal' WHERE execution_id=%s "
+                "AND session_id=%s AND owner_epoch=%s AND generation=%s AND status!='terminal'",
+                ("admission-worker:" + admission_id, session_id, epoch, generation),
+            )
             row = connection.execute(
                 "UPDATE session_admissions SET status='terminal',outcome=%s,result_json=%s::jsonb "
-                "WHERE admission_id=%s AND status='started' AND owner_epoch=%s AND generation=%s RETURNING *",
-                (outcome, json.dumps(result) if result is not None else "null", admission_id, epoch, generation),
+                "WHERE admission_id=%s RETURNING *",
+                (outcome, json.dumps(result), admission_id),
             ).fetchone()
-            if row is None:
-                from persistence import FenceStale, StaleFenceKind
-                raise FenceStale(StaleFenceKind.STALE_GENERATION, "admission", str(admission_id))
             connection.execute(
                 "UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=%s", (row["target_session_id"],),
             )
@@ -318,4 +338,9 @@ class PostgreSQLStore:
             return True
 
     def serves_same_store(self, other) -> bool:
-        return isinstance(other, PostgreSQLStore) and self.dsn == other.dsn and self.scope == other.scope
+        return (
+            isinstance(other, PostgreSQLStore)
+            and self.dsn == other.dsn
+            and self.scope == other.scope
+            and self.governed_scope == other.governed_scope
+        )

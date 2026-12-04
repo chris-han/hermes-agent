@@ -65,6 +65,31 @@ def test_session_admission_receipt_survives_backend_restart(monkeypatch, tmp_pat
         request_id="task-one:run-one", payload={"text": "deterministic fixture"},
     )
     assert not replay_created and replay.admission_id == claimed.admission_id
+    from persistence import AuthorityRefusal, FenceStale
+
+    second, _ = reopened.admissions.admit(
+        epoch=epoch, principal_id="profile:named-worker", session_id="session-one",
+        request_id="second", payload={"text": "interrupted fixture"},
+    )
+    second_claim = reopened.admissions.claim(epoch=epoch, session_id="session-one")
+    worker = reopened.worker_executions.reserve_for_admission(
+        epoch=epoch, admission_id=second.admission_id, principal_id="profile:named-worker",
+        profile_id="named-worker", pid=1235, birth=2.0, secret="fixture-only", owner=None,
+    )
+    with pytest.raises(FenceStale):
+        reopened.admissions.settle(
+            epoch=epoch, admission_id=second.admission_id, generation=claimed.generation,
+            outcome="interrupted",
+        )
+    reopened.admissions.settle(
+        epoch=epoch, admission_id=second.admission_id, generation=second_claim.generation,
+        outcome="interrupted",
+    )
+    with pytest.raises(AuthorityRefusal, match="stale_generation"):
+        reopened.worker_executions.finish(
+            epoch=epoch, execution_id=worker.execution_id, session_id=worker.session_id,
+            generation=worker.generation, sequence=1,
+        )
     reopened_backend.close()
 
 
