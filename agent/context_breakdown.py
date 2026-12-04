@@ -70,10 +70,14 @@ def _bytes_to_tokens(size: Optional[int]) -> Optional[int]:
     return None if size is None else (int(size) + 3) // CHARS_PER_TOKEN
 
 
-def _skills_block(stable: str) -> str:
-    """The live ``<available_skills>`` block inside the stable tier, or ''."""
-    m = _SKILLS_BLOCK_RE.search(stable)
+def _skills_block(volatile: str, stable: str = "") -> str:
+    """The live skills block, preferring the current volatile-tier layout."""
+    m = _SKILLS_BLOCK_RE.search(volatile) or _SKILLS_BLOCK_RE.search(stable)
     return m.group(0) if m else ""
+
+
+def _strip_skills_blocks(text: str) -> str:
+    return _SKILLS_BLOCK_RE.sub("", text).strip()
 
 
 def _split_tools(tools: Sequence[dict]) -> tuple[list[dict], list[dict], list[dict]]:
@@ -149,10 +153,11 @@ def compute_session_context_breakdown(agent: Any, messages: Optional[list[dict]]
     messages = messages or []
     parts = build_system_prompt_parts(agent)
     stable = parts.get("stable", "") or ""
-    skills_index = _skills_block(stable)
+    volatile = parts.get("volatile", "") or ""
+    skills_index = _skills_block(volatile, stable)
     memory_block, user_block = _memory_blocks(agent)
     system_prompt_text = _join(
-        _strip_blocks(stable, skills_index), _strip_blocks(parts.get("volatile", "") or "", memory_block, user_block)
+        _strip_skills_blocks(stable), _strip_blocks(_strip_skills_blocks(volatile), memory_block, user_block)
     )
     builtin_tools, mcp_tools, subagent_tools = _split_tools(list(getattr(agent, "tools", None) or []))
     tokens_by_id = {
@@ -218,7 +223,8 @@ def compute_context_details(agent: Any) -> dict[str, Any]:
     from hermes_cli.prompt_size import _compute_skills_breakdown, _compute_toolsets_breakdown
     from agent.system_prompt import build_system_prompt_parts
 
-    skills_block = _skills_block(build_system_prompt_parts(agent).get("stable", "") or "")
+    parts = build_system_prompt_parts(agent)
+    skills_block = _skills_block(parts.get("volatile", "") or "", parts.get("stable", "") or "")
     tools = list(getattr(agent, "tools", None) or [])
     return {
         "skills": [

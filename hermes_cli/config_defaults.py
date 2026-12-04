@@ -2014,15 +2014,15 @@ DEFAULT_CONFIG = {
             # then bare tier-2 bridge); "on" = same rendering, explicit intent; "off" = always the
             # bare bridge.
             "listing": "auto",
-            # Absolute cap on the embedded listing in tokens (chars/4), regardless of context size.
-            # Range 200..60000.
-            "listing_max_tokens": 4000,
-            # Tools replaced by the bridge by default. This list intentionally includes cold,
-            # event-triggered built-ins; an explicit list replaces it wholesale and [] keeps every
-            # tool eager. The runtime fallback in tools/tool_search.py derives from this value.
+            # Absolute embedded-listing cap in tokens (chars/4), range 200..60000.
+            "listing_max_tokens": 2000,
+            # Cold/optional schemas defer to the native bridge; explicit [] keeps every tool eager.
+            # Clarify, memory, file/terminal and skill-read stay eager. tool_search.py derives this.
             "defer": [
                 "computer_use", "session_search", "image_generate",
                 "todo_list", "process_manage", "cronjob_manage", "browser_vault",
+                "delegate_task", "manage_connections", "browser_exec", "skill_manage",
+                "execute_code", "search_files", "text_to_speech", "web_extract", "web_search",
                 # Desktop GUI surface (desktop_ui, project and catalog toolsets)
                 "drive_preview", "gui_tour", "desktop_preview", "annotate_preview", "manage_catalog",
                 "show_tip", "desktop_project", "close_terminal",
