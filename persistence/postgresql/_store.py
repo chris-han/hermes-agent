@@ -84,7 +84,7 @@ def _session(row) -> SessionRecord:
         elif name in bools: data[name] = bool(values.get(name))
         elif name in ints: data[name] = int(values.get(name) or 0)
         elif name in mappings:
-            raw = values.get(name)
+            raw = values.get("origin_json") if name == "origin" else values.get(name)
             if isinstance(raw, str):
                 try: raw = json.loads(raw)
                 except (TypeError, ValueError): raw = None
@@ -259,8 +259,27 @@ class _Sessions:
 class _Messages:
     def __init__(self, store): self.store=store
 
-    def append(self, session_id, message, **kwargs):
+    def append(self, session_id, message, *, turn_lease_holder=None, turn_lease_ttl_seconds=300.0,
+               reject_active_turn_lease=False, **kwargs):
+        from persistence import TurnLeaseLost
         with self.store._write() as connection:
+            if turn_lease_holder or reject_active_turn_lease:
+                key = self.store.coordination._turn_key(connection, session_id)
+                lease = connection.execute(
+                    "SELECT holder,expires_at FROM session_turn_leases WHERE session_id=%s FOR UPDATE", (key,),
+                ).fetchone()
+                import time
+                now = time.time()
+                if turn_lease_holder:
+                    if lease is None or lease["holder"] != turn_lease_holder:
+                        raise TurnLeaseLost(f"Session turn lease lost; refusing transcript write for {session_id!r}")
+                    if float(lease["expires_at"]) <= now:
+                        connection.execute(
+                            "UPDATE session_turn_leases SET expires_at=%s WHERE session_id=%s AND holder=%s",
+                            (now + max(0.1, float(turn_lease_ttl_seconds)), key, turn_lease_holder),
+                        )
+                elif lease is not None and float(lease["expires_at"]) >= now:
+                    raise TurnLeaseLost(f"Session has an active turn lease; refusing transcript mutation for {session_id!r}")
             row=self._append(connection,session_id,message)
         return int(row["id"])
 
@@ -351,8 +370,13 @@ class _Messages:
     def _append(connection,session_id,message):
         from persistence.sqlite.conversation._store.messages_sql import _scrub_surrogates
         uid=message.message_uid or __import__("uuid").uuid4().hex
+        timestamp = message.timestamp
+        if timestamp is None:
+            timestamp = __import__("time").time()
+        elif hasattr(timestamp, "timestamp"):
+            timestamp = timestamp.timestamp()
         return connection.execute("INSERT INTO messages(session_id,role,content_json,timestamp,tool_calls_json,tool_name,tool_call_id,display_kind,display_metadata_json,compressed_summary,finish_reason,api_content,message_uid) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id,message_uid",
-            (str(session_id),message.role,json.dumps(_scrub_surrogates(message.content),separators=(",",":"),ensure_ascii=False),message.timestamp or __import__("time").time(),json.dumps(_scrub_surrogates(message.tool_calls),separators=(",",":"),ensure_ascii=False) if message.tool_calls else None,message.tool_name,message.tool_call_id,message.display_kind,json.dumps(_scrub_surrogates(message.display_metadata),separators=(",",":"),ensure_ascii=False) if message.display_metadata else None,message.compressed_summary,message.finish_reason,_scrub_surrogates(message.api_content),uid)).fetchone()
+            (str(session_id),message.role,json.dumps(_scrub_surrogates(message.content),separators=(",",":"),ensure_ascii=False),timestamp,json.dumps(_scrub_surrogates(message.tool_calls),separators=(",",":"),ensure_ascii=False) if message.tool_calls else None,message.tool_name,message.tool_call_id,message.display_kind,json.dumps(_scrub_surrogates(message.display_metadata),separators=(",",":"),ensure_ascii=False) if message.display_metadata else None,message.compressed_summary,message.finish_reason,_scrub_surrogates(message.api_content),uid)).fetchone()
 
     @staticmethod
     def _failed_turn(connection,session_id,notice,replace_after=None,display_metadata=None):
@@ -1282,6 +1306,256 @@ class _Bindings:
             connection.execute("INSERT INTO state_meta(key,value) VALUES(%s,%s)", (key, saved_json))
         return ReservedBinding(self._record(receipt), True)
 
+    def bind_api(self, *, epoch, binding, gate=None, walked_from=None):
+        import json
+        from persistence import AuthorityRefusal, ProofRejected
+        from persistence.authority.admissions import raise_gate
+        from persistence.authority.bindings import api_generation_id
+        from persistence.core.canonical import canonical_json
+        binding_key = "gateway.api.binding.v1." + str(binding.session_id)
+        declared_prefix = "gateway.api.conversation.v1."
+        with self.store._write() as connection:
+            self.store.admissions._epoch(connection, epoch)
+            raise_gate(gate)
+            if connection.execute("SELECT 1 FROM session_retirements WHERE session_id=%s", (str(binding.session_id),)).fetchone():
+                raise AuthorityRefusal("not_found")
+            if walked_from is not None:
+                target = str(binding.session_id)
+                found = False
+                for generation in range(0, 128):
+                    generation_id = str(api_generation_id(str(walked_from), generation))
+                    if generation_id == target:
+                        found = True
+                        break
+                    if connection.execute(
+                        "SELECT 1 FROM session_retirements WHERE session_id=%s", (generation_id,),
+                    ).fetchone() is None:
+                        break
+                if not found:
+                    raise AuthorityRefusal("chain_moved")
+            saved = connection.execute("SELECT value FROM state_meta WHERE key=%s", (binding_key,)).fetchone()
+            if saved is not None:
+                receipt = json.loads(saved["value"])
+                if receipt.get("storage_source", "api_server") != binding.storage_source:
+                    raise ProofRejected("api_binding", str(binding.session_id))
+                if binding.declared_key and receipt.get("declared_key") != binding.declared_key:
+                    raise AuthorityRefusal("admission_conflict")
+                return
+            if binding.declared_key:
+                key = declared_prefix + binding.declared_key
+                held = connection.execute("SELECT value FROM state_meta WHERE key=%s", (key,)).fetchone()
+                if held is not None and held["value"] != str(binding.session_id):
+                    raise AuthorityRefusal("admission_conflict")
+                connection.execute(
+                    "INSERT INTO state_meta(key,value) VALUES(%s,%s) ON CONFLICT(key) DO NOTHING",
+                    (key, str(binding.session_id)),
+                )
+            sid = str(binding.session_id)
+            row = connection.execute("SELECT source,session_key,title FROM sessions WHERE id=%s", (sid,)).fetchone()
+            if row is not None and row["source"] != binding.storage_source:
+                raise ProofRejected("api_binding", sid)
+            if binding.storage_source == "bot_room":
+                if row is not None and row["title"] != binding.title:
+                    raise AuthorityRefusal("admission_conflict")
+                if connection.execute(
+                    "SELECT 1 FROM sessions WHERE title=%s AND id<>%s", (binding.title, sid),
+                ).fetchone():
+                    raise AuthorityRefusal("admission_conflict")
+            receipt = dict(binding.receipt)
+            legacy_key = binding.declared_key or binding.caller_key
+            if row is not None and row["session_key"] not in (None, "", binding.route):
+                if not legacy_key or row["session_key"] != legacy_key:
+                    raise AuthorityRefusal("admission_conflict")
+                key = declared_prefix + legacy_key
+                held = connection.execute("SELECT value FROM state_meta WHERE key=%s", (key,)).fetchone()
+                if held is not None and held["value"] != sid:
+                    raise AuthorityRefusal("admission_conflict")
+                connection.execute(
+                    "INSERT INTO state_meta(key,value) VALUES(%s,%s) ON CONFLICT(key) DO NOTHING", (key, sid),
+                )
+                receipt["declared_key"] = legacy_key
+            routed = connection.execute(
+                "SELECT entry_json FROM gateway_routing WHERE scope='' AND session_key=%s", (binding.route,),
+            ).fetchone()
+            if routed is not None:
+                held_session = json.loads(routed["entry_json"]).get("session_id")
+                if held_session != sid and connection.execute(
+                    "SELECT 1 FROM state_meta WHERE key=%s", ("gateway.api.binding.v1." + str(held_session),),
+                ).fetchone():
+                    raise AuthorityRefusal("admission_conflict")
+            connection.execute(
+                "INSERT INTO sessions(id,source,title,hidden,started_at) VALUES(%s,%s,%s,%s,%s) "
+                "ON CONFLICT(id) DO NOTHING",
+                (sid, binding.storage_source, binding.title, binding.storage_source == "bot_room", binding.started_at),
+            )
+            connection.execute(
+                "UPDATE sessions SET session_key=%s,chat_id=%s,user_id=%s,chat_type='dm',origin_json=%s WHERE id=%s",
+                (binding.route, sid, binding.origin["user_id"], canonical_json(dict(binding.origin)), sid),
+            )
+            connection.execute(
+                "INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES('',%s,%s,%s) "
+                "ON CONFLICT(scope,session_key) DO UPDATE SET entry_json=EXCLUDED.entry_json",
+                (binding.route, canonical_json(dict(binding.entry)), binding.started_at),
+            )
+            connection.execute("INSERT INTO state_meta(key,value) VALUES(%s,%s)", (binding_key, canonical_json(receipt)))
+
+    def api_binding(self, session_id):
+        key = "gateway.api.binding.v1." + str(session_id)
+        with self.store._read() as connection:
+            row = connection.execute("SELECT value FROM state_meta WHERE key=%s", (key,)).fetchone()
+        if row is None:
+            return None
+        from persistence.authority.bindings import ApiBinding
+        from persistence.core.identity import SessionId
+        receipt = row["value"]
+        receipt = json.loads(receipt) if isinstance(receipt, str) else receipt
+        identity = receipt.get("room_identity")
+        return ApiBinding(
+            profile_id=receipt["profile_id"], session_id=SessionId(receipt["session_id"]),
+            route=receipt["route"], entry=receipt["entry"], declared_key=receipt.get("declared_key"),
+            storage_source=receipt.get("storage_source", "api_server"),
+            room_identity=tuple(identity) if identity is not None else None,
+            room_generation=int(receipt.get("room_generation", 0)),
+        )
+
+    def declared_session(self, declared_key):
+        with self.store._read() as connection:
+            row = connection.execute(
+                "SELECT value FROM state_meta WHERE key=%s", ("gateway.api.conversation.v1." + declared_key,),
+            ).fetchone()
+        if row is None:
+            return None
+        from persistence.core.identity import SessionId
+        return SessionId(row["value"])
+
+    def target_has_history(self, session_id):
+        sid = str(session_id)
+        with self.store._read() as connection:
+            return connection.execute(
+                "SELECT 1 FROM messages WHERE session_id=%s UNION ALL "
+                "SELECT 1 FROM session_admissions WHERE target_session_id=%s UNION ALL "
+                "SELECT 1 FROM worker_executions WHERE session_id=%s UNION ALL "
+                "SELECT 1 FROM sessions WHERE parent_session_id=%s LIMIT 1",
+                (sid, sid, sid, sid),
+            ).fetchone() is not None
+
+    def lineage_owner(self, session_id):
+        from persistence.core.identity import SessionId
+        sid = str(session_id)
+        with self.store._read() as connection:
+            row = connection.execute("SELECT chat_id FROM sessions WHERE id=%s", (sid,)).fetchone()
+            candidate = row["chat_id"] if row else None
+            saved = connection.execute("SELECT value FROM state_meta WHERE key=%s", ("gateway.local_policy.v1:" + str(candidate),)).fetchone() if candidate and candidate != sid else None
+        try:
+            receipt = json.loads(saved["value"]) if saved else {}
+            return SessionId(candidate if sid in receipt.get("lineage", []) else sid)
+        except (TypeError, ValueError):
+            return SessionId(sid)
+
+    def conversation_ids(self, session_id):
+        sid = str(session_id)
+        owner = str(self.lineage_owner(sid))
+        with self.store._read() as connection:
+            row = connection.execute("SELECT value FROM state_meta WHERE key=%s", ("gateway.local_policy.v1:" + owner,)).fetchone()
+        try:
+            lineage = json.loads(row["value"]).get("lineage") if row else None
+        except (TypeError, ValueError):
+            lineage = None
+        from persistence.core.identity import SessionId
+        return [SessionId(item) for item in dict.fromkeys([owner, *(lineage if isinstance(lineage, list) else [])]) if isinstance(item, str)]
+
+    def compression_adoptable(self, receipt):
+        receipt = {"session_id": str(receipt.session_id), "route": receipt.route, "entry": dict(receipt.entry),
+                   "principal_id": receipt.principal_id, "lineage": list(map(str, receipt.lineage))}
+        with self.store._read() as connection:
+            return self._adoptable_compression(connection, receipt) is not None
+
+    @staticmethod
+    def _adoptable_compression(connection, receipt):
+        import json
+        tip = str(receipt["entry"]["session_id"])
+        lineage = list(map(str, receipt.get("lineage", [receipt["session_id"]])))
+        seen, children = {*lineage, tip}, []
+        current = tip
+        while True:
+            row = connection.execute(
+                "SELECT child.id,child.session_key,child.chat_id,child.user_id FROM sessions parent "
+                "JOIN sessions child ON child.parent_session_id=parent.id WHERE parent.id=%s "
+                "AND parent.end_reason='compression' AND child.model_config->>'_branched_from' IS NULL "
+                "AND child.model_config->>'_delegate_from' IS NULL AND child.lineage_kind NOT IN ('reset','branch','delegate') "
+                "AND COALESCE(child.source,'')<>'tool' ORDER BY child.started_at DESC,child.id DESC LIMIT 1", (current,),
+            ).fetchone()
+            if row is None:
+                break
+            child = row["id"]
+            if child in seen:
+                return None
+            seen.add(child); children.append(child); current = child
+        if not children:
+            return None
+        identity = (receipt["route"], receipt["session_id"], receipt["principal_id"])
+        for child in children:
+            row = connection.execute("SELECT session_key,chat_id,user_id FROM sessions WHERE id=%s", (child,)).fetchone()
+            if row is None or tuple(row.values()) != identity:
+                return None
+        routed = connection.execute("SELECT entry_json FROM gateway_routing WHERE scope='' AND session_key=%s", (receipt["route"],)).fetchone()
+        if routed is None:
+            return None
+        raw = routed["entry_json"]
+        raw = json.loads(raw) if isinstance(raw, str) else raw
+        if raw.get("session_id") != tip:
+            return None
+        return children, raw
+
+    def restorable(self, receipt):
+        updated = dict(receipt.__dict__) if hasattr(receipt, "__dict__") else {
+            "profile_id": receipt.profile_id, "principal_id": receipt.principal_id, "request_id": receipt.request_id,
+            "session_id": str(receipt.session_id), "route": receipt.route, "entry": dict(receipt.entry),
+            "policy": dict(receipt.policy), "lineage": list(map(str, receipt.lineage)),
+        }
+        with self.store._read() as connection:
+            found = self._adoptable_compression(connection, updated)
+            if found:
+                children, _ = found
+                updated["entry"] = dict(updated["entry"], session_id=children[-1])
+                updated["lineage"] = [*updated.get("lineage", [updated["session_id"]]), *children]
+            self.validate_lineage(self._record(updated))
+        return self._record(updated)
+
+    def adopt_untracked_compression(self, *, epoch, session_id, expected):
+        from persistence.core.canonical import canonical_json
+        owner = str(session_id); key = "gateway.local_policy.v1:" + owner
+        with self.store._write() as connection:
+            self.store.admissions._epoch(connection, epoch)
+            row = connection.execute("SELECT value FROM state_meta WHERE key=%s FOR UPDATE", (key,)).fetchone()
+            if row is None:
+                return
+            receipt = json.loads(row["value"])
+            if self._record(receipt) != expected:
+                return
+            found = self._adoptable_compression(connection, receipt)
+            if found is None:
+                return
+            children, routed = found
+            receipt["entry"] = dict(receipt["entry"], session_id=children[-1])
+            receipt["lineage"] = [*receipt.get("lineage", [owner]), *children]
+            self.validate_lineage(self._record(receipt))
+            connection.execute("UPDATE state_meta SET value=%s WHERE key=%s", (canonical_json(receipt), key))
+            routed["session_id"] = children[-1]
+            connection.execute("UPDATE gateway_routing SET entry_json=%s WHERE scope='' AND session_key=%s",
+                               (canonical_json(routed), receipt["route"]))
+
+    def end_idle(self, *, epoch, session_id, target_id, reason):
+        with self.store._write() as connection:
+            self.store.admissions._epoch(connection, epoch)
+            sid, target = str(session_id), str(target_id)
+            if connection.execute("SELECT 1 FROM session_admissions WHERE target_session_id=%s AND status IN ('queued','started','unknown')", (sid,)).fetchone():
+                return 0
+            if connection.execute("SELECT 1 FROM worker_executions WHERE session_id=ANY(%s) AND status IN ('registered','running','unknown')", ([sid,target],)).fetchone():
+                return 0
+            row = connection.execute("UPDATE sessions SET ended_at=extract(epoch from now()),end_reason=%s WHERE id=%s AND ended_at IS NULL RETURNING id", (reason,target)).fetchone()
+            return int(row is not None)
+
     def reset_target(self, *, epoch, parent_session_id, entry):
         from persistence import AuthorityRefusal
         from persistence.core.canonical import canonical_json
@@ -1328,7 +1602,7 @@ class _Bindings:
             policy = connection.execute("SELECT 1 FROM state_meta WHERE key=%s", ("gateway.local_policy.v1:" + sid,)).fetchone()
             legacy = connection.execute("SELECT 1 FROM state_meta WHERE key=%s", ("gateway.local_binding.v1:" + sid,)).fetchone()
             owner = None
-            if lineage_of is not None:
+            if lineage_of is not None and (policy is not None or legacy is not None):
                 target = str(lineage_of)
                 rows = connection.execute("SELECT key,value FROM state_meta WHERE key LIKE 'gateway.local_policy.v1:%'").fetchall()
                 for row in rows:
@@ -1339,6 +1613,28 @@ class _Bindings:
         from persistence import SessionId
         return BindingMarks(policy=policy is not None, legacy=legacy is not None,
                             lineage_owner=None if owner is None else SessionId(owner))
+
+    def local_session_ids(self):
+        from persistence import SessionId
+        with self.store._read() as connection:
+            rows = connection.execute("SELECT key FROM state_meta WHERE key LIKE 'gateway.local_policy.v1:%'").fetchall()
+        return [SessionId(row["key"].split(":", 1)[1]) for row in rows]
+
+    def list_lineages(self):
+        from persistence.authority.bindings import LocalLineage
+        from persistence import SessionId
+        result = []
+        with self.store._read() as connection:
+            rows = connection.execute("SELECT value FROM state_meta WHERE key LIKE 'gateway.local_policy.v1:%'").fetchall()
+        for row in rows:
+            try:
+                value = json.loads(row["value"])
+                owner, lineage = value.get("session_id"), value.get("lineage")
+                if isinstance(owner, str) and isinstance(lineage, list):
+                    result.append(LocalLineage(owner=SessionId(owner), lineage=tuple(SessionId(item) for item in lineage if isinstance(item, str))))
+            except (TypeError, ValueError):
+                continue
+        return result
 
     def validate_lineage(self, receipt):
         from persistence import AuthorityRefusal, SessionId
@@ -1471,11 +1767,36 @@ class _Coordination:
 
     @staticmethod
     def _turn_key(connection, session_id):
-        sid=str(session_id)
-        row=connection.execute("SELECT p.id,p.end_reason FROM sessions s JOIN sessions p ON p.id=s.parent_session_id WHERE s.id=%s",(sid,)).fetchone()
-        return row["id"] if row and row["end_reason"]=="compression" else sid
+        sid = str(session_id)
+        current = connection.execute(
+            "SELECT id,parent_session_id,source,model_config,end_reason FROM sessions WHERE id=%s", (sid,),
+        ).fetchone()
+        seen = {sid}
+        while current:
+            parent_id = current["parent_session_id"]
+            if not parent_id or parent_id in seen or current["source"] == "tool":
+                break
+            config = current["model_config"]
+            if isinstance(config, str):
+                try:
+                    config = json.loads(config)
+                except json.JSONDecodeError:
+                    config = None
+            if isinstance(config, dict) and parent_id in (
+                config.get("_branched_from"), config.get("_delegate_from"), config.get("_reset_from"),
+            ):
+                break
+            parent = connection.execute(
+                "SELECT id,parent_session_id,source,model_config,end_reason FROM sessions WHERE id=%s",
+                (parent_id,),
+            ).fetchone()
+            if not parent or parent["end_reason"] != "compression":
+                break
+            seen.add(parent_id)
+            current = parent
+        return current["id"] if current else sid
 
-    def try_acquire_turn_lease(self, *, session_id, holder, ttl_seconds=300.0):
+    def try_acquire_turn_lease(self, *, session_id, holder, ttl_seconds=300.0, patience_s=None):
         import math, time
         from process_identity import holder_process_is_dead
 
@@ -1487,29 +1808,36 @@ class _Coordination:
             raise AuthorityRefusal("invalid_params")
         now = time.time()
         expires_at = now + max(0.1, float(ttl_seconds))
-        with self.store._write() as connection:
-            connection.execute(
-                "DELETE FROM session_turn_leases WHERE expires_at<%s",
-                (now - 86400.0,),
-            )
-            sid = self._turn_key(connection, sid)
-            existing = connection.execute(
-                "SELECT holder,expires_at FROM session_turn_leases WHERE session_id=%s FOR UPDATE", (sid,),
-            ).fetchone()
-            if existing is not None:
-                if existing["holder"] == holder:
-                    return True
-                if existing["expires_at"] > now and not holder_process_is_dead(existing["holder"]):
-                    return False
+        from persistence import StoreContention
+        try:
+            with self.store._write(patience_s=patience_s) as connection:
                 connection.execute(
-                    "DELETE FROM session_turn_leases WHERE session_id=%s AND holder=%s",
-                    (sid, existing["holder"]),
+                    "DELETE FROM session_turn_leases WHERE expires_at<%s",
+                    (now - 86400.0,),
                 )
-            row = connection.execute(
-                "INSERT INTO session_turn_leases(session_id,holder,expires_at) VALUES(%s,%s,%s) "
-                "ON CONFLICT(session_id) DO NOTHING RETURNING session_id",
-                (sid, holder, expires_at),
-            ).fetchone()
+                sid = self._turn_key(connection, sid)
+                existing = connection.execute(
+                    "SELECT holder,expires_at FROM session_turn_leases WHERE session_id=%s FOR UPDATE", (sid,),
+                ).fetchone()
+                if existing is not None:
+                    if existing["holder"] == holder:
+                        return True
+                    if existing["expires_at"] > now and not holder_process_is_dead(existing["holder"]):
+                        return False
+                    connection.execute(
+                        "DELETE FROM session_turn_leases WHERE session_id=%s AND holder=%s",
+                        (sid, existing["holder"]),
+                    )
+                row = connection.execute(
+                    "INSERT INTO session_turn_leases(session_id,holder,expires_at) VALUES(%s,%s,%s) "
+                    "ON CONFLICT(session_id) DO NOTHING RETURNING session_id",
+                    (sid, holder, expires_at),
+                ).fetchone()
+        except Exception as exc:
+            import psycopg
+            if isinstance(exc, psycopg.errors.LockNotAvailable):
+                raise StoreContention("PostgreSQL writer lock exceeded turn-lease patience") from exc
+            raise
         return row is not None
 
     def release_turn_lease(self, *, session_id, holder):
@@ -1521,45 +1849,60 @@ class _Coordination:
             row = connection.execute("DELETE FROM session_turn_leases WHERE session_id=%s AND holder=%s RETURNING session_id", (sid, holder)).fetchone()
         return row is not None
 
-    def turn_lease_expires_at(self, *, session_id):
+    def turn_lease_expires_at(self, *, session_id, holder):
         sid = str(session_id)
-        if not sid:
+        if not sid or not holder:
             return None
         with self.store._read() as connection:
             sid = self._turn_key(connection, sid)
             row = connection.execute(
-                "SELECT expires_at FROM session_turn_leases WHERE session_id=%s", (sid,),
+                "SELECT expires_at FROM session_turn_leases WHERE session_id=%s AND holder=%s", (sid, holder),
             ).fetchone()
         return None if row is None else float(row["expires_at"])
 
-    def refresh_turn_lease(self, *, session_id, holder, ttl_seconds=300.0):
+    def refresh_turn_lease(self, *, session_id, holder, ttl_seconds=300.0, patience_s=None):
         import math,time
-        if not isinstance(holder,str) or not holder or not str(session_id) or type(ttl_seconds) not in (int,float) or not math.isfinite(ttl_seconds) or not 0.1<=ttl_seconds<=3600:
+        if not isinstance(holder,str) or not holder or not str(session_id):
+            return False
+        if type(ttl_seconds) not in (int,float) or not math.isfinite(ttl_seconds):
             from persistence import AuthorityRefusal
             raise AuthorityRefusal("invalid_params")
-        with self.store._write() as connection:
+        with self.store._write(patience_s=patience_s) as connection:
             key=self._turn_key(connection,session_id)
-            row=connection.execute("UPDATE session_turn_leases SET expires_at=%s WHERE session_id=%s AND holder=%s RETURNING session_id",(time.time()+ttl_seconds,key,holder)).fetchone()
+            row=connection.execute("UPDATE session_turn_leases SET expires_at=%s WHERE session_id=%s AND holder=%s RETURNING session_id",(time.time()+max(0.1,float(ttl_seconds)),key,holder)).fetchone()
         return row is not None
 
     def try_acquire_compression_lock(self, *, session_id, holder, ttl_seconds=300.0):
         import psycopg
         import time
+        import math
+        from process_identity import holder_process_is_dead
         from persistence import PersistenceError
 
         now=time.time(); sid=str(session_id)
-        if not sid:
+        if not sid or not isinstance(holder, str):
             return False
+        if type(ttl_seconds) not in (int, float) or not math.isfinite(ttl_seconds):
+            from persistence import AuthorityRefusal
+            raise AuthorityRefusal("invalid_params")
         try:
             with self.store._write() as connection:
-                connection.execute("DELETE FROM compression_locks WHERE session_id=%s AND expires_at<=%s",(sid,now))
-                row=connection.execute("INSERT INTO compression_locks(session_id,holder,expires_at) VALUES(%s,%s,%s) ON CONFLICT(session_id) DO NOTHING RETURNING session_id",(sid,holder,now+ttl_seconds)).fetchone()
-                if row is None:
-                    current=connection.execute("SELECT holder FROM compression_locks WHERE session_id=%s",(sid,)).fetchone()
-                    return bool(current and current["holder"]==holder)
+                current = connection.execute(
+                    "SELECT holder,expires_at FROM compression_locks WHERE session_id=%s FOR UPDATE", (sid,),
+                ).fetchone()
+                if current is not None:
+                    if current["holder"] == holder:
+                        return True
+                    if current["expires_at"] >= now and not holder_process_is_dead(current["holder"]):
+                        return False
+                    connection.execute(
+                        "DELETE FROM compression_locks WHERE session_id=%s AND holder=%s",
+                        (sid, current["holder"]),
+                    )
+                row=connection.execute("INSERT INTO compression_locks(session_id,holder,expires_at) VALUES(%s,%s,%s) ON CONFLICT(session_id) DO NOTHING RETURNING session_id",(sid,holder,now+float(ttl_seconds))).fetchone()
         except (PersistenceError, RuntimeError, psycopg.Error):
             return False
-        return True
+        return row is not None
 
     def refresh_compression_lock(self, *, session_id, holder, ttl_seconds=300.0):
         import psycopg
@@ -1591,7 +1934,7 @@ class _Coordination:
         if not str(session_id):
             return None
         with self.store._read() as connection:
-            row=connection.execute("SELECT holder FROM compression_locks WHERE session_id=%s AND expires_at>%s",(str(session_id),time.time())).fetchone()
+            row=connection.execute("SELECT holder FROM compression_locks WHERE session_id=%s AND expires_at>=%s",(str(session_id),time.time())).fetchone()
         return row["holder"] if row else None
 
     def increment_hygiene_failure_streak(self, *, session_key):
@@ -1761,6 +2104,16 @@ class _Coordination:
             connection.execute("UPDATE async_delegations SET state=%s,completed_at=%s,updated_at=%s,event_json=%s,result_json=%s,delivery_state=%s WHERE delegation_id=%s",
                                (state, completed_at, time.time(), json.dumps(event), json.dumps(result), delivery, str(delegation_id)))
 
+    def record_unit_child(self, *, delegation_id, entry):
+        import time
+        with self.store._write() as connection:
+            row=connection.execute("SELECT result_json FROM async_delegations WHERE delegation_id=%s AND state='running' FOR UPDATE",(str(delegation_id),)).fetchone()
+            if row is None: return
+            partial=json.loads(row["result_json"]) if row["result_json"] else {}
+            results=[item for item in partial.get("results",[]) if item.get("task_index")!=entry.get("task_index")]
+            results.append(dict(entry))
+            connection.execute("UPDATE async_delegations SET result_json=%s,updated_at=%s WHERE delegation_id=%s AND state='running'",(json.dumps({"results":results,"partial":True}),time.time(),str(delegation_id)))
+
     def recover_abandoned_delegations(self, *, recoveries, subagent_recoveries=(), limits=None):
         import time
         now=time.time(); recovered=0
@@ -1771,9 +2124,125 @@ class _Coordination:
                 recovered+=int(row is not None)
         return recovered
 
+    def prune_delegation_ledger(self):
+        import time
+        from persistence.authority.coordination import DELEGATION_RETENTION_SECONDS, DELEGATION_MAX_RETAINED_TERMINAL, DELEGATION_MAX_DURABLE_PENDING
+        cutoff=time.time()-DELEGATION_RETENTION_SECONDS
+        with self.store._write() as connection:
+            connection.execute("DELETE FROM async_delegations WHERE delivery_state='delivered' AND updated_at<%s",(cutoff,))
+            terminal=connection.execute("SELECT count(*) AS n FROM async_delegations WHERE state<>'running'").fetchone()["n"]
+            if terminal>DELEGATION_MAX_RETAINED_TERMINAL:
+                connection.execute("DELETE FROM async_delegations WHERE delegation_id IN (SELECT delegation_id FROM async_delegations WHERE state<>'running' ORDER BY CASE delivery_state WHEN 'delivered' THEN 0 ELSE 1 END,updated_at ASC LIMIT %s)",(terminal-DELEGATION_MAX_RETAINED_TERMINAL,))
+            pending=connection.execute("SELECT count(*) AS n FROM async_delegations WHERE state<>'running' AND delivery_state='pending'").fetchone()["n"]
+            if pending>DELEGATION_MAX_DURABLE_PENDING:
+                connection.execute("DELETE FROM async_delegations WHERE delegation_id IN (SELECT delegation_id FROM async_delegations WHERE state<>'running' AND delivery_state='pending' ORDER BY updated_at ASC LIMIT %s)",(pending-DELEGATION_MAX_DURABLE_PENDING,))
+
     def has_replayable_completions(self):
         with self.store._read() as connection:
             return connection.execute("SELECT 1 FROM async_delegations WHERE state<>'running' AND delivery_state='pending' AND event_json IS NOT NULL LIMIT 1").fetchone() is not None
+
+    @staticmethod
+    def _pending(row):
+        from persistence import DelegationId
+        from persistence.authority.coordination import PendingCompletion
+        event = row["event_json"]
+        event = json.loads(event) if isinstance(event, str) else event
+        return PendingCompletion(delegation_id=DelegationId(row["delegation_id"]), event=event,
+                                 completed_at=row["completed_at"], dispatched_at=row["dispatched_at"])
+
+    def take_replayable_completions(self):
+        import time
+        from persistence.authority.coordination import DELEGATION_REPLAY_MAX_AGE_SECONDS
+        now = time.time()
+        with self.store._write() as connection:
+            rows = connection.execute("SELECT delegation_id,event_json,completed_at,dispatched_at FROM async_delegations "
+                                      "WHERE state<>'running' AND delivery_state='pending' AND event_json IS NOT NULL "
+                                      "ORDER BY completed_at,delegation_id").fetchall()
+            result = []
+            for row in rows:
+                basis = row["completed_at"] or row["dispatched_at"]
+                if basis and now - basis > DELEGATION_REPLAY_MAX_AGE_SECONDS:
+                    connection.execute("UPDATE async_delegations SET delivery_state='dropped',delivery_claim=NULL,delivery_claimed_at=NULL,updated_at=%s WHERE delegation_id=%s AND delivery_state='pending'", (now,row["delegation_id"]))
+                else:
+                    result.append(self._pending(row))
+        return tuple(result)
+
+    def list_orphan_completions(self, *, now):
+        from persistence import DelegationId
+        from persistence.authority.coordination import DELEGATION_ORPHAN_STALE_SECONDS, DELEGATION_CLAIM_STALE_SECONDS, OrphanCompletion, RecordedOwner
+        with self.store._read() as connection:
+            rows = connection.execute("SELECT delegation_id,owner_pid,owner_started_at,updated_at FROM async_delegations "
+                                      "WHERE state<>'running' AND delivery_state='pending' AND event_json IS NOT NULL "
+                                      "AND updated_at<%s AND (delivery_claim IS NULL OR delivery_claimed_at<%s) "
+                                      "ORDER BY completed_at,delegation_id", (now-DELEGATION_ORPHAN_STALE_SECONDS,now-DELEGATION_CLAIM_STALE_SECONDS)).fetchall()
+        return tuple(OrphanCompletion(delegation_id=DelegationId(r["delegation_id"]), owner=RecordedOwner(pid=r["owner_pid"],started_at=r["owner_started_at"]),updated_at=r["updated_at"]) for r in rows)
+
+    def list_orphan_completion_owners(self, *, now):
+        from persistence.authority.coordination import DELEGATION_ORPHAN_STALE_SECONDS, DELEGATION_CLAIM_STALE_SECONDS, RecordedOwner
+        with self.store._read() as connection:
+            rows=connection.execute("SELECT DISTINCT owner_pid,owner_started_at FROM async_delegations WHERE state<>'running' AND delivery_state='pending' AND event_json IS NOT NULL AND updated_at<%s AND (delivery_claim IS NULL OR delivery_claimed_at<%s)",(now-DELEGATION_ORPHAN_STALE_SECONDS,now-DELEGATION_CLAIM_STALE_SECONDS)).fetchall()
+        return frozenset(RecordedOwner(pid=r["owner_pid"],started_at=r["owner_started_at"]) for r in rows)
+
+    def list_orphan_completion_offers(self, *, now, exclude_ids=frozenset(), dead_owners, lost_ids=frozenset()):
+        from persistence.authority.coordination import DELEGATION_ORPHAN_STALE_SECONDS, DELEGATION_CLAIM_STALE_SECONDS, DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_REPLAY_MAX_AGE_SECONDS, RecordedOwner
+        with self.store._read() as connection:
+            rows=connection.execute("SELECT delegation_id,event_json,completed_at,dispatched_at,owner_pid,owner_started_at,delivery_attempts FROM async_delegations WHERE state<>'running' AND delivery_state='pending' AND event_json IS NOT NULL AND updated_at<%s AND (delivery_claim IS NULL OR delivery_claimed_at<%s) ORDER BY completed_at,delegation_id",(now-DELEGATION_ORPHAN_STALE_SECONDS,now-DELEGATION_CLAIM_STALE_SECONDS)).fetchall()
+        result=[]
+        for row in rows:
+            did=row["delegation_id"]
+            basis=row["completed_at"] or row["dispatched_at"]
+            owner=RecordedOwner(pid=row["owner_pid"],started_at=row["owner_started_at"])
+            if not (did in lost_ids or (did not in exclude_ids and owner in dead_owners)) or row["delivery_attempts"]>=DELEGATION_MAX_DELIVERY_ATTEMPTS:
+                continue
+            if basis and now-basis>DELEGATION_REPLAY_MAX_AGE_SECONDS: continue
+            result.append(self._pending(row))
+        return tuple(result)
+
+    def sweep_orphaned_completions(self, *, now, exclude_ids=frozenset(), dead_owners, lost_ids=frozenset()):
+        from persistence.authority.coordination import DELEGATION_ORPHAN_STALE_SECONDS, DELEGATION_CLAIM_STALE_SECONDS, DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_REPLAY_MAX_AGE_SECONDS, RecordedOwner
+        with self.store._write() as connection:
+            rows=connection.execute("SELECT delegation_id,event_json,completed_at,dispatched_at,owner_pid,owner_started_at,delivery_attempts FROM async_delegations WHERE state<>'running' AND delivery_state='pending' AND event_json IS NOT NULL AND updated_at<%s AND (delivery_claim IS NULL OR delivery_claimed_at<%s) ORDER BY completed_at,delegation_id FOR UPDATE",(now-DELEGATION_ORPHAN_STALE_SECONDS,now-DELEGATION_CLAIM_STALE_SECONDS)).fetchall()
+            offered=[]
+            for row in rows:
+                did=row["delegation_id"]; owner=RecordedOwner(pid=row["owner_pid"],started_at=row["owner_started_at"])
+                if did not in lost_ids and (did in exclude_ids or owner not in dead_owners): continue
+                if row["delivery_attempts"]>=DELEGATION_MAX_DELIVERY_ATTEMPTS:
+                    connection.execute("UPDATE async_delegations SET delivery_state='dropped',delivery_claim=NULL,delivery_claimed_at=NULL,updated_at=%s WHERE delegation_id=%s",(now,did)); continue
+                basis=row["completed_at"] or row["dispatched_at"]
+                if basis and now-basis>DELEGATION_REPLAY_MAX_AGE_SECONDS:
+                    connection.execute("UPDATE async_delegations SET delivery_state='dropped',delivery_claim=NULL,delivery_claimed_at=NULL,updated_at=%s WHERE delegation_id=%s",(now,did)); continue
+                offered.append(self._pending(row))
+        return tuple(offered)
+
+    def get_admitted_completion(self, *, delegation_id):
+        import time
+        from persistence.authority.coordination import DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_REPLAY_MAX_AGE_SECONDS
+        with self.store._read() as connection:
+            row = connection.execute("SELECT delegation_id,event_json,completed_at,dispatched_at,delivery_attempts FROM async_delegations WHERE delegation_id=%s AND delivery_state='delivered' AND event_json IS NOT NULL", (str(delegation_id),)).fetchone()
+        if row is None or row["delivery_attempts"] >= DELEGATION_MAX_DELIVERY_ATTEMPTS:
+            return None
+        basis = row["completed_at"] or row["dispatched_at"]
+        if basis and time.time()-basis > DELEGATION_REPLAY_MAX_AGE_SECONDS:
+            return None
+        return self._pending(row)
+
+    def reopen_admitted_completion(self, *, delegation_id):
+        import time
+        from persistence.authority.coordination import DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_REPLAY_MAX_AGE_SECONDS
+        now=time.time()
+        with self.store._write() as connection:
+            connection.execute("UPDATE async_delegations SET delivery_state='dropped',updated_at=%s WHERE delegation_id=%s AND delivery_state='delivered' AND delivery_attempts>=%s",(now,str(delegation_id),DELEGATION_MAX_DELIVERY_ATTEMPTS))
+            connection.execute("UPDATE async_delegations SET delivery_state='dropped',updated_at=%s WHERE delegation_id=%s AND delivery_state='delivered' AND COALESCE(completed_at,dispatched_at)>0 AND %s-COALESCE(completed_at,dispatched_at)>%s",(now,str(delegation_id),now,DELEGATION_REPLAY_MAX_AGE_SECONDS))
+        pending = self.get_admitted_completion(delegation_id=delegation_id)
+        if pending is None:
+            return None
+        with self.store._write() as connection:
+            row = connection.execute("UPDATE async_delegations SET delivery_state='pending',delivered_at=NULL,updated_at=%s WHERE delegation_id=%s AND delivery_state='delivered' AND event_json IS NOT NULL AND delivery_attempts<%s RETURNING delegation_id",(now,str(delegation_id),DELEGATION_MAX_DELIVERY_ATTEMPTS)).fetchone()
+        return pending if row is not None else None
+
+    def delete_unscheduled_delegation(self, *, delegation_id):
+        with self.store._write() as connection:
+            connection.execute("DELETE FROM async_delegations WHERE delegation_id=%s", (str(delegation_id),))
 
     def get_delegation(self, *, delegation_id):
         from persistence.authority.coordination import DelegationRecord, DeliveryState
@@ -1789,6 +2258,30 @@ class _Coordination:
             rows=connection.execute("SELECT delegation_id,origin_session,origin_ui_session_id,parent_session_id,dispatched_at,owner_pid,owner_started_at,task_json,origin_session_id,result_json,state,updated_at FROM async_delegations WHERE state='running' ORDER BY dispatched_at,delegation_id").fetchall()
         return tuple(InflightDelegation(delegation_id=DelegationId(row["delegation_id"]),origin_session=row["origin_session"],origin_ui_session_id=row["origin_ui_session_id"],parent_session_id=None if row["parent_session_id"] is None else SessionId(row["parent_session_id"]),dispatched_at=row["dispatched_at"],owner_pid=row["owner_pid"],owner_started_at=row["owner_started_at"],task=json.loads(row["task_json"]),origin_session_id=row["origin_session_id"],result=json.loads(row["result_json"]) if row["result_json"] else None,state=row["state"],updated_at=row["updated_at"]) for row in rows)
 
+    def list_finished_delegations(self, *, origin_ui_session_id="", parent_session_id="", limit=20, now=None):
+        from persistence.authority.coordination import DELEGATION_FAILURE_WINDOW_SECONDS, FinishedDelegationRow
+        from persistence import DelegationId
+        selectors = [(name, value) for name, value in (("origin_ui_session_id", origin_ui_session_id), ("parent_session_id", parent_session_id)) if value]
+        if not selectors:
+            return ()
+        import time
+        cutoff = (time.time() if now is None else now) - DELEGATION_FAILURE_WINDOW_SECONDS
+        where = " OR ".join(f"{name}=%s" for name, _ in selectors)
+        with self.store._read() as connection:
+            rows = connection.execute(
+                f"SELECT delegation_id,state,dispatched_at,completed_at,task_json,result_json FROM async_delegations "
+                f"WHERE ({where}) AND state<>'running' AND completed_at >= %s ORDER BY completed_at DESC LIMIT %s",
+                (*[value for _, value in selectors], cutoff, limit),
+            ).fetchall()
+        def obj(raw):
+            if isinstance(raw, str):
+                try: raw = json.loads(raw)
+                except (TypeError, ValueError): return {}
+            return raw if isinstance(raw, dict) else {}
+        return tuple(FinishedDelegationRow(delegation_id=DelegationId(row["delegation_id"]), state=row["state"],
+                                           dispatched_at=row["dispatched_at"], completed_at=row["completed_at"],
+                                           task=obj(row["task_json"]), result=obj(row["result_json"])) for row in rows)
+
     def mark_delegation_delivered(self, *, delegation_id):
         import time
         now=time.time()
@@ -1798,9 +2291,33 @@ class _Coordination:
 
     def claim_delivery(self, *, delegation_id, claim_id):
         import time
+        from persistence.authority.coordination import DELEGATION_CLAIM_STALE_SECONDS
+        import time
         now=time.time()
         with self.store._write() as connection:
-            row=connection.execute("UPDATE async_delegations SET delivery_claim=%s,delivery_claimed_at=%s,delivery_attempts=delivery_attempts+1,updated_at=%s WHERE delegation_id=%s AND delivery_state='pending' RETURNING delegation_id",(claim_id,now,now,str(delegation_id))).fetchone()
+            exists=connection.execute("SELECT delivery_state FROM async_delegations WHERE delegation_id=%s",(str(delegation_id),)).fetchone()
+            if exists is None: return True
+            row=connection.execute("UPDATE async_delegations SET delivery_claim=%s,delivery_claimed_at=%s,delivery_attempts=delivery_attempts+1,updated_at=%s WHERE delegation_id=%s AND delivery_state='pending' AND (delivery_claim IS NULL OR delivery_claimed_at<%s) RETURNING delegation_id",(claim_id,now,now,str(delegation_id),now-DELEGATION_CLAIM_STALE_SECONDS)).fetchone()
+        return row is not None
+
+    def release_delivery(self, *, delegation_id, claim_id):
+        import time
+        from persistence.authority.coordination import DELEGATION_MAX_DELIVERY_ATTEMPTS
+        now=time.time()
+        with self.store._write() as connection:
+            row=connection.execute("UPDATE async_delegations SET delivery_state=CASE WHEN delivery_attempts>=%s THEN 'dropped' ELSE delivery_state END,delivery_claim=NULL,delivery_claimed_at=NULL,updated_at=%s WHERE delegation_id=%s AND delivery_state='pending' AND delivery_claim=%s RETURNING delegation_id",(DELEGATION_MAX_DELIVERY_ATTEMPTS,now,str(delegation_id),claim_id)).fetchone()
+        return row is not None
+
+    def defer_delivery(self, *, delegation_id, claim_id):
+        import time
+        with self.store._write() as connection:
+            row=connection.execute("UPDATE async_delegations SET delivery_claim=NULL,delivery_claimed_at=NULL,delivery_attempts=GREATEST(0,delivery_attempts-1),updated_at=%s WHERE delegation_id=%s AND delivery_state='pending' AND delivery_claim=%s RETURNING delegation_id",(time.time(),str(delegation_id),claim_id)).fetchone()
+        return row is not None
+
+    def drop_delivery(self, *, delegation_id, claim_id):
+        import time
+        with self.store._write() as connection:
+            row=connection.execute("UPDATE async_delegations SET delivery_state='dropped',delivery_claim=NULL,delivery_claimed_at=NULL,updated_at=%s WHERE delegation_id=%s AND delivery_state='pending' AND delivery_claim=%s RETURNING delegation_id",(time.time(),str(delegation_id),claim_id)).fetchone()
         return row is not None
 
     def complete_delivery(self, *, delegation_id, claim_id):
@@ -1809,6 +2326,108 @@ class _Coordination:
         with self.store._write() as connection:
             row=connection.execute("UPDATE async_delegations SET delivery_state='delivered',delivered_at=%s,updated_at=%s,delivery_claim=NULL,delivery_claimed_at=NULL WHERE delegation_id=%s AND delivery_state='pending' AND delivery_claim=%s RETURNING delegation_id",(now,now,str(delegation_id),claim_id)).fetchone()
         return row is not None
+
+    def _obligation_prune(self, connection, now):
+        from persistence.authority.coordination import OBLIGATION_MAX_ROWS, OBLIGATION_RETENTION_SECONDS
+        connection.execute("DELETE FROM delivery_obligations WHERE state IN ('delivered','abandoned') AND updated_at<%s",(now-OBLIGATION_RETENTION_SECONDS,))
+        total=connection.execute("SELECT count(*) AS n FROM delivery_obligations").fetchone()["n"]
+        if total>OBLIGATION_MAX_ROWS:
+            connection.execute("DELETE FROM delivery_obligations WHERE obligation_id IN (SELECT obligation_id FROM delivery_obligations ORDER BY CASE state WHEN 'delivered' THEN 0 WHEN 'abandoned' THEN 1 ELSE 2 END,updated_at ASC LIMIT %s)",(total-OBLIGATION_MAX_ROWS,))
+
+    def record_delivery_obligation(self, *, obligation_id, session_key, platform, chat_id, thread_id, content, adapter_profile=None, owner):
+        import time
+        now=time.time()
+        with self.store._write() as connection:
+            connection.execute("INSERT INTO delivery_obligations(obligation_id,session_key,platform,chat_id,thread_id,content,state,attempts,created_at,updated_at,owner_pid,owner_started_at,adapter_profile) VALUES(%s,%s,%s,%s,%s,%s,'pending',0,%s,%s,%s,%s,%s) ON CONFLICT(obligation_id) DO UPDATE SET session_key=EXCLUDED.session_key,platform=EXCLUDED.platform,chat_id=EXCLUDED.chat_id,thread_id=EXCLUDED.thread_id,content=EXCLUDED.content,state='pending',attempts=0,created_at=EXCLUDED.created_at,updated_at=EXCLUDED.updated_at,owner_pid=EXCLUDED.owner_pid,owner_started_at=EXCLUDED.owner_started_at,last_error=NULL,adapter_profile=EXCLUDED.adapter_profile",(obligation_id,session_key,platform,str(chat_id),str(thread_id) if thread_id else None,content,now,now,owner.pid,owner.started_at,str(adapter_profile).strip() if adapter_profile else 'default'))
+            self._obligation_prune(connection,now)
+
+    def record_crash_left_reply(self, *, obligation_id, session_key, platform, chat_id, thread_id, content, since, adapter_profile=None):
+        import time
+        now=time.time()
+        with self.store._write() as connection:
+            connection.execute("INSERT INTO delivery_obligations(obligation_id,session_key,platform,chat_id,thread_id,content,state,attempts,created_at,updated_at,adapter_profile) SELECT %s,%s,%s,%s,%s,%s,'attempting',0,%s,%s,%s WHERE NOT EXISTS(SELECT 1 FROM delivery_obligations WHERE session_key=%s AND content=%s AND created_at>=%s) ON CONFLICT(obligation_id) DO NOTHING",(obligation_id,session_key,platform,str(chat_id),str(thread_id) if thread_id else None,content,now,now,str(adapter_profile).strip() if adapter_profile else 'default',session_key,content,since))
+
+    def _set_obligation(self, obligation_id, state, error=None):
+        import time
+        with self.store._write() as connection:
+            connection.execute("UPDATE delivery_obligations SET state=%s,updated_at=%s,last_error=%s WHERE obligation_id=%s",(state,time.time(),error[:500] if error else None,str(obligation_id)))
+
+    def mark_obligation_attempting(self, *, obligation_id): self._set_obligation(obligation_id,'attempting')
+    def mark_obligation_delivered(self, *, obligation_id): self._set_obligation(obligation_id,'delivered')
+    def mark_obligation_failed(self, *, obligation_id,error=''): self._set_obligation(obligation_id,'failed',error)
+
+    def release_runtime_obligation_claim(self, *, obligation_id,error='',owner):
+        import time
+        if owner.started_at is None: return False
+        with self.store._write() as connection:
+            row=connection.execute("UPDATE delivery_obligations SET state='failed',attempts=GREATEST(0,attempts-1),updated_at=%s,last_error=%s WHERE obligation_id=%s AND state='attempting' AND owner_pid IS NOT DISTINCT FROM %s AND owner_started_at IS NOT DISTINCT FROM %s RETURNING obligation_id",(time.time(),error[:500] if error else None,str(obligation_id),owner.pid,owner.started_at)).fetchone()
+        return row is not None
+
+    def list_obligation_owners(self):
+        from persistence.authority.coordination import RecordedOwner
+        with self.store._read() as connection:
+            rows=connection.execute("SELECT DISTINCT owner_pid,owner_started_at FROM delivery_obligations WHERE state IN ('pending','attempting','failed')").fetchall()
+        return frozenset(RecordedOwner(pid=r['owner_pid'],started_at=r['owner_started_at']) for r in rows)
+
+    def list_owned_failed_obligations(self, *, owner):
+        from persistence.authority.coordination import FailedObligationRow
+        if owner.started_at is None: return ()
+        with self.store._read() as connection:
+            rows=connection.execute("SELECT platform,adapter_profile,updated_at,last_error,attempts,created_at FROM delivery_obligations WHERE state='failed' AND owner_pid IS NOT DISTINCT FROM %s AND owner_started_at IS NOT DISTINCT FROM %s",(owner.pid,owner.started_at)).fetchall()
+        return tuple(FailedObligationRow(platform=r['platform'],adapter_profile=r['adapter_profile'],updated_at=r['updated_at'],last_error=r['last_error'],attempts=r['attempts'],created_at=r['created_at']) for r in rows)
+
+    def list_runtime_retry_candidates(self, platform, *, profile=None, owner):
+        from persistence.authority.coordination import RetryCandidate
+        if owner.started_at is None:return ()
+        expected='default' if not profile or profile=='default' else str(profile)
+        with self.store._read() as connection:
+            rows=connection.execute("SELECT obligation_id,updated_at,last_error,attempts FROM delivery_obligations WHERE state='failed' AND platform=%s AND adapter_profile=%s AND owner_pid=%s AND owner_started_at=%s",(platform,expected,owner.pid,owner.started_at)).fetchall()
+        return tuple(RetryCandidate(obligation_id=r['obligation_id'],updated_at=r['updated_at'],last_error=r['last_error'],attempts=r['attempts']) for r in rows)
+
+    def sweep_recoverable_obligations(self, *, now=None, deliverable_platforms=None, deliverable_targets=None, owner, dead_owners):
+        import time
+        from persistence.authority.coordination import OBLIGATION_MAX_ATTEMPTS, OBLIGATION_STALE_AFTER_SECONDS, ClaimedObligation, RecordedOwner, flood_not_before, is_flood_error, OBLIGATION_FLOOD_MARKER, OBLIGATION_RECONNECTED_MARKER
+        now=time.time() if now is None else now; claimed=[]
+        with self.store._write() as connection:
+            rows=connection.execute("SELECT * FROM delivery_obligations WHERE state IN ('pending','attempting','failed') FOR UPDATE").fetchall()
+            for r in rows:
+                oid=r['obligation_id']
+                if RecordedOwner(pid=r['owner_pid'],started_at=r['owner_started_at']) not in dead_owners: continue
+                if r['attempts']>=OBLIGATION_MAX_ATTEMPTS or now-r['created_at']>OBLIGATION_STALE_AFTER_SECONDS:
+                    connection.execute("UPDATE delivery_obligations SET state='abandoned',updated_at=%s WHERE obligation_id=%s",(now,oid)); continue
+                if deliverable_platforms is not None and r['platform'] not in deliverable_platforms: continue
+                profile=r['adapter_profile'] or 'default'
+                if deliverable_targets is not None and (r['platform'],profile) not in deliverable_targets: continue
+                flood=r['state']=='failed' and is_flood_error(r['last_error'])
+                if flood and now<flood_not_before(r['updated_at'],r['last_error']):
+                    updated=connection.execute("UPDATE delivery_obligations SET owner_pid=%s,owner_started_at=%s,adapter_profile=COALESCE(adapter_profile,'default') WHERE obligation_id=%s AND owner_pid IS NOT DISTINCT FROM %s AND owner_started_at IS NOT DISTINCT FROM %s RETURNING obligation_id",(owner.pid,owner.started_at,oid,r['owner_pid'],r['owner_started_at'])).fetchone()
+                    if updated: claimed.append(ClaimedObligation(obligation_id=oid,session_key=r['session_key'],platform=r['platform'],chat_id=r['chat_id'],thread_id=r['thread_id'],content=r['content'],profile=profile,attempts=r['attempts'],adopted=True,not_before=flood_not_before(r['updated_at'],r['last_error'])))
+                    continue
+                updated=connection.execute("UPDATE delivery_obligations SET owner_pid=%s,owner_started_at=%s,attempts=attempts+1,updated_at=%s,adapter_profile=COALESCE(adapter_profile,'default'),state='attempting',last_error=CASE WHEN %s THEN NULL ELSE last_error END WHERE obligation_id=%s AND owner_pid IS NOT DISTINCT FROM %s AND owner_started_at IS NOT DISTINCT FROM %s RETURNING attempts",(owner.pid,owner.started_at,now,flood,oid,r['owner_pid'],r['owner_started_at'])).fetchone()
+                if updated:
+                    needs=r['state']!='pending' or r['attempts']>0
+                    claimed.append(ClaimedObligation(obligation_id=oid,session_key=r['session_key'],platform=r['platform'],chat_id=r['chat_id'],thread_id=r['thread_id'],content=r['content'],needs_marker=needs,marker=OBLIGATION_FLOOD_MARKER if needs and flood else None,profile=profile,attempts=updated['attempts'],last_error=r['last_error'] or None))
+        return tuple(claimed)
+
+    def sweep_failed_obligations_for_runtime(self, platform, *, now=None, profile=None, owner, due):
+        import time
+        from persistence.authority.coordination import OBLIGATION_MAX_ATTEMPTS, OBLIGATION_STALE_AFTER_SECONDS, ClaimedObligation, RetryDue, is_flood_error, OBLIGATION_FLOOD_MARKER, OBLIGATION_RECONNECTED_MARKER
+        now=time.time() if now is None else now
+        if owner.started_at is None:return ()
+        expected='default' if not profile or profile=='default' else str(profile); claimed=[]
+        with self.store._write() as connection:
+            for item in due:
+                r=connection.execute("SELECT * FROM delivery_obligations WHERE obligation_id=%s AND state='failed' AND platform=%s FOR UPDATE",(item.obligation_id,platform)).fetchone()
+                if r is None or r['adapter_profile']!=expected or r['owner_pid']!=owner.pid or r['owner_started_at']!=owner.started_at:continue
+                if (r['updated_at'],r['last_error'],r['attempts'])!=(item.updated_at,item.last_error,item.attempts):continue
+                if r['attempts']>=OBLIGATION_MAX_ATTEMPTS or now-r['created_at']>OBLIGATION_STALE_AFTER_SECONDS:
+                    connection.execute("UPDATE delivery_obligations SET state='abandoned',updated_at=%s WHERE obligation_id=%s AND state='failed'",(now,item.obligation_id)); continue
+                if now<item.not_before:continue
+                updated=connection.execute("UPDATE delivery_obligations SET state='attempting',attempts=attempts+1,updated_at=%s,last_error=NULL WHERE obligation_id=%s AND state='failed' AND owner_pid=%s AND owner_started_at=%s RETURNING attempts",(now,item.obligation_id,owner.pid,owner.started_at)).fetchone()
+                if updated:
+                    flood=is_flood_error(r['last_error'])
+                    claimed.append(ClaimedObligation(obligation_id=item.obligation_id,session_key=r['session_key'],platform=r['platform'],chat_id=r['chat_id'],thread_id=r['thread_id'],content=r['content'],needs_marker=True,marker=OBLIGATION_FLOOD_MARKER if flood else OBLIGATION_RECONNECTED_MARKER,profile=expected,runtime_recovery=True,last_error=r['last_error'] or None,attempts=updated['attempts']))
+        return tuple(claimed)
 
 
 class _Maintenance:
@@ -1854,6 +2473,71 @@ class _Routing:
             if not isinstance(value, str): value = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
             result[row["session_key"]] = value
         return result
+
+    def latest_session_for_peer(self, *, source, user_id=None, session_key=None, chat_id=None,
+                                chat_type=None, thread_id=None):
+        if not session_key:
+            return None
+        with self.store._read() as connection:
+            row = connection.execute(
+                "SELECT s.*, EXISTS (SELECT 1 FROM messages m WHERE m.session_id=s.id) AS _has_messages "
+                "FROM sessions s WHERE s.session_key=%s AND s.source=%s AND NOT s.retired "
+                "AND s.ended_at IS NULL ORDER BY _has_messages DESC, "
+                "COALESCE(s.last_activity_at,s.started_at) DESC LIMIT 1",
+                (session_key, source),
+            ).fetchone()
+        if row is None:
+            return None
+        from persistence.gateway.routing import RecoveredPeerSession
+        return RecoveredPeerSession(session=_session(row), has_messages=bool(row["_has_messages"]))
+
+    def record_session_peer(self, session_id, *, source, user_id=None, session_key=None, chat_id=None,
+                            chat_type=None, thread_id=None, display_name=None, origin_json=None,
+                            include_compression_ancestors=False, messaging_lane=False, transport_profile=None):
+        if not session_id or not session_key:
+            return
+        identity = (session_key, source, user_id, chat_id, chat_type, thread_id, display_name, origin_json, transport_profile)
+        with self.store._write() as connection:
+            if include_compression_ancestors:
+                ids = connection.execute(
+                    "WITH RECURSIVE lineage(id,parent_id,end_reason) AS ("
+                    "SELECT id,parent_session_id,end_reason FROM sessions WHERE id=%s UNION ALL "
+                    "SELECT p.id,p.parent_session_id,p.end_reason FROM sessions p JOIN lineage c ON c.parent_id=p.id "
+                    "WHERE c.end_reason='compression') SELECT id FROM lineage", (str(session_id),),
+                ).fetchall()
+                session_ids = [row["id"] for row in ids]
+            else:
+                session_ids = [str(session_id)]
+            if not session_ids:
+                return
+            connection.execute(
+                "UPDATE sessions SET session_key=%s,source=%s,user_id=%s,chat_id=%s,chat_type=%s,thread_id=%s,"
+                "display_name=COALESCE(%s,display_name),origin_json=COALESCE(%s,origin_json) WHERE id=ANY(%s)",
+                (*identity[:8], session_ids),
+            )
+            if include_compression_ancestors and messaging_lane:
+                rows = connection.execute("SELECT key,value FROM state_meta WHERE key LIKE 'gateway.local_policy.v1:%'").fetchall()
+                for saved in rows:
+                    try:
+                        receipt = json.loads(saved["value"])
+                        if receipt.get("entry", {}).get("session_id") != str(session_id):
+                            continue
+                        owner = receipt["session_id"]
+                        lineage = list(dict.fromkeys([owner, *receipt.get("lineage", [])]))
+                        connection.execute(
+                            "UPDATE sessions SET session_key=%s,source=%s,user_id=%s,chat_id=%s,chat_type=%s,thread_id=%s,"
+                            "display_name=COALESCE(%s,display_name),origin_json=COALESCE(%s,origin_json) WHERE id=ANY(%s)",
+                            (*identity[:8], lineage),
+                        )
+                        title = connection.execute("SELECT title,title_source FROM sessions WHERE id=%s", (owner,)).fetchone()
+                        head = connection.execute("SELECT title,title_source FROM sessions WHERE id=%s", (str(session_id),)).fetchone()
+                        if title and title["title"] and (head is None or not head["title"]):
+                            connection.execute("UPDATE sessions SET title=NULL WHERE id=%s", (owner,))
+                            connection.execute("UPDATE sessions SET title=%s,title_source=%s WHERE id=%s",
+                                               (title["title"], title["title_source"], str(session_id)))
+                        connection.execute("DELETE FROM state_meta WHERE key=%s", (saved["key"],))
+                    except (TypeError, ValueError, KeyError):
+                        continue
 
     def upsert_routing_entry(self, key, value, *, routing_scope=""):
         import time
@@ -2637,7 +3321,7 @@ class PostgreSQLStore:
         self.worker_executions = WorkerExecutions(self)
 
     @contextmanager
-    def _connection(self, *, write: bool):
+    def _connection(self, *, write: bool, patience_s: Optional[float] = None):
         if self._closed:
             raise RuntimeError("PostgreSQL persistence store is closed")
         import psycopg
@@ -2660,6 +3344,9 @@ class PostgreSQLStore:
                 sql.Identifier(self.governed_scope.schema)))
             connection.execute("SET LOCAL timezone='UTC'")
             if write:
+                if patience_s is not None:
+                    timeout_ms = max(1, int(max(0.0, float(patience_s)) * 1000))
+                    connection.execute("SELECT set_config('lock_timeout', %s, true)", (f"{timeout_ms}ms",))
                 connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
                                    (self.governed_scope.schema + "\x1fcanonical-native-writer",))
             binding = connection.execute(
@@ -2687,7 +3374,7 @@ class PostgreSQLStore:
             yield connection
 
     def _read(self): return self._connection(write=False)
-    def _write(self): return self._connection(write=True)
+    def _write(self, *, patience_s: Optional[float] = None): return self._connection(write=True, patience_s=patience_s)
 
     def ready(self):
         with self._read():

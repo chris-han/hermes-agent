@@ -198,6 +198,12 @@ CREATE TABLE IF NOT EXISTS async_delegations (
     owner_execution_id text
 );
 ALTER TABLE async_delegations ADD COLUMN IF NOT EXISTS owner_execution_id text;
+CREATE TABLE IF NOT EXISTS delivery_obligations (
+    obligation_id text PRIMARY KEY, session_key text NOT NULL, platform text NOT NULL, chat_id text NOT NULL,
+    thread_id text, content text NOT NULL, state text NOT NULL, attempts integer NOT NULL DEFAULT 0,
+    created_at double precision NOT NULL, updated_at double precision NOT NULL, owner_pid bigint,
+    owner_started_at bigint, last_error text, adapter_profile text NOT NULL DEFAULT 'default'
+);
 CREATE TABLE IF NOT EXISTS session_retirements (
     session_id text PRIMARY KEY, expires boolean NOT NULL DEFAULT false
 );
@@ -278,6 +284,7 @@ def provision_scope(dsn: str, scope: PostgreSQLScope, *, app_role: str | None = 
                 "compression_locks": "SELECT, INSERT, UPDATE, DELETE",
                 "gateway_hygiene_state": "SELECT, INSERT, UPDATE, DELETE",
                 "async_delegations": "SELECT, INSERT, UPDATE, DELETE",
+                "delivery_obligations": "SELECT, INSERT, UPDATE, DELETE",
                 "session_model_usage": "SELECT, INSERT, UPDATE, DELETE",
                 "session_retirements": "SELECT, INSERT, UPDATE",
                 "messages": "SELECT, INSERT, UPDATE",
