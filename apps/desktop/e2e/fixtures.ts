@@ -274,6 +274,8 @@ export interface MockBackendOptions {
   extraConfig?: string
   /** Override the mock model's context window for compression scenarios. */
   modelContextLength?: number
+  /** Test-owned sandbox setup and environment, applied before Electron launch. */
+  prepareSandbox?: (sandbox: Sandbox) => Record<string, string> | void
 }
 
 /**
@@ -300,7 +302,7 @@ export async function setupMockBackend(options: MockBackendOptions = {}): Promis
   writeEnvFile(sandbox.hermesHome)
 
   // 3. Build env + launch
-  const env = buildAppEnv(sandbox)
+  const env = buildAppEnv(sandbox, options.prepareSandbox?.(sandbox) || {})
   const { app, page } = await launchDesktop(env)
 
   return {

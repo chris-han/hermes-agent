@@ -390,7 +390,8 @@ export function SemantierFeedbackHost() {
     }
 
     let live = true
-    const app = version?.appVersion || openedVersion
+    const app = [version?.appVersion, openedVersion, version?.baseVersion]
+      .find(candidate => typeof candidate === 'string' && /^\d+\.\d+\.\d+(?:\.\d+)?$/.test(candidate))
 
     if (!app) {return}
     const appVersion = /^\d+\.\d+\.\d+$/.test(app) ? app + '.0' : app
@@ -439,6 +440,7 @@ export function SemantierFeedbackHost() {
     include,
     context,
     version?.appVersion,
+    version?.baseVersion,
     openedVersion,
     receipt,
     submitted,
@@ -523,7 +525,6 @@ export function SemantierFeedbackHost() {
       open={!!profile}
     >
       <DialogContent
-        className="z-[calc(var(--z-crash)+2)]"
         onCloseAutoFocus={event => {
           event.preventDefault()
           const origin = returnFocus.current
@@ -535,7 +536,6 @@ export function SemantierFeedbackHost() {
           target?.focus()
           returnFocus.current = null
         }}
-        overlayClassName="z-[calc(var(--z-crash)+1)]"
       >
         <DialogHeader>
           <DialogTitle>{receipt ? copy.diagnosticReceipt : copy.sendDiagnostics}</DialogTitle>
