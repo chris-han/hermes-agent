@@ -63,6 +63,12 @@ def _session(row) -> SessionRecord:
         name = field.name
         if name == "session_id": data[name] = values["id"]
         elif name == "source": data[name] = values["source"]
+        elif name == "tool_pin":
+            raw=values.get("tool_names")
+            if isinstance(raw,str):
+                try: raw=json.loads(raw)
+                except (TypeError,ValueError): raw=None
+            data[name]=raw
         elif name == "profile_name": data[name] = values.get("profile_name")
         elif name == "started_at": data[name] = float(values["started_at"])
         elif name == "lineage_kind": data[name] = SessionLineageKind(values.get(name) or "none")
@@ -90,15 +96,25 @@ class _Sessions:
 
     def create(self, spec: NewSession):
         with self.store._write() as connection:
+            config=dict(spec.model_config or {})
+            if spec.lineage_kind.value == "delegate" and spec.parent_session_id is not None:
+                config.setdefault("_delegate_from",str(spec.parent_session_id))
             connection.execute(
-                "INSERT INTO sessions(id,source,user_id,profile_name,started_at,parent_session_id,lineage_kind,model_config) "
-                "VALUES(%s,%s,%s,%s,extract(epoch from now()),%s,%s,%s::jsonb) "
+                "INSERT INTO sessions(id,source,user_id,profile_name,started_at,parent_session_id,lineage_kind,model_config,session_key,chat_id,chat_type,origin_json,thread_id,git_repo_root,display_name) "
+                "VALUES(%s,%s,%s,%s,extract(epoch from now()),%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s) "
                 "ON CONFLICT(id) DO NOTHING",
                 (str(spec.session_id), spec.source, spec.user_id, spec.profile_name or self.store.scope.name,
                  None if spec.parent_session_id is None else str(spec.parent_session_id), spec.lineage_kind.value,
-                 json.dumps(dict(spec.model_config or {}), separators=(",", ":"))),
+                 json.dumps(config, separators=(",", ":")), spec.session_key, spec.chat_id, spec.chat_type,
+                 json.dumps(spec.origin) if spec.origin is not None else None, spec.thread_id, spec.git_repo_root, spec.display_name),
             )
         return spec.session_id
+
+    def get_model_config_value(self, session_id, key):
+        with self.store._read() as connection:
+            row=connection.execute("SELECT model_config->%s AS value FROM sessions WHERE id=%s",(key,str(session_id))).fetchone()
+        if row is None or row["value"] is None: return None
+        return row["value"]
 
     def update_cwd(self, session_id, cwd, git_branch=None, git_repo_root=None, *, replace_git_meta=False):
         with self.store._write() as connection:
@@ -214,8 +230,10 @@ class _Messages:
 
     @staticmethod
     def _append(connection,session_id,message):
-        return connection.execute("INSERT INTO messages(session_id,role,content_json,timestamp,tool_calls_json,tool_name,tool_call_id,display_kind,display_metadata_json,compressed_summary,finish_reason) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
-            (str(session_id),message.role,json.dumps(message.content,separators=(",",":"),ensure_ascii=False),message.timestamp or __import__("time").time(),json.dumps(message.tool_calls,separators=(",",":"),ensure_ascii=False) if message.tool_calls else None,message.tool_name,message.tool_call_id,message.display_kind,json.dumps(message.display_metadata,separators=(",",":"),ensure_ascii=False) if message.display_metadata else None,message.compressed_summary,message.finish_reason)).fetchone()
+        from persistence.sqlite.conversation._store.messages_sql import _scrub_surrogates
+        uid=message.message_uid or __import__("uuid").uuid4().hex
+        return connection.execute("INSERT INTO messages(session_id,role,content_json,timestamp,tool_calls_json,tool_name,tool_call_id,display_kind,display_metadata_json,compressed_summary,finish_reason,api_content,message_uid) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id,message_uid",
+            (str(session_id),message.role,json.dumps(_scrub_surrogates(message.content),separators=(",",":"),ensure_ascii=False),message.timestamp or __import__("time").time(),json.dumps(_scrub_surrogates(message.tool_calls),separators=(",",":"),ensure_ascii=False) if message.tool_calls else None,message.tool_name,message.tool_call_id,message.display_kind,json.dumps(_scrub_surrogates(message.display_metadata),separators=(",",":"),ensure_ascii=False) if message.display_metadata else None,message.compressed_summary,message.finish_reason,_scrub_surrogates(message.api_content),uid)).fetchone()
 
     @staticmethod
     def _failed_turn(connection,session_id,notice,replace_after=None,display_metadata=None):
@@ -239,7 +257,7 @@ class _Messages:
         selected=rows[request.offset:]
         if request.latest and request.limit is not None: selected=selected[-request.limit:] if request.limit>0 else []
         elif request.limit is not None: selected=selected[:request.limit]
-        return tuple(TranscriptRow(id=r["id"],session_id=r["session_id"],role=r["role"],content=json.loads(r["content_json"]),timestamp=r["timestamp"],visibility=RowVisibility.ACTIVE if r["active"] else RowVisibility.REWOUND,tool_calls=json.loads(r["tool_calls_json"]) if r["tool_calls_json"] else None,tool_name=r["tool_name"],tool_call_id=r["tool_call_id"],display_kind=r["display_kind"],display_metadata=json.loads(r["display_metadata_json"]) if r["display_metadata_json"] else None,compressed_summary=r["compressed_summary"],finish_reason=r["finish_reason"]) for r in selected)
+        return tuple(TranscriptRow(id=r["id"],session_id=r["session_id"],role=r["role"],content=json.loads(r["content_json"]),timestamp=r["timestamp"],visibility=RowVisibility.ACTIVE if r["active"] else RowVisibility.REWOUND,tool_calls=json.loads(r["tool_calls_json"]) if r["tool_calls_json"] else None,tool_name=r["tool_name"],tool_call_id=r["tool_call_id"],display_kind=r["display_kind"],display_metadata=json.loads(r["display_metadata_json"]) if r["display_metadata_json"] else None,compressed_summary=r["compressed_summary"],finish_reason=r["finish_reason"],api_content=r["api_content"],message_uid=r["message_uid"]) for r in selected)
 
     def active_message_ids(self,session_id):
         with self.store._read() as connection: rows=connection.execute("SELECT id FROM messages WHERE session_id=%s AND active ORDER BY id",(str(session_id),)).fetchall()

@@ -218,6 +218,13 @@ class WorkerExecutions:
 
     def persist_operation(self, *, epoch, execution_id, session_id, generation, sequence, operation, payload):
         """Persist the currently qualified raw worker operations from their wire payload."""
+        raw_dispatch={"session.user_content":"set_user_message_content","session.message_api_content":"set_message_api_content","session.api_content":"set_latest_user_api_content","session.row_role":"message_role"}
+        if operation in raw_dispatch:
+            try:
+                value=getattr(self,raw_dispatch[operation])(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,**payload)
+            except TypeError as exc:
+                raise AuthorityRefusal("invalid_params") from exc
+            return {"value":value}
         if operation not in {"transcript.append", "session.tail_role", "usage.main", "session.create"}:
             raise AuthorityRefusal("invalid_params")
         if type(sequence) is not int or sequence < 1:
@@ -290,6 +297,195 @@ class WorkerExecutions:
             epoch=epoch, execution_id=execution_id, session_id=session_id, generation=generation,
             sequence=sequence, operation="session.tail_role", payload={},
         )["value"]
+
+    def _session_receipt(self, *, epoch, execution_id, session_id, generation, sequence, operation, payload, sql, args=(), result_key="value", changed=True):
+        def apply(connection, _payload):
+            result = sql(connection, *args)
+            if hasattr(result, "rowcount"):
+                result = None
+            return {result_key: result}, changed
+        return self._receipt(epoch=epoch, execution_id=execution_id, session_id=session_id,
+                             generation=generation, sequence=sequence, operation=operation,
+                             payload=payload, apply=apply)[result_key]
+
+    def set_session_title(self, *, epoch, execution_id, session_id, generation, sequence, title, source):
+        from persistence.workers.sessions import WorkerTitleResult
+        source = getattr(source, "value", source)
+        if source not in {"user", "derived", "llm"} or (title is not None and not isinstance(title, str)):
+            raise AuthorityRefusal("invalid_params")
+        def apply(connection, payload):
+            try:
+                from persistence.conversation.sessions import sanitize_title
+                title_value=sanitize_title(payload["title"])
+                row=connection.execute("SELECT title,title_source,hidden FROM sessions WHERE id=%s FOR UPDATE",(str(session_id),)).fetchone()
+                value=False
+                if row and not ((row["title"] or "")=="Bot Chat" and row["hidden"] and title_value!="Bot Chat"):
+                    rank={None:-1,"derived":0,"llm":1,"user":2}
+                    if payload["source"]=="user" or row["title"] is None or rank.get(row["title_source"],-1)<rank[payload["source"]]:
+                        if title_value:
+                            conflict=connection.execute("SELECT id,parent_session_id,end_reason FROM sessions WHERE title=%s AND id<>%s",(title_value,str(session_id))).fetchone()
+                            if conflict:
+                                if conflict["end_reason"]=="compression" and connection.execute("SELECT 1 FROM sessions WHERE id=%s AND parent_session_id=%s",(str(session_id),conflict["id"])).fetchone():
+                                    connection.execute("UPDATE sessions SET title=NULL,title_source=NULL WHERE id=%s",(conflict["id"],))
+                                else: raise ValueError("Title unavailable")
+                        value=connection.execute("UPDATE sessions SET title=%s,title_source=%s WHERE id=%s AND title IS NOT DISTINCT FROM %s AND title_source IS NOT DISTINCT FROM %s",(title_value,payload["source"] if title_value else None,str(session_id),row["title"],row["title_source"])).rowcount>0
+                result = {"value": bool(value)}
+            except ValueError:
+                result = {"value": False, "error": "Title unavailable or invalid", "title_candidate": payload["title"]}
+            return result, True
+        result = self._receipt(epoch=epoch, execution_id=execution_id, session_id=session_id, generation=generation,
+            sequence=sequence, operation="session.title", payload={"title": title, "source": source}, apply=apply)
+        return WorkerTitleResult(value=bool(result["value"]), error=result.get("error"), title_candidate=result.get("title_candidate"))
+
+    def set_session_title_source(self, *, epoch, execution_id, session_id, generation, sequence, source):
+        source = getattr(source, "value", source)
+        if source not in {"user", "derived", "llm"}: raise AuthorityRefusal("invalid_params")
+        return bool(self._session_receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,
+            operation="session.title_source",payload={"source":source},sql=lambda c: c.execute("UPDATE sessions SET title_source=%s WHERE id=%s AND title IS NOT NULL",(source,str(session_id))).rowcount>0))
+
+    def set_session_billing_route(self, *, epoch, execution_id, session_id, generation, sequence, route):
+        if any(value is not None and not isinstance(value,str) for value in (route.provider,route.base_url,route.billing_mode)): raise AuthorityRefusal("invalid_params")
+        payload={"provider":route.provider,"base_url":route.base_url,"billing_mode":route.billing_mode}
+        return self._session_receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,
+            operation="session.billing_route",payload=payload,sql=lambda c: c.execute("UPDATE sessions SET billing_provider=%s,billing_base_url=%s,billing_mode=COALESCE(%s,billing_mode) WHERE id=%s",(route.provider,route.base_url,route.billing_mode,str(session_id))))
+
+    def touch_session_activity(self, *, epoch, execution_id, session_id, generation, sequence, activity):
+        import math, time
+        from session_rules.activity import bound_activity_description, normalize_activity_provenance
+        when=activity.ts
+        if (activity.description is not None and not isinstance(activity.description,str)) or (activity.provenance is not None and not isinstance(activity.provenance,str)) or (when is not None and (type(when) not in (float,int) or not math.isfinite(when))): raise AuthorityRefusal("invalid_params")
+        when=time.time() if when is None else float(when)
+        provenance=normalize_activity_provenance(activity.provenance).value
+        desc=bound_activity_description(activity.description)
+        self._session_receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,
+            operation="session.activity",payload={"ts":activity.ts,"description":activity.description,"provenance":activity.provenance},
+            sql=lambda c:c.execute("UPDATE sessions SET last_activity_at=%s,last_activity_description=%s,last_activity_provenance=%s WHERE id=%s AND (last_activity_at IS NULL OR last_activity_at<%s)",(when,desc,provenance,str(session_id),when)))
+
+    def clear_session_activity(self, *, epoch, execution_id, session_id, generation, sequence):
+        from session_rules.activity import ActivityProvenance
+        self._session_receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,
+            operation="session.activity_clear",payload={},sql=lambda c:c.execute("UPDATE sessions SET last_activity_description='',last_activity_provenance=%s WHERE id=%s",(ActivityProvenance.UNKNOWN.value,str(session_id))))
+
+    def set_latest_user_api_content(self, *, epoch, execution_id, session_id, generation, sequence, content, api_content):
+        return self.set_message_api_content(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,row_id=None,content=content,api_content=api_content)
+
+    def set_message_api_content(self, *, epoch, execution_id, session_id, generation, sequence, row_id, content, api_content):
+        import json
+        encoded=json.dumps(content,separators=(",",":"),ensure_ascii=False,sort_keys=True)
+        if not isinstance(api_content,str): raise AuthorityRefusal("invalid_params")
+        if row_id is not None and (type(row_id) is not int or row_id<=0): raise AuthorityRefusal("invalid_params")
+        target="id=%s" if row_id is not None else "id=(SELECT id FROM messages WHERE session_id=%s AND role='user' AND active ORDER BY id DESC LIMIT 1)"
+        params=(api_content,str(session_id),encoded) if row_id is None else (api_content,row_id,str(session_id),encoded)
+        predicate="session_id=%s AND content_json=%s" if row_id is None else "session_id=%s AND active AND role='user' AND content_json=%s"
+        sql=f"UPDATE messages SET api_content=%s WHERE {target} AND {predicate}"
+        if row_id is None: sql="UPDATE messages SET api_content=%s WHERE id=(SELECT id FROM messages WHERE session_id=%s AND role='user' AND active ORDER BY id DESC LIMIT 1) AND content_json=%s"; params=(api_content,str(session_id),encoded)
+        else: sql="UPDATE messages SET api_content=%s WHERE id=%s AND session_id=%s AND active AND role='user' AND content_json=%s"
+        return int(self._session_receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,
+            operation="session.api_content" if row_id is None else "session.message_api_content",payload={"content":content,"api_content":api_content} if row_id is None else {"row_id":row_id,"content":content,"api_content":api_content},
+            sql=lambda c:c.execute(sql,params).rowcount))
+
+    def message_role(self, *, epoch, execution_id, session_id, generation, sequence, row_id):
+        if type(row_id) is not int: raise AuthorityRefusal("invalid_params")
+        def query(c):
+            row=c.execute("SELECT role FROM messages WHERE id=%s AND session_id=%s AND active",(row_id,str(session_id))).fetchone()
+            return row["role"] if row else None
+        return self._session_receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,
+            operation="session.row_role",payload={"row_id":row_id},sql=query,changed=False)
+
+    def next_session_title(self, *, epoch, execution_id, session_id, generation, sequence, base_title):
+        import re
+        def query(c):
+            if not isinstance(base_title,str): raise AuthorityRefusal("invalid_params")
+            row=c.execute("SELECT title FROM sessions WHERE id=%s",(str(session_id),)).fetchone()
+            if row is None or (base_title!=row["title"] and not c.execute("SELECT 1 FROM worker_receipts r JOIN worker_executions w USING(execution_id) WHERE w.session_id=%s AND w.status='running' AND r.result_json::jsonb->>'title_candidate'=%s LIMIT 1",(str(session_id),base_title)).fetchone()): raise AuthorityRefusal("permission_denied")
+            m=re.match(r"^(.*) #(\d+)$",base_title); base=m.group(1) if m else base_title
+            rows=c.execute("SELECT title FROM sessions WHERE lower(title)=lower(%s) OR lower(title) LIKE lower(%s)",(base,base+" #%")).fetchall()
+            nums=[int(q.group(1)) for r in rows if r["title"] and (q:=re.match(re.escape(base)+r" #(\d+)$",r["title"],re.I))]
+            return base if not rows else f"{base} #{max([1,*nums])+1}"
+        return self._session_receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="session.next_title",payload={"base_title":base_title},sql=query,changed=False)
+
+    def set_user_message_content(self, *, epoch, execution_id, session_id, generation, sequence, row_id, content, display_metadata=None):
+        import json
+        if type(row_id) is not int or row_id<=0: raise AuthorityRefusal("invalid_params")
+        encoded=json.dumps(content,separators=(",",":"),ensure_ascii=False,sort_keys=True)
+        if display_metadata is None:
+            sql="UPDATE messages SET content_json=%s WHERE id=%s AND session_id=%s AND role='user' AND active"
+            params=(encoded,row_id,str(session_id))
+        else:
+            def write_metadata(c):
+                from persistence.core.errors import AuthorityRefusal
+                row=c.execute("SELECT display_metadata_json FROM messages WHERE id=%s AND session_id=%s AND role='user' AND active FOR UPDATE",(row_id,str(session_id))).fetchone()
+                if row is None: return 0
+                merged=json.loads(row["display_metadata_json"]) if row["display_metadata_json"] else {}
+                for key,value in display_metadata.items():
+                    if value is None: merged.pop(key,None)
+                    else: merged[key]=value
+                c.execute("UPDATE messages SET content_json=%s,api_content=NULL,display_metadata_json=%s WHERE id=%s",(encoded,json.dumps(merged,separators=(",",":"),ensure_ascii=False),row_id))
+                return 1
+            return int(self._session_receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="session.user_content",payload={"row_id":row_id,"content":content,"display_metadata":dict(display_metadata)},sql=write_metadata))
+        return int(self._session_receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="session.user_content",payload={"row_id":row_id,"content":content,**({"display_metadata":dict(display_metadata)} if display_metadata is not None else {})},sql=lambda c:c.execute(sql,params).rowcount))
+
+    def end_session(self, *, epoch, execution_id, session_id, generation, sequence, end_reason):
+        if not isinstance(end_reason,str) or not end_reason: raise AuthorityRefusal("invalid_params")
+        self._session_receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="session.end",payload={"end_reason":end_reason},sql=lambda c:c.execute("UPDATE sessions SET ended_at=extract(epoch from now()),end_reason=%s WHERE id=%s AND ended_at IS NULL",(end_reason,str(session_id))))
+
+    def session_lifecycle(self, *, epoch, execution_id, session_id, generation, sequence):
+        def query(c):
+            from persistence.sqlite.conversation._store.sessions import classify_session_status
+            row=c.execute("SELECT role,tool_calls_json,finish_reason FROM messages WHERE session_id=%s ORDER BY id DESC LIMIT 1",(str(session_id),)).fetchone()
+            return classify_session_status(role=row["role"],has_tool_calls=bool(row["tool_calls_json"]),finish_reason=row["finish_reason"]) if row else "empty"
+        from persistence.conversation.sessions import SessionLifecycleStatus
+        return SessionLifecycleStatus(self._session_receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="session.lifecycle",payload={},sql=query,changed=False))
+
+    def patch_session_sidecars(self, *, epoch, execution_id, session_id, generation, sequence, patch):
+        import json
+        if not isinstance(patch,dict): raise AuthorityRefusal("invalid_params")
+        from persistence.workers.vocabulary import SIDECAR_KEYS
+        if set(patch)-SIDECAR_KEYS: raise AuthorityRefusal("invalid_params")
+        def merge(c):
+            row=c.execute("SELECT model_config FROM sessions WHERE id=%s FOR UPDATE",(str(session_id),)).fetchone()
+            if row is None: raise AuthorityRefusal("not_found")
+            value=row["model_config"] or {}
+            value=json.loads(value) if isinstance(value,str) else dict(value)
+            for key,item in patch.items():
+                if item is None: value.pop(key,None)
+                else: value[key]=item
+            return c.execute("UPDATE sessions SET model_config=%s::jsonb WHERE id=%s",(json.dumps(value,separators=(",",":"),ensure_ascii=False),str(session_id)))
+        self._session_receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="session.sidecars",payload={"patch":patch},sql=merge)
+
+    def set_session_tool_pin(self, *, epoch, execution_id, session_id, generation, sequence, tool_pin):
+        import json
+        if tool_pin is not None:
+            if not isinstance(tool_pin,(list,dict)) or (isinstance(tool_pin,list) and not all(isinstance(n,str) and 0<len(n)<=256 for n in tool_pin)):
+                raise AuthorityRefusal("invalid_params")
+            if isinstance(tool_pin,dict) and (not {"version","tools"}<=set(tool_pin)<={"version","tools","delegation_backend"} or not isinstance(tool_pin["version"],str) or not isinstance(tool_pin["tools"],list) or not isinstance(tool_pin.get("delegation_backend",""),str) or len(tool_pin.get("delegation_backend",""))>64): raise AuthorityRefusal("invalid_params")
+        value=None if tool_pin is None else json.dumps(tool_pin,separators=(",",":"),ensure_ascii=False)
+        if value is not None and len(value.encode("utf-8",errors="surrogatepass"))>4*1024*1024: raise AuthorityRefusal("invalid_params")
+        self._session_receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="session.tools",payload={"tool_names":tool_pin},sql=lambda c:c.execute("UPDATE sessions SET tool_names=%s::jsonb WHERE id=%s",(value,str(session_id))))
+
+    def create_session(self, *, epoch, execution_id, session_id, generation, sequence, **fields):
+        allowed={"source","model","model_config","system_prompt","user_id","session_key","chat_id","chat_type","thread_id","parent_session_id","cwd","profile_name","git_repo_root","origin_json","display_name"}
+        if set(fields)-allowed or "source" not in fields: raise AuthorityRefusal("invalid_params")
+        config=fields.get("model_config")
+        if config is not None and (not isinstance(config,dict) or set(config)-{"max_iterations","max_tokens","reasoning_config","yolo_mode"}): raise AuthorityRefusal("invalid_params")
+        for key,value in fields.items():
+            if key!="model_config" and value is not None and not isinstance(value,str): raise AuthorityRefusal("invalid_params")
+        def apply(c,payload):
+            row=c.execute("SELECT * FROM sessions WHERE id=%s AND NOT retired FOR UPDATE",(str(session_id),)).fetchone()
+            if row is None: raise AuthorityRefusal("not_found")
+            if payload["source"]!=row["source"]: raise AuthorityRefusal("permission_denied")
+            for key in ("user_id","session_key","chat_id","chat_type","thread_id","parent_session_id","cwd","profile_name","origin_json"):
+                val=payload.get(key)
+                if val is not None and val != row[key]: raise AuthorityRefusal("permission_denied")
+            assigns=[]; values=[]
+            for key in ("model","system_prompt","profile_name","cwd","origin_json"):
+                if payload.get(key) is not None and row[key] is None: assigns.append(f"{key}=%s"); values.append(payload[key])
+            merged=row["model_config"] or {}; merged=json.loads(merged) if isinstance(merged,str) else dict(merged)
+            merged.update(config or {})
+            if assigns: c.execute("UPDATE sessions SET "+", ".join(assigns)+" WHERE id=%s",(*values,str(session_id)))
+            if config: c.execute("UPDATE sessions SET model_config=%s::jsonb WHERE id=%s",(json.dumps(merged,separators=(",",":")),str(session_id)))
+            return {"value":str(session_id)},True
+        return SessionId(self._receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="session.create",payload=fields,apply=apply)["value"])
 
     def set_session_system_prompt(self, *, epoch, execution_id, session_id, generation, sequence, system_prompt):
         if system_prompt is not None and (not isinstance(system_prompt, str) or len(system_prompt.encode("utf-8", errors="surrogatepass")) > RECEIPT_PAYLOAD_MAX_BYTES):
@@ -601,6 +797,7 @@ class WorkerExecutions:
         digest = admission_fingerprint(canonical_target=str(session_id), payload={
             "operation": "transcript.append", "payload": json.loads(encoded),
         })
+        payload_messages=json.loads(encoded)["messages"]
         if not isinstance(payload_messages, list) or len(payload_messages) > TRANSCRIPT_BATCH_MAX:
             raise AuthorityRefusal("invalid_params")
         for message in payload_messages:
@@ -634,10 +831,44 @@ class WorkerExecutions:
                 raise AuthorityRefusal("stale_generation")
             if sequence != worker["last_sequence"] + 1:
                 raise AuthorityRefusal("invalid_params")
+            closed=connection.execute("SELECT end_reason FROM sessions WHERE id=%s",(str(session_id),)).fetchone()
+            if closed and closed["end_reason"]=="compression":
+                from persistence.core.errors import CompressionClosed
+                from persistence.core.identity import SessionId
+                raise CompressionClosed(SessionId(str(session_id)),SessionId(str(session_id)))
+            lease=connection.execute("SELECT holder FROM session_turn_leases WHERE session_id=%s AND expires_at>%s",(str(session_id),__import__("time").time())).fetchone()
+            if lease is not None and lease["holder"] != holder:
+                from persistence.core.errors import TurnLeaseLost
+                raise TurnLeaseLost(str(session_id))
             from persistence.conversation.messages import NewMessage
             annotations = row_annotations(payload_messages)
+            inserted_count=0
             for index, message in enumerate(payload_messages):
-                exists = message.get("_row_id")
+                uid=message.get("message_uid")
+                exists=message.get("_row_id")
+                if message.get("_restored_from_store") is True and isinstance(uid,str):
+                    restored=connection.execute("SELECT id,timestamp,content_json,role FROM messages WHERE session_id=%s AND active AND message_uid=%s ORDER BY id DESC LIMIT 1",(str(session_id),uid)).fetchone()
+                    if restored is not None and restored["role"]==message["role"] and json.loads(restored["content_json"])==message.get("content"):
+                        annotations[index]["_row_id"]=restored["id"]
+                        annotations[index]["timestamp"]=restored["timestamp"]
+                        annotations[index]["message_uid"]=uid
+                        continue
+                if exists is not None and type(exists) is int:
+                    current=connection.execute("SELECT id,role,timestamp,content_json FROM messages WHERE id=%s AND session_id=%s AND active",(exists,str(session_id))).fetchone()
+                    if current is not None and current["role"]==message["role"]:
+                        prior_content=json.loads(current["content_json"])
+                        if prior_content not in (None,"") and prior_content!=message.get("content"):
+                            annotations[index]["_canonical_row"]={"content":prior_content,"_content_only":True}
+                            annotations[index]["_db_row_snapshot"]=connection.execute("SELECT db_row_snapshot FROM messages WHERE id=%s",(exists,)).fetchone()["db_row_snapshot"]
+                        elif prior_content in (None,"") and message.get("content") not in (None,""):
+                            next_content=json.dumps(message.get("content"),separators=(",",":"),ensure_ascii=False)
+                            snapshot=hashlib.blake2b((message["role"]+"\0"+next_content).encode("utf-8",errors="surrogatepass"),digest_size=16).hexdigest()
+                            connection.execute("UPDATE messages SET content_json=%s,timestamp=%s,db_row_snapshot=%s WHERE id=%s",(next_content,message.get("timestamp") or current["timestamp"],snapshot,exists))
+                            annotations[index]["_db_row_snapshot"]=snapshot
+                        annotations[index]["_row_id"]=exists
+                        annotations[index]["timestamp"]=message.get("timestamp") or current["timestamp"]
+                        if message.get("message_uid"): annotations[index]["message_uid"]=message["message_uid"]
+                        continue
                 if exists is not None:
                     present = connection.execute(
                         "SELECT 1 FROM messages WHERE id=%s AND session_id=%s",
@@ -651,11 +882,18 @@ class WorkerExecutions:
                 connection.execute(
                     "SELECT pg_advisory_xact_lock(hashtext(%s))", ("hermes.transcript." + str(session_id),),
                 )
+                if not values.get("message_uid"):
+                    values["message_uid"]=__import__("uuid").uuid4().hex
                 inserted = self._store.messages._append(connection, str(session_id), NewMessage(**values))
+                snapshot=hashlib.blake2b((message["role"]+"\0"+json.dumps(message.get("content"),separators=(",",":"),ensure_ascii=False)).encode("utf-8",errors="surrogatepass"),digest_size=16).hexdigest()
+                connection.execute("UPDATE messages SET db_row_snapshot=%s WHERE id=%s",(snapshot,inserted["id"]))
                 stamp = connection.execute("SELECT timestamp FROM messages WHERE id=%s", (inserted["id"],)).fetchone()["timestamp"]
                 annotations[index]["_row_id"] = inserted["id"]
                 annotations[index]["timestamp"] = stamp
-            result = {"count": len(payload_messages), "annotations": annotations}
+                annotations[index]["message_uid"] = values["message_uid"]
+                annotations[index]["_db_row_snapshot"] = snapshot
+                inserted_count+=1
+            result = {"count": inserted_count, "annotations": annotations}
             connection.execute(
                 "INSERT INTO worker_receipts(execution_id,sequence,payload_digest,result_json) VALUES(%s,%s,%s,%s)",
                 (str(execution_id), sequence, digest, json.dumps(result, ensure_ascii=False, allow_nan=False)),
