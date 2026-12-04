@@ -5,6 +5,9 @@ import pytest
 
 
 def test_session_admission_receipt_survives_backend_restart(monkeypatch, tmp_path, pg_roles):
+    import psycopg
+    from psycopg import sql
+
     from persistence import ProfileScope
     from persistence.conversation.sessions import NewSession
     from persistence.postgresql.migration import PostgreSQLScope, provision_scope
@@ -56,6 +59,11 @@ def test_session_admission_receipt_survives_backend_restart(monkeypatch, tmp_pat
     reopened_backend = assembly._assemble("postgresql", {scope.hermes_home_key: profile / "state.db"})
     reopened = reopened_backend.open(scope)
     reopened.worker_executions.finish(**receipt)
+    with psycopg.connect(dsn) as conn:
+        rows = conn.execute(sql.SQL(
+            "SELECT sequence, result_json FROM {} WHERE execution_id=%s",
+        ).format(sql.Identifier(governed.schema, "worker_receipts")), (assignment.execution_id,)).fetchall()
+    assert [(sequence, json.loads(result)) for sequence, result in rows] == [(1, {"status": "terminal"})]
     saved = reopened.admissions.settled_result(admission_id=claimed.admission_id)
     assert reopened.sessions.get("session-one").profile_name == "named-worker"
     assert saved.record.generation == 1
@@ -362,3 +370,23 @@ def test_incumbent_admission_digest_replays(tmp_path, pg_roles, monkeypatch):
         )
         assert store.admissions.settled_result(admission_id=row.admission_id).result == {"ok": True}
         backend.close()
+
+
+def test_unprovisioned_postgresql_store_creates_no_schema(monkeypatch, tmp_path, pg_roles):
+    import psycopg
+
+    from persistence import ProfileScope
+    from persistence.postgresql import PostgreSQLBackend
+    from persistence.postgresql.migration import PostgreSQLScope
+
+    migration_dsn, dsn, _ = pg_roles
+    governed = PostgreSQLScope("tenant", "workspace", "unprovisioned")
+    monkeypatch.setenv("HERMES_DATABASE_URL", dsn)
+    backend = PostgreSQLBackend({}, scope_resolver=lambda _: governed)
+    store = backend.open(ProfileScope(tmp_path, "profile"))
+    with pytest.raises(psycopg.errors.UndefinedTable):
+        store.sessions.get("missing")
+    with psycopg.connect(migration_dsn) as conn:
+        assert conn.execute("SELECT to_regnamespace(%s)", (governed.schema,)).fetchone() == (None,)
+    assert not (tmp_path / "state.db").exists()
+    backend.close()
