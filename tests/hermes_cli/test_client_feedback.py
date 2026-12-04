@@ -11,11 +11,12 @@ def native(tmp_path,monkeypatch):
     from hermes_cli import client_feedback as owner
     from hermes_constants import set_hermes_home_override,reset_hermes_home_override
     token=set_hermes_home_override(str(tmp_path))
-    config='model: {provider: custom, base_url: "http://localhost:4000/v1"}\nclient_feedback: {service_url: "http://127.0.0.1:8927", portal_origin: "http://127.0.0.1:3326"}\n'
+    config='providers: {semantier-cloud: {base_url: "http://127.0.0.1:8927/v1", credential_ref: "device-one"}}\nmodel: {provider: custom, base_url: "http://localhost:4000/v1"}\nclient_feedback: {service_url: "http://127.0.0.1:8927", portal_origin: "http://127.0.0.1:3326"}\n'
     (tmp_path/'config.yaml').write_text(config)
     cipher=Fernet(Fernet.generate_key())
     monkeypatch.setattr(owner.device,'_protect',cipher.encrypt)
     monkeypatch.setattr(owner.device,'_unprotect',cipher.decrypt)
+    monkeypatch.setattr(owner.device,'credential',lambda ref,base_url:'cloud-device-secret')
     yield owner,tmp_path,config
     reset_hermes_home_override(token)
 
@@ -93,6 +94,7 @@ def test_expired_diagnostic_authorization_requests_sign_in_without_sending(nativ
         'origin':'http://127.0.0.1:8927','capability':'expired-secret','expires_at':'2000-01-01T00:00:00+00:00'}})
     calls=[]
     monkeypatch.setattr(owner,'_request',lambda *args,**kwargs:calls.append(args))
+    monkeypatch.setattr(owner.device,'credential',lambda *args,**kwargs:(_ for _ in ()).throw(owner.device.CloudDeviceError(401)))
     assert owner.status()['diagnostic_signed_in'] is False
     with pytest.raises(owner.device.CloudDeviceError) as error:
         owner._diagnostic_identity()
@@ -100,7 +102,7 @@ def test_expired_diagnostic_authorization_requests_sign_in_without_sending(nativ
     assert calls==[]
 
 
-def test_definite_unauthorized_reply_clears_only_diagnostic_authorization(native,monkeypatch):
+def test_definite_unauthorized_reply_does_not_mutate_legacy_feedback_state(native,monkeypatch):
     owner,home,config=native
     owner._write({'enabled':True,'queue':[],'dropped':0,'capability':'reporting-secret','diagnostic_authorization':{
         'origin':'http://127.0.0.1:8927','capability':'revoked-secret','expires_at':'2099-01-01T00:00:00+00:00'}})
@@ -109,7 +111,7 @@ def test_definite_unauthorized_reply_clears_only_diagnostic_authorization(native
     payload=owner.preview({'app_version':'0.0.39.0','note':'Keep this draft'})['payload']
     with pytest.raises(owner.device.CloudDeviceError):owner.submit(payload)
     state=owner._read()
-    assert not state.get('diagnostic_authorization')
+    assert state.get('diagnostic_authorization')
     assert state['enabled'] and state['capability']=='reporting-secret'
     assert (home/'config.yaml').read_text()==config
 
@@ -185,7 +187,7 @@ def test_default_diagnostic_preview_drops_unstructured_context_and_sends_sanitiz
     })
     payload = preview['payload']
     requests = []
-    monkeypatch.setattr(owner, '_diagnostic_identity', lambda: (owner.device.DEFAULT_CLOUD_ORIGIN, 'test-capability'))
+    monkeypatch.setattr(owner, '_cloud_identity', lambda: (owner.device.DEFAULT_CLOUD_ORIGIN, 'test-capability'))
 
     def wire(origin, secret, method, path, body=None):
         if method == 'GET':
@@ -196,8 +198,8 @@ def test_default_diagnostic_preview_drops_unstructured_context_and_sends_sanitiz
     monkeypatch.setattr(owner, '_request', wire)
     owner.submit(payload)
     assert requests == [(owner.device.DEFAULT_CLOUD_ORIGIN, payload)]
-    assert payload['error_code'] == 'stream_drop'
-    assert 'qwen3.5-plus' in payload['sections']['runtime']
+    assert payload['error_code'] == 'desktop_failed_turn'
+    assert 'qwen3.5-plus' not in payload['sections']['runtime']
     assert set(payload['sections']) == {'app', 'runtime'}
     assert '-canary' not in str(requests)
 

@@ -18,6 +18,7 @@ import { confirm } from '@/store/confirm'
 import { $defaultProfileRoute, refreshDefaultProfile } from '@/store/default-profile'
 import { type DiagnosticContext, openSemantierDiagnostics } from '@/store/send-diagnostics'
 import { $desktopVersion, $updateStatus } from '@/store/updates'
+import { startManualProviderOAuth } from '@/store/onboarding'
 
 interface Preview {
   payload: { submission_key: string; note: string; sections: Record<string, string>; app_version: string }
@@ -609,21 +610,10 @@ export function SemantierFeedbackHost() {
                 : copy.preparingPreview}
             </pre>
             <p>{copy.excludesConversationsDocumentsArbitraryFilesAndCrash}</p>
-            <Button
-              disabled={authorization.pending}
-              onClick={() => void authorization.begin('diagnostic')}
+            {!authorization.state?.diagnostic_signed_in && <Button
+              onClick={() => startManualProviderOAuth('semantier-cloud', { connectionId: null, profile })}
               variant="secondary"
-            >
-              {authorization.state?.diagnostic_signed_in ? copy.renewDiagnosticAuthorization : copy.signInToSend}
-            </Button>
-            {authorization.pending && (
-              <p role="status">
-                {copy.waitingForBrowserAuthorizationYourPreviewStays}{' '}
-                <Button onClick={() => void authorization.cancel()} variant="secondary">
-                  {copy.cancel}
-                </Button>
-              </p>
-            )}
+            >{copy.signInToSend}</Button>}
             {authorization.error && <p role="alert">{copy.authorizationNotConfirmedRetryOrCancel}</p>}
           </div>
         )}

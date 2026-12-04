@@ -1,8 +1,4 @@
-"""Profile-bound Semantier feedback custody. Independent of usage-statistics sharing.
-
-A dedicated possession-bound feedback authorization authenticates submission.
-The reporting capability remains DPAPI-protected and is never returned locally.
-"""
+"""Profile-bound Semantier feedback custody. Independent of usage-statistics sharing."""
 from datetime import datetime,timedelta,timezone, UTC
 import json
 from importlib.metadata import PackageNotFoundError, version
@@ -74,7 +70,7 @@ def status():
     with device._locked():
         state=_read()
         try:
-            _diagnostic_identity(state)
+            _cloud_identity()
             signed_in=True
         except device.CloudDeviceError:
             signed_in=False
@@ -156,6 +152,16 @@ def _diagnostic_identity(state=None):
     return _diagnostic_origin(item['origin']),item['capability']
 
 
+def _cloud_identity():
+    """Reuse the active profile's installed Cloud device credential."""
+    cfg=device._config()
+    entry=(cfg.get('providers') or {}).get('semantier-cloud') or {}
+    ref,base=entry.get('credential_ref'),entry.get('base_url')
+    if not isinstance(ref,str) or not isinstance(base,str):raise device.CloudDeviceError(401)
+    origin=_diagnostic_origin(device._origin(base))
+    return origin,device.credential(ref,base_url=base)
+
+
 def _revoke(state):
     if not state.get('revocation_pending'):return
     try:_request(state['origin'],state['capability'],'DELETE','/installations/'+state['installation_ref']+'/reporting')
@@ -214,48 +220,35 @@ def flush():
         return status()
 
 
-def _technical_identifier(value):
-    # Keep selectors and codes. Never copy a URL, path, message, or stack trace.
-    return value if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,127}', value) and not (
-        '://' in value or re.match(r'^[A-Za-z]:/', value) or value.startswith(('/home/', '/Users/'))
-    ) else None
-
-
 def preview(body):
-    from hermes_cli.version_info import get_version_info
-
-    note, redactions = contracts.sanitize(str(body.get('note', ''))[:4000])
+    # Free text is local-only. It is never interpreted as safe upload content.
+    redactions = 1 if body.get('note') else 0
     supplied = body.get('technical_context') or {}
     if not isinstance(supplied, dict):
         raise ValueError('Invalid technical context')
-    technical = {
-        key: safe for key in ('source', 'code', 'layer', 'provider', 'model')
-        if (safe := _technical_identifier(supplied.get(key))) is not None
-    }
-    if 'code' in technical and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}', technical['code']):
-        technical.pop('code')
+    technical = {}
+    if supplied.get('source') in {'failed_turn','error_boundary'}:
+        technical['component']=supplied['source']
     try:
-        technical['runtime_version'] = version('semantier')
+        runtime_version=version('semantier')
+        if re.fullmatch(r'\d+(?:\.\d+){2,3}(?:[-+][A-Za-z0-9.-]+)?',runtime_version):
+            technical['runtime_version'] = runtime_version
     except PackageNotFoundError:
         pass
     # The default includes only selected version/OS facts and structured error
     # events. The optional update section excludes arbitrary log text.
     sections = {
         'app': json.dumps({
-            'os': platform.system(),
-            'os_release': platform.release(),
-            'architecture': platform.machine(),
+            'os': 'Windows',
+            'architecture': platform.machine().lower() if platform.machine().lower() in {'amd64','x86_64','arm64','aarch64'} else 'other',
         }),
-        'runtime': json.dumps({'gateway_version': get_version_info().display_version, **technical}),
+        'runtime': json.dumps(technical),
     }
     if body.get('include_update'):
         update = body.get('update_context') or {}
         if not isinstance(update, dict):
             raise ValueError('Invalid update context')
-        update_details = {
-            key: safe for key in ('code', 'mechanism', 'channel')
-            if (safe := _technical_identifier(update.get(key))) is not None
-        }
+        update_details = {}
         allowed_events = ('gateway_ready', 'secondary_window', 'bootstrap_started', 'bootstrap_completed')
         events = update.get('events', [])
         if isinstance(events, list):
@@ -269,10 +262,10 @@ def preview(body):
         'submission_key': body.get('submission_key') or uuid4().hex,
         'app_version': body['app_version'],
         'platform': 'win32',
-        'release_id': body.get('release_id'),
-        'update_id': body.get('update_id'),
-        'error_code': technical.get('code'),
-        'note': note,
+        'release_id': None,
+        'update_id': None,
+        'error_code': 'desktop_'+technical['component'] if 'component' in technical else None,
+        'note': '',
         'sections': sections,
     }).model_dump()
     size = len(contracts.canonical(payload))
@@ -287,21 +280,16 @@ def preview(body):
 def submit(body):
     data=contracts.Diagnostic.model_validate(body).model_dump()
     with device._locked():
-        origin,secret=_diagnostic_identity()
-        try:
-            # A lost POST response can be recovered without another submission.
-            try:return _request(origin,secret,'GET','/diagnostics/receipts?submission_key='+data['submission_key'])
-            except device.CloudDeviceError as error:
-                if error.status!=404:raise
-            return _request(origin,secret,'POST','/diagnostics',data)
+        origin,secret=_cloud_identity()
+        # A lost POST response can be recovered without another submission.
+        try:return _request(origin,secret,'GET','/diagnostics/receipts?submission_key='+data['submission_key'])
         except device.CloudDeviceError as error:
-            if error.status==401:
-                state=_read();state.pop('diagnostic_authorization',None);_write(state)
-            raise
+            if error.status!=404:raise
+        return _request(origin,secret,'POST','/diagnostics',data)
 
 
 def erase(diagnostic_id):
     if not isinstance(diagnostic_id,str) or not diagnostic_id.isascii() or not diagnostic_id.isalnum():raise ValueError('Invalid diagnostic ID')
     with device._locked():
-        origin,secret=_diagnostic_identity()
+        origin,secret=_cloud_identity()
         return _request(origin,secret,'DELETE','/diagnostics/'+diagnostic_id+'/payload')

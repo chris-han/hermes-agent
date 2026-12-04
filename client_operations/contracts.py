@@ -123,10 +123,38 @@ class Diagnostic(Strict):
             raise ValueError('invalid diagnostic identifier')
         return value
 
+    @model_validator(mode='after')
+    def safe_relations_and_code(self):
+        if self.release_id is not None or self.update_id is not None:raise ValueError('diagnostic relations are not admissible payload data')
+        if self.error_code not in {None,'desktop_failed_turn','desktop_error_boundary'}:raise ValueError('unsupported diagnostic error code')
+        return self
+
+    @field_validator('note')
+    @classmethod
+    def no_free_text(cls,value):
+        if value:raise ValueError('free text is not admissible diagnostic data')
+        return value
+
     @field_validator('sections')
     @classmethod
     def allowed(cls,value):
         if not set(value)<={'app','runtime','update'}:raise ValueError('unsupported diagnostic section')
+        schemas={
+            'app':({'os','architecture'},{'os':{'Windows'},'architecture':{'amd64','x86_64','arm64','aarch64','other'}}),
+            'runtime':({'gateway_version','runtime_version','component'}, {'component':{'failed_turn','error_boundary'}}),
+            'update':({'events'},{}),
+        }
+        for section,encoded in value.items():
+            try:data=json.loads(encoded)
+            except (TypeError,ValueError):raise ValueError('diagnostic section must be structured') from None
+            keys,enums=schemas[section]
+            if not isinstance(data,dict) or not set(data)<=keys:raise ValueError('unsupported diagnostic field')
+            for key,allowed in enums.items():
+                if key in data and data[key] not in allowed:raise ValueError('unsupported diagnostic value')
+            if section=='runtime':
+                for key in {'gateway_version','runtime_version'} & set(data):
+                    if not isinstance(data[key],str) or not re.fullmatch(r'\d+(?:\.\d+){2,3}(?:[-+][A-Za-z0-9.-]+)?',data[key]):raise ValueError('invalid public version')
+            if section=='update' and (not isinstance(data.get('events',[]),list) or any(event not in {'gateway_ready','secondary_window','bootstrap_started','bootstrap_completed'} for event in data.get('events',[]))):raise ValueError('unsupported diagnostic event')
         return value
 
 
@@ -137,6 +165,12 @@ class Classification(Strict):
     status: Literal['new','triaged','resolved']
     fix_release_id: Identifier | None = None
     operator_note: Annotated[str,Field(max_length=4000)] = ''
+
+    @field_validator('operator_note')
+    @classmethod
+    def no_operator_free_text(cls,value):
+        if value:raise ValueError('operator free text is not admissible diagnostic data')
+        return value
 
 
 # Deliberately removes whole sensitive lines/content sections rather than trying

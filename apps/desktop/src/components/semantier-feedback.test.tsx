@@ -5,6 +5,9 @@ import { I18nProvider } from '@/i18n'
 
 import { openSemantierDiagnostics, SemantierFeedbackHost, SemantierFeedbackSettings } from './semantier-feedback'
 
+const { cloudSignIn } = vi.hoisted(() => ({ cloudSignIn: vi.fn() }))
+vi.mock('@/store/onboarding', () => ({ startManualProviderOAuth: cloudSignIn }))
+
 vi.mock('@/store/default-profile', async () => {
   const { atom } = await import('nanostores')
   const route = { profile: 'semantier-local', connectionId: 'local' }
@@ -170,6 +173,8 @@ it('allows copying a sanitized preview while signed out and closes without uploa
   await act(async () => openSemantierDiagnostics({ source: 'error_boundary', code: 'renderer_error' }))
   expect(await screen.findByRole('dialog', { name: 'Send diagnostics to Semantier' })).toBeTruthy()
   expect((screen.getByRole('button', { name: 'Send diagnostic report' }) as HTMLButtonElement).disabled).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in to send' }))
+  expect(cloudSignIn).toHaveBeenCalledWith('semantier-cloud', { connectionId: null, profile: 'semantier-local' })
   fireEvent.click(await screen.findByRole('button', { name: 'Copy sanitized diagnostics' }))
   expect(writeText).toHaveBeenCalledOnce()
   fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0])
