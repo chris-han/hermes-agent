@@ -13,12 +13,13 @@ from persistence import AwaitableStore, PersistenceCapabilities, ProfileScope
 from persistence.authority.admissions import (
     ANY_HEAD, AdmissionRecord, AdmissionResult, ClaimedAdmission, raise_gate,
 )
+from persistence.authority.vocabulary import admission_fingerprint
 from persistence.conversation.sessions import NewSession, SessionLineageKind, SessionRecord
 
 from .migration import PostgreSQLScope
 
 
-def _fingerprint(session_id: str, payload: Mapping[str, Any], intent: str) -> str:
+def _prototype_fingerprint(session_id: str, payload: Mapping[str, Any], intent: str) -> str:
     encoded = json.dumps(
         {"canonical_target": session_id, "payload": payload, "intent": intent},
         sort_keys=True, separators=(",", ":"), ensure_ascii=False,
@@ -32,7 +33,7 @@ def _admission(row, *, claimed: bool = False):
     kwargs = dict(
         seq=values["seq"], admission_id=values["admission_id"], request_id=values["request_id"],
         principal_id=values["principal_id"], target_session_id=values["target_session_id"],
-        payload=values["payload_json"], intent=values["intent"], status=values["status"],
+        payload=json.loads(values["payload_json"]) if isinstance(values["payload_json"], str) else values["payload_json"], intent=values["intent"], status=values["status"],
         outcome=values["outcome"], owner_epoch=values["owner_epoch"], generation=values["generation"],
     )
     if claimed:
@@ -94,15 +95,15 @@ class _Runtime:
             raise ValueError("instance_id must be non-empty")
         with self.store._write() as connection:
             row = connection.execute(
-                "INSERT INTO runtime_authority(singleton,epoch,instance_id) VALUES(1,1,%s) "
-                "ON CONFLICT(singleton) DO UPDATE SET epoch=runtime_authority.epoch+1,instance_id=excluded.instance_id,updated_at=now() "
+                "INSERT INTO runtime_epoch(singleton,epoch,instance_id) VALUES(1,1,%s) "
+                "ON CONFLICT(singleton) DO UPDATE SET epoch=runtime_epoch.epoch+1,instance_id=excluded.instance_id "
                 "RETURNING epoch", (instance_id,),
             ).fetchone()
         return int(row["epoch"])
 
     def current_epoch(self):
         with self.store._read() as connection:
-            row = connection.execute("SELECT epoch FROM runtime_authority WHERE singleton=1").fetchone()
+            row = connection.execute("SELECT epoch FROM runtime_epoch WHERE singleton=1").fetchone()
         return int(row["epoch"]) if row else None
 
 
@@ -111,7 +112,7 @@ class _Admissions:
 
     @staticmethod
     def _epoch(connection, epoch):
-        row = connection.execute("SELECT epoch FROM runtime_authority WHERE singleton=1").fetchone()
+        row = connection.execute("SELECT epoch FROM runtime_epoch WHERE singleton=1").fetchone()
         if row is None or int(row["epoch"]) != epoch:
             from persistence import FenceStale, StaleFenceKind
             raise FenceStale(StaleFenceKind.STALE_EPOCH, "runtime_epoch", "singleton")
@@ -120,7 +121,7 @@ class _Admissions:
               replaces=None, supersedes=None, api_target=None, rewrite=None, hosted=None, fold=None):
         if any(value is not None for value in (replaces, supersedes, api_target, rewrite, hosted, fold)):
             raise NotImplementedError("typed admission extras are not in the selected core slice")
-        digest = _fingerprint(session_id, payload, intent)
+        digest = admission_fingerprint(canonical_target=session_id, payload={"input": payload, "intent": intent})
         with self.store._write() as connection:
             self._epoch(connection, epoch)
             existing = connection.execute(
@@ -128,7 +129,7 @@ class _Admissions:
                 (principal_id, session_id, request_id),
             ).fetchone()
             if existing:
-                if existing["payload_digest"] != digest:
+                if existing["payload_digest"] not in (digest, _prototype_fingerprint(session_id, payload, intent)):
                     from persistence import Conflict
                     raise Conflict("admission", request_id)
                 return _admission(existing), False
@@ -137,9 +138,9 @@ class _Admissions:
                 raise NotFound("session", session_id)
             raise_gate(gate)
             row = connection.execute(
-                "INSERT INTO session_admissions(admission_id,request_id,principal_id,target_session_id,payload_json,payload_digest,intent,status,owner_epoch) "
-                "VALUES(%s,%s,%s,%s,%s::jsonb,%s,%s,'queued',%s) RETURNING *",
-                (uuid.uuid4().hex, request_id, principal_id, session_id,
+                "INSERT INTO session_admissions(admission_id,request_id,principal_id,target_session_id,lineage_json,payload_json,payload_digest,intent,status,owner_epoch) "
+                "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'queued',%s) RETURNING *",
+                (uuid.uuid4().hex, request_id, principal_id, session_id, json.dumps([session_id]),
                  json.dumps(payload, separators=(",", ":"), ensure_ascii=False), digest, intent, epoch),
             ).fetchone()
         return _admission(row), True
@@ -316,7 +317,7 @@ class PostgreSQLStore:
             if binding is None or tuple(binding.values()) != (*self.governed_scope.identity, 1):
                 raise ValueError("provisioned governed PostgreSQL scope required")
             if fence is not None:
-                epoch_row = connection.execute("SELECT epoch FROM runtime_authority WHERE singleton=1").fetchone()
+                epoch_row = connection.execute("SELECT epoch FROM runtime_epoch WHERE singleton=1").fetchone()
                 generation_row = None
                 if not fence.owner_only:
                     generation_row = connection.execute(

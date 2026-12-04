@@ -263,3 +263,58 @@ def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles,
                 sql.Identifier(scopes[first_pin][0].schema, "sessions"),
             ), ("private",))
         conn.rollback()
+
+
+def test_incumbent_admission_digest_replays(tmp_path, pg_roles, monkeypatch):
+    import ast
+    import os
+    import subprocess
+
+    import psycopg
+    from psycopg import sql
+    from persistence import Conflict, ProfileScope
+    from persistence.authority.vocabulary import admission_fingerprint
+    from persistence.conversation.sessions import NewSession
+    from persistence.postgresql import PostgreSQLBackend
+    from persistence.postgresql.migration import PostgreSQLScope, provision_scope
+
+    migration_dsn, dsn, app_role = pg_roles
+    governed = PostgreSQLScope("tenant", "workspace", "incumbent-retry")
+    donor_repo = os.environ.get("HERMES_PG_INCUMBENT_REPO")
+    if donor_repo:
+        source = subprocess.check_output([
+            "git", "-C", donor_repo, "show",
+            "9dd0c5fcbc5e6847ea6f40a705cf45963ce8f48d:hermes_state_postgresql_schema.py",
+        ], text=True)
+        ddl, = (ast.literal_eval(node.value) for node in ast.parse(source).body
+                if isinstance(node, ast.Assign)
+                and any(isinstance(target, ast.Name) and target.id == "SCHEMA_SQL" for target in node.targets))
+        with psycopg.connect(migration_dsn) as conn:
+            conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(governed.schema)))
+            conn.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(sql.Identifier(governed.schema)))
+            conn.execute(ddl)
+            conn.execute("INSERT INTO runtime_epoch (singleton,epoch,instance_id) VALUES (1,7,'incumbent')")
+    provision_scope(migration_dsn, governed, app_role=app_role)
+    with monkeypatch.context() as env:
+        env.setenv("HERMES_DATABASE_URL", dsn)
+        backend = PostgreSQLBackend({}, scope_resolver=lambda _: governed)
+        store = backend.open(ProfileScope(tmp_path, "profile"))
+        epoch = store.runtime.begin_epoch(instance_id="fixture")
+        if donor_repo:
+            assert epoch == 8
+        store.sessions.create(NewSession(session_id="session", source="kanban"))
+        payload = {"text": "incumbent request"}
+        digest = admission_fingerprint(canonical_target="session", payload={"input": payload, "intent": "queue"})
+        with psycopg.connect(migration_dsn) as conn:
+            conn.execute(sql.SQL(
+                "INSERT INTO {} (admission_id,request_id,principal_id,target_session_id,lineage_json,"
+                "payload_json,payload_digest,intent,status,owner_epoch) "
+                "VALUES ('admission','request','owner','session',%s,%s,%s,'queue','queued',%s)"
+            ).format(sql.Identifier(governed.schema, "session_admissions")),
+                ('["session"]', json.dumps(payload), digest, epoch))
+        args = dict(epoch=epoch, principal_id="owner", session_id="session", request_id="request")
+        row, created = store.admissions.admit(**args, payload=payload)
+        assert not created and row.admission_id == "admission" and row.payload == payload
+        with pytest.raises(Conflict):
+            store.admissions.admit(**args, payload={"text": "changed"})
+        backend.close()
