@@ -481,11 +481,13 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
 
   const destinations = items.flatMap(item => item.route ? [{ value: item.route, label: t.sidebar.nav[item.id] ?? item.label, id: item.id }] : [])
 
+  const navigationCopy = semantierWorkspaceCopy(locale)
+
   const groups = [
-    { label: 'Work', ids: ['cron', 'artifacts', 'kanban'] },
-    { label: 'Capabilities', ids: ['capabilities', 'webhooks'] },
-    { label: 'Settings', ids: ['messaging', 'profiles'] },
-    { label: 'More', ids: destinations.map(item => item.id).filter(id => !['cron', 'artifacts', 'kanban', 'capabilities', 'webhooks', 'messaging', 'profiles'].includes(id)) }
+    { label: navigationCopy.navigationWork, ids: ['cron', 'artifacts', 'kanban'] },
+    { label: navigationCopy.navigationCapabilities, ids: ['capabilities', 'webhooks'] },
+    { label: navigationCopy.navigationSettings, ids: ['messaging', 'profiles'] },
+    { label: navigationCopy.navigationMore, ids: destinations.map(item => item.id).filter(id => !['cron', 'artifacts', 'kanban', 'capabilities', 'webhooks', 'messaging', 'profiles'].includes(id)) }
   ].map(group => ({ ...group, items: destinations.filter(item => group.ids.includes(item.id)) })).filter(group => group.items.length)
 
   const navigateTo = (next: string) => {
