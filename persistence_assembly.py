@@ -43,7 +43,7 @@ __all__ = [
     "transcript_write_patience_s",
 ]
 
-_KNOWN_PROVIDERS = ("sqlite",)
+_KNOWN_PROVIDERS = ("sqlite", "postgresql")
 
 
 def transcript_write_patience_s() -> float:
@@ -193,6 +193,11 @@ def _assemble(provider: str, stores: Mapping[str, Path], *, read_only: bool = Fa
         from persistence.sqlite import SQLiteBackend
 
         return SQLiteBackend(stores, read_only=read_only, read_patience_s=read_patience_s, check_drift=check_drift)
+    if provider == "postgresql":
+        from persistence.postgresql import PostgreSQLBackend
+
+        return PostgreSQLBackend(stores, read_only=read_only, read_patience_s=read_patience_s,
+                                 check_drift=check_drift)
     raise ValueError(f"unknown persistence provider {provider!r}")
 
 

@@ -1,0 +1,77 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True, slots=True)
+class PostgreSQLScope:
+    tenant_id: str
+    workspace_id: str
+    source_store_id: str
+
+    def __post_init__(self) -> None:
+        if any(not isinstance(value, str) or not value.strip() for value in self.identity):
+            raise ValueError("explicit governed PostgreSQL scope required")
+
+    @property
+    def identity(self) -> tuple[str, str, str]:
+        return self.tenant_id, self.workspace_id, self.source_store_id
+
+    @property
+    def schema(self) -> str:
+        digest = hashlib.sha256(json.dumps(self.identity, separators=(",", ":")).encode()).hexdigest()
+        return "hermes_" + digest[:40]
+
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS scope_binding (
+    singleton integer PRIMARY KEY CHECK (singleton = 1),
+    tenant_id text NOT NULL, workspace_id text NOT NULL, source_store_id text NOT NULL,
+    native_schema_version integer NOT NULL CHECK (native_schema_version = 1)
+);
+CREATE TABLE IF NOT EXISTS runtime_authority (
+    singleton integer PRIMARY KEY CHECK (singleton = 1),
+    epoch bigint NOT NULL, instance_id text NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    id text PRIMARY KEY, source text NOT NULL, profile_name text,
+    runtime_revision bigint NOT NULL DEFAULT 0, runtime_generation bigint NOT NULL DEFAULT 0,
+    started_at double precision NOT NULL, ended_at double precision, end_reason text
+);
+CREATE TABLE IF NOT EXISTS session_admissions (
+    seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    admission_id text NOT NULL UNIQUE, request_id text NOT NULL, principal_id text NOT NULL,
+    target_session_id text NOT NULL REFERENCES sessions(id), payload_json jsonb NOT NULL,
+    payload_digest text NOT NULL, intent text NOT NULL CHECK (intent IN ('queue','steer','redirect')),
+    status text NOT NULL CHECK (status IN ('queued','started','unknown','terminal')),
+    outcome text, owner_epoch bigint, generation bigint, queued_owner_epoch bigint,
+    transcript_mark bigint NOT NULL DEFAULT 0, result_json jsonb,
+    UNIQUE (principal_id, target_session_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS session_admissions_fifo
+    ON session_admissions(target_session_id, seq);
+"""
+
+
+def provision_scope(dsn: str, scope: PostgreSQLScope) -> None:
+    """Migration-owner operation for an isolated already-authorized scope."""
+    import psycopg
+    from psycopg import sql
+
+    if not re.fullmatch(r"hermes_[0-9a-f]{40}", scope.schema):
+        raise ValueError("invalid governed PostgreSQL schema")
+    with psycopg.connect(dsn) as connection:
+        connection.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(scope.schema)))
+        connection.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(sql.Identifier(scope.schema)))
+        connection.execute(SCHEMA_SQL)
+        connection.execute(
+            "INSERT INTO scope_binding VALUES (1,%s,%s,%s,1) ON CONFLICT (singleton) DO NOTHING", scope.identity,
+        )
+        row = connection.execute(
+            "SELECT tenant_id,workspace_id,source_store_id,native_schema_version FROM scope_binding"
+        ).fetchone()
+        if tuple(row) != (*scope.identity, 1):
+            raise ValueError("governed PostgreSQL scope binding conflict")
