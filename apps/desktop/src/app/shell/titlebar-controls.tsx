@@ -44,7 +44,7 @@ import { $titlebarAppActionsSide, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-
 import { useTheme } from '@/themes'
 
 import { ASIMOV_TITLEBAR_CSS_HEIGHT } from '../../../electron/window-controls'
-import { appViewForPath, hidesFixedTitlebarClusters, isOverlayView, navigateToWorkspacePage, NEW_CHAT_ROUTE, routePathname, SETTINGS_ROUTE } from '../routes'
+import { appViewForPath, ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, CRON_ROUTE, hidesFixedTitlebarClusters, isOverlayView, MESSAGING_ROUTE, navigateToWorkspacePage, NEW_CHAT_ROUTE, PROFILES_ROUTE, routePathname, SETTINGS_ROUTE, WEBHOOKS_ROUTE } from '../routes'
 
 import { AsimovProjectSelector } from './asimov-project-selector'
 import {
@@ -482,13 +482,17 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const destinations = items.flatMap(item => item.route ? [{ value: item.route, label: t.sidebar.nav[item.id] ?? item.label, id: item.id }] : [])
 
   const navigationCopy = semantierWorkspaceCopy(locale)
+  const pathOf = (item: (typeof destinations)[number]) => routePathname(item.value)
+  const workPaths = new Set([CRON_ROUTE, ARTIFACTS_ROUTE, '/kanban'])
+  const capabilityPaths = new Set([CAPABILITIES_ROUTE, WEBHOOKS_ROUTE])
+  const settingsPaths = new Set([MESSAGING_ROUTE, PROFILES_ROUTE])
 
   const groups = [
-    { label: navigationCopy.navigationWork, ids: ['cron', 'artifacts', 'kanban'] },
-    { label: navigationCopy.navigationCapabilities, ids: ['capabilities', 'webhooks'] },
-    { label: navigationCopy.navigationSettings, ids: ['messaging', 'profiles'] },
-    { label: navigationCopy.navigationMore, ids: destinations.map(item => item.id).filter(id => !['cron', 'artifacts', 'kanban', 'capabilities', 'webhooks', 'messaging', 'profiles'].includes(id)) }
-  ].map(group => ({ ...group, items: destinations.filter(item => group.ids.includes(item.id)) })).filter(group => group.items.length)
+    { label: navigationCopy.navigationWork, accepts: (item: (typeof destinations)[number]) => workPaths.has(pathOf(item)) },
+    { label: navigationCopy.navigationCapabilities, accepts: (item: (typeof destinations)[number]) => capabilityPaths.has(pathOf(item)) },
+    { label: navigationCopy.navigationSettings, accepts: (item: (typeof destinations)[number]) => settingsPaths.has(pathOf(item)) },
+    { label: navigationCopy.navigationMore, accepts: (item: (typeof destinations)[number]) => !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && !settingsPaths.has(pathOf(item)) }
+  ].map(group => ({ label: group.label, items: destinations.filter(group.accepts) })).filter(group => group.items.length)
 
   const navigateTo = (next: string) => {
     if (chat) {
