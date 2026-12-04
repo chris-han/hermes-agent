@@ -473,7 +473,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
 }
 
 function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string } }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const { pathname, search } = useLocation()
   const navigate = useNavigate()
   const items = useSidebarNavigation(useStore($interfaceMode))
