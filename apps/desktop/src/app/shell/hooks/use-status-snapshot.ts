@@ -23,7 +23,8 @@ type GatewayRequester = <T = unknown>(method: string, params?: Record<string, un
 export function useStatusSnapshot(
   gatewayState: string | undefined,
   requestGateway: GatewayRequester,
-  gatewayScope: string = ''
+  gatewayScope: string = '',
+  requestedProvider?: string
 ): { inferenceStatus: RuntimeReadinessResult | null; statusSnapshot: StatusResponse | null } {
   const { t }: I18nContextValue = useI18n()
   const warningMessage: string = t.notifications.sharedProfileWarning
@@ -105,7 +106,7 @@ export function useStatusSnapshot(
       // reply that lands after a source/profile switch must not repaint the
       // shared atom the new run already answered.
       const [inferenceResult] = await Promise.allSettled([
-        evaluateRuntimeReadiness(requestGateway, { shouldContinue: () => !cancelled }),
+        evaluateRuntimeReadiness(requestGateway, { requestedProvider, shouldContinue: () => !cancelled }),
         refreshFreeTierStatus(requestGateway, () => !cancelled)
       ])
 
@@ -235,7 +236,7 @@ export function useStatusSnapshot(
         window.clearTimeout(timer)
       }
     }
-  }, [gatewayScope, gatewayState, requestGateway, warningMessage])
+  }, [gatewayScope, gatewayState, requestGateway, requestedProvider, warningMessage])
 
   return { inferenceStatus, statusSnapshot }
 }

@@ -319,6 +319,20 @@ describe('useStatusSnapshot', () => {
     expect(result.current.inferenceStatus).toMatchObject({ ready: true, source: 'runtime_check' })
   })
 
+  it('checks readiness for the restored connection-scoped provider', async () => {
+    const requestGateway = vi.fn(async (method: string) =>
+      (method === 'setup.runtime_check'
+        ? { ok: true, provider: 'custom', source: 'custom' }
+        : { provider_configured: true }) as never
+    ) as unknown as GatewayRequester
+
+    renderHook(() => useStatusSnapshot('open', requestGateway, 'local\0default', 'custom'))
+    await flushAsync()
+
+    expect(requestGateway).toHaveBeenCalledWith('setup.runtime_check', { provider: 'custom' })
+    expect(requestGateway).not.toHaveBeenCalledWith('billing.state', expect.anything())
+  })
+
   it('waits for a slow refresh to settle before scheduling another one', async () => {
     const setup = deferred<unknown>()
     const runtime = deferred<unknown>()
