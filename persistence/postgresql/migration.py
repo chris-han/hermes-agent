@@ -80,6 +80,11 @@ CREATE INDEX IF NOT EXISTS session_admissions_fifo
 """
 
 
+def provider_owned_tables() -> tuple[str, ...]:
+    """Tables this schema slice provisions and is allowed to access."""
+    return tuple(re.findall(r"CREATE TABLE IF NOT EXISTS ([a-z_]+)", SCHEMA_SQL))
+
+
 def provision_scope(dsn: str, scope: PostgreSQLScope, *, app_role: str | None = None) -> None:
     """Migration-owner operation for an isolated already-authorized scope."""
     import psycopg

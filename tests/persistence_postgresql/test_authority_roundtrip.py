@@ -196,7 +196,10 @@ def test_turn_fence_is_checked_inside_real_postgresql_write(monkeypatch, tmp_pat
 
 
 
-def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles, second_pg_login):
+def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles, second_pg_login, monkeypatch):
+    import os
+    import runpy
+    from pathlib import Path
     import psycopg
     from contextlib import contextmanager
     from psycopg import sql
@@ -208,12 +211,22 @@ def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles,
 
     migration_dsn, dsn, app_role = pg_roles
     actor = Principal("fixture-owner")
-    first_pin, second_pin = (StorePin(tenant, "agent") for tenant in ("first", "second"))
+    first_pin, second_pin = (StorePin("personal-" + user, "agent") for user in ("first", "second"))
     scopes = {}
     for pin, (login, role) in zip((first_pin, second_pin), ((dsn, app_role), second_pg_login), strict=True):
-        scope = PostgreSQLScope(pin.tenant, "workspace", "fixture-store")
+        scope = PostgreSQLScope(pin.tenant, "workspace", "workspace-native-workspace")
         provision_scope(migration_dsn, scope, app_role=role)
         scopes[pin] = (scope, login)
+    host_dir = os.environ.get("HERMES_PG_SEMANTIER_AGENTS")
+    host_factory = None
+    if host_dir:
+        import agents
+
+        monkeypatch.setattr(agents, "__path__", [host_dir, *agents.__path__])
+        host_factory = runpy.run_path(str(Path(host_dir) / "sessiondb_dev_selector.py"))[
+            "workspace_persistence_resolver"
+        ]
+
     @contextmanager
     def resolve(pin):
         selection = scopes.get(pin)
@@ -227,7 +240,33 @@ def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles,
                 if identity["role"] != expected_role:
                     raise ScopePinRefused("unexpected fixture PostgreSQL role")
 
-            yield (*selection, verify_principal)
+            if host_factory is None:
+                yield (*selection, verify_principal)
+            else:
+                # Substitute only the authenticated identity-selection boundary.
+                @contextmanager
+                def select(context, *, scope_type):
+                    info = authorization.info
+                    user = pin.tenant.removeprefix("personal-")
+                    home = tmp_path / "workspace"
+                    row = {
+                        "user_id": user, "workspace_id": "workspace", "tenant_id": pin.tenant,
+                        "source_store_id": selection[0].source_store_id,
+                        "schema_name": selection[0].schema, "hermes_home": str(home),
+                        "payload_json": json.dumps({
+                            "user_id": user, "workspace_id": "workspace", "organization_id": "org",
+                            "membership_status": "active",
+                            "organization_memberships": [{"organization_id": "org", "membership_status": "active"}],
+                        }),
+                    }
+                    validate = host_factory.__globals__["_validate_active_workspace_binding"]
+                    scope = validate(row, home=home, organization_id="org", scope_type=scope_type)
+                    yield (selection[1], scope, home, expected_role,
+                           (info.host, info.port, info.dbname), None)
+
+                host_factory.__globals__["_selected_workspace_credential"] = select
+                with host_factory(object(), authorized_pin=pin)(pin) as verified:
+                    yield verified
             # A separate connection sees the write only after the store transaction commits.
             if pin == first_pin and verifying_commit:
                 row = authorization.execute(sql.SQL("SELECT id FROM {} WHERE id='private'").format(
@@ -239,7 +278,7 @@ def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles,
     backend = backend_factory("postgresql")({}, pinned_resolver=resolve)
     first_profile = ProfileScope(tmp_path, "agent", pin=first_pin)
     second_profile = ProfileScope(tmp_path, "agent", pin=second_pin)
-    with push_state(scope=Scope("first", "agent", actor, owner=actor, can_administer=True)):
+    with push_state(scope=Scope(first_pin.tenant, "agent", actor, owner=actor, can_administer=True)):
         first = backend.open(first_profile)
         verifying_commit = True
         first.sessions.create(NewSession(session_id="private", source="kanban"))
@@ -269,7 +308,7 @@ def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles,
             "text": "hosted fixture complete",
         }
         restored_backend.close()
-    with push_state(scope=Scope("second", "agent", actor, owner=actor, can_administer=True)):
+    with push_state(scope=Scope(second_pin.tenant, "agent", actor, owner=actor, can_administer=True)):
         assert backend.open(second_profile).sessions.get("private") is None
         with pytest.raises(ScopePinRefused):
             backend.open(first_profile)
@@ -278,7 +317,7 @@ def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles,
         with pytest.raises(ScopePinRefused):
             first.sessions.create(NewSession(session_id="denied-write", source="kanban"))
         assert backend.open(second_profile).sessions.get("denied-write") is None
-    with push_state(scope=Scope("first", "agent", actor, owner=actor, can_administer=True)):
+    with push_state(scope=Scope(first_pin.tenant, "agent", actor, owner=actor, can_administer=True)):
         assert first.sessions.get("denied-write") is None
         previous = scopes[first_pin]
         scopes[first_pin] = (previous[0], second_pg_login[0])
@@ -291,7 +330,8 @@ def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles,
         assert first.sessions.get("revoked-write") is None
         scopes[first_pin] = (previous[0], migration_dsn)
         wrong_role_store = backend.open(first_profile)
-        with pytest.raises(ScopePinRefused, match="unexpected fixture PostgreSQL role"):
+        failure = PermissionError if host_factory else ScopePinRefused
+        with pytest.raises(failure, match="scoped session principal invalid|unexpected fixture PostgreSQL role"):
             wrong_role_store.sessions.create(NewSession(session_id="wrong-role", source="kanban"))
         scopes[first_pin] = previous
         assert first.sessions.get("wrong-role") is None
@@ -402,4 +442,115 @@ def test_unprovisioned_postgresql_store_creates_no_schema(monkeypatch, tmp_path,
     with psycopg.connect(migration_dsn) as conn:
         assert conn.execute("SELECT to_regnamespace(%s)", (governed.schema,)).fetchone() == (None,)
     assert not (tmp_path / "state.db").exists()
+    backend.close()
+
+
+def test_hosted_registry_revocation_reaches_provider(monkeypatch, tmp_path, pg_fixture, pg_roles):
+    import os
+    import runpy
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import psycopg
+    from psycopg import sql
+    from psycopg.rows import dict_row
+
+    host_dir = os.environ.get("HERMES_PG_SEMANTIER_AGENTS")
+    if not host_dir:
+        pytest.skip("Semantier host source required for registry-backed qualification")
+
+    import agents
+    from agents import auth_db, auth_db_postgres
+    from hermes_scope import Principal, Scope, push_state
+    from persistence import ProfileScope, StorePin
+    from persistence.conversation.sessions import NewSession
+    from persistence.postgresql.migration import PostgreSQLScope, provision_scope
+    from plugins.persistence import backend_factory
+
+    monkeypatch.setattr(agents, "__path__", [host_dir, *agents.__path__])
+    host = runpy.run_path(str(Path(host_dir) / "sessiondb_dev_selector.py"))
+    migration_dsn, app_dsn, app_role = pg_roles
+    identity_dsn = pg_fixture["dsns"]["identity"]
+    identity_role = sql.Identifier(pg_fixture["identity_role"])
+    governed = PostgreSQLScope("personal-owner", "workspace", "workspace-native-workspace")
+    provision_scope(migration_dsn, governed, app_role=app_role)
+    home = tmp_path / "workspace"
+    payload = {
+        "user_id": "owner", "workspace_id": "workspace", "organization_id": "org",
+        "membership_status": "active",
+        "organization_memberships": [{"organization_id": "org", "membership_status": "active"}],
+    }
+    with psycopg.connect(migration_dsn) as conn:
+        conn.execute("""
+            CREATE SCHEMA semantier_identity;
+            CREATE TABLE semantier_identity.users (user_id text PRIMARY KEY, payload_json text);
+            CREATE TABLE semantier_identity.workspace_runtime_bindings (
+                user_id text, workspace_id text, tenant_id text, source_store_id text,
+                schema_name text, hermes_home text
+            );
+            CREATE TABLE semantier_identity.revoked_sessions (token_hash text PRIMARY KEY);
+        """)
+        conn.execute("INSERT INTO semantier_identity.users VALUES (%s,%s)", ("owner", json.dumps(payload)))
+        conn.execute("INSERT INTO semantier_identity.workspace_runtime_bindings VALUES (%s,%s,%s,%s,%s,%s)",
+                     ("owner", "workspace", governed.tenant_id, governed.source_store_id, governed.schema, str(home)))
+        conn.execute(sql.SQL("GRANT USAGE ON SCHEMA semantier_identity TO {}").format(identity_role))
+        conn.execute(sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA semantier_identity TO {}").format(identity_role))
+        conn.execute(sql.SQL("GRANT UPDATE ON semantier_identity.users TO {}").format(identity_role))
+
+    monkeypatch.setattr(auth_db_postgres, "connection", lambda: psycopg.connect(identity_dsn, row_factory=dict_row))
+    monkeypatch.setattr(auth_db, "is_postgresql", lambda: True)
+    monkeypatch.delenv("HERMES_DATABASE_URL", raising=False)
+    monkeypatch.delenv("SEMANTIER_TRUSTED_INFERENCE_SPLIT", raising=False)
+    monkeypatch.setenv("SEMANTIER_ENVIRONMENT", "development")
+    monkeypatch.setenv("SEMANTIER_SESSIONDB_DEV_DSN_FIXTURE", app_dsn)
+    monkeypatch.setenv("SEMANTIER_SESSIONDB_DEV_CREDENTIAL_MAP", json.dumps({
+        governed.schema: {"role": app_role, "dsn_env": "SEMANTIER_SESSIONDB_DEV_DSN_FIXTURE"},
+    }))
+
+    pin = StorePin(governed.tenant_id, "agent")
+    profile = ProfileScope(home, "agent", pin=pin)
+    context = SimpleNamespace(
+        authenticated=True, membership_status="active", user_id="owner",
+        workspace_id="workspace", organization_id="org", hermes_home=home,
+        session_token_hash="a" * 64, session_issued_at=host["session_issue_time"](),
+    )
+    actor = Principal("owner")
+    resolver = host["workspace_persistence_resolver"](context, authorized_pin=pin)
+    backend = backend_factory("postgresql")({}, pinned_resolver=resolver)
+    with push_state(scope=Scope(pin.tenant, pin.agent, actor, owner=actor, can_administer=True)):
+        store = backend.open(profile)
+        store.sessions.create(NewSession(session_id="authorized", source="kanban"))
+        assert store.sessions.get("authorized") is not None
+        epoch = store.runtime.begin_epoch(instance_id="registry-backed")
+        queued, _ = store.admissions.admit(
+            epoch=epoch, principal_id=actor.id, session_id="authorized",
+            request_id="registry-backed", payload={"text": "fixture"},
+        )
+        claim = store.admissions.claim(epoch=epoch, session_id="authorized", head=queued.admission_id)
+        assert claim and claim.admission_id == queued.admission_id
+        worker = store.worker_executions.reserve_for_admission(
+            epoch=epoch, admission_id=claim.admission_id, principal_id=actor.id,
+            profile_id="agent", pid=1234, birth=1.0, secret="fixture-only", owner=None,
+        )
+        finish = dict(epoch=epoch, execution_id=worker.execution_id, session_id=worker.session_id,
+                      generation=worker.generation, sequence=1)
+        store.worker_executions.finish(**finish)
+        store.admissions.settle(
+            epoch=epoch, admission_id=claim.admission_id, generation=claim.generation,
+            outcome="completed", result={"terminal": True},
+        )
+        reopened_backend = backend_factory("postgresql")({}, pinned_resolver=resolver)
+        reopened = reopened_backend.open(profile)
+        reopened.worker_executions.finish(**finish)
+        assert reopened.admissions.settled_result(admission_id=claim.admission_id).result == {"terminal": True}
+        reopened_backend.close()
+        with psycopg.connect(migration_dsn) as conn:
+            auth_db_postgres.lock_session_revocation(conn, context.session_token_hash, shared=False)
+            conn.execute("INSERT INTO semantier_identity.revoked_sessions VALUES (%s)", (context.session_token_hash,))
+        with pytest.raises(PermissionError, match="current authenticated session required"):
+            store.sessions.create(NewSession(session_id="revoked", source="kanban"))
+    with psycopg.connect(app_dsn) as conn:
+        assert conn.execute(sql.SQL("SELECT id FROM {} WHERE id='revoked'").format(
+            sql.Identifier(governed.schema, "sessions"),
+        )).fetchone() is None
     backend.close()
