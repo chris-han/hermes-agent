@@ -6,7 +6,7 @@ The candidate exposes 16 methods across partial sessions, runtime, admissions, a
 
 Eight focused tests passed with disposable PostgreSQL and separate migration and application roles. The worker roundtrip reaches reservation, terminal receipt, admission settlement and replay after reopening the provider. The hosted fixture uses an injected pin resolver and checks that another tenant cannot open or use the first tenant's handle. Two tenant-specific application roles also exercise database privilege isolation: the second login cannot read the first tenant’s schema. Bundled hosted scope resolution still requires qualification.
 
-PR #160383's provider class and auxiliary-store API are not included: the candidate retains the already-merged #157399 registry as the single provider discovery route. That is a narrow compatibility choice, not evidence that a future merge of #160383 is conflict-free. Auxiliary stores and full-provider qualification remain out of scope.
+The PostgreSQL plugin registers the PR #160383 provider class through the single trusted PR #157399 registry. Auxiliary-store routing and full-provider qualification remain outside this slice.
 
 ## Contract coverage and source reuse
 

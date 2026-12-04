@@ -242,9 +242,19 @@ def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles,
             backend.open(first_profile)
         with pytest.raises(ScopePinRefused):
             first.sessions.get("private")
+        with pytest.raises(ScopePinRefused):
+            first.sessions.create(NewSession(session_id="denied-write", source="kanban"))
+        assert backend.open(second_profile).sessions.get("denied-write") is None
+    with push_state(scope=Scope("first", "agent", actor, owner=actor, can_administer=True)):
+        assert first.sessions.get("denied-write") is None
     with psycopg.connect(second_pg_login[0]) as conn:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             conn.execute(sql.SQL("SELECT id FROM {}").format(
                 sql.Identifier(scopes[first_pin][0].schema, "sessions"),
             ))
+        conn.rollback()
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute(sql.SQL("UPDATE {} SET runtime_generation = 99 WHERE id = %s").format(
+                sql.Identifier(scopes[first_pin][0].schema, "sessions"),
+            ), ("private",))
         conn.rollback()
