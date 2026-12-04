@@ -7,3 +7,27 @@ The candidate exposes 16 methods across partial sessions, runtime, admissions, a
 Eight focused tests passed with disposable PostgreSQL and separate migration and application roles. The worker roundtrip reaches reservation, terminal receipt, admission settlement and replay after reopening the provider. The hosted fixture uses an injected pin resolver and checks that another tenant cannot open or use the first tenant's handle. Its shared application role exercises provider routing only. Bundled hosted scope resolution and database privilege isolation still require qualification.
 
 PR #160383's provider class and auxiliary-store API are not included: the candidate retains the already-merged #157399 registry as the single provider discovery route. That is a narrow compatibility choice, not evidence that a future merge of #160383 is conflict-free. Auxiliary stores and full-provider qualification remain out of scope.
+
+## Contract coverage and source reuse
+
+Count public methods on each annotated protocol in `PersistenceStore`, including inherited protocol methods once per attribute. The denominator includes the health protocol (2 methods) alongside the 22 repository attributes. Presence counts below include partial signatures and the no-op owner backfill. They measure code surface, not conformance.
+
+| Provider attributes | Present | Required |
+| --- | ---: | ---: |
+| sessions | 4 | 85 |
+| runtime | 2 | 26 |
+| admissions | 8 | 34 |
+| worker_executions | 2 | 65 |
+| messages / lineage / search / usage / usage_analytics | 0 | 64 / 26 / 5 / 9 / 13 |
+| bindings / coordination / routing | 0 | 23 / 78 / 24 |
+| hosted_rooms / peers / replicas / driver / policy / attachments | 0 | 32 / 20 / 4 / 26 / 4 / 8 |
+| maintenance / state_meta / profile_identity / health | 0 | 23 / 4 / 2 / 2 |
+| Total | 16 | 577 |
+
+The first 14 methods come from the retained PostgreSQL prototype. The two added worker methods are transaction adaptations from maintained fork `9dd0c5fcbc5e6847ea6f40a705cf45963ce8f48d`:
+
+- `gateway/session_worker_reservation.py::reserve_admission_worker` supplies ownership and generation guards, execution identity, and the bootstrap digest. The candidate accepts a process identity already verified by the caller, as specified by the native repository.
+- `hermes_state_runtime.py::apply_worker_receipt` supplies the epoch, assignment, exact replay and sequence checks and the atomic receipt, terminal status and session revision writes. The candidate handles the finish operation for the compute worker it reserves.
+- Maintained `hermes_state_postgresql_schema.py` supplies two table shapes, `worker_executions` and `worker_receipts`. Maintained `hermes_state_backend.py::resolve_postgres_scope` supplies one local profile binding adapter. The transaction adapts incumbent writer serialization and adds the upstream turn fence.
+
+The real PostgreSQL tests invoke 11 of the 16 method entry points, counting the expected refusal cases. The five remaining entry points are `sessions.store_owner`, `sessions.backfill_session_owners`, `runtime.current_epoch`, `admissions.get` and `admissions.list`. The tests do not establish parity across all input variants for the exercised methods.
