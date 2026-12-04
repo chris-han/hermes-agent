@@ -194,7 +194,7 @@ def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles,
     from hermes_scope import Principal, Scope, push_state
     from persistence import ProfileScope, ScopePinRefused, StorePin
     from persistence.conversation.sessions import NewSession
-    from persistence.postgresql import PostgreSQLBackend
+    from plugins.persistence import backend_factory
     from persistence.postgresql.migration import PostgreSQLScope, provision_scope
 
     migration_dsn, dsn, app_role = pg_roles
@@ -205,7 +205,7 @@ def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles,
         scope = PostgreSQLScope(pin.tenant, "workspace", "fixture-store")
         provision_scope(migration_dsn, scope, app_role=role)
         scopes[pin] = (scope, login)
-    backend = PostgreSQLBackend({}, pinned_resolver=scopes.__getitem__)
+    backend = backend_factory("postgresql")({}, pinned_resolver=scopes.__getitem__)
     first_profile = ProfileScope(tmp_path, "agent", pin=first_pin)
     second_profile = ProfileScope(tmp_path, "agent", pin=second_pin)
     with push_state(scope=Scope("first", "agent", actor, owner=actor, can_administer=True)):
