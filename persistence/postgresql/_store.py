@@ -1354,10 +1354,28 @@ class _Coordination:
             )
 
     def record_delegation_completion(self, *, delegation_id, state, completed_at, event, result, delivery="pending"):
+        from persistence.authority.coordination import COMPLETION_DELIVERIES
+        from persistence import AuthorityRefusal
+        if delivery not in COMPLETION_DELIVERIES:
+            raise AuthorityRefusal("invalid_params")
         import time
         with self.store._write() as connection:
             connection.execute("UPDATE async_delegations SET state=%s,completed_at=%s,updated_at=%s,event_json=%s,result_json=%s,delivery_state=%s WHERE delegation_id=%s",
                                (state, completed_at, time.time(), json.dumps(event), json.dumps(result), delivery, str(delegation_id)))
+
+    def recover_abandoned_delegations(self, *, recoveries, subagent_recoveries=(), limits=None):
+        import time
+        now=time.time(); recovered=0
+        with self.store._write() as connection:
+            for recovery in recoveries:
+                row=connection.execute("UPDATE async_delegations SET state='unknown',completed_at=%s,updated_at=%s,event_json=%s,result_json=%s,delivery_state=%s WHERE delegation_id=%s AND state=%s AND updated_at=%s RETURNING delegation_id",
+                    (recovery.completed_at,now,json.dumps(recovery.event),json.dumps(recovery.result),recovery.delivery,str(recovery.delegation_id),recovery.expected_state,recovery.expected_updated_at)).fetchone()
+                recovered+=int(row is not None)
+        return recovered
+
+    def has_replayable_completions(self):
+        with self.store._read() as connection:
+            return connection.execute("SELECT 1 FROM async_delegations WHERE state<>'running' AND delivery_state='pending' AND event_json IS NOT NULL LIMIT 1").fetchone() is not None
 
     def get_delegation(self, *, delegation_id):
         from persistence.authority.coordination import DelegationRecord, DeliveryState

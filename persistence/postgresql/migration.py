@@ -173,8 +173,10 @@ CREATE TABLE IF NOT EXISTS async_delegations (
     updated_at double precision NOT NULL, completed_at double precision, delivery_state text NOT NULL DEFAULT 'pending',
     delivery_attempts integer NOT NULL DEFAULT 0, owner_pid bigint, owner_started_at bigint,
     task_json text NOT NULL, origin_session_id text NOT NULL DEFAULT '', event_json text, result_json text,
-    delivered_at double precision, delivery_claim text, delivery_claimed_at double precision
+    delivered_at double precision, delivery_claim text, delivery_claimed_at double precision,
+    owner_execution_id text
 );
+ALTER TABLE async_delegations ADD COLUMN IF NOT EXISTS owner_execution_id text;
 CREATE TABLE IF NOT EXISTS session_retirements (
     session_id text PRIMARY KEY, expires boolean NOT NULL DEFAULT false
 );

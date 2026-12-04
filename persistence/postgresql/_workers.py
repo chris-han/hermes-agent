@@ -216,6 +216,135 @@ class WorkerExecutions:
     def record_auxiliary_usage(self, *, epoch, execution_id, session_id, generation, sequence, task, **usage):
         self._receipted_usage(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="usage.auxiliary",payload={**usage,"task":task})
 
+    @staticmethod
+    def _worker_delegation_identity(execution_id, worker_pid, worker_birth):
+        import math
+        if not isinstance(execution_id,str) or not execution_id or len(execution_id)>512:
+            raise AuthorityRefusal("invalid_params")
+        if type(worker_pid) is not int or worker_pid<=0:
+            raise AuthorityRefusal("invalid_params")
+        if type(worker_birth) not in (int,float) or not math.isfinite(worker_birth) or worker_birth<0:
+            raise AuthorityRefusal("invalid_params")
+
+    def _delegation_receipt(self, *, epoch, execution_id, session_id, generation, sequence,
+                            operation, payload, worker_pid, worker_birth, owner_started_at=None,
+                            probe_refused=None):
+        import json,time
+        from persistence.authority.coordination import (
+            COMPLETION_DELIVERIES, DELEGATION_CLAIM_STALE_SECONDS, DELEGATION_COMPLETION_STATUSES,
+            DELEGATION_EVENT_KEYS, DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ORIGIN_SOURCES,
+            DELEGATION_ROUTE_KEYS, DELEGATION_TASK_KEYS,
+        )
+        self._worker_delegation_identity(execution_id,worker_pid,worker_birth)
+        if not isinstance(payload,dict): raise AuthorityRefusal("invalid_params")
+        route={"session_key":"origin_session","parent_session_id":"parent_session_id",
+               "origin_ui_session_id":"origin_ui_session_id","origin_session_id":"origin_session_id"}
+        def owned(c, delegation_id):
+            if not isinstance(delegation_id,str) or not delegation_id or len(delegation_id)>512: raise AuthorityRefusal("invalid_params")
+            row=c.execute("SELECT * FROM async_delegations WHERE delegation_id=%s",(delegation_id,)).fetchone()
+            if row is None: raise AuthorityRefusal("not_found")
+            if row["parent_session_id"]!=str(session_id) or row["owner_execution_id"]!=str(execution_id): raise AuthorityRefusal("permission_denied")
+            return row
+        def apply(c,p):
+            if operation=="delegation.dispatch":
+                required={"delegation_id","task","dispatched_at",*route}
+                if set(p)!=required or not isinstance(p.get("delegation_id"),str) or not p["delegation_id"] or len(p["delegation_id"])>512 or type(p.get("dispatched_at")) not in (int,float) or not __import__("math").isfinite(p["dispatched_at"]) or p["dispatched_at"]<0 or not isinstance(p.get("task"),dict) or set(p["task"])-DELEGATION_TASK_KEYS: raise AuthorityRefusal("invalid_params")
+                session=c.execute("SELECT source,session_key FROM sessions WHERE id=%s",(str(session_id),)).fetchone()
+                if session is None or session["source"] not in DELEGATION_ORIGIN_SOURCES: raise AuthorityRefusal("unsupported_producer")
+                if p["parent_session_id"]!=str(session_id) or p["session_key"]!=(session["session_key"] or "") or p["origin_ui_session_id"] not in ("",str(session_id)) or p["origin_session_id"] not in ("",str(session_id)): raise AuthorityRefusal("permission_denied")
+                old=c.execute("SELECT 1 FROM async_delegations WHERE delegation_id=%s",(p["delegation_id"],)).fetchone()
+                if old: owned(c,p["delegation_id"]); raise AuthorityRefusal("admission_conflict")
+                if probe_refused is not None: raise AuthorityRefusal(probe_refused)
+                if owner_started_at is not None and (type(owner_started_at) is not int or owner_started_at<0): raise AuthorityRefusal("invalid_params")
+                now=time.time(); c.execute("INSERT INTO async_delegations(delegation_id,origin_session,origin_ui_session_id,parent_session_id,state,dispatched_at,updated_at,delivery_state,delivery_attempts,owner_pid,owner_started_at,task_json,origin_session_id,owner_execution_id) VALUES(%s,%s,%s,%s,'running',%s,%s,'pending',0,%s,%s,%s,%s,%s)",(p["delegation_id"],p["session_key"],p["origin_ui_session_id"],str(session_id),p["dispatched_at"],now,worker_pid,owner_started_at,json.dumps(p["task"]),p["origin_session_id"],str(execution_id)))
+                return {"value":None},True
+            if operation=="delegation.complete":
+                if set(p)-{"event","result","delivery"} or not {"event","result"}<=set(p): raise AuthorityRefusal("invalid_params")
+                event=p["event"]; delivery=p.get("delivery","pending")
+                if delivery not in COMPLETION_DELIVERIES or not isinstance(event,dict) or set(event)-DELEGATION_EVENT_KEYS or not isinstance(p["result"],dict) or event.get("type")!="async_delegation" or event.get("status") not in DELEGATION_COMPLETION_STATUSES: raise AuthorityRefusal("invalid_params")
+                row=owned(c,event.get("delegation_id"))
+                if any(event.get(key,"")!=(row[col] or "") for key,col in route.items()): raise AuthorityRefusal("permission_denied")
+                completed=event.get("completed_at")
+                if type(completed) not in (int,float) or not __import__("math").isfinite(completed) or completed<0: raise AuthorityRefusal("invalid_params")
+                if row["state"]!="running": raise AuthorityRefusal("admission_conflict")
+                c.execute("UPDATE async_delegations SET state=%s,completed_at=%s,updated_at=%s,event_json=%s,result_json=%s,delivery_state=%s WHERE delegation_id=%s",(event["status"],completed,time.time(),json.dumps(event),json.dumps(p["result"]),delivery,event["delegation_id"]))
+                return {"value":None},True
+            if operation=="delegation.child":
+                if set(p)!={"delegation_id","entry"}: raise AuthorityRefusal("invalid_params")
+                row=owned(c,p["delegation_id"]); entry=p["entry"]
+                if not isinstance(entry,dict) or type(entry.get("task_index")) is not int or entry["task_index"]<0: raise AuthorityRefusal("invalid_params")
+                if row["state"]=="running":
+                    old=json.loads(row["result_json"] or "{}"); results=[x for x in old.get("results",[]) if x.get("task_index")!=entry["task_index"]]; results.append(entry)
+                    c.execute("UPDATE async_delegations SET result_json=%s,updated_at=%s WHERE delegation_id=%s",(json.dumps({"results":results,"partial":True}),time.time(),p["delegation_id"]))
+                return {"value":None},row["state"]=="running"
+            if operation=="delegation.read":
+                if set(p)!={"delegation_id"}: raise AuthorityRefusal("invalid_params")
+                row=owned(c,p["delegation_id"]); value={k:row[k] for k in ("delegation_id","origin_session","state","dispatched_at","completed_at","delivery_state","delivery_attempts","origin_session_id")}; value["result"]=json.loads(row["result_json"]) if row["result_json"] else None
+                return {"value":value},False
+            if operation in {"delegation.claim","delegation.ack","delegation.drop","delegation.defer","delegation.release"}:
+                if set(p)!={"delegation_id","claim_id"}: raise AuthorityRefusal("invalid_params")
+                row=owned(c,p["delegation_id"])
+                if not isinstance(p.get("claim_id"),str) or not p["claim_id"] or len(p["claim_id"])>512: raise AuthorityRefusal("invalid_params")
+                now=time.time()
+                if operation=="delegation.claim":
+                    if row["state"]=="running": return {"value":False},False
+                    n=c.execute("UPDATE async_delegations SET delivery_claim=%s,delivery_claimed_at=%s,delivery_attempts=delivery_attempts+1,updated_at=%s WHERE delegation_id=%s AND delivery_state='pending' AND (delivery_claim IS NULL OR delivery_claimed_at<%s)",(p["claim_id"],now,now,p["delegation_id"],now-DELEGATION_CLAIM_STALE_SECONDS)).rowcount
+                    return {"value":n==1},n==1
+                updates={"ack":"delivery_state='delivered',delivered_at=%s","drop":"delivery_state='dropped'","defer":"delivery_attempts=GREATEST(0,delivery_attempts-1)","release":"delivery_state=CASE WHEN delivery_attempts>=%s THEN 'dropped' ELSE delivery_state END"}
+                action=operation.rsplit(".",1)[1]; params=[]
+                if action in ("ack","release"): params.append(now if action=="ack" else DELEGATION_MAX_DELIVERY_ATTEMPTS)
+                n=c.execute("UPDATE async_delegations SET "+updates[action]+",updated_at=%s,delivery_claim=NULL,delivery_claimed_at=NULL WHERE delegation_id=%s AND delivery_state='pending' AND delivery_claim=%s",(*params,now,p["delegation_id"],p["claim_id"])).rowcount
+                return {"value":n==1},n==1
+            if operation=="delegation.unscheduled":
+                if set(p)!={"delegation_id"}: raise AuthorityRefusal("invalid_params")
+                row=owned(c,p["delegation_id"])
+                if row["state"]!="running" or row["result_json"] is not None: raise AuthorityRefusal("admission_conflict")
+                c.execute("DELETE FROM async_delegations WHERE delegation_id=%s",(p["delegation_id"],))
+                return {"value":None},True
+            raise AuthorityRefusal("invalid_params")
+        return self._receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation=operation,payload=payload,apply=apply)
+
+    def _ledger(self, operation, value, *, epoch, execution_id, session_id, generation, sequence,
+                worker_pid, worker_birth, owner_started_at=None, probe_refused=None):
+        from persistence.workers.delegations import delegation_payload
+        return self._delegation_receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,
+            sequence=sequence,operation=operation,payload=delegation_payload(value),worker_pid=worker_pid,
+            worker_birth=worker_birth,owner_started_at=owner_started_at,probe_refused=probe_refused)
+
+    def dispatch_delegation(self, *, epoch, execution_id, session_id, generation, sequence, dispatch, worker_pid, worker_birth, owner_started_at=None, probe_refused=None):
+        self._ledger("delegation.dispatch",dispatch,epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,worker_pid=worker_pid,worker_birth=worker_birth,owner_started_at=owner_started_at,probe_refused=probe_refused)
+
+    def complete_delegation(self, *, epoch, execution_id, session_id, generation, sequence, completion, worker_pid, worker_birth):
+        self._ledger("delegation.complete",completion,epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,worker_pid=worker_pid,worker_birth=worker_birth)
+
+    def record_delegation_child(self, *, epoch, execution_id, session_id, generation, sequence, child, worker_pid, worker_birth):
+        self._ledger("delegation.child",child,epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,worker_pid=worker_pid,worker_birth=worker_birth)
+
+    def read_delegation(self, *, epoch, execution_id, session_id, generation, sequence, delegation_id, worker_pid, worker_birth):
+        from persistence.workers.delegations import WorkerDelegationView
+        value=self._ledger("delegation.read",delegation_id,epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,worker_pid=worker_pid,worker_birth=worker_birth)["value"]
+        return WorkerDelegationView(**value)
+
+    def _delivery(self, action, claim, *, epoch, execution_id, session_id, generation, sequence, worker_pid, worker_birth):
+        return bool(self._ledger("delegation."+action,claim,epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,worker_pid=worker_pid,worker_birth=worker_birth)["value"])
+
+    def claim_delegation_delivery(self, *, epoch, execution_id, session_id, generation, sequence, claim, worker_pid, worker_birth): return self._delivery("claim",claim,epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,worker_pid=worker_pid,worker_birth=worker_birth)
+    def ack_delegation_delivery(self, *, epoch, execution_id, session_id, generation, sequence, claim, worker_pid, worker_birth): return self._delivery("ack",claim,epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,worker_pid=worker_pid,worker_birth=worker_birth)
+    def drop_delegation_delivery(self, *, epoch, execution_id, session_id, generation, sequence, claim, worker_pid, worker_birth): return self._delivery("drop",claim,epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,worker_pid=worker_pid,worker_birth=worker_birth)
+    def defer_delegation_delivery(self, *, epoch, execution_id, session_id, generation, sequence, claim, worker_pid, worker_birth): return self._delivery("defer",claim,epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,worker_pid=worker_pid,worker_birth=worker_birth)
+    def release_delegation_delivery(self, *, epoch, execution_id, session_id, generation, sequence, claim, worker_pid, worker_birth): return self._delivery("release",claim,epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,worker_pid=worker_pid,worker_birth=worker_birth)
+
+    def withdraw_delegation(self, *, epoch, execution_id, session_id, generation, sequence, delegation_id, worker_pid, worker_birth):
+        self._ledger("delegation.unscheduled",delegation_id,epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,worker_pid=worker_pid,worker_birth=worker_birth)
+
+    def pending_delegation_event(self, *, execution_id, session_id, delegation_id):
+        if not isinstance(delegation_id,str) or not delegation_id or len(delegation_id)>512: raise AuthorityRefusal("invalid_params")
+        with self._store._read() as c:
+            row=c.execute("SELECT parent_session_id,owner_execution_id,delivery_state,event_json FROM async_delegations WHERE delegation_id=%s",(str(delegation_id),)).fetchone()
+        if row is None: raise AuthorityRefusal("not_found")
+        if row["parent_session_id"]!=str(session_id) or row["owner_execution_id"]!=str(execution_id): raise AuthorityRefusal("permission_denied")
+        return json.loads(row["event_json"]) if row["delivery_state"]=="pending" and row["event_json"] else None
+
     def persist_operation(self, *, epoch, execution_id, session_id, generation, sequence, operation, payload):
         """Persist the currently qualified raw worker operations from their wire payload."""
         raw_dispatch={"session.user_content":"set_user_message_content","session.message_api_content":"set_message_api_content","session.api_content":"set_latest_user_api_content","session.row_role":"message_role"}
