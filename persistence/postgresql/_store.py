@@ -91,11 +91,12 @@ class _Sessions:
     def create(self, spec: NewSession):
         with self.store._write() as connection:
             connection.execute(
-                "INSERT INTO sessions(id,source,profile_name,started_at,parent_session_id,lineage_kind) "
-                "VALUES(%s,%s,%s,extract(epoch from now()),%s,%s) "
+                "INSERT INTO sessions(id,source,user_id,profile_name,started_at,parent_session_id,lineage_kind,model_config) "
+                "VALUES(%s,%s,%s,%s,extract(epoch from now()),%s,%s,%s::jsonb) "
                 "ON CONFLICT(id) DO NOTHING",
-                (str(spec.session_id), spec.source, spec.profile_name or self.store.scope.name,
-                 None if spec.parent_session_id is None else str(spec.parent_session_id), spec.lineage_kind.value),
+                (str(spec.session_id), spec.source, spec.user_id, spec.profile_name or self.store.scope.name,
+                 None if spec.parent_session_id is None else str(spec.parent_session_id), spec.lineage_kind.value,
+                 json.dumps(dict(spec.model_config or {}), separators=(",", ":"))),
             )
         return spec.session_id
 
@@ -233,6 +234,78 @@ class _Messages:
 class _Runtime:
     def __init__(self, store): self.store = store
 
+    def pending_ledger_status(self, session_key):
+        with self.store._read() as connection:
+            row = connection.execute(
+                "SELECT status FROM session_admissions WHERE target_session_id=%s AND status!='terminal' "
+                "UNION ALL SELECT status FROM worker_executions WHERE session_id=%s AND status!='terminal' LIMIT 1",
+                (str(session_key), str(session_key)),
+            ).fetchone()
+        return None if row is None else row["status"]
+
+    def delete_footprint(self, session_id, owner=None):
+        from persistence.authority.runtime import DeleteFootprint
+        with self.store._read() as connection:
+            targets = self._delete_targets(connection, str(session_id), owner)
+            children = connection.execute(
+                "SELECT id FROM sessions WHERE parent_session_id=ANY(%s)", (targets,),
+            ).fetchall()
+        return DeleteFootprint(tuple(targets), tuple(row["id"] for row in children))
+
+    def _delete_targets(self, connection, session_id, owner=None):
+        from persistence import AuthorityRefusal
+        from persistence.authority.bindings import local_session_id
+        rows = connection.execute("SELECT id,parent_session_id,end_reason,model_config FROM sessions").fetchall()
+        by_id = {row["id"]: row for row in rows}
+        if session_id not in by_id:
+            return [session_id]
+        targets = {session_id}
+        receipts = connection.execute(
+            "SELECT value FROM state_meta WHERE key LIKE 'gateway.local_policy.v1:%'"
+        ).fetchall()
+        for item in receipts:
+            receipt = item["value"]
+            if isinstance(receipt, str): receipt = json.loads(receipt)
+            lineage = receipt.get("lineage", [receipt.get("session_id")])
+            if session_id not in lineage and receipt.get("session_id") != session_id:
+                continue
+            try:
+                root = receipt["session_id"]
+                if "legacy_session_id" not in receipt and root != str(local_session_id(receipt["profile_id"], receipt["principal_id"], receipt["request_id"])):
+                    raise ValueError("receipt identity mismatch")
+                if (not isinstance(lineage, list) or not lineage or lineage[0] != root or
+                        lineage[-1] != receipt["entry"]["session_id"] or len(set(lineage)) != len(lineage)):
+                    raise ValueError("receipt lineage mismatch")
+                for parent_id, child_id in zip(lineage, lineage[1:]):
+                    parent, child = by_id.get(parent_id), by_id.get(child_id)
+                    child_config = (child or {}).get("model_config") or {}
+                    if isinstance(child_config, str): child_config = json.loads(child_config)
+                    valid = (parent is not None and child is not None and child["parent_session_id"] == parent_id and
+                             ((parent["end_reason"] == "session_reset" and child_config.get("_reset_from") == parent_id) or
+                              parent["end_reason"] == "compression"))
+                    if not valid: raise ValueError("receipt edge mismatch")
+                targets.update(lineage)
+            except (KeyError, TypeError, ValueError):
+                raise AuthorityRefusal("storage_unavailable")
+        changed = True
+        while changed:
+            changed = False
+            for sid, row in by_id.items():
+                parent = row["parent_session_id"]
+                config = row["model_config"] or {}
+                if isinstance(config, str): config = json.loads(config)
+                marker = config.get("_branched_from") or config.get("_delegate_from")
+                continuation = marker != parent
+                if continuation and parent in by_id and by_id[parent]["end_reason"] == "compression":
+                    if sid in targets and parent not in targets:
+                        targets.add(parent); changed = True
+                    if parent in targets and sid not in targets:
+                        targets.add(sid); changed = True
+                delegate = config.get("_delegate_from")
+                if delegate in targets and sid not in targets:
+                    targets.add(sid); changed = True
+        return [session_id, *sorted(targets - {session_id})]
+
     def begin_epoch(self, *, instance_id: str) -> int:
         from persistence import AuthorityRefusal
 
@@ -245,6 +318,7 @@ class _Runtime:
                 "RETURNING epoch", (instance_id,),
             ).fetchone()
         return int(row["epoch"])
+
 
     def end_after_settlement(
         self, epoch: int, *, session_id: str, admission_id: str,
@@ -672,7 +746,8 @@ class _Runtime:
             raise AuthorityRefusal("invalid_params")
         if parsed.operation in _GENERATION_REQUIRED and expected_generation is None:
             raise AuthorityRefusal("invalid_params")
-        if history is not None or (prepared is not None and not isinstance(prepared, PreparedMutation)) or (media_root is not None and not isinstance(command, Delete)):
+        from persistence.authority.runtime import ClaimHistory, ImportControl
+        if (history is not None and not isinstance(history, (ClaimHistory, ImportControl))) or (prepared is not None and not isinstance(prepared, PreparedMutation)) or (media_root is not None and not isinstance(command, Delete)):
             raise AuthorityRefusal("invalid_params")
         payload = parsed.payload()
         key, digest = mutation_receipt_key(
@@ -703,8 +778,26 @@ class _Runtime:
                 raise FenceStale(StaleFenceKind.REVISION_CONFLICT, "session", session_id)
             if expected_generation is not None and session["runtime_generation"] != expected_generation:
                 raise FenceStale(StaleFenceKind.STALE_GENERATION, "session", session_id)
-            if live_guard is not None:
+            delete_targets = self._delete_targets(connection, session_id, owner) if isinstance(parsed, Delete) else None
+            if live_guard is not None and delete_targets is None:
                 raise live_guard.refusal()
+            if history is not None:
+                if isinstance(history, ClaimHistory):
+                    actor = history.actor
+                    if not actor.may_create or (session.get("user_id") and session["user_id"] != actor.subject):
+                        raise AuthorityRefusal("permission_denied")
+                    history_ids = [session_id]
+                    stamp = json.dumps([actor.profile_id, actor.subject], separators=(",", ":"), ensure_ascii=True)
+                else:
+                    actor = history.actor
+                    history_ids = list(history.session_ids)
+                    stamp = json.dumps([actor.profile_id, actor.subject], separators=(",", ":"), ensure_ascii=True)
+                for history_id in history_ids:
+                    key_history = "gateway.history_control.v1." + str(history_id)
+                    old_history = connection.execute("SELECT value FROM state_meta WHERE key=%s", (key_history,)).fetchone()
+                    if old_history is not None and old_history["value"] != stamp:
+                        raise AuthorityRefusal("permission_denied")
+                    connection.execute("INSERT INTO state_meta(key,value) VALUES(%s,%s) ON CONFLICT(key) DO NOTHING", (key_history, stamp))
 
             if prepared is not None:
                 from persistence.authority.runtime import LocalSnapshot, ModelPick, ReasoningPick
@@ -796,26 +889,33 @@ class _Runtime:
                 if parsed.operation == "rename" and "title" not in projection:
                     projection["title"] = sanitize_title(payload["title"])
             elif isinstance(parsed, Delete):
+                if live_guard is not None:
+                    raise live_guard.refusal()
                 busy = connection.execute(
-                    "SELECT 1 FROM session_admissions WHERE target_session_id=%s AND status!='terminal' "
-                    "UNION ALL SELECT 1 FROM worker_executions WHERE session_id=%s AND status!='terminal' LIMIT 1",
-                    (session_id, session_id),
+                    "SELECT 1 FROM session_admissions WHERE target_session_id=ANY(%s) AND status!='terminal' "
+                    "UNION ALL SELECT 1 FROM worker_executions WHERE session_id=ANY(%s) AND status!='terminal' LIMIT 1",
+                    (delete_targets, delete_targets),
                 ).fetchone()
                 if busy is not None:
                     raise AuthorityRefusal("session_busy")
                 if media_root is not None:
                     from session_rules.media import hosted_document_references
-                    rows=connection.execute("SELECT request_id,payload_json FROM session_admissions WHERE target_session_id=%s",(session_id,)).fetchall()
+                    rows=connection.execute("SELECT request_id,payload_json FROM session_admissions WHERE target_session_id=ANY(%s)", (delete_targets,)).fetchall()
                     refs=[]
                     for row in rows:
                         saved=json.loads(row["payload_json"]) if isinstance(row["payload_json"],str) else row["payload_json"]
                         refs.extend(hosted_document_references(row["request_id"],saved,media_root))
                     _record_retired_media(connection,refs)
-                connection.execute("UPDATE sessions SET retired=true WHERE id=%s", (session_id,))
-                connection.execute("INSERT INTO session_retirements(session_id,expires) VALUES(%s,false) ON CONFLICT(session_id) DO NOTHING",(session_id,))
-                connection.execute("UPDATE session_admissions SET payload_json='{}' WHERE target_session_id=%s AND status='terminal'",(session_id,))
-                projection["deleted_ids"] = [session_id]
-                gone = SessionGone((session_id,), "delete")
+                connection.execute("UPDATE sessions SET retired=true WHERE id=ANY(%s)", (delete_targets,))
+                connection.execute(
+                    "UPDATE sessions SET parent_session_id=NULL WHERE parent_session_id=ANY(%s) AND NOT (id=ANY(%s))",
+                    (delete_targets, delete_targets),
+                )
+                for target_id in delete_targets:
+                    connection.execute("INSERT INTO session_retirements(session_id,expires) VALUES(%s,false) ON CONFLICT(session_id) DO NOTHING", (target_id,))
+                connection.execute("UPDATE session_admissions SET payload_json='{}' WHERE target_session_id=ANY(%s) AND status='terminal'", (delete_targets,))
+                projection["deleted_ids"] = delete_targets
+                gone = SessionGone(tuple(delete_targets), "delete")
             else:
                 from persistence import CapabilityUnsupported
                 raise CapabilityUnsupported(f"runtime.mutate.{parsed.operation}")
@@ -914,6 +1014,334 @@ class _Runtime:
                 (end_reason, str(session_id)),
             )
             return True
+
+
+class _Bindings:
+    def __init__(self, store): self.store = store
+
+    @staticmethod
+    def _record(receipt):
+        from persistence.authority.bindings import SessionBinding
+        from persistence import SessionId
+        return SessionBinding(
+            profile_id=receipt["profile_id"], principal_id=receipt["principal_id"],
+            request_id=receipt["request_id"], session_id=SessionId(receipt["session_id"]),
+            route=receipt["route"], entry=receipt["entry"], policy=receipt["policy"],
+            lineage=tuple(SessionId(sid) for sid in receipt.get("lineage", [receipt["session_id"]])),
+            legacy_session_id=receipt.get("legacy_session_id"),
+        )
+
+    def reserve(self, *, epoch, binding, client_request=None, owner=None):
+        from persistence import AuthorityRefusal
+        from persistence.authority.bindings import ReservedBinding
+        from persistence.core.canonical import canonical_json
+        if client_request is None and binding.policy.get("client_env_json") is not None:
+            raise AuthorityRefusal("invalid_params")
+        receipt = {
+            "profile_id": binding.profile_id, "principal_id": binding.principal_id,
+            "request_id": binding.request_id, "session_id": str(binding.session_id),
+            "route": binding.route, "entry": dict(binding.entry), "policy": dict(binding.policy),
+        }
+        if binding.legacy_session_id is not None: receipt["legacy_session_id"] = binding.legacy_session_id
+        if binding.lineage and tuple(map(str, binding.lineage)) != (str(binding.session_id),):
+            receipt["lineage"] = list(map(str, binding.lineage))
+        saved_json = canonical_json(receipt)
+        with self.store._write() as connection:
+            self.store.admissions._epoch(connection, epoch)
+            key = "gateway.local_policy.v1:" + str(binding.session_id)
+            old = connection.execute("SELECT value FROM state_meta WHERE key=%s", (key,)).fetchone()
+            if old is not None:
+                old_receipt = json.loads(old["value"])
+                same = all(old_receipt.get(k) == receipt.get(k) for k in ("profile_id", "principal_id", "request_id", "session_id", "route"))
+                from session_rules.local_create import same_create_retry
+                if not same or not same_create_retry(old_receipt["policy"], binding.policy["request_json"], client_request or {}):
+                    raise AuthorityRefusal("invalid_params")
+                return ReservedBinding(self._record(old_receipt), False)
+            retired = connection.execute("SELECT 1 FROM session_retirements WHERE session_id=%s", (str(binding.session_id),)).fetchone()
+            if retired is not None: raise AuthorityRefusal("not_found")
+            existing = connection.execute("SELECT * FROM sessions WHERE id=%s FOR UPDATE", (str(binding.session_id),)).fetchone()
+            if binding.legacy_session_id is not None:
+                if binding.legacy_session_id != str(binding.session_id): raise AuthorityRefusal("storage_unavailable")
+                if existing is None or existing["source"] == "api_server" or (existing["user_id"] and existing["user_id"] != binding.principal_id) or existing["session_key"] or existing["chat_id"] or existing["origin_json"]:
+                    raise AuthorityRefusal("not_found")
+                import time
+                from persistence import TurnLeaseLost
+                lease = connection.execute("SELECT 1 FROM session_turn_leases WHERE session_id=%s AND expires_at>%s", (str(binding.session_id), time.time())).fetchone()
+                if lease is not None: raise TurnLeaseLost(binding.session_id)
+            elif existing is not None:
+                raise AuthorityRefusal("storage_unavailable")
+            if connection.execute("SELECT 1 FROM gateway_routing WHERE scope='' AND session_key=%s", (binding.route,)).fetchone():
+                raise AuthorityRefusal("admission_conflict")
+            policy, entry = binding.policy, binding.entry
+            from datetime import datetime
+            started = datetime.fromisoformat(entry["created_at"].replace("Z", "+00:00")).timestamp()
+            origin = entry["origin"]
+            try: row_cwd = json.loads(policy["request_json"]).get("row_cwd", policy["cwd"])
+            except (TypeError, ValueError): row_cwd = policy["cwd"]
+            if not row_cwd: row_cwd = None
+            if existing is not None:
+                connection.execute(
+                    "UPDATE sessions SET user_id=%s,session_key=%s,chat_id=%s,chat_type=%s,model=%s,cwd=%s,origin_json=%s WHERE id=%s",
+                    (binding.principal_id, binding.route, origin["chat_id"], origin.get("chat_type"), policy["model"], row_cwd,
+                     canonical_json(origin), str(binding.session_id)),
+                )
+                connection.execute("INSERT INTO state_meta(key,value) VALUES(%s,%s)",
+                                   ("gateway.local_binding.v1:" + str(binding.session_id), canonical_json({"profile_id": binding.profile_id,"session_id": str(binding.session_id),"route": binding.route,"entry": dict(entry)})))
+            else:
+                connection.execute(
+                "INSERT INTO sessions(id,source,created_source,user_id,session_key,chat_id,chat_type,model,cwd,profile_name,origin_json,started_at) "
+                "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                (str(binding.session_id), policy["source"], binding.created_source or None, binding.principal_id,
+                 binding.route, origin["chat_id"], origin.get("chat_type"), policy["model"], row_cwd,
+                 self.store.scope.name, canonical_json(origin), started),
+                )
+            connection.execute("INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES('',%s,%s,%s)",
+                               (binding.route, canonical_json(entry), started))
+            connection.execute("INSERT INTO state_meta(key,value) VALUES(%s,%s)", (key, saved_json))
+        return ReservedBinding(self._record(receipt), True)
+
+    def reset_target(self, *, epoch, parent_session_id, entry):
+        from persistence import AuthorityRefusal
+        from persistence.core.canonical import canonical_json
+        parent_session_id = str(parent_session_id)
+        with self.store._write() as connection:
+            self.store.admissions._epoch(connection, epoch)
+            row = connection.execute("SELECT * FROM sessions WHERE id=%s AND NOT retired FOR UPDATE", (parent_session_id,)).fetchone()
+            if row is None or row["end_reason"] == "compression": raise AuthorityRefusal("admission_conflict")
+            owner = row["chat_id"] or parent_session_id
+            key = "gateway.local_policy.v1:" + owner
+            saved = connection.execute("SELECT value FROM state_meta WHERE key=%s FOR UPDATE", (key,)).fetchone()
+            if saved is None: raise AuthorityRefusal("storage_unavailable")
+            receipt = json.loads(saved["value"])
+            lineage = receipt.get("lineage", [owner])
+            if lineage[-1] != parent_session_id: raise AuthorityRefusal("admission_conflict")
+            target = str(entry["session_id"])
+            from datetime import datetime
+            started = datetime.fromisoformat(entry["created_at"].replace("Z", "+00:00")).timestamp()
+            policy = receipt["policy"]
+            connection.execute(
+                "INSERT INTO sessions(id,source,profile_name,started_at,parent_session_id,lineage_kind,model_config,model,cwd,user_id,session_key,chat_id,origin_json) "
+                "VALUES(%s,%s,%s,%s,%s,'reset',%s::jsonb,%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING",
+                (target, policy["source"], row["profile_name"], started, parent_session_id,
+                 json.dumps({"_reset_from": parent_session_id}), policy["model"], policy["cwd"], row["user_id"],
+                 row["session_key"], row["chat_id"], row["origin_json"]),
+            )
+            connection.execute("UPDATE sessions SET ended_at=extract(epoch from now()),end_reason='session_reset',runtime_generation=runtime_generation+1 WHERE id=%s", (parent_session_id,))
+            receipt["entry"] = dict(entry); receipt["lineage"] = [*lineage, target]
+            connection.execute("UPDATE state_meta SET value=%s WHERE key=%s", (canonical_json(receipt), key))
+            connection.execute("UPDATE gateway_routing SET entry_json=%s WHERE scope='' AND session_key=%s", (canonical_json(entry), receipt["route"]))
+
+    def receipt(self, session_id):
+        from persistence import AuthorityRefusal
+        with self.store._read() as connection:
+            row = connection.execute("SELECT value FROM state_meta WHERE key=%s", ("gateway.local_policy.v1:" + str(session_id),)).fetchone()
+        if row is None: raise AuthorityRefusal("storage_unavailable")
+        try: return self._record(json.loads(row["value"]))
+        except (TypeError, ValueError, KeyError) as exc: raise AuthorityRefusal("storage_unavailable") from exc
+
+    def binding_marks(self, session_id, *, lineage_of=None):
+        from persistence.authority.bindings import BindingMarks
+        sid = str(session_id)
+        with self.store._read() as connection:
+            policy = connection.execute("SELECT 1 FROM state_meta WHERE key=%s", ("gateway.local_policy.v1:" + sid,)).fetchone()
+            legacy = connection.execute("SELECT 1 FROM state_meta WHERE key=%s", ("gateway.local_binding.v1:" + sid,)).fetchone()
+            owner = None
+            if lineage_of is not None:
+                target = str(lineage_of)
+                rows = connection.execute("SELECT key,value FROM state_meta WHERE key LIKE 'gateway.local_policy.v1:%'").fetchall()
+                for row in rows:
+                    try:
+                        saved = json.loads(row["value"])
+                        if target in saved.get("lineage", [saved.get("session_id")]): owner = saved.get("session_id"); break
+                    except (TypeError, ValueError): pass
+        from persistence import SessionId
+        return BindingMarks(policy=policy is not None, legacy=legacy is not None,
+                            lineage_owner=None if owner is None else SessionId(owner))
+
+    def validate_lineage(self, receipt):
+        from persistence import AuthorityRefusal, SessionId
+        receipt_data = {"profile_id": receipt.profile_id, "principal_id": receipt.principal_id,
+                        "request_id": receipt.request_id, "session_id": str(receipt.session_id),
+                        "route": receipt.route, "entry": dict(receipt.entry), "policy": dict(receipt.policy),
+                        "lineage": list(map(str, receipt.lineage))}
+        try:
+            targets = self.store.runtime._delete_targets
+            with self.store._read() as connection:
+                result = targets(connection, str(receipt.session_id))
+                if not set(map(str, receipt.lineage)).issubset(result): raise AuthorityRefusal("storage_unavailable")
+            return SessionId(str(receipt.lineage[-1]))
+        except AuthorityRefusal: raise
+
+    def history_binding(self, session_id):
+        with self.store._read() as connection:
+            row = connection.execute("SELECT value FROM state_meta WHERE key=%s", ("gateway.history_control.v1." + str(session_id),)).fetchone()
+        return None if row is None else row["value"]
+
+    def handoff_head(self, session_id):
+        from persistence import SessionId
+        sid = str(session_id); owner = None; target = sid
+        with self.store._read() as connection:
+            rows = connection.execute("SELECT value FROM state_meta WHERE key LIKE 'gateway.local_policy.v1:%'").fetchall()
+            for item in rows:
+                try:
+                    receipt = json.loads(item["value"])
+                    lineage = receipt.get("lineage", [receipt["session_id"]])
+                    if sid in lineage or sid == receipt["session_id"]:
+                        owner = receipt["session_id"]; target = receipt["entry"]["session_id"]; break
+                except (TypeError, ValueError, KeyError):
+                    continue
+            while True:
+                row = connection.execute("SELECT id FROM sessions WHERE parent_session_id=%s AND (model_config->>'_branched_from' IS NULL OR model_config->>'_branched_from'<>%s) AND (model_config->>'_delegate_from' IS NULL OR model_config->>'_delegate_from'<>%s)", (target,target,target)).fetchone()
+                parent = connection.execute("SELECT end_reason FROM sessions WHERE id=%s", (target,)).fetchone()
+                if row is None or parent is None or parent["end_reason"] != "compression": break
+                target = row["id"]
+        return (None if owner is None else SessionId(owner), SessionId(target))
+
+    def boot_session_ids(self):
+        from persistence import SessionId
+        result=[]
+        with self.store._read() as connection:
+            rows = connection.execute("SELECT key,value FROM state_meta WHERE key LIKE 'gateway.local_policy.v1:%'").fetchall()
+            for row in rows:
+                sid = row["key"].split(":",1)[1]
+                try:
+                    receipt=json.loads(row["value"]); target=receipt["entry"]["session_id"]
+                except (TypeError,ValueError,KeyError): result.append(SessionId(sid)); continue
+                session=connection.execute("SELECT ended_at,end_reason FROM sessions WHERE id=%s",(target,)).fetchone()
+                pending=connection.execute("SELECT 1 FROM session_admissions WHERE target_session_id=%s AND status IN ('queued','started','unknown') UNION ALL SELECT 1 FROM worker_executions WHERE session_id=ANY(%s) AND status IN ('registered','running','unknown') LIMIT 1",(sid,[sid,target])).fetchone()
+                close=connection.execute("SELECT 1 FROM state_meta WHERE key=%s",("gateway.viewer_close.v1:"+sid,)).fetchone()
+                if session is None or session["ended_at"] is None or session["end_reason"]=="compression" or pending is not None or close is not None:
+                    result.append(SessionId(sid))
+        return result
+
+    def legacy_adoption_scan(self, owner):
+        from persistence.authority.bindings import LegacyAdoptionScan
+        from session_rules.legacy_local import LEGACY_LOCAL_SOURCES
+        with self.store._read() as connection:
+            rows = connection.execute("SELECT id FROM sessions WHERE source=ANY(%s) ORDER BY started_at,id", (list(LEGACY_LOCAL_SOURCES),)).fetchall()
+            marked_rows = connection.execute("SELECT key FROM state_meta WHERE key LIKE 'gateway.local_policy.v1:%' OR key LIKE 'gateway.local_binding.v1:%'").fetchall()
+        marked=set()
+        for row in marked_rows:
+            key=row["key"]
+            for prefix in ("gateway.local_policy.v1:","gateway.local_binding.v1:"):
+                if key.startswith(prefix): marked.add(key[len(prefix):])
+        return LegacyAdoptionScan(tuple(row["id"] for row in rows), frozenset(marked))
+
+
+class _Coordination:
+    def __init__(self, store): self.store = store
+
+    def try_acquire_turn_lease(self, *, session_id, holder, ttl_seconds):
+        import time
+        now = time.time(); sid = str(session_id)
+        with self.store._write() as connection:
+            connection.execute("DELETE FROM session_turn_leases WHERE session_id=%s AND expires_at<=%s", (sid, now))
+            row = connection.execute("INSERT INTO session_turn_leases(session_id,holder,expires_at) VALUES(%s,%s,%s) ON CONFLICT(session_id) DO NOTHING RETURNING session_id",
+                                    (sid, holder, now + ttl_seconds)).fetchone()
+        return row is not None
+
+    def release_turn_lease(self, *, session_id, holder):
+        with self.store._write() as connection:
+            row = connection.execute("DELETE FROM session_turn_leases WHERE session_id=%s AND holder=%s RETURNING session_id", (str(session_id), holder)).fetchone()
+        return row is not None
+
+    def record_delegation_dispatch(self, *, delegation_id, origin_session, origin_ui_session_id,
+                                   parent_session_id, dispatched_at, owner, task, origin_session_id=""):
+        import time
+        with self.store._write() as connection:
+            connection.execute(
+                "INSERT INTO async_delegations(delegation_id,origin_session,origin_ui_session_id,parent_session_id,state,dispatched_at,updated_at,delivery_state,delivery_attempts,owner_pid,owner_started_at,task_json,origin_session_id) "
+                "VALUES(%s,%s,%s,%s,'running',%s,%s,'pending',0,%s,%s,%s,%s) ON CONFLICT(delegation_id) DO UPDATE SET "
+                "origin_session=EXCLUDED.origin_session,origin_ui_session_id=EXCLUDED.origin_ui_session_id,parent_session_id=EXCLUDED.parent_session_id,state='running',dispatched_at=EXCLUDED.dispatched_at,updated_at=EXCLUDED.updated_at,completed_at=NULL,delivery_state='pending',delivery_attempts=0,owner_pid=EXCLUDED.owner_pid,owner_started_at=EXCLUDED.owner_started_at,task_json=EXCLUDED.task_json,origin_session_id=EXCLUDED.origin_session_id,event_json=NULL,result_json=NULL,delivered_at=NULL,delivery_claim=NULL,delivery_claimed_at=NULL",
+                (str(delegation_id), origin_session, origin_ui_session_id, None if parent_session_id is None else str(parent_session_id),
+                 dispatched_at, time.time(), owner.pid, owner.started_at, json.dumps(task), origin_session_id),
+            )
+
+    def record_delegation_completion(self, *, delegation_id, state, completed_at, event, result, delivery="pending"):
+        import time
+        with self.store._write() as connection:
+            connection.execute("UPDATE async_delegations SET state=%s,completed_at=%s,updated_at=%s,event_json=%s,result_json=%s,delivery_state=%s WHERE delegation_id=%s",
+                               (state, completed_at, time.time(), json.dumps(event), json.dumps(result), delivery, str(delegation_id)))
+
+    def get_delegation(self, *, delegation_id):
+        from persistence.authority.coordination import DelegationRecord, DeliveryState
+        with self.store._read() as connection:
+            row=connection.execute("SELECT origin_session,state,dispatched_at,completed_at,result_json,delivery_state,delivery_attempts,origin_session_id FROM async_delegations WHERE delegation_id=%s",(str(delegation_id),)).fetchone()
+        if row is None: return None
+        return DelegationRecord(delegation_id=delegation_id,origin_session=row["origin_session"],state=row["state"],dispatched_at=row["dispatched_at"],completed_at=row["completed_at"],result=json.loads(row["result_json"]) if row["result_json"] else None,delivery_state=DeliveryState(row["delivery_state"]),delivery_attempts=row["delivery_attempts"],origin_session_id=row["origin_session_id"])
+
+    def list_inflight_delegations(self):
+        from persistence import SessionId, DelegationId
+        from persistence.authority.coordination import InflightDelegation
+        with self.store._read() as connection:
+            rows=connection.execute("SELECT delegation_id,origin_session,origin_ui_session_id,parent_session_id,dispatched_at,owner_pid,owner_started_at,task_json,origin_session_id,result_json,state,updated_at FROM async_delegations WHERE state='running' ORDER BY dispatched_at,delegation_id").fetchall()
+        return tuple(InflightDelegation(delegation_id=DelegationId(row["delegation_id"]),origin_session=row["origin_session"],origin_ui_session_id=row["origin_ui_session_id"],parent_session_id=None if row["parent_session_id"] is None else SessionId(row["parent_session_id"]),dispatched_at=row["dispatched_at"],owner_pid=row["owner_pid"],owner_started_at=row["owner_started_at"],task=json.loads(row["task_json"]),origin_session_id=row["origin_session_id"],result=json.loads(row["result_json"]) if row["result_json"] else None,state=row["state"],updated_at=row["updated_at"]) for row in rows)
+
+    def mark_delegation_delivered(self, *, delegation_id):
+        import time
+        now=time.time()
+        with self.store._write() as connection:
+            row=connection.execute("UPDATE async_delegations SET delivery_state='delivered',delivered_at=%s,updated_at=%s WHERE delegation_id=%s AND delivery_state!='delivered' RETURNING delegation_id",(now,now,str(delegation_id))).fetchone()
+        return row is not None
+
+    def claim_delivery(self, *, delegation_id, claim_id):
+        import time
+        now=time.time()
+        with self.store._write() as connection:
+            row=connection.execute("UPDATE async_delegations SET delivery_claim=%s,delivery_claimed_at=%s,delivery_attempts=delivery_attempts+1,updated_at=%s WHERE delegation_id=%s AND delivery_state='pending' RETURNING delegation_id",(claim_id,now,now,str(delegation_id))).fetchone()
+        return row is not None
+
+    def complete_delivery(self, *, delegation_id, claim_id):
+        import time
+        now=time.time()
+        with self.store._write() as connection:
+            row=connection.execute("UPDATE async_delegations SET delivery_state='delivered',delivered_at=%s,updated_at=%s,delivery_claim=NULL,delivery_claimed_at=NULL WHERE delegation_id=%s AND delivery_state='pending' AND delivery_claim=%s RETURNING delegation_id",(now,now,str(delegation_id),claim_id)).fetchone()
+        return row is not None
+
+
+class _Maintenance:
+    def __init__(self, store): self.store = store
+
+    def import_sessions(self, sessions):
+        from persistence import SessionId
+        from persistence.housekeeping.maintenance import ImportResult
+        if not isinstance(sessions, (list, tuple)): raise ValueError("sessions must be a list")
+        ids=[]; skipped=[]; imported=[]
+        with self.store._write() as connection:
+            for item in sessions:
+                sid = str(item.get("id") or "").strip()
+                if not sid: return ImportResult(False,0,0,0,errors=("session id is required",))
+                if connection.execute("SELECT 1 FROM sessions WHERE id=%s",(sid,)).fetchone():
+                    skipped.append(SessionId(sid)); continue
+                connection.execute(
+                    "INSERT INTO sessions(id,source,started_at,ended_at,end_reason,title,archived,auto_archived,pinned,hidden,user_id,session_key,chat_id,project_id,profile_name) "
+                    "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    (sid,item.get("source") or "import",item.get("started_at") or 0,item.get("ended_at"),item.get("end_reason"),
+                     item.get("title"),bool(item.get("archived")),bool(item.get("auto_archived")) and bool(item.get("archived")),
+                     bool(item.get("pinned")),bool(item.get("hidden")),item.get("user_id"),item.get("session_key"),
+                     item.get("chat_id"),item.get("project_id"),self.store.scope.name),
+                )
+                ids.append(SessionId(sid)); imported.append((sid,item.get("parent_session_id")))
+            detached=0
+            for sid,parent in imported:
+                if parent and connection.execute("SELECT 1 FROM sessions WHERE id=%s",(str(parent),)).fetchone():
+                    connection.execute("UPDATE sessions SET parent_session_id=%s WHERE id=%s",(str(parent),sid))
+                elif parent: detached+=1
+        return ImportResult(True,len(ids),len(skipped),detached,tuple(ids),tuple(skipped))
+
+
+class _Routing:
+    def __init__(self, store): self.store = store
+
+    def load_routing_entries(self, *, routing_scope=""):
+        with self.store._read() as connection:
+            rows = connection.execute("SELECT session_key,entry_json FROM gateway_routing WHERE scope=%s", (routing_scope,)).fetchall()
+        result = {}
+        for row in rows:
+            value = row["entry_json"]
+            if not isinstance(value, str): value = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+            result[row["session_key"]] = value
+        return result
 
 
 class _Admissions:
@@ -1482,6 +1910,10 @@ class PostgreSQLStore:
         self.sessions = _Sessions(self)
         self.messages = _Messages(self)
         self.runtime = _Runtime(self)
+        self.bindings = _Bindings(self)
+        self.routing = _Routing(self)
+        self.coordination = _Coordination(self)
+        self.maintenance = _Maintenance(self)
         self.admissions = _Admissions(self)
         from ._workers import WorkerExecutions
 

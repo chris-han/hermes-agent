@@ -42,18 +42,30 @@ CREATE TABLE IF NOT EXISTS runtime_epoch (
 );
 CREATE TABLE IF NOT EXISTS sessions (
     id text PRIMARY KEY, source text NOT NULL, profile_name text,
+    created_source text, user_id text, session_key text, chat_id text, chat_type text,
+    model text, cwd text, origin_json text,
     runtime_revision bigint NOT NULL DEFAULT 0, runtime_generation bigint NOT NULL DEFAULT 0,
     started_at double precision NOT NULL, ended_at double precision, end_reason text,
     parent_session_id text REFERENCES sessions(id) ON DELETE SET NULL,
-    lineage_kind text NOT NULL DEFAULT 'none', title text, title_source text,
+    lineage_kind text NOT NULL DEFAULT 'none', model_config jsonb NOT NULL DEFAULT '{}'::jsonb,
+    title text, title_source text,
     archived boolean NOT NULL DEFAULT false, auto_archived boolean NOT NULL DEFAULT false,
     pinned boolean NOT NULL DEFAULT false, hidden boolean NOT NULL DEFAULT false,
     last_read_at double precision, project_id text,
     retired boolean NOT NULL DEFAULT false
 );
 ALTER TABLE sessions
+    ADD COLUMN IF NOT EXISTS created_source text,
+    ADD COLUMN IF NOT EXISTS user_id text,
+    ADD COLUMN IF NOT EXISTS session_key text,
+    ADD COLUMN IF NOT EXISTS chat_id text,
+    ADD COLUMN IF NOT EXISTS chat_type text,
+    ADD COLUMN IF NOT EXISTS model text,
+    ADD COLUMN IF NOT EXISTS cwd text,
+    ADD COLUMN IF NOT EXISTS origin_json text,
     ADD COLUMN IF NOT EXISTS parent_session_id text REFERENCES sessions(id) ON DELETE SET NULL,
     ADD COLUMN IF NOT EXISTS lineage_kind text NOT NULL DEFAULT 'none',
+    ADD COLUMN IF NOT EXISTS model_config jsonb NOT NULL DEFAULT '{}'::jsonb,
     ADD COLUMN IF NOT EXISTS title text,
     ADD COLUMN IF NOT EXISTS title_source text,
     ADD COLUMN IF NOT EXISTS archived boolean NOT NULL DEFAULT false,
@@ -105,6 +117,22 @@ CREATE TABLE IF NOT EXISTS session_mutation_receipts (
 );
 CREATE TABLE IF NOT EXISTS state_meta (
     key text PRIMARY KEY, value text NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gateway_routing (
+    scope text NOT NULL DEFAULT '', session_key text NOT NULL, entry_json text NOT NULL,
+    updated_at double precision NOT NULL, PRIMARY KEY(scope,session_key)
+);
+CREATE TABLE IF NOT EXISTS session_turn_leases (
+    session_id text PRIMARY KEY REFERENCES sessions(id) ON DELETE RESTRICT,
+    holder text NOT NULL, expires_at double precision NOT NULL
+);
+CREATE TABLE IF NOT EXISTS async_delegations (
+    delegation_id text PRIMARY KEY, origin_session text NOT NULL, origin_ui_session_id text NOT NULL,
+    parent_session_id text, state text NOT NULL, dispatched_at double precision NOT NULL,
+    updated_at double precision NOT NULL, completed_at double precision, delivery_state text NOT NULL DEFAULT 'pending',
+    delivery_attempts integer NOT NULL DEFAULT 0, owner_pid bigint, owner_started_at bigint,
+    task_json text NOT NULL, origin_session_id text NOT NULL DEFAULT '', event_json text, result_json text,
+    delivered_at double precision, delivery_claim text, delivery_claimed_at double precision
 );
 CREATE TABLE IF NOT EXISTS session_retirements (
     session_id text PRIMARY KEY, expires boolean NOT NULL DEFAULT false
@@ -172,6 +200,9 @@ def provision_scope(dsn: str, scope: PostgreSQLScope, *, app_role: str | None = 
                 "worker_receipts": "SELECT, INSERT",
                 "session_mutation_receipts": "SELECT, INSERT",
                 "state_meta": "SELECT, INSERT, UPDATE, DELETE",
+                "gateway_routing": "SELECT, INSERT, UPDATE, DELETE",
+                "session_turn_leases": "SELECT, INSERT, UPDATE, DELETE",
+                "async_delegations": "SELECT, INSERT, UPDATE, DELETE",
                 "session_retirements": "SELECT, INSERT, UPDATE",
                 "messages": "SELECT, INSERT, UPDATE",
                 "retired_media_candidates": "SELECT, INSERT, DELETE",
