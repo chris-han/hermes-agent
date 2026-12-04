@@ -6,6 +6,8 @@ from typing import Callable, Mapping, Optional
 
 from persistence import IsolationUnsupported, PersistenceCapabilities, ProfileScope, ScopePinRefused
 from persistence.core.admin import AdminUnsupported
+from persistence.core.context import StorePin, bound_store_pin
+
 from .migration import PostgreSQLScope
 
 
@@ -14,12 +16,14 @@ class PostgreSQLBackend:
 
     def __init__(self, stores: Mapping[str, Path], *, read_only: bool = False,
                  read_patience_s: Optional[float] = None, check_drift: bool = False,
-                 scope_resolver: Optional[Callable[[ProfileScope], PostgreSQLScope]] = None) -> None:
+                 scope_resolver: Optional[Callable[[ProfileScope], PostgreSQLScope]] = None,
+                 pinned_resolver: Optional[Callable[[StorePin], tuple[PostgreSQLScope, str]]] = None) -> None:
         self._stores = dict(stores)
         self._read_only = read_only
         self._read_patience_s = read_patience_s
         self._check_drift = check_drift
         self._scope_resolver = scope_resolver
+        self._pinned_resolver = pinned_resolver
         self._closed = False
         self.capabilities = PersistenceCapabilities(
             full_text_search=False, substring_search=False, transactional_claims=False,
@@ -30,12 +34,19 @@ class PostgreSQLBackend:
     def open(self, scope: ProfileScope):
         if self._closed:
             raise RuntimeError("PostgreSQL persistence backend is closed")
+        if scope.pin != bound_store_pin():
+            raise ScopePinRefused("PostgreSQL scope does not match the bound StorePin")
         if scope.pin is not None:
-            raise ScopePinRefused("PostgreSQL provider cannot yet resolve hosted StorePin to governed Workspace scope")
-        if self._scope_resolver is None:
-            raise ValueError("Semantier PostgreSQL scope resolver required; paths do not authorize a database scope")
-        governed_scope = self._scope_resolver(scope)
-        dsn = os.environ.get("HERMES_DATABASE_URL", "").strip()
+            if self._pinned_resolver is None:
+                raise ScopePinRefused("PostgreSQL provider requires a governed StorePin resolver")
+            governed_scope, dsn = self._pinned_resolver(scope.pin)
+            if governed_scope.tenant_id != scope.pin.tenant:
+                raise ScopePinRefused("PostgreSQL store belongs to another tenant")
+        else:
+            if self._scope_resolver is None:
+                raise ValueError("Semantier PostgreSQL scope resolver required; paths do not authorize a database scope")
+            governed_scope = self._scope_resolver(scope)
+            dsn = os.environ.get("HERMES_DATABASE_URL", "").strip()
         if not dsn:
             raise ValueError("HERMES_DATABASE_URL required for PostgreSQL persistence")
         from ._store import PostgreSQLStore

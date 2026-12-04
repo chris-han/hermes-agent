@@ -260,6 +260,10 @@ class PostgreSQLStore:
         from psycopg.rows import dict_row
         from persistence import TurnFenceSuperseded, current_turn_fence
         from persistence.core.fences import fence_holds
+        from persistence.core.context import bound_store_pin
+        from persistence import ScopePinRefused
+        if self.scope.pin != bound_store_pin():
+            raise ScopePinRefused("PostgreSQL transaction does not match the bound StorePin")
         if self.read_only and write: raise PermissionError("read-only PostgreSQL persistence store")
         fence = current_turn_fence(self.scope.store_key) if write else None
         with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
@@ -271,6 +275,12 @@ class PostgreSQLStore:
             if write:
                 connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
                                    (self.governed_scope.schema + "\x1fcanonical-native-writer",))
+            binding = connection.execute(
+                sql.SQL("SELECT tenant_id,workspace_id,source_store_id,native_schema_version FROM {}")
+                .format(sql.Identifier(self.governed_scope.schema, "scope_binding"))
+            ).fetchone()
+            if binding is None or tuple(binding.values()) != (*self.governed_scope.identity, 1):
+                raise ValueError("provisioned governed PostgreSQL scope required")
             if fence is not None:
                 epoch_row = connection.execute("SELECT epoch FROM runtime_authority WHERE singleton=1").fetchone()
                 generation_row = None
@@ -293,14 +303,8 @@ class PostgreSQLStore:
     def _write(self): return self._connection(write=True)
 
     def ready(self):
-        with self._read() as connection:
-            row = connection.execute(
-                "SELECT tenant_id,workspace_id,source_store_id,native_schema_version FROM scope_binding"
-            ).fetchone()
-        expected = (*self.governed_scope.identity, 1)
-        if row is None or tuple(row.values()) != expected:
-            raise ValueError("provisioned governed PostgreSQL scope required")
-        return True
+        with self._read():
+            return True
 
     def serves_same_store(self, other) -> bool:
         return isinstance(other, PostgreSQLStore) and self.dsn == other.dsn and self.scope == other.scope

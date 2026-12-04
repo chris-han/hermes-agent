@@ -152,3 +152,32 @@ def test_turn_fence_is_checked_inside_real_postgresql_write(monkeypatch, tmp_pat
     assert store.sessions.get("late-write") is None
     backend.close()
 
+
+
+def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles):
+    from hermes_scope import Principal, Scope, push_state
+    from persistence import ProfileScope, ScopePinRefused, StorePin
+    from persistence.conversation.sessions import NewSession
+    from persistence.postgresql import PostgreSQLBackend
+    from persistence.postgresql.migration import PostgreSQLScope, provision_scope
+
+    migration_dsn, dsn, app_role = pg_roles
+    actor = Principal("fixture-owner")
+    first_pin, second_pin = (StorePin(tenant, "agent") for tenant in ("first", "second"))
+    scopes = {}
+    for pin in (first_pin, second_pin):
+        scope = PostgreSQLScope(pin.tenant, "workspace", "fixture-store")
+        provision_scope(migration_dsn, scope, app_role=app_role)
+        scopes[pin] = scope
+    backend = PostgreSQLBackend({}, pinned_resolver=lambda pin: (scopes[pin], dsn))
+    first_profile = ProfileScope(tmp_path, "agent", pin=first_pin)
+    second_profile = ProfileScope(tmp_path, "agent", pin=second_pin)
+    with push_state(scope=Scope("first", "agent", actor, owner=actor, can_administer=True)):
+        first = backend.open(first_profile)
+        first.sessions.create(NewSession(session_id="private", source="kanban"))
+    with push_state(scope=Scope("second", "agent", actor, owner=actor, can_administer=True)):
+        assert backend.open(second_profile).sessions.get("private") is None
+        with pytest.raises(ScopePinRefused):
+            backend.open(first_profile)
+        with pytest.raises(ScopePinRefused):
+            first.sessions.get("private")
