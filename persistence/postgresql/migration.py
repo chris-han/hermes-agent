@@ -204,6 +204,11 @@ CREATE TABLE IF NOT EXISTS delivery_obligations (
     created_at double precision NOT NULL, updated_at double precision NOT NULL, owner_pid bigint,
     owner_started_at bigint, last_error text, adapter_profile text NOT NULL DEFAULT 'default'
 );
+CREATE TABLE IF NOT EXISTS resumable_subagents (
+    subagent_id text PRIMARY KEY, state text NOT NULL, pinned boolean NOT NULL DEFAULT false, stop_cause text,
+    owner_pid bigint, owner_started_at bigint, record_json text NOT NULL, created_at double precision NOT NULL,
+    updated_at double precision NOT NULL, expires_at double precision
+);
 CREATE TABLE IF NOT EXISTS session_retirements (
     session_id text PRIMARY KEY, expires boolean NOT NULL DEFAULT false
 );
@@ -285,6 +290,7 @@ def provision_scope(dsn: str, scope: PostgreSQLScope, *, app_role: str | None = 
                 "gateway_hygiene_state": "SELECT, INSERT, UPDATE, DELETE",
                 "async_delegations": "SELECT, INSERT, UPDATE, DELETE",
                 "delivery_obligations": "SELECT, INSERT, UPDATE, DELETE",
+                "resumable_subagents": "SELECT, INSERT, UPDATE, DELETE",
                 "session_model_usage": "SELECT, INSERT, UPDATE, DELETE",
                 "session_retirements": "SELECT, INSERT, UPDATE",
                 "messages": "SELECT, INSERT, UPDATE",

@@ -2118,6 +2118,13 @@ class _Coordination:
         import time
         now=time.time(); recovered=0
         with self.store._write() as connection:
+            for recovery in subagent_recoveries:
+                current=connection.execute("SELECT state,owner_pid,owner_started_at FROM resumable_subagents WHERE subagent_id=%s FOR UPDATE",(recovery.subagent_id,)).fetchone()
+                if current is None or current['state'] not in ('running','claimed') or (current['owner_pid'],current['owner_started_at'])!=(recovery.owner_pid,recovery.owner_started_at):continue
+                from persistence.core.canonical import canonical_json
+                doc={k:v for k,v in recovery.write.document.items() if k not in {'state','stop_cause','auto_claim','auto_cancel'}}
+                connection.execute("UPDATE resumable_subagents SET state=%s,pinned=%s,stop_cause=%s,owner_pid=%s,owner_started_at=%s,record_json=%s,updated_at=%s,expires_at=%s WHERE subagent_id=%s",(str(recovery.write.state),recovery.write.pinned,recovery.write.stop_cause,recovery.write.owner_pid,recovery.write.owner_started_at,canonical_json(doc),now,recovery.write.expires_at,recovery.subagent_id))
+                if limits is not None:self._apply_subagent_limits(connection,limits,now)
             for recovery in recoveries:
                 row=connection.execute("UPDATE async_delegations SET state='unknown',completed_at=%s,updated_at=%s,event_json=%s,result_json=%s,delivery_state=%s WHERE delegation_id=%s AND state=%s AND updated_at=%s RETURNING delegation_id",
                     (recovery.completed_at,now,json.dumps(recovery.event),json.dumps(recovery.result),recovery.delivery,str(recovery.delegation_id),recovery.expected_state,recovery.expected_updated_at)).fetchone()
@@ -2326,6 +2333,358 @@ class _Coordination:
         with self.store._write() as connection:
             row=connection.execute("UPDATE async_delegations SET delivery_state='delivered',delivered_at=%s,updated_at=%s,delivery_claim=NULL,delivery_claimed_at=NULL WHERE delegation_id=%s AND delivery_state='pending' AND delivery_claim=%s RETURNING delegation_id",(now,now,str(delegation_id),claim_id)).fetchone()
         return row is not None
+
+    @staticmethod
+    def _subagent_record(row):
+        from persistence.authority.subagents import SubagentRecord, SubagentState
+        raw=row['record_json']
+        raw=json.loads(raw) if isinstance(raw,str) else raw
+        return SubagentRecord(subagent_id=row['subagent_id'],state=SubagentState(row['state']),pinned=bool(row['pinned']),
+                              stop_cause=row['stop_cause'],owner_pid=row['owner_pid'],owner_started_at=row['owner_started_at'],
+                              document=raw or {},created_at=float(row['created_at']),updated_at=float(row['updated_at']),expires_at=row['expires_at'])
+
+    def get_subagent(self, *, subagent_id):
+        with self.store._read() as connection:
+            row=connection.execute("SELECT * FROM resumable_subagents WHERE subagent_id=%s",(subagent_id,)).fetchone()
+        return None if row is None else self._subagent_record(row)
+
+    def list_inflight_subagents(self):
+        with self.store._read() as connection:
+            rows=connection.execute("SELECT * FROM resumable_subagents WHERE state IN ('running','claimed')").fetchall()
+        return tuple(self._subagent_record(row) for row in rows)
+
+    def list_continuable_subagents(self, *, unit_id):
+        with self.store._read() as connection:
+            rows=connection.execute("SELECT subagent_id FROM resumable_subagents WHERE state='resumable' AND COALESCE(record_json::jsonb->>'unit_id',record_json::jsonb->>'delegation_id')=%s ORDER BY created_at",(unit_id,)).fetchall()
+        return tuple(row['subagent_id'] for row in rows)
+
+    def list_pinned_subagents(self, *, max_resumable, now=None):
+        import time
+        now=time.time() if now is None else now
+        try:
+            with self.store._read() as connection:
+                rows=connection.execute("SELECT * FROM resumable_subagents WHERE pinned AND state IN ('resumable','superseded','running','claimed') AND (expires_at IS NULL OR expires_at>%s) ORDER BY updated_at DESC LIMIT %s",(now,max(max_resumable,0))).fetchall()
+        except Exception:
+            return ()
+        return tuple(self._subagent_record(row) for row in rows)
+
+    def list_auto_resume_candidates(self, *, owed_only=False):
+        condition="(state='resumable' OR (state='expired' AND COALESCE(record_json::jsonb->>'auto_promised','false')='true' AND record_json::jsonb->>'auto_gave_up' IS NULL))"
+        if owed_only: condition += " AND COALESCE(record_json::jsonb->>'auto_promised','false')='true' AND record_json::jsonb->>'auto_gave_up' IS NULL"
+        with self.store._read() as connection:
+            rows=connection.execute("SELECT * FROM resumable_subagents WHERE "+condition+" ORDER BY updated_at").fetchall()
+        return tuple(self._subagent_record(row) for row in rows)
+
+    def has_owed_subagents(self):
+        with self.store._read() as connection:
+            return connection.execute("SELECT 1 FROM resumable_subagents WHERE state IN ('resumable','expired') AND COALESCE(record_json::jsonb->>'auto_promised','false')='true' AND record_json::jsonb->>'auto_gave_up' IS NULL LIMIT 1").fetchone() is not None
+
+    def list_waiting_subagents(self, *, now=None):
+        import time
+        now=time.time() if now is None else now
+        with self.store._read() as connection:
+            rows=connection.execute("SELECT * FROM resumable_subagents WHERE state='resumable' AND COALESCE(record_json::jsonb->>'auto_promised','false')='true' AND record_json::jsonb->>'auto_gave_up' IS NULL AND (expires_at IS NULL OR expires_at>%s)",(now,)).fetchall()
+        return tuple(self._subagent_record(row) for row in rows)
+
+    def subagent_parent_superseded(self, *, parent_session_id):
+        with self.store._read() as connection:
+            return self._subagent_superseded(connection, parent_session_id)
+
+    @staticmethod
+    def _subagent_superseded(connection, parent_session_id):
+        from persistence.authority.subagents import parent_superseded_note
+        sid=str(parent_session_id)
+        tip=None; current=sid; seen=set()
+        for _ in range(128):
+            if current in seen: break
+            seen.add(current)
+            tip=connection.execute("SELECT ended_at,end_reason FROM sessions WHERE id=%s",(current,)).fetchone()
+            if tip is None or tip['end_reason']!='compression': break
+            child=connection.execute("SELECT id FROM sessions WHERE parent_session_id=%s AND model_config->>'_branched_from' IS NULL AND model_config->>'_delegate_from' IS NULL AND lineage_kind NOT IN ('reset','branch','delegate') AND COALESCE(source,'')<>'tool' ORDER BY started_at DESC,id DESC LIMIT 1",(current,)).fetchone()
+            if child is None: break
+            current=child['id']
+        if tip is None:return parent_superseded_note(None,tip_exists=False)
+        return parent_superseded_note(tip['end_reason'] if tip['ended_at'] is not None else None,tip_exists=True)
+
+    def get_delegation_route(self, *, delegation_id):
+        from persistence.authority.subagents import DelegationRoute
+        with self.store._read() as connection:
+            row=connection.execute("SELECT origin_session,origin_ui_session_id,parent_session_id,origin_session_id,task_json,result_json,dispatched_at,updated_at FROM async_delegations WHERE delegation_id=%s",(str(delegation_id),)).fetchone()
+        if row is None:return None
+        from persistence import DelegationId
+        return DelegationRoute(delegation_id=DelegationId(str(delegation_id)),origin_session=row['origin_session'],origin_ui_session_id=row['origin_ui_session_id'],parent_session_id=row['parent_session_id'],origin_session_id=row['origin_session_id'] or '',task=json.loads(row['task_json']) if row['task_json'] else None,result=json.loads(row['result_json']) if row['result_json'] else None,dispatched_at=row['dispatched_at'],updated_at=row['updated_at'])
+
+    def checkpoint_subagent(self, *, subagent_id,cwd,repo_baselines,now=None):
+        import time
+        from persistence.core.canonical import canonical_json
+        now=time.time() if now is None else now
+        with self.store._write() as connection:
+            row=connection.execute("SELECT record_json FROM resumable_subagents WHERE subagent_id=%s AND state='running' FOR UPDATE",(subagent_id,)).fetchone()
+            if row is None:return False
+            document=json.loads(row['record_json'] or '{}'); document.update(cwd=cwd,repo_baselines=dict(repo_baselines))
+            connection.execute("UPDATE resumable_subagents SET record_json=%s,updated_at=%s WHERE subagent_id=%s AND state='running'",(canonical_json(document),now,subagent_id))
+        return True
+
+    def mark_subagents_gateway_shutdown(self, *, owner_pid):
+        from persistence.authority.subagents import GATEWAY_SHUTDOWN
+        with self.store._write() as connection:
+            row=connection.execute("UPDATE resumable_subagents SET stop_cause=%s WHERE state='running' AND owner_pid=%s RETURNING subagent_id",(GATEWAY_SHUTDOWN,owner_pid)).fetchall()
+        return len(row)
+
+    def apply_subagent_limits(self, *, limits, subagent_id=None, now=None):
+        import time
+        now=time.time() if now is None else now
+        with self.store._write() as connection:
+            self._apply_subagent_limits(connection,limits,now)
+            row=None if subagent_id is None else connection.execute("SELECT * FROM resumable_subagents WHERE subagent_id=%s",(subagent_id,)).fetchone()
+        return None if row is None else self._subagent_record(row)
+
+    @staticmethod
+    def _subagent_update(connection, sid, *, document=None, state=None, pinned=None, stop_cause=None,
+                         owner_pid=None, owner_started_at=None, updated_at=None):
+        from persistence.core.canonical import canonical_json
+        row=connection.execute("SELECT * FROM resumable_subagents WHERE subagent_id=%s FOR UPDATE",(sid,)).fetchone()
+        if row is None:return None
+        doc=json.loads(row['record_json'] or '{}') if document is None else document
+        connection.execute("UPDATE resumable_subagents SET record_json=%s,state=%s,pinned=%s,stop_cause=%s,owner_pid=%s,owner_started_at=%s,updated_at=%s WHERE subagent_id=%s",(canonical_json(doc),state or row['state'],row['pinned'] if pinned is None else pinned,row['stop_cause'] if stop_cause is None else stop_cause,row['owner_pid'] if owner_pid is None else owner_pid,row['owner_started_at'] if owner_started_at is None else owner_started_at,row['updated_at'] if updated_at is None else updated_at,sid))
+        return row,doc
+
+    def claim_subagent(self, *, subagent_id, expected_state, owner_pid, owner_started_at, now=None):
+        import time
+        from persistence.authority.subagents import SubagentState
+        at=time.time() if now is None else now
+        with self.store._write() as connection:
+            row=connection.execute("SELECT * FROM resumable_subagents WHERE subagent_id=%s AND state=%s FOR UPDATE",(subagent_id,SubagentState(expected_state).value)).fetchone()
+            if row is None:return False
+            doc=json.loads(row['record_json'] or '{}'); doc['auto_promised']=False
+            from persistence.core.canonical import canonical_json
+            connection.execute("UPDATE resumable_subagents SET state='claimed',owner_pid=%s,owner_started_at=%s,updated_at=%s,record_json=%s WHERE subagent_id=%s",(owner_pid,owner_started_at,at,canonical_json(doc),subagent_id))
+        return True
+
+    def hand_back_subagent(self, *, subagent_id,state,promised=None,owner_pid=None):
+        import time
+        from persistence.authority.subagents import SubagentState
+        target=SubagentState(state).value
+        with self.store._write() as connection:
+            row=connection.execute("SELECT * FROM resumable_subagents WHERE subagent_id=%s AND state='claimed'"+(" AND owner_pid=%s" if owner_pid is not None else "")+" FOR UPDATE",(subagent_id,owner_pid) if owner_pid is not None else (subagent_id,)).fetchone()
+            if row is None:return
+            doc=json.loads(row['record_json'] or '{}'); cancel=doc.get('auto_cancel') or {}
+            pinned=bool(row['pinned'])
+            if cancel.get('state'):
+                promised=False
+                if target=='resumable':
+                    target=cancel['state']; doc['auto_note']=cancel.get('note')
+                    if target=='stopped':pinned=False
+            if promised is not None:doc['auto_promised']=bool(promised)
+            doc.pop('auto_claim',None);doc.pop('auto_cancel',None)
+            self._subagent_update(connection,subagent_id,document=doc,state=target,pinned=pinned)
+
+    def note_subagent(self, *, subagent_id,note,state=None,from_states=("resumable",),unpin=False,unstarted_claim=False,now=None):
+        import time
+        from persistence.authority.subagents import SubagentState
+        at=time.time() if now is None else now; allowed={SubagentState(s).value for s in from_states}
+        with self.store._write() as connection:
+            row=connection.execute("SELECT * FROM resumable_subagents WHERE subagent_id=%s FOR UPDATE",(subagent_id,)).fetchone()
+            if row is None:return False
+            doc=json.loads(row['record_json'] or '{}')
+            eligible=row['state'] in allowed or (unstarted_claim and row['state']=='claimed' and 'auto_claim' in doc)
+            if not eligible:return False
+            doc['auto_note']=note
+            target=SubagentState(state).value if state is not None else row['state']
+            if state is not None and target in ('stopped','superseded'):doc['auto_promised']=False
+            doc.pop('auto_claim',None)
+            self._subagent_update(connection,subagent_id,document=doc,state=target,pinned=False if unpin else None,updated_at=at)
+        return True
+
+    def cancel_expired_subagent(self, *, subagent_id,note,now=None):
+        import time
+        at=time.time() if now is None else now
+        with self.store._write() as connection:
+            row=connection.execute("SELECT * FROM resumable_subagents WHERE subagent_id=%s AND state='expired' FOR UPDATE",(subagent_id,)).fetchone()
+            if row is None:return False
+            doc=json.loads(row['record_json'] or '{}')
+            if not doc.get('auto_promised') or doc.get('auto_gave_up') is not None:return False
+            doc.update(auto_note=note,auto_promised=False)
+            self._subagent_update(connection,subagent_id,document=doc,updated_at=at)
+        return True
+
+    def cancel_manual_subagent_claim(self, *, subagent_id,state,note,now=None):
+        import time
+        from persistence.authority.subagents import SubagentState
+        at=time.time() if now is None else now
+        with self.store._write() as connection:
+            row=connection.execute("SELECT record_json FROM resumable_subagents WHERE subagent_id=%s AND state='claimed' FOR UPDATE",(subagent_id,)).fetchone()
+            if row is None:return False
+            doc=json.loads(row['record_json'] or '{}')
+            if 'auto_claim' in doc:return False
+            doc['auto_cancel']={'state':SubagentState(state).value,'note':note}
+            self._subagent_update(connection,subagent_id,document=doc,updated_at=at)
+        return True
+
+    def settle_auto_refusal(self, *, subagent_id,kind,attempts,note,owner_pid):
+        from persistence.authority.subagents import AutoRefusal
+        with self.store._write() as connection:
+            row=connection.execute("SELECT * FROM resumable_subagents WHERE subagent_id=%s FOR UPDATE",(subagent_id,)).fetchone()
+            if row is None:return
+            doc=json.loads(row['record_json'] or '{}')
+            if kind==AutoRefusal.CANCELLED:doc['auto_attempts']=attempts
+            elif kind==AutoRefusal.TRANSIENT:doc.update(auto_attempts=attempts,auto_note=note)
+            else:doc.update(auto_off=note,auto_note=note)
+            doc.pop('auto_claim',None)
+            target='resumable' if row['state']=='claimed' and row['owner_pid']==owner_pid else row['state']
+            self._subagent_update(connection,subagent_id,document=doc,state=target)
+
+    def claim_auto_resume(self, *, subagent_id,expected_attempts,parent_session_id,owner_pid,owner_started_at,now=None):
+        import time
+        from persistence.authority.subagents import AUTO_RESUME_MAX_ATTEMPTS,AutoResumeClaim,SubagentState
+        from persistence.core.canonical import canonical_json
+        at=time.time() if now is None else now; parent=str(parent_session_id)
+        with self.store._write() as connection:
+            row=connection.execute("SELECT * FROM resumable_subagents WHERE subagent_id=%s FOR UPDATE",(subagent_id,)).fetchone()
+            if row is None:return AutoResumeClaim(record=None,superseded=None)
+            current=self._subagent_record(row); doc=dict(current.document); attempts=int(doc.get('auto_attempts') or 0)
+            if current.state!=SubagentState.RESUMABLE or doc.get('auto_off') or not doc.get('auto_promised') or attempts!=expected_attempts or expected_attempts>=AUTO_RESUME_MAX_ATTEMPTS:
+                return AutoResumeClaim(record=None,superseded=None)
+            reason=self._subagent_superseded(connection,parent_session_id)
+            if reason:
+                doc.update(auto_note=reason,auto_promised=False); self._subagent_update(connection,subagent_id,document=doc,state='superseded',updated_at=at)
+                return AutoResumeClaim(record=None,superseded=reason)
+            doc.update(auto_attempts=expected_attempts+1,auto_last_at=at,auto_claim=parent)
+            self._subagent_update(connection,subagent_id,document=doc,state='claimed',owner_pid=owner_pid,owner_started_at=owner_started_at,updated_at=at)
+            latest=connection.execute("SELECT * FROM resumable_subagents WHERE subagent_id=%s",(subagent_id,)).fetchone()
+        return AutoResumeClaim(record=self._subagent_record(latest),superseded=None)
+
+    def confirm_auto_start(self, *, subagent_id):
+        from persistence.authority.subagents import AUTO_RESUME_CANCELLED
+        from persistence.authority.subagents import SubagentState
+        with self.store._write() as connection:
+            row=connection.execute("SELECT * FROM resumable_subagents WHERE subagent_id=%s FOR UPDATE",(subagent_id,)).fetchone()
+            if row is None:return AUTO_RESUME_CANCELLED
+            record=self._subagent_record(row)
+            if record.state!=SubagentState.CLAIMED or not record.document.get('auto_claim'):return AUTO_RESUME_CANCELLED
+            reason=self._subagent_superseded(connection,record.document['auto_claim'])
+            if reason:
+                doc=dict(record.document);doc.update(auto_note=reason,auto_promised=False);doc.pop('auto_claim',None)
+                doc['auto_attempts']=max(int(doc.get('auto_attempts') or 1)-1,0)
+                self._subagent_update(connection,subagent_id,document=doc,state='superseded',updated_at=__import__('time').time())
+                return f"{AUTO_RESUME_CANCELLED}: {reason}"
+        return None
+
+    def start_auto_resumed_run(self, *, subagent_id,write,expected,owner_pid,now=None):
+        import time
+        from persistence.authority.subagents import AUTO_RESUME_CANCELLED,AutoStart,SubagentState
+        from persistence.core.canonical import canonical_json
+        at=time.time() if now is None else now
+        with self.store._write() as connection:
+            row=connection.execute("SELECT * FROM resumable_subagents WHERE subagent_id=%s FOR UPDATE",(subagent_id,)).fetchone()
+            current=None if row is None else self._subagent_record(row)
+            if current is not None and current.state==SubagentState.CLAIMED and current.document.get('auto_claim') and current.owner_pid==owner_pid:
+                reason=self._subagent_superseded(connection,current.document['auto_claim'])
+                if not reason:
+                    if current!=expected:return AutoStart(written=False,cancelled=None)
+                    doc={k:v for k,v in write.document.items() if k not in {'state','stop_cause','auto_claim','auto_cancel'}}
+                    connection.execute("UPDATE resumable_subagents SET state=%s,pinned=%s,stop_cause=%s,owner_pid=%s,owner_started_at=%s,record_json=%s,updated_at=%s,expires_at=%s WHERE subagent_id=%s",(SubagentState(write.state).value,write.pinned,write.stop_cause,write.owner_pid,write.owner_started_at,canonical_json(doc),at,write.expires_at,subagent_id))
+                    return AutoStart(written=True,cancelled=None)
+                doc=dict(current.document);doc.update(auto_note=reason,auto_promised=False);doc.pop('auto_claim',None);doc['auto_attempts']=max(int(doc.get('auto_attempts') or 1)-1,0)
+                self._subagent_update(connection,subagent_id,document=doc,state='superseded',updated_at=at)
+                return AutoStart(written=False,cancelled=f"{AUTO_RESUME_CANCELLED}: {reason}")
+            if current is None or current.state not in (SubagentState.STOPPED,SubagentState.SUPERSEDED):
+                state=current.state.value if current else 'gone'
+                return AutoStart(written=False,cancelled=f"{AUTO_RESUME_CANCELLED}: the record moved ({state})")
+            doc=dict(current.document);doc['auto_attempts']=max(int(doc.get('auto_attempts') or 1)-1,0)
+            self._subagent_update(connection,subagent_id,document=doc,updated_at=at)
+            reason=current.document.get('auto_note') or 'its parent stopped it'
+            return AutoStart(written=False,cancelled=f"{AUTO_RESUME_CANCELLED}: {reason}")
+
+    def give_up_auto_resume(self, *, subagent_id,reason,completion,now=None):
+        import time
+        from persistence.authority.subagents import GiveUpOutcome
+        from persistence.core.canonical import canonical_json
+        at=time.time() if now is None else now
+        with self.store._write() as connection:
+            row=connection.execute("SELECT * FROM resumable_subagents WHERE subagent_id=%s FOR UPDATE",(subagent_id,)).fetchone()
+            if row is None or row['state'] not in ('resumable','expired'):return GiveUpOutcome.NOT_OWED
+            doc=json.loads(row['record_json'] or '{}')
+            if not doc.get('auto_promised') or doc.get('auto_gave_up') is not None:return GiveUpOutcome.NOT_OWED
+            if completion is not None:
+                unit=connection.execute("SELECT updated_at FROM async_delegations WHERE delegation_id=%s FOR UPDATE",(str(completion.unit_id),)).fetchone()
+                if unit is None:
+                    outcome=GiveUpOutcome.NO_ROUTE
+                elif unit['updated_at']!=completion.unit_updated_at:
+                    return GiveUpOutcome.ROUTE_MOVED
+                else: outcome=GiveUpOutcome.RECORDED
+            else: outcome=GiveUpOutcome.NO_ROUTE
+            doc.update(auto_gave_up=reason,auto_off=reason,auto_note=reason,auto_promised=False)
+            self._subagent_update(connection,subagent_id,document=doc,updated_at=at)
+            if outcome==GiveUpOutcome.RECORDED:
+                evt=dict(completion.event); task={k:evt.get(k) for k in ('goal','goals','context','toolsets','role','model','is_batch')}
+                connection.execute("INSERT INTO async_delegations(delegation_id,origin_session,origin_ui_session_id,parent_session_id,state,dispatched_at,completed_at,updated_at,event_json,result_json,delivery_state,delivery_attempts,owner_pid,owner_started_at,task_json,origin_session_id) VALUES(%s,%s,%s,%s,'failed',%s,%s,%s,%s,%s,'pending',0,%s,%s,%s,%s) ON CONFLICT(delegation_id) DO NOTHING",(evt['delegation_id'],evt.get('session_key') or '',evt.get('origin_ui_session_id') or '',evt.get('parent_session_id'),evt.get('dispatched_at') or at,evt.get('completed_at') or at,at,canonical_json(evt),canonical_json(dict(completion.result)),completion.owner_pid,completion.owner_started_at,canonical_json(task),evt.get('origin_session_id') or ''))
+            return outcome
+
+    def supersede_subagents_for_session(self, *, note, session_key='',origin_ui_session_id='',parent_session_id='',promised_only=False):
+        import time
+        from persistence.authority.subagents import SubagentState
+        selectors=[(k,v) for k,v in (('origin_session',session_key),('origin_ui_session_id',origin_ui_session_id),('parent_session_id',parent_session_id)) if v]
+        if not selectors:return 0
+        where=' OR '.join(f"{key}=%s" for key,_ in selectors); now=time.time(); count=0
+        with self.store._write() as connection:
+            units={r['delegation_id'] for r in connection.execute(f"SELECT delegation_id FROM async_delegations WHERE {where}",tuple(v for _,v in selectors)).fetchall()}
+            for row in connection.execute("SELECT * FROM resumable_subagents WHERE state IN ('claimed','resumable','expired') FOR UPDATE").fetchall():
+                doc=json.loads(row['record_json'] or '{}'); unit=doc.get('unit_id')
+                if unit not in units:continue
+                state=row['state']; owed=bool(doc.get('auto_promised')) and doc.get('auto_gave_up') is None
+                if state=='claimed' and 'auto_claim' not in doc:
+                    doc['auto_cancel']={'state':'superseded','note':note}
+                    self._subagent_update(connection,row['subagent_id'],document=doc,updated_at=now); count+=1; continue
+                if state=='expired':
+                    if not owed:continue
+                    doc.update(auto_note=note,auto_promised=False)
+                    self._subagent_update(connection,row['subagent_id'],document=doc,updated_at=now);count+=1;continue
+                if state=='resumable' and promised_only and not owed:continue
+                doc.update(auto_note=note,auto_promised=False);doc.pop('auto_claim',None)
+                self._subagent_update(connection,row['subagent_id'],document=doc,state='superseded',updated_at=now); count+=1
+        return count
+
+    def dismiss_subagent(self, *, expected,note,now=None):
+        import time
+        from persistence.authority.subagents import SubagentState
+        at=time.time() if now is None else now
+        with self.store._write() as connection:
+            row=connection.execute("SELECT * FROM resumable_subagents WHERE subagent_id=%s FOR UPDATE",(expected.subagent_id,)).fetchone()
+            if row is None:return None
+            current=self._subagent_record(row)
+            if current!=expected:return None
+            doc=dict(current.document)
+            if current.state==SubagentState.CLAIMED and not doc.get('auto_claim'):
+                doc['auto_cancel']={'state':'stopped','note':note};self._subagent_update(connection,expected.subagent_id,document=doc,updated_at=at);return 'recorded'
+            if current.state not in (SubagentState.RESUMABLE,SubagentState.SUPERSEDED,SubagentState.EXPIRED):return None
+            if current.state==SubagentState.EXPIRED and not current.owed:return None
+            doc.update(auto_note=note,auto_promised=False);doc.pop('auto_claim',None)
+            self._subagent_update(connection,expected.subagent_id,document=doc,state='stopped',pinned=False,updated_at=at)
+        return 'dismissed'
+
+    def put_subagent(self, *, subagent_id, write, expected, limits=None, now=None):
+        import time
+        from persistence.authority.subagents import SubagentState, SubagentLimits, SUBAGENT_EXPIRED_RETENTION_SECONDS
+        from persistence.core.canonical import canonical_json
+        now=time.time() if now is None else now
+        omit={'state','stop_cause','auto_claim','auto_cancel'}
+        document={key:value for key,value in write.document.items() if key not in omit}
+        with self.store._write() as connection:
+            oldrow=connection.execute("SELECT * FROM resumable_subagents WHERE subagent_id=%s FOR UPDATE",(subagent_id,)).fetchone()
+            old=None if oldrow is None else self._subagent_record(oldrow)
+            if old!=expected: return False
+            connection.execute("INSERT INTO resumable_subagents(subagent_id,state,pinned,stop_cause,owner_pid,owner_started_at,record_json,created_at,updated_at,expires_at) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(subagent_id) DO UPDATE SET state=EXCLUDED.state,pinned=EXCLUDED.pinned,stop_cause=EXCLUDED.stop_cause,owner_pid=EXCLUDED.owner_pid,owner_started_at=EXCLUDED.owner_started_at,record_json=EXCLUDED.record_json,updated_at=EXCLUDED.updated_at,expires_at=EXCLUDED.expires_at",(subagent_id,SubagentState(write.state).value,write.pinned,write.stop_cause,write.owner_pid,write.owner_started_at,canonical_json(document),now,now,write.expires_at))
+            if limits is not None:
+                self._apply_subagent_limits(connection,limits,now)
+        return True
+
+    @staticmethod
+    def _apply_subagent_limits(connection, limits, now):
+        from persistence.authority.subagents import SUBAGENT_EXPIRED_RETENTION_SECONDS
+        connection.execute("UPDATE resumable_subagents SET pinned=false,state='expired' WHERE expires_at IS NOT NULL AND expires_at<=%s AND state IN ('resumable','completed','stopped','superseded')",(now,))
+        connection.execute("DELETE FROM resumable_subagents WHERE state='expired' AND updated_at<%s AND NOT (COALESCE(record_json::jsonb->>'auto_promised','false')='true' AND record_json::jsonb->>'auto_gave_up' IS NULL)",(now-SUBAGENT_EXPIRED_RETENTION_SECONDS-limits.ttl_hours*3600,))
+        connection.execute("UPDATE resumable_subagents SET pinned=false WHERE pinned AND subagent_id NOT IN (SELECT subagent_id FROM resumable_subagents WHERE pinned ORDER BY updated_at DESC LIMIT %s)",(max(limits.max_resumable,0),))
 
     def _obligation_prune(self, connection, now):
         from persistence.authority.coordination import OBLIGATION_MAX_ROWS, OBLIGATION_RETENTION_SECONDS
@@ -3281,6 +3640,27 @@ class _StateMeta:
             connection.execute("INSERT INTO state_meta(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",(key,value))
 
 
+class _Health:
+    def __init__(self, store): self.store=store
+
+    def storage_state(self):
+        from persistence.core.health import StorageState
+        return StorageState.OK
+
+    def probe(self):
+        from persistence.core.health import StorageProbe
+        try:
+            with self.store._read() as connection:
+                row=connection.execute("SELECT to_regclass('runtime_epoch') AS authority,to_regclass('sessions') AS sessions").fetchone()
+                if row is None or row['authority'] is None or row['sessions'] is None:
+                    return StorageProbe(status='ok',detail='not initialized')
+                if connection.execute("SELECT 1 FROM sessions LIMIT 1").fetchone() is None:
+                    return StorageProbe(status='ok',detail='not initialized')
+            return StorageProbe(status='ok',detail=None)
+        except Exception as exc:
+            return StorageProbe(status='degraded',detail=type(exc).__name__)
+
+
 class PostgreSQLStore:
     """One profile-bound native PostgreSQL store.
 
@@ -3319,6 +3699,7 @@ class PostgreSQLStore:
         from ._workers import WorkerExecutions
 
         self.worker_executions = WorkerExecutions(self)
+        self.health = _Health(self)
 
     @contextmanager
     def _connection(self, *, write: bool, patience_s: Optional[float] = None):
