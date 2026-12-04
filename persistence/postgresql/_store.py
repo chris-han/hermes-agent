@@ -1475,25 +1475,66 @@ class _Coordination:
         row=connection.execute("SELECT p.id,p.end_reason FROM sessions s JOIN sessions p ON p.id=s.parent_session_id WHERE s.id=%s",(sid,)).fetchone()
         return row["id"] if row and row["end_reason"]=="compression" else sid
 
-    def try_acquire_turn_lease(self, *, session_id, holder, ttl_seconds):
-        import time
-        now = time.time(); sid = str(session_id)
+    def try_acquire_turn_lease(self, *, session_id, holder, ttl_seconds=300.0):
+        import math, time
+        from process_identity import holder_process_is_dead
+
+        sid = str(session_id)
+        if not sid or not isinstance(holder, str) or not holder:
+            return False
+        if type(ttl_seconds) not in (int, float) or not math.isfinite(ttl_seconds):
+            from persistence import AuthorityRefusal
+            raise AuthorityRefusal("invalid_params")
+        now = time.time()
+        expires_at = now + max(0.1, float(ttl_seconds))
         with self.store._write() as connection:
-            sid=self._turn_key(connection,sid)
-            connection.execute("DELETE FROM session_turn_leases WHERE session_id=%s AND expires_at<=%s", (sid, now))
-            row = connection.execute("INSERT INTO session_turn_leases(session_id,holder,expires_at) VALUES(%s,%s,%s) ON CONFLICT(session_id) DO NOTHING RETURNING session_id",
-                                    (sid, holder, now + ttl_seconds)).fetchone()
+            connection.execute(
+                "DELETE FROM session_turn_leases WHERE expires_at<%s",
+                (now - 86400.0,),
+            )
+            sid = self._turn_key(connection, sid)
+            existing = connection.execute(
+                "SELECT holder,expires_at FROM session_turn_leases WHERE session_id=%s FOR UPDATE", (sid,),
+            ).fetchone()
+            if existing is not None:
+                if existing["holder"] == holder:
+                    return True
+                if existing["expires_at"] > now and not holder_process_is_dead(existing["holder"]):
+                    return False
+                connection.execute(
+                    "DELETE FROM session_turn_leases WHERE session_id=%s AND holder=%s",
+                    (sid, existing["holder"]),
+                )
+            row = connection.execute(
+                "INSERT INTO session_turn_leases(session_id,holder,expires_at) VALUES(%s,%s,%s) "
+                "ON CONFLICT(session_id) DO NOTHING RETURNING session_id",
+                (sid, holder, expires_at),
+            ).fetchone()
         return row is not None
 
     def release_turn_lease(self, *, session_id, holder):
+        sid = str(session_id)
+        if not sid or not isinstance(holder, str) or not holder:
+            return
         with self.store._write() as connection:
-            sid=self._turn_key(connection,session_id)
+            sid=self._turn_key(connection,sid)
             row = connection.execute("DELETE FROM session_turn_leases WHERE session_id=%s AND holder=%s RETURNING session_id", (sid, holder)).fetchone()
         return row is not None
 
-    def refresh_turn_lease(self, *, session_id, holder, ttl_seconds):
+    def turn_lease_expires_at(self, *, session_id):
+        sid = str(session_id)
+        if not sid:
+            return None
+        with self.store._read() as connection:
+            sid = self._turn_key(connection, sid)
+            row = connection.execute(
+                "SELECT expires_at FROM session_turn_leases WHERE session_id=%s", (sid,),
+            ).fetchone()
+        return None if row is None else float(row["expires_at"])
+
+    def refresh_turn_lease(self, *, session_id, holder, ttl_seconds=300.0):
         import math,time
-        if not isinstance(holder,str) or not holder or type(ttl_seconds) not in (int,float) or not math.isfinite(ttl_seconds) or not 0.1<=ttl_seconds<=3600:
+        if not isinstance(holder,str) or not holder or not str(session_id) or type(ttl_seconds) not in (int,float) or not math.isfinite(ttl_seconds) or not 0.1<=ttl_seconds<=3600:
             from persistence import AuthorityRefusal
             raise AuthorityRefusal("invalid_params")
         with self.store._write() as connection:
@@ -1502,31 +1543,201 @@ class _Coordination:
         return row is not None
 
     def try_acquire_compression_lock(self, *, session_id, holder, ttl_seconds=300.0):
+        import psycopg
         import time
+        from persistence import PersistenceError
+
         now=time.time(); sid=str(session_id)
-        with self.store._write() as connection:
-            connection.execute("DELETE FROM compression_locks WHERE session_id=%s AND expires_at<=%s",(sid,now))
-            row=connection.execute("INSERT INTO compression_locks(session_id,holder,expires_at) VALUES(%s,%s,%s) ON CONFLICT(session_id) DO NOTHING RETURNING session_id",(sid,holder,now+ttl_seconds)).fetchone()
-            if row is None:
-                current=connection.execute("SELECT holder FROM compression_locks WHERE session_id=%s",(sid,)).fetchone()
-                return bool(current and current["holder"]==holder)
+        if not sid:
+            return False
+        try:
+            with self.store._write() as connection:
+                connection.execute("DELETE FROM compression_locks WHERE session_id=%s AND expires_at<=%s",(sid,now))
+                row=connection.execute("INSERT INTO compression_locks(session_id,holder,expires_at) VALUES(%s,%s,%s) ON CONFLICT(session_id) DO NOTHING RETURNING session_id",(sid,holder,now+ttl_seconds)).fetchone()
+                if row is None:
+                    current=connection.execute("SELECT holder FROM compression_locks WHERE session_id=%s",(sid,)).fetchone()
+                    return bool(current and current["holder"]==holder)
+        except (PersistenceError, RuntimeError, psycopg.Error):
+            return False
         return True
 
     def refresh_compression_lock(self, *, session_id, holder, ttl_seconds=300.0):
+        import psycopg
         import time
-        with self.store._write() as connection:
-            row=connection.execute("UPDATE compression_locks SET expires_at=%s WHERE session_id=%s AND holder=%s RETURNING session_id",(time.time()+ttl_seconds,str(session_id),holder)).fetchone()
+        from persistence import PersistenceError
+        if not str(session_id) or not isinstance(holder, str) or not holder:
+            return False
+        try:
+            with self.store._write() as connection:
+                row=connection.execute("UPDATE compression_locks SET expires_at=%s WHERE session_id=%s AND holder=%s RETURNING session_id",(time.time()+ttl_seconds,str(session_id),holder)).fetchone()
+        except (PersistenceError, RuntimeError, psycopg.Error):
+            return False
         return row is not None
 
     def release_compression_lock(self, *, session_id, holder):
-        with self.store._write() as connection:
-            connection.execute("DELETE FROM compression_locks WHERE session_id=%s AND holder=%s",(str(session_id),holder))
+        import logging
+        import psycopg
+        from persistence import PersistenceError
+        if not str(session_id):
+            return
+        try:
+            with self.store._write() as connection:
+                connection.execute("DELETE FROM compression_locks WHERE session_id=%s AND holder=%s",(str(session_id),holder))
+        except (PersistenceError, RuntimeError, psycopg.Error):
+            logging.getLogger("hermes_state").warning("compression lock release failed", exc_info=True)
 
     def get_compression_lock_holder(self, *, session_id):
         import time
+        if not str(session_id):
+            return None
         with self.store._read() as connection:
             row=connection.execute("SELECT holder FROM compression_locks WHERE session_id=%s AND expires_at>%s",(str(session_id),time.time())).fetchone()
         return row["holder"] if row else None
+
+    def increment_hygiene_failure_streak(self, *, session_key):
+        key = str(session_key)
+        if not key:
+            return 1
+        with self.store._write() as connection:
+            row = connection.execute(
+                "INSERT INTO gateway_hygiene_state(session_key,failure_streak) VALUES(%s,1) "
+                "ON CONFLICT(session_key) DO UPDATE SET failure_streak=gateway_hygiene_state.failure_streak+1 "
+                "RETURNING failure_streak", (key,),
+            ).fetchone()
+        return int(row["failure_streak"])
+
+    def reset_hygiene_failure_streak(self, *, session_key):
+        key = str(session_key)
+        if not key:
+            return
+        with self.store._write() as connection:
+            connection.execute("DELETE FROM gateway_hygiene_state WHERE session_key=%s", (key,))
+
+    def _require_handoff_settled(self, connection, session_id):
+        import time
+        from persistence import AuthorityRefusal
+        from persistence.core.errors import HandoffUnsettled
+
+        sid = str(session_id)
+        if connection.execute("SELECT 1 FROM sessions WHERE id=%s", (sid,)).fetchone() is None:
+            return
+        lineage = self.store.sessions._lineage_ids(connection, sid)
+        try:
+            self.store.runtime._require_idle(connection, lineage)
+        except AuthorityRefusal as exc:
+            if exc.reason in ("unknown_execution", "session_busy"):
+                raise HandoffUnsettled(exc.reason) from None
+            raise
+        args = (lineage, time.time())
+        if connection.execute(
+            "SELECT 1 FROM session_turn_leases WHERE session_id=ANY(%s) AND expires_at>%s LIMIT 1", args,
+        ).fetchone() is not None:
+            raise HandoffUnsettled("session_busy")
+        if connection.execute(
+            "SELECT 1 FROM compression_locks WHERE session_id=ANY(%s) AND expires_at>%s LIMIT 1", args,
+        ).fetchone() is not None:
+            raise HandoffUnsettled("session_busy")
+
+    def request_handoff(self, *, session_id, platform, require_settled=False):
+        sid = str(session_id)
+        with self.store._write() as connection:
+            if require_settled:
+                self._require_handoff_settled(connection, sid)
+            row = connection.execute(
+                "UPDATE sessions SET handoff_state='pending',handoff_platform=%s,handoff_error=NULL "
+                "WHERE id=%s AND (handoff_state IS NULL OR handoff_state IN ('completed','failed')) "
+                "RETURNING id", (platform, sid),
+            ).fetchone()
+        return row is not None
+
+    def check_handoff_settled(self, *, session_id):
+        with self.store._write() as connection:
+            self._require_handoff_settled(connection, session_id)
+
+    def claim_handoff(self, *, session_id):
+        with self.store._write() as connection:
+            row = connection.execute(
+                "UPDATE sessions SET handoff_state='running' WHERE id=%s AND handoff_state='pending' "
+                "RETURNING id", (str(session_id),),
+            ).fetchone()
+        return row is not None
+
+    def complete_handoff(self, *, session_id):
+        with self.store._write() as connection:
+            connection.execute(
+                "UPDATE sessions SET handoff_state='completed',handoff_error=NULL WHERE id=%s",
+                (str(session_id),),
+            )
+
+    def fail_handoff(self, *, session_id, error, only_states=None):
+        states = tuple(str(state) for state in only_states) if only_states else ()
+        query = "UPDATE sessions SET handoff_state='failed',handoff_error=%s WHERE id=%s"
+        params = [str(error)[:500], str(session_id)]
+        if states:
+            query += " AND handoff_state=ANY(%s)"
+            params.append(list(states))
+        with self.store._write() as connection:
+            row = connection.execute(query + " RETURNING id", params).fetchone()
+        return row is not None
+
+    def reclaim_stale_running_handoffs(self, *, error):
+        import logging
+        from persistence import SessionId
+
+        try:
+            with self.store._write() as connection:
+                rows = connection.execute(
+                    "UPDATE sessions SET handoff_state='failed',handoff_error=%s "
+                    "WHERE handoff_state='running' RETURNING id", (str(error)[:500],),
+                ).fetchall()
+        except Exception:
+            logging.getLogger("hermes_state").warning(
+                "reclaim_stale_running_handoffs failed; stranded 'running' handoff rows were left in place",
+                exc_info=True,
+            )
+            return ()
+        return tuple(SessionId(row["id"]) for row in rows)
+
+    def get_handoff(self, *, session_id):
+        from persistence.authority.coordination import HandoffState, HandoffStatus
+
+        try:
+            with self.store._read() as connection:
+                row = connection.execute(
+                    "SELECT handoff_state,handoff_platform,handoff_error FROM sessions WHERE id=%s",
+                    (str(session_id),),
+                ).fetchone()
+        except Exception:
+            return None
+        if row is None or row["handoff_state"] is None:
+            return None
+        return HandoffState(
+            state=HandoffStatus(row["handoff_state"]), platform=row["handoff_platform"], error=row["handoff_error"],
+        )
+
+    def list_pending_handoffs(self):
+        from persistence import SessionId
+        from persistence.authority.coordination import PendingHandoff
+
+        try:
+            with self.store._read() as connection:
+                rows = connection.execute(
+                    "SELECT id,handoff_platform,title,started_at FROM sessions "
+                    "WHERE handoff_state='pending' ORDER BY started_at ASC",
+                ).fetchall()
+        except Exception:
+            return ()
+        return tuple(
+            PendingHandoff(session_id=SessionId(row["id"]), platform=row["handoff_platform"],
+                           title=row["title"], started_at=float(row["started_at"]))
+            for row in rows
+        )
+
+    def has_pending_handoffs(self):
+        with self.store._read() as connection:
+            return connection.execute(
+                "SELECT 1 FROM sessions WHERE handoff_state='pending' LIMIT 1",
+            ).fetchone() is not None
 
     def record_delegation_dispatch(self, *, delegation_id, origin_session, origin_ui_session_id,
                                    parent_session_id, dispatched_at, owner, task, origin_session_id=""):
@@ -2192,6 +2403,11 @@ class _Admissions:
                 "UPDATE session_admissions SET status='unknown' WHERE status='started' AND owner_epoch<>%s RETURNING admission_id",
                 (epoch,),
             ).fetchall()
+            connection.execute(
+                "UPDATE worker_executions SET status='unknown' "
+                "WHERE status IN ('registered','running') AND owner_epoch<>%s",
+                (epoch,),
+            )
         return len(rows)
 
 
@@ -2397,6 +2613,7 @@ class PostgreSQLStore:
         self.check_drift = check_drift
         self._revalidate = revalidate
         self.governed_scope = governed_scope
+        self._closed = False
         self.executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="hermes-postgresql")
         self.capabilities = PersistenceCapabilities(
             full_text_search=False, substring_search=False, transactional_claims=False, cross_process=True,
@@ -2421,6 +2638,8 @@ class PostgreSQLStore:
 
     @contextmanager
     def _connection(self, *, write: bool):
+        if self._closed:
+            raise RuntimeError("PostgreSQL persistence store is closed")
         import psycopg
         from psycopg import sql
         from psycopg.rows import dict_row
@@ -2447,7 +2666,7 @@ class PostgreSQLStore:
                 sql.SQL("SELECT tenant_id,workspace_id,source_store_id,native_schema_version FROM {}")
                 .format(sql.Identifier(self.governed_scope.schema, "scope_binding"))
             ).fetchone()
-            if binding is None or tuple(binding.values()) != (*self.governed_scope.identity, 2):
+            if binding is None or tuple(binding.values()) != (*self.governed_scope.identity, 3):
                 raise ValueError("provisioned governed PostgreSQL scope required")
             if fence is not None:
                 epoch_row = connection.execute("SELECT epoch FROM runtime_epoch WHERE singleton=1").fetchone()
@@ -2473,6 +2692,12 @@ class PostgreSQLStore:
     def ready(self):
         with self._read():
             return True
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        self.executor.shutdown(wait=True)
 
     def serves_same_store(self, other) -> bool:
         return (

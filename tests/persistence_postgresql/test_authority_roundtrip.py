@@ -143,6 +143,54 @@ def test_concurrent_postgresql_claim_has_one_owner(monkeypatch, tmp_path, pg_rol
     backend.close()
 
 
+def test_v2_scope_migration_preserves_sessions_and_adds_handoff_state(pg_roles):
+    import psycopg
+    from psycopg import sql
+
+    from persistence.postgresql.migration import PostgreSQLScope, provision_scope
+
+    migration_dsn, _, app_role = pg_roles
+    governed = PostgreSQLScope("tenant-dev", "workspace-dev", f"handoff-migration-{uuid.uuid4().hex}")
+    with psycopg.connect(migration_dsn) as connection:
+        connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(governed.schema)))
+        connection.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(sql.Identifier(governed.schema)))
+        connection.execute(
+            "CREATE TABLE scope_binding (singleton integer PRIMARY KEY, tenant_id text NOT NULL, "
+            "workspace_id text NOT NULL, source_store_id text NOT NULL, native_schema_version integer NOT NULL "
+            "CHECK (native_schema_version=2))",
+        )
+        connection.execute("INSERT INTO scope_binding VALUES (1,%s,%s,%s,2)", governed.identity)
+        connection.execute(
+            "CREATE TABLE sessions (id text PRIMARY KEY, source text NOT NULL, started_at double precision NOT NULL)",
+        )
+        connection.execute("INSERT INTO sessions VALUES ('preserved','cli',123.0)")
+        connection.execute(
+            "CREATE TABLE session_turn_leases (session_id text PRIMARY KEY REFERENCES sessions(id) ON DELETE RESTRICT, "
+            "holder text NOT NULL, expires_at double precision NOT NULL)",
+        )
+        connection.execute(
+            "CREATE TABLE compression_locks (session_id text PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, "
+            "holder text NOT NULL, expires_at double precision NOT NULL)",
+        )
+
+    provision_scope(migration_dsn, governed, app_role=app_role)
+    with psycopg.connect(migration_dsn) as connection:
+        binding = connection.execute(sql.SQL("SELECT native_schema_version FROM {}.scope_binding").format(
+            sql.Identifier(governed.schema),
+        )).fetchone()
+        session = connection.execute(sql.SQL(
+            "SELECT id,source,started_at,handoff_state,handoff_platform,handoff_error FROM {}.sessions WHERE id='preserved'",
+        ).format(sql.Identifier(governed.schema))).fetchone()
+        connection.execute(sql.SQL(
+            "INSERT INTO {}.session_turn_leases VALUES ('orphan-lock','holder',123.0)"
+        ).format(sql.Identifier(governed.schema)))
+        connection.execute(sql.SQL(
+            "INSERT INTO {}.compression_locks VALUES ('orphan-lock','holder',123.0)"
+        ).format(sql.Identifier(governed.schema)))
+    assert binding == (3,)
+    assert session == ("preserved", "cli", 123.0, None, None, None)
+
+
 def test_profile_scopes_are_isolated_and_stale_epoch_is_refused(monkeypatch, tmp_path, pg_roles):
     from persistence import FenceStale, ProfileScope, UnknownExecution
     from persistence.conversation.sessions import NewSession

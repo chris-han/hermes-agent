@@ -26,6 +26,7 @@ class PostgreSQLBackend:
         self._scope_resolver = scope_resolver
         self._pinned_resolver = pinned_resolver
         self._closed = False
+        self._stores = []
         self.capabilities = PersistenceCapabilities(
             full_text_search=False, substring_search=False, transactional_claims=False,
             cross_process=True, remote=True, reopen_durability=True, authority_fences=True,
@@ -62,9 +63,11 @@ class PostgreSQLBackend:
             raise ValueError("HERMES_DATABASE_URL required for PostgreSQL persistence")
         from ._store import PostgreSQLStore
 
-        return PostgreSQLStore(dsn=dsn, scope=scope, governed_scope=governed_scope, read_only=self._read_only,
-                               read_patience_s=self._read_patience_s, check_drift=self._check_drift,
-                               revalidate=revalidate)
+        store = PostgreSQLStore(dsn=dsn, scope=scope, governed_scope=governed_scope, read_only=self._read_only,
+                                read_patience_s=self._read_patience_s, check_drift=self._check_drift,
+                                revalidate=revalidate)
+        self._stores.append(store)
+        return store
 
     def open_store_admin(self, target, *, read_only: bool = True):
         return AdminUnsupported()
@@ -81,3 +84,5 @@ class PostgreSQLBackend:
 
     def close(self) -> None:
         self._closed = True
+        for store in self._stores:
+            store.close()
