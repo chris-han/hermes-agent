@@ -66,7 +66,7 @@ def resolve_profile_scope(profile_scope) -> PostgreSQLScope:
     except psycopg.errors.UndefinedTable:
         row = None
     if row is None:
-        raise ValueError("explicit governed PostgreSQL session home mapping required")
+        raise ValueError(f"explicit governed PostgreSQL session home mapping required for {key!r}; mapped homes={sorted(mappings)}")
 
     scope = PostgreSQLScope(row[0], row[1], row[2])
     if scope.schema != row[3]:

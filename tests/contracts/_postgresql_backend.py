@@ -83,11 +83,15 @@ def _open_postgresql_backend(scopes: Sequence[ProfileScope]) -> Iterator[_Contra
         )
         provision_scope(migration_dsn, governed, app_role=fixture["app_role"])
         key = str(Path(scope.profile_dir).expanduser().resolve())
-        scope_map[key] = {
+        mapping = {
             "tenant_id": governed.tenant_id,
             "workspace_id": governed.workspace_id,
             "source_store_id": governed.source_store_id,
         }
+        scope_map[key] = mapping
+        # Fake contract homes need not exist on disk; preserve their literal key
+        # alongside the normalized form used by the provider resolver.
+        scope_map[str(scope.profile_dir)] = mapping
 
     previous = {key: os.environ.get(key) for key in ("HERMES_DATABASE_URL", "HERMES_STATE_SCOPE_MAP")}
     os.environ["HERMES_DATABASE_URL"] = app_dsn

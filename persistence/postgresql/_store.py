@@ -15,7 +15,7 @@ from persistence.authority.admissions import (
 )
 from persistence.authority.vocabulary import admission_fingerprint
 from persistence.conversation.sessions import (
-    NewSession, SessionLineageKind, SessionRecord, TitleSource,
+    NewSession, SessionLineageKind, SessionRecord, SessionListEntry, SessionOrder, SessionQuery, SessionWindow, TitleSource,
     sanitize_title,
 )
 
@@ -169,6 +169,45 @@ class _Sessions:
             row = connection.execute("SELECT * FROM sessions WHERE id=%s AND NOT retired", (str(session_id),)).fetchone()
         return _session(row) if row else None
 
+    def list_sessions(self, query: SessionQuery, window: SessionWindow = SessionWindow(limit=20), *, compact_rows=False):
+        """Read session listing rows for provider contracts and administrative callers."""
+        clauses = ["NOT s.retired"]
+        params = []
+        if query.sources:
+            clauses.append("s.source = ANY(%s)"); params.append(list(query.sources))
+        if query.exclude_sources:
+            clauses.append("NOT (s.source = ANY(%s))"); params.append(list(query.exclude_sources))
+        if not query.include_archived and not query.archived_only:
+            clauses.append("NOT s.archived")
+        if query.archived_only:
+            clauses.append("s.archived")
+        if not query.include_hidden and not query.archived_only:
+            clauses.append("NOT s.hidden")
+        if not query.include_children:
+            clauses.append("(s.parent_session_id IS NULL OR s.lineage_kind IN ('branch','reset'))")
+        if not query.include_subagents:
+            clauses.append("COALESCE(s.lineage_kind,'none') <> 'delegate'")
+        if query.min_message_count:
+            clauses.append("s.message_count >= %s"); params.append(query.min_message_count)
+        if query.cwd_prefix:
+            clauses.append("s.cwd LIKE %s"); params.append(query.cwd_prefix.rstrip("%") + "%")
+        if query.session_key:
+            clauses.append("s.session_key = %s"); params.append(query.session_key)
+        if query.id_query:
+            clauses.append("s.id ILIKE %s"); params.append("%" + query.id_query + "%")
+        order = "GREATEST(COALESCE(s.last_activity_at,0),COALESCE(s.ended_at,0),s.started_at) DESC, s.started_at DESC, s.id DESC" if query.order is SessionOrder.LAST_ACTIVE else "s.started_at DESC, s.id DESC"
+        limit_sql = "ALL" if window.limit is None else "%s"
+        if window.limit is not None: params.append(window.limit)
+        params.append(window.offset)
+        sql = f"""SELECT s.*, (SELECT m.content_json FROM messages m WHERE m.session_id=s.id AND m.role='user' ORDER BY m.id LIMIT 1) AS _preview,
+                   GREATEST(COALESCE(s.last_activity_at,0),COALESCE(s.ended_at,0),s.started_at) AS _last_active
+                   FROM sessions s WHERE {' AND '.join(clauses)} ORDER BY {order} LIMIT {limit_sql} OFFSET %s"""
+        with self.store._read() as connection:
+            rows = connection.execute(sql, params).fetchall()
+        return tuple(SessionListEntry(session=_session(row), preview=(row.get("_preview") or ""), unread=False,
+                    last_active=float(row["_last_active"]) if row["_last_active"] is not None else None)
+                     for row in rows)
+
     def descendants(self, session_id):
         from persistence import SessionId
         with self.store._read() as connection:
@@ -259,6 +298,11 @@ class _Sessions:
 class _Messages:
     def __init__(self, store): self.store=store
 
+    def count_all(self):
+        with self.store._read() as connection:
+            row = connection.execute("SELECT COUNT(*) AS n FROM messages").fetchone()
+        return int(row["n"])
+
     def append(self, session_id, message, *, turn_lease_holder=None, turn_lease_ttl_seconds=300.0,
                reject_active_turn_lease=False, **kwargs):
         from persistence import TurnLeaseLost
@@ -287,6 +331,53 @@ class _Messages:
         with self.store._write() as connection:
             rows=tuple(self._append(connection,session_id,message) for message in messages)
         return tuple(int(row["id"]) for row in rows)
+
+    def replace_transcript(self, session_id, messages, mode, *, reject_active_turn_lease=False):
+        from persistence.conversation.messages import ReplaceMode, ReplaceResult, RowStamp
+        stamps = []
+        with self.store._write() as connection:
+            if mode is ReplaceMode.DESTRUCTIVE:
+                connection.execute("DELETE FROM messages WHERE session_id=%s", (str(session_id),))
+            elif mode is ReplaceMode.PRESERVE_EXISTING_ARCHIVE:
+                connection.execute("DELETE FROM messages WHERE session_id=%s AND active", (str(session_id),))
+            elif mode is ReplaceMode.ARCHIVE_DROPPED:
+                connection.execute("UPDATE messages SET active=false,compacted=false WHERE session_id=%s AND active", (str(session_id),))
+            else:
+                raise ValueError(f"unsupported transcript replacement mode: {mode!r}")
+            for message in messages:
+                row = self._append(connection, session_id, message)
+                stamps.append(RowStamp(id=row["id"], timestamp=float(message.timestamp or 0),
+                    db_row_snapshot=None, message_uid=row["message_uid"]))
+            connection.execute("UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=%s", (str(session_id),))
+        return ReplaceResult(rows=tuple(stamps))
+
+    def rewrite_pruned_rows(self, session_id, changes, *, model_config_patch=None, turn_lease_holder=None,
+                            turn_lease_ttl_seconds=300.0):
+        from persistence.conversation.messages import PruneRewriteResult
+        rewritten = 0
+        with self.store._write() as connection:
+            for change in changes:
+                original, replacement = change.original, change.replacement
+                if original.row_id is None:
+                    continue
+                result = connection.execute(
+                    "UPDATE messages SET content_json=%s,tool_name=%s,tool_call_id=%s,tool_calls_json=%s,"
+                    "display_metadata_json=%s,api_content=%s WHERE session_id=%s AND id=%s AND role=%s "
+                    "AND content_json=%s AND tool_call_id IS NOT DISTINCT FROM %s RETURNING id",
+                    (json.dumps(replacement.content, separators=(",",":"), ensure_ascii=False), replacement.tool_name,
+                     replacement.tool_call_id, json.dumps(replacement.tool_calls, separators=(",",":"), ensure_ascii=False) if replacement.tool_calls else None,
+                     json.dumps(replacement.display_metadata, separators=(",",":"), ensure_ascii=False) if replacement.display_metadata else None,
+                     replacement.api_content, str(session_id), int(original.row_id), original.role,
+                     json.dumps(original.content, separators=(",",":"), ensure_ascii=False), original.tool_call_id)).fetchone()
+                rewritten += int(result is not None)
+            if model_config_patch is not None:
+                row = connection.execute("SELECT model_config FROM sessions WHERE id=%s FOR UPDATE", (str(session_id),)).fetchone()
+                if row is not None:
+                    config=row["model_config"] or {}; config=json.loads(config) if isinstance(config,str) else dict(config)
+                    config.update(model_config_patch)
+                    connection.execute("UPDATE sessions SET model_config=%s::jsonb,runtime_revision=runtime_revision+1 WHERE id=%s",
+                        (json.dumps(config,separators=(",",":"),ensure_ascii=False),str(session_id)))
+        return PruneRewriteResult(rewritten=rewritten, snapshots=tuple(None for _ in changes))
 
     def latest_conversation_boundary(self, peer):
         with self.store._read() as connection:
@@ -687,7 +778,7 @@ class _Runtime:
             )
 
     def prepare_chat_pick(self, epoch, *, key, digest, session_id, params):
-        from persistence import AuthorityRefusal, FenceStale, StaleFenceKind
+        from persistence import AuthorityRefusal, FenceStale, ProofRejected, StaleFenceKind
         from persistence.authority.runtime import SessionRuntimeState
         with self.store._read() as connection:
             self.store.admissions._epoch(connection, epoch)
@@ -706,7 +797,7 @@ class _Runtime:
         return SessionRuntimeState(revision=row["runtime_revision"], generation=row["runtime_generation"])
 
     def commit_chat_pick(self, epoch, *, key, digest, session_id, params, result):
-        from persistence import AuthorityRefusal, FenceStale, StaleFenceKind
+        from persistence import AuthorityRefusal, FenceStale, ProofRejected, StaleFenceKind
         with self.store._write() as connection:
             self.store.admissions._epoch(connection, epoch)
             replay = self._replay_pick(connection, key, digest)
@@ -934,9 +1025,9 @@ class _Runtime:
     def mutate(self, epoch, *, principal_id, session_id, request_id, expected_revision,
                command, expected_generation=None, live_guard=None, history=None,
                prepared=None, media_root=None, owner=None):
-        from persistence import AuthorityRefusal, FenceStale, StaleFenceKind
+        from persistence import AuthorityRefusal, FenceStale, ProofRejected, StaleFenceKind
         from persistence.authority.runtime import (
-            _GENERATION_REQUIRED, Archive, Delete, MutationOutcome, PreparedMutation, Rename,
+            _GENERATION_REQUIRED, Archive, Branch, Compress, Delete, Import, MutationOutcome, PreparedMutation, Rename, Reset, Rewind,
             SessionGone, Sidebar, mutation_receipt_key, parse_mutation,
         )
 
@@ -978,11 +1069,17 @@ class _Runtime:
                 "SELECT * FROM sessions WHERE id=%s AND NOT retired FOR UPDATE",
                 (session_id,),
             ).fetchone()
-            if session is None:
+            if session is None and not isinstance(parsed, Import):
                 raise AuthorityRefusal("not_found")
-            if session["runtime_revision"] != expected_revision:
+            if session is None:
+                retired = connection.execute("SELECT retired FROM sessions WHERE id=%s", (session_id,)).fetchone()
+                if retired is not None and retired["retired"]:
+                    raise AuthorityRefusal("admission_conflict", field="sessions")
+                if expected_revision != 0:
+                    raise FenceStale(StaleFenceKind.REVISION_CONFLICT, "session", session_id)
+            elif session["runtime_revision"] != expected_revision:
                 raise FenceStale(StaleFenceKind.REVISION_CONFLICT, "session", session_id)
-            if expected_generation is not None and session["runtime_generation"] != expected_generation:
+            if session is not None and expected_generation is not None and session["runtime_generation"] != expected_generation:
                 raise FenceStale(StaleFenceKind.STALE_GENERATION, "session", session_id)
             delete_targets = self._delete_targets(connection, session_id, owner) if isinstance(parsed, Delete) else None
             if live_guard is not None and delete_targets is None:
@@ -990,7 +1087,15 @@ class _Runtime:
             if history is not None:
                 if isinstance(history, ClaimHistory):
                     actor = history.actor
-                    if not actor.may_create or (session.get("user_id") and session["user_id"] != actor.subject):
+                    if session.get("session_key") or session.get("chat_id") or session.get("origin_json"):
+                        raise ProofRejected("history", session_id)
+                    from session_rules.legacy_local import legacy_account_label, legacy_history_row, same_owner
+                    owner_id = None if legacy_account_label(dict(session)) else session.get("user_id")
+                    if not (session.get("source") == "import" or legacy_history_row(dict(session), owner)):
+                        raise ProofRejected("history", session_id)
+                    if owner_id and not same_owner(owner_id, actor.subject, owner):
+                        raise ProofRejected("history", session_id)
+                    if not actor.may_create:
                         raise AuthorityRefusal("permission_denied")
                     history_ids = [session_id]
                     stamp = json.dumps([actor.profile_id, actor.subject], separators=(",", ":"), ensure_ascii=True)
@@ -1005,9 +1110,12 @@ class _Runtime:
                         raise AuthorityRefusal("permission_denied")
                     connection.execute("INSERT INTO state_meta(key,value) VALUES(%s,%s) ON CONFLICT(key) DO NOTHING", (key_history, stamp))
 
+            prepared_operations = ("model", "reasoning", "workspace", "editor_mcp", "edit_policy")
+            if prepared is None and parsed.operation in prepared_operations:
+                raise AuthorityRefusal("runtime_coordination_required")
             if prepared is not None:
                 from persistence.authority.runtime import LocalSnapshot, ModelPick, ReasoningPick
-                if not isinstance(command, (ModelPick, ReasoningPick)) or not isinstance(prepared.snapshot, LocalSnapshot):
+                if parsed.operation not in prepared_operations or not isinstance(prepared.snapshot, LocalSnapshot):
                     raise AuthorityRefusal("invalid_params")
                 receipt_value, target, target_revision = self._local_snapshot(connection, session_id)
                 current_snapshot = {"receipt": receipt_value, "target": target, "target_revision": target_revision}
@@ -1028,11 +1136,37 @@ class _Runtime:
                 connection.execute(
                     "UPDATE sessions SET runtime_generation=runtime_generation+1 WHERE id=%s", (session_id,),
                 )
-                projection = ({"model": payload["model"]} if parsed.operation == "model"
-                              else {"effort": payload["effort"]})
                 updated_generation = session["runtime_generation"] + 1
+                affected = {session_id, target}
+                projection = {}
+                if parsed.operation == "model":
+                    config = json.loads(policy.get("config_json") or "{}")
+                    provider = ((config.get("model") or {}).get("provider") if isinstance(config, Mapping) else None) or payload.get("provider")
+                    target_row = connection.execute("SELECT model_config FROM sessions WHERE id=%s FOR UPDATE", (target,)).fetchone()
+                    model_config = target_row["model_config"] or {}
+                    model_config = json.loads(model_config) if isinstance(model_config, str) else dict(model_config)
+                    if provider is not None:
+                        model_config["provider"] = provider
+                    connection.execute("UPDATE sessions SET model=%s,model_config=%s::jsonb WHERE id=%s",
+                        (payload["model"], json.dumps(model_config,separators=(",",":"),ensure_ascii=False), target))
+                    connection.execute("DELETE FROM state_meta WHERE key=%s", (_DEFERRED_PICK_PREFIX + session_id,))
+                    projection = {"model": payload["model"], "provider": provider}
+                elif parsed.operation == "reasoning":
+                    projection = {"effort": payload["effort"]}
+                elif parsed.operation == "workspace":
+                    git = prepared.values.get("git") or {}
+                    connection.execute("UPDATE sessions SET cwd=%s WHERE id=%s", (policy.get("cwd"), target))
+                    projection = {"cwd": policy.get("cwd"), "branch": git.get("branch") or None,
+                                  "git_repo_root": git.get("root") or None}
+                elif parsed.operation == "editor_mcp":
+                    projection = {"tools_changed": prepared.values.get("tools_changed", False),
+                                  "mcp_servers": prepared.values.get("mcp_servers", [])}
+                elif parsed.operation == "edit_policy":
+                    projection = {"edit_approval_policy": payload["policy"]}
+                connection.execute("UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=ANY(%s)", (sorted(affected),))
+                updated_revision = connection.execute("SELECT runtime_revision FROM sessions WHERE id=%s", (session_id,)).fetchone()["runtime_revision"]
                 result = {
-                    "session_id": session_id, "revision": session["runtime_revision"],
+                    "session_id": session_id, "revision": updated_revision,
                     "execution_generation": updated_generation, "operation": parsed.operation, **projection,
                 }
                 connection.execute(
@@ -1094,6 +1228,97 @@ class _Runtime:
                         )
                 if parsed.operation == "rename" and "title" not in projection:
                     projection["title"] = sanitize_title(payload["title"])
+            elif isinstance(parsed, Rewind):
+                states = connection.execute(
+                    "SELECT status FROM session_admissions WHERE target_session_id=%s AND status IN ('queued','started','unknown') "
+                    "UNION ALL SELECT status FROM worker_executions WHERE session_id=%s AND status IN ('registered','running','unknown')",
+                    (session_id, session_id)).fetchall()
+                if any(row["status"] == "unknown" for row in states):
+                    raise AuthorityRefusal("unknown_execution")
+                if states:
+                    raise AuthorityRefusal("session_busy")
+                target_id = int(payload["target_message_id"])
+                target = connection.execute(
+                    "SELECT id,role,content_json,display_metadata_json FROM messages WHERE id=%s AND session_id=%s AND active",
+                    (target_id, session_id)).fetchone()
+                if target is None or target["role"] != "user":
+                    raise AuthorityRefusal("invalid_params", field="target_message_id", detail="target user message is no longer in session history")
+                tail = connection.execute(
+                    "SELECT id FROM messages WHERE session_id=%s AND active AND id>=%s ORDER BY id", (session_id, target_id)).fetchall()
+                connection.execute("UPDATE messages SET active=false,compacted=false WHERE session_id=%s AND id>=%s AND active",
+                    (session_id, target_id))
+                metadata = target["display_metadata_json"]
+                metadata = json.loads(metadata) if isinstance(metadata, str) else metadata
+                target_content = json.loads(target["content_json"]) if isinstance(target["content_json"], str) else target["content_json"]
+                if isinstance(metadata, Mapping) and metadata.get("withheld_prompt") is not None:
+                    target_content = metadata["withheld_prompt"]
+                connection.execute("UPDATE sessions SET runtime_generation=runtime_generation+1 WHERE id=%s", (session_id,))
+                affected.add(session_id)
+                projection.update({"rewound_count": len(tail), "target_message": {"id": target_id, "role": "user",
+                    "content": target_content, "display_metadata": metadata},
+                    "new_head_id": (connection.execute("SELECT MAX(id) AS id FROM messages WHERE session_id=%s AND active", (session_id,)).fetchone()["id"]),
+                    "replacement_message_id": None})
+            elif isinstance(parsed, Import):
+                rows = list(payload["sessions"])
+                if not rows or rows[0].get("id") != session_id:
+                    raise AuthorityRefusal("invalid_params")
+                imported_ids, skipped_ids, errors = [], [], []
+                if len(rows) > 500:
+                    raise AuthorityRefusal("invalid_params")
+                for item in rows:
+                    imported_id = item.get("id")
+                    if not isinstance(imported_id, str) or not imported_id:
+                        errors.append("invalid session id")
+                        continue
+                    exists = connection.execute("SELECT retired FROM sessions WHERE id=%s", (imported_id,)).fetchone()
+                    if exists is not None:
+                        if exists["retired"]:
+                            raise AuthorityRefusal("admission_conflict", field="sessions")
+                        skipped_ids.append(imported_id)
+                        continue
+                    connection.execute("INSERT INTO sessions(id,source,started_at,model,cwd) VALUES(%s,%s,%s,%s,%s)",
+                        (imported_id, item.get("source") or "import", float(item.get("started_at") or __import__("time").time()), item.get("model"), item.get("cwd")))
+                    for message in item.get("messages") or ():
+                        self.store.messages._append(connection, imported_id, type("ImportMessage", (), {
+                            "role": message.get("role", "user"), "content": message.get("content", ""), "timestamp": message.get("timestamp"),
+                            "tool_calls": tuple(message.get("tool_calls") or ()), "tool_name": message.get("tool_name"),
+                            "tool_call_id": message.get("tool_call_id"), "display_kind": message.get("display_kind"),
+                            "display_metadata": message.get("display_metadata"), "compressed_summary": bool(message.get("compressed_summary", False)),
+                            "finish_reason": message.get("finish_reason"), "api_content": message.get("api_content"), "message_uid": message.get("message_uid")})())
+                    imported_ids.append(imported_id)
+                    affected.add(imported_id)
+                projection.update({"ok": True, "imported": len(imported_ids), "skipped": len(skipped_ids),
+                    "imported_ids": imported_ids, "skipped_ids": skipped_ids, "detached": 0, "errors": errors})
+            elif isinstance(parsed, (Branch, Compress, Reset)):
+                receipt_value, target, _ = self._local_snapshot(connection, session_id)
+                if isinstance(parsed, Branch):
+                    states = connection.execute(
+                        "SELECT status FROM session_admissions WHERE target_session_id=ANY(%s) AND status IN ('queued','started','unknown') "
+                        "UNION ALL SELECT status FROM worker_executions WHERE session_id=ANY(%s) AND status IN ('registered','running','unknown')",
+                        ([session_id, target], [session_id, target])).fetchall()
+                    if any(row["status"] == "unknown" for row in states):
+                        raise AuthorityRefusal("unknown_execution")
+                    if states:
+                        raise AuthorityRefusal("session_busy")
+                    if receipt_value.get("policy", {}).get("editor_mcp_json"):
+                        raise AuthorityRefusal("runtime_coordination_required")
+                    raise AuthorityRefusal("runtime_coordination_required")
+                if isinstance(parsed, Compress):
+                    raise AuthorityRefusal("runtime_coordination_required")
+                child_id = uuid.uuid4().hex
+                parent_row = connection.execute("SELECT source,profile_name,cwd FROM sessions WHERE id=%s FOR UPDATE", (target,)).fetchone()
+                connection.execute("UPDATE sessions SET ended_at=extract(epoch from now()),end_reason='session_reset' WHERE id=%s", (target,))
+                connection.execute("INSERT INTO sessions(id,source,started_at,parent_session_id,lineage_kind,model_config,profile_name,cwd) "
+                    "VALUES(%s,%s,extract(epoch from now()),%s,'reset',%s::jsonb,%s,%s)",
+                    (child_id, parent_row["source"], target, json.dumps({"_reset_from": target},separators=(",",":")), parent_row["profile_name"], parent_row["cwd"]))
+                entry = receipt_value.get("entry") or {}
+                entry["session_id"] = child_id
+                receipt_value["entry"] = entry
+                receipt_value["lineage"] = list(dict.fromkeys([*receipt_value.get("lineage", ()), child_id]))
+                connection.execute("UPDATE state_meta SET value=%s WHERE key=%s", (self._meta_json(receipt_value), _POLICY_PREFIX + session_id))
+                connection.execute("UPDATE sessions SET runtime_generation=runtime_generation+1,runtime_revision=runtime_revision+1 WHERE id=%s", (session_id,))
+                affected.add(session_id)
+                projection.update({"target_session_id": child_id, "previous_target_session_id": target})
             elif isinstance(parsed, Delete):
                 if live_guard is not None:
                     raise live_guard.refusal()
@@ -1138,7 +1363,8 @@ class _Runtime:
             result = {
                 "session_id": session_id,
                 "revision": expected_revision + 1 if updated is None or updated["retired"] else updated["runtime_revision"],
-                "execution_generation": expected_generation if expected_generation is not None else session["runtime_generation"],
+                "execution_generation": (updated["runtime_generation"] if updated is not None else
+                    (expected_generation if expected_generation is not None else (session["runtime_generation"] if session is not None else 0))),
                 "operation": parsed.operation,
                 **projection,
             }
@@ -3460,9 +3686,36 @@ class _Usage:
     def __init__(self, store):
         self.store = store
 
-    def set_billing_route(self,session_id,*,provider,base_url,billing_mode):
+    def set_billing_route(self,session_id,*,provider,base_url,billing_mode=None):
         with self.store._write() as connection:
             connection.execute("UPDATE sessions SET billing_provider=%s,billing_base_url=%s,billing_mode=%s WHERE id=%s",(provider,base_url,billing_mode,str(session_id)))
+
+    def record_auxiliary_usage(self, session_id, task, *, model=None, billing_provider=None,
+                               billing_base_url=None, tokens=None, estimated_cost_usd=None, api_call_count=1):
+        from persistence.conversation.usage import TokenCounts
+        tokens = TokenCounts() if tokens is None else tokens
+        if not session_id or not task:
+            return
+        with self.store._write() as connection:
+            connection.execute(
+                "INSERT INTO sessions(id,source,started_at) VALUES(%s,'unknown',extract(epoch from now())) "
+                "ON CONFLICT(id) DO NOTHING", (str(session_id),))
+            connection.execute(
+                "INSERT INTO session_model_usage(session_id,model,billing_provider,billing_base_url,billing_mode,task,api_call_count,"
+                "input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,estimated_cost_usd,first_seen,last_seen) "
+                "VALUES(%s,%s,%s,%s,'',%s,%s,%s,%s,%s,%s,%s,%s,extract(epoch from now()),extract(epoch from now())) "
+                "ON CONFLICT(session_id,model,billing_provider,billing_base_url,billing_mode,task) DO UPDATE SET "
+                "api_call_count=session_model_usage.api_call_count+EXCLUDED.api_call_count,"
+                "input_tokens=session_model_usage.input_tokens+EXCLUDED.input_tokens,"
+                "output_tokens=session_model_usage.output_tokens+EXCLUDED.output_tokens,"
+                "cache_read_tokens=session_model_usage.cache_read_tokens+EXCLUDED.cache_read_tokens,"
+                "cache_write_tokens=session_model_usage.cache_write_tokens+EXCLUDED.cache_write_tokens,"
+                "reasoning_tokens=session_model_usage.reasoning_tokens+EXCLUDED.reasoning_tokens,"
+                "estimated_cost_usd=session_model_usage.estimated_cost_usd+EXCLUDED.estimated_cost_usd,last_seen=EXCLUDED.last_seen",
+                (str(session_id), model or "unknown", billing_provider or "", billing_base_url or "", task,
+                 1 if api_call_count is None else int(api_call_count), tokens.input_tokens, tokens.output_tokens,
+                 tokens.cache_read_tokens, tokens.cache_write_tokens, tokens.reasoning_tokens,
+                 float(estimated_cost_usd or 0.0)))
 
     def prompt_cache_generation(self, session_id):
         with self.store._read() as connection:
@@ -3492,6 +3745,22 @@ class _Usage:
             BillingRoute(row["model"], row["billing_provider"], row["billing_base_url"], row["billing_mode"]),
             row["api_call_count"],
         )
+
+    def auxiliary_usage_by_task(self, session_id):
+        from persistence.conversation.usage import AuxiliaryTaskUsage, TokenCounts
+        with self.store._read() as connection:
+            rows = connection.execute(
+                "SELECT task,SUM(api_call_count) AS api_calls,SUM(input_tokens) AS input_tokens,"
+                "SUM(output_tokens) AS output_tokens,SUM(cache_read_tokens) AS cache_read_tokens,"
+                "SUM(cache_write_tokens) AS cache_write_tokens,SUM(reasoning_tokens) AS reasoning_tokens,"
+                "SUM(estimated_cost_usd) AS estimated_cost_usd FROM session_model_usage "
+                "WHERE session_id=%s AND task<>'' GROUP BY task", (str(session_id),),
+            ).fetchall()
+        return {row["task"]: AuxiliaryTaskUsage(task=row["task"], api_call_count=int(row["api_calls"] or 0),
+            tokens=TokenCounts(input_tokens=int(row["input_tokens"] or 0), output_tokens=int(row["output_tokens"] or 0),
+                cache_read_tokens=int(row["cache_read_tokens"] or 0), cache_write_tokens=int(row["cache_write_tokens"] or 0),
+                reasoning_tokens=int(row["reasoning_tokens"] or 0)), estimated_cost_usd=float(row["estimated_cost_usd"] or 0))
+                for row in rows}
 
     def queue_usage(self, session_id, delta):
         """Apply one queued delta synchronously in the store's native write transaction."""
@@ -3563,6 +3832,44 @@ class _Usage:
 
 class _Lineage:
     def __init__(self, store): self.store=store
+
+    def publish_compression_child(self, parent_session_id, child, handoff, *, compression_lock_holder=None,
+                                  require_compression_lease=True, require_lease_refresh=False,
+                                  lease_ttl_seconds=300.0, watermark=None, watermark_ceiling=None):
+        from persistence import Conflict
+        from persistence.conversation.messages import RowStamp
+        import time
+        rows = []
+        with self.store._write() as connection:
+            parent = str(parent_session_id)
+            if require_compression_lease:
+                lease = connection.execute("SELECT holder,expires_at FROM compression_locks WHERE session_id=%s FOR UPDATE", (parent,)).fetchone()
+                now = time.time()
+                if lease is None or lease["holder"] != compression_lock_holder or float(lease["expires_at"]) <= now:
+                    from persistence import CompressionPublishRefused
+                    raise CompressionPublishRefused(parent_session_id, "compression lease is not held")
+                if require_lease_refresh:
+                    connection.execute("UPDATE compression_locks SET expires_at=%s WHERE session_id=%s AND holder=%s",
+                        (now + max(0.1, float(lease_ttl_seconds)), parent, compression_lock_holder))
+            session = connection.execute("SELECT id FROM sessions WHERE id=%s AND NOT retired FOR UPDATE", (parent,)).fetchone()
+            if session is None:
+                from persistence import CompressionPublishRefused
+                raise CompressionPublishRefused(parent_session_id, "parent session not found")
+            child_id = str(child.session_id)
+            created = connection.execute(
+                "INSERT INTO sessions(id,source,started_at,parent_session_id,lineage_kind,model_config,profile_name,"
+                "system_prompt,cwd,model) VALUES(%s,%s,extract(epoch from now()),%s,'none',%s::jsonb,%s,%s,%s,%s) "
+                "ON CONFLICT(id) DO NOTHING RETURNING id",
+                (child_id, child.source, parent, json.dumps(dict(child.model_config or {}),separators=(",",":"),ensure_ascii=False),
+                 child.profile_name or self.store.scope.name, child.system_prompt, child.cwd, child.model)).fetchone()
+            if created is None:
+                raise Conflict("session", child_id)
+            connection.execute("UPDATE sessions SET ended_at=extract(epoch from now()),end_reason='compression',runtime_revision=runtime_revision+1 WHERE id=%s", (parent,))
+            for message in handoff:
+                row = self.store.messages._append(connection, child_id, message)
+                rows.append(RowStamp(id=row["id"], timestamp=float(message.timestamp or time.time()), db_row_snapshot=None, message_uid=row["message_uid"]))
+        return tuple(rows)
+
     def _value(self, session_id, column, clamp=False):
         with self.store._read() as connection:
             row=connection.execute(f"SELECT {column} AS value FROM sessions WHERE id=%s AND NOT retired",(str(session_id),)).fetchone()
@@ -3680,9 +3987,9 @@ class PostgreSQLStore:
         self._closed = False
         self.executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="hermes-postgresql")
         self.capabilities = PersistenceCapabilities(
-            full_text_search=False, substring_search=False, transactional_claims=False, cross_process=True,
+            full_text_search=False, substring_search=False, transactional_claims=True, cross_process=True,
             remote=True, reopen_durability=True, authority_fences=True, durable_admissions=True,
-            receipted_writes=False, physical_admin=False, scope_pinning=False,
+            receipted_writes=True, physical_admin=False, scope_pinning=False,
         )
         self.aio = AwaitableStore(self)
         self.sessions = _Sessions(self)

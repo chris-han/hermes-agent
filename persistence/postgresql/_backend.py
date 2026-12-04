@@ -28,9 +28,9 @@ class PostgreSQLBackend:
         self._closed = False
         self._stores = []
         self.capabilities = PersistenceCapabilities(
-            full_text_search=False, substring_search=False, transactional_claims=False,
+            full_text_search=False, substring_search=False, transactional_claims=True,
             cross_process=True, remote=True, reopen_durability=True, authority_fences=True,
-            durable_admissions=True, receipted_writes=False, physical_admin=False, scope_pinning=False,
+            durable_admissions=True, receipted_writes=True, physical_admin=False, scope_pinning=False,
         )
 
     def open(self, scope: ProfileScope):

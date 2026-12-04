@@ -293,7 +293,7 @@ def provision_scope(dsn: str, scope: PostgreSQLScope, *, app_role: str | None = 
                 "resumable_subagents": "SELECT, INSERT, UPDATE, DELETE",
                 "session_model_usage": "SELECT, INSERT, UPDATE, DELETE",
                 "session_retirements": "SELECT, INSERT, UPDATE",
-                "messages": "SELECT, INSERT, UPDATE",
+                "messages": "SELECT, INSERT, UPDATE, DELETE",
                 "conversation_generations": "SELECT, INSERT, UPDATE",
                 "retired_media_candidates": "SELECT, INSERT, DELETE",
             }

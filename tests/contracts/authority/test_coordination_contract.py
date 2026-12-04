@@ -85,6 +85,7 @@ def test_compression_lock_verbs_never_raise_on_a_torn_down_store(backend, scope_
 
 def test_compression_lock_writes_raise_on_a_replaced_store(backend, scope_a):
     # CONTRACT: a store replaced under the handle raises from each lock write; the holder read still answers from the store the handle opened.
+    require_capability(backend, "physical_admin")
     store = backend.open(scope_a)
     store.sessions.create(NewSession(session_id=S1, source="cli"))
     assert store.coordination.try_acquire_compression_lock(session_id=S1, holder="h") is True
@@ -207,7 +208,13 @@ def test_handoff_two_profile_isolation(backend, scope_a, scope_b):
     assert store_a.coordination.get_handoff(session_id=sid).state is HandoffStatus.PENDING
     assert [item.session_id for item in store_a.coordination.list_pending_handoffs()] == [sid]
     assert store_b.coordination.list_pending_handoffs() == ()
-    assert backend.open(profile_scope("profile-never-requested")).coordination.get_handoff(session_id=sid) is None
+    if backend.capabilities.remote:
+        # A hosted PostgreSQL scope must come from an explicit governed home map;
+        # an unrequested local profile path cannot mint a new authority scope.
+        with pytest.raises(ValueError, match="explicit governed PostgreSQL session home mapping"):
+            backend.open(profile_scope("profile-never-requested"))
+    else:
+        assert backend.open(profile_scope("profile-never-requested")).coordination.get_handoff(session_id=sid) is None
 
 
 def test_handoff_reads_never_raise_on_a_torn_down_store(backend, scope_a):
