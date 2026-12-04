@@ -6,7 +6,7 @@ import json
 import os
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Any, Mapping, Optional
 
 from persistence import AwaitableStore, PersistenceCapabilities, ProfileScope
@@ -264,7 +264,7 @@ class PostgreSQLStore:
     """
 
     def __init__(self, *, dsn: str, scope: ProfileScope, governed_scope: PostgreSQLScope, read_only: bool,
-                 read_patience_s: Optional[float], check_drift: bool, revalidate=None) -> None:
+                 read_patience_s: Optional[float], check_drift: bool, revalidate=nullcontext) -> None:
         self.dsn = dsn
         self.scope = scope
         self.read_only = read_only
@@ -297,11 +297,9 @@ class PostgreSQLStore:
         from persistence import ScopePinRefused
         if self.scope.pin != bound_store_pin():
             raise ScopePinRefused("PostgreSQL transaction does not match the bound StorePin")
-        if self._revalidate is not None:
-            self._revalidate()
         if self.read_only and write: raise PermissionError("read-only PostgreSQL persistence store")
         fence = current_turn_fence(self.scope.store_key) if write else None
-        with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
+        with self._revalidate(), psycopg.connect(self.dsn, row_factory=dict_row) as connection:
             if not write:
                 connection.execute("SET TRANSACTION READ ONLY")
             connection.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(

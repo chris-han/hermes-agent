@@ -190,6 +190,7 @@ def test_turn_fence_is_checked_inside_real_postgresql_write(monkeypatch, tmp_pat
 
 def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles, second_pg_login):
     import psycopg
+    from contextlib import contextmanager
     from psycopg import sql
     from hermes_scope import Principal, Scope, push_state
     from persistence import ProfileScope, ScopePinRefused, StorePin
@@ -205,12 +206,29 @@ def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles,
         scope = PostgreSQLScope(pin.tenant, "workspace", "fixture-store")
         provision_scope(migration_dsn, scope, app_role=role)
         scopes[pin] = (scope, login)
-    backend = backend_factory("postgresql")({}, pinned_resolver=scopes.__getitem__)
+    @contextmanager
+    def resolve(pin):
+        selection = scopes.get(pin)
+        if selection is None:
+            raise ScopePinRefused("fixture StorePin is no longer authorized")
+        with psycopg.connect(selection[1]) as authorization:
+            yield selection
+            # A separate connection sees the write only after the store transaction commits.
+            if pin == first_pin and verifying_commit:
+                row = authorization.execute(sql.SQL("SELECT id FROM {} WHERE id='private'").format(
+                    sql.Identifier(scopes[pin][0].schema, "sessions"),
+                )).fetchone()
+                assert row == ("private",)
+
+    verifying_commit = False
+    backend = backend_factory("postgresql")({}, pinned_resolver=resolve)
     first_profile = ProfileScope(tmp_path, "agent", pin=first_pin)
     second_profile = ProfileScope(tmp_path, "agent", pin=second_pin)
     with push_state(scope=Scope("first", "agent", actor, owner=actor, can_administer=True)):
         first = backend.open(first_profile)
+        verifying_commit = True
         first.sessions.create(NewSession(session_id="private", source="kanban"))
+        verifying_commit = False
         epoch = first.runtime.begin_epoch(instance_id="hosted-fixture")
         queued, _ = first.admissions.admit(
             epoch=epoch, principal_id=actor.id, session_id="private",
@@ -229,7 +247,7 @@ def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles,
             epoch=epoch, admission_id=claim.admission_id, generation=claim.generation,
             outcome="completed", result={"text": "hosted fixture complete"},
         )
-        restored_backend = backend_factory("postgresql")({}, pinned_resolver=scopes.__getitem__)
+        restored_backend = backend_factory("postgresql")({}, pinned_resolver=resolve)
         restored = restored_backend.open(first_profile)
         restored.worker_executions.finish(**receipt)
         assert restored.admissions.settled_result(admission_id=claim.admission_id).result == {
@@ -251,7 +269,11 @@ def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles,
         scopes[first_pin] = (previous[0], second_pg_login[0])
         with pytest.raises(ScopePinRefused, match="credential changed"):
             first.sessions.get("private")
+        del scopes[first_pin]
+        with pytest.raises(ScopePinRefused, match="no longer authorized"):
+            first.sessions.create(NewSession(session_id="revoked-write", source="kanban"))
         scopes[first_pin] = previous
+        assert first.sessions.get("revoked-write") is None
     with psycopg.connect(second_pg_login[0]) as conn:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             conn.execute(sql.SQL("SELECT id FROM {}").format(

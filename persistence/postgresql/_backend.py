@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Callable, Mapping, Optional
 
@@ -17,7 +18,7 @@ class PostgreSQLBackend:
     def __init__(self, stores: Mapping[str, Path], *, read_only: bool = False,
                  read_patience_s: Optional[float] = None, check_drift: bool = False,
                  scope_resolver: Optional[Callable[[ProfileScope], PostgreSQLScope]] = None,
-                 pinned_resolver: Optional[Callable[[StorePin], tuple[PostgreSQLScope, str]]] = None) -> None:
+                 pinned_resolver: Optional[Callable[[StorePin], AbstractContextManager[tuple[PostgreSQLScope, str]]]] = None) -> None:
         self._stores = dict(stores)
         self._read_only = read_only
         self._read_patience_s = read_patience_s
@@ -36,17 +37,21 @@ class PostgreSQLBackend:
             raise RuntimeError("PostgreSQL persistence backend is closed")
         if scope.pin != bound_store_pin():
             raise ScopePinRefused("PostgreSQL scope does not match the bound StorePin")
-        revalidate = None
+        revalidate = nullcontext
         if scope.pin is not None:
             if self._pinned_resolver is None:
                 raise ScopePinRefused("PostgreSQL provider requires a governed StorePin resolver")
-            governed_scope, dsn = self._pinned_resolver(scope.pin)
+            with self._pinned_resolver(scope.pin) as selection:
+                governed_scope, dsn = selection
             if governed_scope.tenant_id != scope.pin.tenant:
                 raise ScopePinRefused("PostgreSQL store belongs to another tenant")
 
+            @contextmanager
             def revalidate():
-                if self._pinned_resolver(scope.pin) != (governed_scope, dsn):
-                    raise ScopePinRefused("PostgreSQL StorePin binding or credential changed")
+                with self._pinned_resolver(scope.pin) as current:
+                    if current != selection:
+                        raise ScopePinRefused("PostgreSQL StorePin binding or credential changed")
+                    yield
 
         else:
             if self._scope_resolver is None:
