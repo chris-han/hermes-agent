@@ -281,6 +281,17 @@ def test_incumbent_admission_digest_replays(tmp_path, pg_roles, monkeypatch):
     migration_dsn, dsn, app_role = pg_roles
     governed = PostgreSQLScope("tenant", "workspace", "incumbent-retry")
     donor_repo = os.environ.get("HERMES_PG_INCUMBENT_REPO")
+    payload = {"text": "incumbent request"}
+    digest = admission_fingerprint(canonical_target="session", payload={"input": payload, "intent": "queue"})
+
+    def seed_admission(conn, epoch):
+        conn.execute(sql.SQL(
+            "INSERT INTO {} (admission_id,request_id,principal_id,target_session_id,lineage_json,"
+            "payload_json,payload_digest,intent,status,owner_epoch) "
+            "VALUES ('admission','request','owner','session',%s,%s,%s,'queue','queued',%s)"
+        ).format(sql.Identifier(governed.schema, "session_admissions")),
+            ('["session"]', json.dumps(payload), digest, epoch))
+
     if donor_repo:
         source = subprocess.check_output([
             "git", "-C", donor_repo, "show",
@@ -294,6 +305,8 @@ def test_incumbent_admission_digest_replays(tmp_path, pg_roles, monkeypatch):
             conn.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(sql.Identifier(governed.schema)))
             conn.execute(ddl)
             conn.execute("INSERT INTO runtime_epoch (singleton,epoch,instance_id) VALUES (1,7,'incumbent')")
+            conn.execute("INSERT INTO sessions (id,source,started_at) VALUES ('session','kanban',1)")
+            seed_admission(conn, 7)
     provision_scope(migration_dsn, governed, app_role=app_role)
     with monkeypatch.context() as env:
         env.setenv("HERMES_DATABASE_URL", dsn)
@@ -302,19 +315,28 @@ def test_incumbent_admission_digest_replays(tmp_path, pg_roles, monkeypatch):
         epoch = store.runtime.begin_epoch(instance_id="fixture")
         if donor_repo:
             assert epoch == 8
-        store.sessions.create(NewSession(session_id="session", source="kanban"))
-        payload = {"text": "incumbent request"}
-        digest = admission_fingerprint(canonical_target="session", payload={"input": payload, "intent": "queue"})
-        with psycopg.connect(migration_dsn) as conn:
-            conn.execute(sql.SQL(
-                "INSERT INTO {} (admission_id,request_id,principal_id,target_session_id,lineage_json,"
-                "payload_json,payload_digest,intent,status,owner_epoch) "
-                "VALUES ('admission','request','owner','session',%s,%s,%s,'queue','queued',%s)"
-            ).format(sql.Identifier(governed.schema, "session_admissions")),
-                ('["session"]', json.dumps(payload), digest, epoch))
+        else:
+            store.sessions.create(NewSession(session_id="session", source="kanban"))
+            with psycopg.connect(migration_dsn) as conn:
+                seed_admission(conn, epoch)
         args = dict(epoch=epoch, principal_id="owner", session_id="session", request_id="request")
         row, created = store.admissions.admit(**args, payload=payload)
         assert not created and row.admission_id == "admission" and row.payload == payload
         with pytest.raises(Conflict):
             store.admissions.admit(**args, payload={"text": "changed"})
+        claim = store.admissions.claim(epoch=epoch, session_id="session", head=row.admission_id)
+        assert claim and claim.generation == 1
+        worker = store.worker_executions.reserve_for_admission(
+            epoch=epoch, admission_id=row.admission_id, principal_id="owner",
+            profile_id="profile", pid=1234, birth=1.0, secret="fixture-only", owner=None,
+        )
+        store.worker_executions.finish(
+            epoch=epoch, execution_id=worker.execution_id, session_id=worker.session_id,
+            generation=worker.generation, sequence=1,
+        )
+        store.admissions.settle(
+            epoch=epoch, admission_id=row.admission_id, generation=claim.generation,
+            outcome="completed", result={"ok": True},
+        )
+        assert store.admissions.settled_result(admission_id=row.admission_id).result == {"ok": True}
         backend.close()
