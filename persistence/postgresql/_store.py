@@ -72,6 +72,14 @@ def _session(row) -> SessionRecord:
         elif name == "profile_name": data[name] = values.get("profile_name")
         elif name == "started_at": data[name] = float(values["started_at"])
         elif name == "lineage_kind": data[name] = SessionLineageKind(values.get(name) or "none")
+        elif name == "lineage_origin_id":
+            raw=values.get("model_config") or {}; raw=json.loads(raw) if isinstance(raw,str) else raw
+            data[name]=next((raw.get(key) for key in ("_branched_from","_delegate_from","_reset_from") if isinstance(raw,dict) and raw.get(key)),None)
+        elif name in {"reset_from","branched_from"}:
+            raw=values.get("model_config") or {}; raw=json.loads(raw) if isinstance(raw,str) else raw
+            marker="_reset_from" if name=="reset_from" else "_branched_from"
+            value=raw.get(marker) if isinstance(raw,dict) else None
+            data[name]=__import__("persistence.core.identity",fromlist=["SessionId"]).SessionId(value) if value else None
         elif name == "title_source": data[name] = TitleSource(values[name]) if values.get(name) else None
         elif name in bools: data[name] = bool(values.get(name))
         elif name in ints: data[name] = int(values.get(name) or 0)
@@ -100,15 +108,33 @@ class _Sessions:
             if spec.lineage_kind.value == "delegate" and spec.parent_session_id is not None:
                 config.setdefault("_delegate_from",str(spec.parent_session_id))
             connection.execute(
-                "INSERT INTO sessions(id,source,user_id,profile_name,started_at,parent_session_id,lineage_kind,model_config,session_key,chat_id,chat_type,origin_json,thread_id,git_repo_root,display_name) "
-                "VALUES(%s,%s,%s,%s,extract(epoch from now()),%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s) "
+                "INSERT INTO sessions(id,source,user_id,profile_name,started_at,parent_session_id,lineage_kind,model_config,session_key,chat_id,chat_type,origin_json,thread_id,git_repo_root,display_name,cwd,model,system_prompt) "
+                "VALUES(%s,%s,%s,%s,extract(epoch from now()),%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
                 "ON CONFLICT(id) DO NOTHING",
                 (str(spec.session_id), spec.source, spec.user_id, spec.profile_name or self.store.scope.name,
                  None if spec.parent_session_id is None else str(spec.parent_session_id), spec.lineage_kind.value,
                  json.dumps(config, separators=(",", ":")), spec.session_key, spec.chat_id, spec.chat_type,
-                 json.dumps(spec.origin) if spec.origin is not None else None, spec.thread_id, spec.git_repo_root, spec.display_name),
+                 json.dumps(spec.origin) if spec.origin is not None else None, spec.thread_id, spec.git_repo_root, spec.display_name,
+                 spec.cwd, spec.model, spec.system_prompt),
             )
         return spec.session_id
+
+    def update_tool_pin(self, session_id, pin):
+        with self.store._write() as connection:
+            connection.execute("UPDATE sessions SET tool_names=%s::jsonb WHERE id=%s AND NOT retired",
+                               (json.dumps(pin,separators=(",",":"),ensure_ascii=False),str(session_id)))
+
+    def update_system_prompt(self, session_id, value):
+        with self.store._write() as connection:
+            connection.execute("UPDATE sessions SET system_prompt=%s WHERE id=%s",(value,str(session_id)))
+
+    def patch_model_config(self, session_id, patch):
+        with self.store._write() as connection:
+            row=connection.execute("SELECT model_config FROM sessions WHERE id=%s FOR UPDATE",(str(session_id),)).fetchone()
+            if row is None: return
+            config=row["model_config"] or {}; config=json.loads(config) if isinstance(config,str) else dict(config)
+            config.update(patch)
+            connection.execute("UPDATE sessions SET model_config=%s::jsonb WHERE id=%s",(json.dumps(config,separators=(",",":"),ensure_ascii=False),str(session_id)))
 
     def get_model_config_value(self, session_id, key):
         with self.store._read() as connection:
@@ -142,6 +168,12 @@ class _Sessions:
         with self.store._read() as connection:
             row = connection.execute("SELECT * FROM sessions WHERE id=%s AND NOT retired", (str(session_id),)).fetchone()
         return _session(row) if row else None
+
+    def descendants(self, session_id):
+        from persistence import SessionId
+        with self.store._read() as connection:
+            rows=connection.execute("WITH RECURSIVE d(id) AS (SELECT id FROM sessions WHERE id=%s UNION ALL SELECT s.id FROM sessions s JOIN d ON s.parent_session_id=d.id JOIN sessions p ON p.id=d.id WHERE p.end_reason IS DISTINCT FROM 'compression') SELECT id FROM d",(str(session_id),)).fetchall()
+        return tuple(type("Descendant",(),{"session_id":SessionId(row["id"])})() for row in rows)
 
     def end(self, session_id, reason):
         with self.store._write() as connection:
@@ -249,6 +281,14 @@ class _Messages:
             row=connection.execute("SELECT compression_failure_cooldown_until,compression_failure_error FROM sessions WHERE id=%s AND NOT retired",(str(session_id),)).fetchone()
         return CooldownSnapshot(present=False) if row is None else CooldownSnapshot(present=True,until=row["compression_failure_cooldown_until"],error=row["compression_failure_error"])
 
+    def record_compression_cooldown(self,session_id,until,error):
+        with self.store._write() as connection:
+            connection.execute("UPDATE sessions SET compression_failure_cooldown_until=GREATEST(COALESCE(compression_failure_cooldown_until,%s),%s),compression_failure_error=%s WHERE id=%s",(until,until,error,str(session_id)))
+
+    def clear_compression_cooldown(self,session_id):
+        with self.store._write() as connection:
+            connection.execute("UPDATE sessions SET compression_failure_cooldown_until=NULL,compression_failure_error=NULL WHERE id=%s",(str(session_id),))
+
     def active_watermark(self, session_id):
         from persistence.conversation.messages import Watermark
         with self.store._read() as connection:
@@ -337,6 +377,29 @@ class _Messages:
         if request.latest and request.limit is not None: selected=selected[-request.limit:] if request.limit>0 else []
         elif request.limit is not None: selected=selected[:request.limit]
         return tuple(TranscriptRow(id=r["id"],session_id=r["session_id"],role=r["role"],content=json.loads(r["content_json"]),timestamp=r["timestamp"],visibility=RowVisibility.ACTIVE if r["active"] else RowVisibility.COMPACTION_ARCHIVED if r["compacted"] else RowVisibility.REWOUND,tool_calls=json.loads(r["tool_calls_json"]) if r["tool_calls_json"] else None,tool_name=r["tool_name"],tool_call_id=r["tool_call_id"],display_kind=r["display_kind"],display_metadata=json.loads(r["display_metadata_json"]) if r["display_metadata_json"] else None,compressed_summary=r["compressed_summary"],finish_reason=r["finish_reason"],api_content=r["api_content"],message_uid=r["message_uid"]) for r in selected)
+
+    def read_conversation(self,session_id,request):
+        from persistence.conversation.messages import ConversationMessage,TranscriptView
+        ids=[str(session_id)]
+        if request.include_lineage:
+            with self.store._read() as c: rows=c.execute("SELECT id,parent_session_id,end_reason FROM sessions WHERE NOT retired").fetchall()
+            by={r["id"]:r for r in rows}; cur=str(session_id); ids=[]
+            while cur in by:
+                ids.insert(0,cur); parent=by[cur]["parent_session_id"]
+                if not parent: break
+                cur=parent
+            tip=str(session_id)
+            while by.get(tip,{}).get("end_reason")=="compression":
+                child=next((r["id"] for r in rows if r["parent_session_id"]==tip),None)
+                if child is None: break
+                ids.append(child); tip=child
+        clause="active" if request.view is TranscriptView.ACTIVE else "TRUE" if request.view is TranscriptView.ALL else "(active OR compacted)"
+        with self.store._read() as c: rows=c.execute("SELECT * FROM messages WHERE session_id=ANY(%s) AND "+clause+" ORDER BY id",(ids,)).fetchall()
+        return tuple(ConversationMessage(role=r["role"],content=json.loads(r["content_json"]),row_id=r["id"] if request.include_row_ids else None,
+            message_uid=r["message_uid"],timestamp=r["timestamp"],tool_name=r["tool_name"],tool_call_id=r["tool_call_id"],
+            tool_calls=tuple(json.loads(r["tool_calls_json"])) if r["tool_calls_json"] else None,display_kind=r["display_kind"],
+            display_metadata=json.loads(r["display_metadata_json"]) if r["display_metadata_json"] else None,
+            compressed_summary=r["compressed_summary"],finish_reason=r["finish_reason"],api_content=r["api_content"]) for r in rows)
 
     def active_message_ids(self,session_id):
         with self.store._read() as connection: rows=connection.execute("SELECT id FROM messages WHERE session_id=%s AND active ORDER BY id",(str(session_id),)).fetchall()
@@ -1406,10 +1469,17 @@ class _Bindings:
 class _Coordination:
     def __init__(self, store): self.store = store
 
+    @staticmethod
+    def _turn_key(connection, session_id):
+        sid=str(session_id)
+        row=connection.execute("SELECT p.id,p.end_reason FROM sessions s JOIN sessions p ON p.id=s.parent_session_id WHERE s.id=%s",(sid,)).fetchone()
+        return row["id"] if row and row["end_reason"]=="compression" else sid
+
     def try_acquire_turn_lease(self, *, session_id, holder, ttl_seconds):
         import time
         now = time.time(); sid = str(session_id)
         with self.store._write() as connection:
+            sid=self._turn_key(connection,sid)
             connection.execute("DELETE FROM session_turn_leases WHERE session_id=%s AND expires_at<=%s", (sid, now))
             row = connection.execute("INSERT INTO session_turn_leases(session_id,holder,expires_at) VALUES(%s,%s,%s) ON CONFLICT(session_id) DO NOTHING RETURNING session_id",
                                     (sid, holder, now + ttl_seconds)).fetchone()
@@ -1417,7 +1487,8 @@ class _Coordination:
 
     def release_turn_lease(self, *, session_id, holder):
         with self.store._write() as connection:
-            row = connection.execute("DELETE FROM session_turn_leases WHERE session_id=%s AND holder=%s RETURNING session_id", (str(session_id), holder)).fetchone()
+            sid=self._turn_key(connection,session_id)
+            row = connection.execute("DELETE FROM session_turn_leases WHERE session_id=%s AND holder=%s RETURNING session_id", (sid, holder)).fetchone()
         return row is not None
 
     def try_acquire_compression_lock(self, *, session_id, holder, ttl_seconds=300.0):
@@ -1562,6 +1633,11 @@ class _Routing:
             if not isinstance(value, str): value = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
             result[row["session_key"]] = value
         return result
+
+    def upsert_routing_entry(self, key, value, *, routing_scope=""):
+        import time
+        with self.store._write() as connection:
+            connection.execute("INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES(%s,%s,%s,%s) ON CONFLICT(scope,session_key) DO UPDATE SET entry_json=EXCLUDED.entry_json,updated_at=EXCLUDED.updated_at",(routing_scope,key,value,time.time()))
 
 
 class _Admissions:
@@ -1863,6 +1939,11 @@ class _Admissions:
                 "AND session_id=%s AND owner_epoch=%s AND generation=%s AND status!='terminal'",
                 ("admission-worker:" + admission_id, session_id, epoch, generation),
             )
+            connection.execute(
+                "UPDATE worker_executions SET status='terminal' WHERE owner_epoch=%s AND generation=%s "
+                "AND status!='terminal' AND session_id IN (SELECT jsonb_array_elements_text(lineage_json::jsonb) "
+                "FROM session_admissions WHERE admission_id=%s)", (epoch,generation,admission_id),
+            )
             row = connection.execute(
                 "UPDATE session_admissions SET status='terminal',outcome=%s,result_json=%s::jsonb "
                 "WHERE admission_id=%s RETURNING *",
@@ -2110,6 +2191,10 @@ class _Usage:
     def __init__(self, store):
         self.store = store
 
+    def set_billing_route(self,session_id,*,provider,base_url,billing_mode):
+        with self.store._write() as connection:
+            connection.execute("UPDATE sessions SET billing_provider=%s,billing_base_url=%s,billing_mode=%s WHERE id=%s",(provider,base_url,billing_mode,str(session_id)))
+
     def prompt_cache_generation(self, session_id):
         with self.store._read() as connection:
             row=connection.execute("SELECT COUNT(*) AS n FROM messages WHERE session_id=%s AND NOT active AND compacted",(str(session_id),)).fetchone()
@@ -2217,6 +2302,73 @@ class _Lineage:
     def compression_fallback_streak(self, session_id): return self._value(session_id,"compression_fallback_streak")
     def compression_ineffective_count(self, session_id): return self._value(session_id,"compression_ineffective_count")
     def compression_recovery_deadline(self, session_id): return self._value(session_id,"compression_recovery_deadline",clamp=True)
+    def _set(self,session_id,column,value):
+        with self.store._write() as connection: connection.execute(f"UPDATE sessions SET {column}=%s WHERE id=%s",(value,str(session_id)))
+    def set_compression_fallback_streak(self,session_id,value): self._set(session_id,"compression_fallback_streak",value)
+    def set_compression_ineffective_count(self,session_id,value): self._set(session_id,"compression_ineffective_count",value)
+    def set_compression_recovery_deadline(self,session_id,value): self._set(session_id,"compression_recovery_deadline",value)
+    def lineage(self, session_id):
+        from persistence import SessionId
+        sid=str(session_id)
+        with self.store._read() as connection:
+            rows=connection.execute("SELECT id,parent_session_id,end_reason,started_at FROM sessions WHERE NOT retired").fetchall()
+        by={r["id"]:r for r in rows}; ids={sid}; frontier=[sid]
+        while frontier:
+            current=frontier.pop(); row=by.get(current)
+            if row and row["parent_session_id"] in by and by[row["parent_session_id"]]["end_reason"]=="compression":
+                parent=row["parent_session_id"]
+                if parent not in ids: ids.add(parent); frontier.append(parent)
+            if row and row["end_reason"]=="compression":
+                for child in rows:
+                    if child["parent_session_id"]==current and child["id"] not in ids: ids.add(child["id"]); frontier.append(child["id"])
+        return tuple(SessionId(r["id"]) for r in sorted((by[x] for x in ids if x in by),key=lambda r:r["started_at"]))
+    def tip(self, session_id):
+        sid=str(session_id)
+        with self.store._read() as c: rows=c.execute("SELECT id,parent_session_id,end_reason,lineage_kind,model_config FROM sessions WHERE NOT retired").fetchall()
+        by={r["id"]:r for r in rows}; cur=sid
+        while by.get(cur) and by[cur]["end_reason"]=="compression":
+            child=None
+            for r in rows:
+                cfg=r["model_config"] or {}; cfg=json.loads(cfg) if isinstance(cfg,str) else cfg
+                if r["parent_session_id"]==cur and r["lineage_kind"] not in ("branch","reset","delegate") and not any(k in cfg for k in ("_branched_from","_reset_from","_delegate_from")):
+                    child=r["id"]; break
+            if child is None: break
+            cur=child
+        return __import__("persistence.core.identity",fromlist=["SessionId"]).SessionId(cur)
+    def is_fork_child(self, session_id):
+        with self.store._read() as connection:
+            row=connection.execute("SELECT p.end_reason,s.lineage_kind FROM sessions s LEFT JOIN sessions p ON p.id=s.parent_session_id WHERE s.id=%s",(str(session_id),)).fetchone()
+        return bool(row and row["end_reason"]!="compression" and row["lineage_kind"] in ("branch","reset","delegate"))
+    def chain(self,session_id): return self.lineage(session_id)
+    def conversation_root(self,session_id):
+        from persistence import SessionId
+        sid=str(session_id)
+        with self.store._read() as c:
+            rows=c.execute("SELECT id,parent_session_id,lineage_kind,model_config FROM sessions WHERE NOT retired").fetchall()
+        by={r["id"]:r for r in rows}; cur=sid
+        while cur in by:
+            row=by[cur]
+            parent=row["parent_session_id"]
+            if not parent: break
+            cur=parent
+        return SessionId(cur)
+    def resolve_resume_target(self,session_id):
+        return self.tip(session_id)
+    def tool_rotation_root(self,session_id):
+        with self.store._read() as c:
+            row=c.execute("SELECT source FROM sessions WHERE id=%s",(str(session_id),)).fetchone()
+        return self.lineage(session_id)[0] if row and row["source"]=="tool" else session_id
+
+
+class _StateMeta:
+    def __init__(self,store): self.store=store
+    def get(self,key):
+        with self.store._read() as connection:
+            row=connection.execute("SELECT value FROM state_meta WHERE key=%s",(key,)).fetchone()
+        return row["value"] if row else None
+    def set(self,key,value):
+        with self.store._write() as connection:
+            connection.execute("INSERT INTO state_meta(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",(key,value))
 
 
 class PostgreSQLStore:
@@ -2245,6 +2397,7 @@ class PostgreSQLStore:
         self.sessions = _Sessions(self)
         self.messages = _Messages(self)
         self.lineage = _Lineage(self)
+        self.state_meta = _StateMeta(self)
         self.runtime = _Runtime(self)
         self.bindings = _Bindings(self)
         self.routing = _Routing(self)

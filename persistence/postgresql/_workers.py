@@ -72,6 +72,14 @@ class WorkerExecutions:
         digest = admission_fingerprint(canonical_target=str(session_id), payload={"operation": operation, "payload": payload})
         with self._store._write() as connection:
             self._store.admissions._epoch(connection, epoch)
+            if operation == "compression.publish":
+                replay=connection.execute("SELECT payload_digest,result_json FROM worker_receipts WHERE execution_id=%s AND sequence=%s",(str(execution_id),sequence)).fetchone()
+                current=connection.execute("SELECT session_id,owner_epoch FROM worker_executions WHERE execution_id=%s",(str(execution_id),)).fetchone()
+                if replay is not None and current is not None and current["session_id"]!=str(session_id):
+                    result=replay["result_json"]; result=json.loads(result) if isinstance(result,str) else result
+                    if replay["payload_digest"]!=digest or result.get("worker_assignment",{}).get("parent")!=str(session_id): raise AuthorityRefusal("admission_conflict")
+                    if current["owner_epoch"]!=epoch: raise AuthorityRefusal("stale_epoch")
+                    return result
             worker = self._assignment(connection, execution_id, session_id, generation)
             if worker["owner_epoch"] != epoch:
                 raise AuthorityRefusal("stale_epoch")
@@ -347,6 +355,19 @@ class WorkerExecutions:
 
     def persist_operation(self, *, epoch, execution_id, session_id, generation, sequence, operation, payload):
         """Persist the currently qualified raw worker operations from their wire payload."""
+        if operation == "compression.publish":
+            from persistence.workers.compaction import WorkerCompressionPublication
+            if not isinstance(payload,dict): raise AuthorityRefusal("invalid_params")
+            try:
+                publication=WorkerCompressionPublication(**payload)
+            except (TypeError,ValueError) as exc:
+                raise AuthorityRefusal("invalid_params") from exc
+            result=self.publish_compression_child(epoch=epoch,execution_id=execution_id,session_id=session_id,
+                generation=generation,sequence=sequence,publication=publication)
+            return {"worker_assignment":{"parent":str(result.parent),"session_id":str(result.session_id)},
+                    "annotations":[{"_row_id":a.row_id,"timestamp":a.timestamp,"_db_row_snapshot":a.db_row_snapshot,
+                                    "_canonical_row":a.canonical_row,"message_uid":a.message_uid,
+                                    "_tool_call_uids":a.tool_call_uids,"_tool_call_uid":a.tool_call_uid} for a in result.annotations]}
         raw_dispatch={"session.user_content":"set_user_message_content","session.message_api_content":"set_message_api_content","session.api_content":"set_latest_user_api_content","session.row_role":"message_role"}
         if operation in raw_dispatch:
             try:
@@ -641,19 +662,77 @@ class WorkerExecutions:
 
     def compression_session_context(self, *, epoch, execution_id, session_id, generation, sequence, target_session_id):
         def apply(connection, payload):
-            if set(payload) != {"target"}:
+            if set(payload) != {"target"} or not isinstance(payload["target"],str) or not payload["target"] or len(payload["target"])>1024:
                 raise AuthorityRefusal("invalid_params")
             target = str(payload["target"])
-            if target not in self._runtime_lineage(connection, session_id):
+            if target not in self._readable_ids(connection, session_id):
                 raise AuthorityRefusal("permission_denied")
             row = connection.execute("SELECT * FROM sessions WHERE id=%s AND NOT retired", (target,)).fetchone()
             if row is None:
                 raise AuthorityRefusal("not_found")
-            return {"session": dict(row)}, False
+            result=dict(row)
+            for key in ("model_config","tool_names"):
+                if result.get(key) is not None and not isinstance(result[key],str): result[key]=json.dumps(result[key],separators=(",",":"),ensure_ascii=False)
+            return {"session": result}, False
 
         return self._receipt(epoch=epoch, execution_id=execution_id, session_id=session_id, generation=generation,
                              sequence=sequence, operation="compression.context", payload={"target": target_session_id},
                              apply=apply)["session"]
+
+    def compression_lineage_view(self, *, epoch, execution_id, session_id, generation, sequence, target_session_id):
+        from persistence.workers.compression_reads import WorkerLineageView
+        def apply(c,p):
+            if set(p)!={"target"} or not isinstance(p["target"],str) or not p["target"] or len(p["target"])>1024: raise AuthorityRefusal("invalid_params")
+            target=p["target"]
+            if target not in self._readable_ids(c,session_id): raise AuthorityRefusal("permission_denied")
+            row=c.execute("SELECT source FROM sessions WHERE id=%s AND NOT retired",(target,)).fetchone()
+            if row is None: raise AuthorityRefusal("not_found")
+            lineage=tuple(map(str,self._store.lineage.lineage(target)))
+            readable=tuple(map(str,sorted(self._readable_ids(c,session_id))))
+            return {"value":{"readable_ids":readable,"lineage":lineage,"root":str(self._store.lineage.conversation_root(target)),
+                "tip":str(self._store.lineage.tip(target)),"resume":str(self._store.lineage.resolve_resume_target(target)),
+                "identity":[self._store.lineage.is_fork_child(target),row["source"].strip()],"tool_root":str(self._store.lineage.tool_rotation_root(target))}},False
+        result=self._receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,
+                             operation="compression.lineage",payload={"target":str(target_session_id)},apply=apply)["value"]
+        return WorkerLineageView(readable_ids=tuple(map(SessionId,result["readable_ids"])),lineage=tuple(map(SessionId,result["lineage"])),
+            root=SessionId(result["root"]),tip=SessionId(result["tip"]),resume=SessionId(result["resume"]),
+            identity=(bool(result["identity"][0]),result["identity"][1]),tool_root=SessionId(result["tool_root"]))
+
+    def compression_history(self, *, epoch, execution_id, session_id, generation, sequence, target_session_id,
+                            include_ancestors, include_inactive, repair_alternation, include_row_ids, include_compacted):
+        from persistence.conversation.messages import ConversationRequest,TranscriptView
+        flags={"include_ancestors":include_ancestors,"include_inactive":include_inactive,"repair_alternation":repair_alternation,"include_row_ids":include_row_ids,"include_compacted":include_compacted}
+        def apply(c,p):
+            if set(p)!={"target",*flags} or not isinstance(p["target"],str) or not p["target"] or len(p["target"])>1024 or any(type(p[k]) is not bool for k in flags): raise AuthorityRefusal("invalid_params")
+            target=p["target"]
+            if target not in self._readable_ids(c,session_id): raise AuthorityRefusal("permission_denied")
+            view=TranscriptView.ALL if p["include_inactive"] else TranscriptView.DISPLAY if p["include_compacted"] else TranscriptView.ACTIVE
+            request=ConversationRequest(view=view,include_lineage=p["include_ancestors"],repair_alternation=p["repair_alternation"],include_row_ids=p["include_row_ids"])
+            messages=[m.as_openai_message() for m in self._store.messages.read_conversation(target,request)]
+            return {"messages":messages},False
+        result=self._receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,
+            operation="compression.history",payload={"target":str(target_session_id),**flags},apply=apply)
+        return tuple(result["messages"])
+
+    @staticmethod
+    def _readable_ids(connection, session_id):
+        rows=connection.execute("SELECT id,parent_session_id,end_reason FROM sessions WHERE NOT retired").fetchall()
+        by={r["id"]:r for r in rows}; sid=str(session_id)
+        if sid not in by: return {sid}
+        ids=set(); cur=sid
+        while cur in by:
+            ids.add(cur); parent=by[cur]["parent_session_id"]
+            if not parent: break
+            cur=parent
+        frontier=[sid]
+        while frontier:
+            cur=frontier.pop()
+            if by.get(cur,{}).get("end_reason")=="compression":
+                for row in rows:
+                    if row["parent_session_id"]==cur and row["id"] not in ids: ids.add(row["id"]); frontier.append(row["id"])
+            parent=by.get(cur,{}).get("parent_session_id")
+            if parent in by and by[parent]["end_reason"]=="compression" and parent not in ids: ids.add(parent); frontier.append(parent)
+        return ids
 
     def compact_transcript(self, *, epoch, execution_id, session_id, generation, sequence, compaction):
         from persistence.workers.compaction import WorkerArchiveResult
@@ -700,7 +779,8 @@ class WorkerExecutions:
             if type(ttl) not in (int,float) or not math.isfinite(ttl) or not 0.1<=ttl<=3600: raise AuthorityRefusal("invalid_params")
             for m in p["messages"]:
                 if not isinstance(m,dict) or set(m)-HANDOFF_MESSAGE_FIELDS or m.get("role") not in {"user","assistant","system","tool"}: raise AuthorityRefusal("invalid_params")
-            turn=c.execute("SELECT holder,expires_at FROM session_turn_leases WHERE session_id=%s FOR UPDATE",(str(session_id),)).fetchone()
+            turn_key=self._store.coordination._turn_key(c,session_id)
+            turn=c.execute("SELECT holder,expires_at FROM session_turn_leases WHERE session_id=%s FOR UPDATE",(turn_key,)).fetchone()
             if turn and (turn["expires_at"]<=time.time() or turn["holder"]!=p["turn_lease_holder"]):
                 from persistence.core.errors import TurnLeaseLost
                 raise TurnLeaseLost(str(session_id))
@@ -713,6 +793,100 @@ class WorkerExecutions:
             return {"count":len(annotations),"annotations":annotations},bool(annotations)
         result=self._receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="compression.append",payload=payload,apply=apply)
         return WorkerAppendResult(count=result["count"],annotations=tuple(RowAnnotation.from_wire(a) for a in result["annotations"]))
+
+    def publish_compression_child(self, *, epoch, execution_id, session_id, generation, sequence, publication):
+        from persistence.workers.compaction import WorkerPublishResult
+        from persistence.workers.sessions import RowAnnotation
+        payload=publication.payload()
+        def apply(c,p):
+            required={"child_session_id","source","messages","model","model_config","system_prompt","cwd","profile_name","compression_lock_holder","require_compression_lease","require_lease_refresh","lease_ttl_seconds","watermark","watermark_ceiling"}
+            if set(p)!=required or not isinstance(p["messages"],list) or p["require_compression_lease"] is not True or type(p["require_lease_refresh"]) is not bool:
+                raise AuthorityRefusal("invalid_params")
+            if type(p["lease_ttl_seconds"]) not in (int,float) or not __import__("math").isfinite(p["lease_ttl_seconds"]) or not 0.1<=p["lease_ttl_seconds"]<=3600:
+                raise AuthorityRefusal("invalid_params")
+            for name in ("watermark","watermark_ceiling"):
+                if p[name] is not None and (type(p[name]) is not int or p[name]<0): raise AuthorityRefusal("invalid_params")
+            for m in p["messages"]:
+                if not isinstance(m,dict) or set(m)-HANDOFF_MESSAGE_FIELDS or m.get("role") not in {"user","assistant","system","tool"}: raise AuthorityRefusal("invalid_params")
+            parent=c.execute("SELECT * FROM sessions WHERE id=%s AND NOT retired FOR UPDATE",(str(session_id),)).fetchone()
+            if parent is None: raise AuthorityRefusal("not_found")
+            if parent["ended_at"] is not None and parent["end_reason"]!="compression":
+                from persistence.core.errors import CompressionPublishRefused
+                raise CompressionPublishRefused(str(session_id))
+            for key in ("source","cwd","profile_name"):
+                if p[key] is not None and p[key]!=parent[key]: raise AuthorityRefusal("permission_denied")
+            if p["model"] is not None and not isinstance(p["model"],str): raise AuthorityRefusal("invalid_params")
+            if p["system_prompt"] is not None and not isinstance(p["system_prompt"],str): raise AuthorityRefusal("invalid_params")
+            if p["model_config"] is not None and not isinstance(p["model_config"],dict): raise AuthorityRefusal("invalid_params")
+            config=p["model_config"] or {}
+            old_config=parent["model_config"] or {}; old_config=json.loads(old_config) if isinstance(old_config,str) else dict(old_config)
+            for marker in ("_branched_from","_delegate_from","_reset_from"):
+                if marker in config and config[marker]!=old_config.get(marker): raise AuthorityRefusal("permission_denied")
+                if marker in old_config: config[marker]=old_config[marker]
+            inherited_marker={"branch":"_branched_from","reset":"_reset_from","delegate":"_delegate_from"}.get(parent["lineage_kind"])
+            if inherited_marker and inherited_marker not in config:
+                config[inherited_marker]=old_config.get(inherited_marker) or parent["parent_session_id"] or str(session_id)
+            child=str(p["child_session_id"])
+            if c.execute("SELECT 1 FROM sessions WHERE id=%s",(child,)).fetchone(): raise AuthorityRefusal("permission_denied")
+            lock=c.execute("SELECT holder,expires_at FROM compression_locks WHERE session_id=%s FOR UPDATE",(str(session_id),)).fetchone()
+            now=__import__("time").time()
+            if lock is None or lock["holder"]!=p["compression_lock_holder"] or lock["expires_at"]<=now:
+                from persistence.core.errors import CompressionBusy
+                raise CompressionBusy(str(session_id))
+            if p["require_lease_refresh"]:
+                c.execute("UPDATE compression_locks SET expires_at=%s WHERE session_id=%s AND holder=%s",(now+p["lease_ttl_seconds"],str(session_id),p["compression_lock_holder"]))
+            worker=c.execute("SELECT * FROM worker_executions WHERE execution_id=%s AND session_id=%s AND status IN ('registered','running') FOR UPDATE",(str(execution_id),str(session_id))).fetchone()
+            if worker is None: raise AuthorityRefusal("stale_generation")
+            c.execute("INSERT INTO sessions(id,source,profile_name,created_source,user_id,session_key,chat_id,chat_type,model,cwd,origin_json,system_prompt,tool_names,thread_id,git_repo_root,display_name,started_at,parent_session_id,lineage_kind,model_config,runtime_generation) "
+                "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,COALESCE(%s,%s),%s,%s,COALESCE(%s,%s),%s,%s,%s,%s,extract(epoch from now()),%s,%s,%s::jsonb,%s)",
+                (child,parent["source"],parent["profile_name"],parent["created_source"],parent["user_id"],parent["session_key"],parent["chat_id"],parent["chat_type"],p["model"],parent["model"],parent["cwd"],parent["origin_json"],p["system_prompt"],parent["system_prompt"],json.dumps(parent["tool_names"],separators=(",",":")) if parent["tool_names"] is not None else None,parent["thread_id"],parent["git_repo_root"],parent["display_name"],str(session_id),parent["lineage_kind"],json.dumps(config,separators=(",",":")),worker["generation"]))
+            mark=p["watermark"]
+            tail=[]
+            if mark is not None:
+                where="session_id=%s AND active AND id>%s"; args=[str(session_id),mark]
+                if p["watermark_ceiling"] is not None: where+=" AND id<=%s"; args.append(p["watermark_ceiling"])
+                tail=c.execute("SELECT * FROM messages WHERE "+where+" ORDER BY id",tuple(args)).fetchall()
+            annotations=[]
+            from persistence.conversation.messages import NewMessage
+            for message in p["messages"]:
+                values={k:v for k,v in message.items() if k in NewMessage.__dataclass_fields__}
+                row=self._store.messages._append(c,child,NewMessage(**values))
+                annotations.append({"_row_id":row["id"],"timestamp":message.get("timestamp"),"_db_row_snapshot":None,"_canonical_row":None,"message_uid":row["message_uid"],"_tool_call_uids":None,"_tool_call_uid":None})
+            for old in tail:
+                c.execute("INSERT INTO messages(session_id,role,content_json,timestamp,tool_calls_json,tool_name,tool_call_id,display_kind,display_metadata_json,api_content,message_uid,absorbed_message_uids,db_row_snapshot,compressed_summary,active,compacted,finish_reason) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,true,false,%s)",(child,*(old[k] for k in ("role","content_json","timestamp","tool_calls_json","tool_name","tool_call_id","display_kind","display_metadata_json","api_content","message_uid","absorbed_message_uids","db_row_snapshot","compressed_summary","finish_reason"))))
+            c.execute("UPDATE sessions SET ended_at=%s,end_reason='compression' WHERE id=%s",(now,str(session_id)))
+            c.execute("UPDATE worker_executions SET session_id=%s WHERE execution_id=%s",(child,str(execution_id)))
+            c.execute("UPDATE session_admissions SET lineage_json=(lineage_json::jsonb || to_jsonb(%s::text))::text WHERE jsonb_typeof(lineage_json::jsonb)='array' AND lineage_json::jsonb ->> -1=%s AND status IN ('started','unknown')",(child,str(session_id)))
+            from session_rules.automation import GoalState, HeartbeatState, LoopState
+            for family,state_type in (("goal",GoalState),("heartbeat",HeartbeatState),("loop",LoopState)):
+                old_key,new_key=f"{family}:{session_id}",f"{family}:{child}"
+                saved=c.execute("SELECT value FROM state_meta WHERE key=%s FOR UPDATE",(old_key,)).fetchone()
+                if saved is None: continue
+                state=state_type.from_json(saved["value"])
+                if state.status=="cleared": continue
+                prior=c.execute("SELECT value FROM state_meta WHERE key=%s",(new_key,)).fetchone()
+                if prior is not None and (family!="heartbeat" or state_type.from_json(prior["value"]).status!="cleared"): continue
+                c.execute("INSERT INTO state_meta(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",(new_key,state.to_json()))
+                state.status="cleared"; c.execute("UPDATE state_meta SET value=%s WHERE key=%s",(state.to_json(),old_key))
+            # Local Gateway bindings are authoritative in state_meta; advance their target atomically.
+            rows=c.execute("SELECT key,value FROM state_meta WHERE key LIKE 'gateway.local_policy.v1:%' FOR UPDATE").fetchall()
+            for saved in rows:
+                try: receipt=json.loads(saved["value"])
+                except (TypeError,ValueError): continue
+                lineage=receipt.get("lineage",[receipt.get("session_id")])
+                if not isinstance(lineage,list) or not lineage or lineage[-1]!=str(session_id): continue
+                route_row=c.execute("SELECT entry_json FROM gateway_routing WHERE scope='' AND session_key=%s FOR UPDATE",(receipt.get("route"),)).fetchone()
+                if route_row is not None:
+                    routed=route_row["entry_json"]
+                    routed=json.loads(routed) if isinstance(routed,str) else routed
+                    if not isinstance(routed,dict) or routed.get("session_id")!=str(session_id): raise AuthorityRefusal("admission_conflict")
+                lineage.append(child); receipt["lineage"]=lineage
+                if isinstance(receipt.get("entry"),dict): receipt["entry"]["session_id"]=child
+                c.execute("UPDATE state_meta SET value=%s WHERE key=%s",(json.dumps(receipt,separators=(",",":"),ensure_ascii=False),saved["key"]))
+                c.execute("UPDATE gateway_routing SET entry_json=%s,updated_at=%s WHERE scope='' AND session_key=%s",(json.dumps(receipt["entry"],separators=(",",":"),ensure_ascii=False),now,receipt["route"]))
+            return {"worker_assignment":{"parent":str(session_id),"session_id":child},"annotations":annotations},True
+        result=self._receipt(epoch=epoch,execution_id=execution_id,session_id=session_id,generation=generation,sequence=sequence,operation="compression.publish",payload=payload,apply=apply)
+        return WorkerPublishResult(parent=SessionId(result["worker_assignment"]["parent"]),session_id=SessionId(result["worker_assignment"]["session_id"]),annotations=tuple(RowAnnotation.from_wire(a) for a in result["annotations"]))
 
     def _compression_state(self, *, epoch, execution_id, session_id, generation, sequence,
                            operation, payload, apply):
