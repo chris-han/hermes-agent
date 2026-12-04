@@ -247,6 +247,11 @@ def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles,
         assert backend.open(second_profile).sessions.get("denied-write") is None
     with push_state(scope=Scope("first", "agent", actor, owner=actor, can_administer=True)):
         assert first.sessions.get("denied-write") is None
+        previous = scopes[first_pin]
+        scopes[first_pin] = (previous[0], second_pg_login[0])
+        with pytest.raises(ScopePinRefused, match="credential changed"):
+            first.sessions.get("private")
+        scopes[first_pin] = previous
     with psycopg.connect(second_pg_login[0]) as conn:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             conn.execute(sql.SQL("SELECT id FROM {}").format(

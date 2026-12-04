@@ -36,12 +36,18 @@ class PostgreSQLBackend:
             raise RuntimeError("PostgreSQL persistence backend is closed")
         if scope.pin != bound_store_pin():
             raise ScopePinRefused("PostgreSQL scope does not match the bound StorePin")
+        revalidate = None
         if scope.pin is not None:
             if self._pinned_resolver is None:
                 raise ScopePinRefused("PostgreSQL provider requires a governed StorePin resolver")
             governed_scope, dsn = self._pinned_resolver(scope.pin)
             if governed_scope.tenant_id != scope.pin.tenant:
                 raise ScopePinRefused("PostgreSQL store belongs to another tenant")
+
+            def revalidate():
+                if self._pinned_resolver(scope.pin) != (governed_scope, dsn):
+                    raise ScopePinRefused("PostgreSQL StorePin binding or credential changed")
+
         else:
             if self._scope_resolver is None:
                 raise ValueError("Semantier PostgreSQL scope resolver required; paths do not authorize a database scope")
@@ -52,7 +58,8 @@ class PostgreSQLBackend:
         from ._store import PostgreSQLStore
 
         return PostgreSQLStore(dsn=dsn, scope=scope, governed_scope=governed_scope, read_only=self._read_only,
-                               read_patience_s=self._read_patience_s, check_drift=self._check_drift)
+                               read_patience_s=self._read_patience_s, check_drift=self._check_drift,
+                               revalidate=revalidate)
 
     def open_store_admin(self, target, *, read_only: bool = True):
         return AdminUnsupported()

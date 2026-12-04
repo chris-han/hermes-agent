@@ -263,12 +263,13 @@ class PostgreSQLStore:
     """
 
     def __init__(self, *, dsn: str, scope: ProfileScope, governed_scope: PostgreSQLScope, read_only: bool,
-                 read_patience_s: Optional[float], check_drift: bool) -> None:
+                 read_patience_s: Optional[float], check_drift: bool, revalidate=None) -> None:
         self.dsn = dsn
         self.scope = scope
         self.read_only = read_only
         self.read_patience_s = read_patience_s
         self.check_drift = check_drift
+        self._revalidate = revalidate
         self.governed_scope = governed_scope
         self.executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="hermes-postgresql")
         self.capabilities = PersistenceCapabilities(
@@ -295,6 +296,8 @@ class PostgreSQLStore:
         from persistence import ScopePinRefused
         if self.scope.pin != bound_store_pin():
             raise ScopePinRefused("PostgreSQL transaction does not match the bound StorePin")
+        if self._revalidate is not None:
+            self._revalidate()
         if self.read_only and write: raise PermissionError("read-only PostgreSQL persistence store")
         fence = current_turn_fence(self.scope.store_key) if write else None
         with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
