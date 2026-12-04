@@ -166,8 +166,8 @@ test('switching from a Cloud Gateway to Local drops stale Cloud Billing work and
       await expect.poll(() => page.locator('[data-active="true"][data-connection-id="cloud"]').count()).toBe(1)
       await cloud.remoteCatalogSeen
 
-      await page.getByRole('button', { name: /^Execution environment:/ }).click()
-      await page.getByRole('menuitem', { name: 'This device', exact: true }).click()
+      await page.locator('[data-slot="connection-switcher"]').getByRole('button').click()
+      await page.getByRole('menuitemradio', { name: 'This device', exact: true }).click()
       await page.getByRole('dialog').getByRole('button', { name: 'Switch', exact: true }).click()
       await expect.poll(() => page.locator('[data-active="true"][data-connection-id="local"]').count()).toBe(1)
       cloud.releaseRemoteCatalog()
