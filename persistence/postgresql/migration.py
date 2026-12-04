@@ -51,6 +51,23 @@ CREATE TABLE IF NOT EXISTS session_admissions (
     transcript_mark bigint NOT NULL DEFAULT 0, result_json jsonb,
     UNIQUE (principal_id, target_session_id, request_id)
 );
+CREATE TABLE IF NOT EXISTS worker_executions (
+    execution_id text PRIMARY KEY,
+    session_id text NOT NULL REFERENCES sessions(id) ON DELETE RESTRICT,
+    kind text NOT NULL CHECK (kind IN ('cron','child','compute','kanban')),
+    owner_epoch bigint NOT NULL,
+    generation bigint NOT NULL,
+    status text NOT NULL CHECK (status IN ('registered','running','unknown','terminal')),
+    adoption_digest text NOT NULL,
+    last_sequence bigint NOT NULL DEFAULT 0 CHECK (last_sequence >= 0)
+);
+CREATE TABLE IF NOT EXISTS worker_receipts (
+    execution_id text NOT NULL REFERENCES worker_executions(execution_id) ON DELETE RESTRICT,
+    sequence bigint NOT NULL CHECK (sequence > 0),
+    payload_digest text NOT NULL,
+    result_json text NOT NULL,
+    PRIMARY KEY (execution_id, sequence)
+);
 CREATE INDEX IF NOT EXISTS session_admissions_fifo
     ON session_admissions(target_session_id, seq);
 """

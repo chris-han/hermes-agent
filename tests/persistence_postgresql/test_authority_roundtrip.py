@@ -36,6 +36,15 @@ def test_session_admission_receipt_survives_backend_restart(monkeypatch, tmp_pat
     assert created and queued.status == "queued"
     claimed = store.admissions.claim(epoch=epoch, session_id="session-one")
     assert claimed and claimed.generation == 1 and claimed.status == "started"
+    assignment = store.worker_executions.reserve_for_admission(
+        epoch=epoch, admission_id=claimed.admission_id, principal_id="profile:named-worker",
+        profile_id="named-worker", pid=1234, birth=1.0, secret="fixture-only", owner=None,
+    )
+    assert assignment.session_id == "session-one"
+    assert assignment.generation == claimed.generation
+    receipt = dict(epoch=epoch, execution_id=assignment.execution_id,
+                   session_id=assignment.session_id, generation=assignment.generation, sequence=1)
+    store.worker_executions.finish(**receipt)
     terminal = store.admissions.settle(
         epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
         outcome="completed", result={"final_response": "fixture-ok", "physical_sends": 1},
@@ -45,6 +54,7 @@ def test_session_admission_receipt_survives_backend_restart(monkeypatch, tmp_pat
 
     reopened_backend = assembly._assemble("postgresql", {scope.hermes_home_key: profile / "state.db"})
     reopened = reopened_backend.open(scope)
+    reopened.worker_executions.finish(**receipt)
     saved = reopened.admissions.settled_result(admission_id=claimed.admission_id)
     assert reopened.sessions.get("session-one").profile_name == "named-worker"
     assert saved.record.generation == 1

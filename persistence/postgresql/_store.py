@@ -249,6 +249,9 @@ class PostgreSQLStore:
         self.sessions = _Sessions(self)
         self.runtime = _Runtime(self)
         self.admissions = _Admissions(self)
+        from ._workers import WorkerExecutions
+
+        self.worker_executions = WorkerExecutions(self)
 
     @contextmanager
     def _connection(self, *, write: bool):
