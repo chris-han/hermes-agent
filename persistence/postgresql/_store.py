@@ -100,6 +100,28 @@ class _Sessions:
             )
         return spec.session_id
 
+    def update_cwd(self, session_id, cwd, git_branch=None, git_repo_root=None, *, replace_git_meta=False):
+        with self.store._write() as connection:
+            updated = connection.execute(
+                "UPDATE sessions SET cwd=%s WHERE id=%s RETURNING runtime_revision",
+                (cwd, str(session_id)),
+            ).fetchone()
+            if updated is not None:
+                connection.execute("UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=%s", (str(session_id),))
+                return updated["runtime_revision"] + 1
+        return None
+
+    def distinct_session_cwds(self, *, include_archived=False):
+        with self.store._read() as connection:
+            rows = connection.execute(
+                "SELECT cwd,COUNT(*) AS sessions,MAX(COALESCE(ended_at,started_at,0)) AS last_active "
+                "FROM sessions WHERE cwd IS NOT NULL AND btrim(cwd)<>'' "
+                + ("" if include_archived else "AND NOT archived ")
+                + "GROUP BY cwd ORDER BY cwd",
+            ).fetchall()
+        from persistence.conversation.sessions import SessionCwdUsage
+        return tuple(SessionCwdUsage(cwd=row["cwd"], sessions=row["sessions"], last_active=float(row["last_active"] or 0)) for row in rows)
+
     def get(self, session_id):
         with self.store._read() as connection:
             row = connection.execute("SELECT * FROM sessions WHERE id=%s AND NOT retired", (str(session_id),)).fetchone()
@@ -1884,6 +1906,97 @@ class _Admissions:
         return len(rows)
 
 
+class _Usage:
+    """Native PostgreSQL usage reads shared by ordinary and worker accounting."""
+
+    def __init__(self, store):
+        self.store = store
+
+    def recent_route(self, session_id):
+        from persistence.conversation.usage import BillingRoute, RouteUsage
+
+        with self.store._read() as connection:
+            row = connection.execute(
+                "SELECT model,billing_provider,billing_base_url,billing_mode,api_call_count "
+                "FROM session_model_usage WHERE session_id=%s AND task='' AND model<>'unknown' "
+                "AND billing_provider<>'' ORDER BY last_seen DESC,first_seen DESC LIMIT 1",
+                (str(session_id),),
+            ).fetchone()
+        if row is None:
+            return None
+        return RouteUsage(
+            BillingRoute(row["model"], row["billing_provider"], row["billing_base_url"], row["billing_mode"]),
+            row["api_call_count"],
+        )
+
+    def queue_usage(self, session_id, delta):
+        """Apply one queued delta synchronously in the store's native write transaction."""
+        import time
+
+        route = delta.route
+        tokens = delta.tokens
+        values = {
+            "input_tokens": tokens.input_tokens, "output_tokens": tokens.output_tokens,
+            "cache_read_tokens": tokens.cache_read_tokens, "cache_write_tokens": tokens.cache_write_tokens,
+            "reasoning_tokens": tokens.reasoning_tokens, "api_call_count": delta.api_call_count,
+        }
+        has_usage = any(values.values()) or bool(delta.estimated_cost_usd)
+        has_accounted = has_usage or bool(delta.actual_cost_usd)
+        sid = str(session_id)
+        with self.store._write() as connection:
+            row = connection.execute(
+                "SELECT model,billing_provider,billing_base_url,billing_mode,api_call_count FROM sessions WHERE id=%s FOR UPDATE",
+                (sid,),
+            ).fetchone()
+            if row is None:
+                raise ValueError(f"unknown session: {sid}")
+            if (not delta.task and row["api_call_count"] == 0 and has_accounted and route
+                    and route.model and route.billing_provider
+                    and (row["model"] != route.model or row["billing_provider"] != route.billing_provider)):
+                connection.execute(
+                    "UPDATE sessions SET model=%s,billing_provider=%s,billing_base_url=%s,billing_mode=%s WHERE id=%s",
+                    (route.model, route.billing_provider, route.billing_base_url, route.billing_mode, sid),
+                )
+            assignments = [f"{key}=COALESCE({key},0)+%s" for key in values]
+            args = list(values.values())
+            assignments.append("estimated_cost_usd=COALESCE(estimated_cost_usd,0)+%s")
+            args.append(delta.estimated_cost_usd or 0)
+            if delta.actual_cost_usd is not None:
+                assignments.append("actual_cost_usd=COALESCE(actual_cost_usd,0)+%s")
+                args.append(delta.actual_cost_usd)
+            for key in ("cost_status", "cost_source", "pricing_version"):
+                value = getattr(delta, key)
+                if value is not None:
+                    assignments.append(f"{key}=%s")
+                    args.append(value)
+            if has_accounted and route is not None:
+                for key in ("model", "billing_provider", "billing_base_url", "billing_mode"):
+                    value = getattr(route, key)
+                    if value is not None:
+                        assignments.append(f"{key}=COALESCE({key},%s)")
+                        args.append(value)
+            if delta.prompt_cache_clock is not None:
+                assignments.append("prompt_cache_clock=%s")
+                args.append(delta.prompt_cache_clock)
+            connection.execute("UPDATE sessions SET " + ",".join(assignments) + " WHERE id=%s", (*args, sid))
+            if has_usage:
+                connection.execute(
+                    "INSERT INTO session_model_usage(session_id,model,billing_provider,billing_base_url,billing_mode,task,api_call_count,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,estimated_cost_usd,actual_cost_usd,cost_status,cost_source,first_seen,last_seen) "
+                    "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+                    "ON CONFLICT(session_id,model,billing_provider,billing_base_url,billing_mode,task) DO UPDATE SET "
+                    "api_call_count=session_model_usage.api_call_count+EXCLUDED.api_call_count,input_tokens=session_model_usage.input_tokens+EXCLUDED.input_tokens,output_tokens=session_model_usage.output_tokens+EXCLUDED.output_tokens,cache_read_tokens=session_model_usage.cache_read_tokens+EXCLUDED.cache_read_tokens,cache_write_tokens=session_model_usage.cache_write_tokens+EXCLUDED.cache_write_tokens,reasoning_tokens=session_model_usage.reasoning_tokens+EXCLUDED.reasoning_tokens,estimated_cost_usd=session_model_usage.estimated_cost_usd+EXCLUDED.estimated_cost_usd,actual_cost_usd=session_model_usage.actual_cost_usd+EXCLUDED.actual_cost_usd,cost_status=COALESCE(EXCLUDED.cost_status,session_model_usage.cost_status),cost_source=COALESCE(EXCLUDED.cost_source,session_model_usage.cost_source),last_seen=EXCLUDED.last_seen",
+                    (sid, (route.model if route else None) or row["model"] or "unknown",
+                     (route.billing_provider if route else None) or row["billing_provider"] or "",
+                     (route.billing_base_url if route else None) or row["billing_base_url"] or "",
+                     (route.billing_mode if route else None) or row["billing_mode"] or "", delta.task or "",
+                     delta.api_call_count, *(values[k] for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")),
+                     delta.estimated_cost_usd or 0, delta.actual_cost_usd or 0, delta.cost_status, delta.cost_source, time.time(), time.time()),
+                )
+
+    def flush_usage(self, timeout=5.0):
+        return True
+
+
 class PostgreSQLStore:
     """One profile-bound native PostgreSQL store.
 
@@ -1915,6 +2028,7 @@ class PostgreSQLStore:
         self.coordination = _Coordination(self)
         self.maintenance = _Maintenance(self)
         self.admissions = _Admissions(self)
+        self.usage = _Usage(self)
         from ._workers import WorkerExecutions
 
         self.worker_executions = WorkerExecutions(self)
