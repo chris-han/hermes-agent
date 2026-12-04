@@ -352,9 +352,9 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           <div className="w-[min(260px,19vw)] min-w-16 shrink">
             <AsimovProjectSelector />
           </div>
-          <div className="h-full min-w-0 flex-1">
-            <AsimovFunctionalNavigation chatPath={chatPath} />
+          <div className="flex h-full min-w-0 flex-1 items-center gap-2">
             <Slot area="titleBar.center" />
+            <AsimovFunctionalNavigation chatPath={chatPath} />
           </div>
         </div>
         <span aria-hidden="true" className="h-3 w-px shrink-0 bg-border" />
@@ -519,7 +519,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
 
   return (
     <ContextMenu>
-      <ContextMenuTrigger asChild><nav aria-label={t.keybinds.categories.navigation} className="flex h-full items-center gap-1">
+      <ContextMenuTrigger asChild><nav aria-label={t.keybinds.categories.navigation} className="ml-auto flex h-full shrink-0 items-center gap-1">
       <Button aria-current={chat ? 'page' : undefined} className={cn(titlebarButtonClass, chat && 'text-foreground')} onClick={() => navigateTo(NEW_CHAT_ROUTE)} size="sm" variant="ghost">{t.settings.sections.chat}</Button>
       {groups.map(group => {
         const active = group.items.some(item => {

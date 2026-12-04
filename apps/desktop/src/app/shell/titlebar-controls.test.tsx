@@ -94,6 +94,15 @@ describe('TitlebarControls fixed clusters', () => {
     expect(chat.getAttribute('aria-current')).toBeNull()
   })
 
+  it('pushes the functional navigation to the trailing edge of the flexible center slot', () => {
+    renderControls('/', { asimov: true })
+
+    const nav = screen.getByRole('button', { name: 'Work', exact: true }).closest('nav')
+
+    expect(nav?.classList.contains('ml-auto')).toBe(true)
+    expect(nav?.parentElement?.classList.contains('flex')).toBe(true)
+  })
+
   it('hides the app clusters on an overlay', () => {
     renderControls('/settings')
 
