@@ -24,8 +24,12 @@ describe('titlebarControlsPosition', () => {
     expect(titlebarControlsPosition(null).left).toBe(TITLEBAR_EDGE_INSET)
   })
 
-  it('uses the macOS fallback while the initial window state is unknown', () => {
-    expect(titlebarControlsPosition(undefined).left).toBe(TITLEBAR_FALLBACK_WINDOW_BUTTON_X + TITLEBAR_CONTROL_OFFSET_X)
+  it('pins Windows/Linux to the edge even before connection metadata arrives', () => {
+    expect(titlebarControlsPosition(undefined, false, false).left).toBe(TITLEBAR_EDGE_INSET)
+  })
+
+  it('uses the macOS fallback while the initial window state is unknown on macOS', () => {
+    expect(titlebarControlsPosition(undefined, false, true).left).toBe(TITLEBAR_FALLBACK_WINDOW_BUTTON_X + TITLEBAR_CONTROL_OFFSET_X)
   })
 })
 

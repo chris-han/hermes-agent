@@ -1,4 +1,5 @@
 import type { HermesConnection } from '@/global'
+import { isMacPlatform } from '@/lib/platform'
 
 export const TITLEBAR_HEIGHT = 34
 /** Permanent native drag target beside a top-edge tab strip. */
@@ -92,15 +93,17 @@ export const titlebarHeaderShadowClass =
 
 export function titlebarControlsPosition(
   windowButtonPosition: HermesConnection['windowButtonPosition'] | undefined,
-  isFullscreen = false
+  isFullscreen = false,
+  isMac = isMacPlatform()
 ) {
   const top = Math.max(0, TITLEBAR_CONTROLS_TOP)
 
   // No left-side native controls to dodge:
   //   - Windows/Linux: native min/max/close render on the right via titleBarOverlay.
   //   - macOS fullscreen: traffic lights are hidden.
-  // In both cases, pin the cluster to the edge with a small inset.
-  if (windowButtonPosition === null || isFullscreen) {
+  // Missing connection metadata must not reserve macOS traffic-light space
+  // on Windows/Linux; only macOS needs that startup fallback.
+  if (windowButtonPosition === null || isFullscreen || (windowButtonPosition === undefined && !isMac)) {
     return { left: TITLEBAR_EDGE_INSET, top }
   }
 
