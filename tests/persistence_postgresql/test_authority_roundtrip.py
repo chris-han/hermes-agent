@@ -211,6 +211,31 @@ def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles,
     with push_state(scope=Scope("first", "agent", actor, owner=actor, can_administer=True)):
         first = backend.open(first_profile)
         first.sessions.create(NewSession(session_id="private", source="kanban"))
+        epoch = first.runtime.begin_epoch(instance_id="hosted-fixture")
+        queued, _ = first.admissions.admit(
+            epoch=epoch, principal_id=actor.id, session_id="private",
+            request_id="hosted-request", payload={"text": "fixture"},
+        )
+        claim = first.admissions.claim(epoch=epoch, session_id="private", head=queued.admission_id)
+        assert claim is not None and claim is not False
+        worker = first.worker_executions.reserve_for_admission(
+            epoch=epoch, admission_id=claim.admission_id, principal_id=actor.id,
+            profile_id="agent", pid=1234, birth=1.0, secret="fixture-only", owner=None,
+        )
+        receipt = dict(epoch=epoch, execution_id=worker.execution_id, session_id=worker.session_id,
+                       generation=worker.generation, sequence=1)
+        first.worker_executions.finish(**receipt)
+        first.admissions.settle(
+            epoch=epoch, admission_id=claim.admission_id, generation=claim.generation,
+            outcome="completed", result={"text": "hosted fixture complete"},
+        )
+        restored_backend = backend_factory("postgresql")({}, pinned_resolver=scopes.__getitem__)
+        restored = restored_backend.open(first_profile)
+        restored.worker_executions.finish(**receipt)
+        assert restored.admissions.settled_result(admission_id=claim.admission_id).result == {
+            "text": "hosted fixture complete",
+        }
+        restored_backend.close()
     with push_state(scope=Scope("second", "agent", actor, owner=actor, can_administer=True)):
         assert backend.open(second_profile).sessions.get("private") is None
         with pytest.raises(ScopePinRefused):
