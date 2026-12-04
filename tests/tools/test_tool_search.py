@@ -166,6 +166,25 @@ class TestClassification:
         # computer_use IS in the curated defer set → behind the bridge.
         assert "computer_use" not in names
 
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "delegate_task",
+            "manage_connections",
+            "browser_exec",
+            "skill_manage",
+            "execute_code",
+            "search_files",
+            "text_to_speech",
+            "web_extract",
+            "web_search",
+        ],
+    )
+    def test_default_defers_expensive_optional_tools(self, name):
+        from tools.tool_search import ToolSearchConfig
+
+        assert name in ToolSearchConfig.from_raw(None).effective_defer_tools
+
 
 
     def test_classify_keeps_unknown_in_visible(self):
@@ -432,6 +451,40 @@ class TestBridgeDispatch:
 
 class TestHandleFunctionCallIntegration:
 
+    def test_new_default_deferred_tool_remains_searchable_and_invocable(self):
+        """A tool removed from the eager surface must remain usable through the native bridge."""
+        import model_tools
+        from tools.registry import registry
+
+        calls = []
+        toolset = "web"
+        registry.register(
+            name="web_search",
+            handler=lambda args, **kwargs: calls.append(args) or json.dumps({"ok": True}),
+            schema=_td(
+                "web_search",
+                "Search the web for current public information.",
+                {"query": {"type": "string"}},
+            ),
+            toolset=toolset,
+            override=True,
+        )
+
+        found = json.loads(model_tools.handle_function_call(
+            function_name="tool_search",
+            function_args={"queries": ["web_search"]},
+            enabled_toolsets=[toolset],
+        ))
+        assert "web_search" in found["tools"]
+
+        result = json.loads(model_tools.handle_function_call(
+            function_name="tool_call",
+            function_args={"name": "web_search", "arguments": {"query": "Semantier"}},
+            enabled_toolsets=[toolset],
+        ))
+        assert result == {"ok": True}
+        assert calls == [{"query": "Semantier"}]
+
     def test_tool_search_emits_one_terminal_hook(self, monkeypatch):
         """Inline bridge results still complete the tool lifecycle."""
         import model_tools
@@ -579,7 +632,7 @@ class TestCatalogListing:
 
 
     def test_default_listing_cap_bounds_fixed_catalog_overhead(self):
-        """The default manifest must not grow back to the old 20K-token cap."""
+        """The default manifest stays names-only for a broad catalog instead of shipping summaries."""
         from tools.registry import registry
         from tools.tool_search import (
             ToolSearchConfig,
@@ -599,6 +652,7 @@ class TestCatalogListing:
             defs.append(_td(name, "Perform a deliberately verbose connected service action."))
 
         cfg = ToolSearchConfig.from_raw(None)
+        assert cfg.listing_max_tokens == 2000
         result = assemble_tool_defs(defs, context_length=1_000_000, config=cfg)
         search = next(
             td for td in result.tool_defs
@@ -606,8 +660,8 @@ class TestCatalogListing:
         )
         description_tokens = estimate_tokens_from_schemas([search])
         # Includes the bridge schema around the listing, so allow modest
-        # framing overhead above the 4K listing budget.
-        assert description_tokens < 4500
+        # framing overhead above the 2K listing budget.
+        assert description_tokens < 2500
         assert result.listing_form in {"names", "groups", "mixed"}
 
 

@@ -2,7 +2,7 @@
 
 from unittest.mock import MagicMock, patch
 
-from agent.context_breakdown import compute_session_context_breakdown
+from agent.context_breakdown import compute_context_details, compute_session_context_breakdown
 
 def _make_agent(
     *,
@@ -46,6 +46,36 @@ def test_breakdown_includes_major_categories():
     assert {"system_prompt", "tool_definitions", "rules", "skills", "mcp", "subagent_definitions", "conversation"} <= ids
     assert data["context_max"] == 200_000
     assert data["estimated_total"] > 0
+
+
+def test_breakdown_and_details_find_skills_in_volatile_tier():
+    skills = "<available_skills>\n    - demo: hi\n</available_skills>"
+    agent, parts = _make_agent(stable="base guidance", volatile=f"{skills}\nCurrent time: now")
+
+    with patch("agent.system_prompt.build_system_prompt_parts", return_value=parts):
+        data = compute_session_context_breakdown(agent, [])
+        details = compute_context_details(agent)
+
+    categories = {item["id"]: item["tokens"] for item in data["categories"]}
+    assert categories["skills"] > 0
+    assert [item["name"] for item in details["skills"]] == ["demo"]
+
+
+def test_breakdown_uses_volatile_skills_and_counts_duplicate_layout_once():
+    stable_skills = "<available_skills>\n    - legacy: old\n</available_skills>"
+    volatile_skills = "<available_skills>\n    - current: new\n</available_skills>"
+    agent, parts = _make_agent(
+        stable=f"base guidance\n{stable_skills}",
+        volatile=f"{volatile_skills}\nCurrent time: now",
+    )
+
+    with patch("agent.system_prompt.build_system_prompt_parts", return_value=parts):
+        data = compute_session_context_breakdown(agent, [])
+        details = compute_context_details(agent)
+
+    categories = {item["id"]: item["tokens"] for item in data["categories"]}
+    assert categories["system_prompt"] == 8
+    assert [item["name"] for item in details["skills"]] == ["current"]
 
 def test_context_used_never_exceeds_model_window():
     """Regression for #109760: anchor + appended-delta estimate can overshoot the window
