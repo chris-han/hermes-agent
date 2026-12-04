@@ -91,8 +91,10 @@ class _Runtime:
     def __init__(self, store): self.store = store
 
     def begin_epoch(self, *, instance_id: str) -> int:
-        if not isinstance(instance_id, str) or not instance_id:
-            raise ValueError("instance_id must be non-empty")
+        from persistence import AuthorityRefusal
+
+        if not isinstance(instance_id, str) or not instance_id or len(instance_id) > 1024:
+            raise AuthorityRefusal("invalid_params")
         with self.store._write() as connection:
             row = connection.execute(
                 "INSERT INTO runtime_epoch(singleton,epoch,instance_id) VALUES(1,1,%s) "
@@ -100,6 +102,43 @@ class _Runtime:
                 "RETURNING epoch", (instance_id,),
             ).fetchone()
         return int(row["epoch"])
+
+    def end_after_settlement(
+        self, epoch: int, *, session_id: str, admission_id: str,
+        generation: int, admission_epoch: int, reason: str,
+    ) -> bool:
+        """End a quiet session only while the exact settled admission still owns it."""
+        with self.store._write() as connection:
+            current = connection.execute(
+                "SELECT epoch FROM runtime_epoch WHERE singleton=1"
+            ).fetchone()
+            if current is None or current["epoch"] != epoch:
+                return False
+            session = connection.execute(
+                "SELECT ended_at,runtime_generation FROM sessions WHERE id=%s FOR UPDATE",
+                (session_id,),
+            ).fetchone()
+            if session is None or session["ended_at"] is not None or session["runtime_generation"] != generation:
+                return False
+            admission = connection.execute(
+                "SELECT target_session_id,status,generation,owner_epoch FROM session_admissions WHERE admission_id=%s",
+                (admission_id,),
+            ).fetchone()
+            if (admission is None or admission["target_session_id"] != session_id
+                    or admission["status"] != "terminal" or admission["generation"] != generation
+                    or admission["owner_epoch"] != admission_epoch):
+                return False
+            pending = connection.execute(
+                "SELECT 1 FROM session_admissions WHERE target_session_id=%s AND status!='terminal' LIMIT 1",
+                (session_id,),
+            ).fetchone()
+            if pending is not None:
+                return False
+            connection.execute(
+                "UPDATE sessions SET ended_at=extract(epoch from now()),end_reason=%s WHERE id=%s",
+                (reason, session_id),
+            )
+            return True
 
     def current_epoch(self):
         with self.store._read() as connection:
@@ -180,6 +219,29 @@ class _Admissions:
                 "WHERE admission_id=%s RETURNING *", (epoch, generation, row["admission_id"]),
             ).fetchone()
         return _admission(row, claimed=True)
+
+    def cancel(self, *, epoch, admission_id):
+        from persistence import AuthorityRefusal, NotFound
+
+        with self.store._write() as connection:
+            self._epoch(connection, epoch)
+            row = connection.execute(
+                "SELECT * FROM session_admissions WHERE admission_id=%s FOR UPDATE",
+                (admission_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFound("admission", admission_id)
+            if row["status"] == "unknown":
+                raise AuthorityRefusal("unknown_execution")
+            if row["status"] == "started":
+                raise AuthorityRefusal("stale_generation")
+            if row["status"] == "queued":
+                row = connection.execute(
+                    "UPDATE session_admissions SET status='terminal',outcome='cancelled' "
+                    "WHERE admission_id=%s RETURNING *",
+                    (admission_id,),
+                ).fetchone()
+        return _admission(row)
 
     def settle(self, *, epoch, admission_id, generation, outcome, result=None, transfers=None, boundary=None):
         from persistence import AuthorityRefusal, FenceStale, NotFound, StaleFenceKind
