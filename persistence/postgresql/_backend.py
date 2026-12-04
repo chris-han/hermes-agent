@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
-from typing import Callable, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from persistence import IsolationUnsupported, PersistenceCapabilities, ProfileScope, ScopePinRefused
 from persistence.core.admin import AdminUnsupported
@@ -18,7 +18,7 @@ class PostgreSQLBackend:
     def __init__(self, stores: Mapping[str, Path], *, read_only: bool = False,
                  read_patience_s: Optional[float] = None, check_drift: bool = False,
                  scope_resolver: Optional[Callable[[ProfileScope], PostgreSQLScope]] = None,
-                 pinned_resolver: Optional[Callable[[StorePin], AbstractContextManager[tuple[PostgreSQLScope, str]]]] = None) -> None:
+                 pinned_resolver: Optional[Callable[[StorePin], AbstractContextManager[tuple[PostgreSQLScope, str, Callable[[Any], None]]]]] = None) -> None:
         self._stores = dict(stores)
         self._read_only = read_only
         self._read_patience_s = read_patience_s
@@ -42,16 +42,16 @@ class PostgreSQLBackend:
             if self._pinned_resolver is None:
                 raise ScopePinRefused("PostgreSQL provider requires a governed StorePin resolver")
             with self._pinned_resolver(scope.pin) as selection:
-                governed_scope, dsn = selection
+                governed_scope, dsn, _ = selection
             if governed_scope.tenant_id != scope.pin.tenant:
                 raise ScopePinRefused("PostgreSQL store belongs to another tenant")
 
             @contextmanager
             def revalidate():
                 with self._pinned_resolver(scope.pin) as current:
-                    if current != selection:
+                    if current[:2] != selection[:2]:
                         raise ScopePinRefused("PostgreSQL StorePin binding or credential changed")
-                    yield
+                    yield current[2]
 
         else:
             if self._scope_resolver is None:

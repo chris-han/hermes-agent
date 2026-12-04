@@ -299,9 +299,11 @@ class PostgreSQLStore:
             raise ScopePinRefused("PostgreSQL transaction does not match the bound StorePin")
         if self.read_only and write: raise PermissionError("read-only PostgreSQL persistence store")
         fence = current_turn_fence(self.scope.store_key) if write else None
-        with self._revalidate(), psycopg.connect(self.dsn, row_factory=dict_row) as connection:
+        with self._revalidate() as verify_principal, psycopg.connect(self.dsn, row_factory=dict_row) as connection:
             if not write:
                 connection.execute("SET TRANSACTION READ ONLY")
+            if verify_principal is not None:
+                verify_principal(connection)
             connection.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(
                 sql.Identifier(self.governed_scope.schema)))
             connection.execute("SET LOCAL timezone='UTC'")

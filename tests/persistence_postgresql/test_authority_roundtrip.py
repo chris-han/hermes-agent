@@ -220,7 +220,14 @@ def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles,
         if selection is None:
             raise ScopePinRefused("fixture StorePin is no longer authorized")
         with psycopg.connect(selection[1]) as authorization:
-            yield selection
+            expected_role = app_role if pin == first_pin else second_pg_login[1]
+
+            def verify_principal(connection):
+                identity = connection.execute("SELECT session_user AS role").fetchone()
+                if identity["role"] != expected_role:
+                    raise ScopePinRefused("unexpected fixture PostgreSQL role")
+
+            yield (*selection, verify_principal)
             # A separate connection sees the write only after the store transaction commits.
             if pin == first_pin and verifying_commit:
                 row = authorization.execute(sql.SQL("SELECT id FROM {} WHERE id='private'").format(
@@ -282,6 +289,12 @@ def test_pinned_store_handle_is_refused_under_another_tenant(tmp_path, pg_roles,
             first.sessions.create(NewSession(session_id="revoked-write", source="kanban"))
         scopes[first_pin] = previous
         assert first.sessions.get("revoked-write") is None
+        scopes[first_pin] = (previous[0], migration_dsn)
+        wrong_role_store = backend.open(first_profile)
+        with pytest.raises(ScopePinRefused, match="unexpected fixture PostgreSQL role"):
+            wrong_role_store.sessions.create(NewSession(session_id="wrong-role", source="kanban"))
+        scopes[first_pin] = previous
+        assert first.sessions.get("wrong-role") is None
     with psycopg.connect(second_pg_login[0]) as conn:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             conn.execute(sql.SQL("SELECT id FROM {}").format(
