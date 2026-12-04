@@ -10,6 +10,13 @@ CREATE TABLE IF NOT EXISTS installations(installation_ref text PRIMARY KEY,user_
 CREATE TABLE IF NOT EXISTS events(installation_ref text NOT NULL REFERENCES installations,event_id text NOT NULL,update_id text NOT NULL,release_id text NOT NULL REFERENCES releases,body_hash text NOT NULL,body jsonb NOT NULL,received_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(installation_ref,event_id));
 CREATE INDEX IF NOT EXISTS events_attempt ON events(update_id,received_at);
 CREATE TABLE IF NOT EXISTS diagnostics(diagnostic_id text PRIMARY KEY,user_id text NOT NULL,submission_key text NOT NULL,body_hash text NOT NULL,release_id text REFERENCES releases,update_id text,metadata jsonb NOT NULL,payload text,classification jsonb NOT NULL,revision bigint NOT NULL DEFAULT 0,received_at timestamptz NOT NULL DEFAULT now(),expires_at timestamptz NOT NULL DEFAULT now()+interval '30 days',deleted_at timestamptz,UNIQUE(user_id,submission_key));
+ALTER TABLE diagnostics ADD COLUMN IF NOT EXISTS payload_ref text;
+ALTER TABLE diagnostics ADD COLUMN IF NOT EXISTS payload_sha256 text;
+ALTER TABLE diagnostics ADD COLUMN IF NOT EXISTS payload_size bigint;
+ALTER TABLE diagnostics ADD COLUMN IF NOT EXISTS format_version text;
+ALTER TABLE diagnostics ADD COLUMN IF NOT EXISTS search_projection text;
+ALTER TABLE diagnostics ADD COLUMN IF NOT EXISTS payload_state text NOT NULL DEFAULT 'legacy' CHECK(payload_state IN ('legacy','pending','committed','delete_pending','deleted'));
+INSERT INTO schema_version(version) VALUES (4) ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS access_sources(source_id text PRIMARY KEY,source_path text NOT NULL,cursor_bytes bigint NOT NULL DEFAULT 0,gap boolean NOT NULL DEFAULT false,last_ingested_at timestamptz);
 CREATE TABLE IF NOT EXISTS access_events(source_id text NOT NULL REFERENCES access_sources,offset_bytes bigint NOT NULL,artifact_key text NOT NULL,method text NOT NULL,status integer NOT NULL,bytes bigint NOT NULL,occurred_at timestamptz NOT NULL,received_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(source_id,offset_bytes));
 INSERT INTO schema_version(version) VALUES(1) ON CONFLICT DO NOTHING;

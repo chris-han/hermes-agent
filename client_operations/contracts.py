@@ -153,7 +153,7 @@ class Diagnostic(Strict):
                 if key in data and data[key] not in allowed:raise ValueError('unsupported diagnostic value')
             if section=='runtime':
                 for key in {'gateway_version','runtime_version'} & set(data):
-                    if not isinstance(data[key],str) or not re.fullmatch(r'\d+(?:\.\d+){2,3}(?:[-+][A-Za-z0-9.-]+)?',data[key]):raise ValueError('invalid public version')
+                    if not isinstance(data[key],str) or not re.fullmatch(r'\d+(?:\.\d+){2,3}',data[key]):raise ValueError('invalid public version')
             if section=='update' and (not isinstance(data.get('events',[]),list) or any(event not in {'gateway_ready','secondary_window','bootstrap_started','bootstrap_completed'} for event in data.get('events',[]))):raise ValueError('unsupported diagnostic event')
         return value
 

@@ -45,7 +45,7 @@ class Store:
                     c.execute(sql.SQL('REVOKE INSERT,UPDATE,DELETE,TRUNCATE ON {}.{} FROM {}').format(schema,sql.Identifier(table),role))
                 c.execute(sql.SQL('REVOKE UPDATE,DELETE,TRUNCATE ON {}.audit FROM {}').format(schema,role))
                 c.execute(sql.SQL('REVOKE UPDATE,DELETE,TRUNCATE ON {}.release_delivery_variants FROM {}').format(schema,role))
-        return {'schema':self.schema,'version':3}
+        return {'schema':self.schema,'version':4}
 
     def grant(self,user_id,capabilities,channel,*,additive=False):
         if not set(capabilities)<=GRANTS:
@@ -108,7 +108,7 @@ class Store:
 
     def retain(self):
         with self.connection() as c:
-            c.execute("UPDATE diagnostics SET payload=NULL,deleted_at=now() WHERE payload IS NOT NULL AND expires_at<=now()")
+            c.execute("UPDATE diagnostics SET payload=NULL,search_projection=NULL,deleted_at=coalesce(deleted_at,now()),payload_state=CASE WHEN payload_ref IS NULL THEN 'deleted' ELSE 'delete_pending' END WHERE (payload IS NOT NULL OR payload_state IN ('pending','committed')) AND expires_at<=now()")
             c.execute("UPDATE authorizations SET ciphertext=NULL,nonce=NULL WHERE expires_at<=now()")
             c.execute("DELETE FROM authorizations WHERE expires_at<now()-interval '30 days'")
             c.execute("DELETE FROM events WHERE received_at<now()-interval '90 days'")
