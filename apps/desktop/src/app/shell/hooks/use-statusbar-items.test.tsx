@@ -509,3 +509,37 @@ describe('free-tier Sign in in every interface mode', () => {
     expect(signInChipVisible()).toBe(true)
   })
 })
+
+it('derives the environment treatment from connection and inference separately', () => {
+  vi.stubGlobal('hermesDesktop', { semantierProduct: true })
+  const asimovWrapper = ({ children }: { children: ReactNode }) => (
+    <MemoryRouter>
+      <AsimovIconContext.Provider value>{children}</AsimovIconContext.Provider>
+    </MemoryRouter>
+  )
+  const { result, rerender, unmount } = renderHook(
+    (input: Pick<Parameters<typeof useStatusbarItems>[0], 'gatewayState' | 'inferenceStatus'>) =>
+      useStatusbarItems({ ...statusbarOptions, ...input }),
+    { initialProps: { gatewayState: 'connecting', inferenceStatus: null }, wrapper: asimovWrapper }
+  )
+  const treatment = () => {
+    const trigger = result.current.leftStatusbarItems.find(item => item.id === 'gateway-switcher')?.render?.()
+    if (!isValidElement<{ environmentTone: string }>(trigger)) throw new Error('Missing environment switcher')
+    return trigger.props.environmentTone
+  }
+
+  try {
+    expect(treatment()).toBe('connecting')
+    rerender({ gatewayState: 'open', inferenceStatus: null })
+    expect(treatment()).toBe('neutral')
+    rerender({ gatewayState: 'open', inferenceStatus: { ready: false, reason: 'Provider unavailable', source: 'runtime_check', checksDisagree: true } })
+    expect(treatment()).toBe('warning')
+    rerender({ gatewayState: 'disconnected', inferenceStatus: null })
+    expect(treatment()).toBe('error')
+    rerender({ gatewayState: 'open', inferenceStatus: { ready: true, reason: null, source: 'runtime_check', checksDisagree: false } })
+    expect(treatment()).toBe('neutral')
+  } finally {
+    unmount()
+    vi.unstubAllGlobals()
+  }
+})
