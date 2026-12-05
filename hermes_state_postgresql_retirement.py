@@ -14,7 +14,7 @@ def _meta(store,conn,key):
 
 def _put_meta(store,conn,key,value,*,replace=False):
     if replace:
-        conn.execute(sql.SQL('INSERT INTO {}(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value').format(store.table('state_meta')),(key,value))
+        conn.execute(sql.SQL('INSERT INTO {}(key,value) VALUES(%s,%s) ON CONFLICT ON CONSTRAINT state_meta_pkey DO UPDATE SET value=excluded.value').format(store.table('state_meta')),(key,value))
     else:store._insert(conn,'state_meta',dict(key=key,value=value))
 
 

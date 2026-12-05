@@ -176,14 +176,13 @@ class PostgreSQLSessionDB(PostgreSQLMaintenanceMixin,PostgreSQLMutationsMixin,Po
     _IMPORT_MAX_SESSIONS, _IMPORT_MAX_MESSAGES_PER_SESSION, _IMPORT_MAX_TOTAL_MESSAGES = 500, 10000, 50000
     _IMPORT_MAX_SESSION_BYTES, _IMPORT_MAX_TOTAL_BYTES = 5 * 1024 * 1024, 25 * 1024 * 1024
 
-    def __init__(self, dsn, scope: SessionScope, *, home: Path, read_only=False, pooled=False):
+    def __init__(self, dsn, scope: SessionScope, *, home: Path, read_only=False):
         self._dsn, self.scope, self.home, self.read_only = dsn, scope, Path(home).resolve(), read_only
-        self._pooled = scope.pooled or pooled
         self.storage_identity = ('postgresql', *scope.identity)
         self._lock = threading.RLock()
         self._closed = False
         with self._transaction(read_only=True) as conn:
-            if not self._pooled:
+            if not self.scope.pooled:
                 self._require_scope_binding(conn)
 
     def _require_scope_binding(self, conn):
@@ -197,7 +196,7 @@ class PostgreSQLSessionDB(PostgreSQLMaintenanceMixin,PostgreSQLMutationsMixin,Po
     @property
     def _storage_schema(self):
         """Physical namespace for relations, independent of logical lock keys."""
-        return 'hermes_pooled' if self._pooled else self.scope.schema
+        return self.scope.storage_schema
 
     def table(self, name):
         return sql.Identifier(self._storage_schema, name)
@@ -220,7 +219,7 @@ class PostgreSQLSessionDB(PostgreSQLMaintenanceMixin,PostgreSQLMutationsMixin,Po
             if not read_only:
                 conn.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(self.scope.schema+'\x1fcanonical-native-writer',))
             conn.execute(sql.SQL('SET LOCAL search_path TO {},pg_catalog').format(sql.Identifier(self._storage_schema)))
-            if self._pooled:
+            if self.scope.pooled:
                 self._require_scope_binding(conn)
             yield conn
 
@@ -740,7 +739,7 @@ class PostgreSQLSessionDB(PostgreSQLMaintenanceMixin,PostgreSQLMutationsMixin,Po
         current=conn.execute('SELECT current_schema()').fetchone()
         namespace=current['current_schema'] if hasattr(current,'keys') else current[0]
         if namespace != self._storage_schema or (
-            self._pooled and getattr(conn, 'hermes_scope', None) != self.scope
+            self.scope.pooled and getattr(conn, 'hermes_scope', None) != self.scope
         ):
             raise ValueError('Native/domain transaction scope mismatch')
         self._lock_conversation(conn,session_id)

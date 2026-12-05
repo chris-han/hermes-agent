@@ -106,7 +106,7 @@ class PostgreSQLResponseStore(PostgreSQLAPIStore):
 
     def put(self,response_id,data):
         with self.store._transaction() as conn:
-            query=sql.SQL('INSERT INTO {}(response_id,data,accessed_at) VALUES(%s,%s,%s) ON CONFLICT(response_id) ').format(self.store.table('responses'))
+            query=sql.SQL('INSERT INTO {}(response_id,data,accessed_at) VALUES(%s,%s,%s) ON CONFLICT ON CONSTRAINT responses_pkey ').format(self.store.table('responses'))
             query+=sql.SQL('DO NOTHING' if response_id.startswith('idem:') else 'DO UPDATE SET data=excluded.data,accessed_at=excluded.accessed_at')
             conn.execute(query,(response_id,json.dumps(data,default=str),time.time()))
             if response_id.startswith('idem:'):
@@ -149,7 +149,7 @@ class PostgreSQLResponseStore(PostgreSQLAPIStore):
     def output_index(self,key,item_id):
         with self.store._transaction() as conn:
             self.store._lock_conversation(conn,'response-output:'+key)
-            conn.execute(sql.SQL('INSERT INTO {}(request_key,item_id,output_index) SELECT %s,%s,COALESCE(MAX(output_index)+1,0) FROM {} WHERE request_key=%s ON CONFLICT(request_key,item_id) DO NOTHING').format(self.store.table('response_output_order'),self.store.table('response_output_order')),(key,item_id,key))
+            conn.execute(sql.SQL('INSERT INTO {}(request_key,item_id,output_index) SELECT %s,%s,COALESCE(MAX(output_index)+1,0) FROM {} WHERE request_key=%s ON CONFLICT ON CONSTRAINT response_output_order_pkey DO NOTHING').format(self.store.table('response_output_order'),self.store.table('response_output_order')),(key,item_id,key))
             return conn.execute(sql.SQL('SELECT output_index FROM {} WHERE request_key=%s AND item_id=%s').format(self.store.table('response_output_order')),(key,item_id)).fetchone()['output_index']
 
     def order_output(self,key,items):
@@ -193,7 +193,7 @@ class PostgreSQLResponseStore(PostgreSQLAPIStore):
 
     def set_conversation(self,name,response_id):
         with self.store._transaction() as conn:
-            conn.execute(sql.SQL('INSERT INTO {}(name,response_id) VALUES(%s,%s) ON CONFLICT(name) DO UPDATE SET response_id=excluded.response_id').format(self.store.table('conversations')),(name,response_id))
+            conn.execute(sql.SQL('INSERT INTO {}(name,response_id) VALUES(%s,%s) ON CONFLICT ON CONSTRAINT conversations_pkey DO UPDATE SET response_id=excluded.response_id').format(self.store.table('conversations')),(name,response_id))
 
     def __len__(self):
         return self.store._one(sql.SQL('SELECT COUNT(*) AS n FROM {}').format(self.store.table('responses')))['n']
