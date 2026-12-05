@@ -81,7 +81,16 @@ describe('TitlebarControls fixed clusters', () => {
 
     expect(slot).not.toBeNull()
     expect(slot?.style.width).toBe('246px')
-    expect(within(slot!).getByLabelText('Hide sidebar')).toBeTruthy()
+    const leftToggle = within(slot!).getByLabelText('Hide sidebar')
+    expect(leftToggle.getAttribute('aria-pressed')).toBe('true')
+    expect(leftToggle.querySelector('[data-asimov-lane-fill="left"]')?.getAttribute('data-open')).toBe('true')
+
+    const divider = document.querySelector<HTMLElement>('[data-titlebar-lane-divider]')
+    expect(divider?.style.left).toBe('calc(var(--titlebar-controls-left) + 246px + var(--asimov-workbench-gap, 8px) / 2)')
+
+    const rightIndicator = document.querySelector<HTMLElement>('[data-asimov-lane-indicator="right"]')
+    expect(rightIndicator?.parentElement?.getAttribute('aria-pressed')).toBe(rightIndicator?.dataset.open)
+    expect(rightIndicator?.querySelector('[data-asimov-lane-fill="right"]')?.getAttribute('data-open')).toBe(rightIndicator?.dataset.open)
   })
 
   it('marks the current functional navigation domain from the active route', () => {
@@ -91,7 +100,20 @@ describe('TitlebarControls fixed clusters', () => {
     const chat = screen.getByRole('button', { name: 'Chat', exact: true })
     expect(work.getAttribute('aria-current')).toBe('page')
     expect(work.className).toContain('text-foreground')
+    expect(work.className).toContain('after:h-[2px]')
     expect(chat.getAttribute('aria-current')).toBeNull()
+    expect(work.className).not.toContain('border-[var(--asimov-action)]')
+  })
+
+  it('shows active Chat with the same underline-only treatment as peer navigation tabs', () => {
+    renderControls('/', { asimov: true })
+
+    const chat = screen.getByRole('button', { name: 'Chat', exact: true })
+
+    expect(chat.getAttribute('aria-current')).toBe('page')
+    expect(chat.className).toContain('after:h-[2px]')
+    expect(chat.className).toContain('after:bg-[var(--theme-primary)]')
+    expect(chat.className).not.toContain('border-[var(--asimov-action)]')
   })
 
   it('pushes the functional navigation to the trailing edge of the flexible center slot', () => {

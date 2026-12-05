@@ -55,7 +55,9 @@ import {
   titlebarIconSizeCss,
   titlebarToolClusterClass
 } from './titlebar'
-import { TitlebarIcon } from './titlebar-icon'
+import { LaneToggleIcon, TitlebarIcon } from './titlebar-icon'
+
+const activeFunctionalTabClass = 'relative after:pointer-events-none after:absolute after:inset-x-2 after:bottom-0 after:h-[2px] after:bg-[var(--theme-primary)]'
 
 export interface TitlebarTool extends Tiered {
   id: string
@@ -185,8 +187,8 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   // side of the main zone (the layout tree collapses the whole side), so they
   // stay correct through flips and rearranges. Both edges resolve their column
   // from the live tree (see toggleLeftSide / toggleRightSide) — the browser
-  // column, the sessions column, whatever is physically left / right. Never an
-  // active highlight — plain show/hide affordances.
+  // column, the sessions column, whatever is physically left / right. Open
+  // state is shown inside each lane glyph, never as a button fill.
   const browserEdge = asimov && browserRail
     ? { open: browserRail.open, toggle: () => setTreeGroupMinimized(browserRail.groupId, browserRail.open) }
     : null
@@ -204,9 +206,10 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
 
   const sidebarTool: TitlebarTool = {
     ...TITLEBAR_FIXED_TOOLS.sidebar,
+    active: leftEdge.open,
     actionId: 'view.toggleSidebar',
     badge: panesFlipped ? undefined : unreadBadge,
-    icon: <TitlebarIcon name="layout-sidebar-left" />,
+    icon: <LaneToggleIcon open={leftEdge.open} side="left" />,
     id: 'sidebar',
     label: `${leftLabel}${panesFlipped ? '' : unreadHint}`,
     tour: 'sidebar-toggle',
@@ -230,9 +233,10 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
 
   const rightSidebarTool: TitlebarTool = {
     ...TITLEBAR_FIXED_TOOLS['right-sidebar'],
+    active: rightEdge.open,
     actionId: 'view.toggleRightSidebar',
     badge: panesFlipped ? unreadBadge : undefined,
-    icon: <TitlebarIcon name="layout-sidebar-right" />,
+    icon: <LaneToggleIcon open={rightEdge.open} side="right" />,
     id: 'right-sidebar',
     label: `${rightLabel}${panesFlipped ? unreadHint : ''}`,
     onSelect: () => {
@@ -346,7 +350,13 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           ))}
           <Slot area="titleBar.left" />
         </div>
-        <span aria-hidden="true" className="h-3 w-px shrink-0 bg-border" />
+        <span aria-hidden="true" className="h-3 w-px shrink-0" />
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1/2 h-3 w-px -translate-y-1/2 bg-border"
+          data-titlebar-lane-divider=""
+          style={{ left: `calc(var(--titlebar-controls-left) + ${SIDEBAR_DEFAULT_WIDTH + 9}px + var(--asimov-workbench-gap, 8px) / 2)` }}
+        />
         {/* The flex allocation is drag chrome; only actual controls opt out. */}
         <div className="flex h-full min-w-0 flex-1 items-center gap-2">
           <div className="w-[min(260px,19vw)] min-w-16 shrink">
@@ -520,7 +530,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild><nav aria-label={t.keybinds.categories.navigation} className="ml-auto flex h-full shrink-0 items-center gap-1">
-      <Button aria-current={chat ? 'page' : undefined} className={cn(titlebarButtonClass, chat && 'text-foreground')} onClick={() => navigateTo(NEW_CHAT_ROUTE)} size="sm" variant="ghost">{t.settings.sections.chat}</Button>
+      <Button aria-current={chat ? 'page' : undefined} className={cn(titlebarButtonClass, chat && ['text-foreground', activeFunctionalTabClass])} onClick={() => navigateTo(NEW_CHAT_ROUTE)} size="sm" variant="ghost">{t.settings.sections.chat}</Button>
       {groups.map(group => {
         const active = group.items.some(item => {
           const path = pathOf(item)
@@ -529,7 +539,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
         })
 
         return <DropdownMenu key={group.label}>
-        <DropdownMenuTrigger asChild><Button aria-current={active ? 'page' : undefined} aria-haspopup="menu" className={cn(titlebarButtonClass, active && 'text-foreground')} size="sm" variant="ghost">{group.label}</Button></DropdownMenuTrigger>
+        <DropdownMenuTrigger asChild><Button aria-current={active ? 'page' : undefined} aria-haspopup="menu" className={cn(titlebarButtonClass, active && ['text-foreground', activeFunctionalTabClass])} size="sm" variant="ghost">{group.label}</Button></DropdownMenuTrigger>
         <DropdownMenuContent align="start">
           {group.items.map(option => <DropdownMenuItem aria-current={routePathname(option.value) === pathname ? 'page' : undefined} key={option.value} onSelect={() => navigateTo(option.value)}>{option.label}</DropdownMenuItem>)}
         </DropdownMenuContent>

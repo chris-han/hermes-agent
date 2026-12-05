@@ -2,6 +2,7 @@ import { cleanup, render } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
+import { AsimovIconContext } from '@/lib/icons'
 import { stubResizeObserver } from '@/test/jsdom'
 
 import { group, split } from '../model'
@@ -94,6 +95,25 @@ describe('the main placement floor in the renderer', () => {
     expect(main!.style.display).not.toBe('none')
     expect(zoneWrapper('grp-sessions')?.style.display).not.toBe('none')
     expect(zoneWrapper('grp-tools')?.style.display).toBe('none')
+  })
+
+  it('opts physical left and right lanes into the shared Asimov track motion', () => {
+    const tree = split('row', [
+      group(['session-tile:a'], { id: 'grp-left-physical' }),
+      group(['workspace'], { id: 'grp-main-physical' }),
+      group(['terminal'], { id: 'grp-right-physical' })
+    ])
+
+    $layoutTree.set(tree)
+
+    render(
+      <AsimovIconContext.Provider value>
+        <TreeSplit node={tree} root rootRow />
+      </AsimovIconContext.Provider>
+    )
+
+    expect(document.querySelector('[data-tree-group="grp-left-physical"]')?.closest('[data-asimov-side-track="true"]')).toBeTruthy()
+    expect(document.querySelector('[data-tree-group="grp-right-physical"]')?.closest('[data-asimov-side-track="true"]')).toBeTruthy()
   })
 })
 
