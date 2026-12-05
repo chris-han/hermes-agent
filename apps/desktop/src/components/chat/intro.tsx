@@ -176,7 +176,7 @@ export function Intro({ personality, seed }: IntroProps) {
       <div className="w-full min-w-0">
         <OrganizationBrand />
 
-        <p className="m-0 text-center leading-normal tracking-tight">{body}</p>
+        <p className="m-0 text-center leading-normal tracking-tight text-pretty">{body}</p>
       </div>
     </div>
   )
