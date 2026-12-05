@@ -518,7 +518,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
         { value: `${CAPABILITIES_ROUTE}?tab=skills`, label: t.skills.tabSkills, id: 'capability-skills' },
         { value: `${CAPABILITIES_ROUTE}?tab=toolsets`, label: t.skills.tabToolsets, id: 'capability-tools' },
         { value: `${CAPABILITIES_ROUTE}?tab=plugins`, label: t.skills.tabPlugins, id: 'capability-plugins' },
-        { value: `${CAPABILITIES_ROUTE}?tab=connectors`, label: t.connectorsPage.title, id: 'capability-connectors' },
+        { value: `${CAPABILITIES_ROUTE}?tab=connectors`, label: locale.startsWith('zh') ? navigationCopy.navigationConnectors : t.connectorsPage.title, id: 'capability-connectors' },
         { value: `${CAPABILITIES_ROUTE}?tab=marketplace`, label: inventoryCopy.marketplace, id: 'capability-marketplace' },
         ...destinations.filter(item => pathOf(item) === WEBHOOKS_ROUTE)
       ]

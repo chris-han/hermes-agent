@@ -46,6 +46,7 @@ export function AsimovProjectSelector() {
 
   return (
     <AsimovSelect
+      contentClassName={window.hermesDesktop?.semantierProduct ? 'max-[850px]:min-w-40' : undefined}
       label={copy.sectionLabel}
       onValueChange={value => {
         if (value === WORKSPACE) {
