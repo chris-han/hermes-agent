@@ -503,6 +503,14 @@ export function useStatusbarItems({
     : !gatewayOpen ? 'error'
     : gatewayHealth.degraded || inferenceStatus?.ready === false ? 'warning' : 'neutral'
 
+  const environmentReadiness = gatewayOpen && !gatewayRestarting
+    ? `${t.shell.gatewayMenu.connected} · ${inferenceStatus?.ready
+      ? t.shell.gatewayMenu.inferenceReady
+      : inferenceStatus
+        ? t.shell.gatewayMenu.inferenceNotReady
+        : t.shell.gatewayMenu.checkingInference}${gatewayHealth.degraded ? ` · ${gatewayHealth.detail}` : ''}`
+    : gatewayHealth.detail
+
   const inferenceReady = gatewayOpen && inferenceStatus?.ready === true && !gatewayHealth.degraded
   const gatewayDegraded = gatewayOpen || gatewayConnecting || gatewayHealth.degraded
 
@@ -616,7 +624,7 @@ export function useStatusbarItems({
             extraContent={semantierProduct && asimov ? gatewayMenuContent : undefined}
             onDiagnostics={semantierProduct && asimov ? undefined : () => openCommandCenterSection('system')}
             environmentTone={semantierProduct && asimov ? environmentTone : undefined}
-            readiness={window.hermesDesktop?.semantierProduct ? gatewayHealth.detail : undefined}
+            readiness={semantierProduct ? (asimov ? environmentReadiness : gatewayHealth.detail) : undefined}
             showOrigin={asimov}
           />
         )
@@ -798,6 +806,7 @@ export function useStatusbarItems({
       gatewayClassName,
       gatewayState,
       environmentTone,
+      environmentReadiness,
       gatewayHealth,
       gatewayRestarting,
       inferenceReady,

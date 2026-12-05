@@ -522,22 +522,23 @@ it('derives the environment treatment from connection and inference separately',
       useStatusbarItems({ ...statusbarOptions, ...input }),
     { initialProps: { gatewayState: 'connecting', inferenceStatus: null }, wrapper: asimovWrapper }
   )
-  const treatment = () => {
+  const environment = () => {
     const trigger = result.current.leftStatusbarItems.find(item => item.id === 'gateway-switcher')?.render?.()
-    if (!isValidElement<{ environmentTone: string }>(trigger)) throw new Error('Missing environment switcher')
-    return trigger.props.environmentTone
+    if (!isValidElement<{ environmentTone: string; readiness: string }>(trigger)) throw new Error('Missing environment switcher')
+    return trigger.props
   }
 
   try {
-    expect(treatment()).toBe('connecting')
+    expect(environment().environmentTone).toBe('connecting')
     rerender({ gatewayState: 'open', inferenceStatus: null })
-    expect(treatment()).toBe('neutral')
+    expect(environment().environmentTone).toBe('neutral')
+    expect(environment().readiness).toBe('Connected · Checking inference')
     rerender({ gatewayState: 'open', inferenceStatus: { ready: false, reason: 'Provider unavailable', source: 'runtime_check', checksDisagree: true } })
-    expect(treatment()).toBe('warning')
+    expect(environment().environmentTone).toBe('warning')
     rerender({ gatewayState: 'disconnected', inferenceStatus: null })
-    expect(treatment()).toBe('error')
+    expect(environment().environmentTone).toBe('error')
     rerender({ gatewayState: 'open', inferenceStatus: { ready: true, reason: null, source: 'runtime_check', checksDisagree: false } })
-    expect(treatment()).toBe('neutral')
+    expect(environment().environmentTone).toBe('neutral')
   } finally {
     unmount()
     vi.unstubAllGlobals()
