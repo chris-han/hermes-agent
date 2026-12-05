@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils'
 
 import { ASIMOV_TITLEBAR_HEIGHT } from '../../../electron/window-controls'
 
-import { TITLEBAR_HEIGHT } from './titlebar'
+import { TITLEBAR_HEIGHT, WSLG_CAPTION_BUTTON_WIDTH } from './titlebar'
 
 interface WslgWindowControlsProps {
   globalHeader?: boolean
@@ -41,7 +41,8 @@ export function WslgWindowControls({ globalHeader = false, isFullscreen, isMaxim
   // nativeEvent, functions) is not cloneable, so `onClick={controls.minimize}`
   // throws "An object could not be cloned" before ipcRenderer.send ever runs
   // and the button silently does nothing.
-  const captionClass = cn(buttonClass, globalHeader ? 'aspect-square' : 'w-[46px]')
+  const captionClass = buttonClass
+  const captionStyle = { width: globalHeader ? ASIMOV_TITLEBAR_HEIGHT : WSLG_CAPTION_BUTTON_WIDTH }
 
   return (
     <div
@@ -60,6 +61,7 @@ export function WslgWindowControls({ globalHeader = false, isFullscreen, isMaxim
         className={captionClass}
         onClick={() => controls.minimize()}
         onPointerDown={stopTitlebarDrag}
+        style={captionStyle}
         type="button"
       >
         <Codicon name="chrome-minimize" size={10} />
@@ -69,6 +71,7 @@ export function WslgWindowControls({ globalHeader = false, isFullscreen, isMaxim
         className={captionClass}
         onClick={() => controls.toggleMaximize()}
         onPointerDown={stopTitlebarDrag}
+        style={captionStyle}
         type="button"
       >
         <Codicon name={isMaximized ? 'chrome-restore' : 'chrome-maximize'} size={10} />
@@ -81,6 +84,7 @@ export function WslgWindowControls({ globalHeader = false, isFullscreen, isMaxim
         )}
         onClick={() => controls.close()}
         onPointerDown={stopTitlebarDrag}
+        style={captionStyle}
         type="button"
       >
         <Codicon name="chrome-close" size={10} />

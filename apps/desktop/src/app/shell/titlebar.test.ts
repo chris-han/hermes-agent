@@ -58,6 +58,15 @@ describe('titlebarToolsRightCss', () => {
     expect(titlebarToolsRightCss(144)).toBe('144px')
   })
 
+  it('reserves the renderer-owned WSLg caption controls ahead of the right tool cluster', () => {
+    expect(titlebarToolsRightCss(0, { customWindowControls: true, globalHeader: true })).toBe('135px')
+    expect(titlebarToolsRightCss(0, { customWindowControls: true })).toBe('138px')
+  })
+
+  it('does not reserve hidden custom captions in fullscreen', () => {
+    expect(titlebarToolsRightCss(0, { customWindowControls: true, globalHeader: true, isFullscreen: true })).toBe('0.75rem')
+  })
+
   it('matches the left edge inset on macOS fullscreen', () => {
     expect(titlebarToolsRightCss(0, { darwinMajor: 25, isFullscreen: true })).toBe(`${TITLEBAR_EDGE_INSET}px`)
   })

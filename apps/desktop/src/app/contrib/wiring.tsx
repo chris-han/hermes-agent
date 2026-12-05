@@ -1215,6 +1215,9 @@ export function ContribWiring({ children, globalHeader = false }: { children: Re
   // prefer the live WCO measurement, fall back to the static reservation).
   const measuredOverlayWidth = useWindowControlsOverlayWidth()
   const nativeOverlayWidth = measuredOverlayWidth ?? connection?.nativeOverlayWidth ?? 0
+  // WSLg's renderer-owned caption buttons need the same reservation as native
+  // overlay buttons; otherwise the right app-tool cluster sits under Close.
+  const customWindowControls = connection?.customWindowControls ?? window.hermesDesktop?.windowControls?.custom ?? false
 
   const titlebarChrome = {
     darwinMajor: connection?.darwinMajor ?? 0,
@@ -1222,10 +1225,12 @@ export function ContribWiring({ children, globalHeader = false }: { children: Re
     windowButtonPosition: connection?.windowButtonPosition
   }
 
-  const titlebarToolsRight = titlebarToolsRightCss(nativeOverlayWidth, titlebarChrome)
-  // WSLg: Electron's native overlay drifts its hit-region under RAIL, so the
-  // renderer paints its own min/max/close (main decides via customWindowControls).
-  const customWindowControls = connection?.customWindowControls ?? window.hermesDesktop?.windowControls?.custom ?? false
+  const titlebarToolsRight = titlebarToolsRightCss(nativeOverlayWidth, {
+    ...titlebarChrome,
+    customWindowControls,
+    globalHeader
+  })
+
   const appActionsSide = useStore($titlebarAppActionsSide)
   const interfaceMode = useStore($interfaceMode)
   const shownTool = shownInMode(interfaceMode)

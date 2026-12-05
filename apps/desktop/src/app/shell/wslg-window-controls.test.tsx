@@ -14,10 +14,10 @@ const windowControls = {
 const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDesktop'] }
 const originalHermesDesktop = desktopWindow.hermesDesktop
 
-function renderControls(isMaximized = false, path = '/', isFullscreen = false) {
+function renderControls(isMaximized = false, path = '/', isFullscreen = false, globalHeader = false) {
   return render(
     <MemoryRouter initialEntries={[path]}>
-      <WslgWindowControls isFullscreen={isFullscreen} isMaximized={isMaximized} />
+      <WslgWindowControls globalHeader={globalHeader} isFullscreen={isFullscreen} isMaximized={isMaximized} />
     </MemoryRouter>
   )
 }
@@ -57,6 +57,26 @@ describe('WslgWindowControls', () => {
     renderControls(true)
 
     expect(screen.getByRole('button', { name: 'Restore window' })).toBeTruthy()
+  })
+
+  it('sizes custom captions to the global shell header reservation', () => {
+    desktopWindow.hermesDesktop = { windowControls } as unknown as Window['hermesDesktop']
+
+    renderControls(false, '/', false, true)
+
+    for (const name of ['Minimize window', 'Maximize window', 'Close window']) {
+      expect(screen.getByRole('button', { name }).style.width).toBe('45px')
+    }
+  })
+
+  it('keeps the compact non-global caption width', () => {
+    desktopWindow.hermesDesktop = { windowControls } as unknown as Window['hermesDesktop']
+
+    renderControls()
+
+    for (const name of ['Minimize window', 'Maximize window', 'Close window']) {
+      expect(screen.getByRole('button', { name }).style.width).toBe('46px')
+    }
   })
 
   it('stays hidden while the BrowserWindow is fullscreen', () => {

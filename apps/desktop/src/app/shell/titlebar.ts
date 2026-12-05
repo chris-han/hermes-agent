@@ -1,6 +1,8 @@
 import type { HermesConnection } from '@/global'
 import { isMacPlatform } from '@/lib/platform'
 
+import { ASIMOV_TITLEBAR_HEIGHT } from '../../../electron/window-controls'
+
 export const TITLEBAR_HEIGHT = 34
 /** Permanent native drag target beside a top-edge tab strip. */
 export const TITLEBAR_DRAG_HANDLE_WIDTH = 48
@@ -12,6 +14,8 @@ export const TITLEBAR_ICON_SIZE = 13.9
 export const TITLEBAR_ICON_BADGE_SCALE = 0.65
 export const TITLEBAR_CONTROL_OFFSET_X = 74
 export const TITLEBAR_CONTROL_HEIGHT = TITLEBAR_CONTROL_SIZE
+export const WSLG_CAPTION_BUTTON_WIDTH = 46
+export const WSLG_CAPTION_BUTTON_COUNT = 3
 export const TITLEBAR_CONTROLS_TOP = (TITLEBAR_HEIGHT - TITLEBAR_CONTROL_HEIGHT) / 2
 
 /** Inline font-size for titlebar Codicons — beats unlayered codicon.css `font: 16px`. */
@@ -35,6 +39,8 @@ export const TITLEBAR_MAC_TRAFFIC_LIGHTS_Y_NUDGE = 'calc(var(--spacing) * 0.9)'
 
 export interface TitlebarChromeContext {
   darwinMajor?: number
+  customWindowControls?: boolean
+  globalHeader?: boolean
   isFullscreen?: boolean
   windowButtonPosition?: HermesConnection['windowButtonPosition']
 }
@@ -54,8 +60,19 @@ export function titlebarControlsYNudge({
 /** Right-cluster inset — WCO width when present; macOS fullscreen matches left edge inset. */
 export function titlebarToolsRightCss(
   nativeOverlayWidth: number,
-  { darwinMajor = 0, isFullscreen = false }: Pick<TitlebarChromeContext, 'darwinMajor' | 'isFullscreen'> = {}
+  {
+    customWindowControls = false,
+    darwinMajor = 0,
+    globalHeader = false,
+    isFullscreen = false
+  }: Pick<TitlebarChromeContext, 'customWindowControls' | 'darwinMajor' | 'globalHeader' | 'isFullscreen'> = {}
 ): string {
+  if (customWindowControls && !isFullscreen) {
+    const buttonWidth = globalHeader ? ASIMOV_TITLEBAR_HEIGHT : WSLG_CAPTION_BUTTON_WIDTH
+
+    return `${buttonWidth * WSLG_CAPTION_BUTTON_COUNT}px`
+  }
+
   if (nativeOverlayWidth > 0) {
     return `${nativeOverlayWidth}px`
   }
