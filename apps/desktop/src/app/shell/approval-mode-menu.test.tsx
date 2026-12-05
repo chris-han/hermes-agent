@@ -54,4 +54,20 @@ describe('approval mode statusbar item', () => {
       expect(screen.getByRole('button', { name: /manual/i })).toBeTruthy()
     })
   })
+  it('blocks a second write when the failed selection cannot be reconciled', async () => {
+    const requestGateway = vi.fn()
+      .mockResolvedValueOnce({ value: 'smart' })
+      .mockRejectedValueOnce(new Error('write lost'))
+      .mockRejectedValueOnce(new Error('read lost'))
+    render(<Harness profile="work" requestGateway={requestGateway} />)
+
+    fireEvent.pointerDown(await screen.findByRole('button', { name: /smart/i }), { button: 0 })
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /manual/i }))
+
+    const trigger = await screen.findByRole('button', { name: /approval mode unavailable/i })
+    expect(trigger.hasAttribute('disabled')).toBe(true)
+    expect(requestGateway).toHaveBeenLastCalledWith('config.get', { key: 'approvals.mode', profile: 'work' })
+    expect($approvalModes.get().work).toBe('smart')
+  })
+
 })

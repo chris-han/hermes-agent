@@ -14,9 +14,11 @@ import {
   $approvalModes,
   type ApprovalMode,
   type ApprovalModeRequester,
+  ApprovalModeUnconfirmedError,
   setApprovalModeForProfile,
   syncApprovalModeForProfile
 } from '@/store/approval-mode'
+import { notifyError } from '@/store/notifications'
 
 export function useApprovalModeStatusbarItem(profile: string, requestGateway: ApprovalModeRequester, connected = true, connectionId?: string): StatusbarItem {
   const { locale, t } = useI18n()
@@ -75,7 +77,12 @@ export function useApprovalModeStatusbarItem(profile: string, requestGateway: Ap
             if (!mode || saving) return
             setSaving(true)
             void setApprovalModeForProfile(requestGateway, profile, value as ApprovalMode)
-              .catch(() => undefined)
+              .catch(error => {
+                if (error instanceof ApprovalModeUnconfirmedError) {
+                  setChecked(current => current && current === checked ? { ...current, ok: false } : current)
+                }
+                notifyError(error, copy.title)
+              })
               .finally(() => setSaving(false))
           }}
           value={mode}

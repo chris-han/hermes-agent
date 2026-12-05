@@ -3,6 +3,12 @@ import { atom } from 'nanostores'
 export type ApprovalMode = 'manual' | 'off' | 'smart'
 export type ApprovalModeRequester = (method: string, params?: Record<string, unknown>) => Promise<unknown>
 
+export class ApprovalModeUnconfirmedError extends Error {
+  constructor(cause: unknown) {
+    super('Could not confirm the effective approval mode', { cause })
+  }
+}
+
 const APPROVAL_MODES = new Set<ApprovalMode>(['manual', 'smart', 'off'])
 const revisions = new Map<string, number>()
 
@@ -101,7 +107,11 @@ export async function setApprovalModeForProfile(
     return authoritative
   } catch (error) {
     if (revisions.get(key) === revision) {
-      await syncApprovalModeForProfile(requestGateway, profile).catch(() => undefined)
+      try {
+        await syncApprovalModeForProfile(requestGateway, profile)
+      } catch {
+        throw new ApprovalModeUnconfirmedError(error)
+      }
     }
 
     throw error
