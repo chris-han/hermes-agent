@@ -122,6 +122,8 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
 
   const scope = workspaceAccountScope(identity)
 
+  const accountDialog = dialog && api ? <CloudAccountDialog api={api} onClose={closeDialog} /> : null
+
   if (statusbar) {
     return (
       <div className="grid h-full shrink-0 place-items-center" data-sidebar-account="">
@@ -187,6 +189,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
             </DropdownMenuSub>
           </DropdownMenuContent>
         </DropdownMenu>
+        {accountDialog}
         {error && <span className="sr-only" role="alert">{error}</span>}
         {busy && <span className="sr-only" role="status">{t.common.loading}</span>}
       </div>
@@ -259,12 +262,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
           >{label}</button>
         )}
       </div>
-      {dialog && api && (
-        <CloudAccountDialog
-          api={api}
-          onClose={closeDialog}
-        />
-      )}
+      {accountDialog}
       {error && <span className={collapsed ? 'sr-only' : 'block text-xs text-destructive'} role="alert">{error}</span>}
       {busy && <span className="sr-only" role="status">{t.common.loading}</span>}
     </div>
