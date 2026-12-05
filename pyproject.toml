@@ -271,7 +271,7 @@ semantier-windows = [
 ]
 
 # Hosted PostgreSQL session persistence; desktop SQLite needs no PG driver.
-postgresql = ["psycopg[binary]==3.3.3"]
+postgresql = ["psycopg[binary]==3.3.3", "psycopg-pool==3.3.3"]
 # High-performance event loop — uvloop replaces the stdlib asyncio loop with
 # a libuv-backed implementation for ~2-4x throughput on uvicorn.  Gated as an
 # optional extra because libuv's ./configure does not run on Android/Termux
