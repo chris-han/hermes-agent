@@ -16,7 +16,8 @@ const translucencySupport = ipcRenderer.sendSync('hermes:translucency:support')
 const hudWindowing = ipcRenderer.sendSync('hermes:hud:windowing')
 const hudNativeDrag = hudWindowing?.nativeDrag === true
 
-const launchFlags: { assumeFreshInstall?: boolean; semantierProduct?: boolean } | undefined = ipcRenderer.sendSync('hermes:feature-flags')
+const launchFlags: { assumeFreshInstall?: boolean; semantierProduct?: boolean } | undefined =
+  ipcRenderer.sendSync('hermes:feature-flags')
 
 // Local, sanitized skin payload for the first renderer theme paint. This does
 // not wait on `gateway.ready`, so an unreachable remote primary cannot force
@@ -67,14 +68,17 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   },
   claimAmbientCue: key => ipcRenderer.invoke('hermes:ambient:claim', key),
   semantierFeedback: {
-    onOpen: callback => { const listener = () => callback(); ipcRenderer.on('semantier:feedback:open', listener);
+    onOpen: callback => {
+      const listener = () => callback()
+      ipcRenderer.on('semantier:feedback:open', listener)
 
- return () => ipcRenderer.removeListener('semantier:feedback:open', listener) },
+      return () => ipcRenderer.removeListener('semantier:feedback:open', listener)
+    },
     status: () => ipcRenderer.invoke('semantier:feedback', 'status', {}),
-    journeyConsent: enabled => ipcRenderer.invoke('semantier:feedback', 'journey-consent', {enabled}),
-    consent: (enabled, profile) => ipcRenderer.invoke('semantier:feedback', 'consent', {enabled, profile}),
-    drain: profile => ipcRenderer.invoke('semantier:feedback', 'drain', {profile}),
-    ack: (profile, ids) => ipcRenderer.invoke('semantier:feedback', 'ack', {profile, ids})
+    journeyConsent: enabled => ipcRenderer.invoke('semantier:feedback', 'journey-consent', { enabled }),
+    consent: (enabled, profile) => ipcRenderer.invoke('semantier:feedback', 'consent', { enabled, profile }),
+    drain: profile => ipcRenderer.invoke('semantier:feedback', 'drain', { profile }),
+    ack: (profile, ids) => ipcRenderer.invoke('semantier:feedback', 'ack', { profile, ids })
   },
   windowControls: {
     custom: customWindowControlsEnabled(),
@@ -328,38 +332,55 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     agentSignIn: dashboardUrl => ipcRenderer.invoke('hermes:cloud:agent-sign-in', dashboardUrl)
   },
   fileSync: {
-    status:()=>ipcRenderer.invoke('hermes:file-sync:status'),
-    choose:()=>ipcRenderer.invoke('hermes:file-sync:choose'),
-    pause:()=>ipcRenderer.invoke('hermes:file-sync:pause'),
-    resume:()=>ipcRenderer.invoke('hermes:file-sync:resume'),
+    status: () => ipcRenderer.invoke('hermes:file-sync:status'),
+    choose: () => ipcRenderer.invoke('hermes:file-sync:choose'),
+    pause: () => ipcRenderer.invoke('hermes:file-sync:pause'),
+    resume: () => ipcRenderer.invoke('hermes:file-sync:resume')
   },
   workspace: {
     projectMaterials: (origin, scope) => ipcRenderer.invoke('hermes:workspace:project-materials', origin, scope),
     projects: (origin, scope) => ipcRenderer.invoke('hermes:workspace:projects', origin, scope),
-    createProject: (origin, scope, graph, consent) => ipcRenderer.invoke('hermes:workspace:create-project', origin, scope, graph, consent),
-    tutorProgress: (origin, scope, ref, plan) => ipcRenderer.invoke('hermes:workspace:tutor-progress', origin, scope, ref, plan),
-    continueProject: (origin, scope, ref) => ipcRenderer.invoke('hermes:workspace:continue-project', origin, scope, ref),
-    commitProject: (origin, scope, ref, decision) => ipcRenderer.invoke('hermes:workspace:commit-project', origin, scope, ref, decision),
-    replayProject: (origin, scope, ref, head) => ipcRenderer.invoke('hermes:workspace:replay-project', origin, scope, ref, head),
-    personalPreview:(origin,scope,skillId)=>ipcRenderer.invoke('hermes:workspace:personal-preview',origin,scope,skillId),
-    personalSources:(origin,scope)=>ipcRenderer.invoke('hermes:workspace:personal-sources',origin,scope),
-    personalShare:(origin,scope,selected,context)=>ipcRenderer.invoke('hermes:workspace:personal-share',origin,scope,selected,context),
-    personalPrepare:(origin,scope,receipt)=>ipcRenderer.invoke('hermes:workspace:personal-prepare',origin,scope,receipt),
-    personalAdmit:(origin,scope,receipt,candidate)=>ipcRenderer.invoke('hermes:workspace:personal-admit',origin,scope,receipt,candidate),
-    personalInstall:(origin,scope,receipt,candidate,replaceExisting)=>ipcRenderer.invoke('hermes:workspace:personal-install',origin,scope,receipt,candidate,replaceExisting),
-    managedDeviceEnroll:(origin,scope,replacesDeviceId)=>ipcRenderer.invoke('hermes:workspace:managed-device-enroll',origin,scope,replacesDeviceId),
+    createProject: (origin, scope, graph, consent) =>
+      ipcRenderer.invoke('hermes:workspace:create-project', origin, scope, graph, consent),
+    tutorProgress: (origin, scope, ref, plan) =>
+      ipcRenderer.invoke('hermes:workspace:tutor-progress', origin, scope, ref, plan),
+    continueProject: (origin, scope, ref) =>
+      ipcRenderer.invoke('hermes:workspace:continue-project', origin, scope, ref),
+    commitProject: (origin, scope, ref, decision) =>
+      ipcRenderer.invoke('hermes:workspace:commit-project', origin, scope, ref, decision),
+    replayProject: (origin, scope, ref, head) =>
+      ipcRenderer.invoke('hermes:workspace:replay-project', origin, scope, ref, head),
+    personalPreview: (origin, scope, skillId) =>
+      ipcRenderer.invoke('hermes:workspace:personal-preview', origin, scope, skillId),
+    personalSources: (origin, scope) => ipcRenderer.invoke('hermes:workspace:personal-sources', origin, scope),
+    personalShare: (origin, scope, selected, context) =>
+      ipcRenderer.invoke('hermes:workspace:personal-share', origin, scope, selected, context),
+    personalPrepare: (origin, scope, receipt) =>
+      ipcRenderer.invoke('hermes:workspace:personal-prepare', origin, scope, receipt),
+    personalAdmit: (origin, scope, receipt, candidate) =>
+      ipcRenderer.invoke('hermes:workspace:personal-admit', origin, scope, receipt, candidate),
+    personalInstall: (origin, scope, receipt, candidate, replaceExisting) =>
+      ipcRenderer.invoke('hermes:workspace:personal-install', origin, scope, receipt, candidate, replaceExisting),
+    managedDeviceEnroll: (origin, scope, replacesDeviceId) =>
+      ipcRenderer.invoke('hermes:workspace:managed-device-enroll', origin, scope, replacesDeviceId),
     managedDevices: (origin, scope) => ipcRenderer.invoke('hermes:workspace:managed-devices', origin, scope),
-    managedDeviceConsent: (origin, scope, deviceId, permissions) => ipcRenderer.invoke('hermes:workspace:managed-device-consent', origin, scope, deviceId, permissions),
-    managedDeviceRevoke: (origin, scope, deviceId) => ipcRenderer.invoke('hermes:workspace:managed-device-revoke', origin, scope, deviceId),
+    managedDeviceConsent: (origin, scope, deviceId, permissions) =>
+      ipcRenderer.invoke('hermes:workspace:managed-device-consent', origin, scope, deviceId, permissions),
+    managedDeviceRevoke: (origin, scope, deviceId) =>
+      ipcRenderer.invoke('hermes:workspace:managed-device-revoke', origin, scope, deviceId),
     identity: origin => ipcRenderer.invoke('hermes:workspace:identity', origin),
     login: origin => ipcRenderer.invoke('hermes:workspace:login', origin),
     logout: origin => ipcRenderer.invoke('hermes:workspace:logout', origin),
-    passwordLogin: (origin, login, password) => ipcRenderer.invoke('hermes:workspace:password-login', origin, login, password),
-    saveAccount: (origin, scope, displayName) => ipcRenderer.invoke('hermes:workspace:save-account', origin, scope, displayName),
+    passwordLogin: (origin, login, password) =>
+      ipcRenderer.invoke('hermes:workspace:password-login', origin, login, password),
+    saveAccount: (origin, scope, displayName) =>
+      ipcRenderer.invoke('hermes:workspace:save-account', origin, scope, displayName),
     openWorkspace: (origin, scope) => ipcRenderer.invoke('hermes:workspace:open-owned-workspace', origin, scope),
-    startWeixin: (origin, provider, purpose) => ipcRenderer.invoke('hermes:workspace:start-weixin', origin, provider, purpose),
+    startWeixin: (origin, provider, purpose) =>
+      ipcRenderer.invoke('hermes:workspace:start-weixin', origin, provider, purpose),
     weixinStatus: (origin, state) => ipcRenderer.invoke('hermes:workspace:weixin-status', origin, state),
-    resolveWeixin: (origin, resolution, action) => ipcRenderer.invoke('hermes:workspace:resolve-weixin', origin, resolution, action),
+    resolveWeixin: (origin, resolution, action) =>
+      ipcRenderer.invoke('hermes:workspace:resolve-weixin', origin, resolution, action),
     onIdentityChanged: callback => {
       const listener = (_event: Electron.IpcRendererEvent, origin: string) => callback(origin)
       ipcRenderer.on('hermes:workspace:identity-changed', listener)
@@ -368,13 +389,21 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     },
     wingmanCapability: (origin, scope, enabled) =>
       ipcRenderer.invoke('hermes:workspace:wingman-capability', origin, scope, enabled),
-    persistentFollowups: (origin, scope) =>
-      ipcRenderer.invoke('hermes:workspace:persistent-followups', origin, scope),
+    persistentFollowups: (origin, scope) => ipcRenderer.invoke('hermes:workspace:persistent-followups', origin, scope),
     persistentReminder: (origin, scope, workId) =>
       ipcRenderer.invoke('hermes:workspace:persistent-reminder', origin, scope, workId),
     ensureWingmanChat: (origin, scope) => ipcRenderer.invoke('hermes:workspace:ensure-wingman-chat', origin, scope),
     createWeixinWork: (origin, scope, conversationId, turnId, title, text, assignment) =>
-      ipcRenderer.invoke('hermes:workspace:create-weixin-work', origin, scope, conversationId, turnId, title, text, assignment),
+      ipcRenderer.invoke(
+        'hermes:workspace:create-weixin-work',
+        origin,
+        scope,
+        conversationId,
+        turnId,
+        title,
+        text,
+        assignment
+      ),
     weixinWork: (origin, scope, conversationId, turnId) =>
       ipcRenderer.invoke('hermes:workspace:weixin-work', origin, scope, conversationId, turnId),
     updateWeixinWork: (origin, scope, conversationId, turnId, action) =>
@@ -383,16 +412,31 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       ipcRenderer.invoke('hermes:workspace:approve-weixin', origin, scope, conversationId, turnId, proposal),
     weixinWorkQr: (origin, scope, conversationId, turnId) =>
       ipcRenderer.invoke('hermes:workspace:weixin-work-qr', origin, scope, conversationId, turnId),
-    createSession: (origin, scope, label, requestIdentity) => ipcRenderer.invoke('hermes:workspace:create-session', origin, scope, label, requestIdentity),
+    createSession: (origin, scope, label, requestIdentity) =>
+      ipcRenderer.invoke('hermes:workspace:create-session', origin, scope, label, requestIdentity),
     sessions: (origin, scope) => ipcRenderer.invoke('hermes:workspace:sessions', origin, scope),
-    history: (origin, scope, sessionId, afterId) => ipcRenderer.invoke('hermes:workspace:history', origin, scope, sessionId, ...(afterId === undefined ? [] : [afterId])),
-    nativeContext: (origin, scope, sessionId) => ipcRenderer.invoke('hermes:workspace:native-context', origin, scope, sessionId),
-    bindNativeContext: (origin, scope, sessionId, originalSessionKey) => ipcRenderer.invoke('hermes:workspace:bind-native-context', origin, scope, sessionId, originalSessionKey),
-    sendNative: (origin, scope, sessionId, message, requestId, bindingId) => ipcRenderer.invoke('hermes:workspace:send-native', origin, scope, sessionId, message, requestId, bindingId),
-    cancelNative: (origin, scope, sessionId, admissionId) => ipcRenderer.invoke('hermes:workspace:cancel-native', origin, scope, sessionId, admissionId),
-    nativeHistory: (origin, scope, sessionId) => ipcRenderer.invoke('hermes:workspace:native-history', origin, scope, sessionId),
-    interrupt: (origin, scope, sessionId, requestId) => ipcRenderer.invoke('hermes:workspace:interrupt', origin, scope, sessionId, requestId),
-    send: (origin, scope, sessionId, message, requestIdentity) => ipcRenderer.invoke('hermes:workspace:send', origin, scope, sessionId, message, requestIdentity)
+    history: (origin, scope, sessionId, afterId) =>
+      ipcRenderer.invoke(
+        'hermes:workspace:history',
+        origin,
+        scope,
+        sessionId,
+        ...(afterId === undefined ? [] : [afterId])
+      ),
+    nativeContext: (origin, scope, sessionId) =>
+      ipcRenderer.invoke('hermes:workspace:native-context', origin, scope, sessionId),
+    bindNativeContext: (origin, scope, sessionId, originalSessionKey) =>
+      ipcRenderer.invoke('hermes:workspace:bind-native-context', origin, scope, sessionId, originalSessionKey),
+    sendNative: (origin, scope, sessionId, message, requestId, bindingId) =>
+      ipcRenderer.invoke('hermes:workspace:send-native', origin, scope, sessionId, message, requestId, bindingId),
+    cancelNative: (origin, scope, sessionId, admissionId) =>
+      ipcRenderer.invoke('hermes:workspace:cancel-native', origin, scope, sessionId, admissionId),
+    nativeHistory: (origin, scope, sessionId) =>
+      ipcRenderer.invoke('hermes:workspace:native-history', origin, scope, sessionId),
+    interrupt: (origin, scope, sessionId, requestId) =>
+      ipcRenderer.invoke('hermes:workspace:interrupt', origin, scope, sessionId, requestId),
+    send: (origin, scope, sessionId, message, requestIdentity) =>
+      ipcRenderer.invoke('hermes:workspace:send', origin, scope, sessionId, message, requestIdentity)
   },
   profile: {
     getDefault: () => ipcRenderer.invoke('hermes:profile:default:get'),
@@ -407,7 +451,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     remember: name => ipcRenderer.invoke('hermes:profile:remember', name),
     set: name => ipcRenderer.invoke('hermes:profile:set', name),
     marketplace: () => ipcRenderer.invoke('hermes:profile-marketplace:list'),
-    installAgentProfile: (identifier: string) => ipcRenderer.invoke('hermes:profile-marketplace:install', identifier),
+    installAgentProfile: (identifier: string) => ipcRenderer.invoke('hermes:profile-marketplace:install', identifier)
   },
   // The handler resolves an expected 404 with a sentinel instead of rejecting
   // (Electron logs a stack for every rejected invoke). Turn it back into the

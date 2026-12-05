@@ -25,7 +25,10 @@ function NavigateProbe() {
   return null
 }
 
-function renderControls(pathname: string, props?: { asimov?: boolean; leftTools?: TitlebarTool[]; tools?: TitlebarTool[] }) {
+function renderControls(
+  pathname: string,
+  props?: { asimov?: boolean; leftTools?: TitlebarTool[]; tools?: TitlebarTool[] }
+) {
   return render(
     <MemoryRouter initialEntries={[pathname]}>
       <I18nProvider configClient={null} initialLocale="en">
@@ -87,11 +90,15 @@ describe('TitlebarControls fixed clusters', () => {
     expect(leftToggle.querySelector('[data-asimov-lane-fill="left"]')?.getAttribute('data-open')).toBe('true')
 
     const divider = document.querySelector<HTMLElement>('[data-titlebar-lane-divider]')
-    expect(divider?.style.left).toBe('calc(var(--titlebar-controls-left) + 246px + var(--asimov-workbench-gap, 8px) / 2)')
+    expect(divider?.style.left).toBe(
+      'calc(var(--titlebar-controls-left) + 246px + var(--asimov-workbench-gap, 8px) / 2)'
+    )
 
     const rightIndicator = document.querySelector<HTMLElement>('[data-asimov-lane-indicator="right"]')
     expect(rightIndicator?.parentElement?.getAttribute('aria-pressed')).toBe(rightIndicator?.dataset.open)
-    expect(rightIndicator?.querySelector('[data-asimov-lane-fill="right"]')?.getAttribute('data-open')).toBe(rightIndicator?.dataset.open)
+    expect(rightIndicator?.querySelector('[data-asimov-lane-fill="right"]')?.getAttribute('data-open')).toBe(
+      rightIndicator?.dataset.open
+    )
   })
 
   it('marks the current functional navigation domain from the active route', () => {
