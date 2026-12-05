@@ -290,11 +290,15 @@ const StatusbarItemView = memo(function StatusbarItemView({
 
   const tooltipLabel = item.actionId ? <TipKeybindLabel actionId={item.actionId} text={item.title} /> : item.title
 
+  const detailTextClass = window.hermesDesktop?.semantierProduct
+    ? 'text-(--ui-text-tertiary)'
+    : 'text-muted-foreground/80'
+
   const content = (
     <>
       {item.icon}
       {item.label && <span className="truncate">{item.label}</span>}
-      {item.detail && <span className="truncate text-muted-foreground/80">{item.detail}</span>}
+      {item.detail && <span className={cn('truncate', detailTextClass)}>{item.detail}</span>}
     </>
   )
 

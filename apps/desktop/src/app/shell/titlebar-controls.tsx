@@ -531,7 +531,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild><nav aria-label={t.keybinds.categories.navigation} className="ml-auto flex h-full shrink-0 items-center gap-1">
-      <Button aria-current={chat ? 'page' : undefined} className={cn(titlebarButtonClass, chat && ['text-foreground', activeFunctionalTabClass])} onClick={() => navigateTo(NEW_CHAT_ROUTE)} size="sm" variant="ghost">{t.settings.sections.chat}</Button>
+      <Button aria-current={chat ? 'page' : undefined} className={cn(titlebarButtonClass, 'text-(--ui-text-secondary)', chat && ['text-foreground', activeFunctionalTabClass])} onClick={() => navigateTo(NEW_CHAT_ROUTE)} size="sm" variant="ghost">{t.settings.sections.chat}</Button>
       {groups.map(group => {
         const active = group.items.some(item => {
           const path = pathOf(item)
@@ -540,7 +540,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
         })
 
         return <DropdownMenu key={group.label}>
-        <DropdownMenuTrigger asChild><Button aria-current={active ? 'page' : undefined} aria-haspopup="menu" className={cn(titlebarButtonClass, active && ['text-foreground', activeFunctionalTabClass])} size="sm" variant="ghost">{group.label}</Button></DropdownMenuTrigger>
+        <DropdownMenuTrigger asChild><Button aria-current={active ? 'page' : undefined} aria-haspopup="menu" className={cn(titlebarButtonClass, 'text-(--ui-text-secondary)', active && ['text-foreground', activeFunctionalTabClass])} size="sm" variant="ghost">{group.label}</Button></DropdownMenuTrigger>
         <DropdownMenuContent align="start">
           {group.items.map(option => <DropdownMenuItem aria-current={routePathname(option.value) === pathname ? 'page' : undefined} key={option.value} onSelect={() => navigateTo(option.value)}>{option.label}</DropdownMenuItem>)}
         </DropdownMenuContent>
