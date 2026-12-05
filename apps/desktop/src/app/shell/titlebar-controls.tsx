@@ -14,7 +14,13 @@ import { resetLayoutTree, setTreeGroupMinimized } from '@/components/pane-shell/
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { Slot } from '@/contrib/react/slot'
 import { useContributions } from '@/contrib/react/use-contributions'
@@ -45,7 +51,21 @@ import { $titlebarAppActionsSide, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-
 import { useTheme } from '@/themes'
 
 import { ASIMOV_TITLEBAR_CSS_HEIGHT } from '../../../electron/window-controls'
-import { appViewForPath, ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, CRON_ROUTE, hidesFixedTitlebarClusters, isOverlayView, MESSAGING_ROUTE, navigateToWorkspacePage, NEW_CHAT_ROUTE, PROFILES_ROUTE, routePathname, SETTINGS_ROUTE, WEBHOOKS_ROUTE } from '../routes'
+import {
+  appViewForPath,
+  ARTIFACTS_ROUTE,
+  CAPABILITIES_ROUTE,
+  CRON_ROUTE,
+  hidesFixedTitlebarClusters,
+  isOverlayView,
+  MESSAGING_ROUTE,
+  navigateToWorkspacePage,
+  NEW_CHAT_ROUTE,
+  PROFILES_ROUTE,
+  routePathname,
+  SETTINGS_ROUTE,
+  WEBHOOKS_ROUTE
+} from '../routes'
 
 import { AsimovProjectSelector } from './asimov-project-selector'
 import {
@@ -57,7 +77,8 @@ import {
 } from './titlebar'
 import { LaneToggleIcon, TitlebarIcon } from './titlebar-icon'
 
-const activeFunctionalTabClass = 'relative after:pointer-events-none after:absolute after:inset-x-2 after:bottom-0 after:h-[2px] after:bg-[var(--theme-primary)]'
+const activeFunctionalTabClass =
+  'relative after:pointer-events-none after:absolute after:inset-x-2 after:bottom-0 after:h-[2px] after:bg-[var(--theme-primary)]'
 
 export interface TitlebarTool extends Tiered {
   id: string
@@ -189,17 +210,19 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   // from the live tree (see toggleLeftSide / toggleRightSide) — the browser
   // column, the sessions column, whatever is physically left / right. Open
   // state is shown inside each lane glyph, never as a button fill.
-  const browserEdge = asimov && browserRail
-    ? { open: browserRail.open, toggle: () => setTreeGroupMinimized(browserRail.groupId, browserRail.open) }
-    : null
+  const browserEdge =
+    asimov && browserRail
+      ? { open: browserRail.open, toggle: () => setTreeGroupMinimized(browserRail.groupId, browserRail.open) }
+      : null
 
-  const leftEdge = browserEdge && browserRail?.side === 'left'
-    ? browserEdge
-    : { open: leftSideOpen, toggle: toggleLeftSide }
+  const leftEdge =
+    browserEdge && browserRail?.side === 'left' ? browserEdge : { open: leftSideOpen, toggle: toggleLeftSide }
 
-  const rightEdge = asimov ? { open: contextualLaneOpen, toggle: toggleAsimovRightLane } : browserEdge && browserRail?.side === 'right'
-    ? browserEdge
-    : { open: fileBrowserOpen, toggle: toggleRightSide }
+  const rightEdge = asimov
+    ? { open: contextualLaneOpen, toggle: toggleAsimovRightLane }
+    : browserEdge && browserRail?.side === 'right'
+      ? browserEdge
+      : { open: fileBrowserOpen, toggle: toggleRightSide }
 
   const leftLabel = leftEdge.open ? t.titlebar.hideSidebar : t.titlebar.showSidebar
   const rightLabel = rightEdge.open ? t.titlebar.hideRightSidebar : t.titlebar.showRightSidebar
@@ -254,7 +277,9 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
       actionId: 'nav.settings',
       icon: <TitlebarIcon name="settings-gear" />,
       id: 'settings',
-      label: window.hermesDesktop?.semantierProduct ? semantierWorkspaceCopy(locale).configurationCenter : t.titlebar.openSettings,
+      label: window.hermesDesktop?.semantierProduct
+        ? semantierWorkspaceCopy(locale).configurationCenter
+        : t.titlebar.openSettings,
       onSelect: () => {
         triggerHaptic('open')
         onOpenSettings()
@@ -355,7 +380,9 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           aria-hidden="true"
           className="pointer-events-none absolute top-1/2 h-3 w-px -translate-y-1/2 bg-border"
           data-titlebar-lane-divider=""
-          style={{ left: `calc(var(--titlebar-controls-left) + ${SIDEBAR_DEFAULT_WIDTH + 9}px + var(--asimov-workbench-gap, 8px) / 2)` }}
+          style={{
+            left: `calc(var(--titlebar-controls-left) + ${SIDEBAR_DEFAULT_WIDTH + 9}px + var(--asimov-workbench-gap, 8px) / 2)`
+          }}
         />
         {/* The flex allocation is drag chrome; only actual controls opt out. */}
         <div className="flex h-full min-w-0 flex-1 items-center gap-2">
@@ -373,9 +400,11 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           {tools.filter(visibleTool).map(tool => (
             <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
           ))}
-          {systemTools.filter(tool => tool.id === 'hud' && visibleTool(tool)).map(tool => (
-            <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
-          ))}
+          {systemTools
+            .filter(tool => tool.id === 'hud' && visibleTool(tool))
+            .map(tool => (
+              <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
+            ))}
           <AsimovIconMenu icon={<TitlebarIcon name="layout" />} label={t.titlebar.layoutEditor}>
             <DropdownMenuItem onSelect={() => toggleLayoutEditMode()}>{t.titlebar.layoutEditor}</DropdownMenuItem>
             {visibleTool(flipTool) && (
@@ -395,12 +424,15 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
             collapsed
             icon={<Translate aria-hidden className="size-3.5" />}
           />
-          <TitlebarToolButton navigate={navigate} tool={{
-            id: 'theme',
-            icon: nextMode === 'dark' ? <Moon aria-hidden /> : <Sun aria-hidden />,
-            label: t.settings.modeOptions[nextMode].label,
-            onSelect: () => setMode(nextMode)
-          }} />
+          <TitlebarToolButton
+            navigate={navigate}
+            tool={{
+              id: 'theme',
+              icon: nextMode === 'dark' ? <Moon aria-hidden /> : <Sun aria-hidden />,
+              label: t.settings.modeOptions[nextMode].label,
+              onSelect: () => setMode(nextMode)
+            }}
+          />
           <TitlebarToolButton navigate={navigate} tool={rightSidebarTool} />
           <span aria-hidden="true" className="mx-2 h-3 w-px shrink-0 bg-border" />
         </div>
@@ -498,7 +530,9 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const items = useSidebarNavigation(useStore($interfaceMode))
   const chat = appViewForPath(pathname) === 'chat'
 
-  const destinations = items.flatMap(item => item.route ? [{ value: item.route, label: t.sidebar.nav[item.id] ?? item.label, id: item.id }] : [])
+  const destinations = items.flatMap(item =>
+    item.route ? [{ value: item.route, label: t.sidebar.nav[item.id] ?? item.label, id: item.id }] : []
+  )
 
   const navigationCopy = semantierWorkspaceCopy(locale)
   const pathOf = (item: (typeof destinations)[number]) => routePathname(item.value)
@@ -507,11 +541,26 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const settingsPaths = new Set([MESSAGING_ROUTE, PROFILES_ROUTE])
 
   const groups = [
-    { label: navigationCopy.navigationWork, accepts: (item: (typeof destinations)[number]) => workPaths.has(pathOf(item)) },
-    { label: navigationCopy.navigationCapabilities, accepts: (item: (typeof destinations)[number]) => capabilityPaths.has(pathOf(item)) },
-    { label: navigationCopy.navigationSettings, accepts: (item: (typeof destinations)[number]) => settingsPaths.has(pathOf(item)) },
-    { label: navigationCopy.navigationMore, accepts: (item: (typeof destinations)[number]) => !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && !settingsPaths.has(pathOf(item)) }
-  ].map(group => ({ label: group.label, items: destinations.filter(group.accepts) })).filter(group => group.items.length)
+    {
+      label: navigationCopy.navigationWork,
+      accepts: (item: (typeof destinations)[number]) => workPaths.has(pathOf(item))
+    },
+    {
+      label: navigationCopy.navigationCapabilities,
+      accepts: (item: (typeof destinations)[number]) => capabilityPaths.has(pathOf(item))
+    },
+    {
+      label: navigationCopy.navigationSettings,
+      accepts: (item: (typeof destinations)[number]) => settingsPaths.has(pathOf(item))
+    },
+    {
+      label: navigationCopy.navigationMore,
+      accepts: (item: (typeof destinations)[number]) =>
+        !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && !settingsPaths.has(pathOf(item))
+    }
+  ]
+    .map(group => ({ label: group.label, items: destinations.filter(group.accepts) }))
+    .filter(group => group.items.length)
 
   const navigateTo = (next: string) => {
     if (chat) {
@@ -529,25 +578,62 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
 
   return (
     <ContextMenu>
-      <ContextMenuTrigger asChild><nav aria-label={t.keybinds.categories.navigation} className="ml-auto flex h-full shrink-0 items-center gap-1">
-      <Button aria-current={chat ? 'page' : undefined} className={cn(titlebarButtonClass, chat && ['text-foreground', activeFunctionalTabClass])} onClick={() => navigateTo(NEW_CHAT_ROUTE)} size="sm" variant="ghost">{t.settings.sections.chat}</Button>
-      {groups.map(group => {
-        const active = group.items.some(item => {
-          const path = pathOf(item)
+      <ContextMenuTrigger asChild>
+        <nav aria-label={t.keybinds.categories.navigation} className="ml-auto flex h-full shrink-0 items-center gap-1">
+          <Button
+            aria-current={chat ? 'page' : undefined}
+            className={cn(titlebarButtonClass, chat && ['text-foreground', activeFunctionalTabClass])}
+            onClick={() => navigateTo(NEW_CHAT_ROUTE)}
+            size="sm"
+            variant="ghost"
+          >
+            {t.settings.sections.chat}
+          </Button>
+          {groups.map(group => {
+            const active = group.items.some(item => {
+              const path = pathOf(item)
 
-          return pathname === path || (path !== '/' && pathname.startsWith(`${path}/`))
-        })
+              return pathname === path || (path !== '/' && pathname.startsWith(`${path}/`))
+            })
 
-        return <DropdownMenu key={group.label}>
-        <DropdownMenuTrigger asChild><Button aria-current={active ? 'page' : undefined} aria-haspopup="menu" className={cn(titlebarButtonClass, active && ['text-foreground', activeFunctionalTabClass])} size="sm" variant="ghost">{group.label}</Button></DropdownMenuTrigger>
-        <DropdownMenuContent align="start">
-          {group.items.map(option => <DropdownMenuItem aria-current={routePathname(option.value) === pathname ? 'page' : undefined} key={option.value} onSelect={() => navigateTo(option.value)}>{option.label}</DropdownMenuItem>)}
-        </DropdownMenuContent>
-      </DropdownMenu>
-      })}
-      </nav></ContextMenuTrigger>
+            return (
+              <DropdownMenu key={group.label}>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    aria-current={active ? 'page' : undefined}
+                    aria-haspopup="menu"
+                    className={cn(titlebarButtonClass, active && ['text-foreground', activeFunctionalTabClass])}
+                    size="sm"
+                    variant="ghost"
+                  >
+                    {group.label}
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  {group.items.map(option => (
+                    <DropdownMenuItem
+                      aria-current={routePathname(option.value) === pathname ? 'page' : undefined}
+                      key={option.value}
+                      onSelect={() => navigateTo(option.value)}
+                    >
+                      {option.label}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )
+          })}
+        </nav>
+      </ContextMenuTrigger>
       <ContextMenuContent aria-label={t.keybinds.categories.navigation}>
-        {destinations.map(option => <SplitSubmenu key={option.value} kit={CONTEXT_SPLIT_KIT} label={`${option.label} · ${t.sidebar.row.openInSplit}`} onSplit={direction => openRouteTile(option.value, direction)} />)}
+        {destinations.map(option => (
+          <SplitSubmenu
+            key={option.value}
+            kit={CONTEXT_SPLIT_KIT}
+            label={`${option.label} · ${t.sidebar.row.openInSplit}`}
+            onSplit={direction => openRouteTile(option.value, direction)}
+          />
+        ))}
       </ContextMenuContent>
     </ContextMenu>
   )

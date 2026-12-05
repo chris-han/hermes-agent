@@ -21,7 +21,11 @@ export function TitlebarIcon({
 /** Directional open-state fill, clipped inside the existing neutral lane glyph. */
 export function LaneToggleIcon({ open, side }: { open: boolean; side: 'left' | 'right' }) {
   return (
-    <span className="relative inline-flex size-[14px] items-center justify-center" data-asimov-lane-indicator={side} data-open={open}>
+    <span
+      className="relative inline-flex size-[14px] items-center justify-center"
+      data-asimov-lane-indicator={side}
+      data-open={open}
+    >
       <span
         aria-hidden="true"
         className={cn(
@@ -32,7 +36,10 @@ export function LaneToggleIcon({ open, side }: { open: boolean; side: 'left' | '
         data-open={open}
         style={{ opacity: open ? 1 : 0 }}
       />
-      <TitlebarIcon className="relative z-[1]" name={side === 'left' ? 'layout-sidebar-left' : 'layout-sidebar-right'} />
+      <TitlebarIcon
+        className="relative z-[1]"
+        name={side === 'left' ? 'layout-sidebar-left' : 'layout-sidebar-right'}
+      />
     </span>
   )
 }

@@ -44,7 +44,11 @@ function retainedTrace(rows: SessionMessage[], sessionId: string): TraceStep[] {
 
         if (typeof id === 'string' && id && typeof name === 'string' && name && !calls.has(id)) {
           calls.set(id, name)
-          steps.push({ label: `Call · ${name}`, detail: typeof call.function.arguments === 'string' ? call.function.arguments : undefined, row: { ...row, tool_call_id: id } })
+          steps.push({
+            label: `Call · ${name}`,
+            detail: typeof call.function.arguments === 'string' ? call.function.arguments : undefined,
+            row: { ...row, tool_call_id: id }
+          })
         }
       }
     } else if (steps.length && row.role === 'tool' && row.tool_call_id && calls.has(row.tool_call_id)) {
@@ -82,18 +86,22 @@ async function readTrace(sessionId: string, scope: ProfileScope): Promise<Trace>
   assertSessionOwnerResolved(knownOwnerForSession(sessionId), { method: 'Inspector', sessionId })
   const page = await getSessionMessages(sessionId, scope, { limit: PAGE_SIZE, order: 'latest' }, { passive: true })
 
-  const steps = page.session_id === sessionId && page.pagination?.order === 'latest'
-    ? retainedTrace(page.messages, sessionId)
-    : []
+  const steps =
+    page.session_id === sessionId && page.pagination?.order === 'latest' ? retainedTrace(page.messages, sessionId) : []
 
   // Logs identify the session. Only attach them where the retained page and
   // the log both identify a single turn and the log names that exact prompt.
-  if (!steps.length || page.messages.length >= PAGE_SIZE || page.messages.filter(row => row.role === 'user').length !== 1) {
+  if (
+    !steps.length ||
+    page.messages.length >= PAGE_SIZE ||
+    page.messages.filter(row => row.role === 'user').length !== 1
+  ) {
     return { steps, logs: [] }
   }
 
-  const log = await getLogs({ file: 'agent', search: `[${sessionId}]`, lines: 40 }, scope, { passive: true })
-    .catch(() => null)
+  const log = await getLogs({ file: 'agent', search: `[${sessionId}]`, lines: 40 }, scope, { passive: true }).catch(
+    () => null
+  )
 
   const lines = (log?.lines ?? []).filter(line => line.includes(`[${sessionId}]`))
   const starts = lines.filter(line => line.includes('agent.turn_context: conversation turn:'))
@@ -111,7 +119,9 @@ async function readTrace(sessionId: string, scope: ProfileScope): Promise<Trace>
 
 function InspectorDisclosureSummary({ label, className }: { label: string; className: string }) {
   return (
-    <summary className={`flex cursor-pointer list-none items-center gap-1.5 [&::-webkit-details-marker]:hidden ${className}`}>
+    <summary
+      className={`flex cursor-pointer list-none items-center gap-1.5 [&::-webkit-details-marker]:hidden ${className}`}
+    >
       <Codicon className="shrink-0 group-open/disclosure:rotate-90" name="chevron-right" size="0.75rem" />
       {label}
     </summary>
@@ -125,7 +135,7 @@ export function InspectorPane() {
   const [result, setResult] = useState<{ key: string; trace?: Trace }>()
   const scope = profileScopeForSessionOwner(knownOwnerForSession(sessionId))
   const connectionId = scope && typeof scope === 'object' ? scope.connectionId : ambient.connectionId
-  const profile = scope && typeof scope === 'object' ? scope.profile : scope ?? ambient.profile
+  const profile = scope && typeof scope === 'object' ? scope.profile : (scope ?? ambient.profile)
   const key = JSON.stringify([connectionId, profile, sessionId])
 
   useEffect(() => {
@@ -148,57 +158,76 @@ export function InspectorPane() {
       }
     )
 
-    return () => { current = false }
+    return () => {
+      current = false
+    }
   }, [connectionId, key, profile, sessionId, visible])
 
   const current = result?.key === key ? result : undefined
   const trace = current?.trace
 
-  const status = !sessionId ? 'Open a chat to inspect a completed turn.'
-    : !current ? 'Reading retained evidence…'
-    : !trace ? 'Retained evidence could not be read. Reopen Inspector to retry.'
-    : !trace.steps.length ? 'No completed tool-using turn is available in the retained history.'
-    : ''
+  const status = !sessionId
+    ? 'Open a chat to inspect a completed turn.'
+    : !current
+      ? 'Reading retained evidence…'
+      : !trace
+        ? 'Retained evidence could not be read. Reopen Inspector to retry.'
+        : !trace.steps.length
+          ? 'No completed tool-using turn is available in the retained history.'
+          : ''
 
   return (
     <section aria-label="Execution trace" className="h-full min-h-0 overflow-y-auto px-3 py-3 text-sm">
       <h2 className="mb-1 font-medium">Execution trace</h2>
-      {status ? <p className="text-muted-foreground" role="status">{status}</p> : trace && (
-        <>
-          <p className="mb-3 text-xs text-muted-foreground">Latest retained tool-using turn · Chronological order</p>
-          <ol className="ml-1 space-y-3 border-l border-border pl-3">
-            {trace.steps.map(({ label, detail, row }, index) => (
-              <li className="relative min-w-0 before:absolute before:top-2 before:-left-[16px] before:size-[7px] before:rounded-full before:bg-foreground/50" key={index}>
-                <p className="font-medium [overflow-wrap:anywhere]">{label}</p>
-                {row.tool_call_id ? (
-                  <details className="group/disclosure mt-0.5">
-                    <InspectorDisclosureSummary className="text-xs text-muted-foreground" label="Recorded evidence" />
-                    <p className="my-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
-                      {recordedTime(row.timestamp)} · Row {row.id ?? 'unavailable'} · Call {row.tool_call_id}
-                    </p>
-                    <pre className="whitespace-pre-wrap text-xs [overflow-wrap:anywhere]">{detail || 'Content unavailable'}</pre>
-                  </details>
-                ) : (
-                  <>
-                    <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{detail}</p>
-                    <p className="text-xs text-muted-foreground">{recordedTime(row.timestamp)}</p>
-                  </>
-                )}
-              </li>
-            ))}
-          </ol>
-          <details className="group/disclosure mt-4 border-t border-border pt-2">
-            <InspectorDisclosureSummary className="font-medium" label="Agent log" />
-            {trace.logs.length ? (
-              <>
-                <p className="mt-2 text-xs text-muted-foreground">Timestamps shown as recorded in the agent log.</p>
-                <pre className="mt-2 whitespace-pre-wrap text-xs [overflow-wrap:anywhere]">{trace.logs.join('\n')}</pre>
-              </>
-            ) : (
-              <p className="mt-2 text-xs text-muted-foreground">Turn-correlated log details are unavailable.</p>
-            )}
-          </details>
-        </>
+      {status ? (
+        <p className="text-muted-foreground" role="status">
+          {status}
+        </p>
+      ) : (
+        trace && (
+          <>
+            <p className="mb-3 text-xs text-muted-foreground">Latest retained tool-using turn · Chronological order</p>
+            <ol className="ml-1 space-y-3 border-l border-border pl-3">
+              {trace.steps.map(({ label, detail, row }, index) => (
+                <li
+                  className="relative min-w-0 before:absolute before:top-2 before:-left-[16px] before:size-[7px] before:rounded-full before:bg-foreground/50"
+                  key={index}
+                >
+                  <p className="font-medium [overflow-wrap:anywhere]">{label}</p>
+                  {row.tool_call_id ? (
+                    <details className="group/disclosure mt-0.5">
+                      <InspectorDisclosureSummary className="text-xs text-muted-foreground" label="Recorded evidence" />
+                      <p className="my-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                        {recordedTime(row.timestamp)} · Row {row.id ?? 'unavailable'} · Call {row.tool_call_id}
+                      </p>
+                      <pre className="whitespace-pre-wrap text-xs [overflow-wrap:anywhere]">
+                        {detail || 'Content unavailable'}
+                      </pre>
+                    </details>
+                  ) : (
+                    <>
+                      <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{detail}</p>
+                      <p className="text-xs text-muted-foreground">{recordedTime(row.timestamp)}</p>
+                    </>
+                  )}
+                </li>
+              ))}
+            </ol>
+            <details className="group/disclosure mt-4 border-t border-border pt-2">
+              <InspectorDisclosureSummary className="font-medium" label="Agent log" />
+              {trace.logs.length ? (
+                <>
+                  <p className="mt-2 text-xs text-muted-foreground">Timestamps shown as recorded in the agent log.</p>
+                  <pre className="mt-2 whitespace-pre-wrap text-xs [overflow-wrap:anywhere]">
+                    {trace.logs.join('\n')}
+                  </pre>
+                </>
+              ) : (
+                <p className="mt-2 text-xs text-muted-foreground">Turn-correlated log details are unavailable.</p>
+              )}
+            </details>
+          </>
+        )
       )}
     </section>
   )
