@@ -75,11 +75,14 @@ class _SessionDBPoolRegistry:
         try:
             with pool.connection(timeout=3.0) as conn:
                 conn.row_factory = row_factory
-                row = conn.execute("""SELECT current_user, session_user, r.rolcanlogin
-                    FROM pg_catalog.pg_roles r WHERE r.rolname=current_user""").fetchone()
-                values = tuple(row.values()) if hasattr(row, 'values') else tuple(row)
-                if values != (conn.info.user, conn.info.user, True):
-                    raise _RejectedSessionDBPool('SessionDB effective login is no longer valid')
+                # End checkout verification before the SessionDB transaction
+                # owner sets its isolation and read-only properties.
+                with conn.transaction():
+                    row = conn.execute("""SELECT current_user, session_user, r.rolcanlogin
+                        FROM pg_catalog.pg_roles r WHERE r.rolname=current_user""").fetchone()
+                    values = tuple(row.values()) if hasattr(row, 'values') else tuple(row)
+                    if values != (conn.info.user, conn.info.user, True):
+                        raise _RejectedSessionDBPool('SessionDB effective login is no longer valid')
                 yield conn
         except _RejectedSessionDBPool:
             # Revoke cached sockets after authorization has been rejected.
