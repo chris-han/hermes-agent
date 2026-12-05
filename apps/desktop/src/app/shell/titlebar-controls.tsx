@@ -7,7 +7,6 @@ import { CONTEXT_SPLIT_KIT, SplitSubmenu } from '@/app/chat/sidebar/split-submen
 import { useSidebarNavigation } from '@/app/chat/sidebar/use-sidebar-navigation'
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { AsimovIconMenu } from '@/components/asimov/asimov-icon-menu'
-import { AsimovResponsiveOptionSwitch } from '@/components/asimov/asimov-responsive-option-switch'
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { OrganizationBrand } from '@/components/organization-brand'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
@@ -15,7 +14,7 @@ import { resetLayoutTree, setTreeGroupMinimized } from '@/components/pane-shell/
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
-import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { Slot } from '@/contrib/react/slot'
 import { useContributions } from '@/contrib/react/use-contributions'
@@ -33,6 +32,7 @@ import {
   $fileBrowserOpen,
   $leftSideOpen,
   $panesFlipped,
+  SIDEBAR_DEFAULT_WIDTH,
   toggleAsimovRightLane,
   toggleLeftSide,
   togglePanesFlipped,
@@ -45,7 +45,7 @@ import { $titlebarAppActionsSide, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-
 import { useTheme } from '@/themes'
 
 import { ASIMOV_TITLEBAR_CSS_HEIGHT } from '../../../electron/window-controls'
-import { appViewForPath, hidesFixedTitlebarClusters, isOverlayView, navigateToWorkspacePage, NEW_CHAT_ROUTE, routePathname, SETTINGS_ROUTE } from '../routes'
+import { appViewForPath, ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, CRON_ROUTE, hidesFixedTitlebarClusters, isOverlayView, MESSAGING_ROUTE, navigateToWorkspacePage, NEW_CHAT_ROUTE, PROFILES_ROUTE, routePathname, SETTINGS_ROUTE, WEBHOOKS_ROUTE } from '../routes'
 
 import { AsimovProjectSelector } from './asimov-project-selector'
 import {
@@ -331,7 +331,15 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
         data-asimov-global-header=""
         style={{ height: ASIMOV_TITLEBAR_CSS_HEIGHT }}
       >
-        <OrganizationBrand compact markClassName="size-6" wordmarkClassName="truncate text-xs" />
+        {/* The pane's 237px default plus its 9px titlebar inset aligns the card's outer edge. */}
+        <div
+          className="flex h-full shrink-0 items-center justify-between"
+          data-titlebar-left-slot=""
+          style={{ width: SIDEBAR_DEFAULT_WIDTH + 9 }}
+        >
+          <OrganizationBrand compact markClassName="size-6" wordmarkClassName="truncate text-xs" />
+          <TitlebarToolButton navigate={navigate} tool={sidebarTool} />
+        </div>
         <div className="flex shrink-0 items-center">
           {[...leftTools].filter(visibleTool).map(tool => (
             <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
@@ -344,9 +352,9 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           <div className="w-[min(260px,19vw)] min-w-16 shrink">
             <AsimovProjectSelector />
           </div>
-          <div className="h-full min-w-0 flex-1">
-            <AsimovFunctionalNavigation chatPath={chatPath} />
+          <div className="flex h-full min-w-0 flex-1 items-center gap-2">
             <Slot area="titleBar.center" />
+            <AsimovFunctionalNavigation chatPath={chatPath} />
           </div>
         </div>
         <span aria-hidden="true" className="h-3 w-px shrink-0 bg-border" />
@@ -474,53 +482,62 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
 }
 
 function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string } }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const { pathname, search } = useLocation()
   const navigate = useNavigate()
-  const items = useSidebarNavigation('advanced')
+  const items = useSidebarNavigation(useStore($interfaceMode))
   const chat = appViewForPath(pathname) === 'chat'
 
-  const destinations = items.flatMap(item => item.route
-    ? [{ value: item.route, label: t.sidebar.nav[item.id] ?? item.label }]
-    : [])
+  const destinations = items.flatMap(item => item.route ? [{ value: item.route, label: t.sidebar.nav[item.id] ?? item.label, id: item.id }] : [])
 
-  const value = chat ? NEW_CHAT_ROUTE
-    : destinations.find(option => routePathname(option.value) === pathname)?.value ?? ''
+  const navigationCopy = semantierWorkspaceCopy(locale)
+  const pathOf = (item: (typeof destinations)[number]) => routePathname(item.value)
+  const workPaths = new Set([CRON_ROUTE, ARTIFACTS_ROUTE, '/kanban'])
+  const capabilityPaths = new Set([CAPABILITIES_ROUTE, WEBHOOKS_ROUTE])
+  const settingsPaths = new Set([MESSAGING_ROUTE, PROFILES_ROUTE])
+
+  const groups = [
+    { label: navigationCopy.navigationWork, accepts: (item: (typeof destinations)[number]) => workPaths.has(pathOf(item)) },
+    { label: navigationCopy.navigationCapabilities, accepts: (item: (typeof destinations)[number]) => capabilityPaths.has(pathOf(item)) },
+    { label: navigationCopy.navigationSettings, accepts: (item: (typeof destinations)[number]) => settingsPaths.has(pathOf(item)) },
+    { label: navigationCopy.navigationMore, accepts: (item: (typeof destinations)[number]) => !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && !settingsPaths.has(pathOf(item)) }
+  ].map(group => ({ label: group.label, items: destinations.filter(group.accepts) })).filter(group => group.items.length)
+
+  const navigateTo = (next: string) => {
+    if (chat) {
+      chatPath.current = pathname + search
+    }
+
+    const action = items.find(item => item.route === next)?.keybindActionId
+
+    if (action) {
+      recordAction(action, 'click')
+    }
+
+    navigateToWorkspacePage(navigate, next === NEW_CHAT_ROUTE ? chatPath.current : next)
+  }
 
   return (
     <ContextMenu>
-      <ContextMenuTrigger asChild>
-        <div className="h-full min-w-0">
-          <AsimovResponsiveOptionSwitch
-            label={t.keybinds.categories.navigation}
-            onValueChange={next => {
-              if (chat) {
-                chatPath.current = pathname + search
-              }
+      <ContextMenuTrigger asChild><nav aria-label={t.keybinds.categories.navigation} className="ml-auto flex h-full shrink-0 items-center gap-1">
+      <Button aria-current={chat ? 'page' : undefined} className={cn(titlebarButtonClass, chat && 'text-foreground')} onClick={() => navigateTo(NEW_CHAT_ROUTE)} size="sm" variant="ghost">{t.settings.sections.chat}</Button>
+      {groups.map(group => {
+        const active = group.items.some(item => {
+          const path = pathOf(item)
 
-              const action = items.find(item => item.route === next)?.keybindActionId
+          return pathname === path || (path !== '/' && pathname.startsWith(`${path}/`))
+        })
 
-              if (action) {
-                recordAction(action, 'click')
-              }
-
-
-              navigateToWorkspacePage(navigate, next === NEW_CHAT_ROUTE ? chatPath.current : next)
-            }}
-            options={[{ value: NEW_CHAT_ROUTE, label: t.settings.sections.chat }, ...destinations]}
-            value={value}
-          />
-        </div>
-      </ContextMenuTrigger>
+        return <DropdownMenu key={group.label}>
+        <DropdownMenuTrigger asChild><Button aria-current={active ? 'page' : undefined} aria-haspopup="menu" className={cn(titlebarButtonClass, active && 'text-foreground')} size="sm" variant="ghost">{group.label}</Button></DropdownMenuTrigger>
+        <DropdownMenuContent align="start">
+          {group.items.map(option => <DropdownMenuItem aria-current={routePathname(option.value) === pathname ? 'page' : undefined} key={option.value} onSelect={() => navigateTo(option.value)}>{option.label}</DropdownMenuItem>)}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      })}
+      </nav></ContextMenuTrigger>
       <ContextMenuContent aria-label={t.keybinds.categories.navigation}>
-        {destinations.map(option => (
-          <SplitSubmenu
-            key={option.value}
-            kit={CONTEXT_SPLIT_KIT}
-            label={`${option.label} · ${t.sidebar.row.openInSplit}`}
-            onSplit={direction => openRouteTile(option.value, direction)}
-          />
-        ))}
+        {destinations.map(option => <SplitSubmenu key={option.value} kit={CONTEXT_SPLIT_KIT} label={`${option.label} · ${t.sidebar.row.openInSplit}`} onSplit={direction => openRouteTile(option.value, direction)} />)}
       </ContextMenuContent>
     </ContextMenu>
   )

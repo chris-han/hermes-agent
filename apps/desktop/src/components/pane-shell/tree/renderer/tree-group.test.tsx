@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
+import { AsimovIconContext } from '@/lib/icons'
 import { $tabStripDefault, setTabStripDefault } from '@/store/tabstrip-prefs'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
@@ -114,6 +115,35 @@ describe('TreeGroup', () => {
     } finally {
       act(() => $layoutTree.set(previousTree))
     }
+  })
+
+  it('does not duplicate the Sessions toggle in the Asimov lane tab band', () => {
+    stubResizeObserver()
+
+    const disposers = ['sessions', 'bots'].map(id =>
+      registry.register({
+        area: 'panes',
+        data: { placement: 'left', hideOnly: true },
+        id,
+        render: () => <div>{id} content</div>,
+        title: id === 'sessions' ? 'Sessions' : 'Wingman'
+      })
+    )
+
+    disposePane = () => disposers.forEach(dispose => dispose())
+
+    render(
+      <AsimovIconContext.Provider value>
+        <TreeGroup
+          node={{ active: 'sessions', id: 'sessions-zone', panes: ['sessions', 'bots'], type: 'group' }}
+          parentAxis="row"
+          railSide="left"
+        />
+      </AsimovIconContext.Provider>
+    )
+
+    expect(container!.querySelector('[data-sessions-rail-tabs]')).not.toBeNull()
+    expect(container!.querySelector('[data-compact-sessions-header] [aria-label="Hide sidebar"]')).toBeNull()
   })
 
   it('keeps the regular titlebar control when the sessions tab strip is hidden', () => {

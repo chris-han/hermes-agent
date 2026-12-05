@@ -378,7 +378,7 @@ function SidebarSessionRowImpl({
           // metadata / preview lines below need the extra rows (#68119).
           !card && density !== 'compact' && 'min-h-[2.75rem]',
           !card && density === 'detailed' && 'min-h-[3.875rem]',
-          isSelected && 'bg-(--ui-row-active-background)',
+          isSelected && 'text-foreground',
           // Open in another pane: the SAME band, just weaker. Its own mixed
           // token rather than row opacity — dimming the whole row would take
           // the title and the status dot down with it.
@@ -391,6 +391,7 @@ function SidebarSessionRowImpl({
           className
         )}
         data-glass-opaque={dragging ? '' : undefined}
+        data-selected={isSelected ? 'true' : undefined}
         data-working={liveTurn ? 'true' : undefined}
         // The row runs BOTH drags off one press, and each declines outside its
         // own region — so no timing/arbitration rule is needed and neither can
@@ -562,7 +563,10 @@ function SidebarSessionRowImpl({
                     <RowButton className="block w-full text-left">
                       <OverflowTip label={title} placement="row">
                         <SidebarRowLabel
-                          className="hover-marquee block font-normal group-hover:text-foreground group-data-[working=true]:text-foreground/90"
+                          className={cn(
+                            'hover-marquee block font-normal group-hover:text-foreground group-data-[working=true]:text-foreground/90',
+                            isSelected && 'text-foreground'
+                          )}
                           onPointerEnter={armMarquee}
                           onPointerLeave={disarmMarquee}
                         >

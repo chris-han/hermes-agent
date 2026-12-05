@@ -77,7 +77,7 @@ const expectOnlySelectedSession = (title: string | null) => {
     .map(label => screen.queryByText(label)?.closest('.group.row-hover'))
     .filter(row => row !== undefined)
 
-  const selectedRows = rows.filter(row => row?.className.includes('bg-(--ui-row-active-background)'))
+  const selectedRows = rows.filter(row => row?.getAttribute('data-selected') === 'true')
   const expected = title ? [screen.getByText(title).closest('.group.row-hover')] : []
 
   expect(selectedRows).toEqual(expected)

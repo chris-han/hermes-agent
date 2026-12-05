@@ -41,7 +41,7 @@ import { AsimovIconContext, MessageCircle } from '@/lib/icons'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { isWindowsPlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
-import { $leftSideOpen, setSidebarOpen, sidebarSide, toggleLeftSide, toggleSidebarOpen } from '@/store/layout'
+import { $leftSideOpen, setSidebarOpen, sidebarSide, toggleLeftSide } from '@/store/layout'
 import { newBrowserTab } from '@/store/preview'
 import { closeAllOpenSessionTiles, setZoneParkedTiles } from '@/store/session-states'
 import { effectiveTabStripMode } from '@/store/tabstrip-prefs'
@@ -543,31 +543,6 @@ export function TreeGroup({
     })
   }
 
-  const sessionsFold = asimovSessionsHeader && (
-    <PaneStripGlyph
-      expanded={!collapsedSessions}
-      icon={<TitlebarIcon name="layout-sidebar-left" size={collapsedSessions ? 16 : undefined} />}
-      label={collapsedSessions ? t.titlebar.showSidebar : t.titlebar.hideSidebar}
-      onSelect={() => {
-        triggerHaptic('tap')
-
-        if (collapsedSessions && narrow && activeId) {
-          openNarrowSessions(activeId, 'fold')
-
-          return
-        }
-
-        if (collapsedSessions) {
-          setSidebarOpen(true)
-        } else {
-          toggleSidebarOpen()
-        }
-
-        requestAnimationFrame(() => stripRef.current?.querySelector<HTMLElement>('button[aria-expanded]')?.focus())
-      }}
-    />
-  )
-
   const zoneMenu = {
     closable,
     minimizable,
@@ -721,7 +696,7 @@ export function TreeGroup({
                 // data-zone-tabstrip: a drop over here STACKS (drag-session reads it).
                 data-sessions-rail-tabs={asimovSessionsHeader && !collapsedSessions || undefined}
                 data-zone-tabstrip={node.id}
-                leading={asimovWorkStrip ? <AsimovWorkMenu panes={shown} /> : collapsedSessions && sessionsFold}
+                leading={asimovWorkStrip ? <AsimovWorkMenu panes={shown} /> : undefined}
                 listRef={tabsRef}
                 onPointerDown={event => {
                   // Native titlebar gaps move the window; tabs keep their own drag.
@@ -740,9 +715,6 @@ export function TreeGroup({
                 titlebar={tabsInTitlebar}
                 trailing={
                   <>
-                    {!collapsedSessions && sessionsFold && (
-                      <div className="grid size-9 shrink-0 place-items-center">{sessionsFold}</div>
-                    )}
                     {integratedSessionsHeader && (
                       <PaneStripGlyph
                         icon={<TitlebarIcon name="layout-sidebar-left" />}

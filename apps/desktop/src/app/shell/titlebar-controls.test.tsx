@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
 import { I18nProvider } from '@/i18n'
+import { AsimovIconContext } from '@/lib/icons'
 import { setTitlebarAppActionsSide } from '@/store/titlebar-app-actions'
 
 import { ROUTES_AREA } from '../routes'
@@ -23,12 +24,14 @@ function NavigateProbe() {
   return null
 }
 
-function renderControls(pathname: string, props?: { leftTools?: TitlebarTool[]; tools?: TitlebarTool[] }) {
+function renderControls(pathname: string, props?: { asimov?: boolean; leftTools?: TitlebarTool[]; tools?: TitlebarTool[] }) {
   return render(
     <MemoryRouter initialEntries={[pathname]}>
       <I18nProvider configClient={null} initialLocale="en">
-        <NavigateProbe />
-        <TitlebarControls leftTools={props?.leftTools} onOpenSettings={() => {}} tools={props?.tools} />
+        <AsimovIconContext.Provider value={props?.asimov ?? false}>
+          <NavigateProbe />
+          <TitlebarControls leftTools={props?.leftTools} onOpenSettings={() => {}} tools={props?.tools} />
+        </AsimovIconContext.Provider>
       </I18nProvider>
     </MemoryRouter>
   )
@@ -69,6 +72,35 @@ describe('TitlebarControls fixed clusters', () => {
 
     expect(windowControls()).not.toBeNull()
     expect(appControls()).not.toBeNull()
+  })
+
+  it('keeps the positional left toggle in the fixed application header slot', () => {
+    renderControls('/', { asimov: true })
+
+    const slot = globalThis.document.querySelector<HTMLElement>('[data-titlebar-left-slot]')
+
+    expect(slot).not.toBeNull()
+    expect(slot?.style.width).toBe('246px')
+    expect(within(slot!).getByLabelText('Hide sidebar')).toBeTruthy()
+  })
+
+  it('marks the current functional navigation domain from the active route', () => {
+    renderControls('/cron', { asimov: true })
+
+    const work = screen.getByRole('button', { name: 'Work', exact: true })
+    const chat = screen.getByRole('button', { name: 'Chat', exact: true })
+    expect(work.getAttribute('aria-current')).toBe('page')
+    expect(work.className).toContain('text-foreground')
+    expect(chat.getAttribute('aria-current')).toBeNull()
+  })
+
+  it('pushes the functional navigation to the trailing edge of the flexible center slot', () => {
+    renderControls('/', { asimov: true })
+
+    const nav = screen.getByRole('button', { name: 'Work', exact: true }).closest('nav')
+
+    expect(nav?.classList.contains('ml-auto')).toBe(true)
+    expect(nav?.parentElement?.classList.contains('flex')).toBe(true)
   })
 
   it('hides the app clusters on an overlay', () => {
