@@ -382,7 +382,7 @@ function ManageGatewaysLabel({ label }: { label: string }) {
 
 function ConnectionLabel({ connection, label, localLabel, tone }: { connection: DesktopRegistryConnection; label?: string; localLabel?: string; tone?: EnvironmentTone }) {
   return (
-    <span className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden" title={connectionTooltip(connection)}>
+    <span className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden" title={tone ? undefined : connectionTooltip(connection)}>
       <ConnectionGlyph connection={connection} />
       <span className={cn('truncate', tone === 'connecting' && 'semantier-environment-connecting',
         tone === 'warning' && 'text-(--ui-warning)', tone === 'error' && 'text-destructive')}>{connection.kind === 'local' ? localLabel ?? connection.label : label ?? connection.label}</span>

@@ -283,6 +283,31 @@ describe('ConnectionSwitcher', () => {
 
 
 describe('Semantier execution environment', () => {
+  it('paints only the target text across native environment states', () => {
+    $connectionsRegistry.set(registry([connection('local', 'Local', 'local')]))
+    const view = render(<ConnectionSwitcher compact onConnect={onConnect} readiness="Ready" environmentTone="neutral" />)
+    const healthy = screen.getByRole('button', { name: 'Execution environment: This device · Ready' })
+    const glyph = healthy.querySelector('[data-slot="connection-glyph"]')!
+    const glyphMarkup = glyph.outerHTML
+
+    for (const [tone, status, treatment] of [
+      ['connecting', 'Connecting', 'semantier-environment-connecting'],
+      ['warning', 'Needs setup', 'text-(--ui-warning)'],
+      ['error', 'Offline', 'text-destructive'],
+      ['neutral', 'Checking inference', 'truncate'],
+      ['neutral', 'Ready', 'truncate'],
+    ] as const) {
+      view.rerender(<ConnectionSwitcher compact onConnect={onConnect} readiness={status} environmentTone={tone} />)
+      const trigger = screen.getByRole('button', { name: `Execution environment: This device · ${status}` })
+      const text = screen.getByText('This device', { exact: true })
+      expect(trigger.textContent).toBe('This device')
+      expect(trigger.title).toBe(`This device · ${status}`)
+      expect(text.classList.contains(treatment)).toBe(true)
+      expect(text.classList.contains('semantier-environment-connecting')).toBe(tone === 'connecting')
+      expect(trigger.querySelector('[data-slot="connection-glyph"]')?.outerHTML).toBe(glyphMarkup)
+    }
+  })
+
   const signedIdentity = {
     authenticated: true,
     organization_id: 'org',
