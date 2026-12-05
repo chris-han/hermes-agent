@@ -166,14 +166,19 @@ export function useStatusbarItems({
   const settingsMenuItems = useMemo(() => [
     { id: 'configuration-center', label: settingsLabel, to: SETTINGS_ROUTE },
     { id: 'billing', label: t.settings.nav.billing, to: `${SETTINGS_ROUTE}?tab=billing` },
+    ...(semantierProduct
+      ? [{ id: 'agent-configuration', label: semantierWorkspaceCopy(locale).agentConfiguration, to: PROFILES_ROUTE }]
+      : []),
     ...sidebarNavigation.flatMap(item => {
-      if (!item.route || ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(routePathname(item.route))) {
+      const pathname = item.route ? routePathname(item.route) : undefined
+
+      if (!item.route || (pathname !== MESSAGING_ROUTE && (semantierProduct || pathname !== PROFILES_ROUTE))) {
         return []
       }
 
       return [{ id: item.id, label: t.sidebar.nav[item.id] ?? item.label, to: item.route }]
     })
-  ], [settingsLabel, sidebarNavigation, t])
+  ], [locale, semantierProduct, settingsLabel, sidebarNavigation, t])
 
   const copy = t.shell.statusbar
   const freeTierCopy = t.freeTier
@@ -906,8 +911,8 @@ export function useStatusbarItems({
   )
 
   const leftStatusbarItems = useMemo(
-    () => [...coreLeftStatusbarItems, ...extraLeftItems],
-    [coreLeftStatusbarItems, extraLeftItems]
+    () => [...coreLeftStatusbarItems, ...extraLeftItems.filter(item => !semantierProduct || item.id !== 'hermes-bots:main-agent-profile')],
+    [coreLeftStatusbarItems, extraLeftItems, semantierProduct]
   )
 
   const statusbarItems = useMemo(

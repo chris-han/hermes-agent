@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SIDEBAR_NAV_AREA } from '@/app/routes'
+import type { StatusbarItem } from '@/app/shell/statusbar-controls'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
@@ -86,7 +87,11 @@ function focusPane(storedId: null | string): void {
 
 const wrapper = ({ children }: { children: ReactNode }) => <MemoryRouter>{children}</MemoryRouter>
 
-function renderStatusbarItems(changeSessionCwd: (cwd: string, sessionId?: string) => Promise<void> = async () => {}, asimov = false) {
+function renderStatusbarItems(
+  changeSessionCwd: (cwd: string, sessionId?: string) => Promise<void> = async () => {},
+  asimov = false,
+  extraLeftItems: StatusbarItem[] = []
+) {
   const { result } = renderHook(
     () =>
       useStatusbarItems({
@@ -94,7 +99,7 @@ function renderStatusbarItems(changeSessionCwd: (cwd: string, sessionId?: string
         changeSessionCwd,
         chatOpen: true,
         commandCenterOpen: false,
-        extraLeftItems: [],
+        extraLeftItems,
         extraRightItems: [],
         freshDraftReady: false,
         gatewayState: 'ready',
@@ -214,7 +219,7 @@ describe('statusbar update channel vocabulary', () => {
   })
 })
 
-it('places supported Settings destinations under the account popup and removes the standalone Settings gear', () => {
+it('places Settings and Agent configuration under the account popup and removes duplicate Semantier footer avatars', () => {
   vi.stubGlobal('hermesDesktop', { semantierProduct: true })
 
   const dispose = registry.register({
@@ -224,7 +229,7 @@ it('places supported Settings destinations under the account popup and removes t
   })
 
   try {
-    const items = renderStatusbarItems(undefined, true).leftStatusbarItems
+    const items = renderStatusbarItems(undefined, true, [{ id: 'hermes-bots:main-agent-profile', render: () => <span>Agent profile</span> }]).leftStatusbarItems
     const account = items.find(item => item.id === 'account-menu')
     const settings = items.find(item => item.id === 'settings')
 
@@ -233,9 +238,10 @@ it('places supported Settings destinations under the account popup and removes t
     expect(accountMenu.props.settingsItems.map(item => [item.id, item.to])).toEqual([
       ['configuration-center', '/settings'],
       ['billing', '/settings?tab=billing'],
-      ['messaging', '/messaging'],
-      ['test-settings-profiles', '/profiles']
+      ['agent-configuration', '/profiles'],
+      ['messaging', '/messaging']
     ])
+    expect(items.some(item => item.id === 'main-agent-profile')).toBe(false)
     expect(settings?.hidden).toBe(true)
     expect(items.find(item => item.id === 'gateway-health')?.hidden).toBe(true)
     expect(items.find(item => item.id === 'hud')).toBeDefined()
