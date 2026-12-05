@@ -4816,3 +4816,18 @@ html[data-hud-window] [data-slot='popover-content'] {
 [data-persistent-terminal][data-asimov-terminal-card] {
   clip-path: inset(0 round 0 0 0 calc(var(--dt-radius-panel) - 1px));
 }
+
+@media (max-width: 850px) {
+  [data-semantier-compact-header] {
+    gap: 0.25rem;
+  }
+
+  [data-semantier-compact-header] [data-titlebar-left-slot] {
+    width: auto !important;
+    gap: 0.25rem;
+  }
+
+  [data-semantier-compact-header] > span[aria-hidden='true'] {
+    display: none;
+  }
+}

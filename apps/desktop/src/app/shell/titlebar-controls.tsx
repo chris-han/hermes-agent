@@ -336,6 +336,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
       <header
         className="fixed inset-x-0 top-0 z-60 flex cursor-grab select-none items-center gap-2 bg-(--ui-bg-chrome) pl-(--titlebar-controls-left) pr-(--titlebar-tools-right) [-webkit-app-region:drag] after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-px after:bg-border"
         data-asimov-global-header=""
+        data-semantier-compact-header={semantierProduct ? "" : undefined}
         style={{ height: ASIMOV_TITLEBAR_CSS_HEIGHT }}
       >
         {/* The pane's 237px default plus its 9px titlebar inset aligns the card's outer edge. */}
@@ -344,7 +345,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           data-titlebar-left-slot=""
           style={{ width: SIDEBAR_DEFAULT_WIDTH + 9 }}
         >
-          <OrganizationBrand compact markClassName="size-6" wordmarkClassName="truncate text-xs" />
+          <OrganizationBrand compact markClassName="size-6" wordmarkClassName="truncate text-xs [@media(max-width:850px)]:[[data-semantier-compact-header]_&]:sr-only" />
           <TitlebarToolButton navigate={navigate} tool={sidebarTool} />
         </div>
         <div className="flex shrink-0 items-center">
@@ -362,7 +363,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
         />
         {/* The flex allocation is drag chrome; only actual controls opt out. */}
         <div className="flex h-full min-w-0 flex-1 items-center gap-2">
-          <div className="w-[min(260px,19vw)] min-w-16 shrink">
+          <div className={cn("w-[min(260px,19vw)] min-w-16 shrink", semantierProduct && "max-[850px]:w-10 max-[850px]:min-w-0")}>
             <AsimovProjectSelector />
           </div>
           <div className="flex h-full min-w-0 flex-1 items-center gap-2">
@@ -560,6 +561,24 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
     <ContextMenu>
       <ContextMenuTrigger asChild><nav aria-label={t.keybinds.categories.navigation} className="ml-auto flex h-full shrink-0 items-center gap-1">
       <Button aria-current={chat ? 'page' : undefined} className={cn(titlebarButtonClass, 'text-(--ui-text-secondary)', chat && ['text-foreground', activeFunctionalTabClass])} onClick={() => navigateTo(NEW_CHAT_ROUTE)} size="sm" variant="ghost">{t.settings.sections.chat}</Button>
+      {semantierProduct && groups.length > 0 && (
+        <div className="hidden max-[850px]:block">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button aria-current={groups.some(group => group.items.some(isDestinationActive)) ? 'page' : undefined}
+                className={cn(titlebarButtonClass, groups.some(group => group.items.some(isDestinationActive)) && activeFunctionalTabClass)}
+                size="sm" variant="ghost">{navigationCopy.navigationMore}</Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {groups.flatMap(group => group.items.map(option => (
+                <DropdownMenuItem aria-current={isDestinationActive(option) ? 'page' : undefined}
+                  key={option.value} onSelect={() => navigateTo(option.value)}>{option.label}</DropdownMenuItem>
+              )))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      )}
+      <div className={cn('flex h-full items-center gap-1', semantierProduct && 'max-[850px]:hidden')}>
       {groups.map(group => {
         const active = group.items.some(isDestinationActive)
 
@@ -570,6 +589,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
         </DropdownMenuContent>
       </DropdownMenu>
       })}
+      </div>
       </nav></ContextMenuTrigger>
       <ContextMenuContent aria-label={t.keybinds.categories.navigation}>
         {destinations.map(option => <SplitSubmenu key={option.value} kit={CONTEXT_SPLIT_KIT} label={`${option.label} · ${t.sidebar.row.openInSplit}`} onSplit={direction => openRouteTile(option.value, direction)} />)}
