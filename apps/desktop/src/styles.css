@@ -588,7 +588,7 @@ body:has([data-collapsed-sessions-rail]) [data-titlebar-cluster='left'] [data-to
     --composer-row-gap: 0.25rem;
     --composer-ring-strength: 1;
     --composer-surface-pad-x: 0.5rem;
-    --composer-surface-pad-y: 0.3125rem;
+    --composer-surface-pad-y: 0.25rem;
     --composer-input-min-height: 1.625rem;
     --composer-input-max-height: 9.375rem;
     --composer-input-inline-min-width: 8rem;
