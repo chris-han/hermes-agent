@@ -14,8 +14,8 @@ def _continuation(row):
 
 
 def compression_step(conn,parent_id):
-    sessions=sql.Identifier(conn.hermes_scope.schema,'sessions')
-    messages=sql.Identifier(conn.hermes_scope.schema,'messages')
+    sessions=sql.Identifier(getattr(conn, 'hermes_storage_schema', conn.hermes_scope.schema),'sessions')
+    messages=sql.Identifier(getattr(conn, 'hermes_storage_schema', conn.hermes_scope.schema),'messages')
     rows=conn.execute(sql.SQL("SELECT child.*, COALESCE((SELECT MAX(v) FROM (VALUES(child.last_activity_at),((SELECT MAX(m.timestamp) FROM {} m WHERE m.session_id=child.id AND m.timestamp BETWEEN %s AND %s))) AS activity(v) WHERE v BETWEEN %s AND %s),CASE WHEN child.started_at BETWEEN %s AND %s THEN child.started_at END) AS _last_active FROM {} parent JOIN {} child ON child.parent_session_id=parent.id WHERE parent.id=%s AND parent.end_reason='compression'").format(messages,sessions,sessions),(EPOCH_MIN,EPOCH_MAX,EPOCH_MIN,EPOCH_MAX,EPOCH_MIN,EPOCH_MAX,parent_id)).fetchall()
     candidates=[row for row in rows if _continuation(row)]
     if not candidates:return None
@@ -26,7 +26,7 @@ def compression_step(conn,parent_id):
 
 
 def expand_compression_lineage_ids(conn,ids):
-    sessions=sql.Identifier(conn.hermes_scope.schema,'sessions')
+    sessions=sql.Identifier(getattr(conn, 'hermes_storage_schema', conn.hermes_scope.schema),'sessions')
     rows=conn.execute(sql.SQL("SELECT child.id,child.source,child.model_config,parent.id AS _parent FROM {} child JOIN {} parent ON parent.id=child.parent_session_id WHERE parent.end_reason='compression' AND (parent.id=ANY(%s) OR child.id=ANY(%s))").format(sessions,sessions),(ids,ids)).fetchall()
     targets=set(ids)
     return [target for row in rows if _continuation(row) for target in
@@ -36,14 +36,14 @@ def expand_compression_lineage_ids(conn,ids):
 
 def resume_child(conn,parent_id):
     from hermes_state_common import _RESET_END_REASONS
-    sessions=sql.Identifier(conn.hermes_scope.schema,'sessions')
+    sessions=sql.Identifier(getattr(conn, 'hermes_storage_schema', conn.hermes_scope.schema),'sessions')
     rows=conn.execute(sql.SQL('SELECT child.*,parent.end_reason AS _parent_end_reason,parent.session_key AS _parent_key FROM {} child JOIN {} parent ON parent.id=child.parent_session_id WHERE child.parent_session_id=%s ORDER BY child.started_at DESC,child.id DESC').format(sessions,sessions),(parent_id,)).fetchall()
     return next((row for row in rows if _continuation(row) and not
                  (row['_parent_end_reason'] in _RESET_END_REASONS and row['session_key'] and row['session_key']==row['_parent_key'])),None)
 
 
 def bound_continuation_edges(conn,sid):
-    sessions=sql.Identifier(conn.hermes_scope.schema,'sessions')
+    sessions=sql.Identifier(getattr(conn, 'hermes_storage_schema', conn.hermes_scope.schema),'sessions')
     rows=conn.execute(sql.SQL("SELECT child.id,child.model_config,child.source,parent.id AS _parent FROM {} child JOIN {} parent ON parent.id=child.parent_session_id WHERE parent.end_reason='compression' AND (parent.id=%s OR child.id=%s)").format(sessions,sessions),(sid,sid)).fetchall()
     result=set()
     for row in rows:

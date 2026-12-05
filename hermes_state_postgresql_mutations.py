@@ -69,7 +69,7 @@ class PostgreSQLMutationsMixin:
             if row is None:return
             source,key=(str(row[k] or '').strip() for k in ('source','session_key'))
             if source and key:
-                conn.execute(sql.SQL('INSERT INTO {}(source,session_key,generation) VALUES(%s,%s,1) ON CONFLICT(source,session_key) DO UPDATE SET generation={}.generation+1').format(self.table('conversation_generations'),self.table('conversation_generations')),(source,key))
+                conn.execute(sql.SQL('INSERT INTO {}(source,session_key,generation) VALUES(%s,%s,1) ON CONFLICT ON CONSTRAINT conversation_generations_pkey DO UPDATE SET generation={}.generation+1').format(self.table('conversation_generations'),self.table('conversation_generations')),(source,key))
 
     def _check_transcript_write_guards(self,conn,session_id,compression_lock_holder,
             turn_lease_holder=None,turn_lease_ttl_seconds=300.0,reject_active_turn_lease=False,

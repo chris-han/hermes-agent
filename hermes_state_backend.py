@@ -90,8 +90,8 @@ def resolve_postgres_scope(home):
         except psycopg.errors.UndefinedTable:
             row=None
         if row:
-            scope=SessionScope(*row[:3])
-            if scope.schema!=row[3]:
+            scope=SessionScope(*row[:3], pooled=row[3] == "hermes_pooled")
+            if scope.storage_schema != row[3]:
                 raise ValueError('Governed PostgreSQL namespace binding conflict')
             if len(row) > 4:
                 try:

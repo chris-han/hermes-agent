@@ -25,6 +25,7 @@ class SessionScope:
     tenant_id: str
     workspace_id: str
     source_store_id: str
+    pooled: bool = False
 
     def __post_init__(self):
         if any(not isinstance(v, str) or not v.strip() for v in self.identity):
@@ -40,7 +41,12 @@ class SessionScope:
         return 'hermes_' + digest[:40]
 
 
-def postgres_scope_schema_sql():
+    @property
+    def storage_schema(self):
+        """Physical relation owner. The schema digest remains the scope key."""
+        return 'hermes_pooled' if self.pooled else self.schema
+
+def postgres_scope_schema_sql(*, pooled=False):
     """Pinned native DDL for the migration owner and guarded signup allocator.
 
     Execute only with a transaction-local search_path pointing at the validated
@@ -50,13 +56,14 @@ def postgres_scope_schema_sql():
     from hermes_state_postgresql_kanban_schema import SCHEMA_SQL as KANBAN_SCHEMA_SQL
     from hermes_state_postgresql_rooms_schema import SCHEMA_SQL as ROOMS_SCHEMA_SQL
     from hermes_state_postgresql_projects_schema import SCHEMA_SQL as PROJECTS_SCHEMA_SQL
-    return PROJECTS_SCHEMA_SQL + "\n" + SCHEMA_SQL + "\n" + KANBAN_SCHEMA_SQL + "\n" + ROOMS_SCHEMA_SQL + "\n" + r"""
+    binding_sql = '' if pooled else r'''
 CREATE TABLE IF NOT EXISTS scope_binding (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1), tenant_id TEXT NOT NULL,
     workspace_id TEXT NOT NULL, source_store_id TEXT NOT NULL,
     native_schema_version INTEGER NOT NULL DEFAULT 1 CHECK(native_schema_version=1));
 ALTER TABLE scope_binding ADD COLUMN IF NOT EXISTS native_schema_version INTEGER NOT NULL DEFAULT 1 CHECK(native_schema_version=1);
-CREATE TABLE IF NOT EXISTS migration_receipts (
+'''
+    return PROJECTS_SCHEMA_SQL + "\n" + SCHEMA_SQL + "\n" + KANBAN_SCHEMA_SQL + "\n" + ROOMS_SCHEMA_SQL + "\n" + binding_sql + r"""CREATE TABLE IF NOT EXISTS migration_receipts (
     source_digest TEXT PRIMARY KEY, receipt_json TEXT NOT NULL,
     imported_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS semantier_session_branches (
@@ -169,18 +176,31 @@ class PostgreSQLSessionDB(PostgreSQLMaintenanceMixin,PostgreSQLMutationsMixin,Po
     _IMPORT_MAX_SESSIONS, _IMPORT_MAX_MESSAGES_PER_SESSION, _IMPORT_MAX_TOTAL_MESSAGES = 500, 10000, 50000
     _IMPORT_MAX_SESSION_BYTES, _IMPORT_MAX_TOTAL_BYTES = 5 * 1024 * 1024, 25 * 1024 * 1024
 
-    def __init__(self, dsn, scope: SessionScope, *, home: Path, read_only=False):
+    def __init__(self, dsn, scope: SessionScope, *, home: Path, read_only=False, pooled=False):
         self._dsn, self.scope, self.home, self.read_only = dsn, scope, Path(home).resolve(), read_only
+        self._pooled = scope.pooled or pooled
         self.storage_identity = ('postgresql', *scope.identity)
         self._lock = threading.RLock()
         self._closed = False
         with self._transaction(read_only=True) as conn:
-            row = conn.execute(sql.SQL('SELECT tenant_id,workspace_id,source_store_id FROM {}').format(self.table('scope_binding'))).fetchone()
-            if row is None or tuple(row.values()) != scope.identity:
-                raise ValueError('Provisioned governed session scope required')
+            if not self._pooled:
+                self._require_scope_binding(conn)
+
+    def _require_scope_binding(self, conn):
+        with conn.cursor(row_factory=dict_row) as cursor:
+            row = cursor.execute(sql.SQL(
+                'SELECT tenant_id,workspace_id,source_store_id FROM {}'
+            ).format(self.table('scope_binding'))).fetchone()
+        if row is None or tuple(row.values()) != self.scope.identity:
+            raise ValueError('Provisioned governed session scope required')
+
+    @property
+    def _storage_schema(self):
+        """Physical namespace for relations, independent of logical lock keys."""
+        return 'hermes_pooled' if self._pooled else self.scope.schema
 
     def table(self, name):
-        return sql.Identifier(self.scope.schema, name)
+        return sql.Identifier(self._storage_schema, name)
 
     @contextmanager
     def _transaction(self, *, read_only=False, patience_s=None):
@@ -190,6 +210,7 @@ class PostgreSQLSessionDB(PostgreSQLMaintenanceMixin,PostgreSQLMutationsMixin,Po
             raise PermissionError('Read-only session store')
         with psycopg.connect(self._dsn, row_factory=dict_row) as conn:
             conn.hermes_scope=self.scope
+            conn.hermes_storage_schema=self._storage_schema
             conn.hermes_home=self.home
             conn.hermes_read_only=self.read_only or read_only
             if read_only:
@@ -198,7 +219,9 @@ class PostgreSQLSessionDB(PostgreSQLMaintenanceMixin,PostgreSQLMutationsMixin,Po
                 conn.execute("SELECT set_config('lock_timeout',%s,true)",(str(max(1,int(float(patience_s)*1000)))+'ms',))
             if not read_only:
                 conn.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(self.scope.schema+'\x1fcanonical-native-writer',))
-            conn.execute(sql.SQL('SET LOCAL search_path TO {},pg_catalog').format(sql.Identifier(self.scope.schema)))
+            conn.execute(sql.SQL('SET LOCAL search_path TO {},pg_catalog').format(sql.Identifier(self._storage_schema)))
+            if self._pooled:
+                self._require_scope_binding(conn)
             yield conn
 
     def _all(self, query, params=()):
@@ -359,7 +382,7 @@ class PostgreSQLSessionDB(PostgreSQLMaintenanceMixin,PostgreSQLMutationsMixin,Po
         return row['value'] if row else None
 
     def set_meta(self,key,value,*,cursor=None):
-        query=sql.SQL('INSERT INTO {}(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value').format(self.table('state_meta'))
+        query=sql.SQL('INSERT INTO {}(key,value) VALUES(%s,%s) ON CONFLICT ON CONSTRAINT state_meta_pkey DO UPDATE SET value=excluded.value').format(self.table('state_meta'))
         if cursor is not None: cursor.execute(query,(key,value)); return
         with self._transaction() as conn: conn.execute(query,(key,value))
 
@@ -716,7 +739,9 @@ class PostgreSQLSessionDB(PostgreSQLMaintenanceMixin,PostgreSQLMutationsMixin,Po
             raise ValueError('Active native/domain transaction required')
         current=conn.execute('SELECT current_schema()').fetchone()
         namespace=current['current_schema'] if hasattr(current,'keys') else current[0]
-        if namespace!=self.scope.schema:
+        if namespace != self._storage_schema or (
+            self._pooled and getattr(conn, 'hermes_scope', None) != self.scope
+        ):
             raise ValueError('Native/domain transaction scope mismatch')
         self._lock_conversation(conn,session_id)
         key=self._lease_key_on_conn(conn,session_id)
@@ -729,7 +754,7 @@ class PostgreSQLSessionDB(PostgreSQLMaintenanceMixin,PostgreSQLMutationsMixin,Po
 
     def save_gateway_routing_entry(self,session_key,entry_json,*,scope=''):
         with self._transaction() as conn:
-            conn.execute(sql.SQL('INSERT INTO {}(scope,session_key,entry_json,updated_at) VALUES(%s,%s,%s,%s) ON CONFLICT(scope,session_key) DO UPDATE SET entry_json=excluded.entry_json,updated_at=excluded.updated_at').format(self.table('gateway_routing')),(scope,session_key,entry_json,time.time()))
+            conn.execute(sql.SQL('INSERT INTO {}(scope,session_key,entry_json,updated_at) VALUES(%s,%s,%s,%s) ON CONFLICT ON CONSTRAINT gateway_routing_pkey DO UPDATE SET entry_json=excluded.entry_json,updated_at=excluded.updated_at').format(self.table('gateway_routing')),(scope,session_key,entry_json,time.time()))
 
     def load_gateway_routing_entries(self,*,scope=''):
         return {row['session_key']:row['entry_json'] for row in self._all(sql.SQL('SELECT session_key,entry_json FROM {} WHERE scope=%s').format(self.table('gateway_routing')),(scope,))}

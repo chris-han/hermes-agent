@@ -259,7 +259,7 @@ def _admit_target(session_id, request_id, settings, conn):
     session's settings for its later payload-less (internal) turns, committed with the admitted
     turn rather than by the drain on the owner loop (N50)."""
     _one_target(session_id, request_id, conn)
-    conn.execute(_storage_statement(sqlite='INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', postgresql='INSERT INTO state_meta(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value', connection=conn),
+    conn.execute(_storage_statement(sqlite='INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', postgresql='INSERT INTO state_meta(key,value) VALUES(%s,%s) ON CONFLICT ON CONSTRAINT state_meta_pkey DO UPDATE SET value=excluded.value', connection=conn),
                  (_SETTINGS_PREFIX + session_id, _json(settings)))
 
 

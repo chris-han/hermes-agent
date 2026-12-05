@@ -36,7 +36,7 @@ def compression_step(conn,parent_id):
 def connection_changes(conn):
     """Actual rows changed by this transaction, without a connection facade."""
     if not is_postgres(conn):return conn.total_changes
-    row=conn.execute('SELECT COALESCE(SUM(n_tup_ins+n_tup_upd+n_tup_del),0) FROM pg_catalog.pg_stat_xact_user_tables WHERE schemaname=%s',(conn.hermes_scope.schema,)).fetchone()
+    row=conn.execute('SELECT COALESCE(SUM(n_tup_ins+n_tup_upd+n_tup_del),0) FROM pg_catalog.pg_stat_xact_user_tables WHERE schemaname=%s',(getattr(conn, 'hermes_storage_schema', conn.hermes_scope.schema),)).fetchone()
     return int(row[0])
 
 
@@ -88,7 +88,7 @@ def connect_postgres(home,*,read_only=False):
     if not dsn:raise ValueError('HERMES_DATABASE_URL required')
     conn=psycopg.connect(dsn,autocommit=True,row_factory=_row_factory)
     try:
-        conn.execute(sql.SQL('SET search_path TO {},pg_catalog').format(sql.Identifier(scope.schema)))
+        conn.execute(sql.SQL('SET search_path TO {},pg_catalog').format(sql.Identifier(scope.storage_schema)))
         row=conn.execute('SELECT tenant_id,workspace_id,source_store_id FROM scope_binding').fetchone()
         if tuple(row)!=scope.identity:raise ValueError('Provisioned native namespace required')
         import socket
@@ -96,6 +96,7 @@ def connect_postgres(home,*,read_only=False):
         conn.execute("SET timezone='UTC'")
         if read_only:conn.execute('SET default_transaction_read_only=on')
         conn.hermes_scope=scope
+        conn.hermes_storage_schema=scope.storage_schema
         conn.hermes_home=Path(home).resolve()
         conn.hermes_read_only=read_only
         return conn

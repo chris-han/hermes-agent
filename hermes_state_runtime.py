@@ -92,7 +92,7 @@ def begin_runtime_epoch(db, *, instance_id: str) -> int:
     _text(instance_id)
     def write(conn):
         conn.execute(_storage_statement(sqlite='''INSERT INTO runtime_epoch(singleton,epoch,instance_id) VALUES(1,1,?)
-            ON CONFLICT(singleton) DO UPDATE SET epoch=runtime_epoch.epoch+1, instance_id=excluded.instance_id''', postgresql='INSERT INTO runtime_epoch(singleton,epoch,instance_id) VALUES(1,1,%s)\n            ON CONFLICT(singleton) DO UPDATE SET epoch=runtime_epoch.epoch+1, instance_id=excluded.instance_id', connection=conn), (instance_id,))
+            ON CONFLICT(singleton) DO UPDATE SET epoch=runtime_epoch.epoch+1, instance_id=excluded.instance_id''', postgresql='INSERT INTO runtime_epoch(singleton,epoch,instance_id) VALUES(1,1,%s)\n            ON CONFLICT ON CONSTRAINT runtime_epoch_pkey DO UPDATE SET epoch=runtime_epoch.epoch+1, instance_id=excluded.instance_id', connection=conn), (instance_id,))
         return conn.execute('SELECT epoch FROM runtime_epoch WHERE singleton=1').fetchone()[0]
     return db._execute_write(write)
 
@@ -219,7 +219,7 @@ def settle_session_input(db, *, epoch: int, admission_id: str, generation: int, 
             from hermes_state_terminal import RESULT_PREFIX
             encoded = _json(compact_result(result, user_message=json.loads(row['payload_json']).get('text')))
             conn.execute(_storage_statement(sqlite='INSERT INTO state_meta(key,value) VALUES(?,?) '
-                         'ON CONFLICT(key) DO UPDATE SET value=excluded.value', postgresql='INSERT INTO state_meta(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value', connection=conn),
+                         'ON CONFLICT(key) DO UPDATE SET value=excluded.value', postgresql='INSERT INTO state_meta(key,value) VALUES(%s,%s) ON CONFLICT ON CONSTRAINT state_meta_pkey DO UPDATE SET value=excluded.value', connection=conn),
                          (RESULT_PREFIX + admission_id, encoded))
         conn.execute(_storage_statement(sqlite="UPDATE session_admissions SET status='terminal',outcome=? WHERE admission_id=?", postgresql="UPDATE session_admissions SET status='terminal',outcome=%s WHERE admission_id=%s", connection=conn), (outcome, admission_id))
         conn.execute(_storage_statement(sqlite='UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', postgresql='UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=%s', connection=conn), (row['target_session_id'],))
@@ -441,7 +441,7 @@ def resolve_unknown_session_input(db, *, epoch: int, admission_id: str, generati
                 raise RuntimeStoreError('invalid_params')
             from hermes_state_terminal import compact_result
             conn.execute(_storage_statement(sqlite='INSERT INTO state_meta(key,value) VALUES(?,?) '
-                         'ON CONFLICT(key) DO UPDATE SET value=excluded.value', postgresql='INSERT INTO state_meta(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value', connection=conn),
+                         'ON CONFLICT(key) DO UPDATE SET value=excluded.value', postgresql='INSERT INTO state_meta(key,value) VALUES(%s,%s) ON CONFLICT ON CONSTRAINT state_meta_pkey DO UPDATE SET value=excluded.value', connection=conn),
                          (RESULT_PREFIX + admission_id, _json(compact_result(
                              stored, user_message=json.loads(row['payload_json']).get('text')))))
         if _terminal_write is not None:

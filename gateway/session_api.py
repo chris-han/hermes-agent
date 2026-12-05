@@ -151,7 +151,7 @@ def bind_api_steps(authority, session_id, *, hosted_dispatch=None, declared_key=
                 (_DECLARED_PREFIX + declared_key,)).fetchone()
             if existing_declared and existing_declared[0] != session_id:
                 raise RuntimeStoreError('admission_conflict')
-            conn.execute(_storage_statement(sqlite='INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING', postgresql='INSERT INTO state_meta(key,value) VALUES(%s,%s) ON CONFLICT(key) DO NOTHING', connection=conn),
+            conn.execute(_storage_statement(sqlite='INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING', postgresql='INSERT INTO state_meta(key,value) VALUES(%s,%s) ON CONFLICT ON CONSTRAINT state_meta_pkey DO NOTHING', connection=conn),
                          (_DECLARED_PREFIX + declared_key, session_id))
         row = conn.execute(_storage_statement(sqlite='SELECT source,session_key,title FROM sessions WHERE id=?', postgresql='SELECT source,session_key,title FROM sessions WHERE id=%s', connection=conn), (session_id,)).fetchone()
         if row is not None and row['source'] != storage_source:
@@ -167,11 +167,11 @@ def bind_api_steps(authority, session_id, *, hosted_dispatch=None, declared_key=
                                 (route,)).fetchone()
         if existing is not None and json.loads(existing[0])['session_id'] != session_id:
             raise RuntimeStoreError('admission_conflict')
-        conn.execute(_storage_statement(sqlite='INSERT INTO sessions(id,source,title,hidden,started_at) VALUES(?,?,?,?,?)\n                        ON CONFLICT(id) DO NOTHING', postgresql='INSERT INTO sessions(id,source,title,hidden,started_at) VALUES(%s,%s,%s,%s,%s)\n                        ON CONFLICT(id) DO NOTHING', connection=conn), (session_id, storage_source, title,
+        conn.execute(_storage_statement(sqlite='INSERT INTO sessions(id,source,title,hidden,started_at) VALUES(?,?,?,?,?)\n                        ON CONFLICT(id) DO NOTHING', postgresql='INSERT INTO sessions(id,source,title,hidden,started_at) VALUES(%s,%s,%s,%s,%s)\n                        ON CONFLICT ON CONSTRAINT sessions_pkey DO NOTHING', connection=conn), (session_id, storage_source, title,
                                                        int(storage_source == 'bot_room'), now.timestamp()))
         conn.execute(_storage_statement(sqlite='UPDATE sessions SET session_key=?,chat_id=?,user_id=?,chat_type=?,origin_json=? WHERE id=?', postgresql='UPDATE sessions SET session_key=%s,chat_id=%s,user_id=%s,chat_type=%s,origin_json=%s WHERE id=%s', connection=conn),
                      (route, session_id, source.user_id, 'dm', _json(source.to_dict()), session_id))
-        conn.execute(_storage_statement(sqlite="INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES('',?,?,?) ON CONFLICT(scope,session_key) DO UPDATE SET entry_json=excluded.entry_json", postgresql="INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES('',%s,%s,%s) ON CONFLICT(scope,session_key) DO UPDATE SET entry_json=excluded.entry_json", connection=conn),
+        conn.execute(_storage_statement(sqlite="INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES('',?,?,?) ON CONFLICT(scope,session_key) DO UPDATE SET entry_json=excluded.entry_json", postgresql="INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES('',%s,%s,%s) ON CONFLICT ON CONSTRAINT gateway_routing_pkey DO UPDATE SET entry_json=excluded.entry_json", connection=conn),
                      (route, _json(entry.to_dict()), now.timestamp()))
         conn.execute(_storage_statement(sqlite='INSERT INTO state_meta(key,value) VALUES(?,?)', postgresql='INSERT INTO state_meta(key,value) VALUES(%s,%s)', connection=conn),
                      (_BINDING_PREFIX + session_id, _json(receipt)))

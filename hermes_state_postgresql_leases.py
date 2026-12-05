@@ -13,7 +13,7 @@ def stale_lease(row,now):
 def claim_lease_row(conn,table,key_column,key,holder,now,expires_at):
     if (table,key_column) not in {('session_turn_leases','conversation_id'),('compression_locks','session_id')}:
         raise ValueError('Unknown native lease owner')
-    relation=sql.Identifier(conn.hermes_scope.schema,table)
+    relation=sql.Identifier(getattr(conn, 'hermes_storage_schema', conn.hermes_scope.schema),table)
     column=sql.Identifier(key_column)
     old=conn.execute(sql.SQL('SELECT holder,expires_at,owner_host FROM {} WHERE {}=%s FOR UPDATE').format(relation,column),(key,)).fetchone()
     reclaimed=None

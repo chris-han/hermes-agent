@@ -39,8 +39,11 @@ class PostgreSQLRuntimeMixin:
         if self._closed:
             raise RuntimeError('Session store closed')
         with psycopg.connect(self._dsn, autocommit=True, row_factory=_row_factory) as conn:
-            conn.execute(sql.SQL('SET search_path TO {},pg_catalog').format(sql.Identifier(self.scope.schema)))
+            conn.execute(sql.SQL('SET search_path TO {},pg_catalog').format(sql.Identifier(self._storage_schema)))
+            if self._pooled:
+                self._require_scope_binding(conn)
             conn.hermes_scope = self.scope
+            conn.hermes_storage_schema = self._storage_schema
             conn.hermes_read_only = self.read_only
             conn.hermes_home = self.home
             yield conn
