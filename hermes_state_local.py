@@ -48,7 +48,7 @@ def commit_local_session(db, *, epoch, receipt):
         started = datetime.fromisoformat(entry['created_at']).timestamp()
         conn.execute(_storage_statement(sqlite='''INSERT INTO sessions(id,source,user_id,session_key,chat_id,chat_type,
             model,cwd,profile_name,origin_json,started_at) VALUES(?,?,?,?,?,'dm',?,?,?,?,?)
-            ON CONFLICT(id) DO NOTHING''', postgresql="INSERT INTO sessions(id,source,user_id,session_key,chat_id,chat_type,\n            model,cwd,profile_name,origin_json,started_at) VALUES(%s,%s,%s,%s,%s,'dm',%s,%s,%s,%s,%s)\n            ON CONFLICT(id) DO NOTHING", connection=conn),
+            ON CONFLICT(id) DO NOTHING''', postgresql="INSERT INTO sessions(id,source,user_id,session_key,chat_id,chat_type,\n            model,cwd,profile_name,origin_json,started_at) VALUES(%s,%s,%s,%s,%s,'dm',%s,%s,%s,%s,%s)\n            ON CONFLICT ON CONSTRAINT sessions_pkey DO NOTHING", connection=conn),
             (sid, policy['source'], receipt['principal_id'], route, entry['origin']['chat_id'],
              policy['model'], _row_cwd(policy), db._own_profile_name(), _json(entry['origin']), started))
         conn.execute(_storage_statement(sqlite="INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES('',?,?,?)", postgresql="INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES('',%s,%s,%s)", connection=conn),
