@@ -1478,7 +1478,9 @@ export function ChatSidebar({
       <SearchField
         aria-label={s.searchAria}
         containerClassName={asimov ? (showSemantierSidebarTabs ? 'h-6 flex-1' : 'h-8 flex-1') : undefined}
-        inputClassName={asimov ? 'h-full text-sm' : undefined}
+        inputClassName={
+          asimov ? (showSemantierSidebarTabs ? 'h-full text-xs' : 'h-full text-sm') : undefined
+        }
         inputRef={searchInputRef}
         onChange={setSearchQuery}
         placeholder={s.searchPlaceholder}

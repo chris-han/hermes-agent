@@ -15,9 +15,10 @@ import type { WorkspaceIdentity } from '../../../../electron/semantier-workspace
 
 import { CloudAccountDialog } from './cloud-account-dialog'
 
-export function SidebarAccountMenu({ collapsed, onEditAgent }: {
+export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false }: {
   collapsed: boolean
   onEditAgent?: () => void
+  statusbar?: boolean
 }) {
   const { locale, t } = useI18n()
   const navigate = useNavigate()
@@ -111,7 +112,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent }: {
   const scope = workspaceAccountScope(identity)
 
   return (
-    <div className={collapsed ? 'grid shrink-0 place-items-center pb-1' : 'shrink-0 px-2 pb-1'} data-sidebar-account="">
+    <div className={statusbar ? 'grid h-full shrink-0 place-items-center' : collapsed ? 'grid shrink-0 place-items-center pb-1' : 'shrink-0 px-2 pb-1'} data-sidebar-account="">
       <div className={collapsed ? undefined : 'flex min-w-0 items-center'}>
         <AsimovIconMenu
           align="start"
@@ -131,7 +132,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent }: {
             {!collapsed && user && <span className="truncate">{label}</span>}
           </>}
           label={user || collapsed ? label : zh ? '账号菜单' : 'Account menu'}
-          triggerClassName={collapsed ? 'h-9 w-7 px-0' : user ? 'h-8 w-full justify-start gap-2 px-1' : 'size-8 shrink-0'}
+          triggerClassName={statusbar ? 'size-7 px-0' : collapsed ? 'h-9 w-7 px-0' : user ? 'h-8 w-full justify-start gap-2 px-1' : 'size-8 shrink-0'}
         >
           {user ? (
             <>

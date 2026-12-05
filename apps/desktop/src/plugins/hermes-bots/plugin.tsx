@@ -21,8 +21,8 @@ import {
   host,
   LocalizedTabTitle,
   PALETTE_AREA,
-  SIDEBAR_AGENT_PROFILE_AREA,
   SIDEBAR_PROFILE_GROUP_HEADER_AREA,
+  STATUSBAR_AREAS,
   translateNow
 } from '@hermes/plugin-sdk'
 import type { ChatEmptyProps, PluginContext, ProfileGroupRoute } from '@hermes/plugin-sdk'
@@ -451,8 +451,8 @@ export default {
     startHideSweepScheduler(ctx)
     ctx.register({
       id: 'main-agent-profile',
-      area: SIDEBAR_AGENT_PROFILE_AREA,
-      data: { Account: MainAgentProfile }
+      area: STATUSBAR_AREAS.left,
+      render: () => <MainAgentProfile collapsed statusbar wingman={false} />
     })
     // Sessions sidebar: each gateway/profile group gets the profile's Screen portal
     // above its sessions, so the bot's computer is reachable from either mode.

@@ -19,6 +19,7 @@ import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { Slot } from '@/contrib/react/slot'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
+import { useInventoryCopy } from '@/i18n/capability-inventory'
 import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
 import { triggerHaptic } from '@/lib/haptics'
 import { AsimovIconContext, Moon, Sun, Translate } from '@/lib/icons'
@@ -494,6 +495,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
 
 function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string } }) {
   const { locale, t } = useI18n()
+  const inventoryCopy = useInventoryCopy()
   const { pathname, search } = useLocation()
   const navigate = useNavigate()
   const items = useSidebarNavigation(useStore($interfaceMode))
@@ -502,17 +504,42 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const destinations = items.flatMap(item => item.route ? [{ value: item.route, label: t.sidebar.nav[item.id] ?? item.label, id: item.id }] : [])
 
   const navigationCopy = semantierWorkspaceCopy(locale)
+  const semantierProduct = window.hermesDesktop?.semantierProduct === true
   const pathOf = (item: (typeof destinations)[number]) => routePathname(item.value)
   const workPaths = new Set([CRON_ROUTE, ARTIFACTS_ROUTE, '/kanban'])
   const capabilityPaths = new Set([CAPABILITIES_ROUTE, WEBHOOKS_ROUTE])
   const settingsPaths = new Set([MESSAGING_ROUTE, PROFILES_ROUTE])
 
+  const capabilityDestinations = semantierProduct
+    ? [
+        { value: `${CAPABILITIES_ROUTE}?tab=skills`, label: t.skills.tabSkills, id: 'capability-skills' },
+        { value: `${CAPABILITIES_ROUTE}?tab=toolsets`, label: t.skills.tabToolsets, id: 'capability-tools' },
+        { value: `${CAPABILITIES_ROUTE}?tab=plugins`, label: t.skills.tabPlugins, id: 'capability-plugins' },
+        { value: `${CAPABILITIES_ROUTE}?tab=connectors`, label: t.connectorsPage.title, id: 'capability-connectors' },
+        { value: `${CAPABILITIES_ROUTE}?tab=marketplace`, label: inventoryCopy.marketplace, id: 'capability-marketplace' },
+        ...destinations.filter(item => pathOf(item) === WEBHOOKS_ROUTE)
+      ]
+    : destinations.filter(item => capabilityPaths.has(pathOf(item)))
+
+  const isDestinationActive = (item: (typeof destinations)[number]) => {
+    const path = pathOf(item)
+
+    if (semantierProduct && path === CAPABILITIES_ROUTE) {
+      const activeTab = new URLSearchParams(search).get('tab') || 'skills'
+      const targetTab = new URLSearchParams(item.value.split('?')[1] ?? '').get('tab')
+
+      return pathname === CAPABILITIES_ROUTE && activeTab === targetTab
+    }
+
+    return pathname === path || (path !== '/' && pathname.startsWith(`${path}/`))
+  }
+
   const groups = [
     { label: navigationCopy.navigationWork, accepts: (item: (typeof destinations)[number]) => workPaths.has(pathOf(item)) },
-    { label: navigationCopy.navigationCapabilities, accepts: (item: (typeof destinations)[number]) => capabilityPaths.has(pathOf(item)) },
+    { label: navigationCopy.navigationCapabilities, items: capabilityDestinations },
     { label: navigationCopy.navigationSettings, accepts: (item: (typeof destinations)[number]) => settingsPaths.has(pathOf(item)) },
     { label: navigationCopy.navigationMore, accepts: (item: (typeof destinations)[number]) => !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && !settingsPaths.has(pathOf(item)) }
-  ].map(group => ({ label: group.label, items: destinations.filter(group.accepts) })).filter(group => group.items.length)
+  ].map(group => ({ label: group.label, items: 'items' in group ? group.items : destinations.filter(group.accepts) })).filter(group => group.items.length)
 
   const navigateTo = (next: string) => {
     if (chat) {
@@ -533,16 +560,12 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
       <ContextMenuTrigger asChild><nav aria-label={t.keybinds.categories.navigation} className="ml-auto flex h-full shrink-0 items-center gap-1">
       <Button aria-current={chat ? 'page' : undefined} className={cn(titlebarButtonClass, 'text-(--ui-text-secondary)', chat && ['text-foreground', activeFunctionalTabClass])} onClick={() => navigateTo(NEW_CHAT_ROUTE)} size="sm" variant="ghost">{t.settings.sections.chat}</Button>
       {groups.map(group => {
-        const active = group.items.some(item => {
-          const path = pathOf(item)
-
-          return pathname === path || (path !== '/' && pathname.startsWith(`${path}/`))
-        })
+        const active = group.items.some(isDestinationActive)
 
         return <DropdownMenu key={group.label}>
         <DropdownMenuTrigger asChild><Button aria-current={active ? 'page' : undefined} aria-haspopup="menu" className={cn(titlebarButtonClass, 'text-(--ui-text-secondary)', active && ['text-foreground', activeFunctionalTabClass])} size="sm" variant="ghost">{group.label}</Button></DropdownMenuTrigger>
         <DropdownMenuContent align="start">
-          {group.items.map(option => <DropdownMenuItem aria-current={routePathname(option.value) === pathname ? 'page' : undefined} key={option.value} onSelect={() => navigateTo(option.value)}>{option.label}</DropdownMenuItem>)}
+          {group.items.map(option => <DropdownMenuItem aria-current={isDestinationActive(option) ? 'page' : undefined} key={option.value} onSelect={() => navigateTo(option.value)}>{option.label}</DropdownMenuItem>)}
         </DropdownMenuContent>
       </DropdownMenu>
       })}

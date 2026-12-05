@@ -471,3 +471,31 @@ it('searches all five tabs together from the shared search field', async () => {
   expect(screen.getByRole('textbox').getAttribute('value')).toBe('web')
   await waitFor(() => expect(screen.getByRole('textbox')).toBe(window.document.activeElement))
 })
+
+it('hides full-page capability tabs in the Semantier shell but retains them when embedded', async () => {
+  const originalBridge = window.hermesDesktop
+  window.hermesDesktop = { ...originalBridge, semantierProduct: true }
+  const renderView = async (embedded = false) => {
+    let result: ReturnType<typeof render>
+    await act(async () => {
+      result = render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/capabilities?tab=toolsets']}>
+            <CapabilitiesView embedded={embedded} />
+          </MemoryRouter>
+        </QueryClientProvider>
+      )
+    })
+    return result!
+  }
+
+  try {
+    const { container } = await renderView()
+    expect(container.querySelector('[data-tour="page-tabs"]')).toBeNull()
+    cleanup()
+    const embedded = await renderView(true)
+    expect(embedded.container.querySelector('[data-tour="page-tabs"]')).not.toBeNull()
+  } finally {
+    window.hermesDesktop = originalBridge
+  }
+})

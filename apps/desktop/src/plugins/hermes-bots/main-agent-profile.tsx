@@ -8,7 +8,7 @@ import { EditProfileDialog } from './edit-profile-dialog'
 import { useBots } from './i18n'
 import type { RosterRow } from './types'
 
-export function MainAgentProfile({ collapsed, wingman }: { collapsed: boolean; wingman: boolean }) {
+export function MainAgentProfile({ collapsed, wingman, statusbar = false }: { collapsed: boolean; wingman: boolean; statusbar?: boolean }) {
   const mainOwner = useValue(host.state.focusedSessionOwner)
   const selected = useValue($selectedRosterKey)
   const opened = useValue($openBotChat)
@@ -46,10 +46,10 @@ export function MainAgentProfile({ collapsed, wingman }: { collapsed: boolean; w
     }
   })
 
-  return <ScopedAccountMenu bot={bot} collapsed={collapsed} onClose={() => void refetch()} />
+  return <ScopedAccountMenu bot={bot} collapsed={collapsed} onClose={() => void refetch()} statusbar={statusbar} />
 }
 
-function ScopedAccountMenu({ bot, collapsed, onClose }: { bot?: RosterRow | null; collapsed: boolean; onClose: () => void }) {
+function ScopedAccountMenu({ bot, collapsed, onClose, statusbar }: { bot?: RosterRow | null; collapsed: boolean; onClose: () => void; statusbar: boolean }) {
   const [editing, setEditing] = useState<string>()
   const b = useBots()
 
@@ -59,7 +59,7 @@ function ScopedAccountMenu({ bot, collapsed, onClose }: { bot?: RosterRow | null
         void ensureBotMetadata(bot)
           .then(() => setEditing(botSelectionKey(bot)))
           .catch(error => host.notifyError?.(error, b.bot.loadFailed))
-      } : undefined} />
+      } : undefined} statusbar={statusbar} />
       {bot && editing === botSelectionKey(bot) && <EditProfileDialog bot={bot} onClose={() => {
         setEditing(undefined)
         onClose()

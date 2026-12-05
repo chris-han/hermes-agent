@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { useEffect } from 'react'
 import { MemoryRouter, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -92,6 +92,28 @@ describe('TitlebarControls fixed clusters', () => {
     const rightIndicator = document.querySelector<HTMLElement>('[data-asimov-lane-indicator="right"]')
     expect(rightIndicator?.parentElement?.getAttribute('aria-pressed')).toBe(rightIndicator?.dataset.open)
     expect(rightIndicator?.querySelector('[data-asimov-lane-fill="right"]')?.getAttribute('data-open')).toBe(rightIndicator?.dataset.open)
+  })
+
+  it('moves supported capability destinations into the Semantier Capabilities menu in canonical order', async () => {
+    const originalBridge = window.hermesDesktop
+    window.hermesDesktop = { ...originalBridge, semantierProduct: true }
+
+    try {
+      renderControls('/capabilities?tab=toolsets', { asimov: true })
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'Capabilities' }), { button: 0, pointerType: 'mouse' })
+
+      const menu = await screen.findByRole('menu')
+      const items = within(menu).getAllByRole('menuitem').map(item => item.textContent)
+      expect(items).toEqual(['Skills', 'Tools', 'Plugins', 'Connectors', 'Skill Marketplace'])
+      expect(within(menu).getByRole('menuitem', { name: 'Tools' }).getAttribute('aria-current')).toBe('page')
+
+      fireEvent.click(within(menu).getByRole('menuitem', { name: 'Skills' }))
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'Capabilities' }), { button: 0, pointerType: 'mouse' })
+      const reopenedMenu = await screen.findByRole('menu')
+      expect(within(reopenedMenu).getByRole('menuitem', { name: 'Skills' }).getAttribute('aria-current')).toBe('page')
+    } finally {
+      window.hermesDesktop = originalBridge
+    }
   })
 
   it('labels the project-scope selector with its actual project meaning', () => {

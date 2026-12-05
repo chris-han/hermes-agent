@@ -66,6 +66,7 @@ export function CapabilitiesView({
 }: CapabilitiesViewProps) {
   const { t } = useI18n()
   const copy = useInventoryCopy()
+  const showPageTabs = embedded || window.hermesDesktop?.semantierProduct !== true
   // Both hooks run unconditionally (rules of hooks); embedded picks the local
   // one so tab clicks inside a dialog don't rewrite the page URL.
   const routeTab = useRouteEnumParam('tab', CAPABILITY_MODES, 'skills')
@@ -201,13 +202,13 @@ export function CapabilitiesView({
       searchHints={query ? undefined : searchHints}
       searchPlaceholder={copy.searchAll}
       searchValue={query}
-      tabs={[
+      tabs={showPageTabs ? [
         { id: 'skills', label: t.skills.tabSkills, meta: skills?.length ?? null },
         { id: 'toolsets', label: t.skills.tabToolsets, meta: toolsets ? visibleToolsetCount(toolsets) : null },
         { id: 'plugins', label: t.skills.tabPlugins },
         { id: 'connectors', label: t.connectorsPage.title },
         { id: 'marketplace', label: copy.marketplace }
-      ]}
+      ] : undefined}
     >
       <div className="flex h-full flex-col">
         {(searching || mode !== 'plugins') && <CapabilityScopeSelector scope={scope} />}

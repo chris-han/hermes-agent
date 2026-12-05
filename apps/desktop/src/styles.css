@@ -1179,6 +1179,7 @@ body:has([data-collapsed-sessions-rail]) [data-titlebar-cluster='left'] [data-to
   min-height: 0;
   flex: 1 1 auto;
   flex-direction: column;
+  padding-top: 8px;
   overflow: hidden;
 }
 
