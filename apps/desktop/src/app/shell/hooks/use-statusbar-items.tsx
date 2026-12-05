@@ -498,6 +498,11 @@ export function useStatusbarItems({
     restarting: gatewayRestarting
   })
 
+  const environmentTone = gatewayConnecting ? 'connecting'
+    : gatewayRestarting ? 'warning'
+    : !gatewayOpen ? 'error'
+    : gatewayHealth.degraded || inferenceStatus?.ready === false ? 'warning' : 'neutral'
+
   const inferenceReady = gatewayOpen && inferenceStatus?.ready === true && !gatewayHealth.degraded
   const gatewayDegraded = gatewayOpen || gatewayConnecting || gatewayHealth.degraded
 
@@ -610,6 +615,7 @@ export function useStatusbarItems({
           <StatusbarGatewaySwitcher
             extraContent={semantierProduct && asimov ? gatewayMenuContent : undefined}
             onDiagnostics={semantierProduct && asimov ? undefined : () => openCommandCenterSection('system')}
+            environmentTone={semantierProduct && asimov ? environmentTone : undefined}
             readiness={window.hermesDesktop?.semantierProduct ? gatewayHealth.detail : undefined}
             showOrigin={asimov}
           />
@@ -791,6 +797,7 @@ export function useStatusbarItems({
       gatewayMenuContent,
       gatewayClassName,
       gatewayState,
+      environmentTone,
       gatewayHealth,
       gatewayRestarting,
       inferenceReady,
@@ -923,7 +930,8 @@ export function useStatusbarItems({
   return { leftStatusbarItems, statusbarItems }
 }
 
-function StatusbarGatewaySwitcher({ readiness, onDiagnostics, extraContent, showOrigin }: {
+function StatusbarGatewaySwitcher({ environmentTone, readiness, onDiagnostics, extraContent, showOrigin }: {
+  environmentTone?: React.ComponentProps<typeof ConnectionSwitcher>['environmentTone']
   readiness?: string
   onDiagnostics?: () => void
   extraContent?: (close: () => void) => ReactNode
@@ -938,6 +946,7 @@ function StatusbarGatewaySwitcher({ readiness, onDiagnostics, extraContent, show
       onConnect={() => navigate(`${SETTINGS_ROUTE}?tab=gateway`)}
       onDiagnostics={readiness || showOrigin ? onDiagnostics : undefined}
       readiness={readiness}
+      environmentTone={environmentTone}
       showOrigin={showOrigin}
     />
   )

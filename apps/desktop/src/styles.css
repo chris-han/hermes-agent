@@ -4831,3 +4831,16 @@ html[data-hud-window] [data-slot='popover-content'] {
     display: none;
   }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .semantier-environment-connecting {
+    background: linear-gradient(100deg, currentColor 35%, var(--ui-text-primary) 50%, currentColor 65%) 100% / 230% 100%;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: semantier-environment-sweep 1.8s linear infinite;
+  }
+}
+
+@keyframes semantier-environment-sweep {
+  to { background-position: 0; }
+}

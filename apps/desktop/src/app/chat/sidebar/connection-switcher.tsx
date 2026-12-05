@@ -34,12 +34,15 @@ import { notifyError } from '@/store/notifications'
 import { ConnectionGlyph } from './connection-glyph'
 import { useLocalDeviceSwitch } from './local-device-switch'
 
+type EnvironmentTone = 'neutral' | 'connecting' | 'warning' | 'error'
+
 export function ConnectionSwitcher({
   compact = false,
   onConnect,
   onDiagnostics,
   extraContent,
   readiness,
+  environmentTone,
   showOrigin = false
 }: {
   compact?: boolean
@@ -47,6 +50,7 @@ export function ConnectionSwitcher({
   onDiagnostics?: () => void
   extraContent?: (close: () => void) => ReactNode
   readiness?: string
+  environmentTone?: EnvironmentTone
   showOrigin?: boolean
 }) {
   const { locale, t } = useI18n()
@@ -198,6 +202,7 @@ export function ConnectionSwitcher({
             localLabel={readiness ? cloudCopy.thisDevice : undefined}
             pending={signingIn || pendingConnectionId !== null}
             readiness={readiness}
+            environmentTone={environmentTone}
             showOrigin={showOrigin}
             title={title}
           />
@@ -314,6 +319,7 @@ interface ConnectionMenuProps {
   localLabel?: string
   pending: boolean
   readiness?: string
+  environmentTone?: EnvironmentTone
   showOrigin: boolean
   title: string
 }
@@ -324,13 +330,14 @@ function ConnectionSwitcherTrigger({
   localLabel,
   pending,
   readiness,
+  environmentTone,
   showOrigin,
   title,
   ...triggerProps
 }: ConnectionMenuProps & React.ComponentProps<'button'>) {
   const url = activeConnection?.url
 
-  const host = showOrigin && activeConnection?.transport === 'semantier-workspace-http' && url && URL.canParse(url)
+  const host = !environmentTone && showOrigin && activeConnection?.transport === 'semantier-workspace-http' && url && URL.canParse(url)
     ? new URL(url).host
     : undefined
 
@@ -340,6 +347,7 @@ function ConnectionSwitcherTrigger({
     <Button
       {...triggerProps}
       aria-label={activeConnection ? `${title}: ${label}${readiness ? ` · ${readiness}` : ''}` : title}
+      title={readiness ? `${label ?? title} · ${readiness}` : undefined}
       className={cn(
         'w-full min-w-0 justify-between overflow-hidden px-1 text-(--ui-text-secondary) data-[state=open]:bg-(--ui-control-active-background) data-[state=open]:text-foreground',
         compact && 'h-full min-h-0 rounded-none px-1.5 text-[0.6875rem] font-normal',
@@ -350,14 +358,14 @@ function ConnectionSwitcherTrigger({
       variant="ghost"
     >
       <span className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
-        {pending && <Loader2 aria-hidden="true" className="size-3 shrink-0 animate-spin" />}
+        {pending && !environmentTone && <Loader2 aria-hidden="true" className="size-3 shrink-0 animate-spin" />}
         {activeConnection ? (
-          <ConnectionLabel connection={activeConnection} label={host} localLabel={localLabel} />
+          <ConnectionLabel connection={activeConnection} label={host} localLabel={localLabel} tone={environmentTone} />
         ) : (
           <span className="truncate">{title}</span>
         )}
       </span>
-      {readiness && <span className="shrink-0 px-1 text-muted-foreground">{readiness}</span>}
+      {readiness && !environmentTone && <span className="shrink-0 px-1 text-muted-foreground">{readiness}</span>}
       <Codicon aria-hidden="true" className="shrink-0 opacity-60" name="chevron-down" size="0.875rem" />
     </Button>
   )
@@ -372,11 +380,12 @@ function ManageGatewaysLabel({ label }: { label: string }) {
   )
 }
 
-function ConnectionLabel({ connection, label, localLabel }: { connection: DesktopRegistryConnection; label?: string; localLabel?: string }) {
+function ConnectionLabel({ connection, label, localLabel, tone }: { connection: DesktopRegistryConnection; label?: string; localLabel?: string; tone?: EnvironmentTone }) {
   return (
     <span className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden" title={connectionTooltip(connection)}>
       <ConnectionGlyph connection={connection} />
-      <span className="truncate">{connection.kind === 'local' ? localLabel ?? connection.label : label ?? connection.label}</span>
+      <span className={cn('truncate', tone === 'connecting' && 'semantier-environment-connecting',
+        tone === 'warning' && 'text-(--ui-warning)', tone === 'error' && 'text-destructive')}>{connection.kind === 'local' ? localLabel ?? connection.label : label ?? connection.label}</span>
     </span>
   )
 }

@@ -184,11 +184,14 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
             <DropdownMenuSub>
               <DropdownMenuSubTrigger>{zh ? '设置' : 'Settings'}</DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="w-56">
-                {settingsItems.map(item => (
+                {settingsItems.filter(item => item.id !== 'billing').map(item => (
                   <DropdownMenuItem key={item.id} onSelect={() => navigate(item.to)}>{item.label}</DropdownMenuItem>
                 ))}
               </DropdownMenuSubContent>
             </DropdownMenuSub>
+            {user && settingsItems.filter(item => item.id === 'billing').map(item => (
+              <DropdownMenuItem key={item.id} onSelect={() => navigate(item.to)}>{item.label}</DropdownMenuItem>
+            ))}
           </DropdownMenuContent>
         </DropdownMenu>
         {accountDialog}
