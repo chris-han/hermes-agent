@@ -301,6 +301,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   ]
 
   const view = appViewForPath(location.pathname)
+  const semantierProduct = window.hermesDesktop?.semantierProduct === true
   const globalHeader = asimov && !isOverlayView(view)
 
   useEffect(() => {
@@ -375,34 +376,36 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           {tools.filter(visibleTool).map(tool => (
             <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
           ))}
-          {systemTools.filter(tool => tool.id === 'hud' && visibleTool(tool)).map(tool => (
+          {!semantierProduct && systemTools.filter(tool => tool.id === 'hud' && visibleTool(tool)).map(tool => (
             <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
           ))}
-          <AsimovIconMenu icon={<TitlebarIcon name="layout" />} label={t.titlebar.layoutEditor}>
-            <DropdownMenuItem onSelect={() => toggleLayoutEditMode()}>{t.titlebar.layoutEditor}</DropdownMenuItem>
-            {visibleTool(flipTool) && (
-              <DropdownMenuItem onSelect={() => flipTool.onSelect?.()}>{flipTool.label}</DropdownMenuItem>
-            )}
-            <DropdownMenuItem onSelect={() => resetLayoutTree()}>{resetLabel}</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => navigate(`${SETTINGS_ROUTE}?tab=config:appearance`)}>
-              {t.settings.sections.appearance}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => setInterfaceMode(interfaceMode === 'simple' ? 'advanced' : 'simple')}>
-              {t.interfaceMode[interfaceMode === 'simple' ? 'advanced' : 'simple'].label}
-            </DropdownMenuItem>
-          </AsimovIconMenu>
-          <LanguageSwitcher
-            className="size-6 justify-center border-transparent bg-transparent p-0"
-            collapsed
-            icon={<Translate aria-hidden className="size-3.5" />}
-          />
-          <TitlebarToolButton navigate={navigate} tool={{
-            id: 'theme',
-            icon: nextMode === 'dark' ? <Moon aria-hidden /> : <Sun aria-hidden />,
-            label: t.settings.modeOptions[nextMode].label,
-            onSelect: () => setMode(nextMode)
-          }} />
+          {!semantierProduct && <>
+            <AsimovIconMenu icon={<TitlebarIcon name="layout" />} label={t.titlebar.layoutEditor}>
+              <DropdownMenuItem onSelect={() => toggleLayoutEditMode()}>{t.titlebar.layoutEditor}</DropdownMenuItem>
+              {visibleTool(flipTool) && (
+                <DropdownMenuItem onSelect={() => flipTool.onSelect?.()}>{flipTool.label}</DropdownMenuItem>
+              )}
+              <DropdownMenuItem onSelect={() => resetLayoutTree()}>{resetLabel}</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => navigate(`${SETTINGS_ROUTE}?tab=config:appearance`)}>
+                {t.settings.sections.appearance}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => setInterfaceMode(interfaceMode === 'simple' ? 'advanced' : 'simple')}>
+                {t.interfaceMode[interfaceMode === 'simple' ? 'advanced' : 'simple'].label}
+              </DropdownMenuItem>
+            </AsimovIconMenu>
+            <LanguageSwitcher
+              className="size-6 justify-center border-transparent bg-transparent p-0"
+              collapsed
+              icon={<Translate aria-hidden className="size-3.5" />}
+            />
+            <TitlebarToolButton navigate={navigate} tool={{
+              id: 'theme',
+              icon: nextMode === 'dark' ? <Moon aria-hidden /> : <Sun aria-hidden />,
+              label: t.settings.modeOptions[nextMode].label,
+              onSelect: () => setMode(nextMode)
+            }} />
+          </>}
           <TitlebarToolButton navigate={navigate} tool={rightSidebarTool} />
           <span aria-hidden="true" className="mx-2 h-3 w-px shrink-0 bg-border" />
         </div>

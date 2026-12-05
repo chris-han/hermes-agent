@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -38,12 +38,14 @@ export function ConnectionSwitcher({
   compact = false,
   onConnect,
   onDiagnostics,
+  extraContent,
   readiness,
   showOrigin = false
 }: {
   compact?: boolean
   onConnect: () => void
   onDiagnostics?: () => void
+  extraContent?: (close: () => void) => ReactNode
   readiness?: string
   showOrigin?: boolean
 }) {
@@ -202,7 +204,7 @@ export function ConnectionSwitcher({
         </DropdownMenuTrigger>
         <DropdownMenuContent
           align="start"
-          className={cn('min-w-52 max-w-72', searchable && 'w-72 overflow-hidden p-0')}
+          className={cn('min-w-52 max-w-72', extraContent && 'max-h-[min(80vh,36rem)] overflow-y-auto', searchable && 'w-72 overflow-hidden p-0')}
           collisionPadding={8}
           onKeyDownCapture={event => {
             if (searchable && (event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase() === 'f') {
@@ -289,6 +291,15 @@ export function ConnectionSwitcher({
           </DropdownMenuItem>
           {onDiagnostics && (
             <DropdownMenuItem onSelect={onDiagnostics}>{cloudCopy.diagnostics}</DropdownMenuItem>
+          )}
+          {extraContent && (
+            <>
+              <DropdownMenuSeparator />
+              {extraContent(() => {
+                setMenuOpen(false)
+                setSearchQuery('')
+              })}
+            </>
           )}
         </DropdownMenuContent>
       </DropdownMenu>

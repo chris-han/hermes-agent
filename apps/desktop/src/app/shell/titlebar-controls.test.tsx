@@ -170,6 +170,21 @@ describe('TitlebarControls fixed clusters', () => {
     expect(screen.queryByRole('button', { name: 'Settings', exact: true })).toBeNull()
   })
 
+  it('keeps HUD, Layout, theme and language out of the unified global header', () => {
+    const originalBridge = window.hermesDesktop
+    window.hermesDesktop = { ...originalBridge, semantierProduct: true }
+
+    try {
+      renderControls('/', { asimov: true })
+      const header = document.querySelector('[data-asimov-global-header]')
+      expect(header).not.toBeNull()
+      expect(within(header as HTMLElement).queryByRole('button', { name: /HUD mode|Layout editor|Switch to|Language/ })).toBeNull()
+      expect(within(header as HTMLElement).getByRole('button', { name: /Inspector|Browser|right/i })).toBeTruthy()
+    } finally {
+      window.hermesDesktop = originalBridge
+    }
+  })
+
   it('hides the app clusters on an overlay', () => {
     renderControls('/settings')
 

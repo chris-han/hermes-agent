@@ -214,7 +214,7 @@ describe('statusbar update channel vocabulary', () => {
   })
 })
 
-it('keeps supported Settings destinations in the footer Configuration Center menu', () => {
+it('places supported Settings destinations under the account popup and removes the standalone Settings gear', () => {
   vi.stubGlobal('hermesDesktop', { semantierProduct: true })
 
   const dispose = registry.register({
@@ -224,14 +224,22 @@ it('keeps supported Settings destinations in the footer Configuration Center men
   })
 
   try {
-    const settings = renderStatusbarItems(undefined, true).leftStatusbarItems.find(item => item.id === 'settings')
+    const items = renderStatusbarItems(undefined, true).leftStatusbarItems
+    const account = items.find(item => item.id === 'account-menu')
+    const settings = items.find(item => item.id === 'settings')
 
-    expect(settings?.variant).toBe('menu')
-    expect(settings?.menuItems?.map(item => [item.id, item.to])).toEqual([
+    expect(account?.render).toBeTypeOf('function')
+    const accountMenu = account?.render?.() as React.ReactElement<{ settingsItems: Array<{ id: string; to: string }> }>
+    expect(accountMenu.props.settingsItems.map(item => [item.id, item.to])).toEqual([
       ['configuration-center', '/settings'],
+      ['billing', '/settings?tab=billing'],
       ['messaging', '/messaging'],
       ['test-settings-profiles', '/profiles']
     ])
+    expect(settings?.hidden).toBe(true)
+    expect(items.find(item => item.id === 'gateway-health')?.hidden).toBe(true)
+    expect(items.find(item => item.id === 'hud')).toBeDefined()
+    expect(items.find(item => item.id === 'layout-menu')?.hidden).toBe(false)
   } finally {
     dispose()
     vi.unstubAllGlobals()

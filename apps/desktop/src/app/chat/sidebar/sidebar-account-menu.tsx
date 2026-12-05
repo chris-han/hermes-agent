@@ -5,7 +5,17 @@ import { SETTINGS_ROUTE } from '@/app/routes'
 import { AsimovIconMenu } from '@/components/asimov/asimov-icon-menu'
 import { AvatarChip } from '@/components/ui/avatar-chip'
 import { Codicon } from '@/components/ui/codicon'
-import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
 import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
 import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin, workspaceAccountScope } from '@/lib/semantier-workspace-connection'
@@ -15,10 +25,11 @@ import type { WorkspaceIdentity } from '../../../../electron/semantier-workspace
 
 import { CloudAccountDialog } from './cloud-account-dialog'
 
-export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false }: {
+export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, settingsItems = [] }: {
   collapsed: boolean
   onEditAgent?: () => void
   statusbar?: boolean
+  settingsItems?: Array<{ id: string; label: string; to: string }>
 }) {
   const { locale, t } = useI18n()
   const navigate = useNavigate()
@@ -110,6 +121,77 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false }
   const photo = user?.avatar_url && /^https:\/\//i.test(user.avatar_url) ? user.avatar_url : undefined
 
   const scope = workspaceAccountScope(identity)
+
+  if (statusbar) {
+    return (
+      <div className="grid h-full shrink-0 place-items-center" data-sidebar-account="">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              aria-label={user ? `${zh ? '用户账户' : 'User account'}: ${name}` : zh ? '账号菜单' : 'Account menu'}
+              className="inline-flex size-7 items-center justify-center rounded-full outline-none hover:bg-(--ui-quiet-hover-background) focus-visible:outline-(--ui-focus-ring)"
+              type="button"
+            >
+              {(photo && photo !== failedImage) || user?.name?.trim() ? (
+                <AvatarChip aria-hidden className="size-6 overflow-hidden rounded-full" name={user?.name || ''}>
+                  {photo && photo !== failedImage
+                    ? <img alt="" className="size-full object-cover" onError={() => setFailedImage(photo)} referrerPolicy="no-referrer" src={photo} />
+                    : undefined}
+                </AvatarChip>
+              ) : <span aria-hidden className="inline-grid size-6 shrink-0 place-items-center"><Codicon name="account" size={20} /></span>}
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-56" side="top">
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>{zh ? '用户账户' : 'User account'}</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-56">
+                <DropdownMenuLabel className="max-w-52 truncate">{name}</DropdownMenuLabel>
+                {user ? (
+                  <>
+                    <DropdownMenuItem disabled={!scope || busy} onSelect={() => navigate(`${SETTINGS_ROUTE}?tab=vault&page=cloud-account`)}>{editAccount}</DropdownMenuItem>
+                    <DropdownMenuItem disabled={!scope || busy || !api} onSelect={() => {
+                      if (scope && api) {
+                        void run(async () => {
+                          const workspacePartition = await api.openWorkspace(origin, scope)
+                          openPreview({
+                            kind: 'url',
+                            label: zh ? '云工作区' : 'Cloud Workspace',
+                            source: new URL('/tasks', origin).href,
+                            url: new URL('/tasks', origin).href,
+                            workspaceOrigin: origin,
+                            workspacePartition
+                          })
+                          openBrowserTab()
+                        })
+                      }
+                    }}>{zh ? '打开云工作区' : 'Open Cloud Workspace'}</DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem disabled={busy || !api} onSelect={() => {
+                      setIdentity(null)
+
+                      if (api) {void run(() => api.logout(origin))}
+                    }}>{copy.signOut}</DropdownMenuItem>
+                  </>
+                ) : (
+                  <DropdownMenuItem disabled={busy || !api} onSelect={openSignIn}>{signIn}</DropdownMenuItem>
+                )}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>{zh ? '设置' : 'Settings'}</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-56">
+                {settingsItems.map(item => (
+                  <DropdownMenuItem key={item.id} onSelect={() => navigate(item.to)}>{item.label}</DropdownMenuItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        {error && <span className="sr-only" role="alert">{error}</span>}
+        {busy && <span className="sr-only" role="status">{t.common.loading}</span>}
+      </div>
+    )
+  }
 
   return (
     <div className={statusbar ? 'grid h-full shrink-0 place-items-center' : collapsed ? 'grid shrink-0 place-items-center pb-1' : 'shrink-0 px-2 pb-1'} data-sidebar-account="">

@@ -113,6 +113,22 @@ describe('ConnectionSwitcher', () => {
     expect(selectConnection).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps readiness and recovery content inside the selected-environment popup', async () => {
+    $connectionsRegistry.set(registry([connection('local', 'This device', 'local')]))
+    render(
+      <ConnectionSwitcher
+        extraContent={() => <div data-testid="gateway-readiness-panel">Gateway readiness and recovery</div>}
+        onConnect={onConnect}
+        readiness="Ready"
+      />
+    )
+
+    const trigger = screen.getByRole('button', { name: /Execution environment: This device/ })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    expect(await screen.findByTestId('gateway-readiness-panel')).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Manage gateways…' })).toBeTruthy()
+  })
+
   it('shows the selected Workspace origin even when both saved labels are generic', () => {
     const first = { ...connection('local-docker', 'Workspace'), transport: 'semantier-workspace-http' as const, url: 'https://127.0.0.1:9443' }
     const second = { ...connection('cloud', 'Workspace'), transport: 'semantier-workspace-http' as const, url: 'https://cloud.semantier.cn' }

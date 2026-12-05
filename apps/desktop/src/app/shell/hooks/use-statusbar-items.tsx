@@ -1,11 +1,13 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useContext, useMemo } from 'react'
+import { type ReactNode, useCallback, useContext, useMemo } from 'react'
 import { useNavigate } from 'react-router'
 
 import { ConnectionSwitcher } from '@/app/chat/sidebar/connection-switcher'
 import { ProfileSwitcher } from '@/app/chat/sidebar/profile-dropdown-switcher'
+import { SidebarAccountMenu } from '@/app/chat/sidebar/sidebar-account-menu'
 import { useSidebarNavigation } from '@/app/chat/sidebar/use-sidebar-navigation'
 import type { CommandCenterSection } from '@/app/command-center'
+import { hudTargetSessionId } from '@/app/hud/handoff'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { useApprovalModeStatusbarItem } from '@/app/shell/approval-mode-menu'
 import { ContextMeterDetail, ContextUsagePanel } from '@/app/shell/context-usage-panel'
@@ -14,9 +16,12 @@ import { useChangeWorkspaceItem } from '@/app/shell/hooks/use-change-workspace'
 import { useContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { useFocusedSessionRow } from '@/app/shell/hooks/use-focused-session-row'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
+import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
+import { resetLayoutTree } from '@/components/pane-shell/tree/store'
 import { $paneVisible } from '@/components/pane-shell/tree/store'
 import { Badge } from '@/components/ui/badge'
 import { Codicon } from '@/components/ui/codicon'
+import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { useI18n } from '@/i18n'
 import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
@@ -32,6 +37,8 @@ import {
   Globe,
   Layers3,
   Loader2,
+  Moon,
+  Sun,
   Terminal,
   Zap
 } from '@/lib/icons'
@@ -48,8 +55,9 @@ import { copyFilePath, revealFile, shouldOfferLocalReveal } from '@/store/file-a
 import { $freeTierSignInOpen, $freeTierStatus, FREE_TIER_MODEL } from '@/store/free-tier'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 import { requestGatewayForProfile } from '@/store/gateway'
-import { $interfaceMode } from '@/store/interface-mode'
-import { revealFileInTree } from '@/store/layout'
+import { canUseHud, toggleHud } from '@/store/hud'
+import { $interfaceMode, setInterfaceMode } from '@/store/interface-mode'
+import { revealFileInTree, togglePanesFlipped } from '@/store/layout'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $profileRailVisible } from '@/store/profile-rail-prefs'
 import { $projectScope } from '@/store/project-scope'
@@ -80,6 +88,7 @@ import {
   $updateStatus,
   openUpdateOverlayFor
 } from '@/store/updates'
+import { useTheme } from '@/themes'
 import type { StatusResponse, UsageStats } from '@/types/hermes'
 
 import { CRON_ROUTE, MESSAGING_ROUTE, PROFILES_ROUTE, routePathname, SETTINGS_ROUTE, WEBHOOKS_ROUTE } from '../../routes'
@@ -146,6 +155,9 @@ export function useStatusbarItems({
   const navigate = useNavigate()
   const interfaceMode = useStore($interfaceMode)
   const sidebarNavigation = useSidebarNavigation(interfaceMode)
+  const semantierProduct = window.hermesDesktop?.semantierProduct === true
+  const { resolvedMode, setMode } = useTheme()
+  const nextThemeMode = resolvedMode === 'light' ? 'dark' : 'light'
 
   const settingsLabel = window.hermesDesktop?.semantierProduct
     ? semantierWorkspaceCopy(locale).configurationCenter
@@ -153,6 +165,7 @@ export function useStatusbarItems({
 
   const settingsMenuItems = useMemo(() => [
     { id: 'configuration-center', label: settingsLabel, to: SETTINGS_ROUTE },
+    { id: 'billing', label: t.settings.nav.billing, to: `${SETTINGS_ROUTE}?tab=billing` },
     ...sidebarNavigation.flatMap(item => {
       if (!item.route || ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(routePathname(item.route))) {
         return []
@@ -401,6 +414,61 @@ export function useStatusbarItems({
     [gatewayState, inferenceStatus, openCommandCenterSection, statusSnapshot]
   )
 
+  const accountStatusbarItem: StatusbarItem = {
+    accessibleLabel: locale.startsWith('zh') ? '用户账户菜单' : 'User account menu',
+    id: 'account-menu',
+    lockedVisible: true,
+    render: () => <SidebarAccountMenu collapsed settingsItems={settingsMenuItems} statusbar />,
+    hidden: !semantierProduct || !asimov
+  }
+
+  const themeStatusbarItem: StatusbarItem = {
+    accessibleLabel: t.settings.modeOptions[nextThemeMode].label,
+    className: 'w-7 justify-center px-0',
+    icon: nextThemeMode === 'dark' ? <Moon className="size-3.5" /> : <Sun className="size-3.5" />,
+    id: 'theme',
+    lockedVisible: true,
+    onSelect: () => setMode(nextThemeMode),
+    title: t.settings.modeOptions[nextThemeMode].label,
+    hidden: !semantierProduct || !asimov,
+    variant: 'action'
+  }
+
+  const hudStatusbarItem: StatusbarItem = {
+    accessibleLabel: t.titlebar.enterHud,
+    actionId: 'view.toggleHud',
+    className: 'w-7 justify-center px-0',
+    icon: <TitlebarIcon name="comment-discussion" />,
+    id: 'hud',
+    lockedVisible: true,
+    onSelect: () => toggleHud(hudTargetSessionId()),
+    title: t.titlebar.enterHud,
+    hidden: !semantierProduct || !asimov || !canUseHud(),
+    variant: 'action'
+  }
+
+  const layoutStatusbarItem: StatusbarItem = {
+    accessibleLabel: t.titlebar.layoutEditor,
+    className: 'w-7 justify-center px-0',
+    icon: <TitlebarIcon name="layout" />,
+    id: 'layout-menu',
+    lockedVisible: true,
+    menuContent: (
+      <>
+        <DropdownMenuItem onSelect={() => toggleLayoutEditMode()}>{t.titlebar.layoutEditor}</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => togglePanesFlipped()}>{t.titlebar.swapSidebarSides}</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => resetLayoutTree()}>{locale === 'zh' ? '重置布局' : 'Reset layout'}</DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => setInterfaceMode(interfaceMode === 'simple' ? 'advanced' : 'simple')}>
+          {t.interfaceMode[interfaceMode === 'simple' ? 'advanced' : 'simple'].label}
+        </DropdownMenuItem>
+      </>
+    ),
+    title: t.titlebar.layoutEditor,
+    hidden: !semantierProduct || !asimov,
+    variant: 'menu'
+  }
+
   const gatewayOpen = gatewayState === 'open'
   const gatewayConnecting = gatewayState === 'connecting'
 
@@ -502,12 +570,15 @@ export function useStatusbarItems({
 
   const coreLeftStatusbarItems = useMemo<readonly StatusbarItem[]>(
     () => [
+      accountStatusbarItem,
+      themeStatusbarItem,
       asimov ? {
         accessibleLabel: settingsLabel,
         actionId: 'nav.settings',
         className: 'asimov-statusbar-settings w-7 justify-center px-0',
         icon: <TitlebarIcon name="settings-gear" />,
         id: 'settings',
+        hidden: semantierProduct,
         lockedVisible: true,
         menuItems: settingsMenuItems,
         title: settingsLabel,
@@ -532,11 +603,19 @@ export function useStatusbarItems({
         lockedVisible: true,
         render: () => (
           <StatusbarGatewaySwitcher
-            onDiagnostics={() => openCommandCenterSection('system')}
+            extraContent={semantierProduct && asimov ? gatewayMenuContent : undefined}
+            onDiagnostics={semantierProduct && asimov ? undefined : () => openCommandCenterSection('system')}
             readiness={window.hermesDesktop?.semantierProduct ? gatewayHealth.detail : undefined}
             showOrigin={asimov}
           />
         )
+      },
+      hudStatusbarItem,
+      layoutStatusbarItem,
+      {
+        ...approvalModeItem,
+        hidden: !semantierProduct || !asimov || gatewayState !== 'open',
+        toggleLabel: copy.toggleApprovalMode
       },
       {
         // The rail's stand-in: the profile picker moves down here while the
@@ -549,7 +628,7 @@ export function useStatusbarItems({
       {
         className: gatewayRestarting ? undefined : gatewayClassName,
         detail: gatewayHealth.detail,
-        hidden: window.hermesDesktop?.semantierProduct ? !asimov : botsShowing,
+        hidden: semantierProduct || botsShowing,
         icon: gatewayRestarting ? (
           <GlyphSpinner ariaLabel={copy.gatewayRestarting} className="size-3" />
         ) : inferenceReady ? (
@@ -595,7 +674,7 @@ export function useStatusbarItems({
         variant: 'action'
       },
       {
-        hidden: !currentCwd,
+        hidden: !currentCwd || (semantierProduct && asimov),
         icon: <FolderOpen className="size-3" />,
         id: 'workspace-cwd',
         // Prefer the named project; fall back to the cwd leaf. Hover tip uses
@@ -684,7 +763,9 @@ export function useStatusbarItems({
       }
     ],
     [
+      accountStatusbarItem,
       agentsOpen,
+      approvalModeItem,
       botsShowing,
       changeWorkspaceItem,
       commandCenterOpen,
@@ -704,17 +785,21 @@ export function useStatusbarItems({
       asimov,
       gatewayMenuContent,
       gatewayClassName,
+      gatewayState,
       gatewayHealth,
       gatewayRestarting,
       inferenceReady,
+      hudStatusbarItem,
       inferenceStatus?.reason,
-      navigate,
       openAgents,
       openCommandCenterSection,
       profileRailVisible,
       projectName,
       sessionsShowing,
+      semantierProduct,
       settingsLabel,
+      themeStatusbarItem,
+      layoutStatusbarItem,
       subagentsFailed,
       subagentsRunning,
       toggleCommandCenter
@@ -779,7 +864,7 @@ export function useStatusbarItems({
       },
       {
         ...approvalModeItem,
-        hidden: gatewayState !== 'open',
+        hidden: gatewayState !== 'open' || (semantierProduct && asimov),
         toggleLabel: copy.toggleApprovalMode
       },
       {
@@ -814,6 +899,7 @@ export function useStatusbarItems({
       sessionStartedAt,
       gatewayState,
       terminalShowing,
+      semantierProduct,
       tokensPerSecond,
       turnStartedAt
     ]
@@ -832,12 +918,18 @@ export function useStatusbarItems({
   return { leftStatusbarItems, statusbarItems }
 }
 
-function StatusbarGatewaySwitcher({ readiness, onDiagnostics, showOrigin }: { readiness?: string; onDiagnostics: () => void; showOrigin: boolean }) {
+function StatusbarGatewaySwitcher({ readiness, onDiagnostics, extraContent, showOrigin }: {
+  readiness?: string
+  onDiagnostics?: () => void
+  extraContent?: (close: () => void) => ReactNode
+  showOrigin: boolean
+}) {
   const navigate = useNavigate()
 
   return (
     <ConnectionSwitcher
       compact
+      extraContent={extraContent}
       onConnect={() => navigate(`${SETTINGS_ROUTE}?tab=gateway`)}
       onDiagnostics={readiness || showOrigin ? onDiagnostics : undefined}
       readiness={readiness}
