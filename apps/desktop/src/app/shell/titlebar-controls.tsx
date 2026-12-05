@@ -10,7 +10,7 @@ import { AsimovIconMenu } from '@/components/asimov/asimov-icon-menu'
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { OrganizationBrand } from '@/components/organization-brand'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
-import { resetLayoutTree, setTreeGroupMinimized } from '@/components/pane-shell/tree/store'
+import { $narrowPaneReveal, $narrowViewport, resetLayoutTree, setTreeGroupMinimized } from '@/components/pane-shell/tree/store'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
@@ -168,6 +168,8 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   const contextualLaneOpen = useStore($asimovRightLaneOpen)
   const fileBrowserOpen = useStore($fileBrowserOpen)
   const leftSideOpen = useStore($leftSideOpen)
+  const narrowViewport = useStore($narrowViewport)
+  const narrowPaneReveal = useStore($narrowPaneReveal)
   const panesFlipped = useStore($panesFlipped)
   const unreadCount = useStore($unreadSessionCount)
   const appActionsSide = useStore($titlebarAppActionsSide)
@@ -197,7 +199,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
 
   const leftEdge = browserEdge && browserRail?.side === 'left'
     ? browserEdge
-    : { open: leftSideOpen, toggle: toggleLeftSide }
+    : { open: asimov && narrowViewport ? narrowPaneReveal?.id === 'sessions' : leftSideOpen, toggle: toggleLeftSide }
 
   const rightEdge = asimov ? { open: contextualLaneOpen, toggle: toggleAsimovRightLane } : browserEdge && browserRail?.side === 'right'
     ? browserEdge
