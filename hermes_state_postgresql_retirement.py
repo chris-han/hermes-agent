@@ -7,22 +7,22 @@ from hermes_state_mutation_retirement import RETIRED_PREFIX,entry_session_id,_MU
 from hermes_state_local import POLICY_PREFIX,API_BINDING_PREFIX,API_DECLARED_PREFIX,_policy_target
 
 
-def _meta(store,conn,key):
-    row=conn.execute(sql.SQL('SELECT value FROM {} WHERE key=%s').format(store.table('state_meta')),(key,)).fetchone()
+def _meta(table,conn,key):
+    row=conn.execute(sql.SQL('SELECT value FROM {} WHERE key=%s').format(table('state_meta')),(key,)).fetchone()
     return row['value'] if row else None
 
 
-def _put_meta(store,conn,key,value,*,replace=False):
+def _put_meta(table,conn,key,value,*,replace=False):
+    query = sql.SQL('INSERT INTO {}(key,value) VALUES(%s,%s)').format(table('state_meta'))
     if replace:
-        conn.execute(sql.SQL('INSERT INTO {}(key,value) VALUES(%s,%s) ON CONFLICT ON CONSTRAINT state_meta_pkey DO UPDATE SET value=excluded.value').format(store.table('state_meta')),(key,value))
-    else:store._insert(conn,'state_meta',dict(key=key,value=value))
-
+        query += sql.SQL(' ON CONFLICT ON CONSTRAINT state_meta_pkey DO UPDATE SET value=excluded.value')
+    conn.execute(query,(key,value))
 
 def owned_lineage_ids(store,conn,session_id):
     row=store._session_on_conn(conn,session_id)
     owner=row['chat_id'] if row else None
     def lineage(key):
-        raw=_meta(store,conn,POLICY_PREFIX+key)
+        raw=_meta(store.table,conn,POLICY_PREFIX+key)
         try:return json.loads(raw).get('lineage') if raw else None
         except (ValueError,TypeError,AttributeError):return None
     members=lineage(owner) if owner and owner!=session_id else None
@@ -44,46 +44,46 @@ def delegate_ids(rows,parents):
     return sorted(seen-set(parents))
 
 
-def _retire_terminal(store,conn,ids):
+def _retire_terminal(table,conn,ids):
     from hermes_state_terminal import ADMISSION_PREFIX,WORKER_PREFIX,RESULT_PREFIX,identity_key
     from hermes_state_media import PREFIX as MEDIA_PREFIX
     from gateway.session_ingress_media import admission_media_references,hosted_document_references
     import hashlib
     for sid in ids:
-        admissions=conn.execute(sql.SQL('SELECT * FROM {} WHERE target_session_id=%s').format(store.table('session_admissions')),(sid,)).fetchall()
-        workers=conn.execute(sql.SQL('SELECT * FROM {} WHERE session_id=%s').format(store.table('worker_executions')),(sid,)).fetchall()
+        admissions=conn.execute(sql.SQL('SELECT * FROM {} WHERE target_session_id=%s').format(table('session_admissions')),(sid,)).fetchall()
+        workers=conn.execute(sql.SQL('SELECT * FROM {} WHERE session_id=%s').format(table('worker_executions')),(sid,)).fetchall()
         states={r['status'] for r in [*admissions,*workers]}-{'terminal'}
         if states:raise RuntimeStoreError('unknown_execution' if 'unknown' in states else 'session_busy')
         for raw in admissions:
             row=dict(raw);payload=json.loads(row['payload_json'])
             refs=[*admission_media_references(payload),*hosted_document_references(row['request_id'],payload),*payload.get('api_turn_v1',{}).get('media',[])]
             for ref in refs:
-                conn.execute(sql.SQL('INSERT INTO {}(key,value) VALUES(%s,%s) ON CONFLICT DO NOTHING').format(store.table('state_meta')),(MEDIA_PREFIX+hashlib.sha256(ref['path'].encode()).hexdigest(),json.dumps(ref)))
+                conn.execute(sql.SQL('INSERT INTO {}(key,value) VALUES(%s,%s) ON CONFLICT DO NOTHING').format(table('state_meta')),(MEDIA_PREFIX+hashlib.sha256(ref['path'].encode()).hexdigest(),json.dumps(ref)))
             row.update(payload_json='{}',lineage_json='[]',retired_at=time.time())
-            result_key=RESULT_PREFIX+row['admission_id'];saved=_meta(store,conn,result_key)
+            result_key=RESULT_PREFIX+row['admission_id'];saved=_meta(table,conn,result_key)
             if saved is not None:
                 value=json.loads(saved);result=value.get('result')
                 if isinstance(result,dict):value['result']={**{k:v for k,v in result.items() if k not in ('messages','last_reasoning','tools','_turn_user_row')},'messages':[]}
-                _put_meta(store,conn,result_key,_json(value),replace=True)
-            _put_meta(store,conn,ADMISSION_PREFIX+row['admission_id'],_json(row))
-            _put_meta(store,conn,identity_key(row['principal_id'],sid,row['request_id']),json.dumps(row['admission_id']))
+                _put_meta(table,conn,result_key,_json(value),replace=True)
+            _put_meta(table,conn,ADMISSION_PREFIX+row['admission_id'],_json(row))
+            _put_meta(table,conn,identity_key(row['principal_id'],sid,row['request_id']),json.dumps(row['admission_id']))
         for raw in workers:
             row=dict(raw)
-            receipts=[dict(r) for r in conn.execute(sql.SQL('SELECT sequence,payload_digest,result_json FROM {} WHERE execution_id=%s ORDER BY sequence').format(store.table('worker_receipts')),(row['execution_id'],))]
+            receipts=[dict(r) for r in conn.execute(sql.SQL('SELECT sequence,payload_digest,result_json FROM {} WHERE execution_id=%s ORDER BY sequence').format(table('worker_receipts')),(row['execution_id'],))]
             closing=admission_fingerprint(canonical_target=sid,payload={'operation':'execution.finish','payload':{}})
             for receipt in receipts:
                 if receipt['payload_digest']!=closing:receipt['result_json']=None
             row.update(receipts=receipts,retired_at=time.time())
-            _put_meta(store,conn,WORKER_PREFIX+row['execution_id'],_json(row))
-            conn.execute(sql.SQL('DELETE FROM {} WHERE execution_id=%s').format(store.table('worker_receipts')),(row['execution_id'],))
-        conn.execute(sql.SQL('DELETE FROM {} WHERE session_id=%s').format(store.table('worker_executions')),(sid,))
-        conn.execute(sql.SQL('DELETE FROM {} WHERE target_session_id=%s').format(store.table('session_admissions')),(sid,))
+            _put_meta(table,conn,WORKER_PREFIX+row['execution_id'],_json(row))
+            conn.execute(sql.SQL('DELETE FROM {} WHERE execution_id=%s').format(table('worker_receipts')),(row['execution_id'],))
+        conn.execute(sql.SQL('DELETE FROM {} WHERE session_id=%s').format(table('worker_executions')),(sid,))
+        conn.execute(sql.SQL('DELETE FROM {} WHERE target_session_id=%s').format(table('session_admissions')),(sid,))
 
 
-def retire_sessions(store,conn,ids):
-    _retire_terminal(store,conn,ids)
+def retire_sessions(table,conn,ids):
+    _retire_terminal(table,conn,ids)
     targets=set(ids)
-    rows=conn.execute(sql.SQL('SELECT key,value FROM {} WHERE starts_with(key,%s)').format(store.table('state_meta')),('gateway.mutation.v1.',)).fetchall()
+    rows=conn.execute(sql.SQL('SELECT key,value FROM {} WHERE starts_with(key,%s)').format(table('state_meta')),('gateway.mutation.v1.',)).fetchall()
     for row in rows:
         try:receipt=json.loads(row['value'])
         except (ValueError,TypeError):continue
@@ -93,17 +93,17 @@ def retire_sessions(store,conn,ids):
         refs=[result.get('session_id'),message.get('session_id') if isinstance(message,dict) else None,result.get('target_session_id'),result.get('previous_target_session_id')]
         if any(isinstance(ref,str) and ref in targets for ref in refs) and any(k in result for k in _MUTATION_TRANSCRIPT_FIELDS):
             receipt['result']={k:None if k in _MUTATION_TRANSCRIPT_FIELDS else v for k,v in result.items()}
-            _put_meta(store,conn,row['key'],_json(receipt),replace=True)
+            _put_meta(table,conn,row['key'],_json(receipt),replace=True)
     for sid in ids:
-        _put_meta(store,conn,RETIRED_PREFIX+sid,json.dumps({'retired_at':time.time()}),replace=True)
-        conn.execute(sql.SQL('DELETE FROM {} WHERE key=%s').format(store.table('state_meta')),('gateway.api.settings.v1.'+sid,))
-    for row in conn.execute(sql.SQL('SELECT scope,session_key,entry_json FROM {}').format(store.table('gateway_routing'))).fetchall():
+        _put_meta(table,conn,RETIRED_PREFIX+sid,json.dumps({'retired_at':time.time()}),replace=True)
+        conn.execute(sql.SQL('DELETE FROM {} WHERE key=%s').format(table('state_meta')),('gateway.api.settings.v1.'+sid,))
+    for row in conn.execute(sql.SQL('SELECT scope,session_key,entry_json FROM {}').format(table('gateway_routing'))).fetchall():
         if entry_session_id(row['entry_json']) in targets:
-            conn.execute(sql.SQL('DELETE FROM {} WHERE scope=%s AND session_key=%s').format(store.table('gateway_routing')),(row['scope'],row['session_key']))
-    rows=conn.execute(sql.SQL('SELECT key,value FROM {} WHERE starts_with(key,%s) OR starts_with(key,%s)').format(store.table('state_meta')),(POLICY_PREFIX,API_DECLARED_PREFIX)).fetchall()
+            conn.execute(sql.SQL('DELETE FROM {} WHERE scope=%s AND session_key=%s').format(table('gateway_routing')),(row['scope'],row['session_key']))
+    rows=conn.execute(sql.SQL('SELECT key,value FROM {} WHERE starts_with(key,%s) OR starts_with(key,%s)').format(table('state_meta')),(POLICY_PREFIX,API_DECLARED_PREFIX)).fetchall()
     gone=[row['key'] for row in rows if (_policy_target(row['value']) in targets if row['key'].startswith(POLICY_PREFIX) else row['value'] in targets)]
     gone.extend(API_BINDING_PREFIX+sid for sid in ids)
-    conn.execute(sql.SQL('DELETE FROM {} WHERE key=ANY(%s)').format(store.table('state_meta')),(gone,))
+    conn.execute(sql.SQL('DELETE FROM {} WHERE key=ANY(%s)').format(table('state_meta')),(gone,))
 
 
 class PostgreSQLRetirementMixin:
@@ -142,7 +142,7 @@ class PostgreSQLRetirementMixin:
         return False
 
     def _delete_pg_ids(self,conn,ids):
-        retire_sessions(self,conn,ids)
+        retire_sessions(self.table,conn,ids)
         conn.execute(sql.SQL('UPDATE {} SET parent_session_id=NULL WHERE parent_session_id=ANY(%s)').format(self.table('sessions')),(ids,))
         conn.execute(sql.SQL('DELETE FROM {} WHERE session_id=ANY(%s)').format(self.table('messages')),(ids,))
         conn.execute(sql.SQL('DELETE FROM {} WHERE id=ANY(%s)').format(self.table('sessions')),(ids,))
