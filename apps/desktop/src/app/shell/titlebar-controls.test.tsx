@@ -94,6 +94,14 @@ describe('TitlebarControls fixed clusters', () => {
     expect(rightIndicator?.querySelector('[data-asimov-lane-fill="right"]')?.getAttribute('data-open')).toBe(rightIndicator?.dataset.open)
   })
 
+  it('labels the project-scope selector with its actual project meaning', () => {
+    renderControls('/', { asimov: true })
+
+    expect(screen.getByRole('combobox', { name: 'Projects' }).textContent).toBe(
+      'All projects',
+    )
+  })
+
   it('marks the current functional navigation domain from the active route', () => {
     renderControls('/cron', { asimov: true })
 

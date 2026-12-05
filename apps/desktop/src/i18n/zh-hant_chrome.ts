@@ -116,6 +116,7 @@ export const zhHantChrome = {
     noFilterMatches: '沒有工作階段符合這些篩選條件',
     projects: {
       showAllSessions: '顯示所有工作階段',
+      allProjects: '所有專案',
       sectionLabel: '專案',
       home: '主頁',
       autoDiscovered: '自動探索',

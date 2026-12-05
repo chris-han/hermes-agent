@@ -71,7 +71,7 @@ export function AsimovProjectSelector() {
         setSidebarOpen(true)
       }}
       options={[
-        { value: ALL_PROJECTS, label: copy.showAllSessions },
+        { value: ALL_PROJECTS, label: copy.allProjects },
         ...Array.from(scopes, ([value, label]) => ({ value, label })),
         { value: MANAGE, label: t.sidebar.showProjects },
         { value: CREATE, label: copy.newButton },

@@ -225,6 +225,7 @@ export const arChrome = {
     noFilterMatches: 'لا توجد جلسات تطابق عوامل التصفية هذه',
     projects: {
       showAllSessions: 'عرض جميع الجلسات',
+      allProjects: 'كل المشاريع',
       sectionLabel: 'المشاريع',
       home: 'الرئيسية',
       autoDiscovered: 'مكتشف تلقائيًا',

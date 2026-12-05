@@ -2,6 +2,7 @@
 import type { TranslationOverrides } from './define-locale'
 export const jaProjects: NonNullable<TranslationOverrides['sidebar']>['projects'] = {
   showAllSessions: 'すべてのセッションを表示',
+  allProjects: 'すべてのプロジェクト',
   sectionLabel: 'プロジェクト',
   home: 'ホーム',
   autoDiscovered: '自動検出',

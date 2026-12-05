@@ -2,6 +2,7 @@
 import type { TranslationOverrides } from './define-locale'
 export const deProjects: NonNullable<TranslationOverrides['sidebar']>['projects'] = {
   showAllSessions: 'Alle Sessions anzeigen',
+  allProjects: 'Alle Projekte',
   sectionLabel: 'Projekte',
   home: 'Start',
   autoDiscovered: 'Automatisch erkannt',
