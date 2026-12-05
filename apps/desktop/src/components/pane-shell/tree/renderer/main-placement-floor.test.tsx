@@ -115,6 +115,25 @@ describe('the main placement floor in the renderer', () => {
     expect(document.querySelector('[data-tree-group="grp-left-physical"]')?.closest('[data-asimov-side-track="true"]')).toBeTruthy()
     expect(document.querySelector('[data-tree-group="grp-right-physical"]')?.closest('[data-asimov-side-track="true"]')).toBeTruthy()
   })
+
+  it('fully collapses a minimized Asimov root-row sessions lane without unmounting it', () => {
+    const tree = split('row', [
+      group(['sessions'], { id: 'grp-minimized-sessions', minimized: true }),
+      group(['workspace'], { id: 'grp-main-minimized' })
+    ])
+
+    $layoutTree.set(tree)
+
+    render(
+      <AsimovIconContext.Provider value>
+        <TreeSplit node={tree} root rootRow />
+      </AsimovIconContext.Provider>
+    )
+
+    expect(zoneWrapper('grp-minimized-sessions')).toBeTruthy()
+    expect(zoneWrapper('grp-minimized-sessions')?.style.display).toBe('none')
+    expect(zoneWrapper('grp-main-minimized')?.style.display).not.toBe('none')
+  })
 })
 
 describe('vertical sash vs leading-pane scrollbar (#99867)', () => {

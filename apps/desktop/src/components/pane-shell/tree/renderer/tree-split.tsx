@@ -690,12 +690,13 @@ export function TreeSplit({
     const sideCollapsed = sideGone(i)
 
     const showRail = collapsedSessions ||
-      (asimov && !topEdge && rootRow && horizontal && !editMode && (sideCollapsed || narrow || minimized))
+      (asimov && !topEdge && rootRow && horizontal && !editMode && narrow)
 
     const ids = showRail ? allPaneIds(child) : []
     const rail = Boolean(paneFor('sessions')) && ids.includes('sessions') && !ids.includes('workspace')
 
-    const collapsed = !rail && (collapsedSessions || isCollapsed(child) || sideCollapsed)
+    const headerCollapsed = asimov && !topEdge && rootRow && horizontal && !editMode && !narrow && (sideCollapsed || minimized)
+    const collapsed = !rail && (collapsedSessions || isCollapsed(child) || sideCollapsed || headerCollapsed)
     const track = rail || minimized || collapsed ? null : fixedTrackSize(child, axis, trackCtx)
     const sizing = rail || minimized || collapsed ? null : sizingFor(child, track)
     // Narrow-collapse UNMOUNTS (the edge overlay owns the live instance) — but
