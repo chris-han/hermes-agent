@@ -8,16 +8,108 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+from collections import OrderedDict
+import atexit
 import hashlib
 import json
+import os
 from pathlib import Path
 import threading
 import time
 import uuid
 
 import psycopg
+from psycopg_pool import ConnectionPool
 from psycopg import sql
 from psycopg.rows import dict_row
+
+
+class _RejectedSessionDBPool(PermissionError):
+    pass
+
+
+class _SessionDBPoolRegistry:
+    """Small process-owned pool cache; keys never expose connection strings."""
+    max_pools = 4
+    max_connections_per_pool = 2
+
+    def __init__(self):
+        self._pid = os.getpid()
+        self._lock = threading.RLock()
+        self._pools = OrderedDict()
+
+    def _after_fork(self):
+        if self._pid != os.getpid():
+            # A forked worker must never inherit live libpq sockets.
+            inherited = list(self._pools.values())
+            self._lock = threading.RLock()
+            self._pools = OrderedDict()
+            self._pid = os.getpid()
+            for pool in inherited:
+                pool.close(timeout=0)
+
+    def _key(self, dsn, scope, profile):
+        return hashlib.sha256(repr((dsn, scope.identity, scope.storage_schema, profile)).encode()).hexdigest()
+
+    @contextmanager
+    def connection(self, dsn, scope, *, profile='native', row_factory=dict_row):
+        self._after_fork()
+        key = self._key(dsn, scope, profile)
+        with self._lock:
+            pool = self._pools.get(key)
+            if pool is None:
+                if len(self._pools) >= self.max_pools:
+                    evict = next((name for name, candidate in self._pools.items()
+                                  if candidate.get_stats().get('pool_available') == candidate.get_stats().get('pool_size')
+                                  and candidate.get_stats().get('requests_waiting', 0) == 0), None)
+                    if evict is None:
+                        raise TimeoutError('SessionDB connection pool capacity is busy')
+                    self._pools.pop(evict).close(timeout=0)
+                pool = ConnectionPool(conninfo=dsn, min_size=0, max_size=self.max_connections_per_pool,
+                                      max_waiting=4, timeout=3.0, max_idle=30.0, max_lifetime=3600.0,
+                                      open=False, kwargs={'row_factory': row_factory})
+                pool.open(wait=False)
+                self._pools[key] = pool
+            else:
+                self._pools.move_to_end(key)
+        try:
+            with pool.connection(timeout=3.0) as conn:
+                conn.row_factory = row_factory
+                row = conn.execute("""SELECT current_user, session_user, r.rolcanlogin
+                    FROM pg_catalog.pg_roles r WHERE r.rolname=current_user""").fetchone()
+                values = tuple(row.values()) if hasattr(row, 'values') else tuple(row)
+                if values != (conn.info.user, conn.info.user, True):
+                    raise _RejectedSessionDBPool('SessionDB effective login is no longer valid')
+                yield conn
+        except _RejectedSessionDBPool:
+            # Revoke cached sockets after authorization has been rejected.
+            with self._lock:
+                if self._pools.get(key) is pool:
+                    self._pools.pop(key, None)
+                    pool.close(timeout=0)
+            raise
+
+    def close(self):
+        self._after_fork()
+        with self._lock:
+            pools, self._pools = list(self._pools.values()), OrderedDict()
+        for pool in pools:
+            pool.close(timeout=3.0)
+
+    def stats(self):
+        self._after_fork()
+        with self._lock:
+            values = [pool.get_stats() for pool in self._pools.values()]
+        return {'pool_count': len(values), 'max_pool_count': self.max_pools,
+                'connection_count': sum(item.get('pool_size', 0) for item in values),
+                'max_connection_count': self.max_pools * self.max_connections_per_pool,
+                'pools': values}
+
+
+_SESSIONDB_POOL_REGISTRY = _SessionDBPoolRegistry()
+if hasattr(os, 'register_at_fork'):
+    os.register_at_fork(after_in_child=_SESSIONDB_POOL_REGISTRY._after_fork)
+atexit.register(_SESSIONDB_POOL_REGISTRY.close)
 
 
 @dataclass(frozen=True)
@@ -201,13 +293,17 @@ class PostgreSQLSessionDB(PostgreSQLMaintenanceMixin,PostgreSQLMutationsMixin,Po
     def table(self, name):
         return sql.Identifier(self._storage_schema, name)
 
+    def _pool_profile(self):
+        return 'native'
+
     @contextmanager
     def _transaction(self, *, read_only=False, patience_s=None):
         if self._closed:
             raise RuntimeError('Session store closed')
         if self.read_only and not read_only:
             raise PermissionError('Read-only session store')
-        with psycopg.connect(self._dsn, row_factory=dict_row) as conn:
+        with _SESSIONDB_POOL_REGISTRY.connection(
+                self._dsn, self.scope, profile=self._pool_profile(), row_factory=dict_row) as conn:
             conn.hermes_scope=self.scope
             conn.hermes_storage_schema=self._storage_schema
             conn.hermes_home=self.home
