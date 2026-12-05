@@ -13,6 +13,7 @@ import { ROUTES_AREA } from '../routes'
 
 import { TITLEBAR_CHROME_CHANGED_EVENT } from './titlebar'
 import { TitlebarControls, type TitlebarTool } from './titlebar-controls'
+import { LaneToggleIcon } from './titlebar-icon'
 
 const PLUGIN_TOOL: TitlebarTool = { icon: <span />, id: 'plugin-tool', label: 'plugin tool' }
 
@@ -258,5 +259,24 @@ describe('titlebar app-action cluster', () => {
     expect(within(left).getByLabelText('Layout editor')).toBeTruthy()
     expect(within(left).getByLabelText('HUD mode')).toBeTruthy()
     expect(within(right).queryByLabelText('Open settings')).toBeNull()
+  })
+})
+
+describe('LaneToggleIcon', () => {
+  it.each(['left', 'right'] as const)('renders a single vector with a %s-side fill that follows open state', side => {
+    const { container, rerender } = render(<LaneToggleIcon open side={side} />)
+    const glyph = container.querySelector('svg')
+    const fill = glyph?.querySelector('[data-asimov-lane-fill]')
+
+    expect(container.querySelectorAll('svg')).toHaveLength(1)
+    expect(glyph?.getAttribute('aria-hidden')).toBe('true')
+    expect(glyph?.getAttribute('data-asimov-lane-indicator')).toBe(side)
+    expect(fill?.getAttribute('data-asimov-lane-fill')).toBe(side)
+    expect(fill?.getAttribute('fill')).toBe('var(--theme-primary)')
+    expect(fill?.getAttribute('opacity')).toBe('1')
+
+    rerender(<LaneToggleIcon open={false} side={side} />)
+    expect(glyph?.getAttribute('data-open')).toBe('false')
+    expect(fill?.getAttribute('opacity')).toBe('0')
   })
 })
