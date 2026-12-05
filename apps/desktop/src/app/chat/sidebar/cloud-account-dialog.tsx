@@ -9,9 +9,10 @@ import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin } from '@/lib/semantier-wo
 
 import type { DesktopWorkspaceApi } from '../../../../electron/semantier-workspace-ipc'
 
-export function CloudAccountDialog({ api, onClose, linkProvider }: {
+export function CloudAccountDialog({ api, onClose, linkProvider, restoreFocus }: {
   api: DesktopWorkspaceApi
   onClose: () => void
+  restoreFocus?: () => void
   linkProvider?: 'weixin' | 'weixin_pc'
 }) {
   const { locale } = useI18n()
@@ -138,7 +139,10 @@ export function CloudAccountDialog({ api, onClose, linkProvider }: {
 
   return (
     <Dialog onOpenChange={open => {if (!open && !busy) {onClose()}}} open>
-      <DialogContent>
+      <DialogContent onCloseAutoFocus={restoreFocus ? event => {
+        event.preventDefault()
+        restoreFocus()
+      } : undefined}>
         <DialogHeader>
           <DialogTitle>{linkProvider ? (linkProvider === 'weixin_pc' ? (zh ? '连接个人微信' : 'Connect personal Weixin') : (zh ? '绑定微信登录' : 'Link Weixin sign-in')) : 'Sign in to Semantier Cloud'}</DialogTitle>
           <DialogDescription>{linkProvider ? (zh ? '请扫码并在手机上确认。' : 'Scan and confirm on your phone.') : 'Use Weixin or your Cloud password.'}</DialogDescription>

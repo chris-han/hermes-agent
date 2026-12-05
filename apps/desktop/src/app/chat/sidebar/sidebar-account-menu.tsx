@@ -44,6 +44,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
   const [busy, setBusy] = useState(false)
   const [failedImage, setFailedImage] = useState<string>()
   const [error, setError] = useState('')
+  const accountTrigger = useRef<HTMLButtonElement>(null)
   const revision = useRef(0)
   const mounted = useRef(false)
 
@@ -122,7 +123,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
 
   const scope = workspaceAccountScope(identity)
 
-  const accountDialog = dialog && api ? <CloudAccountDialog api={api} onClose={closeDialog} /> : null
+  const accountDialog = dialog && api ? <CloudAccountDialog api={api} onClose={closeDialog} restoreFocus={statusbar ? () => accountTrigger.current?.focus() : undefined} /> : null
 
   if (statusbar) {
     return (
@@ -132,6 +133,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
             <button
               aria-label={user ? `${zh ? '用户账户' : 'User account'}: ${name}` : zh ? '账号菜单' : 'Account menu'}
               className="inline-flex size-7 items-center justify-center rounded-full outline-none hover:bg-(--ui-quiet-hover-background) focus-visible:outline-(--ui-focus-ring)"
+              ref={accountTrigger}
               type="button"
             >
               {(photo && photo !== failedImage) || user?.name?.trim() ? (
