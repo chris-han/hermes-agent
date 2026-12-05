@@ -25,10 +25,10 @@ function NavigateProbe() {
   return null
 }
 
-function renderControls(pathname: string, props?: { asimov?: boolean; leftTools?: TitlebarTool[]; tools?: TitlebarTool[] }) {
+function renderControls(pathname: string, props?: { asimov?: boolean; leftTools?: TitlebarTool[]; tools?: TitlebarTool[] }, locale = 'en') {
   return render(
     <MemoryRouter initialEntries={[pathname]}>
-      <I18nProvider configClient={null} initialLocale="en">
+      <I18nProvider configClient={null} initialLocale={locale}>
         <AsimovIconContext.Provider value={props?.asimov ?? false}>
           <NavigateProbe />
           <TitlebarControls leftTools={props?.leftTools} onOpenSettings={() => {}} tools={props?.tools} />
@@ -99,6 +99,14 @@ describe('TitlebarControls fixed clusters', () => {
 
     expect(screen.getByRole('combobox', { name: 'Projects' }).textContent).toBe(
       'All projects',
+    )
+  })
+
+  it('localizes the project-scope selector for Chinese', () => {
+    renderControls('/', { asimov: true }, 'zh')
+
+    expect(screen.getByRole('combobox', { name: '项目' }).textContent).toBe(
+      '所有项目',
     )
   })
 
