@@ -19,14 +19,18 @@ import {
 } from '@/store/approval-mode'
 
 export function useApprovalModeStatusbarItem(profile: string, requestGateway: ApprovalModeRequester): StatusbarItem {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const copy = t.shell.approvalMode
   const modes = useStore($approvalModes)
   const mode = modes[profile.trim() || 'default'] ?? 'smart'
 
+  const offLabel = window.hermesDesktop?.semantierProduct
+    ? locale === 'zh' ? '全自动' : locale === 'zh-hant' ? '全自動' : locale === 'en' ? 'Full Auto' : copy.off
+    : copy.off
+
   const labels = useMemo<Record<ApprovalMode, string>>(
-    () => ({ manual: copy.manual, smart: copy.smart, off: copy.off }),
-    [copy.manual, copy.off, copy.smart]
+    () => ({ manual: copy.manual, smart: copy.smart, off: offLabel }),
+    [copy.manual, copy.smart, offLabel]
   )
 
   const descriptions = useMemo<Record<ApprovalMode, string>>(
