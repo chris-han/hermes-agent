@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { PanelRowMenu } from './panel'
+import { PanelEmpty, PanelRowMenu } from './panel'
 
 beforeAll(() => {
   Element.prototype.hasPointerCapture ??= () => false
@@ -28,5 +28,19 @@ describe('PanelRowMenu', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename' }))
 
     expect(onSelect).toHaveBeenCalledOnce()
+  })
+})
+
+describe('PanelEmpty', () => {
+  afterEach(() => {
+    cleanup()
+  })
+
+  it('keeps its description at the readable muted foreground contrast', () => {
+    render(<PanelEmpty description="No content is available yet." />)
+
+    const description = screen.getByText('No content is available yet.')
+
+    expect(description.classList.contains('text-muted-foreground')).toBe(true)
   })
 })
