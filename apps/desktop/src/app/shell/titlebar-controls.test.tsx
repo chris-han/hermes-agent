@@ -164,6 +164,12 @@ describe('TitlebarControls fixed clusters', () => {
     expect(nav?.parentElement?.classList.contains('flex')).toBe(true)
   })
 
+  it('keeps Settings in the footer instead of the global product navigation', () => {
+    renderControls('/', { asimov: true })
+
+    expect(screen.queryByRole('button', { name: 'Settings', exact: true })).toBeNull()
+  })
+
   it('hides the app clusters on an overlay', () => {
     renderControls('/settings')
 

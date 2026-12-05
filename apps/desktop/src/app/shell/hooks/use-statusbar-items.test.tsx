@@ -4,11 +4,14 @@ import { isValidElement, type ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { SIDEBAR_NAV_AREA } from '@/app/routes'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
+import { registry } from '@/contrib/registry'
 import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import type * as DesktopFs from '@/lib/desktop-fs'
+import { AsimovIconContext } from '@/lib/icons'
 import { $freeTierStatus } from '@/store/free-tier'
 import { INTERFACE_MODES, setInterfaceMode } from '@/store/interface-mode'
 import { markOnboardingDecided, setOnboardingSurfaceActive } from '@/store/onboarding-presence'
@@ -83,7 +86,7 @@ function focusPane(storedId: null | string): void {
 
 const wrapper = ({ children }: { children: ReactNode }) => <MemoryRouter>{children}</MemoryRouter>
 
-function renderStatusbarItems(changeSessionCwd: (cwd: string, sessionId?: string) => Promise<void> = async () => {}) {
+function renderStatusbarItems(changeSessionCwd: (cwd: string, sessionId?: string) => Promise<void> = async () => {}, asimov = false) {
   const { result } = renderHook(
     () =>
       useStatusbarItems({
@@ -102,7 +105,13 @@ function renderStatusbarItems(changeSessionCwd: (cwd: string, sessionId?: string
         statusSnapshot: null,
         toggleCommandCenter: () => {}
       }),
-    { wrapper }
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <MemoryRouter>
+          <AsimovIconContext.Provider value={asimov}>{children}</AsimovIconContext.Provider>
+        </MemoryRouter>
+      )
+    }
   )
 
   return result.current
@@ -137,6 +146,7 @@ describe('statusbar update channel vocabulary', () => {
     { semantierProduct: false, appVersion: 'git.3a5a3c8.dirty' }
   ])('shows the client version without a decorative hash icon ($appVersion)', ({ semantierProduct, appVersion }) => {
     vi.stubGlobal('hermesDesktop', { semantierProduct })
+
     try {
       $desktopVersion.set({
         appVersion,
@@ -202,6 +212,30 @@ describe('statusbar update channel vocabulary', () => {
     expect(version?.title).toContain(en.settings.about.channel.rollbackBody('v0.21.7'))
     expect(version?.title).not.toContain(en.shell.statusbar.update)
   })
+})
+
+it('keeps supported Settings destinations in the footer Configuration Center menu', () => {
+  vi.stubGlobal('hermesDesktop', { semantierProduct: true })
+
+  const dispose = registry.register({
+    area: SIDEBAR_NAV_AREA,
+    data: { codicon: 'person', label: 'Profiles', path: '/profiles' },
+    id: 'test-settings-profiles'
+  })
+
+  try {
+    const settings = renderStatusbarItems(undefined, true).leftStatusbarItems.find(item => item.id === 'settings')
+
+    expect(settings?.variant).toBe('menu')
+    expect(settings?.menuItems?.map(item => [item.id, item.to])).toEqual([
+      ['configuration-center', '/settings'],
+      ['messaging', '/messaging'],
+      ['test-settings-profiles', '/profiles']
+    ])
+  } finally {
+    dispose()
+    vi.unstubAllGlobals()
+  }
 })
 
 describe('statusbar workspace menu — "Open containing folder"', () => {

@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router'
 
 import { ConnectionSwitcher } from '@/app/chat/sidebar/connection-switcher'
 import { ProfileSwitcher } from '@/app/chat/sidebar/profile-dropdown-switcher'
+import { useSidebarNavigation } from '@/app/chat/sidebar/use-sidebar-navigation'
 import type { CommandCenterSection } from '@/app/command-center'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { useApprovalModeStatusbarItem } from '@/app/shell/approval-mode-menu'
@@ -21,7 +22,6 @@ import { useI18n } from '@/i18n'
 import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
 import { displayPath, pathLeaf } from '@/lib/display-path'
 import { statusBarGatewayHealth } from '@/lib/gateway-health-pill'
-import { triggerHaptic } from '@/lib/haptics'
 import {
   Activity,
   AlertCircle,
@@ -48,6 +48,7 @@ import { copyFilePath, revealFile, shouldOfferLocalReveal } from '@/store/file-a
 import { $freeTierSignInOpen, $freeTierStatus, FREE_TIER_MODEL } from '@/store/free-tier'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 import { requestGatewayForProfile } from '@/store/gateway'
+import { $interfaceMode } from '@/store/interface-mode'
 import { revealFileInTree } from '@/store/layout'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $profileRailVisible } from '@/store/profile-rail-prefs'
@@ -81,7 +82,7 @@ import {
 } from '@/store/updates'
 import type { StatusResponse, UsageStats } from '@/types/hermes'
 
-import { CRON_ROUTE, SETTINGS_ROUTE, WEBHOOKS_ROUTE } from '../../routes'
+import { CRON_ROUTE, MESSAGING_ROUTE, PROFILES_ROUTE, routePathname, SETTINGS_ROUTE, WEBHOOKS_ROUTE } from '../../routes'
 import type { StatusbarItem } from '../statusbar-controls'
 
 const EMPTY_USAGE: UsageStats = { calls: 0, input: 0, output: 0, total: 0 }
@@ -143,10 +144,23 @@ export function useStatusbarItems({
 }: StatusbarItemsOptions) {
   const { locale, t } = useI18n()
   const navigate = useNavigate()
+  const interfaceMode = useStore($interfaceMode)
+  const sidebarNavigation = useSidebarNavigation(interfaceMode)
 
   const settingsLabel = window.hermesDesktop?.semantierProduct
     ? semantierWorkspaceCopy(locale).configurationCenter
     : t.titlebar.openSettings
+
+  const settingsMenuItems = useMemo(() => [
+    { id: 'configuration-center', label: settingsLabel, to: SETTINGS_ROUTE },
+    ...sidebarNavigation.flatMap(item => {
+      if (!item.route || ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(routePathname(item.route))) {
+        return []
+      }
+
+      return [{ id: item.id, label: t.sidebar.nav[item.id] ?? item.label, to: item.route }]
+    })
+  ], [settingsLabel, sidebarNavigation, t])
 
   const copy = t.shell.statusbar
   const freeTierCopy = t.freeTier
@@ -495,13 +509,10 @@ export function useStatusbarItems({
         icon: <TitlebarIcon name="settings-gear" />,
         id: 'settings',
         lockedVisible: true,
-        onSelect: () => {
-          triggerHaptic('open')
-          navigate(SETTINGS_ROUTE)
-        },
+        menuItems: settingsMenuItems,
         title: settingsLabel,
         toggleLabel: settingsLabel,
-        variant: 'action'
+        variant: 'menu'
       } : {
         className: `w-7 justify-center px-0${commandCenterOpen ? ' bg-accent/55 text-foreground' : ''}`,
         icon: <Command className="size-3.5" />,
@@ -689,6 +700,7 @@ export function useStatusbarItems({
       offerLocalReveal,
       freeTier?.model,
       freeTierSignInOpen,
+      settingsMenuItems,
       asimov,
       gatewayMenuContent,
       gatewayClassName,

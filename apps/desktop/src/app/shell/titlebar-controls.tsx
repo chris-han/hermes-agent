@@ -508,7 +508,6 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const pathOf = (item: (typeof destinations)[number]) => routePathname(item.value)
   const workPaths = new Set([CRON_ROUTE, ARTIFACTS_ROUTE, '/kanban'])
   const capabilityPaths = new Set([CAPABILITIES_ROUTE, WEBHOOKS_ROUTE])
-  const settingsPaths = new Set([MESSAGING_ROUTE, PROFILES_ROUTE])
 
   const capabilityDestinations = semantierProduct
     ? [
@@ -537,8 +536,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const groups = [
     { label: navigationCopy.navigationWork, accepts: (item: (typeof destinations)[number]) => workPaths.has(pathOf(item)) },
     { label: navigationCopy.navigationCapabilities, items: capabilityDestinations },
-    { label: navigationCopy.navigationSettings, accepts: (item: (typeof destinations)[number]) => settingsPaths.has(pathOf(item)) },
-    { label: navigationCopy.navigationMore, accepts: (item: (typeof destinations)[number]) => !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && !settingsPaths.has(pathOf(item)) }
+    { label: navigationCopy.navigationMore, accepts: (item: (typeof destinations)[number]) => !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(pathOf(item)) }
   ].map(group => ({ label: group.label, items: 'items' in group ? group.items : destinations.filter(group.accepts) })).filter(group => group.items.length)
 
   const navigateTo = (next: string) => {
