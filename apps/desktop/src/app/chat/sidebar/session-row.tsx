@@ -372,7 +372,9 @@ function SidebarSessionRowImpl({
       <SidebarRowShell
         actions={card ? undefined : actionsNode}
         className={cn(
-          'group row-hover relative',
+          // Session selection is communicated by title weight and the native
+          // status cue; generic hover chrome makes every row look selected.
+          'group row-hover relative session-row',
           card && SIDEBAR_ROW_CARD_MIN_H,
           // Density-aware minimum heights for the inline (non-card) row: the
           // metadata / preview lines below need the extra rows (#68119).
@@ -431,7 +433,9 @@ function SidebarSessionRowImpl({
         style={style}
         {...rest}
       >
-        {showsRunningArc(dotState) && <span aria-hidden="true" className="arc-border arc-row" />}
+        {showsRunningArc(dotState) && (
+          <span aria-hidden="true" className="arc-border arc-row session-row-status-arc" />
+        )}
         {/* #38072 finding 3: the row's body is a DIV, not a button — the
             reorder grabber (dnd-kit role="button" + tabIndex, kept for
             keyboard reorder, #83617) and the ⋯ trigger must be SIBLINGS of

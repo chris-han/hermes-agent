@@ -1155,6 +1155,59 @@ body:has([data-collapsed-sessions-rail]) [data-titlebar-cluster='left'] [data-to
   }
 }
 
+/* Asimov session rows use semantic text and live-state cues, not a generic
+   inventory highlight. Keep upstream row hover behavior on other themes. */
+:root[data-hermes-design='asimov'] .session-row.row-hover:hover {
+  background-color: transparent;
+  box-shadow: none;
+}
+
+:root[data-hermes-design='asimov'] .session-row .session-row-status-arc {
+  display: none;
+}
+
+:root[data-hermes-design='asimov']
+  .session-row
+  [data-session-status-dot][data-state='idle']
+  .session-status-dot-indicator {
+  visibility: hidden;
+}
+
+/* Keep the native Sessions/Wingman pane strip as the only tab header. */
+[data-asimov-sessions-rail='true'] .semantier-sidebar-sessions-body {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+[data-asimov-sessions-rail='true'] .semantier-session-search-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+[data-asimov-sessions-rail='true'] .semantier-session-create {
+  display: inline-flex;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: var(--theme-primary);
+  color: var(--dt-primary-foreground, #111);
+}
+
+[data-asimov-sessions-rail='true'] .semantier-session-create:focus-visible {
+  outline: 2px solid var(--ui-focus-ring, var(--ring));
+  outline-offset: 2px;
+}
+
 /* Pure-CSS edge fade for a scroller (FadeScroll). From each edge inward the
    mask is `pad` of fully hidden content, then `size` of gradient up to fully
    visible. The pad is for the scroller's own padding, so the gradient starts
@@ -4544,6 +4597,7 @@ html[data-hud-window] [data-slot='popover-content'] {
 }
 
 :root[data-hermes-design='asimov'] [data-sessions-rail-tabs='true'] {
+  --asimov-line-tab-indicator-size: var(--asimov-tab-indicator-size, 3px);
   height: 36px;
   border-bottom: 1px solid var(--ui-stroke-secondary);
   background: var(--ui-control-active-background);
@@ -4552,7 +4606,7 @@ html[data-hud-window] [data-slot='popover-content'] {
 :root[data-hermes-design='asimov'] [data-sessions-rail-tabs='true'] [data-slot='pane-tab'] {
   min-width: max-content;
   flex: 1 1 0;
-  font-size: 14px;
+  font-size: 12px;
 }
 
 :root[data-hermes-design='asimov'] [data-sessions-rail-tabs='true'] [data-slot='pane-tab'] .pane-tab-content {
@@ -4560,7 +4614,7 @@ html[data-hud-window] [data-slot='popover-content'] {
 }
 
 :root[data-hermes-design='asimov'] [data-sessions-rail-tabs='true'] [data-slot='pane-tab'] .pane-tab-content > span > span {
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: normal;
   text-transform: none;
 }

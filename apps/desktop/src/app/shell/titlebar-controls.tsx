@@ -57,7 +57,8 @@ import {
 } from './titlebar'
 import { LaneToggleIcon, TitlebarIcon } from './titlebar-icon'
 
-const activeFunctionalTabClass = 'relative after:pointer-events-none after:absolute after:inset-x-2 after:bottom-0 after:h-[2px] after:bg-[var(--theme-primary)]'
+const activeFunctionalTabClass =
+  'relative after:pointer-events-none after:absolute after:inset-x-2 after:bottom-0 after:h-[var(--asimov-line-tab-indicator-size,2px)] after:bg-[var(--theme-primary)]'
 
 export interface TitlebarTool extends Tiered {
   id: string

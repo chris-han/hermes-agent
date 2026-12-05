@@ -363,6 +363,8 @@ export function ChatSidebar({
   const interfaceMode = useStore($interfaceMode)
   const showsAdvancedChrome = useStore($showsAdvancedChrome)
   const asimov = useContext(AsimovIconContext)
+  const semantierProduct = Boolean(window.hermesDesktop?.semantierProduct)
+  const showSemantierSidebarTabs = asimov && semantierProduct
   const navItems = useSidebarNavigation(interfaceMode)
 
   const panesFlipped = useStore($panesFlipped)
@@ -1475,7 +1477,7 @@ export function ChatSidebar({
     showSessionSections || asimov ? (
       <SearchField
         aria-label={s.searchAria}
-        containerClassName={asimov ? 'h-8 flex-1' : undefined}
+        containerClassName={asimov ? (showSemantierSidebarTabs ? 'h-6 flex-1' : 'h-8 flex-1') : undefined}
         inputClassName={asimov ? 'h-full text-sm' : undefined}
         inputRef={searchInputRef}
         onChange={setSearchQuery}
@@ -1485,6 +1487,19 @@ export function ChatSidebar({
     ) : null
 
   const hasNewSessionAction = navItems.some(item => item.id === 'new-session')
+  const newSessionItem = navItems.find(item => item.id === 'new-session')
+
+  const navigateSidebarItem = (item: SidebarNavItem) => {
+    if (item.id === 'new-session') {
+      $newChatProfile.set(null)
+    }
+
+    if (item.keybindActionId) {
+      recordAction(item.keybindActionId, 'click')
+    }
+
+    onNavigate(item)
+  }
 
   return (
     <Sidebar
@@ -1500,20 +1515,47 @@ export function ChatSidebar({
         'opacity-100'
       )}
       collapsible="none"
+      data-asimov-sessions-rail={showSemantierSidebarTabs ? 'true' : undefined}
       data-tip-region=""
       data-tour="sessions-sidebar"
     >
       <SidebarContent className={cn('gap-0 overflow-hidden bg-transparent px-2.5', asimov && 'px-2')}>
-        <SidebarGroup className={cn('shrink-0 p-0 pb-2 pt-[calc(var(--titlebar-height)+0.375rem)]', asimov && 'pt-2')}>
+        <div
+          className={showSemantierSidebarTabs ? 'semantier-sidebar-sessions-body' : 'contents'}
+        >
+        <SidebarGroup className={cn('shrink-0 p-0 pb-2 pt-[calc(var(--titlebar-height)+0.375rem)]', asimov && (showSemantierSidebarTabs ? 'pt-0' : 'pt-2'))}>
           <SidebarGroupContent>
             {!asimov && (
               <div className="px-2 pb-2" data-sidebar-organization-brand="">
                 <OrganizationBrand compact />
               </div>
             )}
+            {showSemantierSidebarTabs && sessionSearch && (
+              <div className="semantier-session-search-row">
+                {sessionSearch}
+                {newSessionItem && (
+                  <Tip
+                    label={newSessionItem.keybindActionId ? (
+                      <TipKeybindLabel actionId={newSessionItem.keybindActionId} text={s.nav['new-session']} />
+                    ) : s.nav['new-session']}
+                  >
+                    <button
+                      aria-label={s.nav['new-session']}
+                      className="semantier-session-create"
+                      onClick={() => {
+                        navigateSidebarItem(newSessionItem)
+                      }}
+                      type="button"
+                    >
+                      <Codicon name="add" size="0.75rem" />
+                    </button>
+                  </Tip>
+                )}
+              </div>
+            )}
             <SidebarMenu className="gap-px">
-              {asimov && !hasNewSessionAction && sessionSearch && <SidebarMenuItem>{sessionSearch}</SidebarMenuItem>}
-              {navItems.filter(item => !asimov || !item.route).map(item => {
+              {asimov && !showSemantierSidebarTabs && !hasNewSessionAction && sessionSearch && <SidebarMenuItem>{sessionSearch}</SidebarMenuItem>}
+              {navItems.filter(item => (!asimov || !item.route) && (!showSemantierSidebarTabs || item.id !== 'new-session')).map(item => {
                 const isInteractive = Boolean(item.action) || Boolean(item.route)
 
                 const active =
@@ -1549,19 +1591,7 @@ export function ChatSidebar({
                     // word; the row is what it's actually about.
                     data-tip-region=""
                     onClick={() => {
-                      // A plain new session lands in whatever profile the live
-                      // gateway is on (= the active switcher context). null →
-                      // no swap. The switcher header is the single place to
-                      // change which profile that is.
-                      if (isNewSession) {
-                        $newChatProfile.set(null)
-                      }
-
-                      if (item.keybindActionId) {
-                        recordAction(item.keybindActionId, 'click')
-                      }
-
-                      onNavigate(item)
+                      navigateSidebarItem(item)
                     }}
                     onPointerDown={event => {
                       // The "New session" row is a drag source too: drag it onto
@@ -2004,6 +2034,7 @@ export function ChatSidebar({
             <ProfileRail />
           </div>
         )}
+        </div>
       </SidebarContent>
       <ProjectDialog />
       {/* One mount for the whole app. The header of WorktreeDialog tells why. */}

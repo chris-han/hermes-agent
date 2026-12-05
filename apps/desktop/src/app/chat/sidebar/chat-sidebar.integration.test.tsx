@@ -7,6 +7,7 @@ import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { registry } from '@/contrib/registry'
+import { AsimovIconContext } from '@/lib/icons'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $sidebarMessagingOpenIds, setSidebarAgentsGrouped, setSidebarGrouping } from '@/store/layout'
 import { $activeGatewayProfile, $profiles, setShowAllProfiles } from '@/store/profile'
@@ -27,6 +28,7 @@ import { SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { type AppView, ROUTES_AREA, SIDEBAR_NAV_AREA } from '../../routes'
+import type { SidebarNavItem } from '../../types'
 
 import { $gatewayGroupCollapsed } from './gateway-group-preferences'
 
@@ -41,24 +43,32 @@ const sessionRows = [
   makeSessionInfo({ id: 'tile-two', last_active: 2, profile: 'default', started_at: 1, title: 'Tile two' })
 ]
 
-const renderSidebar = (pathname: string, currentView: AppView, onRetrySessions: () => Promise<void> = noopAsync) =>
+const renderSidebar = (
+  pathname: string,
+  currentView: AppView,
+  onRetrySessions: () => Promise<void> = noopAsync,
+  asimov = false,
+  onNavigate: (item: SidebarNavItem) => void = noop
+) =>
   render(
     <MemoryRouter initialEntries={[pathname]}>
       <SidebarProvider>
-        <ChatSidebar
-          currentView={currentView}
-          onArchiveSession={noop}
-          onBranchSession={noop}
-          onDeleteSession={noop}
-          onLoadMoreSessions={noop}
-          onManageCronJob={noop}
-          onNavigate={noop}
-          onNewSessionInWorkspace={noop}
-          onNewSessionSplit={noop}
-          onResumeSession={noop}
-          onRetrySessions={onRetrySessions}
-          onTriggerCronJob={noopAsync}
-        />
+        <AsimovIconContext.Provider value={asimov}>
+          <ChatSidebar
+            currentView={currentView}
+            onArchiveSession={noop}
+            onBranchSession={noop}
+            onDeleteSession={noop}
+            onLoadMoreSessions={noop}
+            onManageCronJob={noop}
+            onNavigate={onNavigate}
+            onNewSessionInWorkspace={noop}
+            onNewSessionSplit={noop}
+            onResumeSession={noop}
+            onRetrySessions={onRetrySessions}
+            onTriggerCronJob={noopAsync}
+          />
+        </AsimovIconContext.Provider>
       </SidebarProvider>
     </MemoryRouter>
   )
@@ -89,6 +99,7 @@ describe('ChatSidebar navigation activity', () => {
   let disposeContributions: () => void
 
   beforeEach(() => {
+    Reflect.deleteProperty(window, 'hermesDesktop')
     disposeContributions = registry.registerMany([
       { area: ROUTES_AREA, id: 'kanban-page', data: { path: '/kanban' }, render: () => null },
       { area: ROUTES_AREA, id: 'reports-page', data: { path: '/reports' }, render: () => null },
@@ -110,12 +121,30 @@ describe('ChatSidebar navigation activity', () => {
 
   afterEach(() => {
     cleanup()
+    Reflect.deleteProperty(window, 'hermesDesktop')
     disposeContributions()
     $selectedStoredSessionId.set(null)
     $sessions.set([])
     $removedSessionIds.set(new Set())
     $layoutTree.set(null)
     noteActiveTreeGroup(null)
+  })
+
+  it('places the single Semantier new-session action beside search', () => {
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { semantierProduct: true }
+    })
+    const onNavigate = vi.fn()
+    renderSidebar('/', 'chat', noopAsync, true, onNavigate)
+
+    const search = screen.getByRole('textbox', { name: 'Search sessions' })
+    const create = screen.getByRole('button', { name: 'New session' })
+    expect(screen.getAllByRole('button', { name: 'New session' })).toHaveLength(1)
+    expect(search.compareDocumentPosition(create) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    fireEvent.click(create)
+    expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ id: 'new-session' }))
   })
 
   it('keeps navigation and session activity coherent with the focused pane', () => {

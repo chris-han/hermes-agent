@@ -140,7 +140,7 @@ export function SessionStatusDot({ storedSessionId, session, branchStem, classNa
   const variant = DOT_VARIANTS[dotState]
 
   return (
-    <span className={cn('flex items-center gap-0.5', className)}>
+    <span className={cn('flex items-center gap-0.5', className)} data-session-status-dot data-state={dotState}>
       {branchStem ? (
         <span aria-hidden className="shrink-0 font-mono text-[0.625rem] leading-none text-(--ui-text-quaternary)">
           {branchStem}
@@ -150,11 +150,15 @@ export function SessionStatusDot({ storedSessionId, session, branchStem, classNa
         // Rendered even with no color to paint: an empty dot of the same size
         // keeps every row's title on one left edge, so a session finishing
         // can't shift the list under the pointer.
-        <span aria-hidden="true" className={variant.className} style={color ? { backgroundColor: color } : undefined} />
+        <span
+          aria-hidden="true"
+          className={cn(variant.className, 'session-status-dot-indicator')}
+          style={color ? { backgroundColor: color } : undefined}
+        />
       ) : (
         <span
           aria-label={variant.ariaLabel?.(r)}
-          className={variant.className}
+          className={cn(variant.className, 'session-status-dot-indicator')}
           role={variant.role}
           title={variant.title?.(r)}
         />
