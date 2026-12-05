@@ -5,7 +5,6 @@ export type ApprovalModeRequester = (method: string, params?: Record<string, unk
 
 const APPROVAL_MODES = new Set<ApprovalMode>(['manual', 'smart', 'off'])
 const revisions = new Map<string, number>()
-const confirmedModes = new Map<string, ApprovalMode>()
 
 export const $approvalModes = atom<Record<string, ApprovalMode>>({})
 
@@ -37,7 +36,8 @@ function normalizeApprovalMode(value: unknown): ApprovalMode {
     .trim()
     .toLowerCase() as ApprovalMode
 
-  return APPROVAL_MODES.has(normalized) ? normalized : 'manual'
+  if (!APPROVAL_MODES.has(normalized)) throw new Error('Gateway did not confirm an approval mode')
+  return normalized
 }
 
 export function approvalModeForProfile(profile: string): ApprovalMode {
@@ -53,7 +53,6 @@ export function reconcileApprovalModeForProfile(profile: string, value: unknown)
   const key = profileKey(profile)
   const mode = normalizeApprovalMode(value)
   nextRevision(key)
-  confirmedModes.set(key, mode)
   cacheApprovalMode(key, mode)
 
   return mode
@@ -73,7 +72,6 @@ export async function syncApprovalModeForProfile(
   const mode = normalizeApprovalMode(result?.value)
 
   if (revisions.get(key) === revision) {
-    confirmedModes.set(key, mode)
     cacheApprovalMode(key, mode)
   }
 
@@ -87,7 +85,6 @@ export async function setApprovalModeForProfile(
 ): Promise<ApprovalMode> {
   const key = profileKey(profile)
   const revision = nextRevision(key)
-  cacheApprovalMode(key, mode)
 
   try {
     const result = (await requestGateway(
@@ -98,14 +95,13 @@ export async function setApprovalModeForProfile(
     const authoritative = normalizeApprovalMode(result?.value)
 
     if (revisions.get(key) === revision) {
-      confirmedModes.set(key, authoritative)
       cacheApprovalMode(key, authoritative)
     }
 
     return authoritative
   } catch (error) {
     if (revisions.get(key) === revision) {
-      cacheApprovalMode(key, confirmedModes.get(key) ?? 'smart')
+      await syncApprovalModeForProfile(requestGateway, profile).catch(() => undefined)
     }
 
     throw error

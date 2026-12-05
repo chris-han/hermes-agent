@@ -39,7 +39,8 @@ describe('approval mode statusbar item', () => {
     const requestGateway = vi.fn(async (_method, params) => ({ value: params?.value ?? 'smart' }))
     render(<Harness profile="work" requestGateway={requestGateway} />)
 
-    fireEvent.pointerDown(screen.getByRole('button', { name: /smart/i }), { button: 0 })
+    expect(screen.getByRole('button', { name: /checking approval mode/i }).hasAttribute('disabled')).toBe(true)
+    fireEvent.pointerDown(await screen.findByRole('button', { name: /smart/i }), { button: 0 })
     fireEvent.click(await screen.findByRole('menuitemradio', { name: /manual/i }))
 
     await waitFor(() => {

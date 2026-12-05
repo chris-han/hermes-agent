@@ -62,7 +62,7 @@ describe('profile-scoped approval mode cache', () => {
     expect(approvalModeForProfile('default')).toBe('smart')
   })
 
-  it('rolls consecutive failed writes back to the last authoritative value', async () => {
+  it('keeps the confirmed mode through failed writes and reconciles after the current failure', async () => {
     await syncApprovalModeForProfile(
       vi.fn(async () => ({ value: 'smart' })),
       'default'
@@ -74,18 +74,20 @@ describe('profile-scoped approval mode cache', () => {
       .fn()
       .mockImplementationOnce(() => first.promise)
       .mockImplementationOnce(() => second.promise)
+      .mockResolvedValueOnce({ value: 'manual' })
 
     const staleWrite = setApprovalModeForProfile(request, 'default', 'manual')
     const currentWrite = setApprovalModeForProfile(request, 'default', 'off')
-    expect(approvalModeForProfile('default')).toBe('off')
+    expect(approvalModeForProfile('default')).toBe('smart')
 
     first.reject(new Error('old failure'))
     await expect(staleWrite).rejects.toThrow('old failure')
-    expect(approvalModeForProfile('default')).toBe('off')
+    expect(approvalModeForProfile('default')).toBe('smart')
 
     second.reject(new Error('current failure'))
     await expect(currentWrite).rejects.toThrow('current failure')
-    expect(approvalModeForProfile('default')).toBe('smart')
+    expect(request).toHaveBeenLastCalledWith('config.get', { key: 'approvals.mode', profile: 'default' })
+    expect(approvalModeForProfile('default')).toBe('manual')
   })
 
   it('lets a backend event supersede an optimistic write and its later failure', async () => {

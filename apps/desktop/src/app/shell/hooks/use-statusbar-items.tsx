@@ -404,7 +404,7 @@ export function useStatusbarItems({
     [activeGatewayProfile]
   )
 
-  const approvalModeItem = useApprovalModeStatusbarItem(activeGatewayProfile, requestApprovalModeGateway)
+  const approvalModeItem = useApprovalModeStatusbarItem(activeGatewayProfile, requestApprovalModeGateway, gatewayState === 'open', connection?.connectionId)
 
   const gatewayMenuContent = useMemo(
     () => (close: () => void) => (

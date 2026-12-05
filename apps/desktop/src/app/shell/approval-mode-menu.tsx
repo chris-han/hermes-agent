@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import type { StatusbarItem } from '@/app/shell/statusbar-controls'
 import {
@@ -18,11 +18,16 @@ import {
   syncApprovalModeForProfile
 } from '@/store/approval-mode'
 
-export function useApprovalModeStatusbarItem(profile: string, requestGateway: ApprovalModeRequester): StatusbarItem {
+export function useApprovalModeStatusbarItem(profile: string, requestGateway: ApprovalModeRequester, connected = true, connectionId?: string): StatusbarItem {
   const { locale, t } = useI18n()
   const copy = t.shell.approvalMode
   const modes = useStore($approvalModes)
-  const mode = modes[profile.trim() || 'default'] ?? 'smart'
+  const [checked, setChecked] = useState<{ request: ApprovalModeRequester; profile: string; connectionId?: string; ok: boolean }>()
+  const [saving, setSaving] = useState(false)
+  const currentRead = connected && checked?.request === requestGateway && checked.profile === profile && checked.connectionId === connectionId
+  const mode = currentRead && checked.ok ? modes[profile.trim() || 'default'] : undefined
+  const pendingLabel = locale === 'zh' ? '读取审批模式…' : 'Checking approval mode…'
+  const unavailableLabel = locale === 'zh' ? '审批模式不可用' : 'Approval mode unavailable'
 
   const offLabel = window.hermesDesktop?.semantierProduct
     ? locale === 'zh' ? '全自动' : locale === 'zh-hant' ? '全自動' : locale === 'en' ? 'Full Auto' : copy.off
@@ -43,14 +48,22 @@ export function useApprovalModeStatusbarItem(profile: string, requestGateway: Ap
   )
 
   useEffect(() => {
-    void syncApprovalModeForProfile(requestGateway, profile).catch(() => undefined)
-  }, [profile, requestGateway])
+    setChecked(undefined)
+    if (!connected) return
+    let active = true
+    void syncApprovalModeForProfile(requestGateway, profile).then(
+      () => { if (active) setChecked({ request: requestGateway, profile, connectionId, ok: true }) },
+      () => { if (active) setChecked({ request: requestGateway, profile, connectionId, ok: false }) }
+    )
+    return () => { active = false }
+  }, [connected, connectionId, profile, requestGateway])
 
   return {
     className: mode === 'off' ? 'bg-(--chrome-action-hover) text-foreground' : undefined,
     icon: mode === 'off' ? <ZapFilled className="size-3.5" /> : <Zap className="size-3.5 opacity-70" />,
     id: 'approval-mode',
-    label: labels[mode],
+    label: mode ? labels[mode] : currentRead ? unavailableLabel : pendingLabel,
+    disabled: !mode || saving,
     menuAlign: 'end',
     menuClassName: 'w-72 p-1',
     menuContent: (
@@ -59,7 +72,11 @@ export function useApprovalModeStatusbarItem(profile: string, requestGateway: Ap
         <DropdownMenuSeparator />
         <DropdownMenuRadioGroup
           onValueChange={value => {
-            void setApprovalModeForProfile(requestGateway, profile, value as ApprovalMode).catch(() => undefined)
+            if (!mode || saving) return
+            setSaving(true)
+            void setApprovalModeForProfile(requestGateway, profile, value as ApprovalMode)
+              .catch(() => undefined)
+              .finally(() => setSaving(false))
           }}
           value={mode}
         >
@@ -74,7 +91,7 @@ export function useApprovalModeStatusbarItem(profile: string, requestGateway: Ap
         </DropdownMenuRadioGroup>
       </>
     ),
-    title: copy.ariaLabel(labels[mode]),
+    title: mode ? copy.ariaLabel(labels[mode]) : currentRead ? unavailableLabel : pendingLabel,
     variant: 'menu'
   }
 }
