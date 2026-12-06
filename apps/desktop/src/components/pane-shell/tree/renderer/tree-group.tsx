@@ -41,7 +41,7 @@ import { AsimovIconContext, MessageCircle } from '@/lib/icons'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { isWindowsPlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
-import { $leftSideOpen, setSidebarOpen, sidebarSide, toggleLeftSide } from '@/store/layout'
+import { $leftSideOpen, setSidebarOpen, sidebarSide, toggleAsimovRightLane, toggleLeftSide } from '@/store/layout'
 import { newBrowserTab } from '@/store/preview'
 import { closeAllOpenSessionTiles, setZoneParkedTiles } from '@/store/session-states'
 import { effectiveTabStripMode } from '@/store/tabstrip-prefs'
@@ -461,6 +461,8 @@ export function TreeGroup({
   const asimovSessionsHeader = asimov && !topEdge && sidebarGroup && node.panes.includes('sessions') &&
     (collapsedSessions || (!node.minimized && shown.includes('sessions')))
 
+  const asimovRailHeader = !topEdge && !collapsedSessions && (asimovSessionsHeader || asimovWorkStrip)
+
   const headerVisible =
     collapsedSessions || (!isEmpty && !verticalCollapse && (Boolean(node.minimized) || (!loneChat && stripVisible) || asimovWorkStrip || asimovSessionsHeader || Boolean(pageHeader)))
 
@@ -694,6 +696,7 @@ export function TreeGroup({
               <PaneTabStrip
                 className={cn('flex-1', tabsBelowControls && 'absolute inset-x-0 bottom-0')}
                 // data-zone-tabstrip: a drop over here STACKS (drag-session reads it).
+                data-asimov-rail-header={asimovRailHeader || undefined}
                 data-sessions-rail-tabs={asimovSessionsHeader && !collapsedSessions || undefined}
                 data-zone-tabstrip={node.id}
                 leading={asimovWorkStrip ? <AsimovWorkMenu panes={shown} /> : undefined}
@@ -738,6 +741,27 @@ export function TreeGroup({
                       </button>
                     )}
                     {asimovWorkStrip && addTab}
+                    {asimovRailHeader && (
+                      <Tip label={asimovSessionsHeader ? t.titlebar.hideSidebar : t.titlebar.hideRightSidebar}>
+                        <button
+                          aria-label={asimovSessionsHeader ? t.titlebar.hideSidebar : t.titlebar.hideRightSidebar}
+                          className="grid size-7 shrink-0 place-items-center self-center rounded text-(--ui-text-secondary) hover:bg-(--ui-control-hover-background) hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [-webkit-app-region:no-drag]"
+                          onClick={() => {
+                            if (asimovSessionsHeader) {
+                              setSidebarOpen(false)
+                            } else if (railSide === 'left') {
+                              toggleLeftSide()
+                            } else {
+                              toggleAsimovRightLane()
+                            }
+                          }}
+                          onPointerDown={event => event.stopPropagation()}
+                          type="button"
+                        >
+                          <Codicon name="close" size="0.875rem" />
+                        </button>
+                      </Tip>
+                    )}
                     <StripDropCaret groupId={node.id} stripRef={stripRef} />
                   </>
                 }
@@ -823,7 +847,7 @@ export function TreeGroup({
                       data-tree-tab={paneId}
                       key={paneId}
                       onClose={closeable ? () => closeTab(paneId) : undefined}
-                      onKeyDown={integratedSessionsHeader || asimovSessionsHeader ? event => {
+                      onKeyDown={integratedSessionsHeader || asimovRailHeader ? event => {
                         if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
                           event.preventDefault()
                           onTap()
@@ -901,8 +925,9 @@ export function TreeGroup({
                       }}
                       role="tab"
                       selected={isSelected}
+                      showCloseButton={!asimovWorkStrip}
                       style={{ cursor: 'grab' }}
-                      tabIndex={integratedSessionsHeader || asimovSessionsHeader ? 0 : undefined}
+                      tabIndex={integratedSessionsHeader || asimovRailHeader ? 0 : undefined}
                     >
                       {chrome.tabLead ? (
                         <span className="ml-2 -mr-1 flex shrink-0 items-center">

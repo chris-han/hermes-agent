@@ -52,12 +52,10 @@ interface PaneTabProps extends React.ComponentProps<'div'> {
   active?: boolean
   dirty?: boolean
   /** Close verb. Horizontal tabs reveal a hover ✕ over the label's masked
-   *  right edge; middle-click and ⌘-click always work,
-   *  and stay the only gestures on vertical rails (no room for a chip ✕).
-   *  There is no way to take the ✕ off a tab that HAS this verb: the chip and
-   *  the pointer gestures are one affordance, so a closeable tab always says
-   *  so. Omit `onClose` to make a tab uncloseable. */
+   *  right edge; middle-click and ⌘-click also invoke this action. */
   onClose?: () => void
+  /** The contextual rail exposes Close in the tab menu and keeps its strip quiet. */
+  showCloseButton?: boolean
   /** Part of a multi-tab selection (⌥/Ctrl-click, Shift-click) — an accent
    *  wash marks every tab that a drag would carry, Chrome-style. */
   selected?: boolean
@@ -79,6 +77,7 @@ export const PaneTab = React.forwardRef<HTMLDivElement, PaneTabProps>(function P
     active = false,
     dirty = false,
     onClose,
+    showCloseButton = true,
     onMouseDown,
     onPointerDown,
     onPointerUp,
@@ -96,13 +95,14 @@ export const PaneTab = React.forwardRef<HTMLDivElement, PaneTabProps>(function P
   // that rule, and a per-tab border stacked a second translucent line over it.
   const edge = vertical ? (side === 'right' ? 'border-l' : 'border-r') : undefined
   const middle = middleClickHandlers(onClose)
+  const hasCloseButton = Boolean(onClose && showCloseButton && !vertical)
 
   return (
     <div
       className={cn(
         TAB,
         vertical ? TAB_VERTICAL : TAB_HORIZONTAL,
-        !vertical && onClose && TAB_CLOSEABLE,
+        hasCloseButton && TAB_CLOSEABLE,
         edge,
         active
           ? cn(TAB_ACTIVE, !vertical && TAB_ACTIVE_UNDERLINE)
@@ -111,7 +111,7 @@ export const PaneTab = React.forwardRef<HTMLDivElement, PaneTabProps>(function P
         className
       )}
       data-active={active}
-      data-closeable={(onClose && !vertical) || undefined}
+      data-closeable={hasCloseButton || undefined}
       data-selected={selected || undefined}
       data-slot="pane-tab"
       data-vertical={vertical || undefined}
@@ -169,7 +169,7 @@ export const PaneTab = React.forwardRef<HTMLDivElement, PaneTabProps>(function P
           <span className="size-2 rounded-full bg-amber-500 shadow-[0_0_0_2px_var(--tab-bg),0_1px_2px_rgba(0,0,0,0.45)] dark:bg-amber-400" />
         </span>
       )}
-      {onClose && !vertical && (
+      {onClose && hasCloseButton && (
         // Mask the content beneath the close button instead of painting over it.
         // Geometry stays fixed; the same fade works on solid and glass surfaces.
         <span className="pointer-events-none absolute inset-y-0 right-0 flex items-stretch opacity-0 transition-opacity group-hover/tab:pointer-events-auto group-hover/tab:opacity-100">

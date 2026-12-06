@@ -135,8 +135,8 @@ describe('TitlebarControls fixed clusters', () => {
   it('marks the current functional navigation domain from the active route', () => {
     renderControls('/cron', { asimov: true })
 
-    const work = screen.getByRole('button', { name: 'Work', exact: true })
-    const chat = screen.getByRole('button', { name: 'Chat', exact: true })
+    const work = screen.getByRole('button', { name: 'Work' })
+    const chat = screen.getByRole('button', { name: 'Chat' })
     expect(work.getAttribute('aria-current')).toBe('page')
     expect(work.className).toContain('text-foreground')
     expect(work.className).toContain('after:h-[var(--asimov-line-tab-indicator-size,2px)]')
@@ -147,7 +147,7 @@ describe('TitlebarControls fixed clusters', () => {
   it('shows active Chat with the same underline-only treatment as peer navigation tabs', () => {
     renderControls('/', { asimov: true })
 
-    const chat = screen.getByRole('button', { name: 'Chat', exact: true })
+    const chat = screen.getByRole('button', { name: 'Chat' })
 
     expect(chat.getAttribute('aria-current')).toBe('page')
     expect(chat.className).toContain('after:h-[var(--asimov-line-tab-indicator-size,2px)]')
@@ -158,7 +158,7 @@ describe('TitlebarControls fixed clusters', () => {
   it('pushes the functional navigation to the trailing edge of the flexible center slot', () => {
     renderControls('/', { asimov: true })
 
-    const nav = screen.getByRole('button', { name: 'Work', exact: true }).closest('nav')
+    const nav = screen.getByRole('button', { name: 'Work' }).closest('nav')
 
     expect(nav?.classList.contains('ml-auto')).toBe(true)
     expect(nav?.parentElement?.classList.contains('flex')).toBe(true)
@@ -167,7 +167,7 @@ describe('TitlebarControls fixed clusters', () => {
   it('keeps Settings in the footer instead of the global product navigation', () => {
     renderControls('/', { asimov: true })
 
-    expect(screen.queryByRole('button', { name: 'Settings', exact: true })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Settings' })).toBeNull()
   })
 
   it('keeps HUD, Layout, theme and language out of the unified global header', () => {

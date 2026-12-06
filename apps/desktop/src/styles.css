@@ -1179,7 +1179,7 @@ body:has([data-collapsed-sessions-rail]) [data-titlebar-cluster='left'] [data-to
   min-height: 0;
   flex: 1 1 auto;
   flex-direction: column;
-  padding-top: 8px;
+  padding-top: 12px;
   overflow: hidden;
 }
 
@@ -1189,6 +1189,17 @@ body:has([data-collapsed-sessions-rail]) [data-titlebar-cluster='left'] [data-to
   align-items: center;
   gap: 8px;
   margin-bottom: 4px;
+}
+
+[data-asimov-sessions-rail='true'] .semantier-session-search-row [data-slot='search-field'] {
+  padding-inline: 8px;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 4px;
+  opacity: 1;
+}
+
+[data-asimov-sessions-rail='true'] .semantier-session-search-row [data-slot='search-field']:focus-within {
+  border-color: var(--ui-focus-ring, var(--ring));
 }
 
 [data-asimov-sessions-rail='true'] .semantier-session-create {
@@ -4597,24 +4608,28 @@ html[data-hud-window] [data-slot='popover-content'] {
   left: 0;
 }
 
-:root[data-hermes-design='asimov'] [data-sessions-rail-tabs='true'] {
-  --asimov-line-tab-indicator-size: var(--asimov-tab-indicator-size, 3px);
+:root[data-hermes-design='asimov'] [data-asimov-rail-header='true'] {
+  --asimov-line-tab-indicator-size: 2px;
   height: 36px;
+  padding-inline: 12px;
   border-bottom: 1px solid var(--ui-stroke-secondary);
   background: var(--ui-control-active-background);
+}
+
+:root[data-hermes-design='asimov'] [data-asimov-rail-header='true'] [data-slot='pane-tab'] {
+  font-size: 13px;
 }
 
 :root[data-hermes-design='asimov'] [data-sessions-rail-tabs='true'] [data-slot='pane-tab'] {
   min-width: max-content;
   flex: 1 1 0;
-  font-size: 12px;
 }
 
 :root[data-hermes-design='asimov'] [data-sessions-rail-tabs='true'] [data-slot='pane-tab'] .pane-tab-content {
   justify-content: center;
 }
 
-:root[data-hermes-design='asimov'] [data-sessions-rail-tabs='true'] [data-slot='pane-tab'] .pane-tab-content > span > span {
+:root[data-hermes-design='asimov'] [data-asimov-rail-header='true'] [data-slot='pane-tab'] .pane-tab-content > span > span {
   font-weight: 500;
   letter-spacing: normal;
   text-transform: none;

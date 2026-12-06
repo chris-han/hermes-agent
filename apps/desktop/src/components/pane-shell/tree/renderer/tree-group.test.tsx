@@ -117,7 +117,7 @@ describe('TreeGroup', () => {
     }
   })
 
-  it('does not duplicate the Sessions toggle in the Asimov lane tab band', () => {
+  it('gives the Asimov Sessions header its own rail close action', () => {
     stubResizeObserver()
 
     const disposers = ['sessions', 'bots'].map(id =>
@@ -143,7 +143,47 @@ describe('TreeGroup', () => {
     )
 
     expect(container!.querySelector('[data-sessions-rail-tabs]')).not.toBeNull()
+    expect(container!.querySelector('[data-sessions-rail-tabs] button[aria-label="Hide sidebar"]')).not.toBeNull()
     expect(container!.querySelector('[data-compact-sessions-header] [aria-label="Hide sidebar"]')).toBeNull()
+  })
+
+  it('keeps the contextual tool and Browser tabs separate from the rail close action', () => {
+    stubResizeObserver()
+    const panes = ['preview-tile:url:browser', 'review']
+
+    const disposers = panes.map(id => registry.register({
+      area: 'panes',
+      id,
+      render: () => <div>{id} content</div>,
+      title: id === 'review' ? 'Git Review' : 'Browser'
+    }))
+
+    disposePane = () => disposers.forEach(dispose => dispose())
+
+    const workGroup: GroupNode = { active: 'review', id: 'grp-files', panes, type: 'group' }
+    const previousTree = $layoutTree.get()
+
+    try {
+      act(() => $layoutTree.set({
+        children: [{ active: 'workspace', id: 'grp-main', panes: ['workspace'], type: 'group' }, workGroup],
+        id: 'root',
+        orientation: 'row',
+        type: 'split',
+        weights: [0.7, 0.3]
+      }))
+      render(
+        <AsimovIconContext.Provider value>
+          <TreeGroup node={workGroup} parentAxis="row" railSide="right" />
+        </AsimovIconContext.Provider>
+      )
+
+      const strip = container!.querySelector('[data-asimov-rail-header][data-zone-tabstrip="grp-files"]')!
+      expect([...strip.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)).toEqual(['Git Review', 'Browser'])
+      expect(strip.querySelector('[role="tab"] button[aria-label="Close"]')).toBeNull()
+      expect(strip.querySelector('button[aria-label="Hide right sidebar"]')).not.toBeNull()
+    } finally {
+      act(() => $layoutTree.set(previousTree))
+    }
   })
 
   it('keeps the regular titlebar control when the sessions tab strip is hidden', () => {

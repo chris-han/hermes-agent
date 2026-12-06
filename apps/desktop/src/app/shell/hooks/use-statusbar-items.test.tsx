@@ -512,19 +512,30 @@ describe('free-tier Sign in in every interface mode', () => {
 
 it('derives the environment treatment from connection and inference separately', () => {
   vi.stubGlobal('hermesDesktop', { semantierProduct: true })
+
   const asimovWrapper = ({ children }: { children: ReactNode }) => (
     <MemoryRouter>
       <AsimovIconContext.Provider value>{children}</AsimovIconContext.Provider>
     </MemoryRouter>
   )
-  const { result, rerender, unmount } = renderHook(
-    (input: Pick<Parameters<typeof useStatusbarItems>[0], 'gatewayState' | 'inferenceStatus'>) =>
-      useStatusbarItems({ ...statusbarOptions, ...input }),
-    { initialProps: { gatewayState: 'connecting', inferenceStatus: null }, wrapper: asimovWrapper }
-  )
+
+  const initialProps: Pick<Parameters<typeof useStatusbarItems>[0], 'gatewayState' | 'inferenceStatus'> = {
+    gatewayState: 'connecting',
+    inferenceStatus: null
+  }
+
+  const { result, rerender, unmount } = renderHook(input => useStatusbarItems({ ...statusbarOptions, ...input }), {
+    initialProps,
+    wrapper: asimovWrapper
+  })
+
   const environment = () => {
     const trigger = result.current.leftStatusbarItems.find(item => item.id === 'gateway-switcher')?.render?.()
-    if (!isValidElement<{ environmentTone: string; readiness: string }>(trigger)) throw new Error('Missing environment switcher')
+
+    if (!isValidElement<{ environmentTone: string; readiness: string }>(trigger)) {
+      throw new Error('Missing environment switcher')
+    }
+
     return trigger.props
   }
 

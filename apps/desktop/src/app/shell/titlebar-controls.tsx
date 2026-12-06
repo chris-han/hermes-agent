@@ -540,10 +540,13 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   }
 
   const groups = [
-    { label: navigationCopy.navigationWork, accepts: (item: (typeof destinations)[number]) => workPaths.has(pathOf(item)) },
+    { label: navigationCopy.navigationWork, items: destinations.filter(item => workPaths.has(pathOf(item))) },
     { label: navigationCopy.navigationCapabilities, items: capabilityDestinations },
-    { label: navigationCopy.navigationMore, accepts: (item: (typeof destinations)[number]) => !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(pathOf(item)) }
-  ].map(group => ({ label: group.label, items: 'items' in group ? group.items : destinations.filter(group.accepts) })).filter(group => group.items.length)
+    {
+      label: navigationCopy.navigationMore,
+      items: destinations.filter(item => !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(pathOf(item)))
+    }
+  ].filter(group => group.items.length)
 
   const navigateTo = (next: string) => {
     if (chat) {

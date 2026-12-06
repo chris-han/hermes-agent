@@ -1477,7 +1477,7 @@ export function ChatSidebar({
     showSessionSections || asimov ? (
       <SearchField
         aria-label={s.searchAria}
-        containerClassName={asimov ? (showSemantierSidebarTabs ? 'h-6 flex-1' : 'h-8 flex-1') : undefined}
+        containerClassName={asimov ? (showSemantierSidebarTabs ? 'h-7 flex-1' : 'h-8 flex-1') : undefined}
         inputClassName={
           asimov ? (showSemantierSidebarTabs ? 'h-full text-xs' : 'h-full text-sm') : undefined
         }
@@ -1521,7 +1521,7 @@ export function ChatSidebar({
       data-tip-region=""
       data-tour="sessions-sidebar"
     >
-      <SidebarContent className={cn('gap-0 overflow-hidden bg-transparent px-2.5', asimov && 'px-2')}>
+      <SidebarContent className={cn('gap-0 overflow-hidden bg-transparent px-2.5', asimov && (showSemantierSidebarTabs ? 'px-3' : 'px-2'))}>
         <div
           className={showSemantierSidebarTabs ? 'semantier-sidebar-sessions-body' : 'contents'}
         >
