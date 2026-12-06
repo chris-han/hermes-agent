@@ -734,6 +734,8 @@ The default and Reset arrangements put Sessions/Wingman, the primary stage, and 
 
 Project selection follows the Showcase AsimovSelect contract through the native Radix portal adapter. The controlled selection changes only through a user option action. Review scope uses the shared animated, neutral rail treatment for a pressed-choice group, with the native Asimov select below the group’s minimum width.
 
+Desktop's shared `AsimovSelect` implements the Runtime dropdown sizing contract. The surrounding layout sets the trigger width and the compact trigger is 24 CSS px tall. The Radix popup sizes to the option labels, selection indicator, and padding. It uses the lesser of the trigger width and collision-safe available width as its minimum, and the available width as its maximum. Labels use one line when they fit and wrap at natural boundaries when space is tight. Preserve the existing placement, scrolling, focus return, and disabled option behavior.
+
 
 The density refinement keeps Project filtering in the global header. The footer folder menu belongs to the focused session and retains change-directory, copy and permitted reveal actions. An exact local project-root match needs only the folder icon. A different working directory, a different worktree or All sessions uses an explicit CWD label and exposes the full path in the tooltip. The footer device and backend controls retain their existing scope.
 
