@@ -19,7 +19,7 @@ import time
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import noninteractive_git_env
 from hermes_time import safe_strftime
@@ -900,6 +900,7 @@ def judge_goal(
     background_processes: Optional[list[dict[str, Any]]] = None,
     contract: Optional[GoalContract] = None,
     active_delegations: int = 0,
+    judge_call: Optional[Callable[..., Any]] = None,
 ) -> tuple[str, str, bool, Optional[dict[str, Any]], bool]:
     """Ask the auxiliary model whether the goal is satisfied.
 
@@ -915,8 +916,12 @@ def judge_goal(
         timeout = _goal_judge_timeout()   # the declared default is the config key, not the constant
 
     try:
-        from agent.auxiliary_client import call_llm
         from agent.auxiliary_unavailable import AuxiliaryClientUnavailable
+
+        if judge_call is None:
+            from agent.auxiliary_client import call_llm
+
+            judge_call = call_llm
     except Exception as exc:
         logger.debug("goal judge: auxiliary client import failed: %s", exc)
         return "continue", "auxiliary client unavailable", False, None, False
@@ -943,7 +948,7 @@ def judge_goal(
         prompt = JUDGE_USER_PROMPT_TEMPLATE.format(**common)
 
     try:
-        raw = _call_goal_judge_llm(call_llm, JUDGE_SYSTEM_PROMPT, prompt, timeout)
+        raw = _call_goal_judge_llm(judge_call, JUDGE_SYSTEM_PROMPT, prompt, timeout)
     except AuxiliaryClientUnavailable as exc:
         # No client at all (e.g. a dead Nous refresh token): name the cause so the user is sent to
         # re-authenticate, not to context-length / model debugging (#42177). Still fails open.
@@ -1094,10 +1099,20 @@ class GoalManager:
     canonical user-role message to feed back into ``run_conversation``.
     """
 
-    def __init__(self, session_id: str, *, default_max_turns: int = DEFAULT_MAX_TURNS):
+    def __init__(
+        self, session_id: str, *, default_max_turns: int = DEFAULT_MAX_TURNS,
+        session_db: Any = None,
+    ):
         self.session_id = session_id
         self.default_max_turns = int(default_max_turns or DEFAULT_MAX_TURNS)
-        self._state: Optional[GoalState] = load_goal(session_id)
+        self._session_db = session_db
+        if session_db is None:
+            self._state: Optional[GoalState] = load_goal(session_id)
+        else:
+            if not session_id:
+                raise ValueError("Scoped goal state requires a session identifier")
+            raw = session_db.get_meta(_meta_key(session_id))
+            self._state = GoalState.from_json(raw) if raw is not None else None
 
     # --- introspection ------------------------------------------------
 
@@ -1143,7 +1158,14 @@ class GoalManager:
     # --- mutation -----------------------------------------------------
 
     def _save(self) -> Optional[GoalState]:
-        save_goal(self.session_id, self._state)
+        if self._session_db is None:
+            save_goal(self.session_id, self._state)
+        elif self._state is not None:
+            key = _meta_key(self.session_id)
+            value = self._state.to_json()
+            self._session_db.set_meta(key, value)
+            if self._session_db.get_meta(key) != value:
+                raise RuntimeError("Goal state could not be confirmed in the scoped session store")
         return self._state
 
     def _require_goal(self) -> GoalState:
@@ -1481,6 +1503,7 @@ class GoalManager:
         self, last_response: str, *, user_initiated: bool = True,
         background_processes: Optional[list[dict[str, Any]]] = None,
         active_delegations: int = 0,
+        judge_call: Optional[Callable[..., Any]] = None,
     ) -> dict[str, Any]:
         """Run gates + judge and update state. Return a decision dict (``status``, ``should_continue``,
         ``continuation_prompt``, ``verdict``, ``reason``, ``message``). Both real user prompts and our
@@ -1507,6 +1530,7 @@ class GoalManager:
         verdict, reason, parse_failed, wait_directive, transport_failed = judge_goal(
             state.goal, last_response, subgoals=state.subgoals or None, background_processes=background_processes,
             contract=state.contract if state.has_contract() else None, active_delegations=active_delegations,
+            **({"judge_call": judge_call} if judge_call is not None else {}),
         )
         state.last_verdict = verdict
         state.last_reason = reason

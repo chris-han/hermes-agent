@@ -950,3 +950,50 @@ def test_goal_session_db_is_the_registry_shared_handle(hermes_home):
     finally:
         goals._DB_CACHE.clear()
         registry.release_or_close(db)
+
+
+def test_request_scoped_goal_manager_reuses_native_commands_and_session_store(tmp_path, monkeypatch):
+    from hermes_cli import goals
+    from hermes_cli.goal_command import dispatch_goal_command
+    from hermes_state import SessionDB
+
+    def deny_ambient_db():
+        pytest.fail("request-scoped goals cannot use an ambient SessionDB")
+
+    monkeypatch.setattr(goals, "_get_session_db", deny_ambient_db)
+    db = SessionDB(tmp_path / "scoped.db")
+    try:
+        def command(text, session_id="workspace:session"):
+            manager = goals.GoalManager(session_id, session_db=db)
+            return dispatch_goal_command(manager, text, authorize_gate=lambda: "Gate unavailable")
+
+        started = command("Prepare a short checklist")
+        assert started.kickoff and not started.error
+        assert "Prepare a short checklist" in command("status").output
+        assert "No active goal" in command("status", "workspace:other").output
+        assert not command("pause").error
+        assert goals.GoalManager("workspace:session", session_db=db).state.status == "paused"
+        assert command("resume").prompt
+        assert not command("clear").error
+        assert goals.GoalManager("workspace:session", session_db=db).state.status == "cleared"
+
+        assert command("Prepare another checklist").kickoff
+        manager = goals.GoalManager("workspace:session", session_db=db)
+        judge_calls = []
+
+        def admitted_judge(**kwargs):
+            from types import SimpleNamespace
+            judge_calls.append(kwargs)
+            content = '{"verdict": "done", "reason": "Checklist supplied"}'
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+
+        decision = manager.evaluate_after_turn("Here is the checklist.", judge_call=admitted_judge)
+        assert decision["status"] == "done"
+        assert len(judge_calls) == 1
+        assert judge_calls[0]["task"] == "goal_judge"
+        assert goals.GoalManager("workspace:session", session_db=db).state.status == "done"
+
+        monkeypatch.setattr(db, "set_meta", lambda *_: None)
+        assert command("An uncommitted replacement").error
+    finally:
+        db.close()
