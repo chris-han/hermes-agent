@@ -2077,6 +2077,17 @@ class TestThreadToolWhitelist:
 class TestPluginContext:
     """Tests for the PluginContext facade."""
 
+    def test_search_tools_requires_a_native_tool_dispatch_scope(self, tmp_path):
+        from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+
+        context = PluginContext(
+            PluginManifest(name="search_probe", source="user"),
+            PluginManager(scope_key=str(tmp_path / "profile")),
+        )
+        with pytest.raises(RuntimeError, match="native session tool call"):
+            context.search_tools(["anything"])
+        with pytest.raises(RuntimeError, match="native session tool call"):
+            context.describe_tools(["anything"])
 
     def test_register_tool_override_blocked_without_operator_opt_in(self, tmp_path, monkeypatch):
         """override=True must be rejected when the operator hasn't opted in.

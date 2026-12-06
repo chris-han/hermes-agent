@@ -12,8 +12,10 @@ import functools
 import json
 import logging
 import math
+from contextlib import contextmanager
 from collections import Counter
 from dataclasses import dataclass
+from contextvars import ContextVar
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from hermes_cli.config_defaults import DEFAULT_CONFIG
@@ -36,6 +38,46 @@ logger = logging.getLogger("tools.tool_search")
 # maps to one gateway request. Describe has no such remote limit.
 _MAX_QUERIES_PER_CALL = 7
 _MAX_DESCRIBE_NAMES_PER_CALL = 10
+
+
+@dataclass(frozen=True)
+class _PluginToolSearchScope:
+    current_tool_defs: list[dict[str, Any]]
+    call: Optional[Any]
+
+
+_plugin_tool_search_scope: ContextVar[Optional[_PluginToolSearchScope]] = ContextVar(
+    "plugin_tool_search_scope", default=None)
+
+
+@contextmanager
+def plugin_tool_search_scope(current_tool_defs: list[dict[str, Any]], *, call: Optional[Any] = None):
+    """Bind the native dispatch's already-filtered catalog while a plugin tool runs.
+
+    PluginContext search methods can only use this scope during the real tool-call path. The
+    ContextVar also crosses Hermes' plugin-host RPC using its existing serving-request context.
+    """
+    token = _plugin_tool_search_scope.set(_PluginToolSearchScope(current_tool_defs, call))
+    try:
+        yield
+    finally:
+        _plugin_tool_search_scope.reset(token)
+
+
+def search_tools_for_plugin(queries: str | list[str]) -> str:
+    """Search the same session-scoped catalog, ranking and metrics as native Tool Search."""
+    scope = _plugin_tool_search_scope.get()
+    if scope is None:
+        raise RuntimeError("Plugin tool search is only available during a native session tool call")
+    return dispatch_tool_search({"queries": queries}, current_tool_defs=scope.current_tool_defs, call=scope.call)
+
+
+def describe_tools_for_plugin(names: str | list[str]) -> str:
+    """Describe tools from the same session-scoped catalog as native Tool Search."""
+    scope = _plugin_tool_search_scope.get()
+    if scope is None:
+        raise RuntimeError("Plugin tool description is only available during a native session tool call")
+    return dispatch_tool_describe({"names": names}, current_tool_defs=scope.current_tool_defs, call=scope.call)
 
 
 @dataclass(frozen=True)

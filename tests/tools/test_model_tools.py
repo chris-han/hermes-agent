@@ -25,6 +25,50 @@ class TestHandleFunctionCall:
         assert "error" in result
         assert "totally_fake_tool_xyz" in result["error"]
 
+    def test_plugin_tool_search_inherits_native_session_tool_scope(self, tmp_path):
+        """PluginContext search uses the current Tool Search bridge catalog and refuses out-of-scope tools."""
+        from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+        from tools.registry import registry, session_tool_scope
+
+        manager = PluginManager(scope_key=str(tmp_path / "profile"))
+        context = PluginContext(PluginManifest(name="search_probe", source="user"), manager)
+        context.register_tool(
+            name="session_search_probe", toolset="search_probe",
+            schema={"name": "session_search_probe", "description": "Search from a plugin tool",
+                    "parameters": {"type": "object", "properties": {}}},
+            handler=lambda _args, **_kwargs: json.dumps({
+                "search": json.loads(context.search_tools(["session marker"])),
+                "describe": json.loads(context.describe_tools(["allowed_session_marker"])),
+            }),
+        )
+        registry.register(
+            name="allowed_session_marker", toolset="allowed_marker",
+            schema={"name": "allowed_session_marker", "description": "session marker allowed",
+                    "parameters": {"type": "object", "properties": {}}},
+            handler=lambda _args: "ok", scope=manager.scope_key,
+        )
+        registry.register(
+            name="hidden_session_marker", toolset="hidden_marker",
+            schema={"name": "hidden_session_marker", "description": "session marker hidden",
+                    "parameters": {"type": "object", "properties": {}}},
+            handler=lambda _args: "ok", scope=manager.scope_key,
+        )
+        try:
+            with session_tool_scope(manager.scope_key):
+                result = json.loads(handle_function_call(
+                    "session_search_probe", {}, task_id="native-task", session_id="native-session",
+                    turn_id="native-turn", tool_call_id="plugin-search-call",
+                    enabled_toolsets=["search_probe", "allowed_marker"], disabled_toolsets=[],
+                ))
+            assert "allowed_session_marker" in result["search"]["tools"]
+            assert "hidden_session_marker" not in result["search"]["tools"]
+            assert "allowed_session_marker" in result["describe"]["tools"]
+            assert "hidden_session_marker" not in result["describe"]["tools"]
+        finally:
+            registry.deregister("allowed_session_marker", scope=manager.scope_key)
+            registry.deregister("hidden_session_marker", scope=manager.scope_key)
+            manager.unload()
+
 
 
     def test_post_tool_call_receives_non_negative_integer_duration_ms(self):

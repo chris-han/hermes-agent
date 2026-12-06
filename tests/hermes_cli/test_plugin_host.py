@@ -43,6 +43,13 @@ def register(ctx):
     ctx.register_platform("x", "X", adapter_factory=lambda cfg: None, check_fn=lambda: True)
 '''
 
+SEARCH_PLUGIN = '''
+def register(ctx):
+    ctx.register_tool(name="host_scope_search", toolset="searchprobe", schema={"name": "host_scope_search",
+        "description": "Search the current tool scope", "parameters": {"type": "object", "properties": {}}},
+        handler=lambda args, **kw: ctx.search_tools(["host scope marker"]))
+'''
+
 
 def _home_with_plugins(tmp_path, monkeypatch, plugins: dict, isolation="host"):
     home = tmp_path / ".hermes"
@@ -101,6 +108,43 @@ def test_plugin_runs_out_of_process_with_ctx_round_trips_and_survives_host_crash
             time.sleep(0.2)
         assert json.loads(result)["pid"] not in {host_pid, os.getpid()}
     finally:
+        manager.unload()
+        manager._plugin_host().shutdown()
+
+
+@pytest.mark.platforms("posix")
+def test_isolated_plugin_search_uses_the_callers_native_tool_scope(tmp_path, monkeypatch):
+    """Nested PluginContext RPC retains the calling model turn's scoped Tool Search catalog."""
+    from model_tools import handle_function_call
+    from tools.registry import registry, session_tool_scope
+
+    _home_with_plugins(tmp_path, monkeypatch, {"searchprobe": SEARCH_PLUGIN})
+    manager = PluginManager()
+    manager.discover_and_load()
+    registry.register(
+        name="host_allowed_marker", toolset="host_allowed",
+        schema={"name": "host_allowed_marker", "description": "host scope marker allowed",
+                "parameters": {"type": "object", "properties": {}}},
+        handler=lambda _args: "ok", scope=manager.scope_key,
+    )
+    registry.register(
+        name="host_hidden_marker", toolset="host_hidden",
+        schema={"name": "host_hidden_marker", "description": "host scope marker hidden",
+                "parameters": {"type": "object", "properties": {}}},
+        handler=lambda _args: "ok", scope=manager.scope_key,
+    )
+    try:
+        with session_tool_scope(manager.scope_key):
+            result = json.loads(handle_function_call(
+                "host_scope_search", {}, task_id="host-task", session_id="host-session",
+                turn_id="host-turn", tool_call_id="host-search-call",
+                enabled_toolsets=["searchprobe", "host_allowed"], disabled_toolsets=[],
+            ))
+        assert "host_allowed_marker" in result["tools"]
+        assert "host_hidden_marker" not in result["tools"]
+    finally:
+        registry.deregister("host_allowed_marker", scope=manager.scope_key)
+        registry.deregister("host_hidden_marker", scope=manager.scope_key)
         manager.unload()
         manager._plugin_host().shutdown()
 

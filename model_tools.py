@@ -839,9 +839,11 @@ def _approval_observability(ids: _CallIds):
 
 
 def _execute_tool(function_name: str, function_args: dict[str, Any], original_args: dict[str, Any], ids: _CallIds,
-                  *, user_task: Optional[str], enabled_tools: Optional[list[str]], skip_tool_execution_middleware: bool) -> Any:
+                  *, user_task: Optional[str], enabled_tools: Optional[list[str]],
+                  enabled_toolsets: Optional[list[str]], disabled_toolsets: Optional[list[str]],
+                  skip_tool_execution_middleware: bool) -> Any:
     """Run the registry handler (through tool-execution middleware unless skipped)
-    with the approval observability context bound for the duration."""
+    with the approval observability context and session-scoped Tool Search facade bound for the duration."""
     dispatch_kwargs: dict[str, Any] = {"task_id": ids.task_id, "session_id": ids.session_id}
     if function_name == "execute_code":
         # Prefer the caller's list so subagents can't overwrite the parent's
@@ -856,7 +858,18 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
             return dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id)
         return registry.dispatch(function_name, next_args, **dispatch_kwargs)
 
-    with _approval_observability(ids):
+    try:
+        current_tool_defs = get_tool_definitions(
+            enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
+            quiet_mode=True, skip_tool_search_assembly=True,
+        ) or []
+    except Exception:
+        # The plugin-facing search must fail closed rather than fall back to an unscoped catalog.
+        current_tool_defs = []
+    from tools.managed_gateway_identity import CallRef
+    from tools.tool_search import plugin_tool_search_scope
+    call = CallRef(turn_id=ids.turn_id, tool_call_id=ids.tool_call_id)
+    with _approval_observability(ids), plugin_tool_search_scope(current_tool_defs, call=call):
         if skip_tool_execution_middleware:
             return _dispatch(function_args)
         from hermes_cli.middleware import run_tool_execution_middleware
@@ -980,7 +993,9 @@ def handle_function_call(
         # duration_ms (monotonic) is exposed to post_tool_call / transform_tool_result.
         start = time.monotonic()
         result = _execute_tool(function_name, function_args, original_args, ids, user_task=user_task,
-                               enabled_tools=enabled_tools, skip_tool_execution_middleware=skip_tool_execution_middleware)
+                               enabled_tools=enabled_tools, enabled_toolsets=enabled_toolsets,
+                               disabled_toolsets=disabled_toolsets,
+                               skip_tool_execution_middleware=skip_tool_execution_middleware)
         duration_ms = _elapsed_ms(start)
         _emit(result, duration_ms=duration_ms)
         return _apply_transform_tool_result_hook(function_name, function_args, result, duration_ms, ids)

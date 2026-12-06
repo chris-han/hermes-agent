@@ -680,6 +680,20 @@ class PluginContext:
                 kwargs["parent_agent"] = agent
         return registry.dispatch(tool_name, args, scope=self._manager.scope_key, **kwargs)
 
+    def search_tools(self, queries: str | list[str]) -> str:
+        """Search the current native session's Tool Search catalog from a plugin tool handler.
+
+        This is available only while Hermes is dispatching a tool call. The catalog, session grant,
+        ranking and metrics come from the existing Tool Search owner; no execution authority is added.
+        """
+        from tools.tool_search import search_tools_for_plugin
+        return search_tools_for_plugin(queries)
+
+    def describe_tools(self, names: str | list[str]) -> str:
+        """Describe tools in the current native session's Tool Search catalog."""
+        from tools.tool_search import describe_tools_for_plugin
+        return describe_tools_for_plugin(names)
+
     @_serialized_replacement
     def register_context_engine(self, engine) -> Optional[PluginRegistration]:
         """Register the (single) ``agent.context_engine.ContextEngine`` replacing the built-in

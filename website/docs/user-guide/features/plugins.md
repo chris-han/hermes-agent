@@ -118,6 +118,7 @@ Every `ctx.*` API below is available inside a plugin's `register(ctx)` function.
 | Register a memory backend | Subclass `MemoryProvider` in `plugins/memory/<name>/__init__.py` — see [Memory Provider Plugins](../../developer-guide/memory-provider-plugin.md) (uses a separate discovery system) |
 | Run a host-owned LLM call | `ctx.llm.complete(...)` / `ctx.llm.complete_structured(...)` — borrow the user's active model + auth for a one-shot completion with optional JSON schema validation. See [Plugin LLM Access](../../developer-guide/plugin-llm-access.md) |
 | Call an MCP tool (capability-gated) | `ctx.call_mcp(server, tool, arguments, timeout=30)` — see [Calling MCP servers from plugins](#calling-mcp-servers-from-plugins) |
+| Search or describe available tools | `ctx.search_tools(queries)` / `ctx.describe_tools(names)` from a plugin tool handler — uses that native call's session-scoped Tool Search catalog; does not execute tools |
 | Register an inference backend (LLM provider) | `register_provider(ProviderProfile(...))` in `plugins/model-providers/<name>/__init__.py` — see [Model Provider Plugins](../../developer-guide/model-provider-plugin.md) (uses a separate discovery system) |
 
 ## Plugin discovery
@@ -1017,5 +1018,24 @@ plugins:
 :::warning
 Granting `mcp_allowlist` gives the plugin the same access to that MCP server as the model has — including any write-capable tools the server exposes (subject to the server's `trust` tier gates). Grant only servers the plugin genuinely needs.
 :::
+
+## Searching tools from a plugin handler
+
+A plugin tool handler can use the same session-scoped catalog, ranking and metrics as Hermes' native
+Tool Search bridge:
+
+```python
+def handle_lookup(args, **kwargs):
+    matches = ctx.search_tools([args["query"]])
+    # Inspect names/descriptions, then return the discovery result to the caller.
+    return matches
+```
+
+`ctx.search_tools(queries)` and `ctx.describe_tools(names)` return the native Tool Search JSON
+strings. They are available only while Hermes is dispatching a plugin tool in a native session;
+calls outside that scope fail closed. The catalog uses the current call's enabled and disabled
+toolsets. These methods only discover or describe tools. They do not execute a discovered tool or
+accept caller-supplied session/tenant identifiers; normal tool execution remains on Hermes' existing
+dispatch path.
 
 See the **[full guide](../../developer-guide/plugins/index.md)** for handler contracts, schema format, hook behavior, error handling, and common mistakes.
