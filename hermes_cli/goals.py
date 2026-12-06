@@ -1504,6 +1504,7 @@ class GoalManager:
         background_processes: Optional[list[dict[str, Any]]] = None,
         active_delegations: int = 0,
         judge_call: Optional[Callable[..., Any]] = None,
+        allow_wait: bool = True,
     ) -> dict[str, Any]:
         """Run gates + judge and update state. Return a decision dict (``status``, ``should_continue``,
         ``continuation_prompt``, ``verdict``, ``reason``, ``message``). Both real user prompts and our
@@ -1541,6 +1542,11 @@ class GoalManager:
         state.consecutive_transport_failures = state.consecutive_transport_failures + 1 if transport_failed else 0
 
         if verdict == "wait" and wait_directive:
+            if not allow_wait:
+                return self._pause_decision(
+                    reason, "wait", reason,
+                    f"⏸ Goal paused: {reason} Use /goal resume after the result is available.",
+                )
             parked = self._apply_wait_directive(wait_directive, reason, active_delegations=active_delegations)
             if parked is not None:
                 return parked
