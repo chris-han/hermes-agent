@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "parent_commit": "9052954203d4ca1f3f1d1b57dc90b6f02659bff7",
+  "parent_commit": "304281821414f28ec66ecadb101a64b2e052df23",
   "files": [
     {
       "path": "MODEL-NOTICE.txt",
@@ -6496,7 +6496,7 @@
     },
     {
       "path": "src/services/tender_native_dev_session.py",
-      "sha256": "62f591680f064d2e10e7c7cccb06c2781d95f2abe4895042005948e8f03e249e"
+      "sha256": "f7419667a86b7a4641c4423ab2b781486de6e44900632d3d87409d31825ce0ca"
     },
     {
       "path": "src/services/tender_observed_facts_projection_service.py",
