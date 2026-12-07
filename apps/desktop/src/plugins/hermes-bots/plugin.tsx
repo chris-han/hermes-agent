@@ -112,6 +112,10 @@ interface ComposerDraftPayload {
   text: string
 }
 
+// Keep Wingman/Bot Mode implementation and persisted state intact while its
+// user-facing entry point is deferred from the Tender product release.
+export const WINGMAN_PUBLIC_UI_ENABLED = false
+
 export default {
   id: ID,
   name: translateNow('common.bots'),
@@ -146,7 +150,7 @@ export default {
     // synchronously per keystroke. Multi-source rosters contribute their
     // precomputed @name-device handles via botHandle. The active profile is
     // excluded (a bot doesn't @ itself); 'default' surfaces as @hermes.
-    ctx.register({
+    if (WINGMAN_PUBLIC_UI_ENABLED) ctx.register({
       id: 'mention-completions',
       area: COMPOSER_AREAS.atCompletions,
       data: {
@@ -461,7 +465,7 @@ export default {
       area: SIDEBAR_PROFILE_GROUP_HEADER_AREA,
       data: { render: (route: ProfileGroupRoute) => <ProfileGroupScreenPortal route={route} /> }
     })
-    ctx.register({
+    if (WINGMAN_PUBLIC_UI_ENABLED) ctx.register({
       id: 'pane',
       area: 'panes',
       // `title` is sampled at register (module import, before the locale has
@@ -559,7 +563,7 @@ export default {
       return dispose
     }
 
-    if (typeof host.paneVisibility === 'function') {
+    if (WINGMAN_PUBLIC_UI_ENABLED && typeof host.paneVisibility === 'function') {
       // The contribution-scoped pane id (`register` prefixes `${ID}:`).
       const $sidebarVisible = host.paneVisibility(`${ID}:pane`)
       let unregisterRoutines: null | (() => void) = null
@@ -740,13 +744,13 @@ export default {
           stopReclaimSync?.()
         })
       }
-    } else {
+    } else if (WINGMAN_PUBLIC_UI_ENABLED) {
       registerRoutinesPane(true)
     }
 
     // A bot's chat before it has spoken: core's splash is Hermes' wordmark and
     // stands down for any session that exists, so the bot titles its own.
-    ctx.register({
+    if (WINGMAN_PUBLIC_UI_ENABLED) ctx.register({
       id: 'chat-empty',
       area: CHAT_EMPTY_AREA,
       data: {
@@ -754,7 +758,7 @@ export default {
       }
     })
 
-    ctx.register({
+    if (WINGMAN_PUBLIC_UI_ENABLED) ctx.register({
       id: 'new-agent',
       area: PALETTE_AREA,
       data: {
@@ -777,7 +781,7 @@ export default {
     // owns messaging via its message_agent tool (Bot Chats), so there is
     // exactly one send path and user text is never forwarded verbatim by
     // the renderer. The composer's @-autocomplete remains the picking aid.
-    ctx.register({
+    if (WINGMAN_PUBLIC_UI_ENABLED) ctx.register({
       id: 'mention-middleware',
       area: COMPOSER_AREAS.middleware,
       data: {

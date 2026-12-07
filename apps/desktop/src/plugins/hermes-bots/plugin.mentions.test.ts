@@ -21,6 +21,7 @@
 
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { WINGMAN_PUBLIC_UI_ENABLED } from './plugin'
 import type { RosterRow } from './types'
 
 interface MentionCompletionItem {
@@ -177,8 +178,14 @@ async function contributions({
   const completions = registered.find(entry => entry.id === 'mention-completions')
   const middleware = registered.find(entry => entry.id === 'mention-middleware')
 
-  expect(completions?.data.provide).toBeTypeOf('function')
-  expect(middleware?.data.handler).toBeTypeOf('function')
+  if (WINGMAN_PUBLIC_UI_ENABLED) {
+    expect(completions?.data.provide).toBeTypeOf('function')
+    expect(middleware?.data.handler).toBeTypeOf('function')
+  } else {
+    expect(completions).toBeUndefined()
+    expect(middleware).toBeUndefined()
+    return { handler: async (draft: ComposerDraft) => draft, provide: () => [] }
+  }
 
   return { handler: middleware!.data.handler!, provide: completions!.data.provide! }
 }
@@ -196,7 +203,16 @@ beforeEach(() => {
   live.stored = null
 })
 
-describe('Bot Chat reset guard', () => {
+const wingmanFeatureDescribe = describe.skipIf(!WINGMAN_PUBLIC_UI_ENABLED)
+
+describe('CN Tender product release UI', () => {
+  it('does not register Wingman composer entry points', async () => {
+    expect(WINGMAN_PUBLIC_UI_ENABLED).toBe(false)
+    await contributions()
+  })
+})
+
+wingmanFeatureDescribe('Bot Chat reset guard', () => {
   it.each([
     { connectionId: 'local', sourceScoped: true },
     { connectionId: 'remote', remoteSource: true, sourceScoped: true },
@@ -242,7 +258,7 @@ describe('Bot Chat reset guard', () => {
   })
 })
 
-describe('@-mention completions', () => {
+wingmanFeatureDescribe('@-mention completions', () => {
   it('offers the remote @name-device handle from the suffixed cache entry', async () => {
     const { provide } = await contributions()
 
@@ -412,7 +428,7 @@ describe('@-mention completions', () => {
   })
 })
 
-describe('the mention middleware', () => {
+wingmanFeatureDescribe('the mention middleware', () => {
   it('identifies a remote @name-device mention without delivering anything', async () => {
     const { handler } = await contributions()
     const result = await handler({ text: '@default-vera what is the disk space on the server?' })
