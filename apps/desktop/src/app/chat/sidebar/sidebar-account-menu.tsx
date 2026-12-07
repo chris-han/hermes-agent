@@ -121,6 +121,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
   const label = user ? name : zh ? '登录' : 'Login'
   const openSignIn = () => setDialog(true)
   const photo = user?.avatar_url && /^https:\/\//i.test(user.avatar_url) ? user.avatar_url : undefined
+  const hasAvatar = Boolean((photo && photo !== failedImage) || user?.name?.trim())
 
   const scope = workspaceAccountScope(identity)
 
@@ -134,14 +135,14 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
             <Button
               aria-label={user ? `${zh ? '用户账户' : 'User account'}: ${name}` : zh ? '账号菜单' : 'Account menu'}
               className="rounded-full bg-transparent"
-              data-icon-face="avatar"
+              data-icon-face={hasAvatar ? 'avatar' : 'compact'}
               ref={accountTrigger}
               size="icon-sm"
               type="button"
               variant="utility"
             >
-              {(photo && photo !== failedImage) || user?.name?.trim() ? (
-                <AvatarChip aria-hidden className="size-6 overflow-hidden rounded-full" name={user?.name || ''}>
+              {hasAvatar ? (
+                <AvatarChip aria-hidden className="asimov-identity-face size-6 overflow-hidden rounded-full" name={user?.name || ''}>
                   {photo && photo !== failedImage
                     ? <img alt="" className="size-full object-cover" onError={() => setFailedImage(photo)} referrerPolicy="no-referrer" src={photo} />
                     : undefined}
