@@ -176,7 +176,7 @@ function OAuthPicker({
   // A connected primary stays in Connected; it must not promote another account.
   const featured = cloud
     ? isConnected(cloud) ? null : cloud
-    : window.hermesDesktop?.semantierProduct ? null : ordered.find(p => p.id === 'nous' && !isConnected(p)) ?? null
+    : window.hermesDesktop?.semantierUi ? null : ordered.find(p => p.id === 'nous' && !isConnected(p)) ?? null
 
   const rest = featured ? ordered.filter(p => p.id !== featured.id) : ordered
   // Keep connected accounts grouped and always visible; only the unconnected

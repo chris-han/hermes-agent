@@ -1066,7 +1066,7 @@ export function TreeGroup({
         </PaneBody>
       )}
 
-      {asimovSessionsHeader && window.hermesDesktop?.semantierProduct && (
+      {asimovSessionsHeader && window.hermesDesktop?.semantierUi && (
         <SessionsAccount collapsed={collapsedSessions} wingman={activeId === 'hermes-bots:pane'} />
       )}
 

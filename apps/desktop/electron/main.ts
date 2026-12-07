@@ -72,6 +72,7 @@ import {
 import type { Session } from 'electron'
 
 import { type ActiveRuntimeState, classifyActiveRuntime } from './active-runtime-state'
+import { getAgentProfileMarket, removeStagedAgentProfileArchive, stageAgentProfileArchive } from './agent-profile-marketplace'
 import { HERMES_API_EXPECTED_404 } from './api-expected-404'
 import {
   destroyKeepaliveAgents,
@@ -252,6 +253,7 @@ import { adoptServedDashboardToken } from './dashboard-token'
 import { resolveDesktopHermesHome, resolveDesktopUserData } from './data-paths'
 import { registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
 import { installDesktopBranding } from './desktop-branding-ipc'
+import { SEMANTIER_UI } from './desktop-experience'
 import { loadOrCreateInstallationId, sshOwnershipId } from './desktop-installation'
 import { formatDesktopLogLine, formatLogStamp } from './desktop-log-line'
 import {
@@ -675,7 +677,6 @@ import { createStoreStrategy } from './updater/store-client'
 import { UpdateWorkGuard } from './updater/work-review'
 import { isExternalVenvHolder, isHermesOwnedVenvDaemon } from './venv-holder-select'
 import { fetchMarketplaceThemes, searchMarketplaceThemes } from './vscode-marketplace'
-import { getAgentProfileMarket, removeStagedAgentProfileArchive, stageAgentProfileArchive } from './agent-profile-marketplace'
 import { createWakeIndicatorWindowController } from './wake-indicator-window'
 import { guardedWatch } from './watch-storm-breaker'
 import { windowAcceleratorAction } from './window-accelerator'
@@ -743,12 +744,12 @@ import { isPackagedInstallPath as isPackagedInstallPathUnderRoots } from './work
 import { readWslWindowsClipboardImage } from './wsl-clipboard-image'
 import { resolvePickerDefaultPath, setActiveGatewayProfile, setWslBridgeProfileState } from './wsl-path-bridge'
 
-const SEMANTIER_WINDOWS_PRODUCT = PRODUCT_IDENTITY.semantierBuild ||
+const SEMANTIER_MANAGED_RUNTIME = PRODUCT_IDENTITY.semantierBuild ||
   INSTALL_STAMP?.channelBuild?.semantierScope === 'semantier-windows-x64/v1'
 
-// Inherit the baked product boundary in app-owned Gateway and CLI processes.
-if (SEMANTIER_WINDOWS_PRODUCT) {
-  process.env.SEMANTIER_WINDOWS_PRODUCT = '1'
+// Inherit the managed-runtime boundary in app-owned Gateway and CLI processes.
+if (SEMANTIER_MANAGED_RUNTIME) {
+  process.env.SEMANTIER_MANAGED_RUNTIME = '1'
 }
 
 const IDENTITY_APP_NAME: string | null = applyDesktopIdentity(app)
@@ -5299,7 +5300,7 @@ async function resolveHermesBackend(backendArgs: string[]): Promise<ResolvedHerm
   //    is a recoverable state the GUI can drive through.
   return {
     kind: 'bootstrap-needed',
-    label: SEMANTIER_WINDOWS_PRODUCT ? 'Semantier Agent runtime requires setup' : 'Hermes Agent not installed yet; bootstrap required',
+    label: SEMANTIER_MANAGED_RUNTIME ? 'Semantier Agent runtime requires setup' : 'Hermes Agent not installed yet; bootstrap required',
     command: null,
     args: backendArgs,
     bootstrap: true,
@@ -5362,7 +5363,7 @@ async function ensureRuntime(
     rememberLog('[bootstrap] REFUSING installer on a bundled install; payload missing or damaged — reinstall the app')
 
     const bundledError: Error & { isBootstrapFailure?: boolean } = new Error(
-      SEMANTIER_WINDOWS_PRODUCT
+      SEMANTIER_MANAGED_RUNTIME
         ? 'The bundled runtime files are missing or damaged. Reinstall Semantier Agent to restore them.'
         : 'This app bundles its own Hermes runtime, but the runtime files are missing or damaged. Reinstall Hermes Desktop to restore it.'
     )
@@ -11996,7 +11997,7 @@ function runDesktopGatewayEnsure(backend: ResolvedHermesBackend, profile: string
   const parentEnv = profileBackendParentEnv({ hermesHome: HERMES_HOME, profile })
   const run = () => runGatewayEnsure({ ...backend, env }, resolveHermesCwd(), HERMES_HOME, parentEnv)
 
-  if (!IS_WINDOWS || !SEMANTIER_WINDOWS_PRODUCT) {
+  if (!IS_WINDOWS || !SEMANTIER_MANAGED_RUNTIME) {
     return run()
   }
 
@@ -12318,7 +12319,7 @@ async function startHermes(requestedProfile?: string) {
   // otherwise SIGTERMs the running instance's live backend (#87295).
   if (!isPrimaryInstance) {
     rememberLog('[boot] non-primary instance: skipping backend machinery')
-    throw new Error(`${SEMANTIER_WINDOWS_PRODUCT ? 'Semantier Agent' : 'Hermes Desktop'} is already running in another window.`)
+    throw new Error(`${SEMANTIER_MANAGED_RUNTIME ? 'Semantier Agent' : 'Hermes Desktop'} is already running in another window.`)
   }
 
   await reapOrphanedBackendsOnce()
@@ -16226,7 +16227,9 @@ ipcMain.handle('hermes:profile-marketplace:install', async (_event, identifier: 
   const match = typeof identifier === 'string'
     ? /^chris-han\/semantier-skills\/profiles\/([a-z0-9][a-z0-9-]*)$/.exec(identifier)
     : null
-  if (!match) throw new Error('Invalid Agent Profile Market identifier')
+  if (!match) {
+    throw new Error('Invalid Agent Profile Market identifier')
+  }
 
   const archive = await stageAgentProfileArchive(identifier, electronNet.fetch)
   try {
@@ -16245,12 +16248,17 @@ ipcMain.handle('hermes:profile-marketplace:install', async (_event, identifier: 
       child.stderr?.setEncoding('utf8')
       child.stderr?.on('data', chunk => {
         stderr += String(chunk)
-        if (stderr.length > 8192) stderr = stderr.slice(-8192)
+        if (stderr.length > 8192) {
+          stderr = stderr.slice(-8192)
+        }
       })
       child.once('error', reject)
       child.once('close', code => {
-        if (code === 0) resolve()
-        else reject(new Error(stderr.trim() || `Hermes profile import exited with status ${code ?? 'unknown'}`))
+        if (code === 0) {
+          resolve()
+        } else {
+          reject(new Error(stderr.trim() || `Hermes profile import exited with status ${code ?? 'unknown'}`))
+        }
       })
     })
     return { name: match[1], ok: true }
@@ -17550,13 +17558,14 @@ ipcMain.on('hermes:translucency:support', event => {
   event.returnValue = { glass: GLASS_SUPPORTED, translucency: TRANSLUCENCY_SUPPORTED }
 })
 
-// Development launch facts required before first paint.
+// Synchronous pre-paint flags. Renderer composition is source-owned, not
+// inferred from package identity, install stamp, Gateway, or provider choice.
 ipcMain.on('hermes:feature-flags', (event: IpcMainEvent): void => {
   event.returnValue = {
     // Dev-only: `--fresh-install` makes onboarding treat this launch as a fresh
     // install. Packaged builds never honour it.
     assumeFreshInstall: !app.isPackaged && process.argv.includes('--fresh-install'),
-    semantierProduct: SEMANTIER_WINDOWS_PRODUCT
+    semantierUi: SEMANTIER_UI
   }
 })
 

@@ -8,7 +8,7 @@ from uuid import uuid4
 from client_operations import contracts
 from hermes_constants import get_hermes_home
 from hermes_cli import cloud_device_client as device
-from hermes_cli.steward import is_semantier_windows_product
+from hermes_cli.steward import is_semantier_managed_runtime
 
 CONSENT='semantier-operational-reporting/1'
 MAX_QUEUE=1000
@@ -47,7 +47,7 @@ def _service():
 
 
 def _diagnostic_origin(origin):
-    if is_semantier_windows_product() and origin != device.DEFAULT_CLOUD_ORIGIN:
+    if is_semantier_managed_runtime() and origin != device.DEFAULT_CLOUD_ORIGIN:
         raise device.CloudDeviceError(403)
     return origin
 

@@ -147,10 +147,10 @@ afterEach(() => {
 
 describe('statusbar update channel vocabulary', () => {
   it.each([
-    { semantierProduct: true, appVersion: '0.0.162' },
-    { semantierProduct: false, appVersion: 'git.3a5a3c8.dirty' }
-  ])('shows the client version without a decorative hash icon ($appVersion)', ({ semantierProduct, appVersion }) => {
-    vi.stubGlobal('hermesDesktop', { semantierProduct })
+    { semantierUi: true, appVersion: '0.0.162' },
+    { semantierUi: false, appVersion: 'git.3a5a3c8.dirty' }
+  ])('shows the client version without a decorative hash icon ($appVersion)', ({ semantierUi, appVersion }) => {
+    vi.stubGlobal('hermesDesktop', { semantierUi })
 
     try {
       $desktopVersion.set({
@@ -220,7 +220,7 @@ describe('statusbar update channel vocabulary', () => {
 })
 
 it('places Settings and Agent configuration under the account popup and removes duplicate Semantier footer avatars', () => {
-  vi.stubGlobal('hermesDesktop', { semantierProduct: true })
+  vi.stubGlobal('hermesDesktop', { semantierUi: true })
 
   const dispose = registry.register({
     area: SIDEBAR_NAV_AREA,
@@ -511,7 +511,7 @@ describe('free-tier Sign in in every interface mode', () => {
 })
 
 it('derives the environment treatment from connection and inference separately', () => {
-  vi.stubGlobal('hermesDesktop', { semantierProduct: true })
+  vi.stubGlobal('hermesDesktop', { semantierUi: true })
 
   const asimovWrapper = ({ children }: { children: ReactNode }) => (
     <MemoryRouter>

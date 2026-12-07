@@ -560,7 +560,7 @@ export function resolveDesktopCommand(command: string): DesktopCommandSpec | nul
   const catalog = specFromCatalog(command)
   const spec = local ?? catalog
 
-  if (spec && globalThis.window?.hermesDesktop?.semantierProduct &&
+  if (spec && globalThis.window?.hermesDesktop?.semantierUi &&
       (canonical === '/topup' || canonical === '/subscription')) {
     return { ...spec, surface: { kind: 'unavailable', reason: 'settings' } }
   }

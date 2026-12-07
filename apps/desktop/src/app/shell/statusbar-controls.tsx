@@ -291,7 +291,7 @@ const StatusbarItemView = memo(function StatusbarItemView({
   const tooltipLabel = item.actionId ? <TipKeybindLabel actionId={item.actionId} text={item.title} /> : item.title
   const iconFace = item.icon && !item.label && !item.detail ? 'utility' : undefined
 
-  const detailTextClass = window.hermesDesktop?.semantierProduct
+  const detailTextClass = window.hermesDesktop?.semantierUi
     ? 'text-(--ui-text-tertiary)'
     : 'text-muted-foreground/80'
 

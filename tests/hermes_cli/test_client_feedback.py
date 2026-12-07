@@ -206,7 +206,7 @@ def test_default_diagnostic_preview_drops_unstructured_context_and_sends_sanitiz
 
 def test_product_refuses_diagnostic_network_calls_with_an_untrusted_saved_origin(native, monkeypatch):
     owner, _, _ = native
-    monkeypatch.setenv('SEMANTIER_WINDOWS_PRODUCT', '1')
+    monkeypatch.setenv('SEMANTIER_MANAGED_RUNTIME', '1')
     owner._write({'enabled': False, 'queue': [], 'dropped': 0, 'diagnostic_authorization': {
         'origin': 'https://portal.nousresearch.com', 'capability': 'fake-test-capability',
         'expires_at': '2099-01-01T00:00:00+00:00',

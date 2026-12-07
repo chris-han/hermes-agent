@@ -194,9 +194,9 @@ def read_install_stamp(project_root: Path) -> dict:
 
 
 
-def is_semantier_windows_product() -> bool:
+def is_semantier_managed_runtime() -> bool:
     """Recognize an app-owned process or the signed channel's standalone CLI."""
-    if os.environ.get("SEMANTIER_WINDOWS_PRODUCT") == "1":
+    if os.environ.get("SEMANTIER_MANAGED_RUNTIME") == "1":
         return True
     if sys.platform != "win32":
         return False

@@ -110,7 +110,8 @@ declare global {
       claimAmbientCue: (key: string) => Promise<boolean>
       // Renderer-drawn min/max/close for WSLg (`custom` true there only), sent
       // over hermes:window-control; Electron/OS chrome owns them elsewhere.
-      semantierProduct?: boolean
+      /** Source-owned shell composition, independent of package/runtime identity. */
+      semantierUi?: boolean
       semantierFeedback?: {
         onOpen?(callback: () => void): () => void
         status(): Promise<{enabled:boolean;profile:string|null;queued:number;dropped:number;journeyEnabled?:boolean}>

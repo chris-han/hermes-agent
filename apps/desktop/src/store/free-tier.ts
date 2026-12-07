@@ -60,7 +60,7 @@ export async function refreshFreeTierStatus(
   requestGateway: FreeTierRequester,
   isCurrent?: () => boolean
 ): Promise<FreeTierStatus | null> {
-  if (window.hermesDesktop?.semantierProduct) {
+  if (window.hermesDesktop?.semantierUi) {
     return null
   }
 
@@ -197,7 +197,7 @@ export function setFreeTierRoute(route: boolean | null | undefined) {
 
 /** True when the one-time introduction is still owed to this user. */
 export function freeTierNoticePending(status: FreeTierStatus | null): boolean {
-  return !window.hermesDesktop?.semantierProduct && Boolean(status?.has_guest && status.notice_pending)
+  return !window.hermesDesktop?.semantierUi && Boolean(status?.has_guest && status.notice_pending)
 }
 
 /** The introduction is owed AND the free tier is the route: the overlay's ready screen. */

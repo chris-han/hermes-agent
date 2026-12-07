@@ -133,7 +133,7 @@ describe('ChatSidebar navigation activity', () => {
   it('places the single Semantier new-session action beside search', () => {
     Object.defineProperty(window, 'hermesDesktop', {
       configurable: true,
-      value: { semantierProduct: true }
+      value: { semantierUi: true }
     })
     const onNavigate = vi.fn()
     renderSidebar('/', 'chat', noopAsync, true, onNavigate)

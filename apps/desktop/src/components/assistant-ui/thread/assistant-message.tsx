@@ -1011,7 +1011,7 @@ const ErrorRecoveryActions: FC = () => {
         </button>
       )}
       <button className="aui-error-action" onClick={() =>
-          requestSendDiagnostics(window.hermesDesktop?.semantierProduct ? undefined : diagnosticsText(), {
+          requestSendDiagnostics(window.hermesDesktop?.semantierUi ? undefined : diagnosticsText(), {
             source: 'failed_turn',
             code: surface?.code,
             layer: surface?.layer,
@@ -1022,7 +1022,7 @@ const ErrorRecoveryActions: FC = () => {
         <Upload className="size-3" />
         {copy.errorSendDiagnostics}
       </button>
-      {!window.hermesDesktop?.semantierProduct && (
+      {!window.hermesDesktop?.semantierUi && (
         <CopyButton
           appearance="inline"
           className="aui-error-action"

@@ -474,7 +474,7 @@ it('searches all five tabs together from the shared search field', async () => {
 
 it('hides full-page capability tabs in the Semantier shell but retains them when embedded', async () => {
   const originalBridge = window.hermesDesktop
-  window.hermesDesktop = { ...originalBridge, semantierProduct: true }
+  window.hermesDesktop = { ...originalBridge, semantierUi: true }
   const renderView = async (embedded = false) => {
     let result: ReturnType<typeof render>
     await act(async () => {

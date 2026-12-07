@@ -363,8 +363,8 @@ export function ChatSidebar({
   const interfaceMode = useStore($interfaceMode)
   const showsAdvancedChrome = useStore($showsAdvancedChrome)
   const asimov = useContext(AsimovIconContext)
-  const semantierProduct = Boolean(window.hermesDesktop?.semantierProduct)
-  const showSemantierSidebarTabs = asimov && semantierProduct
+  const semantierUi = Boolean(window.hermesDesktop?.semantierUi)
+  const showSemantierSidebarTabs = asimov && semantierUi
   const navItems = useSidebarNavigation(interfaceMode)
 
   const panesFlipped = useStore($panesFlipped)
@@ -2031,7 +2031,7 @@ export function ChatSidebar({
 
         {/* Off, the statusbar's profile dropdown (beside the gateway switcher)
             takes over — the rail is a duplicate door for bot-only setups. */}
-        {!window.hermesDesktop?.semantierProduct && profileRailVisible && (
+        {!window.hermesDesktop?.semantierUi && profileRailVisible && (
           <div className="shrink-0 px-0.5 pb-1 pt-0.5">
             <ProfileRail />
           </div>

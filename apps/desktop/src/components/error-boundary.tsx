@@ -189,7 +189,7 @@ function RootErrorFallback({ error, reset }: ErrorBoundaryFallbackProps) {
           {t.errors.openLogs}
         </Button>
         <Button onClick={() =>
-            requestSendDiagnostics(window.hermesDesktop?.semantierProduct ? undefined : error.stack || error.message, {
+            requestSendDiagnostics(window.hermesDesktop?.semantierUi ? undefined : error.stack || error.message, {
               source: 'error_boundary',
               code: 'renderer_error',
               layer: 'renderer'

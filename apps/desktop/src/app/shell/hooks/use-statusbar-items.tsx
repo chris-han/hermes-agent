@@ -155,30 +155,30 @@ export function useStatusbarItems({
   const navigate = useNavigate()
   const interfaceMode = useStore($interfaceMode)
   const sidebarNavigation = useSidebarNavigation(interfaceMode)
-  const semantierProduct = window.hermesDesktop?.semantierProduct === true
+  const semantierUi = window.hermesDesktop?.semantierUi === true
   const { resolvedMode, setMode } = useTheme()
   const nextThemeMode = resolvedMode === 'light' ? 'dark' : 'light'
 
-  const settingsLabel = window.hermesDesktop?.semantierProduct
+  const settingsLabel = window.hermesDesktop?.semantierUi
     ? semantierWorkspaceCopy(locale).configurationCenter
     : t.titlebar.openSettings
 
   const settingsMenuItems = useMemo(() => [
     { id: 'configuration-center', label: settingsLabel, to: SETTINGS_ROUTE },
     { id: 'billing', label: t.settings.nav.billing, to: `${SETTINGS_ROUTE}?tab=billing` },
-    ...(semantierProduct
+    ...(semantierUi
       ? [{ id: 'agent-configuration', label: semantierWorkspaceCopy(locale).agentConfiguration, to: PROFILES_ROUTE }]
       : []),
     ...sidebarNavigation.flatMap(item => {
       const pathname = item.route ? routePathname(item.route) : undefined
 
-      if (!item.route || (pathname !== MESSAGING_ROUTE && (semantierProduct || pathname !== PROFILES_ROUTE))) {
+      if (!item.route || (pathname !== MESSAGING_ROUTE && (semantierUi || pathname !== PROFILES_ROUTE))) {
         return []
       }
 
       return [{ id: item.id, label: t.sidebar.nav[item.id] ?? item.label, to: item.route }]
     })
-  ], [locale, semantierProduct, settingsLabel, sidebarNavigation, t])
+  ], [locale, semantierUi, settingsLabel, sidebarNavigation, t])
 
   const copy = t.shell.statusbar
   const freeTierCopy = t.freeTier
@@ -424,7 +424,7 @@ export function useStatusbarItems({
     id: 'account-menu',
     lockedVisible: true,
     render: () => <SidebarAccountMenu collapsed settingsItems={settingsMenuItems} statusbar />,
-    hidden: !semantierProduct || !asimov
+    hidden: !semantierUi || !asimov
   }
 
   const themeStatusbarItem: StatusbarItem = {
@@ -435,7 +435,7 @@ export function useStatusbarItems({
     lockedVisible: true,
     onSelect: () => setMode(nextThemeMode),
     title: t.settings.modeOptions[nextThemeMode].label,
-    hidden: !semantierProduct || !asimov,
+    hidden: !semantierUi || !asimov,
     variant: 'action'
   }
 
@@ -448,7 +448,7 @@ export function useStatusbarItems({
     lockedVisible: true,
     onSelect: () => toggleHud(hudTargetSessionId()),
     title: t.titlebar.enterHud,
-    hidden: !semantierProduct || !asimov || !canUseHud(),
+    hidden: !semantierUi || !asimov || !canUseHud(),
     variant: 'action'
   }
 
@@ -470,7 +470,7 @@ export function useStatusbarItems({
       </>
     ),
     title: t.titlebar.layoutEditor,
-    hidden: !semantierProduct || !asimov,
+    hidden: !semantierUi || !asimov,
     variant: 'menu'
   }
 
@@ -596,7 +596,7 @@ export function useStatusbarItems({
         className: 'asimov-statusbar-settings size-8 justify-center px-0',
         icon: <TitlebarIcon name="settings-gear" />,
         id: 'settings',
-        hidden: semantierProduct,
+        hidden: semantierUi,
         lockedVisible: true,
         menuItems: settingsMenuItems,
         title: settingsLabel,
@@ -606,7 +606,7 @@ export function useStatusbarItems({
         className: `w-7 justify-center px-0${commandCenterOpen ? ' bg-accent/55 text-foreground' : ''}`,
         icon: <Command className="size-3.5" />,
         id: 'command-center',
-        hidden: Boolean(window.hermesDesktop?.semantierProduct),
+        hidden: Boolean(window.hermesDesktop?.semantierUi),
         // The system icon: the way into every other surface, including the
         // settings that would bring a hidden item back. Never hideable.
         lockedVisible: true,
@@ -621,10 +621,10 @@ export function useStatusbarItems({
         lockedVisible: true,
         render: () => (
           <StatusbarGatewaySwitcher
-            environmentTone={semantierProduct && asimov ? environmentTone : undefined}
-            extraContent={semantierProduct && asimov ? gatewayMenuContent : undefined}
-            onDiagnostics={semantierProduct && asimov ? undefined : () => openCommandCenterSection('system')}
-            readiness={semantierProduct ? (asimov ? environmentReadiness : gatewayHealth.detail) : undefined}
+            environmentTone={semantierUi && asimov ? environmentTone : undefined}
+            extraContent={semantierUi && asimov ? gatewayMenuContent : undefined}
+            onDiagnostics={semantierUi && asimov ? undefined : () => openCommandCenterSection('system')}
+            readiness={semantierUi ? (asimov ? environmentReadiness : gatewayHealth.detail) : undefined}
             showOrigin={asimov}
           />
         )
@@ -633,13 +633,13 @@ export function useStatusbarItems({
       layoutStatusbarItem,
       {
         ...approvalModeItem,
-        hidden: !semantierProduct || !asimov || gatewayState !== 'open',
+        hidden: !semantierUi || !asimov || gatewayState !== 'open',
         toggleLabel: copy.toggleApprovalMode
       },
       {
         // The rail's stand-in: the profile picker moves down here while the
         // colored strip is hidden, so switching profiles always has a door.
-        hidden: Boolean(window.hermesDesktop?.semantierProduct) || !sessionsShowing || profileRailVisible,
+        hidden: Boolean(window.hermesDesktop?.semantierUi) || !sessionsShowing || profileRailVisible,
         id: 'profile-switcher',
         lockedVisible: true,
         render: () => <ProfileSwitcher compact />
@@ -647,7 +647,7 @@ export function useStatusbarItems({
       {
         className: gatewayRestarting ? undefined : gatewayClassName,
         detail: gatewayHealth.detail,
-        hidden: semantierProduct || botsShowing,
+        hidden: semantierUi || botsShowing,
         icon: gatewayRestarting ? (
           <GlyphSpinner ariaLabel={copy.gatewayRestarting} className="size-3" />
         ) : inferenceReady ? (
@@ -693,7 +693,7 @@ export function useStatusbarItems({
         variant: 'action'
       },
       {
-        hidden: !currentCwd || (semantierProduct && asimov),
+        hidden: !currentCwd || (semantierUi && asimov),
         icon: <FolderOpen className="size-3" />,
         id: 'workspace-cwd',
         // Prefer the named project; fall back to the cwd leaf. Hover tip uses
@@ -817,7 +817,7 @@ export function useStatusbarItems({
       profileRailVisible,
       projectName,
       sessionsShowing,
-      semantierProduct,
+      semantierUi,
       settingsLabel,
       themeStatusbarItem,
       layoutStatusbarItem,
@@ -885,7 +885,7 @@ export function useStatusbarItems({
       },
       {
         ...approvalModeItem,
-        hidden: gatewayState !== 'open' || (semantierProduct && asimov),
+        hidden: gatewayState !== 'open' || (semantierUi && asimov),
         toggleLabel: copy.toggleApprovalMode
       },
       {
@@ -920,15 +920,15 @@ export function useStatusbarItems({
       sessionStartedAt,
       gatewayState,
       terminalShowing,
-      semantierProduct,
+      semantierUi,
       tokensPerSecond,
       turnStartedAt
     ]
   )
 
   const leftStatusbarItems = useMemo(
-    () => [...coreLeftStatusbarItems, ...extraLeftItems.filter(item => !semantierProduct || item.id !== 'hermes-bots:main-agent-profile')],
-    [coreLeftStatusbarItems, extraLeftItems, semantierProduct]
+    () => [...coreLeftStatusbarItems, ...extraLeftItems.filter(item => !semantierUi || item.id !== 'hermes-bots:main-agent-profile')],
+    [coreLeftStatusbarItems, extraLeftItems, semantierUi]
   )
 
   const statusbarItems = useMemo(

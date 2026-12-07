@@ -258,7 +258,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
       actionId: 'nav.settings',
       icon: <TitlebarIcon name="settings-gear" />,
       id: 'settings',
-      label: window.hermesDesktop?.semantierProduct ? semantierWorkspaceCopy(locale).configurationCenter : t.titlebar.openSettings,
+      label: window.hermesDesktop?.semantierUi ? semantierWorkspaceCopy(locale).configurationCenter : t.titlebar.openSettings,
       onSelect: () => {
         triggerHaptic('open')
         onOpenSettings()
@@ -303,7 +303,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   ]
 
   const view = appViewForPath(location.pathname)
-  const semantierProduct = window.hermesDesktop?.semantierProduct === true
+  const semantierUi = window.hermesDesktop?.semantierUi === true
   const globalHeader = asimov && !isOverlayView(view)
 
   useEffect(() => {
@@ -338,7 +338,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
       <header
         className="fixed inset-x-0 top-0 z-60 flex cursor-grab select-none items-center gap-2 bg-(--ui-bg-chrome) pl-(--titlebar-controls-left) pr-(--titlebar-tools-right) [-webkit-app-region:drag] after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-px after:bg-(--ui-shell-divider)"
         data-asimov-global-header=""
-        data-semantier-compact-header={semantierProduct ? "" : undefined}
+        data-semantier-compact-header={semantierUi ? "" : undefined}
         style={{ height: ASIMOV_TITLEBAR_CSS_HEIGHT }}
       >
         {/* The pane's 237px default plus its 9px titlebar inset aligns the card's outer edge. */}
@@ -365,7 +365,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
         />
         {/* The flex allocation is drag chrome; only actual controls opt out. */}
         <div className="flex h-full min-w-0 flex-1 items-center gap-2">
-          <div className={cn("w-[min(260px,19vw)] min-w-16 shrink", semantierProduct && "max-[850px]:w-10 max-[850px]:min-w-0")}>
+          <div className={cn("w-[min(260px,19vw)] min-w-16 shrink", semantierUi && "max-[850px]:w-10 max-[850px]:min-w-0")}>
             <AsimovProjectSelector />
           </div>
           <div className="flex h-full min-w-0 flex-1 items-center gap-2">
@@ -379,10 +379,10 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           {tools.filter(visibleTool).map(tool => (
             <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
           ))}
-          {!semantierProduct && systemTools.filter(tool => tool.id === 'hud' && visibleTool(tool)).map(tool => (
+          {!semantierUi && systemTools.filter(tool => tool.id === 'hud' && visibleTool(tool)).map(tool => (
             <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
           ))}
-          {!semantierProduct && <>
+          {!semantierUi && <>
             <AsimovIconMenu icon={<TitlebarIcon name="layout" />} label={t.titlebar.layoutEditor}>
               <DropdownMenuItem onSelect={() => toggleLayoutEditMode()}>{t.titlebar.layoutEditor}</DropdownMenuItem>
               {visibleTool(flipTool) && (
@@ -510,12 +510,12 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const destinations = items.flatMap(item => item.route ? [{ value: item.route, label: t.sidebar.nav[item.id] ?? item.label, id: item.id }] : [])
 
   const navigationCopy = semantierWorkspaceCopy(locale)
-  const semantierProduct = window.hermesDesktop?.semantierProduct === true
+  const semantierUi = window.hermesDesktop?.semantierUi === true
   const pathOf = (item: (typeof destinations)[number]) => routePathname(item.value)
   const workPaths = new Set([CRON_ROUTE, ARTIFACTS_ROUTE, '/kanban'])
   const capabilityPaths = new Set([CAPABILITIES_ROUTE, WEBHOOKS_ROUTE])
 
-  const capabilityDestinations = semantierProduct
+  const capabilityDestinations = semantierUi
     ? [
         { value: `${CAPABILITIES_ROUTE}?tab=skills`, label: t.skills.tabSkills, id: 'capability-skills' },
         { value: `${CAPABILITIES_ROUTE}?tab=toolsets`, label: t.skills.tabToolsets, id: 'capability-tools' },
@@ -529,7 +529,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const isDestinationActive = (item: (typeof destinations)[number]) => {
     const path = pathOf(item)
 
-    if (semantierProduct && path === CAPABILITIES_ROUTE) {
+    if (semantierUi && path === CAPABILITIES_ROUTE) {
       const activeTab = new URLSearchParams(search).get('tab') || 'skills'
       const targetTab = new URLSearchParams(item.value.split('?')[1] ?? '').get('tab')
 
@@ -566,7 +566,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
     <ContextMenu>
       <ContextMenuTrigger asChild><nav aria-label={t.keybinds.categories.navigation} className="ml-auto flex h-full shrink-0 items-center gap-1">
       <Button aria-current={chat ? 'page' : undefined} className={cn(titlebarButtonClass, 'text-(--ui-text-secondary)', chat && ['text-foreground', activeFunctionalTabClass])} onClick={() => navigateTo(NEW_CHAT_ROUTE)} size="sm" variant="ghost">{t.settings.sections.chat}</Button>
-      {semantierProduct && groups.length > 0 && (
+      {semantierUi && groups.length > 0 && (
         <div className="hidden max-[850px]:block">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -583,7 +583,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
           </DropdownMenu>
         </div>
       )}
-      <div className={cn('flex h-full items-center gap-1', semantierProduct && 'max-[850px]:hidden')}>
+      <div className={cn('flex h-full items-center gap-1', semantierUi && 'max-[850px]:hidden')}>
       {groups.map(group => {
         const active = group.items.some(isDestinationActive)
 

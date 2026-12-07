@@ -96,7 +96,7 @@ describe('TitlebarControls fixed clusters', () => {
 
   it('moves supported capability destinations into the Semantier Capabilities menu in canonical order', async () => {
     const originalBridge = window.hermesDesktop
-    window.hermesDesktop = { ...originalBridge, semantierProduct: true }
+    window.hermesDesktop = { ...originalBridge, semantierUi: true }
 
     try {
       renderControls('/capabilities?tab=toolsets', { asimov: true })
@@ -172,7 +172,7 @@ describe('TitlebarControls fixed clusters', () => {
 
   it('keeps HUD, Layout, theme and language out of the unified global header', () => {
     const originalBridge = window.hermesDesktop
-    window.hermesDesktop = { ...originalBridge, semantierProduct: true }
+    window.hermesDesktop = { ...originalBridge, semantierUi: true }
 
     try {
       renderControls('/', { asimov: true })
