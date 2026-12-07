@@ -29,6 +29,8 @@ def require_scoped_wingman_request_owner(authority, context):
 
 def require_wingman_enabled(context, *, initialized=False):
     """The canonical desired preference restricts execution without granting it."""
+    if os.environ.get("SEMANTIER_WINGMAN_EXECUTION_ENABLED", "1") != "1":
+        raise PermissionError("Wingman execution is disabled by product configuration")
     if initialized:
         from agents.auth_db import load_users
         from agents.gateway_identity import _wingman_preference, _wingman_preference_owner

@@ -111,6 +111,10 @@ class ExecutePublishedPack(Command):
     target_evidence_ref: str = Field(min_length=1, max_length=500)
 
 
+class DownloadPublishedPack(Command):
+    release_pin: ArtifactPinV1
+
+
 def _profile_key():
     # Canonical plugin-router dependency scopes this per request, including
     # multiplexed secondary profiles. A profile name never supplies tenant identity.
@@ -204,6 +208,12 @@ def export(pin: ArtifactPinV1):
 def execute_published_pack(command: ExecutePublishedPack):
     with _session() as session:
         return session.execute_published_pack(**command.model_dump())
+
+
+@router.post('/download-published-pack')
+def download_published_pack(command: DownloadPublishedPack):
+    with _session() as session:
+        return session.download_published_pack(release_pin=command.release_pin.model_dump(mode='json'))
 
 
 @atexit.register
