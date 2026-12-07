@@ -257,7 +257,7 @@ describe('code-keyed error card copy and actions', () => {
   it('passes only technical context from a Semantier failed turn', async () => {
     const descriptor = Object.getOwnPropertyDescriptor(window, 'hermesDesktop')
     Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: {
-      ...window.hermesDesktop, semantierProduct: true
+      ...window.hermesDesktop, semantierUi: true
     } })
     const open = vi.fn()
     window.addEventListener('semantier:send-diagnostics', open)

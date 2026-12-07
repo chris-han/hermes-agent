@@ -16,7 +16,7 @@ const translucencySupport = ipcRenderer.sendSync('hermes:translucency:support')
 const hudWindowing = ipcRenderer.sendSync('hermes:hud:windowing')
 const hudNativeDrag = hudWindowing?.nativeDrag === true
 
-const launchFlags: { assumeFreshInstall?: boolean; semantierProduct?: boolean } | undefined = ipcRenderer.sendSync('hermes:feature-flags')
+const launchFlags: { assumeFreshInstall?: boolean; semantierUi?: boolean } | undefined = ipcRenderer.sendSync('hermes:feature-flags')
 
 // Local, sanitized skin payload for the first renderer theme paint. This does
 // not wait on `gateway.ready`, so an unreachable remote primary cannot force
@@ -31,7 +31,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   // Dev-only launch fact: an unpackaged app started with --fresh-install, so
   // onboarding treats this launch as a fresh install. Always false when packaged.
   assumeFreshInstall: launchFlags?.assumeFreshInstall === true,
-  semantierProduct: launchFlags?.semantierProduct === true,
+  // One Semantier shell across WSL/Windows and local/Cloud runtime topologies.
+  semantierUi: launchFlags?.semantierUi === true,
   localSkin: localSkin && typeof localSkin === 'object' ? localSkin : null,
   getConnection: (profile, opts) => ipcRenderer.invoke('hermes:connection', profile, opts),
   // Loopback origin that hosts YouTube's player for the file:// renderer.

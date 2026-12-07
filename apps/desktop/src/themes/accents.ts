@@ -40,7 +40,7 @@ export const accentsFor = (dark: boolean): AccentSwatchSpec[] =>
   SWATCHES.map(({ dark: onDark, id, light, name }) => ({
     hex: dark ? onDark : light,
     id,
-    name: id === 'nous' && globalThis.window?.hermesDesktop?.semantierProduct ? 'Theme default' : name
+    name: id === 'nous' && globalThis.window?.hermesDesktop?.semantierUi ? 'Theme default' : name
   }))
 
 /** A pick the agent or a card names: its hex on this surface and the id reported back (`null` = the theme's own). */

@@ -8,9 +8,9 @@ from typing import Callable
 
 def build_debug_parser(subparsers, *, cmd_debug: Callable) -> None:
     """Attach the ``debug`` subcommand to ``subparsers``."""
-    from hermes_cli.steward import is_semantier_windows_product
+    from hermes_cli.steward import is_semantier_managed_runtime
 
-    if is_semantier_windows_product():
+    if is_semantier_managed_runtime():
         description = "Open Send diagnostics in Semantier Agent to review, copy, or send a diagnostic."
         debug_parser = subparsers.add_parser("debug", help=description, description=description)
         debug_sub = debug_parser.add_subparsers(dest="debug_command")

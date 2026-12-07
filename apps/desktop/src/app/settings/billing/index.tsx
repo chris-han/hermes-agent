@@ -518,7 +518,7 @@ function BillingSettingsContent({
 
   const billing = billingResult?.ok && !isSemantierBilling(billingResult.data) ? billingResult.data : undefined
 
-  if (window.hermesDesktop?.semantierProduct && (!billing?.logged_in || billing.free_tier_account)) {
+  if (window.hermesDesktop?.semantierUi && (!billing?.logged_in || billing.free_tier_account)) {
     return (
       <SettingsContent>
         <BillingHeader fixtureName={fixtureName} onFixtureChange={onFixtureChange} />

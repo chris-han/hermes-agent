@@ -322,7 +322,7 @@ describe('ErrorBoundary portal teardown recovery', () => {
 
 it('opens the Semantier workflow from the root fallback without copying the raw exception', () => {
   const desktop = Object.getOwnPropertyDescriptor(window, 'hermesDesktop')
-  Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { semantierProduct: true } })
+  Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { semantierUi: true } })
   const open = vi.fn()
   window.addEventListener('semantier:send-diagnostics', open)
   const log = vi.spyOn(console, 'error').mockImplementation(() => undefined)

@@ -409,6 +409,15 @@ npm ci
 npm run dev --workspace apps/desktop
 ```
 
+The Runtime-owned Desktop composition is source-selected and therefore the
+same in WSL development and packaged Windows builds. Hermes package identity
+(`product-identity.cjs`), Windows install/update identity, and the managed
+runtime boundary remain separate. None of those selects the renderer shell;
+local versus Cloud execution and Model Provider selection do not change it.
+Keep existing packaging commands and identity inputs intact for compatibility.
+Do not rebuild Windows to verify a shell change until actual WSL Electron
+rendering and the effective `semantierUi` value pass.
+
 For an ordinary package of that desktop build, use the workspace's
 `dist:win`, `dist:mac`, `dist:linux`, or `pack` command. Those commands do not
 replace the complete tagged build described above.

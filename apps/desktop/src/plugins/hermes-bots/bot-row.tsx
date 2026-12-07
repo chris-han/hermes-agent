@@ -334,7 +334,7 @@ export function BotRow({ bot, onDelete, onEdit, onGroup, onNewSection, showHandl
 
   return (
     <ContextMenu>
-      {window.hermesDesktop?.semantierProduct ? (
+      {window.hermesDesktop?.semantierUi ? (
         <div className="flex min-w-0 items-center gap-1 pr-1">
           <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
           <Button aria-label={`${b.bot.editTitle} · ${displayName(bot, meta)}`} onClick={editProfile} size="icon-xs" variant="ghost">

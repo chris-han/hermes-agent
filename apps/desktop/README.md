@@ -90,6 +90,11 @@ cd apps/desktop
 npm run dev          # Vite renderer + Electron, which boots the Python backend
 ```
 
+In the Semantier Runtime source, Electron always uses the canonical Semantier
+Desktop composition. This is independent of Hermes package variant, Windows
+installation identity, and whether the selected Gateway/runtime is local or
+Cloud. Do not set a product-identity environment variable to select the UI.
+
 Point the app at a specific source checkout, or sandbox it away from your real config:
 
 ```bash

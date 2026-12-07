@@ -91,7 +91,7 @@ export function VersionDetails({ version, channelAction }: { version: DesktopVer
         <div className="flex justify-between gap-4">
           <dt className="text-muted-foreground">{u.versionDetailsCommit}</dt>
           <dd className="break-all text-right">
-            {window.hermesDesktop?.semantierProduct ? (
+            {window.hermesDesktop?.semantierUi ? (
               <code>{version.commit.slice(0, 14)}</code>
             ) : (
               <ExternalLink

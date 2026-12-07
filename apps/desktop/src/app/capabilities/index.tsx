@@ -66,7 +66,7 @@ export function CapabilitiesView({
 }: CapabilitiesViewProps) {
   const { t } = useI18n()
   const copy = useInventoryCopy()
-  const showPageTabs = embedded || window.hermesDesktop?.semantierProduct !== true
+  const showPageTabs = embedded || window.hermesDesktop?.semantierUi !== true
   // Both hooks run unconditionally (rules of hooks); embedded picks the local
   // one so tab clicks inside a dialog don't rewrite the page URL.
   const routeTab = useRouteEnumParam('tab', CAPABILITY_MODES, 'skills')

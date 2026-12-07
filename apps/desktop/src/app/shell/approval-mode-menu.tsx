@@ -31,7 +31,7 @@ export function useApprovalModeStatusbarItem(profile: string, requestGateway: Ap
   const pendingLabel = locale === 'zh' ? '读取审批模式…' : 'Checking approval mode…'
   const unavailableLabel = locale === 'zh' ? '审批模式不可用' : 'Approval mode unavailable'
 
-  const offLabel = window.hermesDesktop?.semantierProduct
+  const offLabel = window.hermesDesktop?.semantierUi
     ? locale === 'zh' ? '全自动' : locale === 'zh-hant' ? '全自動' : locale === 'en' ? 'Full Auto' : copy.off
     : copy.off
 
@@ -51,11 +51,21 @@ export function useApprovalModeStatusbarItem(profile: string, requestGateway: Ap
 
   useEffect(() => {
     setChecked(undefined)
-    if (!connected) return
+    if (!connected) {
+      return
+    }
     let active = true
     void syncApprovalModeForProfile(requestGateway, profile).then(
-      () => { if (active) setChecked({ request: requestGateway, profile, connectionId, ok: true }) },
-      () => { if (active) setChecked({ request: requestGateway, profile, connectionId, ok: false }) }
+      () => {
+        if (active) {
+          setChecked({ request: requestGateway, profile, connectionId, ok: true })
+        }
+      },
+      () => {
+        if (active) {
+          setChecked({ request: requestGateway, profile, connectionId, ok: false })
+        }
+      }
     )
     return () => { active = false }
   }, [connected, connectionId, profile, requestGateway])
@@ -74,7 +84,9 @@ export function useApprovalModeStatusbarItem(profile: string, requestGateway: Ap
         <DropdownMenuSeparator />
         <DropdownMenuRadioGroup
           onValueChange={value => {
-            if (!mode || saving) return
+            if (!mode || saving) {
+              return
+            }
             setSaving(true)
             void setApprovalModeForProfile(requestGateway, profile, value as ApprovalMode)
               .catch(error => {

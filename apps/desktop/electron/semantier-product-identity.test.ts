@@ -24,6 +24,8 @@ const derive = (version: string) =>
 test('readable Semantier version changes display and executable names while preserving native identity', () => {
   const upstream = derive('')
   const semantier = derive('0.0.1')
+  expect(upstream.semantierBuild).toBe(false)
+  expect(semantier.semantierBuild).toBe(true)
   expect(semantier.displayName).toBe('Semantier Agent 0.0.1')
   expect(semantier.windowsExecutableName).toBe('Semantier Agent')
 

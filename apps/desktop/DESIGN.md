@@ -59,6 +59,12 @@ Desktop-owned chrome and agent narration use **Semantier**, with **Semantier Age
 
 **Hermes** remains when it identifies the actual upstream backend/CLI/version, profile/source path, protocol, catalog/theme, Hermes Cloud/Nous service, OAuth authorization identity or upstream legal/provenance notice. App update labels must not relabel a backend update or backend version as a Semantier product release. Keep native package identity/Publisher and existing version sources independent of display branding. No runtime-wide text replacement.
 
+The Semantier Runtime source owns one Desktop UI composition (`semantierUi`)
+for WSL and Windows. Hermes packaging variants, Windows installation identity,
+local/Cloud execution topology and Gateway/provider choice do not select or
+alter that composition. Preserve the native managed-runtime integration,
+Semantier Cloud diagnostics path and independent Wingman capability selection.
+
 The initial boot wordmark uses the existing DecodeText scramble treatment: **SĒMANTIKÓS → SÉMANTIQUE → SEMANTIER**, once per boot display. Keep each word's first four characters readable, including its own accent spelling. Hold each intermediate word for 1.4 seconds including decoding, then resolve and hold SEMANTIER. During normal startup the themed pre-paint document gives the shell a short head start. If the renderer is still preparing, it shows the decorative mark without intercepting input. The first shell commit removes it immediately, including mid-word. Explicit setup can show the mark until its flow advances. The shell reports ongoing connection through its existing status indicator. Reduced motion shows SEMANTIER immediately. Preserve the existing theme, typography, cursor, recovery and onboarding owners.
 
 ### Semantier Cloud and Wingman

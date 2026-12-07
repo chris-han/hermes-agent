@@ -55,7 +55,7 @@ export function openSemantierDiagnostics(context?: DiagnosticContext): void {
 
 /** Open the product-specific preview. */
 export function requestSendDiagnostics(errorContext?: string, context?: DiagnosticContext): void {
-  if (window.hermesDesktop?.semantierProduct) {
+  if (window.hermesDesktop?.semantierUi) {
     openSemantierDiagnostics(context)
 
     return
@@ -98,7 +98,7 @@ const SHARE_TIMEOUT_MS = 120_000
 
 /** User confirmed — run the upload. Transitions consent → uploading → done/error. */
 export async function confirmSendDiagnostics(): Promise<void> {
-  if (window.hermesDesktop?.semantierProduct) {
+  if (window.hermesDesktop?.semantierUi) {
     return
   }
 

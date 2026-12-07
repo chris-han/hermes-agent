@@ -44,7 +44,7 @@ interface ProfilesViewProps {
 export function ProfilesView({ onClose }: ProfilesViewProps) {
   const { locale, t } = useI18n()
   const p = t.profiles
-  const semantier = window.hermesDesktop?.semantierProduct
+  const semantier = window.hermesDesktop?.semantierUi
   const [profiles, setProfiles] = useState<null | ProfileInfo[]>(null)
   const [selectedName, setSelectedName] = useState<null | string>(null)
   const [query, setQuery] = useState('')

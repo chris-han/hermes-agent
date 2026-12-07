@@ -270,7 +270,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
 
             return {
               active: activeView === view,
-              gapBefore: s.id === 'workspace' && !window.hermesDesktop?.semantierProduct || s.id === 'appearance' || s.id === 'safety',
+              gapBefore: s.id === 'workspace' && !window.hermesDesktop?.semantierUi || s.id === 'appearance' || s.id === 'safety',
               icon: s.icon,
               id: view,
               label: t.settings.sections[s.id] ?? s.label,
@@ -356,7 +356,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
             label: serviceCopy.advancedRuntime,
             onSelect: () => setActiveView('gateway')
           },
-          ...(window.hermesDesktop?.semantierProduct
+          ...(window.hermesDesktop?.semantierUi
             ? [{
                 active: false,
                 gapBefore: true,

@@ -39,8 +39,10 @@
   -ToolingQualification <signed JSON> allows only the versioned same-run v129 tooling transition.
   The detached <JSON>.p7s must be signed by the pinned release authority; saved inputs stay immutable.
   -BuildSource must equal <selected Output>\source; detached worktrees share Hermes objects.
-  -Latest commits Runtime changes, merges/pushes GitHub main and syncs pinned Hermes before building.
-  Dirty Hermes changes are committed and pushed, then require separate qualification before the gitlink advances. Git conflicts stop without discarding work.
+  -Latest consumes source already published by WSL: native Git fetches origin/main,
+  fast-forwards Runtime only, and checks out the exact Hermes gitlink. Dirty or
+  divergent Windows source is preserved and refused for WSL reconciliation.
+  Windows source synchronization never stages, commits, merges divergently or pushes.
   -Latest -WhatIf is read-only. If syncing changes this script, re-run it to load the new operator.
   -LocalSetup builds a signed semantier-setup-ch0.exe for the single adjacent MSIX; never uploads.
   -SetupOnly builds/reuses and publishes Setup in its own ecs-setup-* run.
@@ -650,39 +652,54 @@ function Set-RunBuildSource {
   }
   $script:BuildSource=$expected
 }
-function Get-SourceGit([string]$Root,[string[]]$Arguments) {
-  $value=& git.exe -C $Root @Arguments
+function Get-SourceGit([string]$Root,[string[]]$Arguments,[string]$Git='git.exe') {
+  $value=& $Git -C $Root @Arguments
   if($LASTEXITCODE -ne 0){throw ('Native Git inspection failed: '+($Arguments -join ' '))}
   return ($value -join "`n").Trim()
 }
-function Save-HermesChanges([string]$Hermes) {
-  if(Get-SourceGit $Hermes @('ls-files','--unmerged')){throw 'Resolve existing Hermes merge conflicts before sync.'}
-  Report-Status 'Saving all tracked and untracked Hermes changes before GitHub sync.'
-  Run 'git.exe' @('-C',$Hermes,'add','--all')
-  Run 'git.exe' @('-C',$Hermes,'commit','-m','chore: save local Hermes changes before latest deployment')
-  if(Get-SourceGit $Hermes @('status','--porcelain','--untracked-files=all')){throw 'Hermes changed during auto-commit; retry after active writers finish.'}
-  Run 'git.exe' @('-C',$Hermes,'fetch','--no-tags','origin','main')
-  $fetched=Get-SourceGit $Hermes @('rev-parse','FETCH_HEAD^{commit}')
-  Run 'git.exe' @('-C',$Hermes,'merge','--no-edit',$fetched)
-  Run 'git.exe' @('-C',$Hermes,'push','origin','HEAD:refs/heads/main')
-}
-function Save-RuntimeChanges([string]$Runtime) {
-  if(Get-SourceGit $Runtime @('ls-files','--unmerged')){throw 'Resolve existing Runtime merge conflicts before sync.'}
-  if(Get-SourceGit $Runtime @('status','--porcelain','--','hermes-agent')){
-    throw 'Hermes changes require separate qualification; commit and synchronize the qualified pin before -Latest.'
+function Update-GitHubMainSource([string]$Runtime,[string]$Git='git.exe') {
+  if((Get-SourceGit $Runtime @('branch','--show-current') $Git) -cne 'main'){
+    throw 'GitHub source sync requires checked-out Runtime main.'
   }
-  if(Get-SourceGit $Runtime @('status','--porcelain','--untracked-files=all')){
-    Report-Status 'Saving Runtime local changes in Git before GitHub sync.'
-    Run 'git.exe' @('-C',$Runtime,'add','--all')
-    Run 'git.exe' @('-C',$Runtime,'commit','-m','chore: save local Runtime changes before latest deployment')
-    if(Get-SourceGit $Runtime @('status','--porcelain','--untracked-files=all')){
-      throw 'Runtime changed during auto-commit; retry after active writers finish.'
-    }
+  if(Get-SourceGit $Runtime @('ls-files','--unmerged') $Git){throw 'Resolve existing Runtime merge conflicts before sync.'}
+  if(Get-SourceGit $Runtime @('status','--porcelain','--untracked-files=all') $Git){
+    throw 'Preserve dirty Runtime source and return it to WSL for review; no source changes were committed.'
   }
+  $hermes=Join-Path $Runtime 'hermes-agent'
+  if(!(Test-Path -LiteralPath $hermes)){throw 'Pinned Hermes submodule is unavailable.'}
+  if(Get-SourceGit $hermes @('ls-files','--unmerged') $Git){throw 'Resolve existing Hermes merge conflicts before sync.'}
+  if(Get-SourceGit $hermes @('status','--porcelain','--untracked-files=all') $Git){
+    throw 'Preserve dirty Hermes source and return it to WSL for review; no source changes were committed.'
+  }
+
+  # Windows consumes only revisions already published by WSL to GitHub. A
+  # unique local commit, dirty source or divergence is retained and refused.
+  Run $Git @('-C',$Runtime,'fetch','--no-tags','origin','main')
+  Run $Git @('-C',$Runtime,'merge','--ff-only','origin/main')
+  $runtimeHead=Get-SourceGit $Runtime @('rev-parse','HEAD') $Git
+  $remoteHead=Get-SourceGit $Runtime @('rev-parse','origin/main^{commit}') $Git
+  if($runtimeHead -cne $remoteHead){
+    throw 'Runtime main contains unique local commits; preserve them and reconcile from WSL before source sync.'
+  }
+
+  Run $Git @('-C',$Runtime,'submodule','sync','--','hermes-agent')
+  Run $Git @('-C',$Runtime,'submodule','update','--init','--checkout','--','hermes-agent')
+  $link=Get-SourceGit $Runtime @('ls-tree','HEAD','hermes-agent') $Git
+  if($link -cnotmatch '^160000 commit ([a-f0-9]{40})\s+hermes-agent$'){
+    throw 'Updated Runtime HEAD has no valid Hermes gitlink.'
+  }
+  $pinned=$Matches[1]
+  if((Get-SourceGit $hermes @('rev-parse','HEAD') $Git) -cne $pinned){
+    throw 'Hermes HEAD is not the Runtime-pinned gitlink after GitHub sync.'
+  }
+  if(Get-SourceGit $hermes @('status','--porcelain','--untracked-files=all') $Git){
+    throw 'Pinned Hermes checkout is not clean after exact GitHub synchronization.'
+  }
+  return $pinned
 }
 function Sync-GitHubLatestSource([string]$Runtime,[string]$Operator) {
   if($WhatIfPreference){
-    Write-Output 'PLAN_ONLY: save and push dirty Hermes changes, stopping for qualification; otherwise commit Runtime changes, merge/push GitHub main, synchronize pinned Hermes, then build exact gitlink. No files changed.'
+    Write-Output 'PLAN_ONLY: preserve dirty or divergent Windows source and return it to WSL; otherwise fetch Runtime GitHub main, fast-forward only, and synchronize the exact Hermes gitlink. No source commit or push.'
     return $null
   }
   if(!$IsWindows){throw '-Latest requires native Windows PowerShell and Git for Windows.'}
@@ -709,33 +726,11 @@ function Sync-GitHubLatestSource([string]$Runtime,[string]$Operator) {
     throw 'origin is not the expected chris-han/semantier-runtime GitHub repository.'
   }
   $hermes=Join-Path $Runtime 'hermes-agent'
-  if((Test-Path -LiteralPath $hermes) -and (Get-SourceGit $hermes @('status','--porcelain','--untracked-files=all'))){
-    if((Get-SourceGit $hermes @('branch','--show-current')) -cne 'main'){throw 'Dirty Hermes sync requires checked-out Hermes main.'}
-    $hermesRemote=Get-SourceGit $hermes @('remote','get-url','origin')
-    if($hermesRemote -cnotmatch '^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)chris-han/hermes-agent(?:\.git)?$'){throw 'Hermes origin is not the expected GitHub repository.'}
-    Save-HermesChanges $hermes
-    throw 'Hermes changes were committed and pushed. Qualify the resulting Hermes revision and synchronize the Runtime gitlink before retrying -Latest.'
-  }
-  Save-RuntimeChanges $Runtime
+  $hermesRemote=Get-SourceGit $hermes @('remote','get-url','origin')
+  if($hermesRemote -cnotmatch '^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)chris-han/hermes-agent(?:\.git)?$'){throw 'Hermes origin is not the expected GitHub repository.'}
   $operatorHash=(Get-FileHash -LiteralPath $Operator -Algorithm SHA256).Hash
-  Report-Status 'GitHub sync: fetch and merge Runtime main, then push preserved local commits.'
-  Run 'git.exe' @('-C',$Runtime,'fetch','--no-tags','origin','main')
-  $fetched=Get-SourceGit $Runtime @('rev-parse','FETCH_HEAD^{commit}')
-  $local=Get-SourceGit $Runtime @('rev-parse','HEAD')
-  Run 'git.exe' @('-C',$Runtime,'merge','--no-edit',$fetched)
-  if((Get-SourceGit $Runtime @('rev-parse','HEAD')) -cne $fetched){
-    Run 'git.exe' @('-C',$Runtime,'push','origin','HEAD:refs/heads/main')
-  }
-  Run 'git.exe' @('-C',$Runtime,'submodule','sync','--','hermes-agent')
-  Run 'git.exe' @('-C',$Runtime,'submodule','update','--init','--checkout','--','hermes-agent')
-  $link=Get-SourceGit $Runtime @('ls-tree','HEAD','hermes-agent')
-  if($link -cnotmatch '^160000 commit ([a-f0-9]{40})\s+hermes-agent$'){
-    throw 'Updated Runtime HEAD has no valid Hermes gitlink.'
-  }
-  $pinned=$Matches[1]
-  if((Get-SourceGit $hermes @('rev-parse','HEAD')) -cne $pinned){
-    throw 'Hermes HEAD is not the Runtime-pinned gitlink after GitHub sync.'
-  }
+  Report-Status 'GitHub sync: fetch Runtime main, fast-forward only, and check out its exact Hermes gitlink.'
+  $pinned=Update-GitHubMainSource $Runtime $git
   if((Get-FileHash -LiteralPath $Operator -Algorithm SHA256).Hash -cne $operatorHash){
     throw 'GitHub updated deploy-ecs.ps1. Re-run the same -Latest invocation to load the new operator before building.'
   }

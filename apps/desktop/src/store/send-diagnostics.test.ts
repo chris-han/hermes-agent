@@ -39,7 +39,7 @@ describe('send-diagnostics store', () => {
     const request = vi.fn()
     const restoreGateway = stubGateway(request)
     const restoreDesktop = stubDesktopLogs([])
-    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { semantierProduct: true } })
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { semantierUi: true } })
     const open = vi.fn()
     window.addEventListener('semantier:send-diagnostics', open)
 
