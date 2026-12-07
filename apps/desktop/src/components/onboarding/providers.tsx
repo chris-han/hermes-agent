@@ -73,7 +73,7 @@ export function FeaturedProviderRow({
               : t.onboarding.featuredPitch}
         </p>
       </div>
-      <ChevronRight className="size-4 shrink-0 text-primary transition group-hover:translate-x-0.5" />
+      <ChevronRight className="size-4 shrink-0 text-primary" />
     </button>
   )
 }

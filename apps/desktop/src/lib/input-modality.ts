@@ -13,10 +13,26 @@ export type InputModality = 'keyboard' | 'pointer'
 
 let modality: InputModality = 'keyboard'
 
+function setModality(next: InputModality): void {
+  if (modality === next) {
+    return
+  }
+
+  modality = next
+  document.documentElement.dataset.inputModality = next
+}
+
 /** Capture-phase so a `stopPropagation` deeper in the tree can't blind us. */
 if (typeof document !== 'undefined') {
-  document.addEventListener('pointerdown', () => (modality = 'pointer'), { capture: true, passive: true })
-  document.addEventListener('keydown', () => (modality = 'keyboard'), { capture: true, passive: true })
+  document.addEventListener('pointerdown', () => setModality('pointer'), { capture: true, passive: true })
+  document.addEventListener('keydown', () => setModality('keyboard'), { capture: true, passive: true })
+}
+
+/** Radix moves focus to a different row on mouse hover. Keep the current row's keyboard focus on mere pointer movement. */
+export function recordMenuPointerFocus(row: HTMLElement): void {
+  if (row.ownerDocument.activeElement !== row && !row.matches('[data-disabled], [aria-disabled="true"]')) {
+    setModality('pointer')
+  }
 }
 
 /** The device behind the last pointerdown/keydown. Defaults to `keyboard` so a

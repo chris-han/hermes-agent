@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router'
 import { SETTINGS_ROUTE } from '@/app/routes'
 import { AsimovIconMenu } from '@/components/asimov/asimov-icon-menu'
 import { AvatarChip } from '@/components/ui/avatar-chip'
+import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
   DropdownMenu,
@@ -130,11 +131,13 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
       <div className="grid h-full shrink-0 place-items-center" data-sidebar-account="">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <button
+            <Button
               aria-label={user ? `${zh ? '用户账户' : 'User account'}: ${name}` : zh ? '账号菜单' : 'Account menu'}
-              className="inline-flex size-7 items-center justify-center rounded-full outline-none hover:bg-(--ui-quiet-hover-background) focus-visible:outline-(--ui-focus-ring)"
+              className="rounded-full bg-transparent"
               ref={accountTrigger}
+              size="icon-sm"
               type="button"
+              variant="utility"
             >
               {(photo && photo !== failedImage) || user?.name?.trim() ? (
                 <AvatarChip aria-hidden className="size-6 overflow-hidden rounded-full" name={user?.name || ''}>
@@ -143,7 +146,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
                     : undefined}
                 </AvatarChip>
               ) : <span aria-hidden className="inline-grid size-6 shrink-0 place-items-center"><Codicon name="account" size={20} /></span>}
-            </button>
+            </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-56" side="top">
             <DropdownMenuSub>

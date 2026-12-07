@@ -491,10 +491,6 @@ body:has([data-collapsed-sessions-rail]) [data-titlebar-cluster='left'] [data-to
        :root.dark bumps the alpha since a dark card swallows shadow. Removed on
        focus (the focus border carries the state). */
     --dt-input-inset: inset 0 1px 1px color-mix(in srgb, #000 10%, transparent);
-    /* Hovered inactive tab: deepen it AWAY from the lighter active surface, so
-       hover can never be mistaken for selected. Dark mode needs more — black
-       over a dark gutter shows less. */
-    --ui-tab-hover-darken: 2.5%;
     --dt-ring: var(--ui-stroke-primary);
     --dt-midground: var(--theme-midground);
     /* Scrollbars carry no theme colour: the accent-tinted thumb read as a
@@ -664,7 +660,6 @@ body:has([data-collapsed-sessions-rail]) [data-titlebar-cluster='left'] [data-to
     --backdrop-invert-mul: 0;
     /* Dark mode: a dark card needs a stronger black inset to show the recess. */
     --dt-input-inset: inset 0 1px 1px color-mix(in srgb, #000 38%, transparent);
-    --ui-tab-hover-darken: 6%;
     /* Dark needs a lighter resting border than light mode. */
     --dt-input-border: 4%;
 
@@ -1149,9 +1144,11 @@ body:has([data-collapsed-sessions-rail]) [data-titlebar-cluster='left'] [data-to
     background-color: var(--ui-row-hover-background);
   }
 
-  :root[data-hermes-design='asimov'] &:hover {
-    color: var(--ui-text-primary);
-    box-shadow: inset 2px 0 var(--ui-stroke-secondary);
+  @media (hover: hover) {
+    :root[data-hermes-design='asimov'] &:hover:not([aria-disabled='true'], [data-disabled], :disabled) {
+      background-color: var(--ui-row-hover-background);
+      color: var(--ui-text-primary);
+    }
   }
 }
 
@@ -1614,10 +1611,6 @@ code {
   background-image: linear-gradient(110deg, #5b6cff 0%, #8b5cf6 28%, #d946ef 58%, #fb7185 82%, #fb923c 100%);
   color: #fff;
   border-color: transparent;
-}
-
-.btn-arc:hover:not(:disabled) {
-  filter: brightness(1.08) saturate(1.06);
 }
 
 /* Shared input chrome — mirrors composer hover/focus FX. Unlayered to beat Tailwind utilities. */
@@ -4023,7 +4016,7 @@ html[data-hud-window] [data-slot='popover-content'] {
   --ui-bg-tertiary: var(--dt-muted);
   --ui-bg-quaternary: var(--dt-muted);
   --ui-bg-quinary: var(--theme-sidebar-seed);
-  --ui-row-hover-background: transparent;
+  --ui-row-hover-background: var(--theme-secondary);
   --ui-row-active-background: var(--theme-secondary);
   --ui-row-open-background: var(--dt-muted);
   --ui-control-hover-background: var(--theme-secondary);
@@ -4525,7 +4518,7 @@ html[data-hud-window] [data-slot='popover-content'] {
   color: var(--ui-text-primary);
 }
 
-:root[data-hermes-design='asimov'] :is([role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio'], [data-slot='select-item']):focus-visible {
+:root[data-hermes-design='asimov']:not([data-input-modality='pointer']) :is([role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio'], [data-slot='select-item']):focus-visible {
   outline: 1px solid var(--dt-input);
   outline-offset: -1px;
 }

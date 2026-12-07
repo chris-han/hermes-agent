@@ -11,6 +11,7 @@ import {
   menuSearchRowClass,
   menuSurfaceClass
 } from '@/components/ui/menu'
+import { recordMenuPointerFocus } from '@/lib/input-modality'
 import { cn } from '@/lib/utils'
 
 // Shared class tokens for edge-to-edge menus (use with `p-0` content): rows go
@@ -80,6 +81,8 @@ function useSearchSafeHover(
       if (held) {
         event.preventDefault()
         enter?.()
+      } else {
+        recordMenuPointerFocus(event.currentTarget)
       }
     }
   }

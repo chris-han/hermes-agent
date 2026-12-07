@@ -11,6 +11,7 @@ import {
   menuMotionClass,
   menuSurfaceClass
 } from '@/components/ui/menu'
+import { recordMenuPointerFocus } from '@/lib/input-modality'
 import { cn } from '@/lib/utils'
 
 function Select({ ...props }: React.ComponentProps<typeof SelectPrimitive.Root>) {
@@ -98,7 +99,7 @@ function SelectLabel({ className, ...props }: React.ComponentProps<typeof Select
   return <SelectPrimitive.Label className={cn(menuLabelClass, className)} data-slot="select-label" {...props} />
 }
 
-function SelectItem({ className, children, indicator, ...props }: React.ComponentProps<typeof SelectPrimitive.Item> & { indicator?: React.ReactNode }) {
+function SelectItem({ className, children, indicator, onPointerMove, ...props }: React.ComponentProps<typeof SelectPrimitive.Item> & { indicator?: React.ReactNode }) {
   return (
     <SelectPrimitive.Item
       className={cn(
@@ -108,6 +109,13 @@ function SelectItem({ className, children, indicator, ...props }: React.Componen
         className
       )}
       data-slot="select-item"
+      onPointerMove={event => {
+        onPointerMove?.(event)
+
+        if (!event.defaultPrevented && event.pointerType === 'mouse') {
+          recordMenuPointerFocus(event.currentTarget)
+        }
+      }}
       {...props}
     >
       <span className="absolute right-2 flex size-3.5 items-center justify-center text-foreground" data-slot="select-indicator">

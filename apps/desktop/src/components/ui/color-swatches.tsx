@@ -25,7 +25,8 @@ export function ColorSwatches({
         {swatches.map(swatch => (
           <button
             aria-label={swatchLabel?.(swatch) ?? swatch}
-            className="size-5 rounded-full transition-transform hover:scale-110"
+            aria-pressed={swatch === value}
+            className="size-5 rounded-full border border-transparent transition-colors hover:border-(--ui-stroke-primary) focus-visible:outline-2 focus-visible:outline-ring"
             key={swatch}
             onClick={() => onChange(swatch)}
             style={{

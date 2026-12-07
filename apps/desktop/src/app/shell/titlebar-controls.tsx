@@ -618,7 +618,7 @@ function TitlebarToolButton({ navigate, tool }: { navigate: ReturnType<typeof us
   if (tool.href) {
     return (
       <Tip label={tooltipLabel} placement="toolbar">
-        <Button asChild className={className} size="icon-titlebar" variant="ghost">
+        <Button asChild className={className} size="icon-titlebar" variant="utility">
           <a
             aria-label={tool.label}
             data-tour={tool.tour}
@@ -656,7 +656,7 @@ function TitlebarToolButton({ navigate, tool }: { navigate: ReturnType<typeof us
         onPointerDown={event => event.stopPropagation()}
         size="icon-titlebar"
         type="button"
-        variant="ghost"
+        variant="utility"
       >
         {withCountBadge(tool.icon, tool.badge)}
       </Button>

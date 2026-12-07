@@ -35,12 +35,9 @@ const TAB_ACTIVE = 'h-full text-foreground [--tab-bg:var(--pane-tab-active-bg,va
 // so it costs no layout and can't shift the tab.
 const TAB_ACTIVE_UNDERLINE = 'shadow-[inset_0_-2px_0_var(--pane-tab-active-accent,var(--theme-primary))]'
 
-// Inactive = gutter, defaulting to the shared chrome surface so a strip that
-// sets no vars still matches the sidebar/titlebar instead of falling through to
-// the raw (unmixed) card seed. Hover DARKENS: surfaces this close in value need
-// a darkening wash to register at all.
+// Inactive tabs use the strip surface. Hover updates the label color.
 const TAB_IDLE =
-  'text-(--ui-text-tertiary) [--tab-bg:var(--pane-tab-strip-bg,var(--ui-sidebar-surface-background))] hover:shadow-[inset_0_0_0_100vmax_color-mix(in_srgb,#000_var(--ui-tab-hover-darken),transparent)] hover:text-(--ui-text-secondary)'
+  'text-(--ui-text-tertiary) [--tab-bg:var(--pane-tab-strip-bg,var(--ui-sidebar-surface-background))] hover:text-(--ui-text-primary)'
 
 // A tab riding a multi-tab selection: an accent wash over whatever surface the
 // tab sits on. A background-image gradient (not a shadow) so it stacks cleanly
@@ -321,14 +318,14 @@ export function PaneStripGlyph({ active, disabled, expanded, icon, label, onSele
         aria-pressed={active ?? undefined}
         className={cn(
           'self-center bg-transparent select-none [-webkit-app-region:no-drag]',
-          active ? 'opacity-100' : 'opacity-60 hover:opacity-100'
+          active ? 'text-(--ui-text-primary)' : 'text-(--ui-text-tertiary)'
         )}
         disabled={disabled}
         onClick={onSelect}
         onPointerDown={event => event.stopPropagation()}
         size="icon-xs"
         type="button"
-        variant="ghost"
+        variant="utility"
       >
         {icon}
       </Button>
