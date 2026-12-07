@@ -4077,16 +4077,13 @@ html[data-hud-window] [data-slot='popover-content'] {
   --ui-info: #6fb5e0;
 }
 
+:root[data-hermes-design='asimov'] {
+  --ui-shell-divider: var(--dt-border);
+}
+
 :root.dark[data-hermes-theme='semantier'][data-hermes-design='asimov'] {
   --ui-bg-chrome: var(--dt-muted);
-}
-
-:root.dark[data-hermes-theme='semantier'][data-hermes-design='asimov'] [data-slot='statusbar'] {
-  border-color: transparent;
-}
-
-:root.dark[data-hermes-theme='semantier'][data-hermes-design='asimov'] [data-asimov-global-header]::after {
-  background: transparent !important;
+  --ui-shell-divider: transparent;
 }
 
 /* Role-based radii replace the scalar only for the native Asimov theme.

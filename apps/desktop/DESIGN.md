@@ -201,6 +201,7 @@ renderer and Electron's first window paint.
 | --- | --- |
 | `--ui-stroke-primary…quaternary` | hairlines, in descending strength |
 | `--ui-stroke-tertiary` | the default in-panel divider / list hairline — and every bordered surface in the transcript |
+| `--ui-shell-divider` | Asimov global header/statusbar boundary; default theme border, transparent in Semantier Graphite Blue dark mode. Consume directly; see canonical theme-controlled style ownership. |
 | `--stroke-nous` | the overlay hairline (pairs with `shadow-nous`) |
 | `--ui-text-primary / -secondary / -tertiary` | text hierarchy |
 | `--ui-bg-quaternary` | soft control fill (secondary button) |
