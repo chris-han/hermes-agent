@@ -58,6 +58,9 @@ function TenderPage({ api }) {
   const [requestedMaterial, setRequestedMaterial] = useState('')
   const [record, setRecord] = useState(null)
   const [report, setReport] = useState(null)
+  const [publishedPack, setPublishedPack] = useState(null)
+  const [publishedReleaseRef, setPublishedReleaseRef] = useState('')
+  const [nativeExecution, setNativeExecution] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [status, setStatus] = useState('')
@@ -68,6 +71,7 @@ function TenderPage({ api }) {
   function clearReview() {
     setData(null); setConnection(null); setSession(''); setItem(null); setEvaluation(null)
     setRecord(null); setReport(null); setNote(''); setModelRef(''); setFacts('{}'); setBasis('')
+    setPublishedPack(null); setPublishedReleaseRef(''); setNativeExecution(null)
     setKind('MANUAL_SOURCE_OBSERVATIONS'); setDisposition('LEAVE_UNRESOLVED'); setRequestedMaterial('')
     setLogin(''); setPassword(''); setSearch(''); setStatus('')
   }
@@ -117,22 +121,22 @@ function TenderPage({ api }) {
   const allItems = context?.source_items || []
   const items = allItems.filter(i => !search || i.exact_quote.includes(search)).slice(0, 60)
   const preview = evaluation?.preview
-  const savedReports = (context?.reports || []).filter(r => r.schema_version === 'tender_review_report.v1' && r.records?.some(record => record.dev_preview_snapshot))
+  const savedReports = (context?.reports || []).filter(r => r.schema_version === 'tender_review_report.v1' && (r.records?.some(record => record.dev_preview_snapshot) || r.admitted_advisory))
 
   return h('main', { 'data-testid': 'native-tender-page', style: { ...stack, padding: 24, height: '100%', overflow: 'auto', alignContent: 'start' } },
     h('header', { style: stack },
-      h('h1', { style: { margin: 0, fontSize: 22, fontWeight: 600 } }, 'Tender review'),
-      h('strong', { role: 'note' }, WARNING),
-      h('p', { style: { margin: 0 } }, 'Review the selected source with a pinned development model. UNKNOWN means the required facts are not established; it is not a finding of unlawful conduct.')),
+      h('h1', { style: { margin: 0, fontSize: 22, fontWeight: 600 } }, 'Tender Law Review'),
+      h('strong', { role: 'note' }, 'ADVISORY / NOT A LEGAL FINDING'),
+      h('p', { style: { margin: 0 } }, 'Run the exact published, admitted Knowledge Pack in the embedded Semantier Runtime. Missing facts remain UNKNOWN; this is not a legal finding.')),
     error && h('div', { role: 'alert', style: { whiteSpace: 'pre-wrap' } }, error),
     status && h('div', { role: 'status' }, status),
     busy && h('div', { role: 'status' }, 'Working…'),
     !data && h('section', { style: { ...stack, maxWidth: 520 } },
-      h('h2', { style: { margin: 0, fontSize: 16 } }, 'Managed DEVELOPMENT sign-in'),
+      h('h2', { style: { margin: 0, fontSize: 16 } }, 'Managed sign-in'),
       h('p', { style: { margin: 0 } }, 'Use the retained managed review account. Native profile tickets and model-provider credentials do not grant access to its documents.'),
       field('Account', h(Input, { 'aria-label': 'Tender account', value: login, autoComplete: 'username', disabled: busy, onChange: e => setLogin(e.target.value) })),
       field('Password', h(Input, { 'aria-label': 'Tender password', type: 'password', value: password, autoComplete: 'current-password', disabled: busy, onChange: e => setPassword(e.target.value) })),
-      action('Sign in to DEVELOPMENT review', () => perform(async live => {
+      action('Sign in to Tender review', () => perform(async live => {
         try {
           const value = await api('/connect', { method: 'POST', body: { login, password } })
           if (live()) { setConnection(value); setPassword(''); setStatus('Signed in. Select the retained Tender review session.') }
@@ -169,6 +173,32 @@ function TenderPage({ api }) {
             if (live()) { setData(value); setItem(null); setEvaluation(null); setRecord(null); setReport(null); setNote(''); setStatus('Original DOCX imported through governed upload and preparation.') }
           })
         } })),
+      h('section', { style: stack, 'data-testid': 'native-tender-published-pack' },
+        h('h2', { style: { margin: 0, fontSize: 16 } }, 'Published Tender Law Knowledge Pack'),
+        h('p', null, 'Download the selected admitted release from Workspace, then open that exact JSON package here. Import revalidates admission and tenant scope before native execution.'),
+        field('Open downloaded Knowledge Pack', h('input', { type: 'file', accept: '.json,application/json', 'aria-label': 'Open published Tender Knowledge Pack', disabled: busy,
+          onChange: event => {
+            const file = event.target.files?.[0]; event.target.value = ''
+            if (!file) return
+            perform(async live => {
+              if (file.size > 16 * 1024 * 1024) throw Error('Knowledge Pack exceeds 16 MiB')
+              const value = JSON.parse(await file.text())
+              if (value?.schema_version !== 'tender_knowledge_pack.v1' || !Array.isArray(value.artifacts) || !value.release_pin) throw Error('Invalid published Tender Knowledge Pack')
+              if (live()) { setPublishedPack(value); setPublishedReleaseRef(value.release_pin.artifact_ref); setNativeExecution(null); setStatus('Downloaded package loaded; server admission will be revalidated before execution.') }
+            })
+          } })),
+        context?.admitted_advisory_releases?.length > 0 && select('Admitted law release', publishedReleaseRef,
+          context.admitted_advisory_releases.map(release => [release.pin.artifact_ref, `${release.jurisdiction} · ${release.rule_sections.join(', ')}`]), setPublishedReleaseRef, busy),
+        publishedPack && h('div', { style: mono }, `Package ${publishedPack.package_hash} · release ${publishedPack.release_pin.artifact_hash}`),
+        action('Run published pack and save advisory', () => perform(async live => {
+          if (!publishedPack || !item) throw Error('Select a source occurrence and a downloaded Knowledge Pack first')
+          const release = context.admitted_advisory_releases.find(value => value.pin.artifact_ref === publishedReleaseRef)
+          if (!release || release.pin.artifact_hash !== publishedPack.release_pin.artifact_hash) throw Error('Selected release does not match the downloaded package')
+          const value = await api('/execute-published-pack', { method: 'POST', body: { package: publishedPack, release_pin: release.pin, target_evidence_ref: item.subject.evidence_ref } })
+          if (live()) { setNativeExecution(value.native_execution); setReport(value.report); setStatus(`Native execution and saved report agree (${value.native_execution.parity}); ${value.native_execution.rule_outcomes.filter(row => row.outcome === 'UNKNOWN').length} rule(s) remain UNKNOWN.`) }
+        }), !publishedPack || !item || !context?.admitted_advisory_releases?.some(value => value.pin.artifact_ref === publishedReleaseRef)),
+        nativeExecution && h('details', { open: true }, h('summary', null, 'Native execution receipt'),
+          h('pre', { style: { ...mono, whiteSpace: 'pre-wrap' } }, json(nativeExecution)))),
       h('div', { style: mono }, 'Document: ' + json(context.target_artifact_pin)),
       savedReports.length > 0 && h('details', null,
         h('summary', null, 'Saved DEVELOPMENT review reports'),
@@ -284,7 +314,7 @@ function TenderPage({ api }) {
           setStatus('DOCX download requested. Verified content: ' + value.content_hash)
         }))),
       h('details', null, h('summary', null, 'Saved report history'),
-        ...(context.reports || []).filter(r => r.records?.some(v => v.dev_preview_pin)).map(r => h('div', { key: r.report_ref, style: { marginBlock: 8 } },
+        ...(context.reports || []).filter(r => r.records?.some(v => v.dev_preview_pin) || r.admitted_advisory).map(r => h('div', { key: r.report_ref, style: { marginBlock: 8 } },
           action(r.recorded_at + ' · ' + r.report_ref.slice(-12), () => perform(async live => {
             const value = await api('/reopen', { method: 'POST', body: pin('tender_review_report', r, 'report') })
             if (live()) { setReport(value); setStatus('Historical immutable report reopened.') }
@@ -303,14 +333,14 @@ function TenderPage({ api }) {
 
 export default {
   id: 'tender_journey',
-  name: 'Tender DEVELOPMENT',
-  description: 'Pinned development model review, evidence and annotated DOCX through managed owners.',
-  defaultEnabled: false,
+  name: 'Tender Law Review',
+  description: 'Download and execute published admitted Tender Law Knowledge Packs with evidence-linked reports and annotated DOCX.',
+  defaultEnabled: true,
   register(ctx) {
     ctx.registerMany([
-      { id: 'page', area: ROUTES_AREA, data: { path: '/tender-development' }, render: () => h(TenderPage, { api: ctx.rest }) },
-      { id: 'nav', area: SIDEBAR_NAV_AREA, data: { icon: 'law', label: 'Tender DEVELOPMENT', path: '/tender-development' } },
-      { id: 'open', area: PALETTE_AREA, data: { id: 'tender-development.open', label: 'Open Tender DEVELOPMENT review', keywords: ['tender', 'development', 'review'], run: () => host.navigate('/tender-development') } }
+      { id: 'page', area: ROUTES_AREA, data: { path: '/tender-law-review' }, render: () => h(TenderPage, { api: ctx.rest }) },
+      { id: 'nav', area: SIDEBAR_NAV_AREA, data: { icon: 'law', label: 'Tender Law Review', path: '/tender-law-review' } },
+      { id: 'open', area: PALETTE_AREA, data: { id: 'tender-law-review.open', label: 'Open Tender Law Review', keywords: ['tender', 'law', 'knowledge pack', 'review'], run: () => host.navigate('/tender-law-review') } }
     ])
   }
 }

@@ -32,6 +32,12 @@ def _split_application_ready() -> bool:
 
 
 async def _application_health(request: Request, path: str) -> Response:
+    model_gateway = getattr(request.app.state, "model_gateway", None)
+    if getattr(model_gateway, "enabled", False):
+        if request.method == "HEAD":
+            return Response(status_code=200)
+        return JSONResponse({"status": "ok", "model_gateway": "managed"})
+
     if os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") != "1":
         return await _forward_embedded_request(request, path)
 

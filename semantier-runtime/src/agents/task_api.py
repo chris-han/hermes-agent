@@ -66,7 +66,11 @@ def validate_task_context(ctx, *, hosted=False):
             allocated=c.execute("SELECT b.user_id,b.workspace_id,b.tenant_id,b.source_store_id,b.schema_name,b.hermes_home,u.payload_json FROM semantier_identity.workspace_runtime_bindings b JOIN semantier_identity.users u USING(user_id) WHERE b.user_id=%s AND b.workspace_id=%s",(ctx.user_id,ctx.workspace_id)).fetchone()
             try:
                 if not root or not allocated:raise ValueError('Missing allocation')
-                registered_workspace_scope(tuple(allocated.values()),root['workspace_root'])
+                registered_workspace_scope(
+                    tuple(allocated.values()),
+                    root['workspace_root'],
+                    pooled=allocated['schema_name'] == 'hermes_pooled',
+                )
                 binding={'workspace_root':allocated['hermes_home']}
             except ValueError as exc:raise HTTPException(403,'Current governed workspace allocation required') from exc
         else:

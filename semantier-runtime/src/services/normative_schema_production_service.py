@@ -254,6 +254,7 @@ class NormativeSchemaProductionService:
         request_id: str, created_at: datetime,
         authority_pin: ArtifactPinV1 | None = None, coverage_pin: ArtifactPinV1 | None = None,
         legal_store=None, source_scoped_eligibility_hash=None, eligibility_owner=None,
+        retained_provider_evidence_pin: ArtifactPinV1 | None = None,
     ) -> tuple[NormativeSchemaContractV1, SchemaAdequacyReportV1]:
         if created_at.utcoffset() != timedelta(0):
             raise ValueError("normative schema production requires UTC time")
@@ -266,6 +267,8 @@ class NormativeSchemaProductionService:
             raise ValueError("NORMATIVE_SCHEMA_WORKSPACE_OWNER_MISMATCH")
         teaching = teaching_candidate_pin is not None
         scoped = source_scoped_eligibility_hash is not None
+        if teaching and retained_provider_evidence_pin is not None:
+            raise ValueError("NORMATIVE_SCHEMA_RETAINED_PROVIDER_REQUIRES_ADMITTED_INPUT")
         eligibility = None
         if scoped:
             from services.source_scoped_schema_eligibility import SourceScopedSchemaEligibilityService
@@ -295,6 +298,8 @@ class NormativeSchemaProductionService:
             raise ValueError("NORMATIVE_LEGAL_SOURCE_AUTHORITY_COVERAGE_PAIR_REQUIRED")
         source_pins = (dict(authority=authority_pin.model_dump(mode="json"),
             coverage=coverage_pin.model_dump(mode="json")) if authority_pin is not None else {})
+        if retained_provider_evidence_pin is not None:
+            source_pins["retained_provider_evidence"] = retained_provider_evidence_pin.model_dump(mode="json")
         request_hash = "sha256:" + content_hash(dict(**source_pins,
             competency=competency_pin.model_dump(mode="json"),
             decision=input_pin.model_dump(mode="json") if not scoped else
@@ -414,23 +419,29 @@ class NormativeSchemaProductionService:
         from contracts.ai_grounding import StructuredGenerationError
         rejected_text = None
         usage = None
-        try:
-            generated = await self.llm.generate_structured(instructions=instructions,
-                input_text=provider_input_text(input_text), json_schema=output_schema,
-                schema_name="normative_schema_proposal_v1", purpose="normative_schema_proposal")
-            provider, model, output = generated.provider, generated.model, generated.parsed
-            usage = dict(generated.usage)
-        except StructuredGenerationError as exc:
-            raw = exc.raw_response
-            if raw is None:
-                raise
-            provider, model, rejected_text = raw['provider'], raw['model'], raw['text']
-            output = {}
-            usage = raw.get('usage')
+        projected_input = provider_input_text(input_text)
+        if retained_provider_evidence_pin is not None:
+            retained = self._retained_provider_proposal(store, scope, retained_provider_evidence_pin)
+            self._verify_retained_request(retained, instructions, projected_input, output_schema, self.provider, self.model)
+            provider, model, output = retained.provider, retained.model, retained.output
+        else:
+            try:
+                generated = await self.llm.generate_structured(instructions=instructions,
+                    input_text=projected_input, json_schema=output_schema,
+                    schema_name="normative_schema_proposal_v1", purpose="normative_schema_proposal")
+                provider, model, output = generated.provider, generated.model, generated.parsed
+                usage = dict(generated.usage)
+            except StructuredGenerationError as exc:
+                raw = exc.raw_response
+                if raw is None:
+                    raise
+                provider, model, rejected_text = raw['provider'], raw['model'], raw['text']
+                output = {}
+                usage = raw.get('usage')
         if (provider, model) != (self.provider, self.model):
             raise ValueError("NORMATIVE_SCHEMA_PROVIDER_ATTRIBUTION_MISMATCH")
         basis = dict(schema_version="normative_schema_proposal_evidence.v1", **scope,
-            instructions=instructions, input_text=input_text, provider_input_text=provider_input_text(input_text), output_schema=output_schema,
+            instructions=instructions, input_text=input_text, provider_input_text=projected_input, output_schema=output_schema,
             output=output, provider=provider, model=model,
             compiler_ref=self.COMPILER_REF, compiler_hash=self.compiler_hash,
             created_at=created_at.isoformat().replace("+00:00", "Z"))
@@ -438,6 +449,8 @@ class NormativeSchemaProductionService:
             basis["usage"] = usage
         if rejected_text is not None:
             basis['rejected_response_text'] = rejected_text
+        if retained_provider_evidence_pin is not None:
+            basis['retained_provider_evidence'] = retained_provider_evidence_pin.model_dump(mode="json")
         digest = content_hash(basis)
         proposal = NormativeSchemaProposalEvidenceV1(
             evidence_ref="normative-schema-proposal:" + digest, evidence_hash="sha256:" + digest, **basis)
@@ -450,10 +463,41 @@ class NormativeSchemaProductionService:
                              contract_type=NormativeSchemaProposalEvidenceV1)
         if proposal is None or proposal.evidence_hash != generation_pin.artifact_hash:
             raise ValueError("NORMATIVE_SCHEMA_PROPOSAL_PIN_MISMATCH")
+        self._verify_retained_provider_result(store, scope, proposal)
         schema, report = self._compile(proposal)
         winner = store.put_many_with_operation_result(**operation, artifacts=(schema, report),
             result_pin=self._pin("normative_schema_contract", schema, "schema_ref", "schema_hash"))
         return self.read_persisted(store=store, **scope, schema_pin=winner)
+
+    @staticmethod
+    def _retained_provider_proposal(store, scope, pin):
+        if pin.artifact_kind != "normative_schema_proposal_evidence":
+            raise ValueError("NORMATIVE_SCHEMA_RETAINED_PROVIDER_PIN_MISMATCH")
+        proposal = store.get(**scope, artifact_ref=pin.artifact_ref, contract_type=NormativeSchemaProposalEvidenceV1)
+        if (proposal is None or proposal.evidence_hash != pin.artifact_hash
+                or proposal.provider_input_text is None or not proposal.output
+                or proposal.rejected_response_text is not None or proposal.retained_provider_evidence is not None
+                or json.loads(proposal.input_text).get("teaching_candidate")):
+            raise ValueError("NORMATIVE_SCHEMA_RETAINED_PROVIDER_PIN_MISMATCH")
+        verify_provider_input(proposal)
+        return proposal
+
+    @staticmethod
+    def _verify_retained_request(retained, instructions, provider_input, output_schema, provider, model):
+        if (retained.instructions, retained.provider_input_text, retained.output_schema, retained.provider, retained.model) != (
+            instructions, provider_input, output_schema, provider, model,
+        ):
+            raise ValueError("NORMATIVE_SCHEMA_RETAINED_PROVIDER_REQUEST_MISMATCH")
+
+    @classmethod
+    def _verify_retained_provider_result(cls, store, scope, proposal):
+        if proposal.retained_provider_evidence is None:
+            return
+        retained = cls._retained_provider_proposal(store, scope, proposal.retained_provider_evidence)
+        cls._verify_retained_request(retained, proposal.instructions, proposal.provider_input_text,
+                                     proposal.output_schema, proposal.provider, proposal.model)
+        if proposal.output != retained.output or proposal.usage is not None or proposal.rejected_response_text is not None:
+            raise ValueError("NORMATIVE_SCHEMA_RETAINED_PROVIDER_RESULT_MISMATCH")
 
     @staticmethod
     def source_evidence(source):
@@ -850,6 +894,7 @@ class NormativeSchemaProductionService:
                              contract_type=NormativeSchemaProposalEvidenceV1)
         if proposal is None or proposal.evidence_hash != schema.proposal_evidence_hash:
             raise ValueError("NORMATIVE_SCHEMA_PROPOSAL_PIN_MISMATCH")
+        cls._verify_retained_provider_result(store, scope, proposal)
         from services.competency_contract_service import CompetencyContractService
         competency = CompetencyContractV1.model_validate(json.loads(proposal.input_text)["competency"])
         CompetencyContractService.verify_applicability_persisted(store=store, contract=competency)

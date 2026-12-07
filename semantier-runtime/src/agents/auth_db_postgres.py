@@ -8,11 +8,13 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from datetime import datetime, timezone
+import atexit
 import hashlib
 import json
 import os
 from pathlib import Path
 import sqlite3
+from threading import Lock
 from uuid import uuid4
 
 import psycopg
@@ -22,7 +24,11 @@ from psycopg.rows import dict_row
 SCHEMA = 'semantier_identity'
 VERSION = 1
 _current = ContextVar('semantier_identity_connection', default=None)
+_read_connection = ContextVar('semantier_identity_read_connection', default=None)
 _project_fence_scope = ContextVar('semantier_identity_project_fence_scope', default=None)
+_pool = None
+_pool_dsn = None
+_pool_lock = Lock()
 
 
 class IdentityConflict(ValueError):
@@ -61,19 +67,61 @@ def _dsn():
     return value
 
 
+def _identity_pool():
+    global _pool, _pool_dsn
+    dsn = _dsn()
+    with _pool_lock:
+        if _pool is None or _pool_dsn != dsn:
+            if _pool is not None:
+                _pool.close()
+            from storage.async_postgres_pool import PostgresPool
+            _pool = PostgresPool(dsn, name="semantier-identity")
+            _pool_dsn = dsn
+        return _pool
+
+
+def close_pool():
+    global _pool, _pool_dsn
+    with _pool_lock:
+        if _pool is not None:
+            _pool.close()
+        _pool = None
+        _pool_dsn = None
+
+
+atexit.register(close_pool)
+
+
 @contextmanager
 def connection():
     current = _current.get()
+    if current is None:
+        current = _read_connection.get()
     if current is not None:
         yield current
         return
-    with psycopg.connect(_dsn(), row_factory=dict_row, connect_timeout=5) as c:
+    with _identity_pool().connection() as c:
         c.execute("SET LOCAL TIME ZONE 'UTC'")
         yield c
 
 
 @contextmanager
+def read_scope():
+    """Reuse an Identity connection while each read gets a fresh committed snapshot."""
+    with connection() as c:
+        c.execute('SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ ONLY')
+        _require_auth_schema(c)
+        token = _read_connection.set(c)
+        try:
+            yield
+        finally:
+            _read_connection.reset(token)
+
+
+@contextmanager
 def write_transaction(*, project_fence_scope=None):
+    if _read_connection.get() is not None:
+        raise RuntimeError('Identity mutation cannot enter an Identity read scope')
     if _current.get() is not None:
         if project_fence_scope is not None and _project_fence_scope.get() != project_fence_scope:
             raise RuntimeError('project continuity fence cannot be added to a nested identity transaction')
@@ -389,6 +437,29 @@ def grant_wingman_profile_verification_reads(conn, role_name):
     ).format(sql.Identifier(role_name)))
 
 
+def grant_installed_device_diagnostic_reads(conn, role_name):
+    """Let Client Operations validate one installed Gateway credential read-only."""
+    role = sql.Identifier(role_name)
+    conn.execute(sql.SQL("GRANT USAGE ON SCHEMA semantier_gateway TO {}").format(role))
+    columns = {
+        "tokens": (
+            "token_id", "user_id", "organization_id", "workspace_id", "permissions",
+            "account_id", "currency", "model_scope", "token_hash", "revoked_at", "expires_at",
+        ),
+        "device_connections": ("token_id", "status", "context"),
+        "account_access": (
+            "organization_id", "account_id", "currency", "user_id", "status",
+        ),
+        "grants": ("organization_id", "user_id", "permissions"),
+    }
+    for table, names in columns.items():
+        conn.execute(sql.SQL("GRANT SELECT ({}) ON {} TO {}").format(
+            sql.SQL(", ").join(map(sql.Identifier, names)),
+            sql.Identifier("semantier_gateway", table),
+            role,
+        ))
+
+
 def grant_protected_password_identity(c, role_name, *, billing_schema="semantier_billing"):
     """Grant the embedded-SDK password issuer its atomic provisioning path.
 
@@ -450,25 +521,30 @@ def grant_protected_password_identity(c, role_name, *, billing_schema="semantier
 def ensure_auth_db(*, json_loader=None):
     # Legacy JSON is deliberately ignored in hosted mode: import is an explicit
     # operator action, and an outage/missing schema never creates local authority.
-    with connection() as c:
-        row = c.execute('SELECT max(version) AS version FROM semantier_identity.schema_version').fetchone()
-        if row['version'] != VERSION:
-            raise RuntimeError('unsupported PostgreSQL identity schema; explicit migration required')
-        if c.execute("SELECT to_regprocedure('semantier_identity.provision_workspace_storage(text,text)') IS NOT NULL AS ready").fetchone()['ready'] is not True:
-            raise RuntimeError('workspace storage provisioning migration required')
-        c.execute('SELECT 1 FROM semantier_identity.workspace_runtime_bindings LIMIT 0')
-        c.execute('SELECT 1 FROM semantier_identity.revoked_sessions LIMIT 0')
-        for name in _TABLES:
-            if name in _CHANNEL_CUSTODY_TABLES or name == 'weixin_login_states':
-                exists = c.execute(
-                    "SELECT to_regclass(%s) IS NOT NULL AS ready", (f"{SCHEMA}.{name}",),
-                ).fetchone()['ready']
-                if not exists:
-                    raise RuntimeError(f"Identity channel table migration required: {name}")
-            else:
-                c.execute(sql.SQL('SELECT 1 FROM {}.{} LIMIT 0').format(
-                    sql.Identifier(SCHEMA), sql.Identifier(name),
-                ))
+    if _read_connection.get() is None:
+        with connection() as c:
+            _require_auth_schema(c)
+
+
+def _require_auth_schema(c):
+    row = c.execute('SELECT max(version) AS version FROM semantier_identity.schema_version').fetchone()
+    if row['version'] != VERSION:
+        raise RuntimeError('unsupported PostgreSQL identity schema; explicit migration required')
+    if c.execute("SELECT to_regprocedure('semantier_identity.provision_workspace_storage(text,text)') IS NOT NULL AS ready").fetchone()['ready'] is not True:
+        raise RuntimeError('workspace storage provisioning migration required')
+    c.execute('SELECT 1 FROM semantier_identity.workspace_runtime_bindings LIMIT 0')
+    c.execute('SELECT 1 FROM semantier_identity.revoked_sessions LIMIT 0')
+    for name in _TABLES:
+        if name in _CHANNEL_CUSTODY_TABLES or name == 'weixin_login_states':
+            exists = c.execute(
+                "SELECT to_regclass(%s) IS NOT NULL AS ready", (f"{SCHEMA}.{name}",),
+            ).fetchone()['ready']
+            if not exists:
+                raise RuntimeError(f"Identity channel table migration required: {name}")
+        else:
+            c.execute(sql.SQL('SELECT 1 FROM {}.{} LIMIT 0').format(
+                sql.Identifier(SCHEMA), sql.Identifier(name),
+            ))
 
 
 def _stamp(value):

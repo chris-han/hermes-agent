@@ -269,7 +269,9 @@ def sqlite_db_path(filename: str, *legacy_paths: str) -> Path:
     return target
 
 
-def bind_workspace_env(target_home: Path | str | None) -> contextlib.AbstractContextManager[None]:
+def bind_workspace_env(
+    target_home: Path | str | None, *, prepared: bool = False
+) -> contextlib.AbstractContextManager[None]:
     """Cross-gateway workspace env binding.
 
     Sets `HERMES_HOME` to `target_home` and, when `target_home` is a
@@ -288,18 +290,19 @@ def bind_workspace_env(target_home: Path | str | None) -> contextlib.AbstractCon
         raise ValueError("workspace HERMES_HOME binding requires a workspace runtime home")
     resolved_home = Path(value).expanduser().resolve()
     _workspace_root_from_hermes_home(resolved_home)
-    return _bind_workspace_env_impl(resolved_home)
+    return _bind_workspace_env_impl(resolved_home, prepared=prepared)
 
 
 @contextlib.contextmanager
-def _bind_workspace_env_impl(resolved_home: Path) -> Iterator[None]:
+def _bind_workspace_env_impl(resolved_home: Path, *, prepared: bool = False) -> Iterator[None]:
     resolved_home.mkdir(parents=True, exist_ok=True)
 
     # Semantier product defaults are seeded into every workspace HERMES_HOME.
     # Explicit user disable remains authoritative inside the seeder.
     from agents.default_workspace_plugins import ensure_default_workspace_plugins
 
-    ensure_default_workspace_plugins(resolved_home)
+    if not prepared:
+        ensure_default_workspace_plugins(resolved_home)
 
     # --- os.environ (subprocess inheritance) ---
     prev_home = os.environ.get(_HERMES_HOME_ENV)
@@ -405,10 +408,10 @@ def _bind_workspace_env_impl(resolved_home: Path) -> Iterator[None]:
 
 @contextlib.contextmanager
 def bind_workspace_session_env(
-    target_home: Path | str | None, session_id: str | None
+    target_home: Path | str | None, session_id: str | None, *, prepared: bool = False
 ) -> Iterator[None]:
     """Bind workspace env and allow writes to active session run/upload/artifact roots."""
-    with bind_workspace_env(target_home):
+    with bind_workspace_env(target_home, prepared=prepared):
         if target_home and session_id:
             workspace_root = Path(target_home).expanduser().resolve()
             session_root = workspace_root / "sessions" / _session_segment_from_workspace_home(

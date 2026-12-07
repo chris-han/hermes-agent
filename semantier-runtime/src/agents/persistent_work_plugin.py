@@ -116,9 +116,16 @@ def _current_owner():
 
 
 def invoke(name, args):
-    from services.core_scheduled_work_service import CoreScheduledWorkService
+    from agents.corework_execution import persistent_work_storage
 
     context, boundary = _current_owner()
+    with persistent_work_storage(context):
+        return _invoke(name, args, context, boundary)
+
+
+def _invoke(name, args, context, boundary):
+    from services.core_scheduled_work_service import CoreScheduledWorkService
+
     metadata = boundary.audit_metadata
     bot_id = metadata.get("winman_bot_id")
     wingman = bool(bot_id)

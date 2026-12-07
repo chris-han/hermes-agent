@@ -52,14 +52,18 @@ BILLING_SCHEMA_VERSION = 17
 
 
 class BillingStore:
-    def __init__(self, dsn: str, schema: str = 'semantier_billing', *, restricted_publication_reads=False):
+    def __init__(self, dsn: str, schema: str = 'semantier_billing', *, restricted_publication_reads=False,
+                 pool=None):
         if not re.fullmatch(r'[a-z][a-z0-9_]{0,62}',schema): raise ValueError('invalid billing schema')
         self.dsn,self.schema=dsn,schema
         self.restricted_publication_reads = restricted_publication_reads
+        self.pool = pool
 
     @asynccontextmanager
     async def connection(self):
-        async with await psycopg.AsyncConnection.connect(self.dsn,row_factory=dict_row) as conn:
+        owner = (self.pool.connection() if self.pool is not None
+                 else await psycopg.AsyncConnection.connect(self.dsn,row_factory=dict_row))
+        async with owner as conn:
             await conn.execute(sql.SQL('SET LOCAL search_path TO {}, pg_catalog').format(sql.Identifier(self.schema)))
             await conn.execute("SET LOCAL TIME ZONE 'UTC'")
             yield conn

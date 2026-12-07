@@ -5,7 +5,9 @@ from contextvars import Context, ContextVar
 from functools import wraps
 from hashlib import sha256
 import json
+import os
 import re
+from types import SimpleNamespace
 
 from agents.task_process_boundary import (
     runtime_database_credential,
@@ -31,6 +33,8 @@ def workspace_corework_ref(schema):
 
 
 _selected = ContextVar("corework_execution", default=None)
+_persistent_workspace_selected = ContextVar("persistent_workspace_selected", default=False)
+_principal_verification_cache = ContextVar("corework_principal_verification_cache", default=None)
 
 
 @contextmanager
@@ -79,9 +83,11 @@ def scheduler_storage(context=None, *, workspace=False):
         raise PermissionError("current CoreWork scheduler owner required")
 
     token = _selected.set((path, schema, entry))
+    verification_token = _principal_verification_cache.set({})
     try:
         yield
     finally:
+        _principal_verification_cache.reset(verification_token)
         _selected.reset(token)
 
 
@@ -104,12 +110,40 @@ def scheduler_owner():
     return selection[2]["owner"] if selection else None
 
 
+def persistent_work_workspace(context):
+    workspace = os.environ.get("SEMANTIER_DEV_PERSISTENT_WORK_WORKSPACE")
+    return bool(workspace and getattr(context, "workspace_id", None) == workspace)
+
+
+@contextmanager
+def persistent_work_storage(context):
+    if not persistent_work_workspace(context):
+        with scheduler_storage(context):
+            yield
+        return
+    from agents.gateway_identity import resolve_workspace_paths
+
+    root, _ = resolve_workspace_paths(context.workspace_id)
+    owner = {key: getattr(context, key, None) for key in _OWNER_KEYS}
+    with scheduler_storage(SimpleNamespace(workspace_root=root, **owner), workspace=True):
+        token = _persistent_workspace_selected.set(True)
+        try:
+            yield
+        finally:
+            _persistent_workspace_selected.reset(token)
+
+
 def scheduler_operation(*, owned=False):
     """Select the dedicated connection only for scheduled-work operations."""
     def decorate(method):
         @wraps(method)
         def run(self, *args, **kwargs):
             context = (args[0] if args else kwargs["ctx"]) if owned else None
+            if _selected.get() is not None:
+                owner = scheduler_owner()
+                if context is not None and any(getattr(context, key, None) != value for key, value in owner.items()):
+                    raise PermissionError("current CoreWork scheduler owner required")
+                return method(self, *args, **kwargs)
             with scheduler_storage(context):
                 return method(self, *args, **kwargs)
         return run
@@ -152,7 +186,8 @@ def connect_if_selected(path, *, autocommit):
         user = json.loads(row["payload_json"]) if row else {}
         if user.get("disabled") or user.get("status", "active") != "active":
             raise PermissionError("current CoreWork scheduler owner required")
-        if scope.schema != schema or list(scope.identity) != entry["scope"]:
+        physical_schema = scope.storage_schema if scope.pooled else scope.schema
+        if physical_schema != schema or list(scope.identity) != entry["scope"]:
             raise PermissionError("canonical CoreWork execution scope changed")
         database = (identity.info.host, identity.info.port, identity.info.dbname)
 
@@ -168,14 +203,29 @@ def connect_if_selected(path, *, autocommit):
         outbox_role = None
         if entry.get("weixin"):
             outbox_credential = runtime_database_credential(
-                "SEMANTIER_SESSIONDB_DEV_EXECUTION_DSN_CHAT_OUTBOX_" + schema.upper()
+                "SEMANTIER_SESSIONDB_DEV_EXECUTION_DSN_CHAT_OUTBOX_" + scope.schema.upper()
             )
             if not outbox_credential:
                 raise PermissionError("sealed Workspace chat outbox credential required")
             outbox_role = psycopg.conninfo.conninfo_to_dict(outbox_credential).get("user")
             if not outbox_role or outbox_role == entry["role"]:
                 raise PermissionError("distinct Workspace chat outbox login required")
-        _verify_execution_grants(conn, schema, tables, entry["role"], scheduler=True, shared_outbox_role=outbox_role)
+        cache = _principal_verification_cache.get()
+        verification_key = (database, schema, entry["role"], tuple(
+            (name, tuple(sorted(privileges))) for name, privileges in sorted(tables.items())
+        ), outbox_role)
+        if scope.pooled:
+            from agents.sessiondb_principal import verify_pooled_session_principal
+
+            verify_pooled_session_principal(
+                conn, scope, expected_role=entry["role"], scheduler=True, tables=tables,
+            )
+        elif cache is None or verification_key not in cache:
+            _verify_execution_grants(
+                conn, schema, tables, entry["role"], scheduler=True, shared_outbox_role=outbox_role,
+            )
+            if cache is not None:
+                cache[verification_key] = True
         conn.execute(sql.SQL("SET search_path TO {},pg_catalog").format(sql.Identifier(schema)))
         conn.row_factory = _row_factory
         if not autocommit:

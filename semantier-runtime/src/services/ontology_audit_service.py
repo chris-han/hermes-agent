@@ -21,25 +21,56 @@ class OntologyAuditService:
         )
         if manifest is None:
             raise LookupError("ontology build not found")
+        scope = dict(organization_id=organization_id, workspace_id=workspace_id)
         archived = {}
         envelope_pins = [pin for pin in manifest.child_artifacts if pin.artifact_kind == "ontology_build_inputs"]
+        input_manifest = manifest
+        if (not envelope_pins and manifest.assurance_profile == "A1_INTERNAL_POLICY_MVL"
+                and manifest.predecessor_build_ref is not None):
+            predecessor = store.get(**scope, artifact_ref=manifest.predecessor_build_ref,
+                                    contract_type=OntologyBuildManifestV1)
+            if predecessor is not None:
+                if ((predecessor.organization_id, predecessor.workspace_id) != (organization_id, workspace_id)
+                        or predecessor.build_hash != manifest.predecessor_build_hash):
+                    raise ValueError("audit predecessor build pin mismatch")
+                envelope_pins = [pin for pin in predecessor.child_artifacts
+                                 if pin.artifact_kind == "ontology_build_inputs"]
+                input_manifest = predecessor
         if len(envelope_pins) > 1:
             raise ValueError("audit requires one exact source-first input envelope")
+        artifacts = []
         for pin in envelope_pins:
-            envelope = store.get(organization_id=organization_id, workspace_id=workspace_id,
+            envelope = store.get(**scope,
                                  artifact_ref=pin.artifact_ref, contract_type=OntologyBuildInputEnvelopeV1)
             if envelope is None or (envelope.envelope_ref, envelope.envelope_hash) != (pin.artifact_ref, pin.artifact_hash):
                 raise ValueError("pinned audit input envelope is missing or invalid")
             if (envelope.organization_id, envelope.workspace_id, envelope.build_ref) != (
-                organization_id, workspace_id, manifest.build_ref
+                organization_id, workspace_id, input_manifest.build_ref
             ):
                 raise ValueError("audit input envelope tenant/build mismatch")
             for item in envelope.audit_inputs():
                 archived[(item.artifact_kind, item.artifact_ref, item.artifact_hash)] = item
-            supplied = {(item.artifact_kind, item.artifact_ref, item.artifact_hash) for item in manifest.child_artifacts}
+            supplied = {(item.artifact_kind, item.artifact_ref, item.artifact_hash)
+                        for item in input_manifest.child_artifacts}
             if not set(archived) <= supplied:
                 raise ValueError("manifest does not preserve exact archived input pins")
-        artifacts = []
+            if input_manifest is not manifest:
+                source_kinds = {"graph_intent_brief", "source_identity", "canonical_source_ir"}
+                successor_inputs = {(item.artifact_kind, item.artifact_ref, item.artifact_hash)
+                                    for item in manifest.child_artifacts if item.artifact_kind in source_kinds}
+                if successor_inputs != {key for key in archived if key[0] in source_kinds}:
+                    raise ValueError("audit certified build source pins differ from its predecessor")
+                artifacts.extend((
+                    OntologyAuditArtifactV1(
+                        artifact_kind="ontology_predecessor_manifest", artifact_ref=input_manifest.build_ref,
+                        artifact_hash=input_manifest.build_hash, schema_version=input_manifest.schema_version,
+                        payload=input_manifest.model_dump(mode="json"),
+                    ),
+                    OntologyAuditArtifactV1(
+                        artifact_kind=pin.artifact_kind, artifact_ref=pin.artifact_ref, artifact_hash=pin.artifact_hash,
+                        schema_version=envelope.schema_version, payload=envelope.model_dump(mode="json"),
+                    ),
+                ))
         for pin in manifest.child_artifacts:
             key = (pin.artifact_kind, pin.artifact_ref, pin.artifact_hash)
             if key in archived:

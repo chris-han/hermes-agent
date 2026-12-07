@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import threading
 from pathlib import Path
 from typing import Any, Dict, Generator, Optional
@@ -44,6 +45,7 @@ def _hermes_home_bound(
     target_home: Path,
     *,
     session_id: str | None = None,
+    prepared: bool = False,
 ) -> Generator[None, None, None]:
     """Context manager that pins HERMES_HOME to the requested runtime home.
 
@@ -54,21 +56,38 @@ def _hermes_home_bound(
     identically. Thread-safe: multiple concurrent contexts with different
     homes are isolated by context-var, and env mutations are scoped here.
     """
-    ensure_semantier_runtime_home()
     target_home = target_home.expanduser().resolve()
     shared_runtime_home = platform_runtime_root().expanduser().resolve()
     if target_home == shared_runtime_home:
         raise ValueError("authenticated Hermes execution requires a workspace runtime home")
     if _workspace_id_from_hermes_home(target_home) is None:
         raise ValueError("authenticated Hermes execution requires a governed workspace runtime home")
-    bootstrap_workspace_runtime_home(
-        target_home,
-        shared_skills_external_dir=shared_runtime_home / "skills",
-        shared_plugins_external_dir=shared_runtime_home / "plugins",
-        workspace_id=_workspace_id_from_hermes_home(target_home),
-    )
+    if (
+        os.environ.get("SEMANTIER_HOSTED_CORE_EXECUTION") == "1"
+        and os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") == "1"
+    ):
+        # Managed Application consumes the shared assets provisioned by the operator.
+        if not all((shared_runtime_home / name).is_dir() for name in ("skills", "plugins")):
+            raise FileNotFoundError("Provisioned shared Runtime assets are unavailable")
+    else:
+        ensure_semantier_runtime_home()
+    if not prepared:
+        bootstrap_workspace_runtime_home(
+            target_home,
+            shared_skills_external_dir=shared_runtime_home / "skills",
+            shared_plugins_external_dir=shared_runtime_home / "plugins",
+            workspace_id=_workspace_id_from_hermes_home(target_home),
+            manage_workspace_plugins=not (
+                os.environ.get("SEMANTIER_HOSTED_CORE_EXECUTION") == "1"
+                and os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") == "1"
+            ),
+        )
 
-    binder = bind_workspace_session_env(target_home, session_id) if session_id else bind_workspace_env(target_home)
+    binder = (
+        bind_workspace_session_env(target_home, session_id, prepared=prepared)
+        if session_id
+        else bind_workspace_env(target_home, prepared=prepared)
+    )
     with binder:
         yield
 

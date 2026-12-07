@@ -485,6 +485,42 @@ async def configured_byok_model_options(ctx, *, refresh=False):
 
 
 
+def _main_approval_configuration(ctx, mode):
+    from agents.launcher import _workspace_bootstrap_lock
+    from agents.webapi.system_skill_service import persist_runtime_config_to_workspace_db
+    from hermes_cli.approval_mode import VALID_APPROVAL_MODES, run_approval_mode_command
+    from hermes_cli.config import _CONFIG_LOCK, require_readable_config_before_write, save_config
+    from runtime_paths import bind_workspace_env
+
+    if mode is not None and mode not in VALID_APPROVAL_MODES:
+        raise HTTPException(422, 'Use a native Main approval mode')
+
+    with _workspace_bootstrap_lock(ctx.hermes_home), bind_workspace_env(ctx.hermes_home), _CONFIG_LOCK:
+        if mode is None:
+            import os
+
+            result = run_approval_mode_command(None)
+            payload = {'ok': result.ok, 'mode': result.mode}
+            if (os.environ.get("SEMANTIER_HOSTED_CORE_EXECUTION") == "1"
+                    and os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") == "1"):
+                from hermes_cli.commands import resolve_command
+
+                goal = resolve_command("goal")
+                if goal is not None:
+                    payload['native_goal'] = {'command': f'/{goal.name}', 'description': goal.description}
+            return payload
+        before = require_readable_config_before_write()
+        result = run_approval_mode_command(mode)
+        if not result.ok:
+            return {'ok': False, 'mode': result.mode}
+        try:
+            persist_runtime_config_to_workspace_db(workspace_id=ctx.workspace_id, target_home=ctx.hermes_home)
+        except Exception:
+            save_config(before)
+            raise
+        return {'ok': True, 'mode': result.mode}
+
+
 async def patch_configuration(ctx, body):
     """Serialize hosted non-Cloud configuration with the existing assignment owner."""
     import asyncio
@@ -493,9 +529,15 @@ async def patch_configuration(ctx, body):
     from runtime_paths import bind_workspace_env
 
     body = _expected_workspace(ctx, body)
+    if set(body) == {'main_approval_mode'}:
+        return await asyncio.to_thread(_main_approval_configuration, ctx, body['main_approval_mode'])
     if not isinstance(body,dict) or set(body)-{'config','env'} or not all(isinstance(body.get(k,{}),dict) for k in ('config','env')):
         raise HTTPException(422,'configuration and environment objects required')
     patch=copy.deepcopy(body.get('config') or {})
+    if 'approvals' in patch:
+        approvals = patch['approvals']
+        if not isinstance(approvals, dict) or 'mode' in approvals:
+            raise HTTPException(422, 'Use the native Main approval command')
     environment=body.get('env') or {}
     def forbidden_reference(value):
         if isinstance(value,str):return '${' in value and '}' in value

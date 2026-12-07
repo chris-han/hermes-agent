@@ -132,3 +132,16 @@ class FilexBinaryTransfer:
             if readback is not None or not result.get("op_id") or monotonic() >= deadline:
                 raise RuntimeError("FileX committed bytes could not be verified")
             sleep(0.2)
+
+    def delete(self, path: str) -> bool:
+        """Move one exact file into FileX trash and require live-path absence."""
+        directory,_,name=path.rpartition('/')
+        response = self._request("POST", "manager", params={"action": "delete"}, json={
+            "path": self._root+directory, "items": [{"path": self._path(path)}],
+        })
+        existed = response.status_code not in {404,410}
+        if existed: response.raise_for_status()
+        response.close()
+        if self.read_bytes(path) is not None:
+            raise RuntimeError("FileX deleted bytes remain readable")
+        return existed

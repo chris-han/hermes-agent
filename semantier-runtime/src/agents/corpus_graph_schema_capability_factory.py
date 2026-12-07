@@ -26,7 +26,7 @@ from services.graph_schema_llm_evidence_runner import (
 
 
 _GRAPH_INTENT_INSTRUCTIONS_PATH = (
-    Path(__file__).resolve().parents[1] / "prompts/graph_intent_provider_v2.txt"
+    Path(__file__).resolve().parents[1] / "prompts/graph_intent_provider_v3.txt"
 )
 
 _GRAPH_INTENT_REPAIR_PATH = (

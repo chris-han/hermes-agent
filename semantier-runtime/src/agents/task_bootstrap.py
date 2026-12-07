@@ -32,6 +32,12 @@ def configure():
         ).fetchone()
         if row is None:
             raise RuntimeError("task runtime migration required")
+    changed_keys = (
+        "SEMANTIER_WORKSPACES_ROOT",
+        "SEMANTIER_LOCAL_STATE_DIR",
+        "SEMANTIER_AUTHORITY_STORE_MAP",
+    )
+    previous = {key: os.environ.get(key) for key in changed_keys}
     for key, value in (
         ("SEMANTIER_WORKSPACES_ROOT", row[0]),
         ("SEMANTIER_LOCAL_STATE_DIR", row[1]),
@@ -52,34 +58,42 @@ def configure():
             )
         }
     )
-    from agents.auth_db_postgres import ensure_auth_db
+    try:
+        from agents.auth_db_postgres import ensure_auth_db
 
-    ensure_auth_db()
-    from storage.hosted_postgres import connect_authority, require_tables
+        ensure_auth_db()
+        from storage.hosted_postgres import connect_authority, require_tables
 
-    for name, owner, table in (
-        ("state.db", "execution", "semantier_jobs"),
-        ("artifacts.db", "standalone", "ontology_build_artifacts"),
-        ("eos.db", "eos", "policy_candidates"),
-    ):
-        with connect_authority(owner, root / name) as c:
-            if owner == "execution":
-                from storage.hosted_postgres import execution_schema_sql
+        for name, owner, table in (
+            ("state.db", "execution", "semantier_jobs"),
+            ("artifacts.db", "standalone", "ontology_build_artifacts"),
+            ("eos.db", "eos", "policy_candidates"),
+        ):
+            with connect_authority(owner, root / name) as c:
+                if owner == "execution":
+                    from storage.hosted_postgres import execution_schema_sql
 
-                require_tables(
-                    c,
-                    *re.findall(
-                        r"CREATE TABLE IF NOT EXISTS (\w+)", execution_schema_sql()
-                    ),
-                )
-            elif owner == "standalone":
-                from storage.ontology_postgres_connection import ontology_owned_tables
+                    require_tables(
+                        c,
+                        *re.findall(
+                            r"CREATE TABLE IF NOT EXISTS (\w+)", execution_schema_sql()
+                        ),
+                    )
+                elif owner == "standalone":
+                    from storage.ontology_postgres_connection import ontology_owned_tables
 
-                require_tables(c, *ontology_owned_tables())
+                    require_tables(c, *ontology_owned_tables())
+                else:
+                    from eos.postgres import require_ready
+
+                    require_ready(c)
+    except Exception:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
             else:
-                from eos.postgres import require_ready
-
-                require_ready(c)
+                os.environ[key] = value
+        raise
     return root
 
 

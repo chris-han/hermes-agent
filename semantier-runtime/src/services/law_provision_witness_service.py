@@ -7,10 +7,14 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from hashlib import sha256
+import json
 from pathlib import Path
 import re
 
-from contracts.canonical_source_ir import CanonicalSourceDocument, content_hash as block_hash
+from contracts.canonical_source_ir import (
+    CanonicalSourceDocument, SourceBlock, SourceMap, SourceMapping, Transformation,
+    content_hash as block_hash, source_block_identity,
+)
 from contracts.evidence_location import SourceIdentity
 from contracts.graph_intent_brief import GraphIntentBrief
 from contracts.knowledge_feature_pack import HumanDecision, HumanLabel, LearningEventEnvelope, LearningEventType
@@ -18,6 +22,8 @@ from contracts.law_provision_witness import (LawProvisionSpanV1, LawProvisionWit
     LawProvisionContrastV1, LawProvisionWitnessManifestV1,
     LawProvisionSourceLocalQualificationV1, ProvisionSemanticCoverageV1)
 from contracts.source_semantic_witness import SemanticExpectation, WitnessSourceBinding
+from eos.legal_text_normalization import generate_legal_section_anchors
+from semantier.knowledge_feature_packs.canonical_source_ir_adapter import resolve_unique_mapping
 from semantier.knowledge_feature_packs.evidence_selector_builder import evidence_ref_for_block
 from semantier.knowledge_feature_packs.falkordb_backend import InMemoryGraphBackend
 from storage.atomic_json_artifact import publish_immutable_json
@@ -35,6 +41,64 @@ def _text_hash(text):
 
 
 class LawProvisionWitnessService:
+    @staticmethod
+    def project_registered_article(
+        parent: CanonicalSourceDocument, *, parent_ir_hash: str, section: dict,
+    ) -> CanonicalSourceDocument:
+        """Project the exact registered article occurrence for offline witness reconstruction."""
+        if block_hash(parent.model_dump(mode="json", by_alias=True)) != parent_ir_hash:
+            raise ValueError("registered article parent IR pin mismatch")
+        anchor = json.loads(section["anchor_json"])
+        start, end = anchor.get("start_offset"), anchor.get("end_offset")
+        native_id = (anchor.get("native_locator") or {}).get("native_id")
+        article_index = re.fullmatch(r"article_(\d{3,})", section["stable_locator"], re.ASCII)
+        if (section["section_type"] != "article" or anchor.get("source_version_id") != section["version_id"]
+                or not article_index or int(article_index[1]) < 1 or not native_id
+                or type(start) is not int or type(end) is not int or not 0 <= start < end):
+            raise ValueError("registered article occurrence mismatch")
+        matches = []
+        for block in parent.blocks:
+            locator = resolve_unique_mapping(parent, block.block_id)
+            if (locator.native_id == native_id and locator.source_hash == anchor.get("source_sha256")
+                    and locator.source_identity_ref == parent.source_identity_ref):
+                matches.append((block, locator))
+        if len(matches) != 1:
+            raise ValueError("registered article occurrence mismatch")
+        page, locator = matches[0]
+        if (not isinstance(page.content, str) or end > len(page.content)
+                or page.content[start:end] != anchor.get("exact_quote")):
+            raise ValueError("registered article occurrence mismatch")
+        quote = page.content[start:end]
+        sections = generate_legal_section_anchors(quote, preceding_articles=int(article_index[1]) - 1)
+        articles = [item for item in sections if item.section_type == "article"]
+        if (len(articles) != 1 or articles[0].stable_locator != section["stable_locator"]
+                or articles[0].text_hash != section["text_hash"] or articles[0].local_hash != section["local_hash"]
+                or articles[0].text != anchor.get("retained_text")):
+            raise ValueError("registered article text pin mismatch")
+
+        metadata = {
+            "original_quote": quote,
+            "parent_ir_hash": parent_ir_hash,
+            "registered_section_id": section["section_id"],
+            "registered_article_locator": section["stable_locator"],
+        }
+        blocks, mappings = [], []
+        for ordinal, item in enumerate(sections):
+            location = locator.model_copy(update={
+                "format": None, "section_id": item.stable_locator, "native_metadata": metadata,
+            })
+            block_type = "legal_" + item.section_type
+            block_id = source_block_identity(locator.source_hash, location, block_type)
+            blocks.append(SourceBlock(
+                block_id=block_id, block_type=block_type, content=item.text, ordinal=ordinal,
+                content_hash=block_hash(item.text),
+                structure={"sectionType": item.section_type, "stableLocator": item.stable_locator},
+            ))
+            mappings.append(SourceMapping(block_ids=[block_id], source_locators=[location],
+                transformation=Transformation(kind="structural_normalization",
+                    transform_ref="registered_legal_article.v1")))
+        return parent.model_copy(update={"blocks": blocks, "source_map": SourceMap(mappings=mappings), "assets": []})
+
     def __init__(self, workspace_root: str | Path, *, source_identity: SourceIdentity,
                  document: CanonicalSourceDocument, graph_intent: GraphIntentBrief,
                  profile_id: str, profile_hash: str, grounding_db_path: str | Path | None = None):

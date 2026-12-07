@@ -13,9 +13,15 @@ import secrets
 
 import psycopg
 from psycopg import sql
+
+
+HISTORY_READER_TABLES = [
+    'scope_binding', 'migration_receipts', 'schema_version', 'state_meta',
+    'sessions', 'messages', 'system_prompts', 'gateway_routing', 'session_admissions',
+]
 from psycopg.rows import dict_row
 
-from hermes_state_postgresql import PostgreSQLSessionDB
+from hermes_state_postgresql import PostgreSQLSessionDB, _SESSIONDB_POOL_REGISTRY
 
 
 _active_read_batch = ContextVar("verified_session_read_batch", default=None)
@@ -138,8 +144,7 @@ def verify_session_principal(conn, scope, *, expected_role, history_role_pair=No
     if _values(column_access)[0]:
         raise PermissionError("scoped session column privileges are unsafe")
     paired_writer = paired_reader = ''
-    history_tables = ['scope_binding', 'migration_receipts', 'schema_version',
-                      'state_meta', 'sessions', 'messages', 'system_prompts', 'gateway_routing']
+    history_tables = HISTORY_READER_TABLES
     if history_role_pair is not None:
         paired_writer, paired_reader = history_role_pair
         if (not paired_writer or not paired_reader or paired_writer == paired_reader
@@ -202,17 +207,147 @@ def verify_session_principal(conn, scope, *, expected_role, history_role_pair=No
         raise PermissionError("scoped session binding mismatch")
 
 
-class VerifiedPostgreSQLSessionDB(PostgreSQLSessionDB):
-    """Native store that verifies every independently opened connection.
+def verify_pooled_session_principal(conn, scope, *, expected_role, outbox=False, history=False,
+                                    continuation=False, scheduler=False, tables=None, session_issued_at=None):
+    """Require a non-owning effective login and its active pooled writer binding."""
+    from hermes_state_postgresql_schema import POOLED_GLOBAL_TABLES
 
-    The caller owns identity-to-credential selection. This store does not pool
-    connections or authorize a request; it fails when its selected login no
-    longer satisfies the verifier on a subsequent transaction.
+    row = conn.execute("""
+        SELECT CURRENT_USER = SESSION_USER
+          AND r.rolname = %s AND r.rolcanlogin
+          AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+          AND NOT has_database_privilege(r.oid, current_database(), 'CREATE')
+          AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE r.oid IN (roleid, member))
+          AND NOT EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspowner = r.oid
+                         OR has_schema_privilege(r.oid, n.oid, 'CREATE'))
+          AND NOT EXISTS (
+              SELECT 1 FROM pg_class c
+              WHERE c.relnamespace = 'hermes_pooled'::regnamespace AND c.relkind IN ('r','p')
+                AND (c.relowner = r.oid OR has_table_privilege(r.oid,c.oid,'TRUNCATE,TRIGGER,REFERENCES')
+                     OR (c.relname <> ALL(%s)
+                         AND (NOT c.relrowsecurity OR NOT c.relforcerowsecurity)))
+          )
+          AND NOT has_table_privilege(r.oid,'hermes_pooled.scope_binding','INSERT,UPDATE,DELETE')
+          AND NOT EXISTS (
+              SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+              WHERE left(n.nspname,3)<>'pg_' AND n.nspname NOT IN ('information_schema','hermes_pooled')
+                AND (c.relowner=r.oid
+                     OR (c.relkind='S' AND has_sequence_privilege(r.oid,c.oid,'USAGE,SELECT,UPDATE'))
+                     OR (c.relkind IN ('r','p','v','m','f') AND (
+                         has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                         OR has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))))
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+              WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
+                AND p.oid<>to_regprocedure('hermes_pooled.session_scope()')
+                AND (p.proowner=r.oid OR (p.prosecdef AND has_schema_privilege(r.oid,n.oid,'USAGE')
+                     AND has_function_privilege(r.oid,p.oid,'EXECUTE')))
+          )
+        FROM pg_roles r WHERE r.rolname = CURRENT_USER
+    """, (expected_role, sorted(POOLED_GLOBAL_TABLES))).fetchone()
+    if row is None or _values(row) != (True,):
+        raise PermissionError("unsafe pooled session principal")
+    column = ("outbox_role" if outbox else "history_role" if history
+              else "continuation_role" if continuation else "corework_role" if scheduler else "writer_role")
+    binding = conn.execute(sql.SQL("""
+        SELECT tenant_id, workspace_id, source_store_id
+        FROM hermes_pooled.scope_binding
+        WHERE {} = to_regrole(quote_ident(CURRENT_USER))::oid
+          AND (%s::bigint IS NULL OR require_session_after IS NULL
+               OR to_timestamp(%s::bigint) > require_session_after)
+    """).format(sql.Identifier(column)), (session_issued_at, session_issued_at)).fetchone()
+    if binding is None or _values(binding) != scope.identity:
+        raise PermissionError("pooled session binding mismatch")
+    if scheduler:
+        from hermes_state_postgresql_schema import require_pooled_corework_policies
+
+        if not scope.pooled or not isinstance(tables, dict) or not tables:
+            raise PermissionError("pooled CoreWork table scope required")
+        require_pooled_corework_policies(conn, tables)
+        observed = conn.execute("""
+            SELECT c.relname,
+                   has_table_privilege(current_user,c.oid,'SELECT') AS can_select,
+                   has_table_privilege(current_user,c.oid,'INSERT') AS can_insert,
+                   has_table_privilege(current_user,c.oid,'UPDATE') AS can_update,
+                   has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,REFERENCES,TRIGGER') AS forbidden,
+                   has_table_privilege(current_user,c.oid,'SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION') AS delegable
+            FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='hermes_pooled' AND c.relname=ANY(%s) AND c.relkind IN ('r','p')
+        """, (list(tables),)).fetchall()
+        if len(observed) != len(tables):
+            raise PermissionError("pooled CoreWork tables unavailable")
+        for raw_row in observed:
+            row = _values(raw_row)
+            expected = set(tables[row[0]])
+            actual = {privilege for privilege, allowed in (
+                ("SELECT", row[1]), ("INSERT", row[2]), ("UPDATE", row[3]),
+            ) if allowed}
+            if actual != expected or row[4] or row[5]:
+                raise PermissionError("pooled CoreWork privileges mismatch")
+        unrelated = _values(conn.execute("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='hermes_pooled' AND c.relkind IN ('r','p')
+                  AND c.relname <> ALL(%s) AND c.relname <> ALL(%s)
+                  AND (has_table_privilege(current_user,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                       OR has_any_column_privilege(current_user,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
+            )
+        """, (list(tables), sorted(POOLED_GLOBAL_TABLES))).fetchone())[0]
+        session_source = _values(conn.execute("SELECT hermes_pooled.session_scope()").fetchone())[0]
+        if unrelated or session_source != scope.source_store_id:
+            raise PermissionError("pooled CoreWork scope isolation failed")
+    if history or continuation:
+        readable = (HISTORY_READER_TABLES if history else ["scope_binding", "semantier_internal_continuations"])
+        unsafe = conn.execute("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname NOT IN ('pg_catalog','information_schema')
+                  AND n.nspname NOT LIKE 'pg_toast%%'
+                  AND c.relkind IN ('r','p','v','m','f')
+                  AND (has_any_column_privilege(current_user,c.oid,'INSERT,UPDATE,REFERENCES')
+                    OR has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,TRIGGER')
+                    OR (NOT (n.nspname='hermes_pooled' AND c.relname=ANY(%s))
+                        AND has_any_column_privilege(current_user,c.oid,'SELECT')))
+            )
+        """, (readable,)).fetchone()
+        if _values(unsafe) != (False,):
+            raise PermissionError("unsafe pooled reader privileges")
+    if outbox:
+        grants = conn.execute("""
+            SELECT has_table_privilege(current_user,'hermes_pooled.semantier_effect_outbox','SELECT')
+               AND has_table_privilege(current_user,'hermes_pooled.semantier_effect_outbox','INSERT')
+               AND has_table_privilege(current_user,'hermes_pooled.semantier_effect_outbox','UPDATE')
+               AND NOT has_table_privilege(current_user,'hermes_pooled.semantier_effect_outbox',
+                            'DELETE,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION')
+               AND NOT EXISTS (
+                   SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                   WHERE n.nspname NOT IN ('pg_catalog','information_schema')
+                     AND n.nspname NOT LIKE 'pg_toast%'
+                     AND c.relkind IN ('r','p','v','m','f')
+                     AND NOT (n.nspname='hermes_pooled'
+                              AND c.relname IN ('semantier_effect_outbox','scope_binding'))
+                     AND (has_table_privilege(current_user,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                          OR has_any_column_privilege(current_user,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
+               )
+        """).fetchone()
+        if _values(grants) != (True,):
+            raise PermissionError("unsafe pooled outbox privileges")
+
+
+
+class VerifiedPostgreSQLSessionDB(PostgreSQLSessionDB):
+    """Verify the effective principal and request authority on every transaction.
+
+    The caller owns identity-to-credential selection. Process-owned pools are
+    keyed by selected login and governed scope; this store does not authorize a
+    request or reuse its authority decision.
     """
 
     def __init__(self, dsn, scope, *, home, expected_role, expected_database=None,
                  require_development_genesis=False, read_only=False, revalidate=None, bound_user=None,
-                 bound_organization=None, history_role_pair=None, history_snapshot=None, expected_role_oid=None):
+                 bound_organization=None, history_role_pair=None, history_snapshot=None, expected_role_oid=None,
+                 session_issued_at=None):
         if history_role_pair and expected_role == history_role_pair[1] and not read_only:
             raise PermissionError("history reader requires a read-only handle")
         if history_snapshot is not None and (
@@ -221,6 +356,7 @@ class VerifiedPostgreSQLSessionDB(PostgreSQLSessionDB):
             raise PermissionError("history snapshot requires an independent read-only principal")
         self._history_snapshot = history_snapshot
         self._expected_role_oid = expected_role_oid
+        self._session_issued_at = session_issued_at
         self._history_role_pair = history_role_pair
         self._expected_role = expected_role
         self._expected_database = expected_database
@@ -229,6 +365,12 @@ class VerifiedPostgreSQLSessionDB(PostgreSQLSessionDB):
         self._bound_user = bound_user
         self._bound_organization = bound_organization
         super().__init__(dsn, scope, home=home, read_only=read_only)
+
+    def _pool_profile(self):
+        # Signed session issuance is verified on each transaction. It does not change the login.
+        return ('verified', self._expected_role, self._expected_database,
+                self._expected_role_oid, self._history_role_pair,
+                bool(self._history_snapshot))
 
     def create_development_session(self, session_id):
         """Create and receipt a fresh scoped native session in one transaction."""
@@ -394,7 +536,7 @@ class VerifiedPostgreSQLSessionDB(PostgreSQLSessionDB):
                 )
                 marker = hashlib.sha256(pending['value'].encode()).hexdigest()
                 value = json.dumps([marker, completed.checkpoint_id, completed.checkpoint_hash], separators=(',', ':'))
-                conn.execute(sql.SQL('INSERT INTO {} (key,value) VALUES (%s,%s) ON CONFLICT (key) DO NOTHING')
+                conn.execute(sql.SQL('INSERT INTO {} (key,value) VALUES (%s,%s) ON CONFLICT ON CONSTRAINT state_meta_pkey DO NOTHING')
                              .format(self.table('state_meta')), (complete_key, value))
                 stored = conn.execute(sql.SQL('SELECT value FROM {} WHERE key=%s').format(
                     self.table('state_meta')), (complete_key,)).fetchone()
@@ -534,7 +676,7 @@ class VerifiedPostgreSQLSessionDB(PostgreSQLSessionDB):
                   or session['model'] != expected_lock['model']):
                 raise PermissionError('workspace model lock mismatch')
             receipt_hash = hashlib.sha256(prior['value'].encode('utf-8')).hexdigest()
-            conn.execute(sql.SQL('INSERT INTO {} (key,value) VALUES (%s,%s) ON CONFLICT (key) DO NOTHING')
+            conn.execute(sql.SQL('INSERT INTO {} (key,value) VALUES (%s,%s) ON CONFLICT ON CONSTRAINT state_meta_pkey DO NOTHING')
                          .format(self.table('state_meta')), (complete, receipt_hash))
             stored = conn.execute(sql.SQL('SELECT value FROM {} WHERE key=%s').format(self.table('state_meta')),
                                   (complete,)).fetchone()
@@ -604,7 +746,8 @@ class VerifiedPostgreSQLSessionDB(PostgreSQLSessionDB):
         with ExitStack() as stack:
             if self._revalidate is not None:
                 stack.enter_context(self._revalidate())
-            conn = stack.enter_context(psycopg.connect(self._dsn, row_factory=row_factory))
+            conn = stack.enter_context(_SESSIONDB_POOL_REGISTRY.connection(
+                self._dsn, self.scope, profile=self._pool_profile(), row_factory=row_factory))
             if self._expected_database is not None and (
                 conn.info.host, conn.info.port, conn.info.dbname
             ) != self._expected_database:
@@ -621,9 +764,16 @@ class VerifiedPostgreSQLSessionDB(PostgreSQLSessionDB):
                 ).fetchone()
                 if _values(role)[0] != self._expected_role_oid:
                     raise PermissionError("scoped session principal replaced")
-            verify_session_principal(conn, self.scope, expected_role=self._expected_role,
-                                     history_role_pair=self._history_role_pair)
-            if self._require_development_genesis:
+            if self.scope.pooled:
+                verify_pooled_session_principal(
+                    conn, self.scope, expected_role=self._expected_role,
+                    history=bool(self._history_role_pair and self._expected_role == self._history_role_pair[1]),
+                    session_issued_at=self._session_issued_at,
+                )
+            else:
+                verify_session_principal(conn, self.scope, expected_role=self._expected_role,
+                                         history_role_pair=self._history_role_pair)
+            if self._require_development_genesis and not self.scope.pooled:
                 from agents.sessiondb_dev_genesis import GENESIS_KEY, genesis_payload
                 row = conn.execute(sql.SQL('SELECT receipt_json FROM {} WHERE source_digest=%s')
                                    .format(sql.Identifier(self.scope.schema, 'migration_receipts')),
@@ -631,6 +781,7 @@ class VerifiedPostgreSQLSessionDB(PostgreSQLSessionDB):
                 if row is None or row['receipt_json'] != genesis_payload(self.scope):
                     raise PermissionError('fresh development session scope required')
             conn.hermes_scope = self.scope
+            conn.hermes_storage_schema = self._storage_schema
             conn.hermes_home = self.home
             conn.hermes_read_only = self.read_only or read_only
             if patience_s is not None:
@@ -639,5 +790,5 @@ class VerifiedPostgreSQLSessionDB(PostgreSQLSessionDB):
             if not read_only:
                 conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
                              (self.scope.schema + '\x1fcanonical-native-writer',))
-            conn.execute(sql.SQL("SET LOCAL search_path TO {},pg_catalog").format(sql.Identifier(self.scope.schema)))
+            conn.execute(sql.SQL("SET LOCAL search_path TO {},pg_catalog").format(sql.Identifier(self._storage_schema)))
             yield conn

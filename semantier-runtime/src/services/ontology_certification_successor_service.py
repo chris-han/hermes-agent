@@ -878,16 +878,19 @@ class OntologyCertificationSuccessorService:
         if formal_pin is not None and product_pin is not None:
             raise ValueError("experimental assurance methods are mutually exclusive")
         if formal_pin is not None or product_pin is not None or experimental_sources:
-            from eos.authority_validation import EXPERIMENTAL_TENDER_ORGANIZATION, EXPERIMENTAL_TENDER_WORKSPACE
-            from services.tender_legal_source_review import SOURCE_SHA256
+            from eos.authority_validation import (
+                EXPERIMENTAL_TENDER_CAPTURE_SHA256,
+                EXPERIMENTAL_TENDER_SOURCE,
+                experimental_tender_source_selected,
+            )
 
             scope = dict(organization_id=authority.organization_id, workspace_id=authority.workspace_id)
             if ((formal_pin is None and product_pin is None)
                     or len(experimental_sources) != 1 or len(authority.dependencies) != 1
-                    or experimental_sources[0].source_content_hash != SOURCE_SHA256
+                    or experimental_sources[0].source_content_hash != EXPERIMENTAL_TENDER_CAPTURE_SHA256
                     or {section.stable_locator for section in experimental_sources[0].sections
                         if "rule_authority" in section.dependency_roles} != {"article_033"}
-                    or tuple(scope.values()) != (EXPERIMENTAL_TENDER_ORGANIZATION, EXPERIMENTAL_TENDER_WORKSPACE)
+                    or not experimental_tender_source_selected(**scope, source_id=experimental_sources[0].source_id)
                     or schema.source_scoped_eligibility_hash is None):
                 raise ValueError("experimental Article 33 certification requires the exact formal reference and source")
             if formal_pin is not None:
@@ -909,7 +912,8 @@ class OntologyCertificationSuccessorService:
 
                 dependency, = experimental_sources
                 required_sections = {"article_002", "article_025", "article_033", "article_066", "article_067"}
-                if (dependency.version_id != "legal_source_version_d25bd00f07f3436a8a58f0913e596271"
+                if ((dependency.source_id == EXPERIMENTAL_TENDER_SOURCE
+                     and dependency.version_id != "legal_source_version_d25bd00f07f3436a8a58f0913e596271")
                         or {section.stable_locator for section in dependency.sections} != required_sections
                         or command.intent_exception_closure is None):
                     raise ValueError("experimental product assurance requires the admitted source and reviewed exception closure")
@@ -933,9 +937,13 @@ class OntologyCertificationSuccessorService:
                         or {test.expected_result for test in validation.executable_tests} != {"MATCH", "NO_MATCH", "UNKNOWN"}):
                     raise ValueError("experimental product qualification replay lineage mismatch")
                 self._require_experimental_product_quality(replayed_run)
+        retained_schema_evidence = ()
+        retained_semantic_evidence = ()
         if schema.source_scoped_eligibility_hash is not None:
             from contracts.normative_schema import NormativeSchemaProposalEvidenceV1
+            from contracts.normative_semantics import NormativeSemanticProposalEvidenceV1
             from services.normative_schema_production_service import NormativeSchemaProductionService
+            from services.normative_semantic_production_service import NormativeSemanticProductionService
             from services.source_scoped_schema_eligibility import SourceScopedSchemaEligibilityService
             from storage.ontology_build_store import ontology_build_store_path
 
@@ -950,6 +958,27 @@ class OntologyCertificationSuccessorService:
                 raise ValueError("CERTIFICATION_SCOPED_SCHEMA_MISMATCH")
             proposal = store.get(**scope, artifact_ref=schema.proposal_evidence_ref,
                                  contract_type=NormativeSchemaProposalEvidenceV1)
+            if proposal.retained_provider_evidence is not None:
+                retained = proposal.retained_provider_evidence
+                retained_schema_evidence = (
+                    self._artifact_pin(proposal, "normative_schema_proposal_evidence", "evidence_ref", "evidence_hash"),
+                    self._pin("retained_normative_schema_proposal_evidence", retained.artifact_ref, retained.artifact_hash),
+                )
+            semantic = store.get(**scope, artifact_ref=candidate.proposal_evidence_ref,
+                                 contract_type=NormativeSemanticProposalEvidenceV1)
+            if semantic is not None and semantic.retained_provider_evidence is not None:
+                candidate_pin = self._artifact_pin(
+                    candidate, "normative_semantic_candidate_set", "candidate_set_ref", "candidate_set_hash")
+                replayed_candidate = NormativeSemanticProductionService.read_persisted(
+                    store=store, **scope, candidate_pin=candidate_pin)
+                if replayed_candidate != candidate:
+                    raise ValueError("CERTIFICATION_SCOPED_SEMANTICS_MISMATCH")
+                retained = semantic.retained_provider_evidence
+                retained_semantic_evidence = (
+                    self._artifact_pin(semantic, "normative_semantic_proposal_evidence", "evidence_ref", "evidence_hash"),
+                    self._pin("retained_normative_semantic_proposal_evidence", retained.artifact_ref, retained.artifact_hash),
+                    self._pin("normative_semantic_correction_review", candidate.source_review_ref, candidate.source_review_hash),
+                )
             request = json.loads(proposal.input_text)
             eligibility = eligibility_owner.replay(schema.source_scoped_eligibility_hash)
             if (request["source_scoped_eligibility"] != eligibility.model_dump(mode="json")
@@ -1148,8 +1177,10 @@ class OntologyCertificationSuccessorService:
             self._pin("source_search_coverage_manifest", authority.search_coverage_ref, authority.search_coverage_hash),
             self._artifact_pin(competency, "competency_contract", "competency_contract_ref", "competency_contract_hash"),
             self._artifact_pin(schema, "normative_schema_contract", "schema_ref", "schema_hash"),
+            *retained_schema_evidence,
             self._artifact_pin(schema_adequacy, "schema_adequacy_report", "report_ref", "report_hash"),
             self._artifact_pin(candidate, "normative_semantic_candidate_set", "candidate_set_ref", "candidate_set_hash"),
+            *retained_semantic_evidence,
             self._artifact_pin(validation, "validation_contract", "validation_contract_ref", "validation_contract_hash"),
             self._artifact_pin(quality_evaluation, "quality_evaluation_run", "run_ref", "run_hash"),
             self._artifact_pin(compiled_plan, "compiled_rule_plan", "plan_ref", "plan_hash"),

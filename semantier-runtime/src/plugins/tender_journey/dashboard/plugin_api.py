@@ -23,6 +23,17 @@ def _bind_development_core():
 
     value = os.environ.get("SEMANTIER_TENDER_DEV_CORE_ROOT", "")
     expected = os.environ.get("SEMANTIER_TENDER_DEV_CORE_COMMIT", "")
+    if not value and not expected:
+        from services import deterministic_rule_evaluator
+        source = Path(deterministic_rule_evaluator.__file__).resolve().parents[1]
+        required = (source / "services/deterministic_rule_evaluator.py", source / "services/ontology_admission_service.py")
+        if not all(path.is_file() and path.resolve().is_relative_to(source) for path in required):
+            raise RuntimeError("NATIVE_RUNTIME_CORE_SOURCE_REQUIRED")
+        for name in ("contracts", "services"):
+            spec = importlib.util.find_spec(name)
+            if spec is None or not spec.origin or not Path(spec.origin).resolve().is_relative_to(source):
+                raise RuntimeError("NATIVE_RUNTIME_CORE_NAMESPACE_MISMATCH")
+        return dict(root=str(source.parent), runtime="embedded")
     if not value or not re.fullmatch(r"[0-9a-f]{40}", expected):
         raise RuntimeError("NATIVE_DEV_CORE_BINDING_REQUIRED")
     root = Path(value).resolve(strict=True)
@@ -94,6 +105,12 @@ class Save(Command):
     expected_head_pin: ArtifactPinV1 | None
 
 
+class ExecutePublishedPack(Command):
+    package: dict
+    release_pin: dict
+    target_evidence_ref: str = Field(min_length=1, max_length=500)
+
+
 def _profile_key():
     # Canonical plugin-router dependency scopes this per request, including
     # multiplexed secondary profiles. A profile name never supplies tenant identity.
@@ -108,7 +125,7 @@ def _session(*, connecting=False):
     with lock:
         try:
             if connecting:
-                origin = os.environ.get('SEMANTIER_TENDER_DEV_RUNTIME_ORIGIN','')
+                origin = os.environ.get('SEMANTIER_TENDER_RUNTIME_ORIGIN') or os.environ.get('SEMANTIER_TENDER_DEV_RUNTIME_ORIGIN','')
                 if not origin:raise ValueError('NATIVE_DEV_RUNTIME_NOT_CONFIGURED')
                 old = _sessions.pop(key,None)
                 if old:old.close()
@@ -181,6 +198,12 @@ def report(pin: ArtifactPinV1):
 @router.post('/export')
 def export(pin: ArtifactPinV1):
     with _session() as session:return session.export(pin.model_dump(mode='json'))
+
+
+@router.post('/execute-published-pack')
+def execute_published_pack(command: ExecutePublishedPack):
+    with _session() as session:
+        return session.execute_published_pack(**command.model_dump())
 
 
 @atexit.register

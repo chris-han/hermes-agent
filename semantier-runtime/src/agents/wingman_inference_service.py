@@ -19,6 +19,15 @@ WORKER_UID = 24005
 SOCKET_ENV = "SEMANTIER_WINMAN_WORKER_SOCKET"
 _SCHEDULED_HELLO = b'{"capability":"scheduled-winman-v1"}\n'
 _SCHEDULED_ACK = b"scheduled-winman-v1\n"
+WINGMAN_TOOL_TIMEOUT = 120
+WINGMAN_TOOL_DISPATCH_TIMEOUT = 122
+
+
+def worker_turn_timeout(packet):
+    """Keep native initialization and bounded cleanup outside the agent run budget."""
+    from agents.hosted_core_execution import WINGMAN_TOOL_KIND
+
+    return WINGMAN_TOOL_TIMEOUT if packet.get("kind") == WINGMAN_TOOL_KIND else 90
 
 
 def _peer_uid(writer):
@@ -110,6 +119,7 @@ async def serve(path, admitted_gateway, private_gateway, *, core_execution=None,
                     if scheduled or core_execution is None:
                         result = {"status": "denied"}
                     elif packet["kind"] == WINGMAN_TOOL_KIND and len(frame) <= 65536:
+                        deadline.reschedule(deadline.when() + worker_turn_timeout(packet) - 90)
                         phase = "wingman_tool_admission"
                         turn = asyncio.create_task(handle_wingman_tool_turn(packet))
                         disconnected = asyncio.create_task(reader.read(1))

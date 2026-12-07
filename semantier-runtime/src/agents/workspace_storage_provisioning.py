@@ -18,7 +18,7 @@ import psycopg
 from psycopg import sql
 
 
-def _template_and_contract(*, app_role, workspace_root):
+def _template_and_contract(*, app_role, workspace_root, pooled=False):
     native_root = Path(__file__).resolve().parents[2] / "hermes-agent"
     if str(native_root) not in sys.path:
         sys.path.insert(0, str(native_root))
@@ -44,12 +44,14 @@ def _template_and_contract(*, app_role, workspace_root):
             raise ValueError("workspace schema table family collision")
         owned_tables.update(tables)
     template = native + "\n" + execution + "\n" + auxiliary
+    if pooled:
+        template = postgres_scope_schema_sql(pooled=True) + "\n" + execution + "\n" + auxiliary
     ddl_hash = hashlib.sha256(template.encode()).hexdigest()
     source_hash = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     # The operator gate pins the allocation policy as well as its DDL assets.
     digest = hashlib.sha256((ddl_hash + ":" + source_hash).encode()).hexdigest()
     return template, {
-        "version": 1,
+        "version": 2 if pooled else 1,
         "template_hash": digest,
         "ddl_template_hash": ddl_hash,
         "allocator_source_hash": source_hash,
@@ -60,10 +62,10 @@ def _template_and_contract(*, app_role, workspace_root):
 
 
 def expected_workspace_provisioning_contract(
-    *, app_role="semantier_app", workspace_root=None
+    *, app_role="semantier_app", workspace_root=None, pooled=False
 ):
     """Read-only operator expectation; the exact builder used by installation."""
-    return _template_and_contract(app_role=app_role, workspace_root=workspace_root)[1]
+    return _template_and_contract(app_role=app_role, workspace_root=workspace_root, pooled=pooled)[1]
 
 
 def install_workspace_provisioning(
@@ -71,10 +73,11 @@ def install_workspace_provisioning(
     *,
     app_role: str = "semantier_app",
     workspace_root: str | Path | None = None,
+    pooled: bool = False,
 ):
     """Explicit migration credential operation; never called by runtime startup."""
     template, expected = _template_and_contract(
-        app_role=app_role, workspace_root=workspace_root
+        app_role=app_role, workspace_root=workspace_root, pooled=pooled
     )
     with psycopg.connect(dsn) as c:
         _install_on_connection(c, template, expected)
@@ -85,6 +88,7 @@ def _install_on_connection(c, template, expected):
     digest = expected["template_hash"]
     root = expected["workspace_root"]
     app_role = expected["app_role"]
+    version = expected["version"]
     c.execute(
         "SELECT pg_advisory_xact_lock(hashtext('workspace-provisioning-install'))"
     )
@@ -95,20 +99,51 @@ def _install_on_connection(c, template, expected):
         user_id text PRIMARY KEY REFERENCES semantier_identity.users(user_id),
         workspace_id text UNIQUE NOT NULL, tenant_id text NOT NULL,
         source_store_id text UNIQUE NOT NULL, schema_name text UNIQUE NOT NULL,
-        hermes_home text UNIQUE NOT NULL, created_at timestamptz NOT NULL DEFAULT now());""")
+        hermes_home text UNIQUE NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+        ALTER TABLE semantier_identity.workspace_provisioning_contract
+            ADD COLUMN IF NOT EXISTS version integer NOT NULL DEFAULT 1;""")
     prior = c.execute(
-        "SELECT template_hash,workspace_root,app_role FROM semantier_identity.workspace_provisioning_contract WHERE singleton=1"
+        "SELECT template_hash,workspace_root,app_role,version FROM semantier_identity.workspace_provisioning_contract WHERE singleton=1"
     ).fetchone()
-    contract = (digest, str(root), app_role)
+    contract = (digest, str(root), app_role, version)
     if prior is not None and tuple(prior) != contract:
         raise ValueError(
-            "workspace provisioning v1 frozen contract changed; explicit migration required"
+            "workspace provisioning frozen contract changed; explicit migration required"
         )
     c.execute(
-        "INSERT INTO semantier_identity.workspace_provisioning_contract VALUES(1,%s,%s,%s) ON CONFLICT DO NOTHING",
+        "INSERT INTO semantier_identity.workspace_provisioning_contract(singleton,template_hash,workspace_root,app_role,version) VALUES(1,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
         contract,
     )
     _install_history(c, app_role)
+    if version == 2:
+        from hermes_state_postgresql_schema import install_pooled_native_schema
+
+        install_pooled_native_schema(c, schema_sql=template)
+        c.execute("""ALTER TABLE semantier_identity.workspace_runtime_bindings
+            DROP CONSTRAINT IF EXISTS workspace_runtime_bindings_schema_name_key;
+            CREATE UNIQUE INDEX IF NOT EXISTS workspace_runtime_bindings_dedicated_schema
+                ON semantier_identity.workspace_runtime_bindings(schema_name)
+                WHERE schema_name <> 'hermes_pooled';""")
+        placement = sql.SQL("""
+target_schema := 'hermes_pooled';
+INSERT INTO hermes_pooled.scope_binding (tenant_id,workspace_id,source_store_id)
+    VALUES (tenant,requested_workspace,source_id);
+""")
+    else:
+        placement = sql.SQL(r"""
+target_schema := 'hermes_' || substr(encode(sha256(convert_to(
+    '[' || to_json(tenant)::text || ',' || to_json(requested_workspace)::text || ',' || to_json(source_id)::text || ']', 'UTF8')), 'hex'),1,40);
+EXECUTE format('CREATE SCHEMA %I',target_schema);
+PERFORM set_config('search_path',format('%I,pg_catalog',target_schema),true);
+EXECUTE {template};
+EXECUTE format('INSERT INTO %I.scope_binding(singleton,tenant_id,workspace_id,source_store_id) VALUES(1,$1,$2,$3)',target_schema)
+  USING tenant,requested_workspace,source_id;
+EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I',target_schema,{role});
+EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA %I TO %I',target_schema,{role});
+EXECUTE format('GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA %I TO %I',target_schema,{role});
+EXECUTE format('REVOKE INSERT,UPDATE,DELETE ON %I.scope_binding,%I.migration_receipts,%I.schema_version,%I.hosted_room_legacy_imports,%I.semantier_execution_imports,%I.standalone_imports,%I.benchmark_read_model_schema_metadata FROM %I',target_schema,target_schema,target_schema,target_schema,target_schema,target_schema,target_schema,{role});
+""").format(template=sql.Literal(template), role=sql.Literal(app_role))
+
     body = sql.SQL(r"""
 DECLARE
 owned jsonb; intent_org text; tenant text; source_id text; target_schema text;
@@ -148,24 +183,13 @@ IF intent_org IS DISTINCT FROM tenant OR owned->>'organization_id' IS DISTINCT F
     RAISE EXCEPTION 'canonical personal workspace owner required';
 END IF;
 source_id := 'workspace-native-' || requested_workspace;
-target_schema := 'hermes_' || substr(encode(sha256(convert_to(
-    '[' || to_json(tenant)::text || ',' || to_json(requested_workspace)::text || ',' || to_json(source_id)::text || ']', 'UTF8')), 'hex'),1,40);
-EXECUTE format('CREATE SCHEMA %I',target_schema);
-PERFORM set_config('search_path',format('%I,pg_catalog',target_schema),true);
-EXECUTE {template};
-EXECUTE format('INSERT INTO %I.scope_binding(singleton,tenant_id,workspace_id,source_store_id) VALUES(1,$1,$2,$3)',target_schema)
-  USING tenant,requested_workspace,source_id;
-EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I',target_schema,{role});
-EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA %I TO %I',target_schema,{role});
-EXECUTE format('GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA %I TO %I',target_schema,{role});
-EXECUTE format('REVOKE INSERT,UPDATE,DELETE ON %I.scope_binding,%I.migration_receipts,%I.schema_version,%I.hosted_room_legacy_imports,%I.semantier_execution_imports,%I.standalone_imports,%I.benchmark_read_model_schema_metadata FROM %I',target_schema,target_schema,target_schema,target_schema,target_schema,target_schema,target_schema,{role});
+{placement}
 INSERT INTO semantier_identity.workspace_runtime_bindings(user_id,workspace_id,tenant_id,source_store_id,schema_name,hermes_home)
   VALUES(requested_user,requested_workspace,tenant,source_id,target_schema,{root} || '/' || requested_workspace);
 RETURN target_schema;
 END
 """).format(
-        template=sql.Literal(template),
-        role=sql.Literal(app_role),
+        placement=placement,
         root=sql.Literal(str(root)),
         digest=sql.Literal(digest),
     )
@@ -322,7 +346,7 @@ def _retained_static_schema(connection, user):
     return scope.schema
 
 
-def registered_workspace_scope(row, workspace_root, scope_type=None):
+def registered_workspace_scope(row, workspace_root, scope_type=None, *, pooled=False):
     """Validate only the protected allocator's canonical personal-workspace binding."""
     if scope_type is None:
         from hermes_state_postgresql import SessionScope
@@ -331,7 +355,7 @@ def registered_workspace_scope(row, workspace_root, scope_type=None):
     user, workspace, tenant, source, schema, home, payload = row
     try:
         owned = json.loads(payload)
-        scope = scope_type(tenant, workspace, source)
+        scope = scope_type(tenant, workspace, source, pooled=True) if pooled else scope_type(tenant, workspace, source)
         valid = (
             isinstance(owned, dict)
             and owned.get("user_id") == user
@@ -339,7 +363,7 @@ def registered_workspace_scope(row, workspace_root, scope_type=None):
             and ((tenant == "personal-" + user and source == "workspace-native-" + workspace)
                  or (tenant == "user:" + user and
                      (source == "workspace-native-" + workspace or _static_scope(home, workspace=workspace) == scope)))
-            and schema == scope.schema
+            and schema == ("hermes_pooled" if pooled else scope.schema)
             and home == str(Path(workspace_root) / workspace)
             and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", user)
             and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", workspace)

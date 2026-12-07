@@ -20,16 +20,14 @@ class OntologyAdmissionService:
     EXPERIMENTAL_PROHIBITED_USES = ("LEGAL_CERTIFICATION", "INSTITUTIONAL_ACTIVATION", "AUTOMATED_BLOCKING")
 
     @staticmethod
-    def experimental_reference_pin(store, scope, manifest):
+    def experimental_reference_pin(store, scope, manifest, *, require_selected_scope=False):
         from contracts.ontology_certification import NormativeAuthorityDependencySetV1, TenderFormalReferenceChallengeV1
-        from eos.authority_validation import EXPERIMENTAL_TENDER_ORGANIZATION, EXPERIMENTAL_TENDER_WORKSPACE
+        from eos.authority_validation import EXPERIMENTAL_TENDER_CAPTURE_SHA256, experimental_tender_source_selected
 
         pins = tuple(p for p in manifest.child_artifacts if p.artifact_kind in {"tender_formal_reference_challenge", "source_validation_execution"})
         if not pins:
             return None
-        if (len(pins) != 1 or store is None
-                or (scope["organization_id"], scope["workspace_id"])
-                != (EXPERIMENTAL_TENDER_ORGANIZATION, EXPERIMENTAL_TENDER_WORKSPACE)):
+        if len(pins) != 1 or store is None:
             raise ValueError("experimental Article 33 admission scope mismatch")
         pin, = pins
         authority_pins = tuple(p for p in manifest.child_artifacts if p.artifact_kind == "normative_authority_dependency_set")
@@ -39,8 +37,17 @@ class OntologyAdmissionService:
         authority = store.get(**scope, artifact_ref=authority_pin.artifact_ref,
                               contract_type=NormativeAuthorityDependencySetV1)
         if (authority is None or authority.set_hash != authority_pin.artifact_hash
+                or (authority.organization_id, authority.workspace_id) != (scope["organization_id"], scope["workspace_id"])
                 or len(authority.dependencies) != 1 or not authority.dependencies[0].experimental_review_hash):
             raise ValueError("experimental admission requires exact experimental source provenance")
+        dependency, = authority.dependencies
+        if (dependency.source_content_hash != EXPERIMENTAL_TENDER_CAPTURE_SHA256
+                or {section.stable_locator for section in dependency.sections
+                    if "rule_authority" in section.dependency_roles} != {"article_033"}
+                or (require_selected_scope and not experimental_tender_source_selected(
+                    **scope, source_id=dependency.source_id,
+                ))):
+            raise ValueError("experimental Article 33 admission scope mismatch")
         if pin.artifact_kind == "tender_formal_reference_challenge":
             challenge = store.get(**scope, artifact_ref=pin.artifact_ref, contract_type=TenderFormalReferenceChallengeV1)
             if challenge is None or challenge.challenge_hash != pin.artifact_hash:
@@ -289,7 +296,7 @@ class OntologyAdmissionService:
         if quality_evaluation.disposition == "QUALIFIED_WITH_WARNINGS" and not quality_profile.allow_warnings:
             raise ValueError("admission quality policy does not permit warnings")
         scope = dict(organization_id=manifest.organization_id, workspace_id=manifest.workspace_id)
-        formal = self.experimental_reference_pin(store, scope, manifest)
+        formal = self.experimental_reference_pin(store, scope, manifest, require_selected_scope=True)
 
         decision_basis = {
             "build_ref": manifest.build_ref,

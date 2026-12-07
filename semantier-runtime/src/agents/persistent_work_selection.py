@@ -32,8 +32,11 @@ def admit_confirmed_selection(owner, session_id, source_ref, scheduled_at, *, ev
 
     followup_ref = selection.get("followup_ref")
     if followup_ref:
+        from agents.corework_execution import persistent_work_storage
+
         original_id = _source_work_id(owner, selection["source_digest"])
-        original = CoreScheduledWorkService(None).get(owner, original_id)
+        with persistent_work_storage(owner):
+            original = CoreScheduledWorkService(None).get(owner, original_id)
         if not original["schedule"].get("winman_receipt"):
             raise PermissionError("An earlier follow-up for this saved source is still active")
     scheduled_arming = None

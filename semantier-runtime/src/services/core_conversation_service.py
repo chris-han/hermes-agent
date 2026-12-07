@@ -130,8 +130,9 @@ class CoreConversationService:
 
     def list(self,ctx):
         with job_store._connect() as conn:
-            rows=conn.execute("SELECT job_id FROM semantier_jobs WHERE user_id=%s AND workspace_id=%s AND organization_id=%s AND payload_json::jsonb->>'kind'=%s ORDER BY updated_at DESC LIMIT 100",(ctx.user_id,ctx.workspace_id,ctx.organization_id,_KIND)).fetchall()
-        return {'items':[self.get(ctx,r['job_id']) for r in rows]}
+            rows=conn.execute("SELECT payload_json FROM semantier_jobs WHERE user_id=%s AND workspace_id=%s AND organization_id=%s AND payload_json::jsonb->>'kind'=%s ORDER BY updated_at DESC LIMIT 100",(ctx.user_id,ctx.workspace_id,ctx.organization_id,_KIND)).fetchall()
+        retained=[json.loads(r['payload_json']) if isinstance(r['payload_json'],str) else r['payload_json'] for r in rows]
+        return {'items':[self._project(row) for row in retained]}
 
     def _history_channel(self, ctx, ident):
         with job_store._connect() as conn:

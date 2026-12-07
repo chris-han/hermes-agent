@@ -277,6 +277,34 @@ async def _forward_embedded_request(request: Request, upstream_path: str) -> Res
         body = await request.body()
     except ClientDisconnect:
         return Response(status_code=499)
+    if upstream_path == "/v1/chat/completions":
+        ctx = request_context_from_request(request)
+        run_identity = (
+            request.headers.get("X-Semantier-Run-Id")
+            or request.headers.get("Idempotency-Key")
+            or uuid.uuid4().hex
+        )
+        session_suffix = hashlib.sha256(run_identity.encode("utf-8")).hexdigest()[:24]
+        session_id = f"{ctx.workspace_id}:comparator:{session_suffix}"
+        headers["X-Hermes-Session-Id"] = session_id
+        headers[_SEMANTIER_USER_ID_HEADER] = ctx.user_id
+        headers[_SEMANTIER_WORKSPACE_ID_HEADER] = ctx.workspace_id
+        headers[_SEMANTIER_UPLOAD_SESSION_ID_HEADER] = session_id
+        headers["X-Semantier-Hermes-Home"] = str(ctx.hermes_home.resolve())
+        headers["X-Hermes-Execution-Boundary"] = _boundary_header_payload(
+            workspace_id=ctx.workspace_id,
+            user_id=ctx.user_id,
+            session_id=session_id,
+            hermes_home=ctx.hermes_home,
+        )
+        headers["X-Hermes-Execution-Boundary-Trust"] = "semantier-internal"
+        headers[_SEMANTIER_SANDBOX_KEY_HEADER] = sandbox_key_for_request(SandboxScope(
+            workspace_id=ctx.workspace_id,
+            lane="interactive_session",
+            scope_id=session_id,
+            adapter_key=None,
+            network_enabled=False,
+        ))
     timeout = httpx.Timeout(connect=5.0, read=300.0, write=60.0, pool=60.0)
 
     try:

@@ -1242,7 +1242,7 @@ class TenderJourneyService:
         self, *, ctx: RequestContext, journey_id: str, expected_revision: int,
         schema_decision_pin: ArtifactPinV1 | None, capability, producer,
         build_store, authority_resolver, command_id: str, idempotency_key: str,
-        surface: TenderJourneySurface, source_scoped_eligibility_hash=None,
+        surface: TenderJourneySurface, source_scoped_eligibility_hash=None, retained_provider_evidence_pin=None,
     ) -> TenderJourneyHeadV1:
         from contracts.knowledge_classification import RuntimeContextDTO
         from contracts.ontology_building import CompetencyContractV1
@@ -1265,6 +1265,8 @@ class TenderJourneyService:
             raise ValueError("JOURNEY_WORKSPACE_OWNER_MISMATCH")
         schema_input = (schema_decision_pin.model_dump(mode="json") if schema_decision_pin is not None else
                         {"source_scoped_eligibility_hash": source_scoped_eligibility_hash})
+        if retained_provider_evidence_pin is not None:
+            schema_input["retained_provider_evidence"] = retained_provider_evidence_pin.model_dump(mode="json")
         identity = dict(command_id=command_id + ":" + content_hash(schema_input),
             actor_ref=f"user:{ctx.user_id}", surface=surface, cause_code="NORMATIVE_SCHEMA_PRODUCED")
         scope = dict(journey_id=journey_id, organization_id=ctx.organization_id, workspace_id=ctx.workspace_id)
@@ -1311,6 +1313,8 @@ class TenderJourneyService:
                     source_scoped_eligibility_hash, context=ctx,
                     source_registry=discovery.graph_intent_store.source_registry, discovery=discovery,
                 ))
+        if retained_provider_evidence_pin is not None:
+            parent_inputs["retained_provider_evidence_pin"] = retained_provider_evidence_pin
         schema, report = await producer.produce_persisted(store=build_store, capability=capability,
             competency_pin=pins[0], schema_decision_pin=schema_decision_pin, **parent_inputs,
             request_id="journey-normative-schema:" + content_hash(dict(journey_id=journey_id,

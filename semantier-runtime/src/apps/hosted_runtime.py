@@ -33,6 +33,13 @@ COMMON_KEYS = {
     "LITELLM_LOCAL_MODEL_COST_MAP", "LITELLM_TELEMETRY_DISABLED", "DO_NOT_TRACK",
     "AWS_EC2_METADATA_DISABLED",
 }
+APPLICATION_FILEX_KEYS = {
+    "SEMANTIER_FILEX_DIAGNOSTIC_STORAGE_BACKEND",
+    "SEMANTIER_FILEX_DIAGNOSTIC_OSS_PREFIX_ROOT",
+    "SEMANTIER_FILEX_OSS_BUCKET",
+    "SEMANTIER_FILEX_OSS_REGION",
+    "SEMANTIER_FILEX_OSS_ENDPOINT",
+}
 INFERENCE_ONLY = {
     "SEMANTIER_MODEL_GATEWAY_DATABASE_URL", "SEMANTIER_NATIVE_CREDENTIAL_KEY",
     "SEMANTIER_PLATFORM_MODEL_BOOTSTRAP_JSON", "SEMANTIER_MODEL_GATEWAY_API_KEY",
@@ -75,6 +82,8 @@ def role_environment(role: str, common: Mapping[str, str], packet: object) -> di
         raise ValueError("the scoped credential socket belongs to Application")
     environment = {"HOME": "/tmp", **{name: value for name, value in common.items() if name in COMMON_KEYS}, **packet}
     if role == "application":
+        environment.update({name: value for name, value in common.items()
+                            if name in APPLICATION_FILEX_KEYS})
         if {"SEMANTIER_SESSIONDB_DEV_ISOLATED_HISTORY", "SEMANTIER_WINMAN_HISTORY_SOCKET"}.intersection(packet):
             raise ValueError("canonical Application requires direct native history")
         environment.update(
@@ -199,7 +208,8 @@ def readiness() -> int:
 
 def checked_role_environments():
     """Load and validate every role packet before starting any role."""
-    common = {name: os.environ[name] for name in COMMON_KEYS if name in os.environ}
+    common = {name: os.environ[name] for name in COMMON_KEYS | APPLICATION_FILEX_KEYS
+              if name in os.environ}
     common["SEMANTIER_FILEX_HOSTED_VFS"] = os.environ.get("SEMANTIER_FILEX_HOSTED_VFS", "0")
     common["SEMANTIER_IDENTITY_WEIXIN_PC_QR"] = os.environ.get("SEMANTIER_IDENTITY_WEIXIN_PC_QR", "0")
     verify_key = os.environ.get(VERIFY_KEY, "").lower()

@@ -15,12 +15,14 @@ from contracts.governed_extract import ExtractRequest
 from contracts.canonical_source_ir import CanonicalSourceDocument
 from contracts.canonical_source_ir import content_hash as canonical_ir_content_hash
 from contracts.graph_intent_brief import (
+    AUTHORED_PROPOSAL_SCHEMA,
     GraphIntentBrief,
     GraphIntentReview,
     PrimaryRelationship,
     PreferredRepresentation,
     MaterialDimension,
     SourceRoleInterpretation,
+    UnresolvedQuestion,
 )
 from contracts.schema_decision import SchemaDecision
 from contracts.corpus_graph_schema import CorpusGraphSchemaCandidate
@@ -253,6 +255,58 @@ class CorpusGraphSchemaCapabilityService:
             operating_mode=brief.review.operating_mode,
             fallback_reason=brief.review.fallback_reason,
         )
+
+    def open_graph_intent_question(
+        self, graph_intent_ref: str, *, graph_intent_hash: str, open_question: dict[str, Any],
+    ) -> dict[str, Any]:
+        if not isinstance(open_question, dict) or set(open_question) != {
+            "question_id", "question", "material", "affected_semantics", "evidence_refs",
+        }:
+            raise ValueError("openQuestion must be an exact unresolved question")
+        question = UnresolvedQuestion.from_dict(open_question)
+        if not question.material or not GraphIntentDiscoveryService.is_material_question(open_question["affected_semantics"]):
+            raise ValueError("openQuestion requires material affected semantics")
+        store = self._graph_intent_store()
+        if not isinstance(graph_intent_hash, str) or not graph_intent_hash:
+            raise ValueError("openQuestion requires the predecessor hash")
+        predecessor = store.get(graph_intent_ref, graph_intent_hash=graph_intent_hash)
+        if not predecessor.compiler_eligible:
+            raise ValueError("openQuestion requires a reviewed GraphIntent")
+        if any(item.question_id == question.question_id for item in predecessor.unresolved_questions):
+            raise ValueError("openQuestion already exists on this GraphIntent")
+        proposal = self._graph_intent_proposal_evidence(predecessor)
+        source_refs = (
+            proposal["proposal"]["evidence_refs"]
+            if proposal["schema_version"] == AUTHORED_PROPOSAL_SCHEMA
+            else proposal["source_block_evidence"]
+        )
+        if not question.evidence_refs or not set(question.evidence_refs).issubset(
+            set(predecessor.evidence_refs).intersection(source_refs)
+        ):
+            raise ValueError("openQuestion requires source evidence pinned by the predecessor")
+        binding = predecessor.source_binding
+        source_identity = store.source_registry.get_source_identity(
+            source_identity_ref=binding.source_identity_ref, organization_id=self.organization_id,
+            workspace_id=self.workspace_id, lineage_id=binding.lineage_id,
+        )
+        if source_identity is None:
+            raise ValueError("governed source identity not found")
+        successor = store.review(
+            graph_intent_ref,
+            source_identity=source_identity,
+            review=GraphIntentReview(
+                state="edited", reviewed_by="user", actor_ref=self.user_id, operating_mode="assisted",
+                policy_ref=None, fallback_reason=None,
+                decision_evidence_refs=question.evidence_refs,
+                rationale_ref="clarification:graph-intent:" + content_hash({
+                    "predecessor_hash": graph_intent_hash, "open_question": question.as_dict(),
+                }),
+            ),
+            changes={"unresolved_questions": [
+                *(item.as_dict() for item in predecessor.unresolved_questions), question.as_dict(),
+            ]},
+        )
+        return self._graph_intent_envelope(successor, operating_mode="assisted", fallback_reason=None)
 
     @staticmethod
     def normalize_graph_intent_review(
@@ -543,13 +597,14 @@ class CorpusGraphSchemaCapabilityService:
         return changed
 
     def _graph_intent_profile_id(self, brief: GraphIntentBrief) -> str:
-        return str(
-            GraphIntentDiscoveryService(
-                self.workspace_root,
-                intent_store=self._graph_intent_store(),
-                profile_registry=self.profile_registry,
-            ).load_proposal_evidence(brief)["profile_id"]
-        )
+        return str(self._graph_intent_proposal_evidence(brief)["profile_id"])
+
+    def _graph_intent_proposal_evidence(self, brief: GraphIntentBrief) -> dict[str, Any]:
+        return GraphIntentDiscoveryService(
+            self.workspace_root,
+            intent_store=self._graph_intent_store(),
+            profile_registry=self.profile_registry,
+        ).load_proposal_evidence(brief)
 
     def _graph_intent_envelope(
         self,

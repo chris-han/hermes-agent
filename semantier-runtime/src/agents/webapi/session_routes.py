@@ -1797,10 +1797,22 @@ def _normalize_workspace_session_route_key(
 
 
 def _resolve_workspace_runtime_session_id(ctx: RequestContext, session_key: str) -> str:
-    _require_sessiondb_boundary()
     requested = _normalize_workspace_session_route_key(ctx, session_key)
     if not requested:
         return ""
+
+    if _scoped_development_sessiondb_enabled():
+        candidate = _scoped_pg_session_id(ctx, requested)
+        db = _workspace_session_db(ctx, read_only=True)
+        try:
+            if (not db.development_session_creation_pending(candidate)
+                    and db.get_session(candidate) is not None):
+                return candidate
+            return ""
+        finally:
+            db.close()
+
+    _require_sessiondb_boundary()
 
     # An explicit resource lookup cannot use transport/origin aliases: that
     # producer path may select another conversation and bind the requested key.
@@ -1921,18 +1933,55 @@ def _require_sessiondb_boundary():
     from hermes_state_backend import postgres_enabled
     # Hosted history has no request-bound PostgreSQL principal yet. Prefix
     # filtering cannot protect the shared store from foreign SQL access.
-    if postgres_enabled():
+    if postgres_enabled() and not _scoped_development_sessiondb_enabled():
         raise HTTPException(status_code=503, detail="cloud_sessiondb_isolation_unqualified")
+
+
+def _scoped_development_sessiondb_enabled() -> bool:
+    from hermes_state_backend import postgres_enabled
+    if (not postgres_enabled()
+            or os.environ.get("SEMANTIER_ENVIRONMENT") != "development"
+            or os.environ.get("SEMANTIER_SESSIONDB_DEV_EXCLUSIVE_CREATE") != "1"):
+        return False
+    from agents.sessiondb_dev_selector import scoped_development_sessiondb_configured
+    return scoped_development_sessiondb_configured()
 
 
 def _workspace_session_db(ctx: RequestContext, *, read_only: bool = False):
     from hermes_state_backend import open_session_db
 
+    if _scoped_development_sessiondb_enabled():
+        from agents.sessiondb_dev_selector import open_workspace_session_db
+        return open_workspace_session_db(ctx, read_only=read_only)
     _require_sessiondb_boundary()
     # Standalone SQLite retains its existing local runtime store.
     runtime_home = _session_runtime_home()
     path = runtime_home / "state.db"
     return open_session_db(db_path=path, read_only=read_only and path.is_file())
+
+
+def _with_session_profile_instructions(
+    ctx: RequestContext, session_id: str, system_message: str | None
+) -> str | None:
+    db = _workspace_session_db(ctx, read_only=True)
+    try:
+        session = db.get_session(session_id) or {}
+    finally:
+        db.close()
+    profile_name = str(session.get("profile_name") or "").strip()
+    if not profile_name:
+        return system_message
+    from agents.webapi.agent_profile_market import (
+        effective_hosted_profile_binding,
+        installed_profile_instructions,
+    )
+
+    try:
+        effective_hosted_profile_binding(ctx.hermes_home, profile_name)
+        instructions = installed_profile_instructions(ctx.hermes_home, profile_name)
+    except (OSError, PermissionError, ValueError):
+        raise HTTPException(409, "Session Agent Profile binding is unavailable") from None
+    return "\n\n".join(part for part in (system_message, instructions) if part)
 
 
 def _workspace_session_list_db(ctx: RequestContext):
@@ -2150,7 +2199,14 @@ def _cloud_session_selection(session):
         try:raw=json.loads(raw)
         except (ValueError,TypeError):raw={}
     binding=(((raw.get('browser_model_lock') or {}).get('model_options') or {}).get('semantier_cloud') or {}) if isinstance(raw,dict) else {}
-    return {'modelAccountId':binding.get('account_id'), 'modelRevision':binding.get('capability_revision')}
+    lock = raw.get('browser_model_lock') or {} if isinstance(raw, dict) else {}
+    return {
+        'modelAccountId': binding.get('account_id'),
+        'modelRevision': binding.get('capability_revision'),
+        'modelProvider': lock.get('provider'),
+        'modelRouteSource': lock.get('route_source'),
+        'modelConfirmed': lock.get('confirmed') is True,
+    }
 
 
 def _db_session_to_workspace_record(
@@ -2753,7 +2809,17 @@ def _create_session_record(
     )
     db = _workspace_session_db(ctx)
     try:
-        db.create_session(resolved_session_id, "api_server")
+        from agents.webapi.agent_profile_market import selected_market_profile
+
+        try:
+            profile_name = selected_market_profile(ctx.hermes_home)
+        except (OSError, ValueError):
+            raise HTTPException(409, "Selected Agent Profile is unavailable") from None
+        db.create_session(
+            resolved_session_id,
+            "api_server",
+            **({"profile_name": profile_name} if profile_name else {}),
+        )
         from agents.auth_db import get_workspace_config
         from agent.semantier_gateway import snapshot_auxiliary_assignments
         configuration = get_workspace_config(ctx.workspace_id)
@@ -2783,6 +2849,7 @@ def _create_session_record(
         "started_at": _iso_timestamp_to_epoch_seconds(payload.get("session_start")),
         "last_active": _iso_timestamp_to_epoch_seconds(payload.get("last_updated")),
         "message_count": payload.get("message_count") or 0,
+        "profile_name": profile_name,
     }
 
 
@@ -2971,6 +3038,16 @@ async def api_session_detail(session_id: str, request: Request) -> Any:
             )
         if not isinstance(detail, dict):
             raise HTTPException(status_code=404, detail="Session not found")
+        profile_name = str(detail.get("profile_name") or "").strip()
+        if profile_name:
+            from agents.webapi.agent_profile_market import effective_hosted_profile_binding
+
+            try:
+                detail["profileBinding"] = effective_hosted_profile_binding(
+                    ctx.hermes_home, profile_name
+                )
+            except (OSError, PermissionError, ValueError):
+                raise HTTPException(409, "Session Agent Profile binding is unavailable") from None
         return _rewrite_session_record_for_workspace(detail, ctx)
     return await run_in_threadpool(execute_in_worker)
 
@@ -3297,10 +3374,21 @@ def _run_explicit_chat_tool(
     """An authenticated explicit action invokes the registered tool without a model turn."""
     if not ctx.authenticated:
         raise HTTPException(401, "Authentication required")
-    if not isinstance(action, dict) or action.get("name") != "screen_resumes":
+    if not isinstance(action, dict):
+        raise HTTPException(400, "Explicit chat tool unavailable")
+    tool_name = action.get("name")
+    toolset_by_name = {
+        "screen_resumes": "auto_resume_screening",
+        "form_knowledge_candidate": "knowledge_formation",
+        "read_knowledge_candidate": "knowledge_formation",
+    }
+    toolset = toolset_by_name.get(tool_name)
+    if toolset is None:
         raise HTTPException(400, "Explicit chat tool unavailable")
     args = action.get("arguments")
-    if not isinstance(args, dict) or args.get("mode") != "lineage_v1":
+    if not isinstance(args, dict):
+        raise HTTPException(400, "Explicit chat tool arguments required")
+    if tool_name == "screen_resumes" and args.get("mode") != "lineage_v1":
         raise HTTPException(400, "Explicit screening requires lineage_v1")
     runtime_id = _resolve_workspace_runtime_session_id(ctx, session_id)
     if not runtime_id:
@@ -3311,20 +3399,17 @@ def _run_explicit_chat_tool(
     plugins = config.get("plugins") or {}
     toolsets = (config.get("platform_toolsets") or {}).get("api_server") or []
     if (
-        "auto_resume_screening" not in (plugins.get("enabled") or [])
-        or "auto_resume_screening" in (plugins.get("disabled") or [])
-        or "auto_resume_screening" not in toolsets
+        toolset not in (plugins.get("enabled") or [])
+        or toolset in (plugins.get("disabled") or [])
+        or toolset not in toolsets
     ):
-        raise HTTPException(503, "Screening tool not enabled for this workspace")
+        raise HTTPException(503, "Explicit tool not enabled for this workspace")
     _ensure_repo_hermes_agent_on_path()
     from runtime_paths import bind_workspace_session_env
     from gateway.execution_boundary import bind_execution_boundary
     from gateway.session_context import set_session_vars, clear_session_vars
     from model_tools import handle_function_call
-    from tools.registry import registry
-
-    if registry.get_entry("screen_resumes") is None:
-        raise HTTPException(503, "Registered screening tool unavailable")
+    from agents.governed_tool_context import bind_authenticated_tool_context
     call_id = "explicit-" + uuid.uuid4().hex
     boundary = _session_execution_boundary(ctx, session_id=runtime_id)
     with (
@@ -3342,16 +3427,17 @@ def _run_explicit_chat_tool(
             async_delivery=False,
         )
         try:
-            output = handle_function_call(
-                "screen_resumes",
-                args,
-                session_id=runtime_id,
-                task_id=runtime_id,
-                tool_call_id=call_id,
-                user_task=message,
-                enabled_tools=["screen_resumes"],
-                enabled_toolsets=["auto_resume_screening"],
-            )
+            with bind_authenticated_tool_context(ctx):
+                output = handle_function_call(
+                    tool_name,
+                    args,
+                    session_id=runtime_id,
+                    task_id=runtime_id,
+                    tool_call_id=call_id,
+                    user_task=message,
+                    enabled_tools=[tool_name],
+                    enabled_toolsets=[toolset],
+                )
         finally:
             clear_session_vars(tokens)
     db = _workspace_session_db(ctx)
@@ -3362,7 +3448,7 @@ def _run_explicit_chat_tool(
                 {"role": "user", "content": message},
                 {
                     "role": "tool",
-                    "tool_name": "screen_resumes",
+                    "tool_name": tool_name,
                     "tool_call_id": call_id,
                     "content": output,
                     "display_kind": "explicit_tool_result",
@@ -3623,6 +3709,9 @@ async def api_session_chat(session_id: str, request: Request) -> Any:
 
     if source_context is not None:
         chat_kwargs['source_context'] = source_context
+    system_message = _with_session_profile_instructions(
+        ctx, internal_session_id, system_message
+    )
     data, response_session_id = await _post_embedded_chat_completion(
         session_id=internal_session_id,
         upload_session_id=session_id,

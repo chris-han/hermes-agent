@@ -7,6 +7,7 @@ session store remain the respective conversation authorities.
 import json
 import re
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timezone
 
 _PREFIX = 'semantier.winman.main_context.v1.'
@@ -35,17 +36,16 @@ def read_original(authority, context, canonical_id):
     return _validated(json.loads(raw), authority, context) if raw is not None else None
 
 
-def bind_original(authority, context, canonical_id, original_session_key):
-    """Explicit open only; same-origin retries preserve the server binding token."""
+def _bind_original(db, profile_id, context, canonical_id, original_session_key, *, epoch=None):
+    from types import SimpleNamespace
     from agents.wingman_delegation import resolve_delegation_origin
-    from hermes_state_runtime import _epoch, RuntimeStoreError
+    from hermes_state_runtime import _epoch
     from hermes_state_sql import statement
-    if getattr(authority, 'retired', False) or getattr(authority, 'retiring', False):
-        raise RuntimeStoreError('runtime_draining')
     origin = resolve_delegation_origin(context, original_session_key)
     key = _PREFIX + canonical_id
     def write(conn):
-        _epoch(conn, authority.epoch)
+        if epoch is not None:
+            _epoch(conn, epoch)
         # PostgreSQL serializes concurrent opens of this one context. SQLite's
         # existing write transaction already serializes the same operation.
         from hermes_state_sql import is_postgres
@@ -55,16 +55,30 @@ def bind_original(authority, context, canonical_id, original_session_key):
             postgresql='SELECT value FROM state_meta WHERE key=%s', connection=conn), (key,)).fetchone()
         if row is not None:
             prior = json.loads(row[0])
-            _owner(prior, authority, context)
+            _owner(prior, SimpleNamespace(profile_id=profile_id), context)
             if prior['original_conversation'] == origin:
                 return prior
         bound = dict(user_id=context.user_id, workspace_id=context.workspace_id,
-            organization_id=context.organization_id, native_profile_id=authority.profile_id,
+            organization_id=context.organization_id, native_profile_id=profile_id,
             original_conversation=origin, binding_id=uuid.uuid4().hex,
             bound_at=datetime.now(timezone.utc).isoformat())
-        authority.db.set_meta(key, json.dumps(bound, sort_keys=True, separators=(',', ':')), cursor=conn)
+        db.set_meta(key, json.dumps(bound, sort_keys=True, separators=(',', ':')), cursor=conn)
         return bound
-    return authority.db._execute_write(write)
+    return db._execute_write(write)
+
+
+def bind_original(authority, context, canonical_id, original_session_key):
+    """Explicit Gateway-owned open, fenced by the live authority epoch."""
+    from hermes_state_runtime import RuntimeStoreError
+    if getattr(authority, 'retired', False) or getattr(authority, 'retiring', False):
+        raise RuntimeStoreError('runtime_draining')
+    return _bind_original(authority.db, authority.profile_id, context, canonical_id,
+                          original_session_key, epoch=authority.epoch)
+
+
+def bind_scoped_original(selected, context, canonical_id, original_session_key):
+    """Update association metadata through the authenticated scoped writer."""
+    return _bind_original(selected, str(selected.home), context, canonical_id, original_session_key)
 
 
 def _scoped_canonical_chat(context, selected, session_id):
@@ -93,17 +107,18 @@ async def scoped_wingman_main_context(context, selected, session_id, original_se
     """Bind an exact Workspace source to the current canonical Wingman chat."""
     from types import SimpleNamespace
 
-    from agents.wingman_delegation import scoped_wingman_authority
-
-    if original_session_key is None:
-        source = SimpleNamespace(db=selected, profile_id=str(selected.home))
-        with selected.workspace_read_batch():
-            canonical = _scoped_canonical_chat(context, selected, session_id)
-            raw = selected.get_meta(_PREFIX + canonical["id"])
-        return _validated(json.loads(raw), source, context) if raw is not None else None
-    async with scoped_wingman_authority(context, selected) as authority:
+    source = SimpleNamespace(db=selected, profile_id=str(selected.home))
+    batch = selected.workspace_read_batch if getattr(selected, "read_only", True) else nullcontext
+    with batch():
         canonical = _scoped_canonical_chat(context, selected, session_id)
-        return bind_original(authority, context, canonical["id"], original_session_key)
+        raw = selected.get_meta(_PREFIX + canonical["id"])
+    existing = json.loads(raw) if raw is not None else None
+    if original_session_key is None:
+        return _validated(existing, source, context) if existing is not None else None
+    if (existing is not None
+            and existing["original_conversation"]["session_key"] == original_session_key):
+        return _validated(existing, source, context)
+    return bind_scoped_original(selected, context, canonical["id"], original_session_key)
 
 
 async def native_wingman_main_context(service, context, session_id, original_session_key=None):
@@ -270,12 +285,15 @@ async def submit_scoped_wingman_chat(context, selected, session_id, payload):
     import asyncio
     from agents.wingman_delegation import require_wingman_enabled, scoped_wingman_authority
 
-    await asyncio.to_thread(require_wingman_enabled, context)
+    await asyncio.to_thread(require_wingman_enabled, context, initialized=True)
 
     # The protected selector binds this directory name to the materialized bot.
     profile = re.fullmatch(r"winman-([a-f0-9]{32})", selected.home.name)
     if profile is None:
         raise PermissionError("current scoped Wingman profile required")
+    from agents.hermes_embedded_gateway import get_embedded_hermes_gateway_service
+
+    await get_embedded_hermes_gateway_service().release_hosted_wingman_authority(selected.home)
     async with scoped_wingman_authority(context, selected) as authority:
         return await submit_bound_wingman_turn(
             authority, context, {"id": session_id}, "bot_" + profile[1],
@@ -437,19 +455,31 @@ async def submit_bound_wingman_turn(authority, context, canonical, bot_id, *, te
             'profile_id':authority.profile_id, 'instance_id':authority.instance_id,
             'capabilities':['session:read', 'session:submit']})
         try:
-            snapshot = await connection.resume(SessionRef(authority.profile_id, ''), {'title':'Bot Chat'})
-            target = snapshot['session_id']
+            if settle:
+                from gateway.session_local_recovery import restore_local_session
+
+                ref = await asyncio.to_thread(restore_local_session, authority, canonical['id'])
+                target = ref.session_id
+            else:
+                snapshot = await connection.resume(SessionRef(authority.profile_id, ''), {'title':'Bot Chat'})
+                target = snapshot['session_id']
+                ref = SessionRef(authority.profile_id, target)
             if target not in {canonical.get('id'), canonical.get('resolved_id')}:
                 raise RuntimeStoreError('original_context_changed')
             if scheduled and target != scheduled_session:
                 raise PermissionError("scheduled Wingman Bot Chat changed")
-            ref = SessionRef(authority.profile_id, target)
-
             async def response(receipt):
                 if settle and receipt.status != "terminal" and not (scheduled and receipt.status == "unknown"):
                     # A request-owned authority retires on exit. Join the native
                     # drain while its scoped writer and ownership are still live.
                     drain = authority.sessions[target].task
+                    if drain is None:
+                        # The tracked write commits before its loop-thread ``after``
+                        # callback schedules the FIFO.  A fast request-owned settle
+                        # can observe that narrow handoff; schedule the same durable
+                        # head directly instead of retiring with it still queued.
+                        authority._schedule(ref)
+                        drain = authority.sessions[target].task
                     if drain is None:
                         raise RuntimeStoreError("storage_unavailable")
                     await asyncio.shield(drain)

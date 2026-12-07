@@ -1,6 +1,6 @@
 """Signed DEVELOPMENT Project continuation through the existing semantic owner."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import os
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -17,6 +17,7 @@ from services.tutor_submission_service import TutorKeyReview, TutorSubmission
 from services.tutor_plan_service import TutorPlanCommand
 from services.project_continuity_service import ProjectContinuityService
 from services.project_graph_admission_service import ProjectGraphAdmissionService
+from storage.hosted_postgres import enabled as hosted_postgres_enabled
 from storage.knowledge_builder_store import KnowledgeBuilderStore
 from storage.ontology_build_store import OntologyBuildStore, ontology_build_store_path
 from storage.project_continuity_fence import project_fence_enabled
@@ -52,7 +53,7 @@ class ProjectCommit(BaseModel):
 
 
 @contextmanager
-def _owner(request: Request, response: Response):
+def _owner(request: Request, response: Response, *, read_only=False):
     response.headers["Cache-Control"] = "no-store"
     if os.environ.get("SEMANTIER_PROJECT_CONTINUITY_DEV") != "1" or not project_fence_enabled():
         raise HTTPException(404, "PROJECT_UNAVAILABLE")
@@ -73,7 +74,13 @@ def _owner(request: Request, response: Response):
     try:
         store = OntologyBuildStore(ontology_build_store_path(ctx.workspace_root))
         try:
-            yield ProjectContinuityService(store=store, source_store=source)
+            identity_reads = nullcontext()
+            if read_only and hosted_postgres_enabled():
+                from agents.auth_db_postgres import read_scope
+
+                identity_reads = read_scope()
+            with identity_reads:
+                yield ProjectContinuityService(store=store, source_store=source)
         finally:
             store.close()
     except PermissionError as error:
@@ -100,19 +107,19 @@ def create_project(body: ProjectCreate, request: Request, response: Response):
 
 @router.get("")
 def list_projects(request: Request, response: Response):
-    with _owner(request, response) as projects:
+    with _owner(request, response, read_only=True) as projects:
         return projects.list(request)
 
 
 @router.get("/materials")
 def list_project_materials(request: Request, response: Response):
-    with _owner(request, response) as projects:
+    with _owner(request, response, read_only=True) as projects:
         return projects.materials(request)
 
 
 @router.get("/{project_ref}")
 def continue_project(project_ref: str, request: Request, response: Response):
-    with _owner(request, response) as projects:
+    with _owner(request, response, read_only=True) as projects:
         project, head, context, session = projects.continue_project(request, project_ref=project_ref)
         return {"project": project, "head": head, "working_context": context, "session_ref": session,
                 "tutor_plans": projects.project_tutor_plans(project)}
@@ -133,7 +140,7 @@ def replay_project_head(
     project_ref: str, head_ref: str, request: Request, response: Response,
     head_hash: str = Query(alias="hash", pattern=r"^sha256:[0-9a-f]{64}$"),
 ):
-    with _owner(request, response) as projects:
+    with _owner(request, response, read_only=True) as projects:
         head, decision = projects.replay(
             request, project_ref=project_ref, head_pin=ArtifactPinV1(
                 artifact_kind=ProjectSemanticHead.ARTIFACT_KIND, artifact_ref=head_ref, artifact_hash=head_hash,
@@ -144,7 +151,7 @@ def replay_project_head(
 @router.get("/{project_ref}/tutor/progress")
 def read_tutor_progress(project_ref: str, request: Request, response: Response,
                         plan_ref: str = Query(min_length=1, max_length=256)):
-    with _owner(request, response) as projects:
+    with _owner(request, response, read_only=True) as projects:
         args = {"project_ref": project_ref, "plan_ref": plan_ref}
         return _invoke_tutor(request, "tutor_progress", args, lambda: projects.tutor_progress(request, **args))
 

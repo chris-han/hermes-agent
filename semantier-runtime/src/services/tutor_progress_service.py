@@ -8,7 +8,7 @@ class TutorProgressService:
         self.sources = sources
 
     def read(self, request, *, project_ref, plan_ref):
-        project = self.projects.get(request, project_ref=project_ref)
+        project = self.projects.active_for_tutor_progress(request, project_ref=project_ref)
         revision = self.plans.current(
             organization_id=project.organization_id, workspace_id=project.workspace_id,
             learner_id=project.owner_actor_id, project_ref=project.project_ref, plan_ref=plan_ref,

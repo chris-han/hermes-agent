@@ -410,8 +410,11 @@ async def review_tender_law_source(source_id: str, request: Request):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if "formal_reference_challenge" in result:
         return {"ok": True, **result}
-    return {"ok": True, "version": result["version"].__dict__,
-            "artifact": result["artifact"], "sections": len(result["sections"])}
+    response = {"ok": True, "version": result["version"].__dict__,
+                "artifact": result["artifact"], "sections": len(result["sections"])}
+    if "article33_source_projection" in result:
+        response["article33_source_projection"] = result["article33_source_projection"]
+    return response
 
 
 @router.post(ROUTE_PRESERVE_ARTIFACT)

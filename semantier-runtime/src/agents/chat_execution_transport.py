@@ -103,7 +103,14 @@ def isolated_chat_turn(function=None, *, stream=False):
             try:
                 data, _ = response
                 if (data.get('hermes') or {}).get('completed') is False:
-                    raise HTTPException(409, 'Chat execution did not complete')
+                    raise HTTPException(409, {
+                        'code': 'CHAT_EXECUTION_INCOMPLETE',
+                        'message': 'Chat execution did not complete',
+                        'session_id': guard.session_id,
+                        'request_id': metadata['durable_request_id'],
+                        'retry_safe': False,
+                        'response': data,
+                    })
                 await asyncio.to_thread(guard.complete, data['choices'][0]['message']['content'],
                                         completion_id=data.get('id'), usage=data.get('usage'))
                 return response
@@ -237,6 +244,11 @@ async def _run_scoped_workspace_turn(context, session_id, message, request_id, c
     from gateway.platforms.api_server import APIServerAdapter
     from gateway.run import _profile_runtime_scope
 
+    from agents.hosted_main_goal import HOSTED_GOAL_TIMEOUT, goal_arguments, run_hosted_main_goal
+
+    goal_command = goal_arguments(message)
+    if goal_command is not None and hosted_grant is None:
+        raise HTTPException(503, "Native goals require protected hosted Main")
     if hosted_grant is not None and os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") != "1":
         raise HTTPException(503, "Protected hosted Inference unavailable")
     if is_arm_command(message) and (os.environ.get("SEMANTIER_DEV_PERSISTENT_WORK") != "1"
@@ -370,6 +382,9 @@ async def _run_scoped_workspace_turn(context, session_id, message, request_id, c
                             "account_id": pointer["account_id"],
                         }
 
+                        main_approval_mode = hosted_grant["approval_mode"]
+                        if bool(session.get("profile_name")) != (main_approval_mode is None):
+                            raise PermissionError("hosted Workspace approval scope changed")
                         instructions = None
                         max_model_requests = None
                         lease_seconds = 120
@@ -387,6 +402,11 @@ async def _run_scoped_workspace_turn(context, session_id, message, request_id, c
                                 if on_delta is not None:
                                     lease_seconds = KNOWLEDGE_FORMATION_STREAM_TIMEOUT + 30
 
+                        if goal_command is not None:
+                            if session.get("profile_name"):
+                                raise HTTPException(409, "Native goals require the default Main profile")
+                            lease_seconds = HOSTED_GOAL_TIMEOUT + 30
+
                         async def call_hosted(selected, _session_id, prompt, history):
                             loop = asyncio.get_running_loop()
 
@@ -399,14 +419,22 @@ async def _run_scoped_workspace_turn(context, session_id, message, request_id, c
                                 history=history, cancelled=cancelled, task_context={
                                     "task_id": guard.effect_id, "root_run_id": guard.effect_id,
                                     "run_id": guard.attempt_id,
-                                }, on_delta=delta if on_delta is not None else None,
-                                filex_session=filex_session,
+                                }, on_delta=delta if on_delta is not None and goal_command is None else None,
+                                filex_session=filex_session, main_approval_mode=main_approval_mode,
                                 **({"max_model_requests": max_model_requests} if max_model_requests is not None else {}),
                                 **({"profile_instructions": instructions} if instructions else {}),
                             )
 
+                        async def call_goal(selected, _session_id, _message, history):
+                            return await run_hosted_main_goal(
+                                guard, hosted_boundary, selected, goal_command, history,
+                                cancelled, call_hosted, on_delta,
+                            )
+
                         return await _run_isolated_workspace_inference(
-                            guard, hosted_route, message, cancelled, call_hosted, lease_seconds=lease_seconds,
+                            guard, hosted_route, message, cancelled,
+                            call_hosted if goal_command is None else call_goal,
+                            lease_seconds=lease_seconds,
                         )
 
                     async def call_gateway(selected, scoped_session_id, prompt, history):

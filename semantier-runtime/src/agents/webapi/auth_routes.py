@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 import asyncio
+from contextlib import nullcontext
 import os
 import time
 import uuid
@@ -86,19 +87,30 @@ from agents.gateway_identity import (
     register_password_user, repair_personal_billing_account, account_provisioning_for_user,
     complete_protected_weixin_qr, get_active_weixin_correlation_for_user,
 )
+from storage.hosted_postgres import enabled as hosted_postgres_enabled
 
 router = APIRouter(tags=["webapi-gateway"])
 
 
+def _resolved_auth_context(request):
+    identity_reads = nullcontext()
+    if hosted_postgres_enabled():
+        from agents.auth_db_postgres import read_scope
+
+        identity_reads = read_scope()
+    with identity_reads:
+        ctx = request_context_from_request(request)
+        return ctx, auth_context_payload(ctx)
+
+
 @router.get("/auth/context")
 async def auth_context(request: Request):
-    ctx = await asyncio.to_thread(request_context_from_request, request)
+    ctx, payload = await asyncio.to_thread(_resolved_auth_context, request)
     if os.environ.get("SEMANTIER_STORAGE_BACKEND") == "postgresql" and ctx.auth_invalid_reason == "context_unavailable":
         raise HTTPException(status_code=503, detail={
             "code": "authoritative_storage_unavailable",
             "message": "Authoritative storage is temporarily unavailable.",
         })
-    payload=auth_context_payload(ctx)
     if getattr(request.app.state, "protected_identity", False):
         payload["protected_weixin_account_linking"] = os.environ.get("SEMANTIER_IDENTITY_WEIXIN_QR_START") == "1"
         if _weixin_pc_enabled():
@@ -128,10 +140,24 @@ async def auth_context(request: Request):
             await asyncio.to_thread(observe_protected_weixin_session, _hash_token(request.cookies[VT_SESSION_COOKIE]),
                                     ctx.user_id, ctx.workspace_id, ctx.organization_id)
     if ctx.authenticated:
-        readiness=await asyncio.to_thread(account_provisioning_for_user,user_id=ctx.user_id,
-                                         organization_id=ctx.organization_id,workspace_id=ctx.workspace_id,
-                                         workspace_files_owned=not getattr(request.app.state, 'separate_workspace_filesystem', False))
-        if readiness is not None:payload['account_provisioning']=readiness
+        import psycopg
+        from storage.hosted_postgres import HostedStorageUnavailable
+
+        try:
+            readiness=await asyncio.to_thread(account_provisioning_for_user,user_id=ctx.user_id,
+                                             organization_id=ctx.organization_id,workspace_id=ctx.workspace_id,
+                                             workspace_files_owned=not getattr(request.app.state, 'separate_workspace_filesystem', False))
+        except (psycopg.errors.InsufficientPrivilege, psycopg.OperationalError, HostedStorageUnavailable):
+            # Billing readiness is informational here; Billing and inference
+            # owners still authorize each consequential request independently.
+            readiness={
+                'local_status':'UNAVAILABLE',
+                'gateway_sync_status':'UNAVAILABLE',
+                'inference_ready':False,
+                'reason':'BILLING_STATUS_UNAVAILABLE',
+            }
+        if readiness is not None:
+            payload['account_provisioning']=readiness
     response = JSONResponse(payload)
     # Only evict the session cookie on genuine invalidation. A transient
     # context-unavailable failure (e.g. DB lock) must not destroy a session

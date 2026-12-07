@@ -274,9 +274,12 @@ def admit_saved_collection_reminder(owner, *, source_digest, consent_ref, schedu
                     _check_conversation(writer, conn, binding)
                     yield
 
-    return CoreScheduledWorkService(None)._create_once(
-        owner, data, reminder=binding, scheduled_arming=scheduled_arming, authorize=authorize,
-    )
+    from agents.corework_execution import persistent_work_storage
+
+    with persistent_work_storage(owner):
+        return CoreScheduledWorkService(None)._create_once(
+            owner, data, reminder=binding, scheduled_arming=scheduled_arming, authorize=authorize,
+        )
 
 
 
@@ -327,9 +330,9 @@ def project_collection_reminder(effect_id, *, owner=None, binding=None):
     if (owner is None) != (binding is None):
         raise PermissionError("current collection reminder owner required")
     if owner is not None:
-        from agents.corework_execution import scheduler_storage
+        from agents.corework_execution import persistent_work_storage
 
-        with scheduler_storage(owner), reminder_effect_outbox(owner, binding) as box:
+        with persistent_work_storage(owner), reminder_effect_outbox(owner, binding) as box:
             return _project_collection_reminder(box, effect_id, expected_binding=binding)
     return _project_collection_reminder(AtomicEffectOutbox(job_store._db_path()), effect_id)
 

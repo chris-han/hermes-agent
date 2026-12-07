@@ -4,6 +4,7 @@ Credential references are process configuration; request data cannot supply a
 schema, role or DSN. Gateway caches and background callers remain unqualified.
 """
 import json
+import logging
 import os
 from contextlib import contextmanager
 from pathlib import Path
@@ -12,6 +13,9 @@ import re
 from agents.task_process_boundary import runtime_database_credential
 from agents.auth_session import session_cookie_max_age, session_issue_time
 from agents.sessiondb_principal import VerifiedPostgreSQLSessionDB
+
+
+_logger = logging.getLogger(__name__)
 
 
 def development_postgres_sessiondb():
@@ -79,9 +83,9 @@ def _registered_wingman_scope(conn, context, parent_scope, workspace_home):
     if row is None or not re.fullmatch(r'bot_[a-f0-9]{32}', row['bot_id']):
         raise ValueError('materialized Wingman binding required')
     home = workspace_home / 'profiles' / ('winman-' + row['bot_id'][4:])
-    scope = SessionScope(parent_scope.tenant_id, parent_scope.workspace_id, 'winman-native-' + context.user_id)
+    scope = SessionScope(parent_scope.tenant_id, parent_scope.workspace_id, 'winman-native-' + context.user_id, pooled=parent_scope.pooled)
     if (row['tenant_id'], row['source_store_id'], row['schema_name'], row['hermes_home']) != (
-        scope.tenant_id, scope.source_store_id, scope.schema, str(home),
+        scope.tenant_id, scope.source_store_id, scope.storage_schema, str(home),
     ) or scope == parent_scope:
         raise ValueError('Wingman source binding mismatch')
     reject_links(home)
@@ -133,7 +137,7 @@ def _validate_active_workspace_binding(row, *, home, organization_id):
             raise ValueError('identity mismatch')
         values = tuple(row[k] for k in ('user_id','workspace_id','tenant_id','source_store_id',
                                         'schema_name','hermes_home','payload_json'))
-        return registered_workspace_scope(values, home.parent)
+        return registered_workspace_scope(values, home.parent, pooled=row["schema_name"] == "hermes_pooled")
     except (KeyError, TypeError, ValueError, AttributeError):
         raise PermissionError('current workspace binding required') from None
 
@@ -201,7 +205,8 @@ def _scoped_credential(scope, *, history_worker, require_pair=False):
         if not dsn:
             raise ValueError('credential unavailable')
         return dsn, selected['role'], roles
-    except (KeyError, TypeError, ValueError, AttributeError):
+    except (KeyError, TypeError, ValueError, AttributeError) as error:
+        _logger.warning("Scoped session credential selection refused reason=%s", str(error))
         raise PermissionError('current scoped session credential unavailable') from None
 
 
@@ -295,4 +300,5 @@ def _open_scoped_session_db(context, *, read_only, history_worker, wingman_profi
     return VerifiedPostgreSQLSessionDB(dsn, scope, home=home, expected_role=role,
                                        expected_database=database, require_development_genesis=True,
                                        read_only=read_only, revalidate=revalidate, bound_user=bound_user,
-                                       bound_organization=bound_organization, history_role_pair=roles)
+                                       bound_organization=bound_organization, history_role_pair=roles,
+                                       session_issued_at=bound_session[1])

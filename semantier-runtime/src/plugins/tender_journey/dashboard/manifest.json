@@ -1,6 +1,6 @@
 {
   "name": "tender_journey",
-  "label": "Tender DEVELOPMENT",
+  "label": "Tender Law Review",
   "description": "Source-grounded DEV review in the native Semantier application.",
   "version": "0.4.0",
   "api": "plugin_api.py"

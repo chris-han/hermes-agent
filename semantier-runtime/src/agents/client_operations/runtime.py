@@ -85,7 +85,7 @@ class ClientOperations:
 
     def check(self):
         with self.store.connection() as c:
-            if c.execute('SELECT max(version) AS v FROM schema_version').fetchone()['v']!=3:
+            if c.execute('SELECT max(version) AS v FROM schema_version').fetchone()['v']!=4:
                 raise ValueError('client operations explicit migration required')
             c.execute('SELECT 1 FROM grants LIMIT 0')
 
@@ -251,7 +251,7 @@ class ClientOperations:
                 if error.status!=503:
                     raise
         ingest_logs(self.store,self.logs)
-        self.store.retain()
+        self.feedback.retain()
 
     def maintain_retention(self):
         now = time.monotonic()
@@ -318,6 +318,9 @@ async def start(app,env=None):
     app.state.client_operations=None;app.state.client_operations_task=None
     if env.get('SEMANTIER_CLIENT_OPERATIONS_ENABLED')!='1':return
     service=ClientOperations(env);await asyncio.to_thread(service.check)
+    filex=getattr(app.state,'filex',None)
+    if filex is None:raise ValueError('Client operations diagnostics require FileX')
+    service.feedback.documents=filex.diagnostic_documents()
     for target_id,publisher in service.targets.publishers.items():
         remote=publisher.remote_target
         failures=(OperationError,OSError)+( (remote.transport.R2RequestError,) if remote and getattr(remote,'provider',None)!='ecs' else () )

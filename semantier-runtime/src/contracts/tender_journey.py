@@ -325,6 +325,7 @@ class TenderJourneyReviewCoverageRequestV1(TenderJourneyRuntimeCommandV1):
 class TenderJourneyProduceNormativeSchemaRequestV1(TenderJourneyRuntimeCommandV1):
     schema_decision_pin: ArtifactPinV1 | None = None
     source_scoped_eligibility_hash: str | None = Field(default=None, pattern=r"^sha256:[a-f0-9]{64}$")
+    retained_provider_evidence_pin: ArtifactPinV1 | None = None
 
     @model_validator(mode="after")
     def one_schema_input(self):

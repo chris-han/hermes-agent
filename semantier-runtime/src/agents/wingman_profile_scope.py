@@ -41,6 +41,18 @@ def install_profile_provisioning(dsn: str, *, app_role: str = "semantier_app", e
             CHECK ((stage_device IS NULL) = (stage_inode IS NULL)),
             CHECK ((stage_device IS NULL) = (stage_attempt IS NULL)),
             created_at timestamptz NOT NULL DEFAULT now())""")
+        placement = conn.execute("""
+            SELECT COALESCE((to_jsonb(c)->>'version')::integer,1)
+            FROM semantier_identity.workspace_provisioning_contract c WHERE singleton=1
+        """).fetchone()
+        if placement == (2,):
+            conn.execute("""
+                ALTER TABLE semantier_identity.winman_profile_bindings
+                    DROP CONSTRAINT IF EXISTS winman_profile_bindings_schema_name_key;
+                CREATE UNIQUE INDEX IF NOT EXISTS winman_profile_bindings_dedicated_schema
+                    ON semantier_identity.winman_profile_bindings(schema_name)
+                    WHERE schema_name <> 'hermes_pooled';
+            """)
         prior = conn.execute("SELECT template_hash,app_role FROM semantier_identity.winman_profile_contract WHERE singleton=1").fetchone()
         if expected_prior_template_hash is not None:
             _upgrade_profile_contract(conn, prior, template_hash, app_role, expected_prior_template_hash)
@@ -66,8 +78,12 @@ IF parent.user_id IS NULL OR owned->>'user_id' IS DISTINCT FROM requested_user
 END IF;
 PERFORM pg_advisory_xact_lock(hashtext('winman-profile'),hashtext(requested_user));
 source_id := 'winman-native-' || requested_user;
-target_schema := 'hermes_' || substr(encode(sha256(convert_to(
+IF parent.schema_name = 'hermes_pooled' THEN
+ target_schema := 'hermes_pooled';
+ELSE
+ target_schema := 'hermes_' || substr(encode(sha256(convert_to(
   '[' || to_json(parent.tenant_id)::text || ',' || to_json(requested_workspace)::text || ',' || to_json(source_id)::text || ']', 'UTF8')), 'hex'),1,40);
+END IF;
 SELECT * INTO prior FROM semantier_identity.winman_profile_bindings WHERE user_id=requested_user;
 IF FOUND THEN
  IF prior.workspace_id IS DISTINCT FROM requested_workspace OR prior.organization_id IS DISTINCT FROM requested_org
@@ -81,6 +97,10 @@ IF FOUND THEN
  RETURN;
 END IF;
 bot := 'bot_' || replace(gen_random_uuid()::text,'-','');
+IF target_schema = 'hermes_pooled' THEN
+ INSERT INTO hermes_pooled.scope_binding(tenant_id,workspace_id,source_store_id)
+ VALUES(parent.tenant_id,requested_workspace,source_id);
+ELSE
 EXECUTE format('CREATE SCHEMA %I',target_schema);
 PERFORM set_config('search_path',format('%I,pg_catalog',target_schema),true);
 EXECUTE {template};
@@ -90,6 +110,7 @@ EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I',target_schema,{role});
 EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA %I TO %I',target_schema,{role});
 EXECUTE format('GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA %I TO %I',target_schema,{role});
 EXECUTE format('REVOKE INSERT,UPDATE,DELETE ON %I.scope_binding,%I.migration_receipts,%I.schema_version,%I.hosted_room_legacy_imports FROM %I',target_schema,target_schema,target_schema,target_schema,{role});
+END IF;
 INSERT INTO semantier_identity.winman_profile_bindings(user_id,workspace_id,organization_id,bot_id,tenant_id,source_store_id,schema_name,hermes_home)
  VALUES(requested_user,requested_workspace,requested_org,bot,parent.tenant_id,source_id,target_schema,parent.hermes_home || '/profiles/winman-' || substr(bot,5));
 RETURN QUERY SELECT bot,parent.hermes_home || '/profiles/winman-' || substr(bot,5),true;
@@ -248,7 +269,7 @@ def authorize_wingman_author(context, bot_id: str) -> WingmanProfileScope:
     except ValueError as exc:
         raise PermissionError("current Wingman author scope required") from exc
     if (scope.workspace_id != context.workspace_id or scope.source_store_id != "winman-native-" + context.user_id
-            or scope.schema != row["schema_name"]):
+            or scope.storage_schema != row["schema_name"]):
         raise PermissionError("Wingman author scope mismatch")
     return WingmanProfileScope(bot_id=row["bot_id"], profile_home=home)
 

@@ -171,8 +171,9 @@ async def _use_isolated_wingman(context, operation, *args, write=False, tool_ses
         return await run_in_threadpool(read)
     except Exception as error:
         if write:
-            _logger.warning("Scoped Wingman write failed operation=%s category=%s",
-                            operation.__name__, type(error).__name__)
+            reason = str(error) if isinstance(error, PermissionError) else "unavailable"
+            _logger.warning("Scoped Wingman write failed operation=%s category=%s reason=%s",
+                            operation.__name__, type(error).__name__, reason)
         raise HTTPException(503, "cloud_sessiondb_isolation_unqualified") from None
 
 
@@ -265,6 +266,11 @@ async def winman_chat_create(request: Request):
     if payload != {}:
         raise HTTPException(400, 'Canonical Bot Chat is resolved by the server')
     if isolated:
+        from agents.model_gateway.task_authority import split_inference
+        if split_inference():
+            from agents.webapi.wingman_identity import materialize_split_wingman_profile
+
+            await materialize_split_wingman_profile(request, context)
         from agents.wingman_delegation import ensure_scoped_wingman_chat
 
         await _use_isolated_wingman(context, ensure_scoped_wingman_chat, write=True)

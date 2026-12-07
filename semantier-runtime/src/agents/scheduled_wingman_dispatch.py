@@ -63,11 +63,12 @@ def dispatch_scheduled_wingman(context, permit, claim, event):
 
 def require_native_arming(context, grant, request_id, event, bot_id, session_id, binding_id, origin_id, pointer):
     """Revalidate the persisted wake against the actual native binding and route."""
+    from agents.corework_execution import persistent_work_storage
     from services.core_scheduled_work_service import CoreScheduledWorkService
     from services.core_work_service import lock
 
-    service = CoreScheduledWorkService(None, clock=utc)
-    with lock(context, grant["work_id"]):
+    with persistent_work_storage(context), lock(context, grant["work_id"]):
+        service = CoreScheduledWorkService(None, clock=utc)
         _, responsibility, schedule = service._load(context, grant["work_id"])
         binding = schedule["winman_reminder"]
         permit, expected_id, expected_event = accepted_arming(service, context, binding, responsibility, schedule)

@@ -27,11 +27,18 @@ def require_scoped_wingman_request_owner(authority, context):
         raise PermissionError("current scoped Wingman execution owner required")
 
 
-def require_wingman_enabled(context):
+def require_wingman_enabled(context, *, initialized=False):
     """The canonical desired preference restricts execution without granting it."""
-    from agents.gateway_identity import read_wingman_desired_state
+    if initialized:
+        from agents.auth_db import load_users
+        from agents.gateway_identity import _wingman_preference, _wingman_preference_owner
 
-    if not read_wingman_desired_state(context)["enabled"]:
+        desired = _wingman_preference(_wingman_preference_owner(load_users(), context), context)
+    else:
+        from agents.gateway_identity import read_wingman_desired_state
+
+        desired = read_wingman_desired_state(context)
+    if not desired["enabled"]:
         raise PermissionError("Wingman execution is disabled")
 
 
@@ -636,7 +643,7 @@ def _bind_detached_wingman_inference(runner, context):
             history = ()
         if grant is None and signed_session is not None:
             from agents.hosted_core_execution import WINGMAN_TOOL_KIND
-            from agents.wingman_inference_service import dispatch
+            from agents.wingman_inference_service import WINGMAN_TOOL_DISPATCH_TIMEOUT, dispatch
 
             packet = json.dumps({
                 "kind": WINGMAN_TOOL_KIND, "token": signed_session, "session": agent.session_id,
@@ -649,8 +656,16 @@ def _bind_detached_wingman_inference(runner, context):
             }).encode()
             if len(packet) > 65536:
                 raise ValueError("hosted Wingman tool request is too large")
-            result = json.loads(asyncio.run(dispatch(packet)))
+            result = json.loads(asyncio.run(dispatch(packet, timeout=WINGMAN_TOOL_DISPATCH_TIMEOUT)))
             if result.get("status") != "completed":
+                import logging
+                logging.getLogger(__name__).warning(
+                    "Hosted Wingman tool execution refused phase=%s category=%s code=%s operation=%s cause=%s origin=%s exception_chain=%s",
+                    result.get("phase", "worker"), result.get("category", "unavailable"),
+                    result.get("code", "unknown"), result.get("operation", "unknown"),
+                    result.get("cause", "unknown"),
+                    result.get("origin", "unknown"), result.get("exception_chain", []),
+                )
                 raise PermissionError("hosted Wingman tool execution refused")
             response, usage = result["response"], result["usage"]
             if (not isinstance(response, str) or not response.strip()
@@ -713,16 +728,14 @@ async def run_scoped_wingman_continuation(runner, message, history, source, sess
     from gateway.session_results import execution_result
 
     boundary = host_boundary_for(runner)
-    if boundary is None or not any(
-        name in boundary.audit_metadata for name in ("winman_continuation", "winman_isolated_review")
-    ):
+    if boundary is None:
         return None
     hosted = host_runtime_for(runner, source, session_key)
     captured = execution_result.get()
     detached = getattr(runner, "_host_run_detached_inference", None)
     if (hosted is None or detached is None or captured is None
             or captured.get("admission_id") != boundary.audit_metadata["native_admission_id"]):
-        raise PermissionError("native continuation execution owner required")
+        raise PermissionError("native detached Wingman execution owner required")
     model, route = hosted
     turn = SimpleNamespace(session_id=session_id, model=model, base_url=route["base_url"],
                            api_key=route["api_key"], session_prompt_tokens=0,

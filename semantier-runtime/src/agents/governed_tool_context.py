@@ -1,9 +1,28 @@
 from __future__ import annotations
 
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from agents.auth_session import RequestContext
+
+
+_BOUND_REQUEST_CONTEXT: ContextVar[RequestContext | None] = ContextVar(
+    "semantier_authenticated_tool_request_context", default=None
+)
+
+
+@contextmanager
+def bind_authenticated_tool_context(context: RequestContext):
+    """Bind server-resolved authority for an in-process explicit tool call."""
+    if not isinstance(context, RequestContext) or not context.authenticated:
+        raise ValueError("AUTHENTICATED_REQUEST_CONTEXT_REQUIRED")
+    token = _BOUND_REQUEST_CONTEXT.set(context)
+    try:
+        yield
+    finally:
+        _BOUND_REQUEST_CONTEXT.reset(token)
 
 
 def resolve_authenticated_tool_context() -> RequestContext | None:
@@ -13,6 +32,9 @@ def resolve_authenticated_tool_context() -> RequestContext | None:
     session identity and workspace binding are authoritative; model arguments
     are never used to construct this context.
     """
+    bound = _BOUND_REQUEST_CONTEXT.get()
+    if bound is not None:
+        return bound
     try:
         from gateway.session_context import get_session_env
 

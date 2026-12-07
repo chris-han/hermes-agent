@@ -323,7 +323,7 @@ def create_job(
                 job_id, user_id, workspace_id, organization_id,
                 state, enabled, created_at, updated_at, payload_json
             ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT(user_id, workspace_id, job_id) DO UPDATE SET
+            ON CONFLICT ON CONSTRAINT semantier_jobs_pkey DO UPDATE SET
                 organization_id = excluded.organization_id,
                 state = excluded.state,
                 enabled = excluded.enabled,
@@ -452,7 +452,7 @@ def claim_independent_task(*, context, task_id, request_hash, payload):
         row = conn.execute('''INSERT INTO semantier_jobs
             (job_id,user_id,workspace_id,organization_id,state,enabled,created_at,updated_at,payload_json)
             VALUES(%s,%s,%s,%s,'queued',0,%s,%s,%s)
-            ON CONFLICT(user_id,workspace_id,job_id) DO NOTHING RETURNING job_id''',
+            ON CONFLICT ON CONSTRAINT semantier_jobs_pkey DO NOTHING RETURNING job_id''',
             (task_id, context.user_id, context.workspace_id, context.organization_id, now, now,
              json.dumps(job, sort_keys=True))).fetchone()
         current = conn.execute('SELECT * FROM semantier_jobs WHERE user_id=%s AND workspace_id=%s AND job_id=%s',
@@ -496,7 +496,7 @@ def claim_managed_work(*, context, work_id, request_hash, title, work_input, sch
     with _connect() as c:
         row = c.execute('''INSERT INTO semantier_jobs(job_id,user_id,workspace_id,organization_id,state,enabled,created_at,updated_at,payload_json)
             VALUES(%s,%s,%s,%s,'setup',0,%s,%s,%s)
-            ON CONFLICT(user_id,workspace_id,job_id) DO NOTHING RETURNING job_id''',
+            ON CONFLICT ON CONSTRAINT semantier_jobs_pkey DO NOTHING RETURNING job_id''',
             (work_id, context.user_id, context.workspace_id, context.organization_id, now, now, json.dumps(payload,sort_keys=True))).fetchone()
         current = c.execute('SELECT * FROM semantier_jobs WHERE user_id=%s AND workspace_id=%s AND job_id=%s',
             (context.user_id,context.workspace_id,work_id)).fetchone()
@@ -1115,7 +1115,7 @@ def create_conversation_record(*, context, conversation_id, title):
              'created_at':now,'updated_at':now,'enabled':False,'state':'open'}
     with _connect() as conn:
         added=conn.execute('''INSERT INTO semantier_jobs(job_id,user_id,workspace_id,organization_id,state,enabled,created_at,updated_at,payload_json)
-            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(user_id,workspace_id,job_id) DO NOTHING''',
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT ON CONSTRAINT semantier_jobs_pkey DO NOTHING''',
             (conversation_id,context.user_id,context.workspace_id,context.organization_id,'open',0,now,now,json.dumps(payload,sort_keys=True)))
         if added.rowcount!=1:
             raise ValueError('conversation identity already belongs to an existing record')
@@ -1129,7 +1129,7 @@ def claim_core_channel_record(*, context, payload):
     now=utc_now_iso();payload={**payload,'created_at':now,'updated_at':now,'enabled':False,'state':'open'}
     with _connect() as conn:
         conn.execute('''INSERT INTO semantier_jobs(job_id,user_id,workspace_id,organization_id,state,enabled,created_at,updated_at,payload_json)
-            VALUES(%s,%s,%s,%s,'open',0,%s,%s,%s) ON CONFLICT(user_id,workspace_id,job_id) DO NOTHING''',
+            VALUES(%s,%s,%s,%s,'open',0,%s,%s,%s) ON CONFLICT ON CONSTRAINT semantier_jobs_pkey DO NOTHING''',
             (payload['id'],context.user_id,context.workspace_id,context.organization_id,now,now,json.dumps(payload,sort_keys=True)))
         row=conn.execute('SELECT organization_id,payload_json FROM semantier_jobs WHERE user_id=%s AND workspace_id=%s AND job_id=%s',(context.user_id,context.workspace_id,payload['id'])).fetchone()
         retained=json.loads(row['payload_json'])

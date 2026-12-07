@@ -96,23 +96,17 @@ class PlatformModelBootstrap:
         self.last_result = None
 
     async def accounts(self):
-        from billing.commerce import PERSONAL_VIRTUAL_KEY
         from psycopg import sql
 
         query = sql.SQL("""SELECT s.organization_id,s.account_id,s.currency
             FROM semantier_gateway.account_scopes s WHERE s.billing_schema=%s""")
         args = (self.access.billing_schema,)
         if self.personal_virtual_only:
-            query += sql.SQL(""" AND s.currency='CNY' AND s.funding='SEMANTIER_CREDITS' AND EXISTS (
-                SELECT 1 FROM {billing}.commerce_orders o
-                JOIN {billing}.commerce_fulfillment f USING(order_id)
-                WHERE o.organization_id=s.organization_id AND o.account_id=s.account_id
-                  AND o.idempotency_key=%s AND o.status='ACTIVE' AND f.fulfilled_at IS NOT NULL
-                  AND o.product->>'product_id'='credits_100'
-                  AND o.product->>'environment'='DEVELOPMENT'
-                  AND o.product->>'merchant_id'='local-development'
-            )""").format(billing=sql.Identifier(self.access.billing_schema))
-            args += (PERSONAL_VIRTUAL_KEY,)
+            # Personal signup creates a zero-balance SEMANTIER_CREDITS account.
+            # Catalog entitlement is not a purchase benefit: paid invocation is
+            # independently admitted by AccountSync/Billing at dispatch time.
+            query += sql.SQL(""" AND s.currency='CNY' AND s.funding='SEMANTIER_CREDITS'
+                AND left(s.organization_id,9)='personal-'""")
         query += sql.SQL(' ORDER BY s.organization_id,s.account_id,s.currency')
         async with await self.store._connection() as c:
             return await (await c.execute(query, args)).fetchall()
@@ -180,7 +174,8 @@ class PlatformModelBootstrap:
                         continue
                     outcome = {}
                     added = await maybe_activate_funded_default(self.access, self.proxy, account,
-                        model_id=model, blueprints=profiles, outcome=outcome)
+                        model_id=model, blueprints=profiles, outcome=outcome,
+                        catalog_only_personal=self.personal_virtual_only)
                     if not added and outcome.get('reason')=='route_retained':
                         from agents.model_gateway.default_activation import reconcile_platform_offer_price
                         if await reconcile_platform_offer_price(self.access,account,model_id=model,blueprint=profiles[model]):

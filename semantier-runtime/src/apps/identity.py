@@ -18,7 +18,8 @@ from agents.webapi.auth_routes import (
 )
 from agents.webapi.billing_commerce_routes import save_protected_model_preference
 from agents.webapi.wingman_identity import (
-    DESIRED_STATE_PATH, SCHEDULED_ARMING_PATH, authorize_scheduled_arming, write_desired_state,
+    DESIRED_STATE_PATH, PROFILE_MATERIALIZATION_PATH, SCHEDULED_ARMING_PATH,
+    authorize_scheduled_arming, materialize_profile, write_desired_state,
 )
 from agents.webapi.password_routes import (
     auth_password_login,
@@ -40,7 +41,12 @@ async def lifespan(_app: FastAPI):
         from agents.offer_admin import bind_designated_admin
 
         await run_in_threadpool(bind_designated_admin, os.environ.get("SEMANTIER_ADMIN_USERNAME"))
-    yield
+    try:
+        yield
+    finally:
+        from agents.auth_db_postgres import close_pool
+
+        close_pool()
 
 
 def create_app() -> FastAPI:
@@ -58,6 +64,7 @@ def create_app() -> FastAPI:
     app.add_api_route("/auth/settings", auth_settings_get, methods=["GET"])
     app.add_api_route("/auth/settings", auth_settings_patch, methods=["PATCH"])
     app.add_api_route(DESIRED_STATE_PATH, write_desired_state, methods=["PUT"])
+    app.add_api_route(PROFILE_MATERIALIZATION_PATH, materialize_profile, methods=["POST"])
     app.add_api_route(SCHEDULED_ARMING_PATH, authorize_scheduled_arming, methods=["POST"])
     app.add_api_route("/api/billing/commerce/model-preference", save_protected_model_preference, methods=["POST"])
     app.add_api_route("/auth/weixin/login/start", protected_weixin_login_start, methods=["POST"])

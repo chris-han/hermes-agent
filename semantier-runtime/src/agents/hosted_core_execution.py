@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import logging
 import os
 import re
 
@@ -17,6 +18,7 @@ from agents.auth_session import (
 
 KIND = "core-chat-v1"
 _MAX_WEIXIN_QR = 64 * 1024
+_logger = logging.getLogger(__name__)
 
 
 class HostedCoreExecution:
@@ -147,6 +149,11 @@ KNOWLEDGE_FORMATION_STREAM_TIMEOUT = 240
 
 
 def main_chat_timeout(packet):
+    from agents.hosted_main_goal import HOSTED_GOAL_TIMEOUT, goal_arguments
+
+    message = packet.get("message")
+    if isinstance(message, str) and goal_arguments(message) is not None:
+        return HOSTED_GOAL_TIMEOUT
     grant = packet.get("grant")
     if (packet.get("stream") is True and isinstance(grant, dict)
             and grant.get("model") == KNOWLEDGE_FORMATION_MODEL):
@@ -169,7 +176,26 @@ def _main_session_grant(context, session_id, expected_model):
             session, context.organization_id, build_profile_secret_scope(db.home),
             expected_model=expected_model,
         )
-        return {**route, **{key: pointer[key] for key in ("key_env", "account_id", "capability_revision")}}
+        approval_mode = None
+        if not session.get("profile_name"):
+            from hermes_cli.approval_mode import run_approval_mode_command
+            from hermes_cli.config import require_readable_config_before_write
+            from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+            token = set_hermes_home_override(str(db.home))
+            try:
+                # The Runtime owns the profile file. Its private worker grant carries only
+                # the effective value, since the worker uses a separate least-privilege UID.
+                require_readable_config_before_write()
+                approval_mode = run_approval_mode_command(None).mode
+            except RuntimeError as exc:
+                raise PermissionError("hosted Main approval configuration unavailable") from exc
+            finally:
+                reset_hermes_home_override(token)
+        return {
+            **route, "approval_mode": approval_mode,
+            **{key: pointer[key] for key in ("key_env", "account_id", "capability_revision")},
+        }
 
 
 async def dispatch_main_chat(request, context, session_id, request_id, message, *, expected_model, on_delta=None):
@@ -212,12 +238,16 @@ async def handle_main_chat(packet, *, on_delta=None):
 
     required = {"kind", "token", "user", "organization", "workspace", "session", "request", "message", "model", "stream", "grant"}
     grant = packet.get("grant")
+    grant_fields = {"api_key", "model", "account_id", "capability_revision", "key_env"}
+    from hermes_cli.approval_mode import VALID_APPROVAL_MODES
+
     if (set(packet) != required or packet["kind"] != MAIN_CHAT_KIND
             or any(not isinstance(packet[key], str) or not packet[key] for key in required - {"model", "stream", "grant"})
             or type(packet["stream"]) is not bool
             or not isinstance(grant, dict)
-            or set(grant) != {"api_key", "model", "account_id", "capability_revision", "key_env"}
-            or any(not isinstance(value, str) or not 0 < len(value) <= 4096 for value in grant.values())
+            or set(grant) != grant_fields | {"approval_mode"}
+            or any(not isinstance(grant[key], str) or not 0 < len(grant[key]) <= 4096 for key in grant_fields)
+            or grant["approval_mode"] not in (*VALID_APPROVAL_MODES, None)
             or not grant["api_key"].startswith("smg_")
             or len(packet["token"]) > 8192 or len(packet["message"].encode()) > 32768
             or len(packet["request"]) > 200 or len(packet["session"]) > 240
@@ -260,6 +290,39 @@ async def handle_main_chat(packet, *, on_delta=None):
 WINGMAN_TOOL_KIND = "winman-hosted-tool-v1"
 
 
+def _wingman_tool_failure(phase, error):
+    """Return the controlled Cloud failure contract without request or credential data."""
+    import traceback
+
+    code = getattr(error, "code", type(error).__name__)
+    status = getattr(error, "status", None)
+    retryable = getattr(error, "retryable", False)
+    diagnostics = getattr(error, "diagnostics", {})
+    frames = traceback.extract_tb(error.__traceback__)
+    origin = "unknown"
+    if frames:
+        frame = frames[-1]
+        origin = f"{os.path.basename(frame.filename)}:{frame.name}"
+    chain = []
+    seen = {id(error)}
+    cause = error.__cause__ or error.__context__
+    while cause is not None and id(cause) not in seen and len(chain) < 4:
+        seen.add(id(cause))
+        chain.append(type(cause).__name__)
+        cause = cause.__cause__ or cause.__context__
+    _logger.warning(
+        "Wingman tool execution failed phase=%s code=%s status=%s retryable=%s operation=%s cause=%s",
+        phase, code, status, retryable,
+        diagnostics.get("operation", "unknown"), diagnostics.get("cause", "unknown"),
+    )
+    return {
+        "status": "denied", "phase": phase, "category": type(error).__name__, "code": code,
+        "operation": diagnostics.get("operation", "unknown"),
+        "cause": diagnostics.get("cause", "unknown"),
+        "origin": origin, "exception_chain": chain,
+    }
+
+
 async def handle_wingman_tool_turn(packet):
     """Recheck a live native Wingman admission before entering the shared tool loop."""
     import threading
@@ -291,28 +354,50 @@ async def handle_wingman_tool_turn(packet):
         return {"status": "denied"}
 
     cancelled = threading.Event()
+    phase = "session"
 
     def execute():
+        nonlocal phase
+        import time
+
+        execution_started = time.monotonic()
+
+        def report_execution_phase(name):
+            nonlocal phase
+            phase = "execution_" + name
+            os.write(2, (
+                f"Wingman tool phase={phase} elapsed_seconds="
+                f"{time.monotonic() - execution_started:.3f}\n"
+            ).encode())
+
         payload = decode_vt_session_token(packet["token"])
         if payload is None:
             raise PermissionError("current signed Wingman request required")
         context = _context_from_identity_payload(payload, check_session=True)
         if not context.authenticated or context.membership_status != "active":
             raise PermissionError("current signed Wingman owner required")
-        require_wingman_enabled(context)
-        with open_wingman_session_db(context, write=True) as db:
+        phase = "admission"
+        require_wingman_enabled(context, initialized=True)
+        with open_wingman_session_db(context) as db:
             envelope, _ = read_scoped_wingman_admission(
                 context, db, packet["admission"], session_id=packet["session"], require_started=True,
             )
         if envelope["kind"] != "winman-chat.v1":
             raise PermissionError("ordinary native Wingman tool admission required")
+        phase = "assignment_origin"
         origin = resolve_delegation_origin(context, envelope["original_conversation"]["session_key"])
+        if origin != envelope["original_conversation"]:
+            raise PermissionError("native Wingman origin changed")
+        phase = "assignment_pointer"
         pointer = read_delegation_model_pointer(context, origin)
         cloud = pointer["semantier_cloud"]
-        if (origin != envelope["original_conversation"] or pointer != envelope["model_pointer"]
-                or pointer["model"] != grant["model"]
+        if pointer != envelope["model_pointer"]:
+            raise PermissionError("native Wingman model pointer changed")
+        phase = "assignment_grant"
+        if (pointer["model"] != grant["model"]
                 or any(cloud[key] != grant[key] for key in ("account_id", "capability_revision"))):
             raise PermissionError("native Wingman tool assignment changed")
+        phase = "boundary"
         boundary = SemantierExecutionBoundaryProvider().resolve(ExecutionBoundaryRequest(
             source="gateway_runner", session_id=packet["session"],
             user_id=context.user_id, workspace_id=context.workspace_id,
@@ -330,17 +415,22 @@ async def handle_wingman_tool_turn(packet):
         runs.mkdir(parents=True, exist_ok=True)
         route = {**grant, "base_url": protected_workspace_inference_url() + "/v1"}
         admission = packet["admission"]
+        phase = "execution"
         message, usage = run_hosted_agent_turn(
             boundary, route=route, message=envelope["instruction"],
             history=packet["history"], cancelled=cancelled,
             task_context={"task_id": admission, "run_id": admission, "root_run_id": origin["session_id"]},
-            filex_session=packet["token"],
+            filex_session=packet["token"], on_phase=report_execution_phase,
         )
         return {"status": "completed", "response": message, "usage": usage}
 
     try:
         return await asyncio.to_thread(execute)
-    except (PermissionError, ValueError, KeyError, HTTPException):
-        return {"status": "denied"}
+    except (PermissionError, ValueError, KeyError, HTTPException) as error:
+        if isinstance(error, PermissionError):
+            _logger.warning("Wingman tool admission refused phase=%s reason=%s", phase, str(error))
+        elif getattr(error, "code", None):
+            return _wingman_tool_failure(phase, error)
+        return {"status": "denied", "phase": phase, "category": type(error).__name__}
     finally:
         cancelled.set()

@@ -107,6 +107,14 @@ class ProjectContinuityService:
         self._verify_graph(request, scope, project.graph)
         return project
 
+    def active_for_tutor_progress(self, request, *, project_ref: str) -> ProjectIdentity:
+        """Resolve the active scoped project without replaying its unrelated graph payload.
+
+        Tutor progress validates its immutable plan and every current evidence source below;
+        it needs project ownership and retirement state, not a graph materialization.
+        """
+        return self._active_project(self._scope(request), project_ref)
+
     def list(self, request) -> tuple[ProjectIdentity, ...]:
         scope = self._scope(request)
         rows = self._store._connection.execute(

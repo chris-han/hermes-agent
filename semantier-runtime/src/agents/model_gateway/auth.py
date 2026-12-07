@@ -73,7 +73,7 @@ async def actor_for(request: Request, service, permission: str, *, browser_only=
         uid, org, ws = ctx.user_id,ctx.organization_id,ctx.workspace_id
         if request.method not in {'GET','HEAD'}:
             csrf(request)
-        if self_billing:
+        if self_billing is True:
             # Work organization is not a payer selector. Derive the financial
             # context only from this user's unique current governed binding.
             if not current_membership(uid, org, ws):

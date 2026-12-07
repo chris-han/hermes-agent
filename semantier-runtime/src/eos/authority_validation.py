@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import datetime
+import json
+import os
 from typing import Any
 
 EXPERIMENTAL_TENDER_SOURCE_PROFILE = "cn_tender_law_2017_experimental_mvl.v1"
@@ -10,6 +12,24 @@ EXPERIMENTAL_TENDER_VERSION_STATE = "EXPERIMENTAL_REVIEWED"
 EXPERIMENTAL_TENDER_WORKSPACE = "a02fbadfe66942ad98f0da81975dc126"
 EXPERIMENTAL_TENDER_ORGANIZATION = "personal-" + EXPERIMENTAL_TENDER_WORKSPACE
 EXPERIMENTAL_TENDER_SOURCE = "legal_source_eece2fa827ed4f01aca8dcc049f9c388"
+EXPERIMENTAL_TENDER_CAPTURE_SHA256 = "sha256:9f0f768b269ecd2391c45fcf395d2548591d4ed50b6ea7a89ef443384fdc4dc9"
+
+
+def experimental_tender_source_selected(organization_id: str, workspace_id: str, source_id: str) -> bool:
+    """Check the legacy selection or one exact operator-selected receiving source."""
+    if not all((organization_id, workspace_id, source_id)):
+        return False
+    if (organization_id, workspace_id, source_id) == (
+        EXPERIMENTAL_TENDER_ORGANIZATION, EXPERIMENTAL_TENDER_WORKSPACE, EXPERIMENTAL_TENDER_SOURCE,
+    ):
+        return True
+    try:
+        selection = json.loads(os.environ.get("SEMANTIER_DEV_EXPERIMENTAL_TENDER_SCOPE", "null"))
+    except json.JSONDecodeError:
+        return False
+    return selection == {
+        "organization_id": organization_id, "workspace_id": workspace_id, "source_id": source_id,
+    }
 
 
 def parse_aware_iso(value: str, *, field: str) -> datetime:

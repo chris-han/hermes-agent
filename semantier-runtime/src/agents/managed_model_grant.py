@@ -43,16 +43,26 @@ class ManagedModelGrant:
                     params={"model": self.model, "account_id": self.account_id},
                     headers={"Authorization": "Bearer " + self.token},
                 )
-        except httpx.RequestError:
-            raise CloudConnectionError(
-                "cloud_metadata_unavailable", "Protected model metadata is temporarily unavailable.",
-                503, retryable=True,
-            ) from None
-        if response.status_code >= 500:
-            raise CloudConnectionError(
+        except httpx.RequestError as error:
+            failure = CloudConnectionError(
                 "cloud_metadata_unavailable", "Protected model metadata is temporarily unavailable.",
                 503, retryable=True,
             )
+            failure.diagnostics.update(
+                operation="GET /api/cloud-provider/model-info",
+                cause=type(error).__name__,
+            )
+            raise failure from None
+        if response.status_code >= 500:
+            failure = CloudConnectionError(
+                "cloud_metadata_unavailable", "Protected model metadata is temporarily unavailable.",
+                503, retryable=True,
+            )
+            failure.diagnostics.update(
+                operation="GET /api/cloud-provider/model-info",
+                cause=f"HTTP_{response.status_code}",
+            )
+            raise failure
         response.raise_for_status()
         profile = response.json()
         if not isinstance(profile, dict) or profile.get("id") != self.model:

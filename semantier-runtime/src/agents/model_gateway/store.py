@@ -20,10 +20,13 @@ MANAGED_DEVICE_SCHEMA_VERSION = 2
 
 
 class GatewayStore:
-    def __init__(self, dsn: str):
+    def __init__(self, dsn: str, *, pool=None):
         self.dsn = dsn
+        self.pool = pool
 
     async def _connection(self):
+        if self.pool is not None:
+            return await self.pool.raw_connection()
         import psycopg
         from psycopg.rows import dict_row
         connection=await psycopg.AsyncConnection.connect(self.dsn, row_factory=dict_row)

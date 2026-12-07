@@ -1,5 +1,5 @@
 """Read-only DEVELOPMENT continuation check under an independent scope login."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import re
@@ -15,6 +15,26 @@ from agents.internal_continuation import derive_continuation_id
 
 class PendingContinuationUnqualified(PermissionError):
     """A scoped continuation exists but its recovery path is not qualified."""
+
+
+@contextmanager
+def _execution_connection(dsn, scope, role, purpose, *, row_factory=dict_row):
+    """Lease a separate execution login without widening the SessionDB pool budget."""
+    with ExitStack() as stack:
+        try:
+            if scope.pooled:
+                from hermes_state_postgresql import _SESSIONDB_POOL_REGISTRY
+
+                dsn = psycopg.conninfo.make_conninfo(dsn, options="-c search_path=pg_catalog")
+                manager = _SESSIONDB_POOL_REGISTRY.connection(
+                    dsn, scope, profile=("execution", purpose, role), row_factory=row_factory,
+                )
+            else:
+                manager = psycopg.connect(dsn, row_factory=row_factory, options="-c search_path=pg_catalog")
+            conn = stack.enter_context(manager)
+        except (psycopg.Error, TimeoutError):
+            raise PermissionError(f"scoped {purpose} login unavailable") from None
+        yield conn
 
 
 def require_no_pending_api_continuation(context, session_db, session_id, *, snapshot=None):
@@ -40,7 +60,7 @@ def require_no_pending_api_continuation(context, session_db, session_id, *, snap
     except (ValueError, TypeError, KeyError, AttributeError):
         raise PermissionError('scoped execution credential unavailable') from None
 
-    with psycopg.connect(dsn, row_factory=dict_row) as conn:
+    with _execution_connection(dsn, session_db.scope, entry["role"], "continuation") as conn:
         if snapshot is None:
             conn.execute('SET TRANSACTION READ ONLY')
         else:
@@ -49,10 +69,16 @@ def require_no_pending_api_continuation(context, session_db, session_id, *, snap
         conn.execute('SET LOCAL search_path TO pg_catalog')
         if (conn.info.host, conn.info.port, conn.info.dbname) != session_db._expected_database:
             raise PermissionError('scoped execution database mismatch')
-        role_oid = _verify_execution_principal(
-            conn, session_db.scope.schema, 'semantier_internal_continuations', entry['role'],
-        )
-        target = sql.Identifier(session_db.scope.schema, 'semantier_internal_continuations')
+        if session_db.scope.pooled:
+            from agents.sessiondb_principal import verify_pooled_session_principal
+
+            verify_pooled_session_principal(conn, session_db.scope, expected_role=entry['role'], continuation=True)
+            role_oid = conn.execute("SELECT to_regrole(quote_ident(current_user))::oid AS role_oid").fetchone()['role_oid']
+            schema = session_db.scope.storage_schema
+        else:
+            schema = session_db.scope.schema
+            role_oid = _verify_execution_principal(conn, schema, 'semantier_internal_continuations', entry['role'])
+        target = sql.Identifier(schema, 'semantier_internal_continuations')
         rows = conn.execute(sql.SQL(
             'SELECT continuation_id,workspace_id,workflow_id,event_id,session_key,payload_hash,payload_json,state, '
             'schema_version,workflow_contract_version,continuation_payload_version '
@@ -193,12 +219,12 @@ def bound_chat_outbox_connection(scope, home, database, session_role, *, read_on
     """Open the mapped outbox while the caller holds the verified Identity fence."""
     from storage.hosted_postgres import HostedStorageUnavailable, _row_factory, mapped_store
 
-    schema = scope.schema
+    schema = scope.storage_schema
     try:
         if sealed_workspace_ref:
             if scope.source_store_id != "workspace-native-" + scope.workspace_id:
                 raise ValueError
-            ref = "SEMANTIER_SESSIONDB_DEV_EXECUTION_DSN_CHAT_OUTBOX_" + schema.upper()
+            ref = "SEMANTIER_SESSIONDB_DEV_EXECUTION_DSN_CHAT_OUTBOX_" + scope.schema.upper()
             credential = runtime_database_credential(ref)
             role = psycopg.conninfo.conninfo_to_dict(credential).get("user")
             mapping = {"schema": schema}
@@ -217,23 +243,24 @@ def bound_chat_outbox_connection(scope, home, database, session_role, *, read_on
             raise ValueError
     except (KeyError, TypeError, ValueError, AttributeError, psycopg.Error, HostedStorageUnavailable):
         raise PermissionError("scoped chat outbox credential unavailable") from None
-    try:
-        connection = psycopg.connect(dsn, row_factory=_row_factory, options="-c search_path=pg_catalog")
-    except psycopg.Error:
-        raise PermissionError("scoped chat outbox login unavailable") from None
-    with connection as conn:
+    with _execution_connection(dsn, scope, entry["role"], "outbox", row_factory=_row_factory) as conn:
         if read_only:
             conn.execute("SET TRANSACTION READ ONLY")
         if (conn.info.host, conn.info.port, conn.info.dbname) != database:
             raise PermissionError("scoped chat outbox database mismatch")
-        from agents.corework_execution import workspace_corework_ref
+        if scope.pooled:
+            from agents.sessiondb_principal import verify_pooled_session_principal
 
-        scheduler_credential = runtime_database_credential(workspace_corework_ref(schema))
-        scheduler_role = (psycopg.conninfo.conninfo_to_dict(scheduler_credential).get("user")
-                          if scheduler_credential and scoped_runtime_credentials_protected() else None)
-        _verify_execution_grants(
-            conn, schema, {"semantier_effect_outbox": {"SELECT", "INSERT", "UPDATE"}},
-            entry["role"], shared_outbox_role=scheduler_role,
-        )
+            verify_pooled_session_principal(conn, scope, expected_role=entry["role"], outbox=True)
+        else:
+            from agents.corework_execution import workspace_corework_ref
+
+            scheduler_credential = runtime_database_credential(workspace_corework_ref(schema))
+            scheduler_role = (psycopg.conninfo.conninfo_to_dict(scheduler_credential).get("user")
+                              if scheduler_credential and scoped_runtime_credentials_protected() else None)
+            _verify_execution_grants(
+                conn, schema, {"semantier_effect_outbox": {"SELECT", "INSERT", "UPDATE"}},
+                entry["role"], shared_outbox_role=scheduler_role,
+            )
         conn.execute(sql.SQL("SET LOCAL search_path TO {},pg_catalog").format(sql.Identifier(schema)))
         yield conn

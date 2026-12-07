@@ -25,7 +25,11 @@ from contracts.ontology_workbench_context import (
 )
 from eos.artifact_hashing import content_hash
 from semantier.knowledge_feature_packs.canonical_source_ir_adapter import persist_canonical_source_ir
-from semantier.knowledge_feature_packs.canonical_source_ir_native_adapter import adapt_docx_bytes, adapt_pdf_bytes
+from semantier.knowledge_feature_packs.canonical_source_ir_native_adapter import (
+    adapt_docx_bytes,
+    adapt_pdf_bytes,
+    adapt_text_bytes,
+)
 from services.original_html_source import adapt_html_bytes
 from services.runtime_temporal_source_service import RuntimeTemporalSourceService
 from services.workspace_artifact_service import WorkspaceArtifactService, _address, _pin
@@ -1056,13 +1060,18 @@ class KnowledgeDesignSourcePreparationAdapter:
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "application/pdf",
             "text/html",
+            "text/plain",
         }:
             source_id = self._source_id(ctx, correlation_ref, pin)
             identity_ref = "governed-source:" + source_id
             try:
                 document = (
                     adapt_html_bytes(data, source_identity_ref=identity_ref)
-                    if artifact.media_type == "text/html" else adapt_pdf_bytes(
+                    if artifact.media_type == "text/html" else adapt_text_bytes(
+                        data,
+                        source_identity_ref=identity_ref,
+                    )
+                    if artifact.media_type == "text/plain" else adapt_pdf_bytes(
                         data,
                         source_identity_ref=identity_ref,
                         media_type=artifact.media_type,

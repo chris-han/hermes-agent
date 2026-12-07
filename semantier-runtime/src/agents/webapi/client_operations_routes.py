@@ -1,5 +1,6 @@
 """Authenticated release administration; independent public distribution."""
 from datetime import datetime,timedelta,timezone
+import hashlib
 import json
 import os
 from uuid import uuid4
@@ -30,6 +31,31 @@ class Errors(APIRoute):
 router=APIRouter(prefix='/api/client-operations',tags=['client-operations'],route_class=Errors)
 
 
+def installed_device_actor(connection,secret):
+    """Resolve an installed native device through the client-operations store."""
+    if not secret.startswith('smg_'):return None
+    row=connection.execute('''
+        SELECT t.token_id,t.user_id,t.organization_id,t.workspace_id,t.permissions,
+               t.account_id,t.currency,t.model_scope,d.context,g.permissions AS current_permissions
+          FROM semantier_gateway.tokens t
+          JOIN semantier_gateway.device_connections d ON d.token_id=t.token_id
+          JOIN semantier_gateway.account_access a
+            ON a.organization_id=t.organization_id AND a.account_id=t.account_id
+           AND a.currency=t.currency AND a.user_id=t.user_id AND a.status='ACTIVE'
+          LEFT JOIN semantier_gateway.grants g
+            ON g.organization_id=t.organization_id AND g.user_id=t.user_id
+         WHERE t.token_hash=%s AND t.revoked_at IS NULL AND t.expires_at>now()
+           AND d.status='installed'
+    ''',(hashlib.sha256(secret.encode()).hexdigest(),)).fetchone()
+    from agents.model_gateway.auth import GatewayActor,current_membership
+    if not row or not current_membership(row['user_id'],row['organization_id'],row['workspace_id']):return None
+    from contracts.model_gateway import canonical_hash
+    context=row['context'];permissions=set(row['permissions']) & set(row['current_permissions'] or ())
+    return GatewayActor(row['user_id'],row['organization_id'],row['workspace_id'],frozenset(permissions),
+        row['token_id'],row['account_id'],row['currency'],canonical_hash([context['runtime_ref'],context['profile_ref']]),
+        tuple(row['model_scope']) if row['model_scope'] is not None else None)
+
+
 def service(request):
     owner=getattr(request.app.state,'client_operations',None)
     if not owner:raise OperationError(503,'client_operations_unavailable')
@@ -46,9 +72,28 @@ def browser(request,capability=None):
 
 
 async def customer(request):
-    """Feedback-only capability or current browser identity; never model keys."""
+    """Native Cloud device, legacy feedback capability, or browser identity."""
     if request.headers.get('authorization','').startswith('Bearer '):
         from types import SimpleNamespace
+        from fastapi import HTTPException
+        secret=request.headers['authorization'][7:]
+        if secret.startswith('smg_'):
+            owner=service(request)
+            with owner.store.connection() as connection:
+                actor=installed_device_actor(connection,secret)
+            if actor:
+                return owner,SimpleNamespace(user_id=actor.user_id),()
+            raise OperationError(401,'invalid_native_device_credential')
+        from agents.webapi.model_gateway_routes import gateway
+        from agents.model_gateway.auth import actor_for
+        try:
+            actor=await actor_for(request,gateway(request),'model:invoke')
+            # Only an installed native device binding may reuse Cloud identity
+            # here. Ordinary SDK/model keys remain outside diagnostics.
+            if actor.token_id and actor.client_namespace:
+                return service(request),SimpleNamespace(user_id=actor.user_id),()
+        except HTTPException as error:
+            if error.status_code not in {401,403,503}:raise
         owner,principal=capability(request,'diagnostic')
         from agents.gateway_identity import get_user_record
         user=get_user_record(principal['user_id'])
@@ -356,18 +401,15 @@ async def receipt(request:Request,submission_key:str):
 @router.get('/diagnostics')
 def diagnostics(request:Request,release_id:str|None=None,status:Literal['active','all','new','triaged','resolved']='active',category:Literal['all','unclassified','startup','update','provider','ui','other']='all',severity:Literal['all','unassessed','low','medium','high']='all',q:str=Query('',max_length=128),offset:int=Query(0,ge=0,le=10000)):
     owner,ctx,permissions=browser(request,'diagnostic_read')
-    with owner.store.connection() as c:rows=c.execute("SELECT diagnostic_id,release_id,update_id,metadata,classification,revision,received_at,expires_at,deleted_at FROM diagnostics WHERE (%s::text IS NULL OR release_id=%s) AND (%s='all' OR (%s='active' AND classification->>'status' IN ('new','triaged')) OR classification->>'status'=%s) AND (%s='all' OR classification->>'category'=%s) AND (%s='all' OR classification->>'severity'=%s) AND (%s='' OR strpos(lower(diagnostic_id),lower(%s))>0 OR strpos(lower(coalesce(metadata->>'error_code','')),lower(%s))>0) ORDER BY received_at DESC,diagnostic_id LIMIT 101 OFFSET %s",(release_id or None,release_id or None,status,status,status,category,category,severity,severity,q,q,q,offset)).fetchall()
+    with owner.store.connection() as c:rows=c.execute("SELECT diagnostic_id,release_id,update_id,metadata,classification,revision,received_at,expires_at,deleted_at FROM diagnostics WHERE deleted_at IS NULL AND expires_at>now() AND payload_state='committed' AND (%s::text IS NULL OR release_id=%s) AND (%s='all' OR (%s='active' AND classification->>'status' IN ('new','triaged')) OR classification->>'status'=%s) AND (%s='all' OR classification->>'category'=%s) AND (%s='all' OR classification->>'severity'=%s) AND (%s='' OR strpos(lower(diagnostic_id),lower(%s))>0 OR strpos(lower(coalesce(metadata->>'error_code','')),lower(%s))>0 OR strpos(lower(coalesce(search_projection,'')),lower(%s))>0) ORDER BY received_at DESC,diagnostic_id LIMIT 101 OFFSET %s",(release_id or None,release_id or None,status,status,status,category,category,severity,severity,q,q,q,q,offset)).fetchall()
     return envelope(owner,{'items':rows[:100],'coverage':'retained_reports','limit':100,'offset':offset,'next_offset':offset+100 if len(rows)>100 else None},permissions)
 
 
 @router.get('/diagnostics/{diagnostic_id}')
 def diagnostic(diagnostic_id:str,request:Request):
     owner,ctx,permissions=browser(request,'diagnostic_read')
+    row=owner.feedback.read(ctx.user_id,diagnostic_id)
     with owner.store.connection() as c:
-        row=c.execute('SELECT diagnostic_id,release_id,update_id,metadata,classification,revision,received_at,expires_at,deleted_at,CASE WHEN expires_at>now() AND deleted_at IS NULL THEN payload END AS payload FROM diagnostics WHERE diagnostic_id=%s',(diagnostic_id,)).fetchone()
-        if not row:raise OperationError(404,'diagnostic_unavailable')
-        if row['payload'] is not None:
-            owner.store.audit(c,ctx.user_id,'diagnostic_payload_read',diagnostic_id,{})
         audit=c.execute('SELECT * FROM audit WHERE object_id=%s ORDER BY created_at',(diagnostic_id,)).fetchall()
     return envelope(owner,{'diagnostic':row,'audit':audit},permissions)
 

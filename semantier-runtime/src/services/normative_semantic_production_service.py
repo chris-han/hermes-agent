@@ -599,7 +599,8 @@ class NormativeSemanticProductionService:
     @classmethod
     def review_rejected_proposal_persisted(cls, *, ctx, authority_resolver, store,
         predecessor_pin, corrected_output, reviewer_kind, rationale, request_id, reviewed_at,
-        predecessor_candidate_pin=None, discovery_request=None, discovery_observation=None, recovery=None):
+        predecessor_candidate_pin=None, discovery_request=None, discovery_observation=None, recovery=None,
+        successor_schema_pin=None):
         from contracts.knowledge_classification import RuntimeContextDTO
         from services.runtime_context_transition_service import RuntimeAuthorityResolver
         from storage.ontology_build_store import ontology_build_store_path
@@ -622,6 +623,12 @@ class NormativeSemanticProductionService:
         # manufacture a structurally rejected proposal to retain that history.
         if predecessor_candidate_pin is None:
             cls._correction_context(store, scope, predecessor_pin, json.loads(prior.input_text))
+        rebound = ()
+        if successor_schema_pin is not None:
+            if predecessor_candidate_pin is not None:
+                raise ValueError("NORMATIVE_SEMANTIC_REBIND_REQUIRES_REJECTED_PROPOSAL")
+            prior = cls._rebind_rejected_receipt(store, scope, prior, successor_schema_pin)
+            rebound = (prior,)
         lineage = {}
         if predecessor_candidate_pin is not None:
             predecessor = cls.read_persisted(store=store, **scope, candidate_pin=predecessor_candidate_pin)
@@ -653,6 +660,7 @@ class NormativeSemanticProductionService:
             lineage["discovery_support"] = support.model_dump(mode="json")
         compiler_hash = "sha256:" + sha256(Path(__file__).read_bytes() + PROMPT_VIEW_HASH.encode('ascii') + LEGAL_SOURCE_CONTEXT_HASH.encode('ascii')).hexdigest()
         request_hash = "sha256:" + content_hash(dict(predecessor=predecessor_pin.model_dump(mode="json"),
+            **({"successor_schema": successor_schema_pin.model_dump(mode="json")} if rebound else {}),
             corrected_output=corrected_output, reviewer_kind=reviewer_kind, rationale=rationale, compiler_hash=compiler_hash, **lineage))
         operation = dict(**scope, actor_ref="user:" + ctx.user_id, operation="REVIEW_NORMATIVE_CANDIDATE_SUCCESSOR" if predecessor_candidate_pin is not None else "REVIEW_REJECTED_NORMATIVE_SEMANTICS",
             request_id=request_id, request_hash=request_hash)
@@ -680,7 +688,7 @@ class NormativeSemanticProductionService:
                 or retained["schema_adequacy"] != adequacy.model_dump(mode="json")
                 or source_receipt is None or not cls._verify_source_context(store, scope, retained, source_receipt)):
                 raise ValueError("NORMATIVE_SEMANTIC_REVIEW_SCHEMA_MISMATCH")
-            winner = store.put_many_with_operation_result(**operation, artifacts=(review, candidate),
+            winner = store.put_many_with_operation_result(**operation, artifacts=(*rebound, review, candidate),
                 result_pin=cls._pin(candidate), verify_before_commit=authorize)
         return cls.read_persisted(store=store, **scope, candidate_pin=winner)
 
@@ -725,10 +733,60 @@ class NormativeSemanticProductionService:
 
 
     @staticmethod
-    def _receipt(store, scope, ref, digest):
+    def _rebind_rejected_receipt(store, scope, original, successor_schema_pin):
+        source_request = json.loads(original.input_text)
+        if (original.retained_provider_evidence is not None
+                or original.provider_input_text is None
+                or source_request.get("scoped_semantic_provider_view_version") != 2
+                or "runtime_source_binding" in source_request
+                or "zz_correction_context" in source_request or "correction_context" in source_request):
+            raise ValueError("NORMATIVE_SEMANTIC_REBIND_SCOPED_SOURCE_REQUIRED")
+        schema, adequacy = NormativeSchemaProductionService.read_persisted(
+            store=store, **scope, schema_pin=successor_schema_pin)
+        if schema.source_scoped_eligibility_hash is None or schema.teaching_candidate:
+            raise ValueError("NORMATIVE_SEMANTIC_REBIND_SCOPED_SOURCE_REQUIRED")
+        if schema.schema_hash == source_request["normative_schema"]["schema_hash"]:
+            raise ValueError("NORMATIVE_SEMANTIC_REBIND_SUCCESSOR_REQUIRED")
+        source = store.get(**scope, artifact_ref=schema.proposal_evidence_ref,
+                           contract_type=NormativeSchemaProposalEvidenceV1)
+        rebound_request = canonical_json(dict(
+            source_context=json.loads(source.input_text),
+            normative_schema=schema.model_dump(mode="json"),
+            schema_adequacy=adequacy.model_dump(mode="json"),
+            scoped_semantic_provider_view_version=2,
+        ))
+        verify_provider_input(original)
+        if provider_input_text(rebound_request) != original.provider_input_text:
+            raise ValueError("NORMATIVE_SEMANTIC_REBIND_PROVIDER_INPUT_MISMATCH")
+        basis = original.model_dump(mode="json", exclude={
+            "evidence_ref", "evidence_hash", "usage", "reexecution_record_pin",
+        })
+        basis.update(input_text=rebound_request, retained_provider_evidence=ArtifactPinV1(
+            artifact_kind="normative_semantic_proposal_evidence",
+            artifact_ref=original.evidence_ref, artifact_hash=original.evidence_hash,
+        ).model_dump(mode="json"))
+        digest = content_hash(basis)
+        return NormativeSemanticProposalEvidenceV1(
+            evidence_ref="normative-semantic-proposal:" + digest,
+            evidence_hash="sha256:" + digest, **basis)
+
+    @classmethod
+    def _receipt(cls, store, scope, ref, digest):
         receipt = store.get(**scope, artifact_ref=ref, contract_type=NormativeSemanticProposalEvidenceV1)
         if receipt is None or receipt.evidence_hash != digest:
             raise ValueError("NORMATIVE_SEMANTIC_PROPOSAL_PIN_MISMATCH")
+        if receipt.retained_provider_evidence is not None:
+            pin = receipt.retained_provider_evidence
+            original = store.get(**scope, artifact_ref=pin.artifact_ref,
+                                 contract_type=NormativeSemanticProposalEvidenceV1)
+            if (pin.artifact_kind != "normative_semantic_proposal_evidence"
+                    or original is None or original.evidence_hash != pin.artifact_hash):
+                raise ValueError("NORMATIVE_SEMANTIC_REBIND_ORIGINAL_PIN_MISMATCH")
+            schema = json.loads(receipt.input_text)["normative_schema"]
+            schema_pin = ArtifactPinV1(artifact_kind="normative_schema_contract",
+                                       artifact_ref=schema["schema_ref"], artifact_hash=schema["schema_hash"])
+            if receipt != cls._rebind_rejected_receipt(store, scope, original, schema_pin):
+                raise ValueError("NORMATIVE_SEMANTIC_REBIND_REPLAY_MISMATCH")
         if receipt.reexecution_record_pin is not None:
             from contracts.model_gateway import ModelReexecutionRecordV1
             pin=receipt.reexecution_record_pin

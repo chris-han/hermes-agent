@@ -15,11 +15,10 @@ from urllib.parse import urlparse
 
 from eos.artifact_hashing import canonical_json, content_hash
 from eos.authority_validation import (
-    EXPERIMENTAL_TENDER_ORGANIZATION,
-    EXPERIMENTAL_TENDER_SOURCE,
+    EXPERIMENTAL_TENDER_CAPTURE_SHA256,
     EXPERIMENTAL_TENDER_SOURCE_PROFILE,
     EXPERIMENTAL_TENDER_VERSION_STATE,
-    EXPERIMENTAL_TENDER_WORKSPACE,
+    experimental_tender_source_selected,
     validate_effectivity_window,
     validate_source_provenance,
 )
@@ -1817,15 +1816,15 @@ class LegalCorpusStore:
             prefix="legal source version",
         )
         experimental = source_provenance["source_type"] == EXPERIMENTAL_TENDER_SOURCE_PROFILE
+        provenance_scope = (source_provenance.get("organization_id"), source_provenance.get("workspace_id"))
         if experimental != allow_experimental_review or (
             experimental != (lifecycle_state == EXPERIMENTAL_TENDER_VERSION_STATE)
         ) or (
             experimental and (
-                source_id != EXPERIMENTAL_TENDER_SOURCE
+                not experimental_tender_source_selected(*provenance_scope, source_id)
+                or source_hash != EXPERIMENTAL_TENDER_CAPTURE_SHA256
                 or source_provenance.get("decision") != "SIMULATED_APPROVAL"
                 or source_provenance.get("reviewer_kind") != "delegated_ai"
-                or source_provenance.get("organization_id") != EXPERIMENTAL_TENDER_ORGANIZATION
-                or source_provenance.get("workspace_id") != EXPERIMENTAL_TENDER_WORKSPACE
             )
         ):
             raise PermissionError("experimental Tender provenance requires the scoped review owner")
@@ -1839,9 +1838,7 @@ class LegalCorpusStore:
                 ).fetchone()
                 if source is None:
                     raise KeyError(f"Unknown source_id: {source_id}")
-                if experimental and (source["organization_id"], source["workspace_id"]) != (
-                    EXPERIMENTAL_TENDER_ORGANIZATION, EXPERIMENTAL_TENDER_WORKSPACE,
-                ):
+                if experimental and (source["organization_id"], source["workspace_id"]) != provenance_scope:
                     raise PermissionError("experimental Tender source version scope mismatch")
                 conn.execute(
                     hosted.sql_query("""
@@ -2603,9 +2600,19 @@ class LegalCorpusStore:
         *,
         version_id: str,
         sections: list[LegalSectionAnchor],
+        preserve_existing: bool = False,
     ) -> list[dict[str, Any]]:
+        """Persist extracted sections or add anchor evidence to a reviewed edition."""
         self._require_nonempty({"version_id": version_id})
         persisted: list[dict[str, Any]] = []
+        conflict = "DO NOTHING" if preserve_existing else """
+            DO UPDATE SET section_type = excluded.section_type,
+                          ordinal = excluded.ordinal,
+                          title = excluded.title,
+                          text_hash = excluded.text_hash,
+                          local_hash = excluded.local_hash,
+                          anchor_json = excluded.anchor_json
+        """
         with self._connect() as conn:
             if conn.execute(
                 hosted.sql_query("SELECT 1 FROM legal_source_versions WHERE version_id = ?", 'SELECT 1 FROM legal_source_versions WHERE version_id = %s'),
@@ -2614,31 +2621,20 @@ class LegalCorpusStore:
                 raise KeyError(f"Unknown version_id: {version_id}")
             for section in sections:
                 section_id = f"legal_section_{uuid4().hex}"
+                incoming_anchor = {**section.anchor, "retained_text": section.text}
                 conn.execute(
-                    hosted.sql_query("""
+                    hosted.sql_query(f"""
                     INSERT INTO legal_source_sections (
                       section_id, version_id, stable_locator, parent_section_id,
                       section_type, ordinal, title, text_hash, local_hash, anchor_json, created_at
                     ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(version_id, stable_locator) DO UPDATE SET
-                      section_type = excluded.section_type,
-                      ordinal = excluded.ordinal,
-                      title = excluded.title,
-                      text_hash = excluded.text_hash,
-                      local_hash = excluded.local_hash,
-                      anchor_json = excluded.anchor_json
-                    """, """
+                    ON CONFLICT(version_id, stable_locator) {conflict}
+                    """, f"""
                     INSERT INTO legal_source_sections (
                       section_id, version_id, stable_locator, parent_section_id,
                       section_type, ordinal, title, text_hash, local_hash, anchor_json, created_at
                     ) VALUES (%s, %s, %s, NULL, %s, %s, %s, %s, %s, %s, %s)
-                    ON CONFLICT(version_id, stable_locator) DO UPDATE SET
-                      section_type = excluded.section_type,
-                      ordinal = excluded.ordinal,
-                      title = excluded.title,
-                      text_hash = excluded.text_hash,
-                      local_hash = excluded.local_hash,
-                      anchor_json = excluded.anchor_json
+                    ON CONFLICT(version_id, stable_locator) {conflict}
                     """),
                     (
                         section_id,
@@ -2649,7 +2645,7 @@ class LegalCorpusStore:
                         section.title,
                         section.text_hash,
                         section.local_hash,
-                        canonical_json({**section.anchor, "retained_text": section.text}),
+                        canonical_json(incoming_anchor),
                         now_iso(),
                     ),
                 )
@@ -2662,11 +2658,30 @@ class LegalCorpusStore:
                     SELECT *
                     FROM legal_source_sections
                     WHERE version_id = %s AND stable_locator = %s
-                    """),
+                    """ + (" FOR UPDATE" if preserve_existing else "")),
                     (version_id, section.stable_locator),
                 ).fetchone()
-                if row is not None:
-                    persisted.append(dict(row))
+                if row is None:
+                    continue
+                result = dict(row)
+                if preserve_existing:
+                    for field in ("section_type", "ordinal", "title", "text_hash", "local_hash"):
+                        if result[field] != getattr(section, field):
+                            raise ValueError("retained section identity conflict")
+                    retained = json.loads(result["anchor_json"])
+                    if any(key in retained and retained[key] != value for key, value in incoming_anchor.items()):
+                        raise ValueError("retained section anchor conflict")
+                    merged = {**retained, **incoming_anchor}
+                    if merged != retained:
+                        result["anchor_json"] = canonical_json(merged)
+                        conn.execute(
+                            hosted.sql_query(
+                                "UPDATE legal_source_sections SET anchor_json=? WHERE section_id=?",
+                                "UPDATE legal_source_sections SET anchor_json=%s WHERE section_id=%s",
+                            ),
+                            (result["anchor_json"], result["section_id"]),
+                        )
+                persisted.append(result)
         return persisted
 
     def compare_source_versions(
@@ -4729,9 +4744,10 @@ class LegalCorpusStore:
                 raise PermissionError("experimental Tender provenance cannot support ordinary certification")
             if experimental_review_hash and (
                 not experimental
-                or (organization_id, workspace_id, source_id) != (
-                    EXPERIMENTAL_TENDER_ORGANIZATION, EXPERIMENTAL_TENDER_WORKSPACE, EXPERIMENTAL_TENDER_SOURCE,
-                )
+                or not experimental_tender_source_selected(organization_id, workspace_id, source_id)
+                or (source["organization_id"], source["workspace_id"]) != (organization_id, workspace_id)
+                or (provenance.get("organization_id"), provenance.get("workspace_id")) != (organization_id, workspace_id)
+                or version["content_hash"] != EXPERIMENTAL_TENDER_CAPTURE_SHA256
                 or version["lifecycle_state"] != EXPERIMENTAL_TENDER_VERSION_STATE
                 or provenance.get("decision") != "SIMULATED_APPROVAL"
                 or provenance.get("review_hash") != experimental_review_hash

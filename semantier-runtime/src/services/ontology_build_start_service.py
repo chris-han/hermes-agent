@@ -11,7 +11,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from contracts.canonical_source_ir import CanonicalSourceDocument
 from contracts.evidence_location import SourceIdentity
-from semantier.knowledge_feature_packs.evidence_selector_builder import evidence_ref_for_block
+from semantier.knowledge_feature_packs.evidence_selector_builder import (
+    evidence_ref_for_block, evidence_ref_identity,
+)
 from contracts.ontology_artifact_integrity import (
     create_exploratory_snapshot_integrity,
 )
@@ -71,14 +73,25 @@ def _compile_source(
     blocks = sorted(canonical.blocks, key=lambda block: (block.ordinal, block.block_id))
     if not blocks or any(block.block_id not in mapped for block in blocks):
         raise ValueError("Canonical blocks require source-map evidence")
-    evidence = {block.block_id: evidence_ref_for_block(
+    block_refs = {block.block_id: evidence_ref_for_block(
         canonical, block, source_identity=source_identity, created_at=compiled_at,
-    ).evidence_ref for block in blocks}
+    ) for block in blocks}
+    evidence = {block_id: ref.evidence_ref for block_id, ref in block_refs.items()}
     # Reviewed briefs retain their frozen block locators. Only the new snapshot
     # translates those locators against its exact governed source pins.
     aliases = {f"evidence:canonical-block:{block_id.removeprefix('sha256:')}": ref
                for block_id, ref in evidence.items()}
     aliases.update({ref: ref for ref in evidence.values()})
+    # A law-provision witness uses its own role on the same governed block selector.
+    # Resolve that identity to the canonical evidence used by the snapshot.
+    aliases.update({
+        evidence_ref_identity(
+            organization_id=ref.organization_id, workspace_id=ref.workspace_id,
+            source_identity_ref=ref.source_identity_ref, selector_hash=ref.selector_hash,
+            evidence_role="law_provision:provision_text",
+        ): ref.evidence_ref
+        for ref in block_refs.values()
+    })
     nodes = [ExploratoryGraphNodeV1(
         node_id=f"source-block:{block.block_id}", node_kind="canonical_source_block",
         label=str(block.content) if block.content else block.block_type,

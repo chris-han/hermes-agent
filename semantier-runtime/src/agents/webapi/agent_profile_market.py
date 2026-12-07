@@ -8,6 +8,8 @@ import tarfile
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
+import yaml
+
 from fastapi import HTTPException
 
 from agents.webapi.deps import ensure_repo_hermes_agent_on_path
@@ -164,6 +166,11 @@ def _profile_instructions(home: Path, name: str) -> str:
     return "\n\n".join(texts)
 
 
+def installed_profile_instructions(home: Path, name: str) -> str:
+    """Read the selected profile's exact installed SOUL and Skill bytes."""
+    return _profile_instructions(home, name)
+
+
 def published_profile_instructions(name: str) -> str:
     """Read only the published prompt assets inside the worker's pinned image."""
     if name != "knowledge-formation":
@@ -179,3 +186,66 @@ def published_profile_instructions(name: str) -> str:
             with archive.extractfile(member) as handle:
                 texts.append(handle.read().decode("utf-8"))
     return "\n\n".join(texts)
+
+
+def effective_hosted_profile_binding(home: Path, name: str) -> dict:
+    """Read back the exact installed specialist assets and usable native tools."""
+    if name == "default":
+        config_path = home.resolve() / "config.yaml"
+        if config_path.resolve() != config_path or not config_path.is_file():
+            raise ValueError("Default Agent Profile binding is unavailable")
+        payload = config_path.read_bytes()
+        if not payload or len(payload) > 1_048_576:
+            raise ValueError("Default Agent Profile binding is invalid")
+        return {
+            "profile": "default",
+            "distribution_version": None,
+            "revision": "sha256:" + sha256(payload).hexdigest(),
+            "soul_sha256": None,
+            "skill_sha256": None,
+            "skills": [],
+            "tools": [],
+        }
+    if name != "knowledge-formation":
+        raise PermissionError("Unsupported hosted Agent Profile")
+    profile = home.resolve() / "profiles" / name
+    paths = {
+        "profile": profile / "profile.yaml",
+        "distribution": profile / "distribution.yaml",
+        "soul": profile / "SOUL.md",
+        "skill": profile / "skills" / name / "SKILL.md",
+    }
+    payloads = {}
+    for key, path in paths.items():
+        if path.resolve() != path or not path.is_file():
+            raise ValueError("Installed Agent Profile binding is incomplete")
+        payload = path.read_bytes()
+        if not payload or len(payload) > 65_536:
+            raise ValueError("Installed Agent Profile binding is invalid")
+        payloads[key] = payload
+    try:
+        distribution = yaml.safe_load(payloads["distribution"]) or {}
+        config = yaml.safe_load((home / "config.yaml").read_bytes()) or {}
+    except (OSError, yaml.YAMLError, TypeError):
+        raise ValueError("Installed Agent Profile binding is unavailable") from None
+    enabled = set(((config.get("plugins") or {}).get("enabled") or []))
+    disabled = set(((config.get("plugins") or {}).get("disabled") or []))
+    toolsets = set(((config.get("platform_toolsets") or {}).get("api_server") or []))
+    tools = []
+    if "knowledge_formation" in enabled - disabled and "knowledge_formation" in toolsets:
+        tools = [
+            "form_knowledge_candidate",
+            "persist_formed_knowledge_candidate",
+            "read_knowledge_candidate",
+        ]
+    hashes = {key: sha256(value).hexdigest() for key, value in payloads.items()}
+    revision = sha256(json.dumps(hashes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return {
+        "profile": name,
+        "distribution_version": distribution.get("version"),
+        "revision": "sha256:" + revision,
+        "soul_sha256": "sha256:" + hashes["soul"],
+        "skill_sha256": "sha256:" + hashes["skill"],
+        "skills": [name],
+        "tools": tools,
+    }

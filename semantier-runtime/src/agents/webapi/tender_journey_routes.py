@@ -838,7 +838,8 @@ async def produce_tender_journey_normative_schema(
                 graph_intent_inference_enabled=False)
             fields = {name: getattr(body, name) for name in type(body).model_fields if name != "surface"}
             head = await service.produce_normative_schema(ctx=ctx, journey_id=journey_id, **fields,
-                surface="WORKBENCH", capability=capability, producer=build_normative_schema_producer(request_context=ctx),
+                surface="WORKBENCH", capability=capability,
+                producer=build_normative_schema_producer(request_context=ctx, web_request=request),
                 build_store=owners.build_store, authority_resolver=owners.authority_resolver)
             return service.project(head)
         except RuntimeContextError as exc:
@@ -884,7 +885,7 @@ async def produce_tender_journey_normative_semantics(
                         knowledge_store=owners.source_registry, extraction_store=extraction))
             fields = {name: getattr(body, name) for name in type(body).model_fields if name != "surface"}
             head = await service.produce_normative_semantics(ctx=ctx, journey_id=journey_id, **fields,
-                surface="WORKBENCH", producer=build_normative_semantic_producer(request_context=ctx),
+                surface="WORKBENCH", producer=build_normative_semantic_producer(request_context=ctx, web_request=request),
                 build_store=owners.build_store, authority_resolver=owners.authority_resolver,source_registry=owners.source_registry,
                 preparation_service=preparation)
             return service.project(head)
@@ -916,7 +917,7 @@ async def propose_tender_journey_validation_cases(
             stack.callback(owners.build_store.close)
             fields = {name: getattr(body, name) for name in type(body).model_fields if name != "surface"}
             head = await service.propose_validation_cases(ctx=ctx, journey_id=journey_id, **fields,
-                surface="WORKBENCH", producer=build_source_validation_case_producer(request_context=ctx),
+                surface="WORKBENCH", producer=build_source_validation_case_producer(request_context=ctx, web_request=request),
                 build_store=owners.build_store, authority_resolver=owners.authority_resolver)
             return service.project(head)
         except RuntimeContextError as exc:

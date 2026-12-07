@@ -61,3 +61,69 @@ def adapt_source_bytes(data:bytes,*,source_identity_ref:str,media_type:str,adapt
  return CanonicalSourceDocument(source_identity_ref=source_identity_ref,blocks=blocks,source_map=SourceMap(mappings=maps),assets=assets,parser_trace=ParserTrace(provider=provider,upstream_revision=None,upstream_package_version=version,semantier_patch_series_version=None,adapter_version=adapter_version,canonical_ir_version="canonical_source_ir.v1",warnings=[]))
 def adapt_docx_bytes(data:bytes,*,source_identity_ref:str,media_type:str=DOCX,adapter_version:str="semantier.canonical_source_ir.native.docx.v2",**_:Any):return adapt_source_bytes(data,source_identity_ref=source_identity_ref,media_type=media_type,adapter_version=adapter_version)
 def adapt_pdf_bytes(data:bytes,*,source_identity_ref:str,media_type:str=PDF,adapter_version:str="semantier.canonical_source_ir.native.pdf.v2"):return adapt_source_bytes(data,source_identity_ref=source_identity_ref,media_type=media_type,adapter_version=adapter_version)
+
+
+def adapt_text_bytes(
+    data: bytes,
+    *,
+    source_identity_ref: str,
+    media_type: str = "text/plain",
+    adapter_version: str = "semantier.canonical_source_ir.native.utf8.v1",
+) -> CanonicalSourceDocument:
+    if media_type != "text/plain":
+        raise ValueError("UNSUPPORTED_SOURCE_MEDIA_TYPE")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("SOURCE_TEXT_INVALID_UTF8") from exc
+    if not text:
+        raise ValueError("SOURCE_TEXT_UNAVAILABLE")
+    digest = _sha(data)
+    locator = SourceLocator(
+        source_identity_ref=source_identity_ref,
+        source_hash=digest,
+        media_type=media_type,
+        native_provider="utf8",
+        format="text",
+        native_id="utf8:document",
+        ordinal_path=["document"],
+        paragraph_id="document",
+        native_metadata={
+            "encoding": "utf-8",
+            "byteLength": len(data),
+            "textSha256": hashlib.sha256(data).hexdigest(),
+        },
+    )
+    block_id = source_block_identity(digest, locator, "paragraph")
+    block = SourceBlock(
+        block_id=block_id,
+        block_type="paragraph",
+        content=text,
+        ordinal=0,
+        content_hash=content_hash(text),
+    )
+    return CanonicalSourceDocument(
+        source_identity_ref=source_identity_ref,
+        blocks=[block],
+        source_map=SourceMap(
+            mappings=[
+                SourceMapping(
+                    source_locators=[locator],
+                    block_ids=[block_id],
+                    transformation=Transformation(
+                        kind="one_to_one", transform_ref="utf8:document"
+                    ),
+                )
+            ]
+        ),
+        assets=[],
+        parser_trace=ParserTrace(
+            provider="utf8",
+            upstream_revision=None,
+            upstream_package_version=None,
+            semantier_patch_series_version=None,
+            adapter_version=adapter_version,
+            canonical_ir_version="canonical_source_ir.v1",
+            warnings=[],
+        ),
+    )

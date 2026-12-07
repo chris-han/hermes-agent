@@ -117,7 +117,10 @@ def proxy_client(config, *, store=None, billing=None, env=None):
 def stores(config):
     from agents.model_gateway.store import GatewayStore
     from billing.store import BillingStore
-    return GatewayStore(config.dsn),BillingStore(config.dsn,schema=config.billing_schema)
+    from storage.async_postgres_pool import AsyncPostgresPool
+    pool = AsyncPostgresPool(config.dsn)
+    return (GatewayStore(config.dsn, pool=pool),
+            BillingStore(config.dsn, schema=config.billing_schema, pool=pool))
 
 
 def credential_keyring(value,*,key_id=None):
@@ -279,6 +282,9 @@ async def stop_gateway(app):
         if tasks: await asyncio.gather(*tasks,return_exceptions=True)
         if service.proxy:
             await service.proxy.close()
+        pool = getattr(getattr(service, "store", None), "pool", None)
+        if pool is not None:
+            await pool.close()
         app.state.model_gateway=None
 
 
@@ -321,6 +327,12 @@ async def _protected_structured_chat(ctx, request, body, idempotency_key, correl
     return Response(content=upstream.content, status_code=upstream.status_code, headers=receipt)
 
 
+def protected_structured_inference_enabled():
+    return (bool(os.environ.get('SEMANTIER_WORKSPACE_INFERENCE_URL'))
+            and os.environ.get('SEMANTIER_MODEL_GATEWAY_ENABLED', '').lower()
+            not in {'1', 'true', 'yes', 'on'})
+
+
 async def structured_chat(ctx, body, idempotency_key, correlation=None, *, account_id=None,
                           expected_profile_revision=None, request=None):
     """Use the existing gateway owner for a bounded structured producer call."""
@@ -332,8 +344,7 @@ async def structured_chat(ctx, body, idempotency_key, correlation=None, *, accou
     if not any(correlation.get(field) for field in ('root_run_id', 'task_id', 'run_id', 'parent_run_id', 'session_id')):
         root = 'structured-' + sha256((ctx.user_id + ':' + ctx.workspace_id + ':' + idempotency_key).encode()).hexdigest()
         correlation.update(task_id=root, root_run_id=root, run_id=root)
-    if (request is not None and os.environ.get('SEMANTIER_WORKSPACE_INFERENCE_URL')
-            and os.environ.get('SEMANTIER_MODEL_GATEWAY_ENABLED', '').lower() not in {'1', 'true', 'yes', 'on'}):
+    if request is not None and protected_structured_inference_enabled():
         return await _protected_structured_chat(ctx, request, body, idempotency_key, correlation,
                                                 account_id, expected_profile_revision)
     owner = SimpleNamespace(state=SimpleNamespace(model_gateway=None))

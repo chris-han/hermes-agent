@@ -37,7 +37,10 @@ async def lifespan(app: FastAPI):
     # policy would run Hermes provider/plugin discovery inside the trusted process.
     service = await start_gateway(
         app, start_worker=False, protect_hermes_child_env=False, offer_admin_verifier_only=True,
-        start_personal_virtual_enrollment=os.environ.get("SEMANTIER_ENVIRONMENT") == "development",
+        # The protected platform enrollment owner materializes catalog-only
+        # entitlements for canonical personal scopes in every Cloud stage.
+        # AccountSync/Billing still gates every paid invocation independently.
+        start_personal_virtual_enrollment=True,
     )
     try:
         if service is None:

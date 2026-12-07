@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import time
+from types import SimpleNamespace
 
 
 def scheduled_continuation_readback(context, work):
@@ -42,22 +43,48 @@ def start_protected_scheduler(app):
     """Attach the existing one-shot domain owner to the isolated combined Runtime."""
     if os.environ.get("SEMANTIER_DEV_PERSISTENT_WORK") != "1":
         return None
-    from agents.corework_execution import scheduler_storage
-    from agents.job_store import pin_protected_execution_store
+    from agents.corework_execution import persistent_work_storage, scheduler_storage
+    from agents.gateway_identity import resolve_workspace_paths
+    from agents.job_store import pin_protected_execution_store, protected_execution_path
     from services.core_one_shot_timer_service import bounded_poll
     from services.core_scheduled_work_service import CoreScheduledWorkService
+    from storage.hosted_postgres import mapped_store
 
     pin_protected_execution_store()
     service = CoreScheduledWorkService(None)
 
     def scan():
-        service.recover()
         with scheduler_storage():
+            service.recover()
             service.driver.scan()
-        service.dispatch_pending()
+            service.dispatch_pending()
         app.state.persistent_work_last_scan = time.monotonic()
 
-    return asyncio.create_task(bounded_poll(scan, interval=1), name="isolated-persistent-work")
+    workspace = os.environ.get("SEMANTIER_DEV_PERSISTENT_WORK_WORKSPACE")
+    if not workspace:
+        return asyncio.create_task(bounded_poll(scan, interval=1), name="isolated-persistent-work")
+    root, _ = resolve_workspace_paths(workspace)
+    binding = mapped_store("execution", root / "state.db")
+    owner = binding["corework_scheduler"]["owner"]
+    root_binding = mapped_store("execution", protected_execution_path())
+    if owner["workspace_id"] != workspace or binding["schema"] == root_binding["schema"]:
+        raise PermissionError("distinct persistent Workspace scheduler required")
+    context = SimpleNamespace(**owner)
+
+    def scan_workspace():
+        with persistent_work_storage(context):
+            scoped_service = CoreScheduledWorkService(None)
+            scoped_service.recover()
+            scoped_service.driver.scan()
+            scoped_service.dispatch_pending()
+        app.state.persistent_work_workspace_last_scan = time.monotonic()
+
+    async def poll_schedulers():
+        async with asyncio.TaskGroup() as group:
+            group.create_task(bounded_poll(scan, interval=1), name="isolated-persistent-work")
+            group.create_task(bounded_poll(scan_workspace, interval=1), name="workspace-persistent-work")
+
+    return asyncio.create_task(poll_schedulers(), name="protected-persistent-work")
 
 
 def execution_state(app, context, desired):
@@ -65,22 +92,28 @@ def execution_state(app, context, desired):
         return "unavailable"
     if not desired["enabled"]:
         return "disabled"
-    latest = getattr(app.state, "persistent_work_last_scan", None)
+    from agents.corework_execution import persistent_work_storage, persistent_work_workspace
+
+    scan = "persistent_work_workspace_last_scan" if persistent_work_workspace(context) else "persistent_work_last_scan"
+    latest = getattr(app.state, scan, None)
     if latest is None or time.monotonic() - latest > 5:
         return "unavailable"
-    from agents.corework_execution import scheduler_storage
     from agents.sessiondb_dev_selector import _selected_workspace_credential
     from agents.wingman_reminder_projection import _require_protected_runtime
 
     try:
+        from apps.agent_execution import require_ready
+
+        require_ready()
         _require_protected_runtime()
-        with scheduler_storage(context), _selected_workspace_credential(context, wingman_profile=True):
+        with persistent_work_storage(context), _selected_workspace_credential(context, wingman_profile=True):
             return "ready"
-    except PermissionError:
+    except (OSError, PermissionError):
         return "unavailable"
 
 
 def list_followups(context):
+    from agents.corework_execution import persistent_work_storage
     from agents.gateway_identity import read_wingman_desired_state
     from agents.task_api import validate_task_context
     from agents.wingman_reminder_projection import _require_protected_runtime
@@ -90,12 +123,14 @@ def list_followups(context):
     context = validate_task_context(context, hosted=True)
     if not read_wingman_desired_state(context)["enabled"]:
         raise PermissionError("Wingman follow-up is disabled")
+    with persistent_work_storage(context):
+        items = CoreScheduledWorkService(None).list(context)["items"]
     return {"items": [
         {"id": work["id"], "title": work["title"],
          "scheduled_at": work["schedule"]["scheduled_at"],
          "phase": work["schedule"]["phase"],
          "receipt": work["schedule"].get("winman_receipt"),
          "conversation": work["schedule"]["winman_reminder"]["session_key"]}
-        for work in CoreScheduledWorkService(None).list(context)["items"]
+        for work in items
         if work.get("schedule", {}).get("winman_reminder")
     ]}

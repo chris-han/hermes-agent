@@ -1,30 +1,33 @@
 """Start the canonical agent-execution mode from the shared Runtime image."""
 
-import asyncio
 import os
-import re
 import socket
 import struct
 import sys
-from pathlib import Path
 
 
 WORKER_PROFILE = "semantier-winman-worker-v1 (enforce)"
+WORKER_UID = 24005
+SOCKET_ENV = "SEMANTIER_WINMAN_WORKER_SOCKET"
 
 
 def require_ready():
     """Require a live listener owned by the agent-execution process."""
-    from agents.wingman_inference_service import SOCKET_ENV, WORKER_UID
-
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
         peer.settimeout(2)
         peer.connect(os.environ[SOCKET_ENV])
         pid, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-    if (pid, uid) != (1, WORKER_UID):
+    # Linux reports pid 0 when the peer lives outside the caller's PID
+    # namespace. The worker is PID 1 when readiness runs in its own container.
+    if pid not in (0, 1) or uid != WORKER_UID:
         raise PermissionError("Agent execution readiness peer mismatch")
 
 
 def main():
+    import asyncio
+    import re
+    from pathlib import Path
+
     if Path("/proc/self/attr/current").read_text().strip() != WORKER_PROFILE:
         raise PermissionError("Agent execution requires enforcing AppArmor")
     status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines())
@@ -32,7 +35,14 @@ def main():
             or any(int(status[name], 16) for name in ("CapEff", "CapPrm", "CapBnd", "CapAmb"))):
         raise PermissionError("Agent execution requires seccomp and no process capabilities")
 
-    from agents.wingman_inference_service import SOCKET_ENV, WORKER_UID, serve
+    from agents.wingman_inference_service import (
+        SOCKET_ENV as SERVICE_SOCKET_ENV,
+        WORKER_UID as SERVICE_WORKER_UID,
+        serve,
+    )
+
+    if (SERVICE_SOCKET_ENV, SERVICE_WORKER_UID) != (SOCKET_ENV, WORKER_UID):
+        raise RuntimeError("Agent execution socket contract differs from worker implementation")
 
     if os.getresuid() != (WORKER_UID,) * 3 or os.getresgid() != (WORKER_UID,) * 3:
         raise PermissionError("Agent execution requires its independent Unix identity")

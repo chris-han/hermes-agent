@@ -180,15 +180,30 @@ async def review_graph_intent(
         "operatingMode",
         "selectedQuestionIds",
     }
-    allowed = base | {"relationEdit"}
+    allowed = base | {"relationEdit", "openQuestion"}
     if not base.issubset(body) or set(body) - allowed:
         raise HTTPException(status_code=400, detail="GraphIntent review requires exact refs and typed operation fields")
     state = body.get("state")
     relation_edit = body.get("relationEdit")
-    if (state == "edited") != isinstance(relation_edit, dict):
+    if "openQuestion" in body:
+        if (
+            state != "edited"
+            or body["operatingMode"] != "assisted"
+            or body["channel"] != "direct"
+            or body["selectedQuestionIds"] != []
+            or "relationEdit" in body
+        ):
+            raise HTTPException(status_code=400, detail="openQuestion requires a direct assisted edit by itself")
+    elif (state == "edited") != isinstance(relation_edit, dict):
         raise HTTPException(status_code=400, detail="edited GraphIntent review requires typed relationEdit")
     try:
-        return _schema_capability(ctx, request).review_graph_intent(
+        capability = _schema_capability(ctx, request)
+        if "openQuestion" in body:
+            return capability.open_graph_intent_question(
+                graph_intent_ref, graph_intent_hash=body["graphIntentHash"],
+                open_question=body["openQuestion"],
+            )
+        return capability.review_graph_intent(
             graph_intent_ref,
             graph_intent_hash=body.get("graphIntentHash"),
             channel=body.get("channel"),

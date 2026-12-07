@@ -43,16 +43,12 @@ def system_agent_profiles(request: Request):
 
 @router.get("/system/skills/agent-profiles/selection")
 def system_agent_profile_selection(request: Request):
-    if os.environ.get("SEMANTIER_HOSTED_CORE_EXECUTION") != "1":
-        raise HTTPException(404, "Hosted Agent Profile selection is unavailable")
     ctx = require_authenticated_context(request)
     return hosted_market_profile_selection(ctx.hermes_home)
 
 
 @router.post("/system/skills/agent-profiles/selection")
 def system_activate_agent_profile(request: Request, body: dict):
-    if os.environ.get("SEMANTIER_HOSTED_CORE_EXECUTION") != "1":
-        raise HTTPException(404, "Hosted Agent Profile selection is unavailable")
     ctx = require_authenticated_context(request)
     csrf(request)
     if set(body) != {"name"}:

@@ -210,6 +210,8 @@ ROUTE_POLICY_MAP: dict[tuple[str, str], RoutePolicy] = {
     ('POST', '/api/billing/charges'): RoutePolicy.AUTHENTICATED,
 
     ("GET", "/api/tender-review/context"): RoutePolicy.AUTHENTICATED,
+    ("GET", "/api/tender-review/published-packs/{release_ref}/download"): RoutePolicy.AUTHENTICATED,
+    ("POST", "/api/tender-review/published-packs/import"): RoutePolicy.AUTHENTICATED,
     ("GET", "/api/tender-review/dev-models"): RoutePolicy.AUTHENTICATED,
     ("GET", "/api/tender-review/dev-policy-candidates"): RoutePolicy.AUTHENTICATED,
     ("POST", "/api/tender-review/dev-policy-compilations"): RoutePolicy.AUTHENTICATED,
@@ -995,6 +997,8 @@ ROUTE_AUTHZ_CLASS_MAP: dict[tuple[str, str], RouteAuthorizationClass] = {
     ('POST', '/api/billing/charges'): RouteAuthorizationClass.TENANT_MEMBER,
 
     ("GET", "/api/tender-review/context"): RouteAuthorizationClass.SELF_ONLY,
+    ("GET", "/api/tender-review/published-packs/{release_ref}/download"): RouteAuthorizationClass.SELF_ONLY,
+    ("POST", "/api/tender-review/published-packs/import"): RouteAuthorizationClass.SELF_ONLY,
     ("GET", "/api/tender-review/dev-models"): RouteAuthorizationClass.SELF_ONLY,
     ("GET", "/api/tender-review/dev-policy-candidates"): RouteAuthorizationClass.SELF_ONLY,
     ("POST", "/api/tender-review/dev-policy-compilations"): RouteAuthorizationClass.SELF_ONLY,

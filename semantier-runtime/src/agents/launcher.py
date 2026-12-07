@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -38,6 +39,7 @@ _GOVERNED_GRAPH_PLUGIN_NAME = "governed_graph"
 _TENDER_RUNTIME_EXPERT_PLUGIN_NAME = "tender_contextgraph_runtime"
 _CORPUS_GRAPH_SCHEMA_INDUCTION_PLUGIN_NAME = "corpus_graph_schema_induction"
 _TENDER_JOURNEY_PLUGIN_NAME = "tender_journey"
+_KNOWLEDGE_FORMATION_PLUGIN_NAME = "knowledge_formation"
 _RUNTIME_PLUGIN_NAMES: tuple[str, ...] = (
     _ANALYTICS_PLUGIN_NAME,
     _DATA_ENGINEERING_PLUGIN_NAME,
@@ -53,6 +55,7 @@ _RUNTIME_PLUGIN_NAMES: tuple[str, ...] = (
     _GOVERNED_GRAPH_PLUGIN_NAME,
     _CORPUS_GRAPH_SCHEMA_INDUCTION_PLUGIN_NAME,
     _TENDER_JOURNEY_PLUGIN_NAME,
+    _KNOWLEDGE_FORMATION_PLUGIN_NAME,
 )
 _OPTIONAL_RUNTIME_PLUGIN_NAMES: tuple[str, ...] = (
     "sensevoice_stt",
@@ -152,10 +155,12 @@ def _packaged_hermes_root() -> Path | None:
 
 
 def _repo_runtime_root() -> Path:
+    configured = os.environ.get("SEMANTIER_LOCAL_STATE_DIR")
+    if configured:
+        return Path(configured).expanduser().resolve()
     if _packaged_hermes_root() is not None:
         from hermes_constants import get_default_hermes_root
-        return Path(os.environ.get("SEMANTIER_LOCAL_STATE_DIR") or
-                    get_default_hermes_root() / ".semantier-home").resolve()
+        return (get_default_hermes_root() / ".semantier-home").resolve()
     return Path(__file__).resolve().parents[2] / ".semantier-home"
 
 
@@ -1003,6 +1008,7 @@ def bootstrap_workspace_runtime_home(
     shared_skills_external_dir: Path | None = None,
     shared_plugins_external_dir: Path | None = None,
     workspace_id: str | None = None,
+    manage_workspace_plugins: bool = True,
 ) -> None:
     """Bootstrap a workspace-local Hermes home with shared Semantier surfaces.
 
@@ -1020,7 +1026,8 @@ def bootstrap_workspace_runtime_home(
         runtime_config = _read_runtime_config(runtime_root)
         db_config = _load_db_workspace_config(workspace_id)
         if db_config:
-            _restore_workspace_configured_plugins(runtime_root, db_config)
+            if manage_workspace_plugins:
+                _restore_workspace_configured_plugins(runtime_root, db_config)
             runtime_config = _merge_configs(
                 dict(db_config),
                 runtime_config,
@@ -1030,7 +1037,8 @@ def bootstrap_workspace_runtime_home(
         _ensure_workshop_teaching_materials(runtime_root)
         _ensure_repo_local_soul(runtime_root)
         _ensure_repo_local_governance(runtime_root)
-        _sync_managed_workspace_plugin_links(runtime_root, shared_plugins_external_dir)
+        if manage_workspace_plugins:
+            _sync_managed_workspace_plugin_links(runtime_root, shared_plugins_external_dir)
         _remove_materialized_optional_plugin_skills(runtime_root)
         _remove_managed_workspace_skill_copies(runtime_root)
         for child in ("skills", "memories", "profiles", "cron", "logs", "home", "sessions"):
@@ -1179,6 +1187,7 @@ def _ensure_repo_local_runtime_config(
         _VC_GITHUB_OPPORTUNITY_RADAR_PLUGIN_NAME,
         _CORPUS_GRAPH_SCHEMA_INDUCTION_PLUGIN_NAME,
         _TENDER_JOURNEY_PLUGIN_NAME,
+        _KNOWLEDGE_FORMATION_PLUGIN_NAME,
     ):
         if (
             optional_tool_plugin in _OPTIONAL_RUNTIME_PLUGIN_NAMES
@@ -1633,13 +1642,43 @@ def run_webapi_cli(argv: Sequence[str] | None = None, *, program_name: str = "se
     return run_runtime_cli(argv, program_name=program_name)
 
 
+def _is_linked_source_worktree(checkout: Path) -> bool:
+    """Detect Git linked worktrees, not primary checkouts or release images."""
+    marker = checkout / ".git"
+    if not marker.is_file():
+        return False
+    prefix, _, location = marker.read_text(encoding="utf-8").strip().partition(": ")
+    return prefix == "gitdir" and (checkout / location / "commondir").is_file()
+
+
+def _resolve_local_runtime_port(
+    checkout: Path, port: int | None, replace: bool, host: str, configured_port: str
+) -> int:
+    linked = _is_linked_source_worktree(checkout)
+    if linked and replace:
+        raise ValueError("linked worktrees must not use --replace; stop only your own process")
+    selected = port if port is not None else (0 if linked else int(configured_port))
+    if linked and selected == 8899:
+        raise ValueError("port 8899 is reserved for the main Runtime and release")
+    if not 0 <= selected <= 65535:
+        raise ValueError("Runtime port must be between 0 and 65535")
+    if selected == 0:
+        # Probe an OS-assigned available port. A concurrent bind race fails at
+        # Uvicorn startup, never by terminating the competing listener.
+        family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        with socket.socket(family, socket.SOCK_STREAM) as listener:
+            listener.bind((host, 0))
+            selected = listener.getsockname()[1]
+    return selected
+
+
 def run_runtime_cli(argv: Sequence[str] | None = None, *, program_name: str = "semantier") -> int:
     from agents.cloud_mode import require_managed_runtime
     require_managed_runtime()
     _assert_runtime_checkout_coherence()
     parser = argparse.ArgumentParser(prog=program_name)
     parser.add_argument("--host", default=os.getenv("SEMANTIER_RUNTIME_HOST", "0.0.0.0"))
-    parser.add_argument("--port", type=int, default=int(os.getenv("SEMANTIER_RUNTIME_PORT", "8899")))
+    parser.add_argument("--port", type=int, default=None, help="0 = automatic; linked worktrees default to automatic, main defaults to 8899")
     parser.add_argument("--reload", action="store_true")
     parser.add_argument("--replace", action="store_true")
     parser.add_argument(
@@ -1649,6 +1688,17 @@ def run_runtime_cli(argv: Sequence[str] | None = None, *, program_name: str = "s
         help="eos.db validation depth (default: auto)",
     )
     args = parser.parse_args(list(argv) if argv is not None else sys.argv[1:])
+    checkout = Path(__file__).resolve().parents[2]
+    try:
+        args.port = _resolve_local_runtime_port(
+            checkout, args.port, args.replace, args.host,
+            os.getenv("SEMANTIER_RUNTIME_PORT", "8899"),
+        )
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+    if _is_linked_source_worktree(checkout):
+        os.environ["SEMANTIER_RUNTIME_PORT"] = str(args.port)
+        print(f"Worktree Runtime endpoint: http://127.0.0.1:{args.port}", flush=True)
 
     runtime_root = _repo_runtime_root()
     runtime_root.mkdir(parents=True, exist_ok=True)
@@ -1734,6 +1784,11 @@ def run_hermes_cli(argv: Sequence[str] | None = None, *, program_name: str = "se
 
     _assert_runtime_checkout_coherence()
     _ensure_repo_local_runtime()
+
+    if raw_args and raw_args[0] == "knowledge":
+        from agents.runtime_harness_cli import run as run_knowledge_cli
+
+        return run_knowledge_cli(raw_args[1:], program_name=f"{program_name} knowledge")
 
     # Semantier-native bootstrap orchestration commands.
     if raw_args and raw_args[0] == "bootstrap":

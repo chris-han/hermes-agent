@@ -559,6 +559,26 @@ class EmbeddedHermesGatewayService:
                     release_profile_home(runtime.runner, scope.profile_home)
                 raise
 
+    async def release_hosted_wingman_authority(self, profile_home: Path) -> None:
+        """Yield a retained ambient profile to hosted-core's request-owned turn."""
+        from hermes_state_backend import postgres_enabled
+
+        if not postgres_enabled():
+            return
+        from gateway.run_runtime import release_profile_home, unserve_profile_runtime
+        from gateway.runtime_ownership import process_ownership
+
+        profile_home = await asyncio.to_thread(Path(profile_home).resolve)
+        async with self._lock:
+            runtime = self._shared_runtime
+            if runtime is None or not process_ownership.owns(profile_home):
+                return
+            if runtime.runner.session_authorities.for_home(profile_home) is None:
+                raise RuntimeError("owned Wingman profile has no ambient authority")
+            if not await unserve_profile_runtime(runtime.runner, profile_home):
+                raise RuntimeError("ambient Wingman authority still has live work")
+            release_profile_home(runtime.runner, profile_home)
+
     def _status_from_runtimes(self) -> EmbeddedGatewayStatus:
         enabled_platforms: set[str] = set()
         running = False
@@ -820,7 +840,10 @@ class EmbeddedHermesGatewayService:
             # This embedded host serves tenant Profiles. Explicit config skips
             # Hermes' standalone default-mode resolver, so select its native
             # multiplex isolation before constructing the runner.
-            config.multiplex_profiles = True
+            # Hosted-core Wingman turns borrow their profile writer and build a
+            # request-owned authority. The platform host must not hot-serve
+            # those same profiles and hold their gateway.lock indefinitely.
+            config.multiplex_profiles = False
             with _contextual_platform_hermes_home(shared_home):
                 runner = GatewayRunner(config)
         else:

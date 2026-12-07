@@ -92,7 +92,7 @@ def price_qualified(price: PriceVersion, blueprint: dict, now: datetime, *, curr
     )
 
 
-async def _platform_account(c, sync_store, claim):
+async def _platform_account(c, sync_store, claim, *, catalog_only_personal=False):
     """Recheck current canonical account and a real permitted member; never infer an owner."""
     from psycopg import sql
     from agents.model_gateway.account_sync_store import _member
@@ -105,8 +105,13 @@ async def _platform_account(c, sync_store, claim):
           AND s.billing_schema=%s AND s.funding=a.funding FOR UPDATE OF a
     """).format(sql.Identifier(sync_store.billing_schema)),
         (org, aid, currency, sync_store.billing_schema))).fetchone()
-    if (not row or row['blocked'] or row['funding'] not in {'CUSTOMER_CLOUD', 'SEMANTIER_CREDITS'}
-            or row['budget_limit'] <= row['budget_spent'] + row['held']):
+    if not row or row['blocked'] or row['funding'] not in {'CUSTOMER_CLOUD', 'SEMANTIER_CREDITS'}:
+        return None
+    if catalog_only_personal:
+        if (not org.startswith('personal-') or currency != 'CNY'
+                or row['funding'] != 'SEMANTIER_CREDITS'):
+            return None
+    elif row['budget_limit'] <= row['budget_spent'] + row['held']:
         return None
     can_lock_identity = await (await c.execute(
         "SELECT has_any_column_privilege(current_user,'semantier_identity.users','UPDATE') AS allowed"
@@ -140,7 +145,7 @@ async def _platform_account(c, sync_store, claim):
                                  and user.get('workspace_id') == claim['workspace_id'])
     ) for user in users):
         return None
-    if row['funding'] == 'SEMANTIER_CREDITS':
+    if row['funding'] == 'SEMANTIER_CREDITS' and not catalog_only_personal:
         if row['wallet'] <= row['held']:
             return None
         credit = await (await c.execute(sql.SQL("""
@@ -151,11 +156,14 @@ async def _platform_account(c, sync_store, claim):
         """).format(sql.Identifier(sync_store.billing_schema)), (org, aid, currency))).fetchone()
         if not credit:
             return None
+    # Only the protected personal-catalog path may enroll an unfunded account.
+    # AccountSync/Billing continues to gate every paid invocation.
     return row
 
 
 async def maybe_activate_funded_default(sync_store, proxy, claim, *, env=None, model_id=None, blueprints=None,
-                                        outcome=None, wingman_document=False):
+                                        outcome=None, wingman_document=False,
+                                        catalog_only_personal=False):
     """Materialize at most one existing platform-pinned route; never mint money.
 
     The account-sync claim is the durable work intent. Binding its current route
@@ -187,7 +195,8 @@ async def maybe_activate_funded_default(sync_store, proxy, claim, *, env=None, m
     store = GatewayStore(sync_store.dsn)
     async with await store._connection() as c:
         if platform:
-            account = await _platform_account(c, sync_store, claim)
+            account = await _platform_account(
+                c, sync_store, claim, catalog_only_personal=catalog_only_personal)
             if account is None:
                 return skipped("account_unavailable")
             customer = {"payload_json": "{}"}
@@ -301,7 +310,8 @@ async def maybe_activate_funded_default(sync_store, proxy, claim, *, env=None, m
               AND currency=%s FOR UPDATE
         """).format(sql.Identifier(sync_store.billing_schema)), (org, aid, currency))).fetchone()
         if platform:
-            fresh = await _platform_account(c, sync_store, claim)
+            fresh = await _platform_account(
+                c, sync_store, claim, catalog_only_personal=catalog_only_personal)
             if fresh is None:
                 return skipped("account_unavailable")
             from contracts.model_gateway import native_fingerprint

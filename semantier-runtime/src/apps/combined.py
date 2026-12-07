@@ -163,6 +163,8 @@ else:
                             "embedded gateway shutdown failed"
                         )
                 await api_service.shutdown()
+                from agents.auth_db_postgres import close_pool
+                close_pool()
 
         _DEFAULT_CORS_ALLOWED_ORIGINS = (
             "http://localhost:3300",

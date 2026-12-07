@@ -106,7 +106,9 @@ def normalize_ocr_pdf_pages(pages: list[dict[str, Any]]) -> tuple[str, list[Norm
     return normalize_legal_text("\n".join(text_parts)), normalized_pages
 
 
-def generate_legal_section_anchors(text: str) -> list[LegalSectionAnchor]:
+def generate_legal_section_anchors(text: str, *, preceding_articles: int = 0) -> list[LegalSectionAnchor]:
+    if preceding_articles < 0:
+        raise ValueError("preceding article count must be nonnegative")
     normalized = normalize_legal_text(text)
     if not normalized:
         return []
@@ -114,7 +116,7 @@ def generate_legal_section_anchors(text: str) -> list[LegalSectionAnchor]:
     sections: list[LegalSectionAnchor] = []
     current_article: dict[str, Any] | None = None
     current_paragraphs: list[str] = []
-    article_index = 0
+    article_index = preceding_articles
 
     def flush_article() -> None:
         nonlocal current_article, current_paragraphs

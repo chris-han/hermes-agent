@@ -18,6 +18,7 @@ from agents.webapi.deps import require_authenticated_context
 
 DESIRED_STATE_PATH = "/api/internal/winman/desired-state"
 SCHEDULED_ARMING_PATH = "/api/internal/winman/scheduled-arming"
+PROFILE_MATERIALIZATION_PATH = "/api/internal/winman/profile/materialize"
 
 
 def _scope(context):
@@ -27,6 +28,11 @@ def _scope(context):
 class DesiredStateCommand(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: StrictBool
+    expected_scope: dict[str, str]
+
+
+class ProfileMaterializationCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     expected_scope: dict[str, str]
 
 
@@ -42,6 +48,27 @@ async def write_desired_state(request: Request, command: DesiredStateCommand):
     except PermissionError as exc:
         raise HTTPException(403, "Current Wingman owner required") from exc
     return JSONResponse(desired, headers={"Cache-Control": "no-store"})
+
+
+async def materialize_profile(request: Request, command: ProfileMaterializationCommand):
+    """Materialize the authenticated owner's native Wingman profile in Identity."""
+    context = require_authenticated_context(request)
+    csrf(request)
+    if command.expected_scope != _scope(context):
+        raise HTTPException(409, "Current account or workspace changed")
+
+    def provision():
+        from agents.wingman_profile_lifecycle import materialize_wingman_profile
+
+        materialize_wingman_profile(context)
+
+    try:
+        await run_in_threadpool(provision)
+    except PermissionError as exc:
+        raise HTTPException(403, "Current Wingman owner required") from exc
+    except Exception as exc:
+        raise HTTPException(503, "Wingman profile is unavailable") from exc
+    return JSONResponse({"version": 1, "ready": True}, headers={"Cache-Control": "no-store"})
 
 
 async def authorize_scheduled_arming(request: Request, arming: ScheduledWingmanArming):
@@ -118,5 +145,32 @@ async def write_split_desired_state(request, context, enabled):
                 or type(desired["revision"]) is not int or desired["revision"] < int(enabled)):
             raise ValueError
         return desired
+    except (httpx.RequestError, ValueError):
+        raise HTTPException(503, "Protected Wingman Identity service is unavailable") from None
+
+
+async def materialize_split_wingman_profile(request, context):
+    """Ask protected Identity to materialize the current signed owner's profile."""
+    import httpx
+
+    if not request.headers.get("x-semantier-csrf") == "1" or not context.organization_id:
+        raise HTTPException(403, "Current Wingman owner required")
+    try:
+        origin = _identity_target()
+        cookies = _signed_cookies(request)
+        async with httpx.AsyncClient(base_url=origin, cookies=cookies, follow_redirects=False,
+                                     trust_env=False, timeout=12) as client:
+            response = await client.post(
+                PROFILE_MATERIALIZATION_PATH,
+                json={"expected_scope": _scope(context)},
+                headers={"Origin": origin, "X-Semantier-CSRF": "1"},
+            )
+        if response.status_code in (401, 403, 409):
+            raise HTTPException(response.status_code, "Current Wingman owner required")
+        result = response.json() if response.status_code == 200 else None
+        if result != {"version": 1, "ready": True}:
+            raise ValueError("Wingman profile owner response differs")
+    except HTTPException:
+        raise
     except (httpx.RequestError, ValueError):
         raise HTTPException(503, "Protected Wingman Identity service is unavailable") from None

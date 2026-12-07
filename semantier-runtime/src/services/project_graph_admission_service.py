@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 import json
 import os
+import re
 
 from contracts.evidence_location import EvidenceRef
 from contracts.graph_intent_brief import GraphIntentSourceBinding
@@ -31,14 +32,45 @@ _EDGES = (
     {"id": "e2", "subject": "pilot", "predicate": "has_open_question", "object": "extension_question"},
 )
 _OPERATION = "ADMIT_DESCRIPTIVE_PROJECT_CONTEXT"
+_SCOPE_FIELDS = ("organization_id", "workspace_id", "user_id")
 
 
 def _hash(value):
     return "sha256:" + content_hash(value)
 
 
+def _development_judge_pin(ctx):
+    """Resolve the Judge pin for the exact signed development owner."""
+    if os.environ.get("SEMANTIER_PROJECT_GRAPH_ADMISSION_DEV") != "1":
+        raise PermissionError("PROJECT_GRAPH_DEV_DISABLED")
+    scope = tuple(getattr(ctx, field) for field in _SCOPE_FIELDS)
+    incumbent = tuple(os.environ.get("SEMANTIER_PROJECT_GRAPH_DEV_" + field)
+                      for field in ("ORG", "WORKSPACE", "ACTOR"))
+    if scope == incumbent:
+        return os.environ.get("SEMANTIER_PROJECT_GRAPH_DEV_JUDGE_HASH")
+
+    try:
+        additional = json.loads(os.environ.get("SEMANTIER_PROJECT_GRAPH_DEV_ADDITIONAL_SCOPES", "[]"))
+        if not isinstance(additional, list):
+            raise ValueError
+        pins = {}
+        for entry in additional:
+            if not isinstance(entry, dict) or entry.keys() != {*_SCOPE_FIELDS, "judge_hash"}:
+                raise ValueError
+            owner = tuple(entry[field] for field in _SCOPE_FIELDS)
+            pin = entry["judge_hash"]
+            if (any(not isinstance(value, str) or not value.strip() for value in owner)
+                    or owner == incumbent or owner in pins
+                    or not isinstance(pin, str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", pin)):
+                raise ValueError
+            pins[owner] = pin
+        return pins[scope]
+    except (ValueError, KeyError):
+        raise PermissionError("PROJECT_GRAPH_DEV_SCOPE_DENIED") from None
+
+
 class ProjectGraphAdmissionService:
-    """Authenticated adapter for the one owner-provisioned descriptive DEV scope."""
+    """Authenticated adapter for owner-provisioned descriptive DEV scopes."""
 
     def __init__(self, *, store, source_store):
         self._store = store
@@ -49,16 +81,8 @@ class ProjectGraphAdmissionService:
         )
 
     def _authorize(self, request, report):
-        if os.environ.get("SEMANTIER_PROJECT_GRAPH_ADMISSION_DEV") != "1":
-            raise PermissionError("PROJECT_GRAPH_DEV_DISABLED")
         ctx = _context(request)
-        configured = (
-            os.environ.get("SEMANTIER_PROJECT_GRAPH_DEV_ORG"),
-            os.environ.get("SEMANTIER_PROJECT_GRAPH_DEV_WORKSPACE"),
-            os.environ.get("SEMANTIER_PROJECT_GRAPH_DEV_ACTOR"),
-            os.environ.get("SEMANTIER_PROJECT_GRAPH_DEV_JUDGE_HASH"),
-        )
-        if (ctx.organization_id, ctx.workspace_id, ctx.user_id, _hash(report)) != configured:
+        if _development_judge_pin(ctx) != _hash(report):
             raise PermissionError("PROJECT_GRAPH_DEV_SCOPE_DENIED")
         return ctx, RuntimeContextDTO(ctx.organization_id, ctx.workspace_id, ctx.user_id)
 
@@ -240,15 +264,7 @@ class ProjectGraphAdmissionService:
 
     @staticmethod
     def require_development_scope(ctx):
-        if (
-            os.environ.get("SEMANTIER_PROJECT_GRAPH_ADMISSION_DEV") != "1"
-            or (ctx.organization_id, ctx.workspace_id, ctx.user_id) != (
-                os.environ.get("SEMANTIER_PROJECT_GRAPH_DEV_ORG"),
-                os.environ.get("SEMANTIER_PROJECT_GRAPH_DEV_WORKSPACE"),
-                os.environ.get("SEMANTIER_PROJECT_GRAPH_DEV_ACTOR"),
-            )
-        ):
-            raise PermissionError("PROJECT_GRAPH_DEV_SCOPE_DENIED")
+        _development_judge_pin(ctx)
 
     def replay(
         self, request, *, graph_pin, project_context=False,

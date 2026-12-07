@@ -296,10 +296,16 @@ class GovernedRuleStore:
             SELECT *
             FROM knowledge_activation_set_snapshot
             WHERE organization_id = ?
-              AND ((workspace_id = ?) OR (workspace_id IS NULL AND ? IS NULL))
+              AND workspace_id IS ?
             ORDER BY effective_at DESC, created_at DESC
-            """, '\n            SELECT *\n            FROM knowledge_activation_set_snapshot\n            WHERE organization_id = %s\n              AND ((workspace_id = %s) OR (workspace_id IS NULL AND %s IS NULL))\n            ORDER BY effective_at DESC, created_at DESC\n            '),
-            (organization_id, workspace_id, workspace_id),
+            """, """
+            SELECT *
+            FROM knowledge_activation_set_snapshot
+            WHERE organization_id = %s
+              AND workspace_id IS NOT DISTINCT FROM %s
+            ORDER BY effective_at DESC, created_at DESC
+            """),
+            (organization_id, workspace_id),
         ).fetchall()
         return [
             {

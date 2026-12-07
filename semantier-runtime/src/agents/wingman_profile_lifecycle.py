@@ -118,10 +118,10 @@ def reconcile_profile_device(context, *, migration_dsn, expected_identity):
             if not row or not re.fullmatch(r'bot_[a-f0-9]{32}', row['bot_id']):
                 raise PermissionError('existing published Wingman required')
             home = context.hermes_home / 'profiles' / ('winman-' + row['bot_id'][4:])
-            scope = SessionScope(row['owner_tenant'], context.workspace_id, 'winman-native-' + context.user_id)
+            scope = SessionScope(row['owner_tenant'], context.workspace_id, 'winman-native-' + context.user_id, pooled=row['schema_name'] == 'hermes_pooled')
             if (row['hermes_home'] != str(home) or row['owner_home'] != str(context.hermes_home)
                     or (row['tenant_id'], row['source_store_id'], row['schema_name'])
-                    != (scope.tenant_id, scope.source_store_id, scope.schema)
+                    != (scope.tenant_id, scope.source_store_id, scope.storage_schema)
                     or (row['stage_device'], row['stage_inode']) != expected_identity):
                 raise PermissionError('published profile recovery identity mismatch')
             reject_links(home)

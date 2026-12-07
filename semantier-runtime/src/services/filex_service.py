@@ -57,6 +57,15 @@ class FilexStorageConfig:
             raise ValueError('Non-root server-owned OSS prefix required')
         return cls(backend, bucket, region, endpoint, prefix, hosted_vfs=hosted_vfs)
 
+    @classmethod
+    def for_diagnostics(cls, env):
+        diagnostic_env=dict(env)
+        diagnostic_env['SEMANTIER_FILEX_STORAGE_BACKEND']=env.get(
+            'SEMANTIER_FILEX_DIAGNOSTIC_STORAGE_BACKEND', 'local')
+        diagnostic_env['SEMANTIER_FILEX_OSS_PREFIX_ROOT']=env.get(
+            'SEMANTIER_FILEX_DIAGNOSTIC_OSS_PREFIX_ROOT', 'diagnostics')
+        return cls.from_env(diagnostic_env)
+
     @staticmethod
     def hosted_backing_path(ctx):
         key = uuid5(NAMESPACE_URL, 'semantier-filex-workspace:'+ctx.workspace_id).hex
@@ -97,6 +106,39 @@ class FilexStorageConfig:
             raise HTTPException(409, 'File sync storage configuration changed')
 
 
+class FilexDiagnosticDocuments:
+    """Exact-byte private diagnostics through one dedicated FileX token/root."""
+    def __init__(self,origin,token,root,admin):self.origin,self.token,self.root,self.admin=origin,token,root,admin
+
+    def _transfer(self,client):
+        from services.filex_binary_transfer import FilexBinaryTransfer
+        return FilexBinaryTransfer(client,self.origin,self.token,self.root,native_engine=True)
+
+    def write(self,path,content):
+        import httpx
+        with httpx.Client(timeout=25,trust_env=False) as client:self._transfer(client).import_bytes(path,content)
+
+    def read(self,path):
+        import httpx
+        with httpx.Client(timeout=25,trust_env=False) as client:return self._transfer(client).read_bytes(path)
+
+    def delete(self,path):
+        import httpx
+        with httpx.Client(timeout=25,trust_env=False) as client:
+            existed=self._transfer(client).delete(path)
+            listing=client.get(self.origin+'/api/files/manager/trash',headers={'Authorization':'Bearer '+self.token},params={'storage':'ws-diagnostics','limit':500})
+            listing.raise_for_status()
+            matches=[item for item in listing.json().get('items',[]) if item.get('path')==path]
+            for item in matches:
+                purge=client.delete(self.origin+'/api/admin/trash/'+str(item['id']),headers={'Authorization':'Bearer '+self.admin})
+                if purge.status_code!=404:purge.raise_for_status()
+            verify=client.get(self.origin+'/api/files/manager/trash',headers={'Authorization':'Bearer '+self.token},params={'storage':'ws-diagnostics','limit':500})
+            verify.raise_for_status()
+            if any(item.get('path')==path for item in verify.json().get('items',[])):
+                raise RuntimeError('FileX recoverable diagnostic remains in trash')
+            return existed
+
+
 class FilexService:
     def __init__(self, *, origin, admin_email, admin_password, state=None, dsn=None, backend=None):
         url = urlsplit(origin)
@@ -104,6 +146,7 @@ class FilexService:
                 or url.path not in {'','/'} or url.username or url.password or url.query or url.fragment):
             raise ValueError('FileX control service must use a private loopback origin')
         self.storage_config = FilexStorageConfig.from_env(os.environ)
+        self.diagnostic_storage_config = FilexStorageConfig.for_diagnostics(os.environ)
         backend = backend or os.environ.get('SEMANTIER_STORAGE_BACKEND')
         if backend is None:
             if os.environ.get('SEMANTIER_RUNTIME') == '1':
@@ -169,6 +212,38 @@ class FilexService:
                     native_engine=True,
                 )
                 return transfer.read_bytes(relative)
+
+    def diagnostic_documents(self):
+        """Provision one service-owned namespace, separate from personal bindings."""
+        name='ws-diagnostics';root=name+'://';admin=self.admin()
+        existing=next((s for s in self.client.storages(admin) if s.name==name),None)
+        config=self.diagnostic_storage_config
+        if config.backend=='local':
+            path=Path(os.environ.get('SEMANTIER_FILEX_DIAGNOSTIC_LOCAL_PATH','/app/workspaces/.semantier-diagnostics'))
+            path.mkdir(mode=0o700,parents=True,exist_ok=True);path.chmod(0o700)
+            if os.geteuid()==0:os.chown(path,int(os.environ.get('SEMANTIER_FILEX_UID','24002')),-1)
+            definition={'driver':'local','config':{'path':str(path),'follow_symlinks':False},'rbac_enabled':True,'sync_mode':'ondemand'}
+        else:
+            definition={'driver':'s3','config':{'bucket':config.bucket,'region':config.region,
+                'endpoint':config.endpoint,'prefix':config.prefix_root,
+                'path_style':False,'disable_presign':True},'rbac_enabled':True,'sync_mode':'ondemand'}
+        if existing is None:
+            self.call('POST','/api/admin/storages/',token=admin,json={'name':name,**definition})
+            existing=next((s for s in self.client.storages(admin) if s.name==name),None)
+        if (existing is None or existing.driver!=definition['driver'] or not existing.rbac_enabled
+                or existing.sync_mode!='ondemand' or any(existing.config.get(k)!=v for k,v in definition['config'].items())):
+            raise HTTPException(409,'Diagnostic FileX storage configuration changed')
+        email='diagnostics@semantier.invalid';password=secrets.token_urlsafe(32)
+        user=next((u for u in self.client.users(admin) if u.email==email),None)
+        if user is None:user=self.client.create_user(admin,email=email,password=password,display_name='diagnostics')
+        else:self.call('PATCH','/api/admin/users/'+str(user.id),token=admin,json={'password':password})
+        grants=self.client.permissions(admin,root)
+        if not grants.direct:self.call('POST','/api/files/permissions',token=admin,json={'path':root,'user_id':user.id,'level':'editor'})
+        session=self.client.login(email,password).get_secret_value()
+        for old in self.client.tokens(session):
+            if old.label==TOKEN_LABEL:self.call('DELETE','/api/tokens/'+str(old.id),token=session)
+        token=self.client.mint_token(session,root).token.get_secret_value()
+        return FilexDiagnosticDocuments(self.origin,token,root,admin)
 
     def provision(self, ctx):
         with self.store.transaction(ctx) as c:

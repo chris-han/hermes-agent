@@ -246,13 +246,78 @@ class HostedModelSendFence:
         )
 
 
+def call_hosted_goal_judge(boundary, route, cancelled, *, task_context, request_id,
+                           task, messages, temperature, max_tokens, timeout):
+    """Send the native goal judge's text through the protected Main chat grant."""
+    from agent.semantier_gateway import GatewaySettings, attribute_request
+    from openai import OpenAI
+
+    if os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") != "1" or task != "goal_judge":
+        raise PermissionError("protected hosted goal judge required")
+    if cancelled.is_set():
+        raise InterruptedError("hosted goal cancelled")
+    with _bind_hosted_model(boundary, route, task_context):
+        base_url = route["base_url"]
+        request = attribute_request(
+            {}, base_url=base_url, settings=GatewaySettings(base_url, route["api_key"]),
+            purpose="chat", session_id=boundary.session_id, request_id=f"goal-judge:{request_id}",
+            **task_context,
+        )
+        headers = request["extra_headers"]
+        headers["X-Semantier-Account-Id"] = route["account_id"]
+        headers["X-Semantier-Capability-Revision"] = route["capability_revision"]
+        fence = HostedModelSendFence(route, cancelled, max_requests=1)
+        with OpenAI(
+            base_url=base_url, api_key=route["api_key"], http_client=fence.client(),
+            max_retries=0, timeout=min(timeout or 30, 30),
+        ) as client:
+            response = client.chat.completions.create(
+                model=route["model"], messages=messages, temperature=temperature,
+                max_tokens=max_tokens, extra_headers=headers,
+            )
+        if cancelled.is_set():
+            raise InterruptedError("hosted goal cancelled")
+        return response
+
+
+def _notify_hosted_phase(callback, phase):
+    if callback is not None:
+        callback(phase)
+
+
+def _release_ephemeral_hosted_agent(agent):
+    """Release request clients; surrounding hosted scopes own tool and process cleanup."""
+    agent.release_clients()
+
+
+def _release_ephemeral_profile_logs(home):
+    """Release Windows file handles without stopping Linux's shared log listener."""
+    if os.name != "nt":
+        return 0
+    from hermes_logging import release_profile_log_handlers
+
+    return release_profile_log_handlers(home)
+
+
+def _project_main_approval_mode(mode):
+    """Carry the admitted profile's effective mode into the temporary turn home."""
+    from hermes_cli.approval_mode import run_approval_mode_command
+    from hermes_cli.config import save_config
+
+    if mode not in ("manual", "smart", "off"):
+        raise PermissionError("invalid hosted Main approval mode")
+    save_config({"approvals": {"mode": mode}}, strip_defaults=False)
+    if run_approval_mode_command(None).mode != mode:
+        raise PermissionError("hosted Main approval mode could not be bound")
+
+
 def run_hosted_agent_turn(boundary, *, route, message, history, cancelled, task_context=None,
-                          on_delta=None, filex_session=None, profile_instructions=None, max_model_requests=None):
+                          on_delta=None, filex_session=None, profile_instructions=None,
+                          max_model_requests=None, on_phase=None, main_approval_mode=None):
     """Run the pinned Hermes tool loop inside an already admitted turn scope."""
     from agent.secret_scope import reset_secret_scope, set_secret_scope
     from hermes_cli.plugins_discovery import suppress_plugin_discovery
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from hermes_logging import release_profile_log_handlers
     from run_agent import AIAgent
 
     if (not boundary.policy.require_boundary
@@ -261,6 +326,7 @@ def run_hosted_agent_turn(boundary, *, route, message, history, cancelled, task_
         raise PermissionError("admitted hosted terminal turn required")
     if cancelled.is_set():
         raise InterruptedError("hosted turn cancelled")
+    _notify_hosted_phase(on_phase, "agent_initializing")
     agent_type = AIAgent
     fence = None
     if os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") == "1":
@@ -300,6 +366,8 @@ def run_hosted_agent_turn(boundary, *, route, message, history, cancelled, task_
             with (suppress_plugin_discovery(), bind_hosted_terminal(
                       boundary, cancelled=cancelled, filex_session=filex_session),
                   _bind_hosted_model(boundary, route, task_context)):
+                if main_approval_mode is not None:
+                    _project_main_approval_mode(main_approval_mode)
                 agent = agent_type(
                     base_url=route["base_url"], api_key=route["api_key"], model=route["model"],
                     provider="custom", api_mode="chat_completions", enabled_toolsets=["terminal"],
@@ -310,6 +378,7 @@ def run_hosted_agent_turn(boundary, *, route, message, history, cancelled, task_
                     stream_delta_callback=on_delta,
                     **terminal_prompt,
                 )
+                _notify_hosted_phase(on_phase, "agent_ready")
                 try:
                     agent._persist_disabled = True
                     agent._skip_mcp_refresh = True
@@ -322,7 +391,9 @@ def run_hosted_agent_turn(boundary, *, route, message, history, cancelled, task_
                         raise PermissionError("unexpected hosted agent capabilities")
                     if cancelled.is_set():
                         raise InterruptedError("hosted turn cancelled")
+                    _notify_hosted_phase(on_phase, "conversation_start")
                     result = agent.run_conversation(message, conversation_history=history)
+                    _notify_hosted_phase(on_phase, "conversation_done")
                     if cancelled.is_set() or result.get("interrupted"):
                         raise InterruptedError("hosted turn cancelled")
                     text = result.get("final_response")
@@ -335,10 +406,12 @@ def run_hosted_agent_turn(boundary, *, route, message, history, cancelled, task_
                         "total_tokens": agent.session_total_tokens or 0,
                     }
                 finally:
-                    agent.close()
+                    _notify_hosted_phase(on_phase, "agent_releasing")
+                    _release_ephemeral_hosted_agent(agent)
+                    _notify_hosted_phase(on_phase, "agent_released")
         finally:
             try:
-                release_profile_log_handlers(home)
+                _release_ephemeral_profile_logs(home)
             finally:
                 reset_secret_scope(secrets)
                 reset_hermes_home_override(home_token)

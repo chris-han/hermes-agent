@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 import os
+import sys
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -12,6 +13,8 @@ from agents.route_policy import RouteAuthorizationClass
 from agents.webapi.deps import require_route_authorization
 from contracts.ontology_building import ArtifactPinV1
 from contracts.tender_review import TenderReviewRecordCommandV1, TenderReviewReportCommandV1, TenderCandidateReportCommandV1
+from contracts.runtime_context_reconstruction import ARTIFACT_SCHEMA_REGISTRY
+from eos.artifact_hashing import canonical_json, content_hash
 from services.tender_review_service import TenderReviewService
 from services.runtime_errors import RuntimeContextError
 
@@ -94,6 +97,244 @@ def _pin(kind, ref, digest):
     except ValidationError as exc:
         raise HTTPException(400, "INVALID_DOCUMENTARY_PIN") from exc
 
+
+def _artifact_registrations_by_kind():
+    from storage import ontology_build_store
+    from contracts import ontology_admission
+    models_by_schema = {}
+    modules = [ontology_build_store, ontology_admission]
+    modules.extend(module for name, module in tuple(sys.modules.items())
+                   if name.startswith("contracts.") and module is not None)
+    for module in modules:
+        for candidate in vars(module).values():
+            if not isinstance(candidate, type) or not issubclass(candidate, BaseModel):
+                continue
+            field = candidate.model_fields.get("schema_version")
+            schema = getattr(field, "default", None)
+            if isinstance(schema, str):
+                bucket = models_by_schema.setdefault(schema, [])
+                if candidate not in bucket:
+                    bucket.append(candidate)
+    result = {}
+    for schema, (ref_field, hash_field) in ontology_build_store._IDENTITY_FIELDS.items():
+        candidates = [model for model in models_by_schema.get(schema, ())
+                     if model.model_fields.get("schema_version") is not None]
+        if len(candidates) != 1:
+            continue
+        registered = ARTIFACT_SCHEMA_REGISTRY.get(schema)
+        kind = registered.artifact_kind if registered is not None else schema.rsplit(".v", 1)[0]
+        result.setdefault(kind, []).append((schema, candidates[0], ref_field, hash_field))
+    return result
+
+
+def _pack_pins(value):
+    if isinstance(value, dict):
+        if {"artifact_kind", "artifact_ref", "artifact_hash"} <= value.keys():
+            try:
+                yield ArtifactPinV1.model_validate({
+                    "artifact_kind": value["artifact_kind"],
+                    "artifact_ref": value["artifact_ref"],
+                    "artifact_hash": value["artifact_hash"],
+                })
+            except ValidationError:
+                pass
+        for child in value.values():
+            yield from _pack_pins(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _pack_pins(child)
+
+
+def _artifact_pin(artifact):
+    schema = getattr(artifact, "schema_version", "")
+    field = _artifact_registrations_by_schema().get(schema)
+    if field is None:
+        return None
+    kind, _, ref_field, hash_field = field
+    return ArtifactPinV1(
+        artifact_kind=kind,
+        artifact_ref=getattr(artifact, ref_field),
+        artifact_hash=getattr(artifact, hash_field),
+    )
+
+
+def _artifact_registrations_by_schema():
+    return {schema: (kind, model, ref_field, hash_field)
+            for kind, registrations in _artifact_registrations_by_kind().items()
+            for schema, model, ref_field, hash_field in registrations}
+
+
+def _published_knowledge_pack(store, *, organization_id, workspace_id, release_pin):
+    """Build a bounded portable closure from one already-admitted exact release."""
+    from services.ontology_admission_service import OntologyAdmissionService
+
+    bundle, decision, manifest, execution, compiled = OntologyAdmissionService.resolve_admitted_release(
+        store=store, organization_id=organization_id, workspace_id=workspace_id,
+        release_pin=release_pin, permit_experimental_advisory=True,
+    )
+    by_kind = _artifact_registrations_by_kind()
+    queue = [release_pin] + [pin for pin in map(_artifact_pin, (bundle, decision, manifest, execution, compiled))
+                             if pin is not None]
+    seen = set()
+    artifacts = []
+    total_bytes = 0
+    scope = dict(organization_id=organization_id, workspace_id=workspace_id)
+    while queue:
+        pin = queue.pop(0)
+        identity = (pin.artifact_kind, pin.artifact_ref, pin.artifact_hash)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        if len(seen) > 256:
+            raise HTTPException(413, "KNOWLEDGE_PACK_ARTIFACT_LIMIT")
+        matches = by_kind.get(pin.artifact_kind, ())
+        resolved = []
+        for _, model, ref_field, hash_field in matches:
+            try:
+                artifact = store.get(**scope, artifact_ref=pin.artifact_ref, contract_type=model)
+            except ValidationError:
+                continue
+            if artifact is None:
+                continue
+            payload = artifact.model_dump(mode="json")
+            if (payload.get(ref_field) == pin.artifact_ref
+                    and payload.get(hash_field) == pin.artifact_hash):
+                resolved.append((model, ref_field, hash_field, artifact, payload))
+        if len(resolved) != 1:
+            continue
+        model, ref_field, hash_field, artifact, payload = resolved[0]
+        if (payload.get(ref_field) != pin.artifact_ref or payload.get(hash_field) != pin.artifact_hash):
+            raise HTTPException(409, "KNOWLEDGE_PACK_ARTIFACT_PIN_MISMATCH")
+        encoded = canonical_json(payload).encode("utf-8")
+        total_bytes += len(encoded)
+        if total_bytes > 12 * 1024 * 1024:
+            raise HTTPException(413, "KNOWLEDGE_PACK_SIZE_LIMIT")
+        artifacts.append({"artifact_kind": pin.artifact_kind, "artifact_ref": pin.artifact_ref,
+                          "artifact_hash": pin.artifact_hash, "schema_version": payload.get("schema_version"),
+                          "payload": payload})
+        queue.extend(item for item in _pack_pins(payload)
+                     if (item.artifact_kind, item.artifact_ref, item.artifact_hash) not in seen)
+    payload = {
+        "schema_version": "tender_knowledge_pack.v1",
+        "release_pin": release_pin.model_dump(mode="json"),
+        "artifacts": sorted(artifacts, key=lambda item: (item["artifact_kind"], item["artifact_ref"])),
+    }
+    package_hash = content_hash(canonical_json(payload))
+    return {**payload, "package_hash": package_hash}
+
+
+async def _read_knowledge_pack(request):
+    from agents.webapi.ontology_workbench_context_routes import _unique_json_object
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > 16 * 1024 * 1024:
+            raise HTTPException(413, "KNOWLEDGE_PACK_SIZE_LIMIT")
+    try:
+        value = json.loads(body, object_pairs_hook=_unique_json_object)
+    except (ValueError, UnicodeError) as exc:
+        raise HTTPException(400, "INVALID_KNOWLEDGE_PACK") from exc
+    if not isinstance(value, dict) or set(value) != {"schema_version", "release_pin", "artifacts", "package_hash"}:
+        raise HTTPException(400, "INVALID_KNOWLEDGE_PACK")
+    if value.get("schema_version") != "tender_knowledge_pack.v1" or not isinstance(value.get("artifacts"), list):
+        raise HTTPException(400, "INVALID_KNOWLEDGE_PACK")
+    if not isinstance(value.get("release_pin"), dict):
+        raise HTTPException(400, "INVALID_KNOWLEDGE_PACK")
+    package_hash = value.get("package_hash")
+    payload = {key: value[key] for key in ("schema_version", "release_pin", "artifacts")}
+    if not isinstance(package_hash, str) or content_hash(canonical_json(payload)) != package_hash:
+        raise HTTPException(400, "KNOWLEDGE_PACK_HASH_MISMATCH")
+    return value
+
+
+def _install_knowledge_pack(store, *, organization_id, workspace_id, package):
+    pin_data = package.get("release_pin")
+    if not isinstance(pin_data, dict) or set(pin_data) != {"artifact_kind", "artifact_ref", "artifact_hash"}:
+        raise HTTPException(400, "INVALID_KNOWLEDGE_PACK_RELEASE")
+    pin = _pin(pin_data["artifact_kind"], pin_data["artifact_ref"], pin_data["artifact_hash"])
+    registrations = _artifact_registrations_by_kind()
+    imported, identities = [], set()
+    release_present = False
+    for entry in package["artifacts"]:
+        if (not isinstance(entry, dict)
+                or set(entry) != {"artifact_kind", "artifact_ref", "artifact_hash", "schema_version", "payload"}
+                or not isinstance(entry["payload"], dict)):
+            raise HTTPException(400, "INVALID_KNOWLEDGE_PACK_ARTIFACT")
+        matches = [item for item in registrations.get(entry["artifact_kind"], ())
+                   if item[0] == entry["schema_version"]]
+        if len(matches) != 1:
+            raise HTTPException(400, "UNSUPPORTED_KNOWLEDGE_PACK_ARTIFACT")
+        _, model, ref_field, hash_field = matches[0]
+        try:
+            artifact = model.model_validate(entry["payload"])
+        except ValidationError as exc:
+            raise HTTPException(400, "INVALID_KNOWLEDGE_PACK_ARTIFACT") from exc
+        canonical = artifact.model_dump(mode="json")
+        if canonical != entry["payload"]:
+            raise HTTPException(400, "KNOWLEDGE_PACK_ARTIFACT_HASH_MISMATCH")
+        if (canonical.get(ref_field) != entry["artifact_ref"]
+                or canonical.get(hash_field) != entry["artifact_hash"]):
+            raise HTTPException(400, "KNOWLEDGE_PACK_ARTIFACT_PIN_MISMATCH")
+        identity = (entry["artifact_kind"], entry["artifact_ref"], entry["artifact_hash"])
+        if identity in identities:
+            raise HTTPException(400, "DUPLICATE_KNOWLEDGE_PACK_ARTIFACT")
+        identities.add(identity)
+        release_present = release_present or identity == (pin.artifact_kind, pin.artifact_ref, pin.artifact_hash)
+        imported.append(artifact)
+    if len(imported) > 256 or not release_present:
+        raise HTTPException(400, "KNOWLEDGE_PACK_RELEASE_MISSING")
+    org, workspace = str(organization_id), str(workspace_id)
+    for artifact in imported:
+        payload = artifact.model_dump(mode="json")
+        scope = payload.get("scope") if isinstance(payload.get("scope"), dict) else payload
+        artifact_org = scope.get("organization_id", scope.get("organizationId"))
+        artifact_workspace = scope.get("workspace_id", scope.get("workspaceId"))
+        if ((artifact_org is not None and str(artifact_org) != org)
+                or (artifact_workspace is not None and str(artifact_workspace) != workspace)):
+            raise HTTPException(403, "KNOWLEDGE_PACK_TENANT_SCOPE_MISMATCH")
+    store.put_many(tuple(imported))
+    from services.ontology_admission_service import OntologyAdmissionService
+    bundle, decision, _, _, compiled = OntologyAdmissionService.resolve_admitted_release(
+        store=store, organization_id=org, workspace_id=workspace,
+        release_pin=pin, permit_experimental_advisory=True,
+    )
+    return {
+        "schema_version": "tender_knowledge_pack_install.v1",
+        "release_pin": pin.model_dump(mode="json"),
+        "package_hash": package["package_hash"],
+        "admission_decision": decision.decision,
+        "compiled_plan_pin": {"artifact_kind": "compiled_rule_plan", "artifact_ref": compiled.plan_ref,
+                              "artifact_hash": compiled.plan_hash},
+        "activation_state": bundle.activation_state,
+        "runtime": "shared-semantier-runtime",
+        "verified": True,
+    }
+
+
+@router.get("/api/tender-review/published-packs/{release_ref}/download")
+def download_published_tender_knowledge_pack(release_ref: str, request: Request):
+    query = _query(request, ("hash",), ("hash",))
+    pin = _pin("ontology_release_bundle", release_ref, query["hash"])
+    with _owner(request) as (ctx, service):
+        package = _published_knowledge_pack(
+            service._store, organization_id=str(ctx.organization_id),
+            workspace_id=str(ctx.workspace_id), release_pin=pin,
+        )
+    raw = canonical_json(package)
+    filename = "tender-knowledge-pack-" + pin.artifact_hash.removeprefix("sha256:")[:16] + ".json"
+    return Response(raw, media_type="application/vnd.semantier.tender-knowledge-pack+json",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"',
+                 "Cache-Control": "no-store", "ETag": f'"{package["package_hash"]}"'})
+
+
+@router.post("/api/tender-review/published-packs/import", status_code=201)
+async def import_published_tender_knowledge_pack(request: Request):
+    package = await _read_knowledge_pack(request)
+    with _owner(request) as (ctx, service):
+        return _install_knowledge_pack(
+            service._store, organization_id=ctx.organization_id,
+            workspace_id=ctx.workspace_id, package=package,
+        )
 
 async def _command(request, model):
     from agents.webapi.ontology_workbench_context_routes import _unique_json_object
