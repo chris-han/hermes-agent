@@ -746,6 +746,7 @@ export function TreeGroup({
                         <button
                           aria-label={asimovSessionsHeader ? t.titlebar.hideSidebar : t.titlebar.hideRightSidebar}
                           className="grid size-7 shrink-0 place-items-center self-center rounded text-(--ui-text-secondary) hover:bg-(--ui-control-hover-background) hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [-webkit-app-region:no-drag]"
+                          data-icon-face="rail-close"
                           onClick={() => {
                             if (asimovSessionsHeader) {
                               setSidebarOpen(false)

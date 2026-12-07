@@ -429,7 +429,7 @@ export function useStatusbarItems({
 
   const themeStatusbarItem: StatusbarItem = {
     accessibleLabel: t.settings.modeOptions[nextThemeMode].label,
-    className: 'w-7 justify-center px-0',
+    className: 'size-8 justify-center px-0',
     icon: nextThemeMode === 'dark' ? <Moon className="size-3.5" /> : <Sun className="size-3.5" />,
     id: 'theme',
     lockedVisible: true,
@@ -593,7 +593,7 @@ export function useStatusbarItems({
       asimov ? {
         accessibleLabel: settingsLabel,
         actionId: 'nav.settings',
-        className: 'asimov-statusbar-settings w-7 justify-center px-0',
+        className: 'asimov-statusbar-settings size-8 justify-center px-0',
         icon: <TitlebarIcon name="settings-gear" />,
         id: 'settings',
         hidden: semantierProduct,
@@ -621,9 +621,9 @@ export function useStatusbarItems({
         lockedVisible: true,
         render: () => (
           <StatusbarGatewaySwitcher
+            environmentTone={semantierProduct && asimov ? environmentTone : undefined}
             extraContent={semantierProduct && asimov ? gatewayMenuContent : undefined}
             onDiagnostics={semantierProduct && asimov ? undefined : () => openCommandCenterSection('system')}
-            environmentTone={semantierProduct && asimov ? environmentTone : undefined}
             readiness={semantierProduct ? (asimov ? environmentReadiness : gatewayHealth.detail) : undefined}
             showOrigin={asimov}
           />
@@ -951,11 +951,11 @@ function StatusbarGatewaySwitcher({ environmentTone, readiness, onDiagnostics, e
   return (
     <ConnectionSwitcher
       compact
+      environmentTone={environmentTone}
       extraContent={extraContent}
       onConnect={() => navigate(`${SETTINGS_ROUTE}?tab=gateway`)}
       onDiagnostics={readiness || showOrigin ? onDiagnostics : undefined}
       readiness={readiness}
-      environmentTone={environmentTone}
       showOrigin={showOrigin}
     />
   )

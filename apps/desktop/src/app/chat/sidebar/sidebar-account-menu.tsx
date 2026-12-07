@@ -134,6 +134,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
             <Button
               aria-label={user ? `${zh ? '用户账户' : 'User account'}: ${name}` : zh ? '账号菜单' : 'Account menu'}
               className="rounded-full bg-transparent"
+              data-icon-face="avatar"
               ref={accountTrigger}
               size="icon-sm"
               type="button"

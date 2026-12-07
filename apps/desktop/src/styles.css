@@ -4399,10 +4399,57 @@ html[data-hud-window] [data-slot='popover-content'] {
   color: var(--ui-text-secondary);
 }
 
-:root[data-hermes-design='asimov'] .asimov-native-icon-menu-trigger:is(:hover, [data-state='open']) {
+:root[data-hermes-design='asimov'] :is([data-variant='utility'], [data-icon-face]) {
+  position: relative;
+  --asimov-icon-edge-size: 32px;
+}
+
+:root[data-hermes-design='asimov'] :is([data-icon-face='avatar'], [data-icon-face='compact'], [data-variant='utility'][data-size='icon-xs']) {
+  --asimov-icon-edge-size: 24px;
+}
+
+:root[data-hermes-design='asimov'] [data-variant='utility'][data-size='icon-titlebar'] {
+  --asimov-icon-edge-size: var(--titlebar-control-size);
+}
+
+:root[data-hermes-design='asimov'] :is([data-variant='utility'], [data-icon-face])::after {
+  content: '';
+  position: absolute;
+  inset: 50% auto auto 50%;
+  translate: -50% -50%;
+  inline-size: min(var(--asimov-icon-edge-size), 100%);
+  aspect-ratio: 1;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+@media (hover: hover) {
+  :root[data-hermes-design='asimov'] :is([data-variant='utility'], [data-icon-face]):not(:disabled, [aria-disabled='true']):hover {
+    background-color: transparent;
+    color: var(--ui-text-primary);
+  }
+
+  :root[data-hermes-design='asimov'] :is([data-variant='utility'], [data-icon-face]):not(:disabled, [aria-disabled='true']):hover::after {
+    border-color: var(--ui-stroke-secondary);
+  }
+}
+
+:root[data-hermes-design='asimov'] :is([data-variant='utility'], [data-icon-face]):not(:disabled, [aria-disabled='true']):is(:active, [data-state='open']) {
+  background-color: transparent;
+}
+
+:root[data-hermes-design='asimov'] :is([data-variant='utility'], [data-icon-face]):not(:disabled, [aria-disabled='true']):is(:active, [data-state='open'])::after {
   border-color: var(--ui-stroke-secondary);
-  background: color-mix(in srgb, var(--theme-card-seed) 58%, transparent);
-  color: var(--ui-text-primary);
+}
+
+:root[data-hermes-design='asimov']:not([data-input-modality='pointer']) :is([data-variant='utility'], [data-icon-face]):focus-visible::after {
+  border-color: transparent;
+}
+
+:root[data-hermes-design='asimov'][data-input-modality='pointer'] :is([data-variant='utility'], [data-icon-face]):focus-visible {
+  box-shadow: none;
 }
 
 :root[data-hermes-design='asimov'] .asimov-native-icon-menu-popup[data-slot] {
@@ -4519,7 +4566,7 @@ html[data-hud-window] [data-slot='popover-content'] {
 }
 
 :root[data-hermes-design='asimov']:not([data-input-modality='pointer']) :is([role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio'], [data-slot='select-item']):focus-visible {
-  outline: 1px solid var(--dt-input);
+  outline: 1px solid var(--ui-focus-ring, var(--ui-text-primary));
   outline-offset: -1px;
 }
 

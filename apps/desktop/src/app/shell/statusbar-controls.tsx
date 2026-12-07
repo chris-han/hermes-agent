@@ -289,6 +289,7 @@ const StatusbarItemView = memo(function StatusbarItemView({
   }
 
   const tooltipLabel = item.actionId ? <TipKeybindLabel actionId={item.actionId} text={item.title} /> : item.title
+  const iconFace = item.icon && !item.label && !item.detail ? 'utility' : undefined
 
   const detailTextClass = window.hermesDesktop?.semantierProduct
     ? 'text-(--ui-text-tertiary)'
@@ -313,6 +314,7 @@ const StatusbarItemView = memo(function StatusbarItemView({
         <button
           aria-label={item.accessibleLabel}
           className={cn(STATUSBAR_ACTION_CLASS, item.className)}
+          data-icon-face={iconFace}
           disabled={item.disabled}
           type="button"
         >
@@ -399,7 +401,7 @@ const StatusbarItemView = memo(function StatusbarItemView({
   if (item.href || item.variant === 'link') {
     return (
       <Tip label={tooltipLabel}>
-        <a className={cn(STATUSBAR_ACTION_CLASS, item.className)} href={item.href} rel="noreferrer" target="_blank">
+        <a className={cn(STATUSBAR_ACTION_CLASS, item.className)} data-icon-face={iconFace} href={item.href} rel="noreferrer" target="_blank">
           {content}
         </a>
       </Tip>
@@ -411,6 +413,7 @@ const StatusbarItemView = memo(function StatusbarItemView({
       <button
         aria-label={item.accessibleLabel ?? (!item.label && typeof item.title === 'string' ? item.title : undefined)}
         className={cn(STATUSBAR_ACTION_CLASS, item.className)}
+        data-icon-face={iconFace}
         disabled={item.disabled}
         onClick={event => {
           if (item.to) {
