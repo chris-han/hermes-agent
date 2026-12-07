@@ -56,7 +56,11 @@ def _bind_development_core():
 _CORE_BINDING = _bind_development_core()
 
 from contracts.ontology_building import ArtifactPinV1
-from services.tender_native_dev_session import NativeTenderDevSession
+from services.tender_native_dev_session import (
+    NativeTenderDevSession,
+    evaluate_verified_published_tender_pack,
+    verify_published_tender_pack,
+)
 
 router = APIRouter()
 _sessions = {}
@@ -113,6 +117,46 @@ class ExecutePublishedPack(Command):
 
 class DownloadPublishedPack(Command):
     release_pin: ArtifactPinV1
+
+
+class PublishedPackScope(Command):
+    organization_id: str = Field(min_length=1)
+    workspace_id: str = Field(min_length=1)
+
+
+class EvaluateAdmittedPack(ExecutePublishedPack):
+    admission: dict
+    scope: PublishedPackScope
+
+
+class VerifyDownloadedPack(DownloadPublishedPack):
+    package: dict
+
+
+@router.post('/native-pack-verify')
+def verify_downloaded_pack(command: VerifyDownloadedPack):
+    release_pin = command.release_pin.model_dump(mode='json')
+    try:
+        verify_published_tender_pack(command.package, release_pin)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return {'package_hash': command.package['package_hash']}
+
+
+@router.post('/native-pack-evaluate')
+def evaluate_admitted_pack(command: EvaluateAdmittedPack):
+    """Compute locally from a previously admitted package without a Cloud session."""
+    try:
+        verify_published_tender_pack(command.package, command.release_pin)
+        return evaluate_verified_published_tender_pack(
+            command.package, release_pin=command.release_pin, imported=command.admission,
+            target_evidence_ref=command.target_evidence_ref, scope=command.scope.model_dump(),
+        )
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from None
+    except (KeyError, ValueError) as exc:
+        detail = str(exc) if isinstance(exc, ValueError) else 'NATIVE_TENDER_PACK_ADMISSION_FAILED'
+        raise HTTPException(409, detail) from None
 
 
 def _profile_key():

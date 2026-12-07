@@ -79,6 +79,49 @@ def _published_observations(package, *, plan, target_evidence_ref, scope):
         artifact_kind='paired_observed_facts', artifact_ref=facts.facts_ref, artifact_hash=facts.facts_hash)
 
 
+def verify_published_tender_pack(package, release_pin):
+    """Validate the downloaded package bytes against the selected release."""
+    if not isinstance(package, dict) or set(package) != {'schema_version','release_pin','artifacts','package_hash'}:
+        raise ValueError('NATIVE_TENDER_PACK_SCHEMA_INVALID')
+    unsigned = {key: package[key] for key in ('schema_version','release_pin','artifacts')}
+    if package.get('schema_version') != 'tender_knowledge_pack.v1' or package.get('package_hash') != content_hash(canonical_json(unsigned)):
+        raise ValueError('NATIVE_TENDER_PACK_HASH_MISMATCH')
+    if package.get('release_pin') != release_pin or release_pin.get('artifact_kind') != 'ontology_release_bundle':
+        raise ValueError('NATIVE_TENDER_RELEASE_PIN_MISMATCH')
+
+
+def evaluate_verified_published_tender_pack(package, *, release_pin, imported, target_evidence_ref, scope):
+    """Evaluate the exact admitted plan and selected evidence in the local Runtime."""
+    if (not imported.get('verified') or imported.get('release_pin') != release_pin
+            or imported.get('runtime') != 'shared-semantier-runtime'):
+        raise ValueError('NATIVE_TENDER_PACK_ADMISSION_FAILED')
+    plan_entry, = (entry for entry in package['artifacts']
+                   if entry.get('artifact_kind') == imported['compiled_plan_pin']['artifact_kind']
+                   and entry.get('artifact_ref') == imported['compiled_plan_pin']['artifact_ref']
+                   and entry.get('artifact_hash') == imported['compiled_plan_pin']['artifact_hash'])
+    plan = CompiledRulePlanV1.model_validate(plan_entry['payload'])
+    if (plan.plan_ref, plan.plan_hash) != (imported['compiled_plan_pin']['artifact_ref'],
+                                           imported['compiled_plan_pin']['artifact_hash']):
+        raise ValueError('NATIVE_TENDER_COMPILED_PLAN_PIN_MISMATCH')
+    if (plan.organization_id, plan.workspace_id) != (scope['organization_id'], scope['workspace_id']):
+        raise PermissionError('NATIVE_TENDER_COMPILED_PLAN_SCOPE_MISMATCH')
+    observed_facts, facts_projection_pin, observed_facts_pin = _published_observations(
+        package, plan=plan, target_evidence_ref=target_evidence_ref, scope=scope)
+    native = DeterministicRuleEvaluator().evaluate(
+        plan=plan, execution_epoch_ref=release_pin['artifact_ref'], observed_facts=observed_facts,
+        target_evidence_refs=(target_evidence_ref,), evaluated_at=datetime.now(timezone.utc),
+        include_all_rules=True)
+    return dict(
+        runtime='embedded-semantier', implementation='services.deterministic_rule_evaluator.DeterministicRuleEvaluator',
+        release_pin=release_pin, compiled_plan_pin=imported['compiled_plan_pin'],
+        package_hash=package['package_hash'], target_evidence_ref=target_evidence_ref,
+        facts_projection_pin=facts_projection_pin, observed_facts_pin=observed_facts_pin,
+        evaluated_at=native.evaluated_at,
+        rule_outcomes=[{'rule_id': item.rule_id, 'outcome': item.outcome}
+                       for item in native.candidate_rule_evaluations],
+    )
+
+
 class NativeTenderDevSession:
     def __init__(self, origin, *, via_workspace=False, transport=None):
         parsed = urlsplit(origin)
@@ -330,33 +373,13 @@ class NativeTenderDevSession:
         The server import and report owner independently revalidate tenant and admission.
         """
         self._authorize()
-        if not isinstance(package, dict) or set(package) != {'schema_version','release_pin','artifacts','package_hash'}:
-            raise ValueError('NATIVE_TENDER_PACK_SCHEMA_INVALID')
-        unsigned = {key: package[key] for key in ('schema_version','release_pin','artifacts')}
-        if package.get('schema_version') != 'tender_knowledge_pack.v1' or package.get('package_hash') != content_hash(canonical_json(unsigned)):
-            raise ValueError('NATIVE_TENDER_PACK_HASH_MISMATCH')
-        if package.get('release_pin') != release_pin or release_pin.get('artifact_kind') != 'ontology_release_bundle':
-            raise ValueError('NATIVE_TENDER_RELEASE_PIN_MISMATCH')
+        verify_published_tender_pack(package, release_pin)
         imported = self._request('POST', '/api/tender-review/published-packs/import', json=package).json()
-        if (not imported.get('verified') or imported.get('release_pin') != release_pin
-                or imported.get('runtime') != 'shared-semantier-runtime'):
-            raise ValueError('NATIVE_TENDER_PACK_ADMISSION_FAILED')
-        plan_entry, = (entry for entry in package['artifacts']
-                       if entry.get('artifact_kind') == imported['compiled_plan_pin']['artifact_kind']
-                       and entry.get('artifact_ref') == imported['compiled_plan_pin']['artifact_ref']
-                       and entry.get('artifact_hash') == imported['compiled_plan_pin']['artifact_hash'])
-        plan = CompiledRulePlanV1.model_validate(plan_entry['payload'])
-        if (plan.plan_ref, plan.plan_hash) != (imported['compiled_plan_pin']['artifact_ref'],
-                                               imported['compiled_plan_pin']['artifact_hash']):
-            raise ValueError('NATIVE_TENDER_COMPILED_PLAN_PIN_MISMATCH')
-        if (plan.organization_id, plan.workspace_id) != (self.scope['organization_id'], self.scope['workspace_id']):
-            raise PermissionError('NATIVE_TENDER_COMPILED_PLAN_SCOPE_MISMATCH')
-        observed_facts, facts_projection_pin, observed_facts_pin = _published_observations(
-            package, plan=plan, target_evidence_ref=target_evidence_ref, scope=self.scope)
-        native = DeterministicRuleEvaluator().evaluate(
-            plan=plan, execution_epoch_ref=release_pin['artifact_ref'], observed_facts=observed_facts,
-            target_evidence_refs=(target_evidence_ref,), evaluated_at=datetime.now(timezone.utc),
-            include_all_rules=True)
+        native = evaluate_verified_published_tender_pack(
+            package, release_pin=release_pin, imported=imported,
+            target_evidence_ref=target_evidence_ref, scope=self.scope,
+        )
+        facts_projection_pin = native['facts_projection_pin']
         context = self._request('GET', '/api/tender-review/context').json()
         request = 'native-published-tender:' + uuid4().hex
         report = self._request('POST', '/api/tender-review/reports', json=dict(
@@ -367,14 +390,8 @@ class NativeTenderDevSession:
             admitted_advisory=dict(release_pin=release_pin, target_evidence_ref=target_evidence_ref,
                 **({'facts_projection_pin': facts_projection_pin} if facts_projection_pin is not None else {})))).json()
         advisory = report.get('admitted_advisory') or {}
-        local_outcomes = [(item.rule_id, item.outcome) for item in native.candidate_rule_evaluations]
+        local_outcomes = [(item['rule_id'], item['outcome']) for item in native['rule_outcomes']]
         server_outcomes = [(item['rule_id'], item['outcome']) for item in advisory.get('rule_evaluations', [])]
         if local_outcomes != server_outcomes:
             raise ValueError('NATIVE_TENDER_EXECUTION_PARITY_FAILED')
-        return dict(report=report, native_execution=dict(
-            runtime='embedded-semantier', implementation='services.deterministic_rule_evaluator.DeterministicRuleEvaluator',
-            release_pin=release_pin, compiled_plan_pin=imported['compiled_plan_pin'],
-            package_hash=package['package_hash'], target_evidence_ref=target_evidence_ref,
-            facts_projection_pin=facts_projection_pin, observed_facts_pin=observed_facts_pin,
-            evaluated_at=native.evaluated_at, rule_outcomes=[{'rule_id': ref, 'outcome': outcome} for ref, outcome in local_outcomes],
-            parity='MATCH'))
+        return dict(report=report, native_execution=dict(native, parity='MATCH'))
