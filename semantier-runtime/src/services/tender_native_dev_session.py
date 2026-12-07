@@ -226,6 +226,24 @@ class NativeTenderDevSession:
             media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
             content_base64=base64.b64encode(raw).decode('ascii'))
 
+    def download_published_pack(self, *, release_pin):
+        """Fetch one exact published pack through the authenticated Runtime owner."""
+        self._authorize()
+        pin = ArtifactPinV1.model_validate(release_pin)
+        if pin.artifact_kind != 'ontology_release_bundle':
+            raise ValueError('NATIVE_TENDER_RELEASE_PIN_REQUIRED')
+        value = pin.model_dump(mode='json')
+        path = '/api/tender-review/published-packs/' + quote(pin.artifact_ref, safe='') + '/download'
+        package = self._request('GET', path, params={'hash': pin.artifact_hash}).json()
+        if not isinstance(package, dict) or set(package) != {'schema_version','release_pin','artifacts','package_hash'}:
+            raise ValueError('NATIVE_TENDER_PACK_SCHEMA_INVALID')
+        unsigned = {key: package[key] for key in ('schema_version','release_pin','artifacts')}
+        if (package.get('schema_version') != 'tender_knowledge_pack.v1'
+                or package.get('release_pin') != value
+                or package.get('package_hash') != content_hash(canonical_json(unsigned))):
+            raise ValueError('NATIVE_TENDER_PACK_HASH_MISMATCH')
+        return dict(package=package, release_pin=value)
+
     def execute_published_pack(self, *, package, release_pin, target_evidence_ref):
         """Verify a downloaded admitted pack, execute its exact compiled plan locally,
         then save the same bounded advisory through the governed report owner.

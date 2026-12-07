@@ -175,23 +175,18 @@ function TenderPage({ api }) {
         } })),
       h('section', { style: stack, 'data-testid': 'native-tender-published-pack' },
         h('h2', { style: { margin: 0, fontSize: 16 } }, 'Published Tender Law Knowledge Pack'),
-        h('p', null, 'Download the selected admitted release from Workspace, then open that exact JSON package here. Import revalidates admission and tenant scope before native execution.'),
-        field('Open downloaded Knowledge Pack', h('input', { type: 'file', accept: '.json,application/json', 'aria-label': 'Open published Tender Knowledge Pack', disabled: busy,
-          onChange: event => {
-            const file = event.target.files?.[0]; event.target.value = ''
-            if (!file) return
-            perform(async live => {
-              if (file.size > 16 * 1024 * 1024) throw Error('Knowledge Pack exceeds 16 MiB')
-              const value = JSON.parse(await file.text())
-              if (value?.schema_version !== 'tender_knowledge_pack.v1' || !Array.isArray(value.artifacts) || !value.release_pin) throw Error('Invalid published Tender Knowledge Pack')
-              if (live()) { setPublishedPack(value); setPublishedReleaseRef(value.release_pin.artifact_ref); setNativeExecution(null); setStatus('Downloaded package loaded; server admission will be revalidated before execution.') }
-            })
-          } })),
+        h('p', null, 'Download one exact admitted release from the authenticated Runtime. Its package and release pins are verified before native execution.'),
         context?.admitted_advisory_releases?.length > 0 && select('Admitted law release', publishedReleaseRef,
           context.admitted_advisory_releases.map(release => [release.pin.artifact_ref, `${release.jurisdiction} · ${release.rule_sections.join(', ')}`]), setPublishedReleaseRef, busy),
+        action('Download selected published pack', () => perform(async live => {
+          const release = context.admitted_advisory_releases.find(value => value.pin.artifact_ref === publishedReleaseRef)
+          if (!release) throw Error('Select an admitted Tender Law Knowledge Pack first')
+          const value = await api('/download-published-pack', { method: 'POST', body: { release_pin: release.pin } })
+          if (live()) { setPublishedPack(value.package); setNativeExecution(null); setStatus('Exact published Knowledge Pack downloaded and its immutable package hash verified.') }
+        }), !context?.admitted_advisory_releases?.some(value => value.pin.artifact_ref === publishedReleaseRef)),
         publishedPack && h('div', { style: mono }, `Package ${publishedPack.package_hash} · release ${publishedPack.release_pin.artifact_hash}`),
         action('Run published pack and save advisory', () => perform(async live => {
-          if (!publishedPack || !item) throw Error('Select a source occurrence and a downloaded Knowledge Pack first')
+          if (!publishedPack || !item) throw Error('Select a source occurrence and download a published Knowledge Pack first')
           const release = context.admitted_advisory_releases.find(value => value.pin.artifact_ref === publishedReleaseRef)
           if (!release || release.pin.artifact_hash !== publishedPack.release_pin.artifact_hash) throw Error('Selected release does not match the downloaded package')
           const value = await api('/execute-published-pack', { method: 'POST', body: { package: publishedPack, release_pin: release.pin, target_evidence_ref: item.subject.evidence_ref } })
