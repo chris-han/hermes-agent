@@ -81,6 +81,7 @@ import {
   taskKey,
   useKanbanScope
 } from './api'
+import { kanbanCardClass, KanbanCardContent, KanbanCollapsedLane, KanbanColumnSurface, startKanbanCardDrag } from './board-presentation'
 import { BoardSwitcher } from './board-switcher'
 import { TaskDrawer } from './drawer'
 import { EMPTY_OVERRIDE, ModelOverrideField, overrideCreateFields, type TaskModelOverride } from './model-override'
@@ -275,23 +276,12 @@ function Card({
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <div
-          className={cn(
-            'group relative flex cursor-grab flex-col gap-2 rounded-md border border-(--ui-stroke-tertiary) border-l-2 bg-(--ui-bg-elevated) p-2.5',
-            // Hover matches the provider-picker rows: a quiet primary fill;
-            // selected = the theme's focus color (same as a focused input).
-            'transition-colors hover:bg-primary/[0.06] active:cursor-grabbing',
-            selected && 'border-(--dt-composer-ring) bg-[color-mix(in_srgb,var(--dt-composer-ring)_7%,transparent)]',
-            dragging && 'opacity-40'
-          )}
+          className={kanbanCardClass(selected, 'cursor-grab active:cursor-grabbing', dragging && 'opacity-40')}
           draggable
           onClick={event => (event.metaKey || event.ctrlKey ? onToggleSelect(task.id) : onOpen(task.id))}
           onDragEnd={() => setDragging(false)}
           onDragStart={event => {
-            event.dataTransfer.setData('text/plain', task.id)
-            event.dataTransfer.effectAllowed = 'move'
-            // Snapshot the drag image before dimming the source, so the ghost
-            // stays a solid card (dimming first would bake 40% into it).
-            event.dataTransfer.setDragImage(event.currentTarget, event.nativeEvent.offsetX, event.nativeEvent.offsetY)
+            startKanbanCardDrag(event, task.id)
             setDragging(true)
           }}
           style={{ '--kanban-tone': meta.tone, borderLeftColor: meta.tone } as CSSProperties}
@@ -304,12 +294,7 @@ function Card({
           {(arc === 'running' || arc === 'stale') && !dragging && !selected && (
             <span aria-hidden className={cn('kanban-arc', arc === 'stale' && 'kanban-arc--stale')} />
           )}
-          <span className="line-clamp-2 text-[0.8125rem] font-medium leading-snug text-foreground">
-            {task.title || task.id}
-          </span>
-          {summary && (
-            <span className="line-clamp-2 text-[0.6875rem] leading-snug text-(--ui-text-tertiary)">{summary}</span>
-          )}
+          <KanbanCardContent summary={summary} title={task.title || task.id} />
           <CardFooter arc={arc} task={task} />
         </div>
       </ContextMenuTrigger>
@@ -426,42 +411,22 @@ function Column({
   // board regardless of collapse state.
   if (collapsed) {
     return (
-      <button
+      <KanbanCollapsedLane
         {...dragHandlers}
         aria-label={k.expand(label)}
-        className={cn(
-          'flex h-full w-8 shrink-0 flex-col items-center gap-1.5 rounded-lg p-2 transition-colors hover:bg-(--ui-bg-quinary)',
-          wash
-        )}
+        className={wash}
+        count={column.tasks.length}
+        label={label}
         onClick={onToggle}
-        type="button"
-      >
-        <span className="grid h-5 shrink-0 place-items-center">
-          <span className="size-1.5 rounded-full" style={{ backgroundColor: meta.tone }} />
-        </span>
-        <span className="text-[0.6875rem] font-medium uppercase tracking-wide text-(--ui-text-tertiary) [writing-mode:vertical-rl]">
-          {label}
-        </span>
-        {column.tasks.length > 0 && (
-          <span className="text-[0.625rem] tabular-nums text-(--ui-text-quaternary)">{column.tasks.length}</span>
-        )}
-      </button>
+        tone={meta.tone}
+      />
     )
   }
 
   return (
-    <div
+    <KanbanColumnSurface
       {...dragHandlers}
-      className={cn('group/col flex h-full w-64 shrink-0 flex-col rounded-lg p-2 transition-colors', wash)}
-    >
-      <header className="mb-1.5 flex h-5 items-center gap-1.5 px-1">
-        <span className="size-1.5 rounded-full" style={{ backgroundColor: meta.tone }} />
-        <Tip label={columnHelp(k, column.name)}>
-          <span className="cursor-help text-[0.6875rem] font-medium uppercase tracking-wide text-(--ui-text-tertiary)">
-            {label}
-          </span>
-        </Tip>
-        <span className="text-[0.625rem] tabular-nums text-(--ui-text-quaternary)">{column.tasks.length}</span>
+      action={
         <button
           aria-label={k.collapse(label)}
           className="ml-auto grid size-5 place-items-center rounded text-(--ui-text-tertiary) opacity-0 transition-opacity hover:bg-(--chrome-action-hover) hover:text-foreground focus-visible:opacity-100 group-hover/col:opacity-100"
@@ -470,62 +435,70 @@ function Column({
         >
           <Codicon name="chevron-left" size="0.75rem" />
         </button>
-      </header>
-      <div className="relative flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
-        {lanes
-          ? lanes.map(([assignee, tasks]) => (
-              <div className="flex flex-col gap-2" key={assignee}>
-                <div className="flex items-center gap-1.5 px-1 pt-1 text-[0.625rem] text-(--ui-text-quaternary)">
-                  {assignee !== UNASSIGNED_LANE && <Avatar name={assignee} size="0.875rem" />}
-                  {assignee}
-                  <span className="tabular-nums">{tasks.length}</span>
-                </div>
-                {tasks.map(task => (
-                  <Card
-                    columns={columns}
-                    key={task.id}
-                    onDelete={onDelete}
-                    onMove={onMove}
-                    onOpen={onOpen}
-                    onToggleSelect={onToggleSelect}
-                    selected={selected.has(task.id)}
-                    task={task}
-                  />
-                ))}
+      }
+      className={wash}
+      count={column.tasks.length}
+      heading={
+        <Tip label={columnHelp(k, column.name)}>
+          <span className="cursor-help">{label}</span>
+        </Tip>
+      }
+      label={label}
+      tone={meta.tone}
+    >
+      {lanes
+        ? lanes.map(([assignee, tasks]) => (
+            <div className="flex flex-col gap-2" key={assignee}>
+              <div className="flex items-center gap-1.5 px-1 pt-1 text-[0.625rem] text-(--ui-text-quaternary)">
+                {assignee !== UNASSIGNED_LANE && <Avatar name={assignee} size="0.875rem" />}
+                {assignee}
+                <span className="tabular-nums">{tasks.length}</span>
               </div>
-            ))
-          : column.tasks.map(task => (
-              <Card
-                columns={columns}
-                key={task.id}
-                onDelete={onDelete}
-                onMove={onMove}
-                onOpen={onOpen}
-                onToggleSelect={onToggleSelect}
-                selected={selected.has(task.id)}
-                task={task}
-              />
-            ))}
-        {/* Jira-style lane add — dashed, faded in on lane hover. Opacity (not
+              {tasks.map(task => (
+                <Card
+                  columns={columns}
+                  key={task.id}
+                  onDelete={onDelete}
+                  onMove={onMove}
+                  onOpen={onOpen}
+                  onToggleSelect={onToggleSelect}
+                  selected={selected.has(task.id)}
+                  task={task}
+                />
+              ))}
+            </div>
+          ))
+        : column.tasks.map(task => (
+            <Card
+              columns={columns}
+              key={task.id}
+              onDelete={onDelete}
+              onMove={onMove}
+              onOpen={onOpen}
+              onToggleSelect={onToggleSelect}
+              selected={selected.has(task.id)}
+              task={task}
+            />
+          ))}
+      {/* Jira-style lane add — dashed, faded in on lane hover. Opacity (not
             display) so it always holds its slot and never thrashes layout.
             Locked lanes get none: you can't create into a system state. */}
-        {!locked && (
-          <button
-            aria-label={k.newTaskIn(label)}
-            className="flex shrink-0 items-center justify-center rounded-md border border-dashed border-(--ui-stroke-secondary) py-1.5 text-(--ui-text-tertiary) opacity-0 transition-[opacity,color,border-color] group-hover/col:opacity-100 hover:border-(--ui-text-quaternary) hover:bg-(--chrome-action-hover) hover:text-foreground focus-visible:opacity-100"
-            onClick={() => onAdd(column.name)}
-            type="button"
-          >
-            <Codicon name="add" size="0.8rem" />
-          </button>
-        )}
-        {column.tasks.length === 0 && (
-          <div className="pointer-events-none absolute inset-0 grid place-items-center text-[0.6875rem] text-(--ui-text-quaternary)">
-            {k.empty}
-          </div>
-        )}
-      </div>
-    </div>
+      {!locked && (
+        <button
+          aria-label={k.newTaskIn(label)}
+          className="flex shrink-0 items-center justify-center rounded-md border border-dashed border-(--ui-stroke-secondary) py-1.5 text-(--ui-text-tertiary) opacity-0 transition-[opacity,color,border-color] group-hover/col:opacity-100 hover:border-(--ui-text-quaternary) hover:bg-(--chrome-action-hover) hover:text-foreground focus-visible:opacity-100"
+          onClick={() => onAdd(column.name)}
+          type="button"
+        >
+          <Codicon name="add" size="0.8rem" />
+        </button>
+      )}
+      {column.tasks.length === 0 && (
+        <div className="pointer-events-none absolute inset-0 grid place-items-center text-[0.6875rem] text-(--ui-text-quaternary)">
+          {k.empty}
+        </div>
+      )}
+    </KanbanColumnSurface>
   )
 }
 

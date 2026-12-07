@@ -1,3 +1,4 @@
+import './kanban.css'
 /**
  * Kanban — the founding plugin use case, now pure SDK-consumer work: a
  * first-class `/kanban` board page + sidebar nav row + a live statusbar count,
@@ -8,8 +9,6 @@
  * Ships OFF by default (`defaultEnabled: false`): it inventories in
  * Capabilities ▸ Plugins and registers nothing until the user flips the switch.
  */
-
-import './kanban.css'
 
 import {
   cn,
@@ -34,6 +33,8 @@ import { $boardSlug, bindApi, boardKey, fetchBoard, useKanbanScope } from './api
 import { KanbanBoardPage } from './board'
 import { KANBAN_LOCALES } from './i18n'
 import { $newTaskLane, useKanban } from './ui'
+import { WingmanReviewPage } from './wingman-review'
+import { wingmanReviewEnabled as reviewEnabled } from './wingman-review-slots'
 
 // Live "N running / ready" pill — one glance at fleet activity from anywhere,
 // clicks through to the board. Shares the board query (one cache, one poll with
@@ -82,7 +83,7 @@ const plugin: HermesPlugin = {
   id: 'kanban',
   name: 'Kanban',
   description: 'Multi-agent task board — board page, sidebar entry, and a live in-flight count in the status bar.',
-  defaultEnabled: false,
+  defaultEnabled: reviewEnabled,
   register(ctx) {
     ctx.i18n.register(KANBAN_LOCALES)
     ctx.onDispose(bindApi(ctx.rest, ctx.storage, ctx.socket, { os: ctx.os, t: ctx.i18n.t }))
@@ -109,7 +110,7 @@ const plugin: HermesPlugin = {
         id: 'page',
         area: ROUTES_AREA,
         data: { path: '/kanban' } satisfies RouteContribution,
-        render: () => <KanbanBoardPage />
+        render: () => (reviewEnabled ? <WingmanReviewPage /> : <KanbanBoardPage />)
       },
       {
         id: 'count',

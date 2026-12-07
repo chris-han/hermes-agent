@@ -25,6 +25,7 @@ import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
+import { wingmanReviewEnabled } from '@/plugins/kanban/wingman-review-slots'
 import { migrateSessionDraft } from '@/store/composer'
 import { migrateQueuedPrompts, parkQueuedPrompts } from '@/store/composer-queue'
 import { $introSplash } from '@/store/intro-splash'
@@ -91,6 +92,7 @@ import { advanceSessionTranscriptWindow, type SessionWindowMemo } from './transc
 import { useChatBarState } from './use-chat-bar-state'
 import { useTranscriptRetention } from './use-transcript-retention'
 import { useWeixinWork } from './weixin-work-status'
+import { WingmanReviewChat } from './wingman-review-chat'
 
 interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   gateway: HermesGateway | null
@@ -760,6 +762,22 @@ const ChatViewContent = memo(function ChatViewContent({
   const sessionEdgeHover = useStore($sessionTileEdgeHover)
 
   const overlayKind = dropOverlayKind(dragKind, sessionDragging, sessionEdgeHover)
+
+  if (wingmanReviewEnabled && isPrimary && location.pathname === '/'
+    && new URLSearchParams(location.search).get('wingmanReview') === '1') {
+    return (
+      <ChatRuntimeBoundary
+        busy={false}
+        onCancel={() => {}}
+        onEdit={async () => {}}
+        onReload={async () => {}}
+        onThreadMessagesChange={() => {}}
+        suppressMessages
+      >
+        <WingmanReviewChat />
+      </ChatRuntimeBoundary>
+    )
+  }
 
   return (
     <div

@@ -10,7 +10,7 @@ interface VoiceStopHandle {
   end: () => void
 }
 
-export function useMiddlewareSubmit(onSubmitProp: ChatBarProps['onSubmit']) {
+export function useMiddlewareSubmit(onSubmitProp: ChatBarProps['onSubmit'], syntheticReview = false) {
   // Typed stop phrase during an active voice conversation ends it — same
   // semantics as SAYING "stop" (voice-stop-word.ts) or clicking the pill's
   // end control. The caller populates it after useComposerVoice (the submit
@@ -22,6 +22,7 @@ export function useMiddlewareSubmit(onSubmitProp: ChatBarProps['onSubmit']) {
   // exact pass-through, so surfaces without contributions are byte-identical.
   const onSubmit = useCallback<ChatBarProps['onSubmit']>(
     async (value, options) => {
+      if (syntheticReview) {return onSubmitProp(value, options)}
       // Bare stop phrase typed while the voice conversation is live: end the
       // conversation (mic off, pill dismissed) instead of sending "stop" to
       // the agent. Spoken transcripts are already stop-checked inside
@@ -45,7 +46,7 @@ export function useMiddlewareSubmit(onSubmitProp: ChatBarProps['onSubmit']) {
 
       return onSubmitProp(draft.text, { ...options, attachments: draft.attachments })
     },
-    [onSubmitProp]
+    [onSubmitProp, syntheticReview]
   )
 
   return { onSubmit, voiceStopRef }

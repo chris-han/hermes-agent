@@ -1,8 +1,7 @@
-import { host, useI18n, useValue } from '@hermes/plugin-sdk'
+import { Button, host, useI18n, useValue } from '@hermes/plugin-sdk'
 import { useEffect, useRef, useState } from 'react'
 
 import { BotRow } from './bot-row'
-import { PersistentFollowupPanel } from './persistent-followup-panel'
 import {
   $botChatFocused,
   $botsPaneVisible,
@@ -42,6 +41,7 @@ import { $groupMainTabsRev, shouldRenderGroupChatInPane } from './group-panes'
 import { $activeGroupMemberKeys } from './group-presence'
 import { $showHiddenBots, isBotHidden } from './hidden-bots'
 import { useBots } from './i18n'
+import { PersistentFollowupPanel } from './persistent-followup-panel'
 import { $activityToasts } from './roster-actions'
 import { renderRosterContent } from './roster-pane-content'
 import { deriveRosterPresentation, deriveRosterRows, sortRosterBots } from './roster-pane-derivation'
@@ -235,7 +235,7 @@ function useReconcileRosterOwner(
 }
 
 export function BotsPane() {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const b = useBots()
   const { data, error, isLoading, refetch } = useRoster()
   const gatewayState = useValue(host.state.gateway)
@@ -479,6 +479,11 @@ export function BotsPane() {
 
   return (
     <div className="flex h-full flex-col">
+      {import.meta.env.DEV && import.meta.env.VITE_WINGMAN_IA_REVIEW === '1' && import.meta.env.VITE_WINGMAN_IA_SCENARIOS && (
+        <Button className="mx-2 my-1" onClick={() => host.navigate('/?wingmanReview=1')} variant="ghost">
+          {locale === 'zh' ? '打开合成数据预览' : 'Open synthetic review'}
+        </Button>
+      )}
       <PersistentFollowupPanel />
       <CanonicalGroupList onOpen={openGroupChat} />
       {renderRosterToolbar({

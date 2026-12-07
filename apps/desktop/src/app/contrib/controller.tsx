@@ -40,7 +40,7 @@ import { discoverBundledPlugins } from '@/contrib/plugins'
 import { Slot } from '@/contrib/react/slot'
 import { registry } from '@/contrib/registry'
 import { discoverRuntimePlugins } from '@/contrib/runtime-loader'
-import { LocalizedTabTitle, translateNow } from '@/i18n'
+import { LocalizedTabTitle, translateNow, useI18n } from '@/i18n'
 import { NEW_SESSION_TITLE, sessionTitle as storedSessionTitle } from '@/lib/chat-runtime'
 import { AsimovIconContext } from '@/lib/icons'
 import {
@@ -57,6 +57,7 @@ import {
 import { type KeybindContribution, KEYBINDS_AREA } from '@/lib/keybinds/actions'
 import { TRANSCRIPT_DIRECTIVE_AREA, type TranscriptDirectiveContribution } from '@/lib/transcript-directives'
 import { setYoloEnabled } from '@/lib/yolo-session'
+import { $wingmanWorkRail } from '@/plugins/kanban/wingman-review-slots'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { watchDeadSessionPrune } from '@/store/dead-session-prune'
 import { $interfaceMode, $showsAdvancedChrome, setModeContext, toggleSimpleMode } from '@/store/interface-mode'
@@ -195,6 +196,19 @@ const workspaceTabDrag = (event: ReactPointerEvent<HTMLElement>, onTap: () => vo
   return true
 }
 
+function SessionsRailContent() {
+  const work = useStore($wingmanWorkRail)
+
+  return work ?? <WiredPane part="sidebar" />
+}
+
+function SessionsRailTitle() {
+  const work = useStore($wingmanWorkRail)
+  const { locale } = useI18n()
+
+  return work ? <>{locale === 'zh' ? '工作' : 'Work'}</> : <LocalizedTabTitle select={t => t.common.sessionsTab} />
+}
+
 registry.registerMany([
   {
     id: 'sessions',
@@ -213,13 +227,13 @@ registry.registerMany([
       // Standing chrome: no close gestures at all — the tab is shown/hidden
       // (zone menu Show/Hide rows + the auto-registered ⌘K toggle below).
       hideOnly: true,
-      tabTitle: () => <LocalizedTabTitle select={t => t.common.sessionsTab} />,
+      tabTitle: () => <SessionsRailTitle />,
       tabTitleText: () => translateNow('common.sessionsTab'),
       width: `${SIDEBAR_DEFAULT_WIDTH}px`,
       minWidth: `${SIDEBAR_DEFAULT_WIDTH}px`,
       maxWidth: `${SIDEBAR_MAX_WIDTH}px`
     },
-    render: () => <WiredPane part="sidebar" />
+    render: () => <SessionsRailContent />
   },
   {
     id: 'workspace',
@@ -845,10 +859,12 @@ export function ContribController() {
           // painted by <body> is the only thing between the page and the
           // vibrancy material.
           data-contrib-shell=""
-          style={{
-            '--titlebar-height': '0px',
-            paddingTop: globalHeader ? ASIMOV_TITLEBAR_CSS_HEIGHT : undefined
-          } as CSSProperties}
+          style={
+            {
+              '--titlebar-height': '0px',
+              paddingTop: globalHeader ? ASIMOV_TITLEBAR_CSS_HEIGHT : undefined
+            } as CSSProperties
+          }
         >
           <LayoutTreeRoot globalHeader={globalHeader} titlebar />
 

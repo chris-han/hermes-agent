@@ -1,0 +1,38 @@
+.work-review-calendar {
+  --fc-page-bg-color: var(--ui-bg-elevated);
+  --fc-neutral-bg-color: var(--ui-bg-quinary);
+  --fc-neutral-text-color: var(--ui-text-primary);
+  --fc-border-color: var(--ui-stroke-tertiary);
+  --fc-button-text-color: var(--ui-text-primary);
+  --fc-button-bg-color: var(--ui-bg-elevated);
+  --fc-button-border-color: var(--ui-stroke-tertiary);
+  --fc-button-hover-bg-color: var(--ui-bg-quinary);
+  --fc-button-hover-border-color: var(--dt-composer-ring);
+  --fc-button-active-bg-color: var(--ui-bg-quinary);
+  --fc-button-active-border-color: var(--dt-composer-ring);
+  --fc-event-bg-color: var(--ui-bg-quinary);
+  --fc-event-border-color: var(--ui-stroke-tertiary);
+  --fc-event-text-color: var(--ui-text-primary);
+  --fc-list-event-hover-bg-color: var(--ui-bg-quinary);
+  --fc-today-bg-color: var(--ui-bg-quinary);
+}
+.work-review-calendar .fc-toolbar {
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.work-review-calendar .fc-toolbar-title {
+  font-size: 1rem;
+}
+.work-review-calendar .fc-button {
+  font-size: 0.75rem;
+}
+.work-review-calendar .fc-event {
+  cursor: pointer;
+}
+.work-review-calendar .work-calendar-tentative {
+  border-style: dashed;
+}
+.work-review-calendar .work-calendar-deadline,
+.work-review-calendar .work-calendar-selected {
+  border-inline-start: 2px solid var(--dt-composer-ring);
+}

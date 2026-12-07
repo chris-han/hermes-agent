@@ -5,6 +5,7 @@ import { $apiRequestScope } from '@/api/client'
 import { $paneVisible } from '@/components/pane-shell/tree/store'
 import { Codicon } from '@/components/ui/codicon'
 import { getLogs, getSessionMessages, type ProfileScope } from '@/hermes'
+import { $wingmanReviewInspector } from '@/plugins/kanban/wingman-review-slots'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { assertSessionOwnerResolved } from '@/store/session-owner-resolution'
 import { profileScopeForSessionOwner } from '@/store/session-request-router'
@@ -119,6 +120,12 @@ function InspectorDisclosureSummary({ label, className }: { label: string; class
 }
 
 export function InspectorPane() {
+  const review = useStore($wingmanReviewInspector)
+
+  return review ?? <ExecutionTracePane />
+}
+
+function ExecutionTracePane() {
   const sessionId = useStore($focusedStoredSessionId)
   const visible = useStore($paneVisible('inspector'))
   const ambient = useStore($apiRequestScope)
