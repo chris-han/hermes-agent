@@ -7,7 +7,7 @@ from xml.etree import ElementTree
 from contracts.canonical_source_ir import CanonicalSourceDocument
 from contracts.evidence_location import EvidenceRef
 from contracts.tender_legal_compliance import TenderFrozenComplianceDecisionV1
-from contracts.tender_review import TenderReviewReportV1
+from contracts.tender_review import ADMITTED_ADVISORY_DOCX_POLICY, TenderReviewReportV1
 from eos.artifact_hashing import content_hash
 from plugins.tender_sensitive_term_detection_modeling.docx_output import write_labeled_docx_bytes, _parse_preserving_xml, _isolated_xml_namespaces
 from semantier.knowledge_feature_packs.evidence_resolver import resolve_evidence_ref, lineage_for_evidence_ref
@@ -26,6 +26,8 @@ def render_native_report_docx(*, report, document, source_bytes, incremental=Non
         or "sha256:" + content_hash(document.model_dump(mode="json", by_alias=True, exclude_none=False))
             != report.canonical_source_ir_pin.artifact_hash):
         raise ValueError("REPORT_SOURCE_PIN_MISMATCH")
+    if report.admitted_advisory is not None:
+        return _render_admitted_advisory(report=report, document=document, source_bytes=source_bytes)
     if report.episode_pin is None and report.native_basis_snapshot is None and report.records:
         return _render_opinions(report=report, document=document, source_bytes=source_bytes, incremental=bool(incremental))
     if report.episode_pin is None or report.native_basis_snapshot is None:
@@ -175,6 +177,92 @@ def _readable_location(location):
     )
 
 
+def admitted_advisory_docx_binding(report):
+    advisory = report.admitted_advisory
+    return {
+        'release_pin': advisory.release_pin.model_dump(mode='json'),
+        'compiled_plan_pin': advisory.compiled_plan_pin.model_dump(mode='json'),
+        'occurrence': advisory.target_evidence['subject'],
+    }
+
+
+def _render_admitted_advisory(*, report, document, source_bytes):
+    advisory = report.admitted_advisory
+    occurrence = advisory.target_evidence
+    evidence = EvidenceRef.model_validate(occurrence['evidence'])
+    subject = occurrence['subject']
+    resolved = resolve_evidence_ref(evidence, document, artifact_ref=report.canonical_source_ir_pin.artifact_ref,
+                                    selector_hash=subject['selector_hash'])
+    if (resolved.status not in {'exact', 'relocated_exact'} or resolved.location != occurrence['resolved_location']
+        or evidence.evidence_ref != subject['evidence_ref']
+        or evidence.provenance.get('source_block_id') != subject['source_block_ref']):
+        raise ValueError('ADVISORY_DOCX_EXACT_OCCURRENCE_REQUIRED')
+
+    with zipfile.ZipFile(BytesIO(source_bytes)) as archive:
+        body = ElementTree.fromstring(archive.read('word/document.xml')).find(_W + 'body')
+    nodes = list(body) if body is not None else []
+    block = next((item for item in document.blocks if item.block_id == subject['source_block_ref']), None)
+    element, reason = _documentary_anchor(nodes, block, resolved.location, evidence.evidence_ref, incremental=True)
+    if reason:
+        raise ValueError('ADVISORY_DOCX_EXACT_OCCURRENCE_REQUIRED:' + reason)
+
+    plan, release = advisory.compiled_plan_pin, advisory.release_pin
+    note = '\n'.join((
+        'Admitted source-scoped advisory. A legal finding has not been made.', advisory.platform_warning,
+        f'Report: {report.report_ref} {report.report_hash}',
+        f'Admitted release: {release.artifact_ref} {release.artifact_hash}',
+        f'Compiled plan: {plan.artifact_ref} {plan.artifact_hash}',
+        f'Occurrence: {evidence.evidence_ref} {evidence.selector_hash}',
+        f'Diagnostic outcome: {advisory.diagnostic_summary}',
+        'Unresolved inputs: ' + (', '.join(advisory.unknown_fact_refs) or 'none recorded'),
+        *(f"Rule: {rule['rule_id']}; outcome: {rule['outcome']}" for rule in advisory.rule_evaluations),
+        *(f"Source: {section['source_id']}; version: {section['version_id']}; "
+          f"section: {section['stable_locator']} ({section['section_id']}); text hash: {section['text_hash']}"
+          for section in advisory.legal_sections),
+    ))
+    location = resolved.location
+    rendered, manifest = write_labeled_docx_bytes(
+        source_docx_bytes=source_bytes, canonical_document={'elements': [element]},
+        findings=[dict(finding_id=evidence.evidence_ref, target_anchor_ref=evidence.evidence_ref,
+                       matched_text=location['exactText'], start_offset=location['startOffset'],
+                       end_offset=location['endOffset'], issue_type='ADMITTED_ADVISORY', judgment_basis=note)],
+        created_by=report.recorded_by, created_at=report.recorded_at.isoformat(), legacy=False,
+    )
+    if manifest['comments_written'] != 1 or manifest['unsupported_findings']:
+        raise ValueError('ADVISORY_DOCX_COMMENT_NOT_WRITTEN')
+    manifest.update(native_projection_policy=ADMITTED_ADVISORY_DOCX_POLICY,
+                    report_pin=report.pin().model_dump(mode='json'), decision_pins=[], review_record_pins=[],
+                    admitted_advisory_binding=admitted_advisory_docx_binding(report))
+    return rendered, manifest
+
+
+def _documentary_anchor(nodes, block, location, anchor_ref, *, incremental, existing=False):
+    path = location.get("structuralPath", [])
+    node = nodes[path[0]-1] if path and type(path[0]) is int and 1 <= path[0] <= len(nodes) else None
+    reason = None
+    if existing and not incremental:
+        reason = "EXISTING_DOCX_COMMENTS_UNSUPPORTED"
+    elif (location.get("kind") != "docx_structural_range" or block is None or node is None):
+        reason = "DOCUMENTARY_DOCX_LOCATION_UNSUPPORTED"
+    elif incremental and block.block_type == "cell" and len(path) == 7 and path[1::2] == ["table","row","cell"] and node.tag == _W+"tbl":
+        if not all(type(path[i]) is int and path[i] > 0 for i in (2,4,6)):
+            reason = "DOCX_TABLE_CELL_COORDINATES_REQUIRED"
+    elif block.block_type != "paragraph" or len(path) != 1 or node.tag != _W+"p":
+        reason = "DOCUMENTARY_DOCX_LOCATION_UNSUPPORTED"
+    elif not incremental and (any(c.tag not in {_W+"pPr",_W+"r"} for c in node)
+          or any(c.tag not in {_W+"rPr",_W+"t"} for r in node.findall(_W+"r") for c in r)):
+        reason = "DOCX_LOCATION_OR_MARKUP_UNSUPPORTED"
+    if reason:
+        return None, reason
+    # Canonical native positions count every body child, including content
+    # controls. The comment writer counts only direct paragraphs/tables.
+    writer_index = sum(n.tag in {_W+"p", _W+"tbl"} for n in nodes[:path[0]]) if incremental else path[0]
+    element = dict(anchor_ref=anchor_ref,kind="paragraph",text=block.content,body_index=writer_index)
+    if block.block_type == "cell":
+        element.update(kind="table_cell",table_index=path[2],row_index=path[4],cell_index=path[6])
+    return element, None
+
+
 def _render_opinions(*, report, document, source_bytes, incremental=False):
     """Documentary notes on original bytes; no assessment is manufactured."""
     elements, findings, unsupported = [], [], []
@@ -187,21 +275,8 @@ def _render_opinions(*, report, document, source_bytes, incremental=False):
     for record in report.records:
         location = record.resolved_location
         block = blocks.get(record.subject.source_block_ref)
-        path = location.get("structuralPath", [])
-        node = nodes[path[0]-1] if path and type(path[0]) is int and 1 <= path[0] <= len(nodes) else None
-        reason = None
-        if existing and not incremental:
-            reason = "EXISTING_DOCX_COMMENTS_UNSUPPORTED"
-        elif (location.get("kind") != "docx_structural_range" or block is None or node is None):
-            reason = "DOCUMENTARY_DOCX_LOCATION_UNSUPPORTED"
-        elif incremental and block.block_type == "cell" and len(path) == 7 and path[1::2] == ["table","row","cell"] and node.tag == _W+"tbl":
-            if not all(type(path[i]) is int and path[i] > 0 for i in (2,4,6)):
-                reason = "DOCX_TABLE_CELL_COORDINATES_REQUIRED"
-        elif block.block_type != "paragraph" or len(path) != 1 or node.tag != _W+"p":
-            reason = "DOCUMENTARY_DOCX_LOCATION_UNSUPPORTED"
-        elif not incremental and (any(c.tag not in {_W+"pPr",_W+"r"} for c in node)
-              or any(c.tag not in {_W+"rPr",_W+"t"} for r in node.findall(_W+"r") for c in r)):
-            reason = "DOCX_LOCATION_OR_MARKUP_UNSUPPORTED"
+        element, reason = _documentary_anchor(nodes, block, location, record.record_ref,
+                                              incremental=incremental, existing=existing)
         if reason:
             unsupported.append(dict(finding_id=record.record_ref, reason=reason))
             continue
@@ -263,12 +338,6 @@ def _render_opinions(*, report, document, source_bytes, incremental=False):
             f"Reviewer: {record.recorded_by}; status: {record.status}; action: {record.action}",
             record.user_note, record.proposed_replacement, record.requested_material,
             *( [f"Model suggestion (unverified): {record.professional_assessment_pin.artifact_ref} {record.professional_assessment_pin.artifact_hash}"] if record.professional_assessment_pin else []), *citations))
-        # Canonical native positions count every body child, including content
-        # controls. The comment writer counts only direct paragraphs/tables.
-        writer_index = sum(n.tag in {_W+"p", _W+"tbl"} for n in nodes[:path[0]]) if incremental else path[0]
-        element = dict(anchor_ref=record.record_ref,kind="paragraph",text=block.content,body_index=writer_index)
-        if block.block_type == "cell":
-            element.update(kind="table_cell",table_index=path[2],row_index=path[4],cell_index=path[6])
         elements.append(element)
         findings.append(dict(finding_id=record.record_ref,target_anchor_ref=record.record_ref,
             matched_text=location["exactText"],start_offset=location["startOffset"],end_offset=location["endOffset"],

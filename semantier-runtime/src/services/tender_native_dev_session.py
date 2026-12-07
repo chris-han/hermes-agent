@@ -80,13 +80,14 @@ def _published_observations(package, *, plan, target_evidence_ref, scope):
 
 
 class NativeTenderDevSession:
-    def __init__(self, origin, *, transport=None):
+    def __init__(self, origin, *, via_workspace=False, transport=None):
         parsed = urlsplit(origin)
         if (parsed.scheme not in {'https','http'} or not parsed.hostname or parsed.username or parsed.password
             or parsed.path not in {'','/'} or parsed.query or parsed.fragment
             or (parsed.scheme == 'http' and parsed.hostname not in {'127.0.0.1','localhost','::1'})):
             raise ValueError('NATIVE_DEV_TRUSTED_RUNTIME_ORIGIN_REQUIRED')
         self.origin = origin.rstrip('/')
+        self._via_workspace = via_workspace
         self._client = httpx.Client(base_url=self.origin, transport=transport, timeout=60,
             follow_redirects=False, trust_env=False,
             headers={'Origin':self.origin,'X-Semantier-Csrf':'1','User-Agent':'SemantierTenderDesktop/DEV'})
@@ -105,6 +106,11 @@ class NativeTenderDevSession:
     def _request(self, method, path, **kwargs):
         headers = dict(kwargs.pop('headers', {}))
         if self.session_ref:headers['X-Workbench-Session-Ref'] = self.session_ref
+        if self._via_workspace:
+            if path == '/sessions':
+                path = '/api/semantier-proxy/api/sessions'
+            elif path.startswith(('/api/tender-review/', '/api/workbench/')):
+                path = '/api/semantier-proxy' + path
         response = self._client.request(method, path, headers=headers, **kwargs)
         response.raise_for_status()
         return response
@@ -130,11 +136,22 @@ class NativeTenderDevSession:
     def connect(self, login, password):
         self.scope = None
         self.session_ref = None
+        self.sessions = []
         self.previews.clear()
         self._client.cookies.clear()
         self._request('POST','/auth/password/login',json=dict(login=login,password=password))
-        self.scope = self._identity(self._request('GET','/auth/context').json())
-        self.sessions = self._request('GET','/sessions',params={'limit':500}).json()
+        scope = self._identity(self._request('GET','/auth/context').json())
+        sessions = self._request('GET','/sessions',params={'limit':500}).json()
+        if self._via_workspace:
+            sessions = sessions.get('sessions') if isinstance(sessions, dict) else None
+            if not isinstance(sessions, list) or any(
+                not isinstance(row, dict) or not isinstance(row.get('id'), str) or not row['id']
+                for row in sessions
+            ):
+                raise ValueError('NATIVE_TENDER_WORKSPACE_SESSION_LIST_INVALID')
+            sessions = [dict(row, key=row['id']) for row in sessions]
+        self.scope = scope
+        self.sessions = sessions
         return dict(scope=self.scope,sessions=self.sessions,authority='DEVELOPMENT / NOT LEGALLY CERTIFIED')
 
     def select(self, session_ref):
@@ -149,8 +166,10 @@ class NativeTenderDevSession:
         self._authorize()
         if not self.session_ref:raise ValueError('NATIVE_DEV_SESSION_REQUIRED')
         context = self._request('GET','/api/tender-review/context').json()
-        models = self._request('GET','/api/tender-review/dev-models').json()
-        previews = self._request('GET','/api/tender-review/dev-previews').json()
+        models, previews = [], []
+        if not self._via_workspace:
+            models = self._request('GET','/api/tender-review/dev-models').json()
+            previews = self._request('GET','/api/tender-review/dev-previews').json()
         self.previews = {p['preview_ref']:p for p in previews}
         return dict(scope=self.scope,session_ref=self.session_ref,context=context,models=models,previews=previews)
 
