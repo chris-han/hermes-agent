@@ -39,8 +39,11 @@ function MissingBasis({ projection }) {
           h('pre', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, JSON.stringify({ source, check: condition.check, proof: rule.proof }, null, 2))))))))))
 }
 
-function TenderPage({ api }) {
+function TenderPage({ request }) {
   const profile = useValue(host.state.profile)
+  const connectionId = useValue(host.state.connectionId)
+  const gateway = useValue(host.state.gateway)
+  const [managed, setManaged] = useState(false)
   const [connection, setConnection] = useState(null)
   const [data, setData] = useState(null)
   const [session, setSession] = useState('')
@@ -67,6 +70,8 @@ function TenderPage({ api }) {
   const generation = useRef(0)
   const context = data?.context
   const model = data?.models.find(m => m.model_pin.artifact_ref === modelRef)
+  const api = (path, options) => request(
+    managed && session ? path + '?session_ref=' + encodeURIComponent(session) : path, options)
 
   function clearReview() {
     setData(null); setConnection(null); setSession(''); setItem(null); setEvaluation(null)
@@ -82,7 +87,7 @@ function TenderPage({ api }) {
     try { await action(() => token === generation.current) }
     catch (e) { if (token === generation.current) {
       const message = String(e.message || e)
-      if (/AUTHENTICATED_SCOPE_CHANGED|MANAGED_SIGN_IN_REQUIRED/.test(message)) clearReview()
+      if (/AUTHENTICATED_SCOPE_CHANGED|MANAGED_SIGN_IN_REQUIRED|account or workspace changed/.test(message)) clearReview()
       setError(message)
     } }
     finally { if (token === generation.current) setBusy(false) }
@@ -90,16 +95,24 @@ function TenderPage({ api }) {
   useEffect(() => {
     ++generation.current
     clearReview()
+    setManaged(false)
     perform(async live => {
       try {
-        const value = await api('/context')
+        const value = await request('/managed-session')
+        if (live()) { setManaged(true); setConnection(value) }
+        return
+      } catch (e) {
+        if (!/404|does not expose this Desktop operation/.test(String(e))) throw e
+      }
+      try {
+        const value = await request('/context')
         if (live()) { setData(value); setSession(value.session_ref) }
       } catch (e) {
         if (!/SIGN_IN_REQUIRED|SESSION_REQUIRED|403/.test(String(e))) throw e
       }
     })
     return () => { ++generation.current }
-  }, [profile])
+  }, [connectionId, gateway, profile])
 
   function chooseItem(value) {
     setItem(value); setEvaluation(null); setReport(null); setFacts('{}'); setBasis(''); setKind('MANUAL_SOURCE_OBSERVATIONS')
@@ -132,8 +145,8 @@ function TenderPage({ api }) {
     status && h('div', { role: 'status' }, status),
     busy && h('div', { role: 'status' }, 'Working…'),
     !data && h('section', { style: { ...stack, maxWidth: 520 } },
-      h('h2', { style: { margin: 0, fontSize: 16 } }, 'Managed sign-in'),
-      h('p', { style: { margin: 0 } }, 'Use the retained managed review account. Native profile tickets and model-provider credentials do not grant access to its documents.'),
+      h('h2', { style: { margin: 0, fontSize: 16 } }, managed ? 'Workspace review sessions' : 'Managed sign-in'),
+      !managed && h('div', { style: stack },
       field('Account', h(Input, { 'aria-label': 'Tender account', value: login, autoComplete: 'username', disabled: busy, onChange: e => setLogin(e.target.value) })),
       field('Password', h(Input, { 'aria-label': 'Tender password', type: 'password', value: password, autoComplete: 'current-password', disabled: busy, onChange: e => setPassword(e.target.value) })),
       action('Sign in to Tender review', () => perform(async live => {
@@ -141,10 +154,10 @@ function TenderPage({ api }) {
           const value = await api('/connect', { method: 'POST', body: { login, password } })
           if (live()) { setConnection(value); setPassword(''); setStatus('Signed in. Select the retained Tender review session.') }
         } finally { setPassword('') }
-      }), !login || !password),
+      }), !login || !password)),
       connection && select('Tender review session', session, connection.sessions.map(s => [s.key, s.title]), setSession, busy),
       connection && action('Open review session', () => perform(async live => {
-        const value = await api('/select', { method: 'POST', body: { session_ref: session } })
+        const value = managed ? await api('/context') : await api('/select', { method: 'POST', body: { session_ref: session } })
         if (live()) { setData(value); setStatus('Retained document and exact model catalog loaded.') }
       }), !session)),
     data && h('section', { style: stack },
@@ -153,10 +166,15 @@ function TenderPage({ api }) {
         h('span', { style: mono }, 'Workspace: ' + data.scope.workspace_id),
         h('span', null, 'Native profile: ' + profile),
         action('Reload saved review', refresh),
-        action('Disconnect review', () => perform(async live => {
+        managed && action('Change review session', () => {
+          const inventory = connection
+          clearReview()
+          setConnection(inventory)
+        }),
+        !managed && action('Disconnect review', () => perform(async live => {
           await api('/disconnect', { method: 'POST' }); if (live()) clearReview()
         }))),
-      field('Open original DOCX with native file picker', h('input', { type: 'file', accept: '.docx',
+      !managed && field('Open original DOCX with native file picker', h('input', { type: 'file', accept: '.docx',
         'aria-label': 'Open original DOCX', disabled: busy,
         onChange: event => {
           const file = event.target.files?.[0]
@@ -225,7 +243,7 @@ function TenderPage({ api }) {
             h('blockquote', { style: quoteStyle }, item.exact_quote),
             h('details', null, h('summary', null, 'Document occurrence and exact anchor'),
               h('pre', { style: { ...mono, whiteSpace: 'pre-wrap' } }, json({ subject: item.subject, location: item.resolved_location }))))),
-        h('section', { style: stack },
+        !managed && h('section', { style: stack },
           h('h2', { style: { margin: 0, fontSize: 16 } }, 'Development model'),
           select('Development model', modelRef, data.models.map(m => [m.model_pin.artifact_ref, 'DEV · ' + m.model_pin.artifact_hash]), value => { setModelRef(value); setEvaluation(null) }, busy),
           model && h('div', { 'data-testid': 'native-tender-model', style: { ...stack, gap: 8 } },
@@ -333,7 +351,7 @@ export default {
   defaultEnabled: true,
   register(ctx) {
     ctx.registerMany([
-      { id: 'page', area: ROUTES_AREA, data: { path: '/tender-law-review' }, render: () => h(TenderPage, { api: ctx.rest }) },
+      { id: 'page', area: ROUTES_AREA, data: { path: '/tender-law-review' }, render: () => h(TenderPage, { request: ctx.rest }) },
       { id: 'nav', area: SIDEBAR_NAV_AREA, data: { icon: 'law', label: 'Tender Law Review', path: '/tender-law-review' } },
       { id: 'open', area: PALETTE_AREA, data: { id: 'tender-law-review.open', label: 'Open Tender Law Review', keywords: ['tender', 'law', 'knowledge pack', 'review'], run: () => host.navigate('/tender-law-review') } }
     ])

@@ -22,6 +22,7 @@ import { looksBinary, previewFileMetadata } from './main_file_preview'
 import {ManagedDeviceEnrollment} from './managed-device-enrollment'
 import {runManagedDeviceKey} from './managed-device-key-process'
 import { PersonalCapabilitySync } from './personal-capability-sync'
+import { tenderPluginPath, tenderWorkspaceOperation } from './semantier-tender-review'
 import { assertWorkspaceScope, isUnsupportedWorkspaceStartupRequest, readPendingWorkspaceIdentity, readScopedWorkspaceDesktop, registerSemantierWorkspaceIpc, workspace as semantierWorkspace } from './semantier-workspace-ipc'
 import { registerSemantierFeedbackIpc } from './updater/semantier-feedback-ipc'
 
@@ -16732,6 +16733,21 @@ async function dispatchRegistryApiRequest(
   if (connection.transport === 'semantier-workspace-http') {
     const method = (request?.method || 'GET').toUpperCase()
     const path = new URL(request.path, 'https://desktop.invalid').pathname
+
+    if (SEMANTIER_UI && connection.profile === 'default' && path.startsWith(tenderPluginPath + '/')) {
+      const { client } = semantierWorkspace(connection.baseUrl)
+      const scope = request.workspaceScope
+
+      return tenderWorkspaceOperation(request.path, method, request.body, {
+        scope,
+        authorize: async () => assertWorkspaceScope(await client.identity(), scope),
+        cloud: (endpoint, session, body) => client.tender(endpoint, scope, session, body),
+        native: (operation, body) => handleHermesApiRequest({
+          connectionId: LOCAL_CONNECTION_ID, profile: 'default', method: 'POST',
+          path: tenderPluginPath + '/' + operation, body
+        })
+      })
+    }
 
     if (method !== 'GET' && !(method === 'POST' && path === '/api/model/set' && connection.profile === 'default')) {
       throw new Error('This Semantier Workspace Desktop mutation is not implemented.')

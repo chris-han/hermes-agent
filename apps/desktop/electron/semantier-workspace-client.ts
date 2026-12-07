@@ -328,9 +328,11 @@ function projectPath(ref: string): string {
 export function createSemantierWorkspaceClient(origin: string, fetchSession: (input: string, init?: RequestInit) => Promise<Response>) {
   const base = new URL(normalizeSemantierWorkspaceOrigin(origin))
 
-  async function request(path: string, body?: Record<string, unknown>, method = 'POST', signal?: AbortSignal, scope?: WorkspaceScope) {
+  async function request(path: string, body?: Record<string, unknown>, method = 'POST', signal?: AbortSignal, scope?: WorkspaceScope,
+                         workbenchSession?: string) {
     const timeoutMs = body ? 120_000
       : path.startsWith('/auth/weixin/login/status?') ? 25_000
+      : workbenchSession ? 60_000
       : path === '/auth/context' ? 35_000
       // The retained conversation is forwarded through a bounded Workspace read.
       : /^\/api\/conversations\/[A-Za-z0-9_-]+$/.test(path) ? 70_000
@@ -345,6 +347,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       redirect: 'error',
       headers: {
         ...(body ? { 'Content-Type': 'application/json', Origin:base.origin, 'X-Semantier-CSRF':'1' } : {}),
+        ...(workbenchSession ? { 'X-Workbench-Session-Ref': workbenchSession } : {}),
         ...(scope ? { 'X-Semantier-User-Id': scope.userId, 'X-Semantier-Workspace-Id': scope.workspaceId,
           'X-Semantier-Organization-Id': scope.organizationId } : {})
       },
@@ -380,6 +383,15 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
   }
 
   return {
+    async tender(path: string, scope: WorkspaceScope, workbenchSession?: string, body?: Record<string, unknown>) {
+      const url = new URL(path, base)
+
+      if (url.origin !== base.origin || (url.pathname !== '/api/sessions' && !url.pathname.startsWith('/api/tender-review/'))) {
+        throw new Error('Unsupported Tender Workspace request.')
+      }
+
+      return request('/api/semantier-proxy' + url.pathname + url.search, body, 'POST', undefined, scope, workbenchSession)
+    },
     async wingmanCapability(scope: WorkspaceScope, enabled?: boolean): Promise<WingmanCapability> {
       return (await request('/api/winman/capability', enabled === undefined ? undefined : { enabled },
         'PUT', undefined, scope)).json()

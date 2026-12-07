@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "parent_commit": "b67e7fc2816eb13bae6836e37ed76bfdd396b3a7",
+  "parent_commit": "415b92eef0e6e3167a09ee117c609fa5bb9198f2",
   "files": [
     {
       "path": "MODEL-NOTICE.txt",
@@ -3676,11 +3676,11 @@
     },
     {
       "path": "src/plugins/tender_journey/dashboard/plugin_api.py",
-      "sha256": "9370dc167e0ab7a290da2ce963caeb120f4af8045111966d9c514936e0e81169"
+      "sha256": "041f154c5c84d2d82e74318eeeaf93466febf313b3d61988a16252712bdd548e"
     },
     {
       "path": "src/plugins/tender_journey/desktop/plugin.js",
-      "sha256": "0bf25d6a070efa8f81ac3520455a89ab047920079306cf6e45adaa31eb6caaff"
+      "sha256": "7992c817b50865541b0f8f458dbea4602d9cf7192865ff22491f5941bc21abd7"
     },
     {
       "path": "src/plugins/tender_journey/plugin.yaml",
@@ -6496,7 +6496,7 @@
     },
     {
       "path": "src/services/tender_native_dev_session.py",
-      "sha256": "9dfd7784636a5657e056fd1433e5bd6f64c0228d76feb4be6875eac3f0b58baa"
+      "sha256": "91466bbe5b588285a4976dba99b326860177baccdb980bdc8d6cbf0f8f1cd0d6"
     },
     {
       "path": "src/services/tender_observed_facts_projection_service.py",
