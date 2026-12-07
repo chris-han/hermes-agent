@@ -765,7 +765,8 @@ class TenderReviewService:
 
     def download_native_docx(self, *, ctx, pin):
         """Read the retained derivative; never rerun its projection on download."""
-        from contracts.tender_review import TenderReviewDocxDerivativeV1
+        from contracts.tender_review import ADMITTED_ADVISORY_DOCX_POLICY, TenderReviewDocxDerivativeV1
+        from services.tender_review_docx import admitted_advisory_docx_binding
         from storage.workspace_artifact_blob_store import WorkspaceArtifactBlobStore
         derivative = self._get(ctx, pin, TenderReviewDocxDerivativeV1)
         report = self.get_report(ctx=ctx, pin=derivative.report_pin)
@@ -779,12 +780,28 @@ class TenderReviewService:
             raw["decision"] for raw in (report.native_basis_snapshot or {}).get("compliance_decisions", ())]
         from contracts.semantic_kernel import DecisionRecord
         expected_pins = [DecisionRecord.model_validate(raw).pin().model_dump(mode="json") for raw in expected_decisions]
+        if report.admitted_advisory is not None:
+            expected_policy = ADMITTED_ADVISORY_DOCX_POLICY
+            if derivative.projection_manifest.get('admitted_advisory_binding') != admitted_advisory_docx_binding(report):
+                raise ValueError('ADVISORY_DOCX_REPORT_BINDING_MISMATCH')
+        elif derivative.projection_manifest.get("comment_writer_version") in {"native_ooxml_comments.v3", "native_ooxml_comments.v4"}:
+            if report.episode_pin is not None:
+                expected_policy = "tender_native_report_docx.v3"
+            elif any(r.dev_preview_snapshot and r.dev_preview_snapshot.get("missing_basis") is not None
+                     for r in report.records):
+                expected_policy = "tender_documentary_opinion_docx.v3"
+            else:
+                expected_policy = "tender_documentary_opinion_docx.v2"
+        else:
+            default_policy = ("tender_documentary_opinion_docx.v1" if report.episode_pin is None and report.records
+                              else "tender_native_report_docx.v1")
+            expected_policy = (report.native_basis_snapshot or {}).get("docx_projection_policy", default_policy)
         if ((derivative.target_artifact_pin, derivative.preparation_pin, derivative.source_hash,
              derivative.source_identity_ref, derivative.canonical_source_ir_pin) != (
             report.target_artifact_pin, report.preparation_pin, report.source_hash,
             report.source_identity_ref, report.canonical_source_ir_pin)
             or derivative.projection_manifest.get("decision_pins") != expected_pins
-            or derivative.projection_manifest.get("native_projection_policy") != (("tender_native_report_docx.v3" if report.episode_pin is not None else ("tender_documentary_opinion_docx.v3" if any(r.dev_preview_snapshot and r.dev_preview_snapshot.get("missing_basis") is not None for r in report.records) else "tender_documentary_opinion_docx.v2")) if derivative.projection_manifest.get("comment_writer_version") in {"native_ooxml_comments.v3", "native_ooxml_comments.v4"} else (report.native_basis_snapshot or {}).get("docx_projection_policy", "tender_documentary_opinion_docx.v1" if report.episode_pin is None and report.records else "tender_native_report_docx.v1"))):
+            or derivative.projection_manifest.get("native_projection_policy") != expected_policy):
             raise ValueError("NATIVE_DOCX_REPORT_BINDING_MISMATCH")
         blobs = WorkspaceArtifactBlobStore(ctx=ctx, max_bytes=self._artifacts._max_bytes)
         with blobs.exact_get(byte_owner_ref=derivative.byte_owner_ref, expected_hash=derivative.content_hash,

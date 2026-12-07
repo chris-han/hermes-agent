@@ -229,6 +229,9 @@ class TenderReviewRecordV1(_Artifact, _Opinion):
     KIND = "tender_review_record"
 
 
+ADMITTED_ADVISORY_DOCX_POLICY = 'tender_admitted_advisory_docx.v1'
+
+
 class TenderAdmittedAdvisoryResultV1(_Contract):
     release_pin: ArtifactPinV1
     certified_execution_pin: ArtifactPinV1
@@ -364,7 +367,7 @@ class TenderReviewDocxDerivativeV1(_Artifact):
         if (self.report_pin.artifact_kind != "tender_review_report"
             or self.byte_owner_ref != f"artifacts/workspace-originals/sha256/{digest[:2]}/{digest}"
             or self.projection_manifest.get("report_pin") != self.report_pin.model_dump(mode="json")
-            or self.projection_manifest.get("native_projection_policy") not in {"tender_native_report_docx.v1", "tender_native_report_docx.v2", "tender_documentary_opinion_docx.v1", "tender_native_report_docx.v3", "tender_documentary_opinion_docx.v2", "tender_documentary_opinion_docx.v3"}):
+            or self.projection_manifest.get("native_projection_policy") not in {"tender_native_report_docx.v1", "tender_native_report_docx.v2", "tender_documentary_opinion_docx.v1", "tender_native_report_docx.v3", "tender_documentary_opinion_docx.v2", "tender_documentary_opinion_docx.v3", ADMITTED_ADVISORY_DOCX_POLICY}):
             raise ValueError("NATIVE_DOCX_REPORT_BINDING_MISMATCH")
         return self
 

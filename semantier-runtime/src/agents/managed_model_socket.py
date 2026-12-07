@@ -11,8 +11,6 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from hermes_cli.cloud_device_client import CloudConnectionError
-
 logger = logging.getLogger(__name__)
 
 SOCKET_NAME = ".managed-model.sock"
@@ -39,6 +37,9 @@ def serve_managed_model_socket(profile, route, *, authorize, storage_context, gr
     origin = f"http://{endpoint.netloc}"
     if grant is not None and (grant.route != route or not run_id or not work_id or receipts is None):
         raise ValueError("Managed model grant differs from the work route")
+    if grant is not None:
+        from hermes_cli.cloud_device_client import CloudConnectionError
+
     model_requests = 0
     turn_limit = WEIXIN_MODEL_TURN_LIMIT if weixin_connect else MANAGED_MODEL_TURN_LIMIT
 

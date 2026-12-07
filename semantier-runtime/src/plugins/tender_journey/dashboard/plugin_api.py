@@ -129,11 +129,12 @@ def _session(*, connecting=False):
     with lock:
         try:
             if connecting:
-                origin = os.environ.get('SEMANTIER_TENDER_RUNTIME_ORIGIN') or os.environ.get('SEMANTIER_TENDER_DEV_RUNTIME_ORIGIN','')
+                runtime_origin = os.environ.get('SEMANTIER_TENDER_RUNTIME_ORIGIN') or os.environ.get('SEMANTIER_TENDER_DEV_RUNTIME_ORIGIN')
+                origin = runtime_origin or os.environ.get('SEMANTIER_CLOUD_PUBLIC_ORIGIN')
                 if not origin:raise ValueError('NATIVE_DEV_RUNTIME_NOT_CONFIGURED')
                 old = _sessions.pop(key,None)
                 if old:old.close()
-                _sessions[key] = NativeTenderDevSession(origin)
+                _sessions[key] = NativeTenderDevSession(origin, via_workspace=not runtime_origin)
             session = _sessions.get(key)
             if session is None:raise PermissionError('NATIVE_DEV_MANAGED_SIGN_IN_REQUIRED')
             yield session

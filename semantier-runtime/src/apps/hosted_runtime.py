@@ -28,6 +28,7 @@ ROLE_ROOT = Path("/run/semantier-roles")
 SIGNING_KEY = "SEMANTIER_SESSION_SIGNING_KEY"
 VERIFY_KEY = "SEMANTIER_SESSION_VERIFY_KEY"
 CREDENTIAL_SOCKET = "SEMANTIER_SESSIONDB_DEV_CREDENTIAL_SOCKET"
+WINGMAN_EXECUTION = "SEMANTIER_WINGMAN_EXECUTION_ENABLED"
 COMMON_KEYS = {
     "PATH", "LANG", "PYTHONPATH", "PYTHONUNBUFFERED", "PYTHONDONTWRITEBYTECODE",
     "LITELLM_LOCAL_MODEL_COST_MAP", "LITELLM_TELEMETRY_DISABLED", "DO_NOT_TRACK",
@@ -84,6 +85,8 @@ def role_environment(role: str, common: Mapping[str, str], packet: object) -> di
     if role == "application":
         environment.update({name: value for name, value in common.items()
                             if name in APPLICATION_FILEX_KEYS})
+        if WINGMAN_EXECUTION in common:
+            environment[WINGMAN_EXECUTION] = common[WINGMAN_EXECUTION]
         if {"SEMANTIER_SESSIONDB_DEV_ISOLATED_HISTORY", "SEMANTIER_WINMAN_HISTORY_SOCKET"}.intersection(packet):
             raise ValueError("canonical Application requires direct native history")
         environment.update(
@@ -210,6 +213,8 @@ def checked_role_environments():
     """Load and validate every role packet before starting any role."""
     common = {name: os.environ[name] for name in COMMON_KEYS | APPLICATION_FILEX_KEYS
               if name in os.environ}
+    if WINGMAN_EXECUTION in os.environ:
+        common[WINGMAN_EXECUTION] = os.environ[WINGMAN_EXECUTION]
     common["SEMANTIER_FILEX_HOSTED_VFS"] = os.environ.get("SEMANTIER_FILEX_HOSTED_VFS", "0")
     common["SEMANTIER_IDENTITY_WEIXIN_PC_QR"] = os.environ.get("SEMANTIER_IDENTITY_WEIXIN_PC_QR", "0")
     verify_key = os.environ.get(VERIFY_KEY, "").lower()

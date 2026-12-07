@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "parent_commit": "9052954203d4ca1f3f1d1b57dc90b6f02659bff7",
+  "parent_commit": "b67e7fc2816eb13bae6836e37ed76bfdd396b3a7",
   "files": [
     {
       "path": "MODEL-NOTICE.txt",
@@ -228,7 +228,7 @@
     },
     {
       "path": "pyproject.toml",
-      "sha256": "f06028cd8a5ab10eddd3659e054c7abf3882418066a1b83a6622378e0058197c"
+      "sha256": "d1dca75ef893b5ac5ee7957fb3cb8a83179cca9320cc6153da69aab072d2099c"
     },
     {
       "path": "src/agents/__init__.py",
@@ -508,7 +508,7 @@
     },
     {
       "path": "src/agents/managed_model_socket.py",
-      "sha256": "51c0650ed26f801de4666b431c0e0c6717968abcc696d0cff8ceb6d0757bbd75"
+      "sha256": "0fcd3b03658579b89c2992ab80767d1ca17e7e9b0527e912d59aee46e01c2b24"
     },
     {
       "path": "src/agents/meeting_api_origin.py",
@@ -1456,7 +1456,7 @@
     },
     {
       "path": "src/apps/hosted_runtime.py",
-      "sha256": "32d775e3564fa392daf60cccadae2443586b66d4238897c7006084761ccc02af"
+      "sha256": "9f965f55525b98817f46a78d385667b5b5d13858e2e4ccb7b1923bbee40c5129"
     },
     {
       "path": "src/apps/identity.py",
@@ -2388,7 +2388,7 @@
     },
     {
       "path": "src/contracts/tender_review.py",
-      "sha256": "010e31e00b4efbc2f0f56810e98acf80bbe0905d0ae4fc8e9f49b4cced1bc177"
+      "sha256": "c1d3fdf902c30401236133ebb95c2b9edf32469273eae3b7582308947afe9a5a"
     },
     {
       "path": "src/contracts/tender_sensitive_term_detection_modeling_core.py",
@@ -3676,7 +3676,7 @@
     },
     {
       "path": "src/plugins/tender_journey/dashboard/plugin_api.py",
-      "sha256": "784dbe365489347ce781df5abbefc27fdf35e3b9fa2a34ca96cfbdf002458e7f"
+      "sha256": "9370dc167e0ab7a290da2ce963caeb120f4af8045111966d9c514936e0e81169"
     },
     {
       "path": "src/plugins/tender_journey/desktop/plugin.js",
@@ -6496,7 +6496,7 @@
     },
     {
       "path": "src/services/tender_native_dev_session.py",
-      "sha256": "62f591680f064d2e10e7c7cccb06c2781d95f2abe4895042005948e8f03e249e"
+      "sha256": "9dfd7784636a5657e056fd1433e5bd6f64c0228d76feb4be6875eac3f0b58baa"
     },
     {
       "path": "src/services/tender_observed_facts_projection_service.py",
@@ -6524,11 +6524,11 @@
     },
     {
       "path": "src/services/tender_review_docx.py",
-      "sha256": "7819995c12a9ccd5a2bb0844f42aa4dd8690ab31b83e4028a6c1a7024396e30f"
+      "sha256": "3fb526995e4d4769dc25ed870729da77b52c78aec293202f1fd05b62e3bbe488"
     },
     {
       "path": "src/services/tender_review_service.py",
-      "sha256": "ff961df29b6fd4c2370eeb943ba9f968e0dab6fa095516e5839a03fc3c34c857"
+      "sha256": "e2703e86fc21fde0e993c66a487e702016542c6ae6693713c5085caba420ecfb"
     },
     {
       "path": "src/services/tender_scoped_review.py",
