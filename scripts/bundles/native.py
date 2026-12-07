@@ -177,7 +177,7 @@ def verify_offline_cache(root: Path, python: Path, env: dict) -> None:
 
 
 def stage_distribution_assets(repo: Path, cache: Path) -> None:
-    """Verify the parent composition and stage its product backend and pinned CPU model."""
+    """Verify and stage the parent composition's selected product assets."""
     import hashlib
     import json
     from pm.features import distribution_extras
@@ -190,14 +190,22 @@ def stage_distribution_assets(repo: Path, cache: Path) -> None:
     # Product-owned implementation stays in the parent composition. Only the
     # staged distribution exposes it through Hermes' bundled backend owner;
     # copying into user plugins would require a separate user activation.
-    plugin = parent / "src/plugins/sensevoice_stt"
-    destination_plugin = repo / "plugins/sensevoice_stt"
-    destination_plugin.mkdir(parents=True)  # refuse an unexpected collision
-    for name in ("__init__.py", "provider.py", "plugin.yaml"):
-        relative = str((plugin / name).relative_to(parent)).replace("\\", "/")
-        if not any(entry["path"] == relative for entry in manifest["files"]):
-            raise ValueError("unbound product plugin input: " + relative)
-        shutil.copyfile(plugin / name, destination_plugin / name)
+    bound_inputs = {entry["path"] for entry in manifest["files"]}
+    plugin_files = {
+        "sensevoice_stt": ("__init__.py", "provider.py", "plugin.yaml"),
+        # The native review UI and transport are distinct from the hosted agent toolset.
+        "tender_journey": ("dashboard/manifest.json", "dashboard/plugin_api.py", "desktop/plugin.js"),
+    }
+    for plugin, files in plugin_files.items():
+        destination_plugin = repo / "plugins" / plugin
+        destination_plugin.mkdir(parents=True)  # refuse an unexpected collision
+        for name in files:
+            relative = f"src/plugins/{plugin}/{name}"
+            if relative not in bound_inputs:
+                raise ValueError("unbound product plugin input: " + relative)
+            destination_file = destination_plugin / name
+            destination_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(parent / relative, destination_file)
     model_cache = cache.parent / "semantier-sensevoice-assets"
     model_cache.mkdir(parents=True, exist_ok=True)
     sources = []
