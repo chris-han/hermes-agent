@@ -336,6 +336,7 @@ CREATE TABLE IF NOT EXISTS hermes_pooled.scope_binding (
     outbox_role OID UNIQUE,
     history_role OID UNIQUE,
     continuation_role OID UNIQUE,
+    corework_role OID UNIQUE,
     revoked_at TIMESTAMPTZ,
     require_session_after TIMESTAMPTZ,
     CHECK (writer_role IS DISTINCT FROM outbox_role OR writer_role IS NULL)
@@ -349,7 +350,7 @@ AS $body$
         SELECT b.source_store_id
         FROM hermes_pooled.scope_binding AS b
         JOIN pg_catalog.pg_roles AS r
-          ON r.oid IN (b.writer_role,b.outbox_role,b.history_role,b.continuation_role)
+          ON r.oid IN (b.writer_role,b.outbox_role,b.history_role,b.continuation_role,b.corework_role)
         WHERE r.rolname = SESSION_USER
           AND b.revoked_at IS NULL
     )
@@ -397,7 +398,25 @@ def install_pooled_native_schema(conn, *, schema_sql=None):
 
     conn.execute("SELECT pg_advisory_xact_lock(hashtext('hermes_pooled:native-migration'))")
     if conn.execute("SELECT to_regnamespace('hermes_pooled')").fetchone()[0] is not None:
-        if conn.execute("SELECT version FROM hermes_pooled.schema_version").fetchall() != [(2,)]:
+        version = conn.execute("SELECT version FROM hermes_pooled.schema_version").fetchall()
+        if version == [(2,)]:
+            conn.execute("ALTER TABLE hermes_pooled.scope_binding ADD COLUMN IF NOT EXISTS corework_role OID UNIQUE")
+            conn.execute("""
+                CREATE OR REPLACE FUNCTION hermes_pooled.session_scope() RETURNS TEXT
+                LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog
+                AS $body$
+                    SELECT (
+                        SELECT b.source_store_id
+                        FROM hermes_pooled.scope_binding AS b
+                        JOIN pg_catalog.pg_roles AS r
+                          ON r.oid IN (b.writer_role,b.outbox_role,b.history_role,b.continuation_role,b.corework_role)
+                        WHERE r.rolname = SESSION_USER AND b.revoked_at IS NULL
+                    )
+                $body$
+            """)
+            conn.execute("UPDATE hermes_pooled.schema_version SET version = 3")
+            version = [(3,)]
+        if version != [(3,)]:
             raise ValueError("Unsupported pooled native schema version")
         return
 
@@ -453,7 +472,7 @@ def install_pooled_native_schema(conn, *, schema_sql=None):
             raise ValueError(f"Unsupported pooled native index {name}")
         conn.execute(sql.SQL("DROP INDEX {}").format(sql.Identifier(name)))
         conn.execute(definition.replace(" USING btree (", " USING btree (source_store_id, ", 1))
-    conn.execute("INSERT INTO hermes_pooled.schema_version VALUES (2)")
+    conn.execute("INSERT INTO hermes_pooled.schema_version VALUES (3)")
 
 
 def bind_pooled_native_scope(conn, scope, *, writer_role, outbox_role=None):
@@ -481,8 +500,8 @@ def bind_pooled_native_scope(conn, scope, *, writer_role, outbox_role=None):
     if conn.execute("""
         SELECT 1 FROM hermes_pooled.scope_binding
         WHERE source_store_id <> %s AND (writer_role = ANY(%s::oid[]) OR outbox_role = ANY(%s::oid[])
-             OR history_role = ANY(%s::oid[]) OR continuation_role = ANY(%s::oid[]))
-    """, (scope.source_store_id, *(list(role_oids.values()),) * 4)).fetchone():
+             OR history_role = ANY(%s::oid[]) OR continuation_role = ANY(%s::oid[]) OR corework_role = ANY(%s::oid[]))
+    """, (scope.source_store_id, *(list(role_oids.values()),) * 5)).fetchone():
         raise PermissionError("Pooled session login already bound to another scope")
     bound = conn.execute("""
         INSERT INTO hermes_pooled.scope_binding AS existing
@@ -511,6 +530,124 @@ def bind_pooled_native_scope(conn, scope, *, writer_role, outbox_role=None):
     conn.execute(sql.SQL("GRANT USAGE ON ALL SEQUENCES IN SCHEMA hermes_pooled TO {}").format(writer))
 
 
+def require_pooled_corework_policies(conn, tables):
+    """Verify the native tenant policy before granting or using CoreWork access."""
+    predicate = (
+        "((CURRENT_USER=SESSION_USER)AND"
+        "(source_store_id=(SELECTsession_scope()ASsession_scope)))"
+    )
+    valid = conn.execute("""
+        SELECT count(*) = %s AND coalesce(bool_and(
+                c.relrowsecurity AND c.relforcerowsecurity
+                AND (SELECT count(*) = 1 AND coalesce(bool_and(
+                    p.polpermissive AND p.polcmd = '*' AND p.polroles = ARRAY[0::oid]
+                    AND replace(regexp_replace(pg_get_expr(p.polqual,c.oid),'[[:space:]]','','g'),
+                                'hermes_pooled.session_scope()', 'session_scope()') = %s
+                    AND replace(regexp_replace(pg_get_expr(p.polwithcheck,c.oid),'[[:space:]]','','g'),
+                                'hermes_pooled.session_scope()', 'session_scope()') = %s
+                    AND EXISTS (
+                        SELECT 1 FROM pg_depend d
+                        WHERE d.classid = 'pg_policy'::regclass
+                          AND d.objid = p.oid
+                          AND d.refclassid = 'pg_proc'::regclass
+                          AND d.refobjid = 'hermes_pooled.session_scope()'::regprocedure
+                    )
+                ), false)
+                FROM pg_policy p WHERE p.polrelid=c.oid)
+            ), false) AS valid
+        FROM pg_class c
+        WHERE c.relnamespace = 'hermes_pooled'::regnamespace
+          AND c.relname = ANY(%s) AND c.relkind IN ('r','p')
+    """, (len(tables), predicate, predicate, list(tables))).fetchone()
+    if not (valid["valid"] if isinstance(valid, dict) else valid[0]):
+        raise PermissionError("Pooled CoreWork tables must enforce the native source_store_id policy")
+
+
+def bind_pooled_corework(conn, scope, *, role_name, tables, restore=False):
+    """Bind CoreWork's dedicated login to one pooled source_store_id under existing RLS."""
+    from psycopg import sql
+
+    def values(row):
+        return tuple(row.values()) if hasattr(row, "values") else tuple(row)
+
+    if not getattr(scope, "pooled", False) or not role_name or not tables:
+        raise ValueError("Pooled CoreWork scope and exact table grants required")
+    privileges = {"SELECT", "INSERT", "UPDATE"}
+    if any(not isinstance(name, str) or not name.isidentifier()
+           or not isinstance(grants, (set, frozenset)) or not grants or not set(grants) <= privileges
+           for name, grants in tables.items()):
+        raise ValueError("Pooled CoreWork grants must be exact and least-privilege")
+    conn.execute("SELECT pg_advisory_xact_lock(hashtext('hermes_pooled:bind-principals'))")
+    if restore:
+        bound = conn.execute("""
+            UPDATE hermes_pooled.scope_binding
+            SET corework_role = NULL
+            WHERE tenant_id=%s AND workspace_id=%s AND source_store_id=%s
+              AND corework_role=to_regrole(quote_ident(%s))::oid
+            RETURNING source_store_id
+        """, (*scope.identity, role_name)).fetchone()
+        if bound is None:
+            raise PermissionError("Pooled CoreWork binding changed")
+        for name, grants in tables.items():
+            conn.execute(sql.SQL("REVOKE {} ON TABLE {} FROM {}").format(
+                sql.SQL(", ").join(sql.SQL(privilege) for privilege in sorted(grants)),
+                sql.Identifier("hermes_pooled", name), sql.Identifier(role_name),
+            ))
+        conn.execute(sql.SQL("REVOKE SELECT ON hermes_pooled.scope_binding FROM {}").format(
+            sql.Identifier(role_name)))
+        conn.execute(sql.SQL("REVOKE EXECUTE ON FUNCTION hermes_pooled.session_scope() FROM {}").format(
+            sql.Identifier(role_name)))
+        conn.execute(sql.SQL("REVOKE USAGE ON SCHEMA hermes_pooled FROM {}").format(
+            sql.Identifier(role_name)))
+        return
+
+    role = conn.execute("""
+        SELECT oid,rolcanlogin,rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls,
+               has_database_privilege(oid,current_database(),'CREATE') AS db_create
+        FROM pg_roles WHERE rolname=%s
+    """, (role_name,)).fetchone()
+    role = values(role) if role else None
+    if (not role or not role[1]
+            or any(role[index] for index in (2, 3, 4, 5, 6, 7))):
+        raise PermissionError("Unprivileged pooled CoreWork login required")
+    unsafe = values(conn.execute("""
+        SELECT EXISTS (SELECT 1 FROM pg_auth_members WHERE %s::oid IN (roleid,member))
+            OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspowner=%s
+                       OR has_schema_privilege(%s,n.oid,'CREATE'))
+            OR EXISTS (SELECT 1 FROM hermes_pooled.scope_binding b
+                       WHERE %s::oid IN (b.writer_role,b.outbox_role,b.history_role,b.continuation_role)
+                          OR (b.corework_role=%s
+                              AND NOT (b.tenant_id=%s AND b.workspace_id=%s AND b.source_store_id=%s)))
+    """, (role[0], role[0], role_name, role[0], role[0], *scope.identity)).fetchone())[0]
+    if unsafe:
+        raise PermissionError("Pooled CoreWork login is already privileged or bound")
+    bindings = conn.execute("""
+        SELECT tenant_id,workspace_id,source_store_id,revoked_at
+        FROM hermes_pooled.scope_binding WHERE tenant_id=%s AND workspace_id=%s AND source_store_id=%s
+        FOR UPDATE
+    """, scope.identity).fetchall()
+    if len(bindings) != 1 or values(bindings[0])[3] is not None:
+        raise PermissionError("Current pooled Workspace binding required")
+    require_pooled_corework_policies(conn, tables)
+    bound = conn.execute("""
+        UPDATE hermes_pooled.scope_binding AS b SET corework_role=%s
+        WHERE b.tenant_id=%s AND b.workspace_id=%s AND b.source_store_id=%s AND b.revoked_at IS NULL
+          AND (b.corework_role IS NULL OR b.corework_role=%s)
+        RETURNING b.source_store_id
+    """, (role[0], *scope.identity, role[0])).fetchone()
+    if bound is None:
+        raise PermissionError("Pooled CoreWork binding conflicts or is revoked")
+    grantee = sql.Identifier(role_name)
+    conn.execute(sql.SQL("GRANT USAGE ON SCHEMA hermes_pooled TO {}").format(grantee))
+    conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION hermes_pooled.session_scope() TO {}").format(grantee))
+    conn.execute(sql.SQL("GRANT SELECT ON hermes_pooled.scope_binding TO {}").format(grantee))
+    for name, grants in tables.items():
+        conn.execute(sql.SQL("GRANT {} ON TABLE {} TO {}").format(
+            sql.SQL(", ").join(sql.SQL(privilege) for privilege in sorted(grants)),
+            sql.Identifier("hermes_pooled", name), grantee,
+        ))
+
+
 def bind_pooled_reader(conn, scope, *, role_name, purpose, tables):
     """Admit a separately provisioned read-only native or continuation login."""
     from psycopg import sql
@@ -525,10 +662,11 @@ def bind_pooled_reader(conn, scope, *, role_name, purpose, tables):
           AND r.rolname=%s AND r.rolcanlogin AND b.revoked_at IS NULL
           AND (b.{column} IS NULL OR b.{column} = r.oid)
           AND NOT EXISTS (SELECT 1 FROM hermes_pooled.scope_binding x
-              WHERE r.oid IN (x.writer_role, x.outbox_role)
+              WHERE r.oid IN (x.writer_role, x.outbox_role, x.corework_role)
                  OR (x.source_store_id <> b.source_store_id
                      AND r.oid IN (x.history_role, x.continuation_role)))
           AND r.oid IS DISTINCT FROM b.{other}
+          AND r.oid IS DISTINCT FROM b.corework_role
           AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
           AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE r.oid IN (roleid,member))
           AND NOT EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspowner=r.oid
