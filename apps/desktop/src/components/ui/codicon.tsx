@@ -1,6 +1,7 @@
 import type { Icon } from '@tabler/icons-react'
-import type * as React from 'react'
+import * as React from 'react'
 
+import { asimovCodiconIcons, AsimovIconContext } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 export interface CodiconProps extends React.HTMLAttributes<HTMLElement> {
@@ -10,6 +11,20 @@ export interface CodiconProps extends React.HTMLAttributes<HTMLElement> {
 }
 
 export function Codicon({ className, name, size, spinning, style, ...props }: CodiconProps) {
+  const asimov = React.useContext(AsimovIconContext)
+  const ThemedIcon = asimov ? asimovCodiconIcons[name] : undefined
+  const isSpinning = spinning || name === 'loading'
+
+  if (ThemedIcon) {
+    return React.createElement(ThemedIcon, {
+      ...(props as unknown as React.ComponentProps<typeof ThemedIcon>),
+      'aria-hidden': true,
+      className: cn('leading-none', isSpinning && 'animate-spin', className),
+      size: size ?? '1em',
+      style
+    })
+  }
+
   return (
     <i
       aria-hidden="true"
