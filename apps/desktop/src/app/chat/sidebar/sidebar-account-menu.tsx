@@ -135,7 +135,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
           <DropdownMenuTrigger asChild>
             <Button
               aria-label={user ? `${zh ? '用户账户' : 'User account'}: ${name}` : zh ? '账号菜单' : 'Account menu'}
-              className="rounded-full bg-transparent"
+              className={!hasAvatar ? 'group rounded-full bg-transparent' : 'rounded-full bg-transparent'}
               data-icon-face={hasAvatar ? 'avatar' : 'compact'}
               ref={accountTrigger}
               size="icon-sm"
@@ -148,7 +148,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
                     ? <img alt="" className="size-full object-cover" onError={() => setFailedImage(photo)} referrerPolicy="no-referrer" src={photo} />
                     : undefined}
                 </AvatarChip>
-              ) : <span aria-hidden className="inline-grid size-6 shrink-0 place-items-center"><UserCircle className="size-3.5" /></span>}
+              ) : <span aria-hidden className="inline-grid size-6 shrink-0 place-items-center"><UserCircle className="size-3.5 text-(--ui-text-tertiary) group-hover:text-(--ui-text-primary) group-data-[state=open]:text-(--ui-text-primary)" /></span>}
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-56" side="top">

@@ -42,7 +42,38 @@ test('the fixed Asimov header divider follows default rail geometry across rende
     await waitForInteractive(app, page)
     await page.locator('[data-titlebar-lane-divider]').waitFor()
 
+    const accountIcon = page.locator('[data-sidebar-account] svg')
+    const themeIcon = page.locator('button[aria-label="Dark"] svg, button[aria-label="Light"] svg')
+    await expect(accountIcon).toHaveAttribute('viewBox', '0 0 256 256')
+    await expect(themeIcon).toBeVisible()
+
+    const footerIconAlignment = await page.evaluate(() => {
+      const account = document.querySelector('[data-sidebar-account] svg')
+      const theme = document.querySelector('button[aria-label="Dark"] svg, button[aria-label="Light"] svg')
+
+      if (!account || !theme) {
+        throw new Error('Asimov footer account/theme icons are not mounted')
+      }
+
+      const accountRect = account.getBoundingClientRect()
+      const themeRect = theme.getBoundingClientRect()
+
+      return {
+        accountColor: getComputedStyle(account).color,
+        themeColor: getComputedStyle(theme).color,
+        accountCenterY: accountRect.top + accountRect.height / 2,
+        themeCenterY: themeRect.top + themeRect.height / 2,
+        accountSize: { width: accountRect.width, height: accountRect.height },
+        themeSize: { width: themeRect.width, height: themeRect.height }
+      }
+    })
+
+    expect(footerIconAlignment.accountColor).toBe(footerIconAlignment.themeColor)
+    expect(footerIconAlignment.accountSize).toEqual(footerIconAlignment.themeSize)
+    expect(Math.abs(footerIconAlignment.accountCenterY - footerIconAlignment.themeCenterY)).toBeLessThanOrEqual(1)
+
     let fixedCenter: number | undefined
+
     for (const width of [1280, 1024, 900]) {
       await app.evaluate(({ BrowserWindow }, nextWidth) => BrowserWindow.getAllWindows()[0].setSize(nextWidth, 860), width)
       await expect.poll(async () => (await page.evaluate(() => innerWidth))).toBe(width)
@@ -64,6 +95,7 @@ test('the fixed Asimov header divider follows default rail geometry across rende
     if (!box) {
       throw new Error('The expanded Sessions seam is not rendered')
     }
+
     const start = { x: box.x + box.width / 2, y: box.y + 180 }
     await firstSeam.evaluate((element, point) => {
       element.dispatchEvent(new PointerEvent('pointerdown', {

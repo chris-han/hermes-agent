@@ -60,6 +60,7 @@ it('renders the signed-out footer account control with the canonical Phosphor Th
   const path = icon?.querySelector('path')
   expect(trigger.getAttribute('data-icon-face')).toBe('compact')
   expect(icon?.getAttribute('viewBox')).toBe('0 0 256 256')
+  expect(icon?.getAttribute('class')).toContain('text-(--ui-text-tertiary)')
   expect(icon?.getAttribute('class')).toContain('size-3.5')
   expect(icon?.getAttribute('fill')).toBe('currentColor')
   expect(path?.getAttribute('d')).toMatch(/^M128,28A100,100/)
