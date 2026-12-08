@@ -8,6 +8,77 @@ it('refuses insecure remote origins and URL credentials', () => {
   }
 })
 
+it('pages Core Work through the signed origin-scoped Workspace client', async () => {
+  const transport = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ items: [{ id: 'work-a' }], next_cursor: 'cursor/2' }))
+    .mockResolvedValueOnce(Response.json({ items: [{ id: 'work-b' }], next_cursor: null }))
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+  const scope = { userId: 'user-a', workspaceId: 'workspace-a', organizationId: 'org-a' }
+
+  await expect(client.listCoreWork(scope)).resolves.toEqual([{ id: 'work-a' }, { id: 'work-b' }])
+  expect(transport.mock.calls.map(([url]) => url)).toEqual([
+    'https://cloud.example/api/work-items?limit=100',
+    'https://cloud.example/api/work-items?limit=100&cursor=cursor%2F2'
+  ])
+  expect(transport.mock.calls[0][1]).toMatchObject({
+    method: 'GET', credentials: 'include', redirect: 'error',
+    headers: { 'X-Semantier-User-Id': 'user-a', 'X-Semantier-Workspace-Id': 'workspace-a', 'X-Semantier-Organization-Id': 'org-a' }
+  })
+})
+
+it('keeps the same request ID and expected revision for a Core schedule action retry', async () => {
+  const transport = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('Connection lost'))
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+  const scope = { userId: 'user-a', workspaceId: 'workspace-a', organizationId: 'org-a' }
+
+  await expect(client.scheduledWorkAction(scope, 'schedule/a', 'request-017', 'reschedule', 4, '2026-12-09T03:00:00Z')).rejects.toThrow('Connection lost')
+  expect(transport).toHaveBeenCalledExactlyOnceWith('https://cloud.example/api/scheduled-work/schedule%2Fa/actions', expect.objectContaining({
+    method: 'POST', credentials: 'include', redirect: 'error',
+    body: JSON.stringify({ request_id: 'request-017', expected_version: 4, action: 'reschedule', scheduled_at: '2026-12-09T03:00:00Z' })
+  }))
+})
+
+it('creates Core Scheduled Work through the scoped Workspace owner', async () => {
+  const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ id: 'schedule-a' }))
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+  const scope = { userId: 'user-a', workspaceId: 'workspace-a', organizationId: 'org-a' }
+  const body = {
+    request_id: 'schedule-request-a', title: 'Prepare the weekly brief',
+    input: { instruction: 'Collect approved source links.' },
+    scheduled_at: '2026-12-09T01:00:00.000Z',
+    recurrence: { interval_seconds: 86400, times: 3, timezone: 'UTC' as const }
+  }
+
+  await expect(client.createScheduledWork(scope, body)).resolves.toMatchObject({ id: 'schedule-a' })
+  expect(transport).toHaveBeenCalledExactlyOnceWith('https://cloud.example/api/scheduled-work', expect.objectContaining({
+    method: 'POST', credentials: 'include', redirect: 'error', body: JSON.stringify(body),
+    headers: expect.objectContaining({
+      'X-Semantier-User-Id': 'user-a',
+      'X-Semantier-Workspace-Id': 'workspace-a',
+      'X-Semantier-Organization-Id': 'org-a'
+    })
+  }))
+})
+
+it('reads Core Meetings and submits versioned requester decisions through Workspace', async () => {
+  const meeting = { id: 'meeting:case-a', negotiation_id: 'case-a', status: 'awaiting_requester_decision' }
+  const transport = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ items: [meeting], next_cursor: null }))
+    .mockResolvedValueOnce(Response.json(meeting))
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+  const scope = { userId: 'user-a', workspaceId: 'workspace-a', organizationId: 'org-a' }
+
+  await expect(client.listCoreMeetings(scope)).resolves.toMatchObject([{ negotiation_id: 'case-a' }])
+  await expect(client.meetingDecision(scope, 'case-a', 'requester_select_slot', 7, 'slot-b'))
+    .resolves.toMatchObject({ negotiation_id: 'case-a' })
+  expect(transport).toHaveBeenNthCalledWith(1, 'https://cloud.example/api/meeting-work?limit=100', expect.objectContaining({
+    method: 'GET', headers: expect.objectContaining({ 'X-Semantier-User-Id': 'user-a' })
+  }))
+  expect(transport).toHaveBeenNthCalledWith(2, 'https://cloud.example/api/meeting-work/case-a/decision', expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ action: 'requester_select_slot', expected_checkpoint_version: 7, slot_id: 'slot-b' })
+  }))
+})
+
 it('does not adopt a foreign history placeholder as the requested session', async () => {
   const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({ sessionId: 'new', messages: [] })))
   const client = createSemantierWorkspaceClient('https://cloud.example', transport)
@@ -401,4 +472,13 @@ it('posts the retained FileX path and digest to the file approval route', async 
 
   expect(url).toBe('https://cloud.example/api/conversations/conversation/turns/turn/weixin-file-approval')
   expect(JSON.parse(String(options?.body))).toEqual(draft)
+})
+
+it('uses only a validated loopback Workspace override for an explicit dev server', async () => {
+  const { resolveSemantierWorkspaceOrigin } = await import('./semantier-workspace-client')
+
+  expect(resolveSemantierWorkspaceOrigin(false, 'http://127.0.0.1:3303')).toBe('https://cloud.semantier.cn')
+  expect(resolveSemantierWorkspaceOrigin(true)).toBe('https://cloud.semantier.cn')
+  expect(resolveSemantierWorkspaceOrigin(true, 'http://127.0.0.1:3303/')).toBe('http://127.0.0.1:3303')
+  expect(resolveSemantierWorkspaceOrigin(true, 'http://cloud.example')).toBe('')
 })

@@ -4,7 +4,14 @@ const host = vi.hoisted(() => ({
   exposeInMainWorld: vi.fn(),
   send: vi.fn<(channel: string, line: string) => void>(),
   sendSync: vi.fn((channel: string): unknown =>
-    channel === 'hermes:feature-flags' ? { assumeFreshInstall: true, semantierUi: true } : {}
+    channel === 'hermes:feature-flags'
+      ? {
+          assumeFreshInstall: true,
+          semantierUi: true,
+          workspaceDevServer: true,
+          workspaceOriginOverride: 'http://127.0.0.1:3303'
+        }
+      : {}
   )
 }))
 
@@ -20,7 +27,11 @@ it('publishes the feature flags answered by main before the renderer starts', as
   const registration = host.exposeInMainWorld.mock.calls.find(([name]): boolean => name === 'hermesDesktop')
 
   expect(registration).toBeDefined()
-  expect(registration![1]).toMatchObject({ assumeFreshInstall: true, semantierUi: true })
+  expect(registration![1]).toMatchObject({
+    assumeFreshInstall: true,
+    semantierUi: true,
+    workspace: { defaultOrigin: 'http://127.0.0.1:3303' }
+  })
   expect(host.sendSync).toHaveBeenCalledWith('hermes:feature-flags')
 })
 

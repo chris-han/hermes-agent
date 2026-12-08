@@ -1,9 +1,9 @@
 import type { DesktopRegistryConnection } from '@/global'
 import { refreshConnectionsRegistry } from '@/store/connections'
 
-import type { WorkspaceIdentity, WorkspaceScope } from '../../electron/semantier-workspace-client'
+import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN, type WorkspaceIdentity, type WorkspaceScope } from '../../electron/semantier-workspace-client'
 
-export const DEFAULT_SEMANTIER_WORKSPACE_ORIGIN = 'https://cloud.semantier.cn'
+export { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN }
 
 export function workspaceAccountScope(identity: WorkspaceIdentity | null): WorkspaceScope | null {
   const user = identity?.user

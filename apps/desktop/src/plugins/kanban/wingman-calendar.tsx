@@ -40,6 +40,8 @@ export function WingmanCalendar({
   selectedId,
   zh,
   calendar,
+  initialDate,
+  initialView,
   onRangeChange,
   onCreate,
   onReschedule,
@@ -49,9 +51,11 @@ export function WingmanCalendar({
   selectedId: string
   zh: boolean
   calendar: RefObject<FullCalendar | null>
-  onRangeChange: (range: { title: string; view: string }) => void
+  initialDate?: string
+  initialView?: 'dayGridMonth' | 'timeGridWeek' | 'timeGridDay' | 'listWeek'
+  onRangeChange: (range: { title: string; view: string; date: string }) => void
   onCreate: (timing: { date: string; end?: string; allDay: boolean }) => void
-  onReschedule: (workId: string, occurrenceId: string, date: string, allDay: boolean) => boolean
+  onReschedule: (workId: string, occurrenceId: string, date: string, allDay: boolean) => boolean | Promise<boolean>
   onSelect: (id: string) => void
 }) {
   const labels = kinds[zh ? 'zh' : 'en']
@@ -59,13 +63,16 @@ export function WingmanCalendar({
   const events = useMemo(
     () =>
       items.flatMap<EventInput>(item => {
-        if (item.outcome === 'cancelled' || item.outcome === 'unsuccessful') {return []}
+        if (item.outcome === 'cancelled' || item.outcome === 'unsuccessful') {
+          return []
+        }
 
         return (item.timing ?? []).map(timing => ({
           id: timing.id,
           start: timing.date,
           end: timing.end,
-          startEditable: item.outcome === 'open' && Boolean(item.owner && timing.reschedulable) && !timing.allDay && !timing.end,
+          startEditable:
+            item.outcome === 'open' && Boolean(item.owner && timing.reschedulable) && !timing.allDay && !timing.end,
           durationEditable: false,
           allDay: timing.allDay ?? false,
           title: `${labels[timing.kind]} · ${item.goal}`,
@@ -115,7 +122,9 @@ export function WingmanCalendar({
         dateClick={({ dateStr, allDay }) => onCreate({ date: dateStr, allDay })}
         datesSet={({ startStr, endStr, view }) => {
           setRange({ start: startStr.slice(0, 10), end: endStr.slice(0, 10) })
-          onRangeChange({ title: view.title, view: view.type })
+          const date = view.calendar.getDate()
+          const dateKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+          onRangeChange({ title: view.title, view: view.type, date: dateKey })
         }}
         dayMaxEvents
         displayEventTime={false}
@@ -133,15 +142,17 @@ export function WingmanCalendar({
           )
         }
         eventDisplay="block"
-        eventDrop={({ event, revert }) => {
-          if (!onReschedule(event.extendedProps.workId, event.id, event.startStr, event.allDay)) {revert()}
+        eventDrop={async ({ event, revert }) => {
+          if (!(await onReschedule(event.extendedProps.workId, event.id, event.startStr, event.allDay))) {
+            revert()
+          }
         }}
         eventInteractive
         events={events}
         headerToolbar={false}
         height="auto"
-        initialDate="2026-12-07"
-        initialView="dayGridMonth"
+        initialDate={initialDate ?? new Date().toISOString().slice(0, 10)}
+        initialView={initialView ?? 'dayGridMonth'}
         locale={zh ? zhCn : 'en'}
         plugins={plugins}
         ref={calendar}

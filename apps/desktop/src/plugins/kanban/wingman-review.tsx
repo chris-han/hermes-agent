@@ -6,20 +6,17 @@ import { useSearchParams } from 'react-router'
 import { kanbanCardClass, KanbanCardContent, KanbanCollapsedLane, KanbanColumnSurface, startKanbanCardDrag } from './board-presentation'
 import { formatWorkCommitment } from './calendar-event-time'
 import type { WorkListGrouping } from './wingman-list'
-import { $wingmanReviewAssignments, $wingmanReviewInspector, $wingmanWorkRail } from './wingman-review-slots'
+import { $wingmanReviewInspector, $wingmanWorkRail } from './wingman-review-slots'
 
 const WingmanCalendar = lazy(() => import('./wingman-calendar').then(module => ({ default: module.WingmanCalendar })))
 const WingmanList = lazy(() => import('./wingman-list').then(module => ({ default: module.WingmanList })))
 
 type TimingDraft = { date: string; end?: string; allDay: boolean }
-type AssignmentAction = 'request' | 'accept' | 'reject'
-
 type Outcome = 'open' | 'fulfilled' | 'cancelled' | 'unsuccessful'
 type Case = {
   id: string
   goal: string
   criteria?: string
-  assignment?: 'pending' | 'rejected'
   owner: string
   outcome: Outcome
   needsHuman: boolean
@@ -37,8 +34,8 @@ type Case = {
   evidence: string
   events: string[]
 }
-type View = 'kanban' | 'calendar' | 'list'
-type Filter = 'all' | 'needs-you' | 'delegated' | 'closed' | 'unassigned'
+type View = 'kanban' | 'calendar' | 'list' | 'schedules' | 'history'
+type Filter = 'all' | 'needs-you' | 'delegated' | 'closed'
 type Lane = Exclude<Filter, 'all'>
 
 const cases: Case[] =
@@ -54,10 +51,13 @@ const labels = {
     kanban: 'Kanban',
     calendar: 'Calendar',
     list: 'List',
+    schedules: 'Schedules',
+    history: 'Execution history',
     all: 'All',
     needs: 'Needs you',
     delegated: 'Delegated',
     closed: 'Closed',
+    sessions: 'Sessions',
     unassigned: 'Unassigned',
     fulfilled: 'Fulfilled',
     cancelled: 'Cancelled',
@@ -80,10 +80,13 @@ const labels = {
     kanban: '看板',
     calendar: '日历',
     list: '列表',
+    schedules: '计划任务',
+    history: '执行历史',
     all: '全部',
     needs: '需要你',
     delegated: '已委派',
     closed: '已结束',
+    sessions: '会话',
     unassigned: '未分配',
     fulfilled: '已达成',
     cancelled: '已取消',
@@ -101,12 +104,12 @@ const labels = {
   }
 } as const
 
-function attention(item: Case): Lane {
+function attention(item: Case): Lane | null {
   if (item.outcome !== 'open') {return 'closed'}
 
   if (item.needsHuman) {return 'needs-you'}
 
-  return item.owner ? 'delegated' : 'unassigned'
+  return item.owner ? 'delegated' : null
 }
 
 function reviewCommitment(item: Case, locale: string) {
@@ -114,7 +117,9 @@ function reviewCommitment(item: Case, locale: string) {
 
   return occurrence
     ? formatWorkCommitment(occurrence.date, Boolean(occurrence.allDay), locale, occurrence.end)
-    : item.commitment
+    : item.commitment && Number.isFinite(Date.parse(item.commitment))
+      ? formatWorkCommitment(item.commitment, false, locale)
+      : item.commitment
 }
 
 function localClose(item: Case, outcome: 'cancelled' | 'unsuccessful'): Case {
@@ -144,22 +149,10 @@ export function WingmanReviewPage() {
   const [params] = useSearchParams()
   const linkedWork = params.get('work')
 
-  const [items, setItems] = useState<Case[]>(() => [
-    ...cases,
-    ...$wingmanReviewAssignments.get().map(item => ({
-      ...item,
-      owner: 'Wingman',
-      outcome: 'open' as const,
-      needsHuman: false,
-      commitment: '',
-      result: 'No confirmed effect.',
-      evidence: '',
-      events: ['Work created', 'Wingman accepted', 'Synthetic Chat delegation']
-    }))
-  ])
+  const [items, setItems] = useState<Case[]>(cases)
 
   const [selectedId, setSelectedId] = useState(() =>
-    items.find(item => linkedWork === `task:${item.id}`)?.id ?? 'WIA-003'
+    items.find(item => linkedWork === `task:${item.id}`)?.id ?? items[0]?.id ?? ''
   )
 
   useEffect(() => {
@@ -176,41 +169,36 @@ export function WingmanReviewPage() {
   const [calendarRange, setCalendarRange] = useState<{ title: string; view: string }>()
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
-  const [assignee, setAssignee] = useState('all')
   const { locale: appLocale } = useI18n()
   const locale = appLocale === 'zh' ? 'zh' : 'en'
   const [audit, setAudit] = useState(false)
   const [creation, setCreation] = useState<{ timing?: TimingDraft } | null>(null)
-  const [requestAssignment, setRequestAssignment] = useState(false)
   const [timingKind, setTimingKind] = useState<'deadline' | 'commitment'>('deadline')
 
   const openCreation = useCallback((timing?: TimingDraft) => {
-    setRequestAssignment(false)
     setTimingKind('deadline')
     setCreation({ timing })
   }, [])
 
   const t = labels[locale]
   const selected = items.find(item => item.id === selectedId) ?? items[0]
+  const schedulePreview = items.slice(0, 2)
 
   const visible = useMemo(
     () =>
       items.filter(
         item =>
           (filter === 'all' || attention(item) === filter) &&
-          (assignee === 'all' || (item.owner || 'unassigned') === assignee) &&
           [item.id, item.goal, item.owner, item.result, item.commitment].some(value =>
             value.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())
           )
       ),
-    [items, filter, assignee, search]
+    [items, filter, search]
   )
-
-  const owners = useMemo(() => [...new Set(items.map(item => item.owner).filter(Boolean))], [items])
 
   const listItems = useMemo(() => visible.map(item => ({
     ...item,
-    attention: attention(item),
+    attention: attention(item) ?? 'unassigned',
     commitment: reviewCommitment(item, locale)
   })), [visible, locale])
 
@@ -221,7 +209,6 @@ export function WingmanReviewPage() {
     closed: t.closed
   }
 
-  const hasUnassigned = items.some(item => attention(item) === 'unassigned')
   const groups = useMemo(() => {
     const lanes: [Lane, string][] = [
       ['needs-you', t.needs],
@@ -229,12 +216,8 @@ export function WingmanReviewPage() {
       ['closed', t.closed]
     ]
 
-    if (hasUnassigned) {
-      lanes.unshift(['unassigned', t.unassigned])
-    }
-
     return lanes
-  }, [hasUnassigned, t])
+  }, [t])
 
   const act = useCallback(
     (action: 'choose' | 'modify' | 'cancel' | 'unsuccessful', id = selected.id) => {
@@ -282,26 +265,6 @@ export function WingmanReviewPage() {
     return true
   }
 
-  const assign = useCallback((action: AssignmentAction) => {
-    setItems(current => current.map(item => {
-      if (item.id !== selected.id || item.outcome !== 'open' || item.owner) {return item}
-
-      if (action === 'request' && item.assignment !== 'pending') {
-        return { ...item, assignment: 'pending', events: [...item.events, 'Assignment requested'] }
-      }
-
-      if (action === 'accept' && item.assignment === 'pending') {
-        return { ...item, owner: 'Wingman', assignment: undefined, events: [...item.events, 'Wingman accepted'] }
-      }
-
-      if (action === 'reject' && item.assignment === 'pending') {
-        return { ...item, assignment: 'rejected', events: [...item.events, 'Assignment rejected'] }
-      }
-
-      return item
-    }))
-  }, [selected.id])
-
   useEffect(() => {
     $wingmanReviewInspector.set(
       <section aria-label={locale === 'zh' ? '责任详情' : 'Responsibility details'} className="h-full min-h-0 overflow-auto bg-(--ui-bg-elevated) p-4">
@@ -311,13 +274,6 @@ export function WingmanReviewPage() {
           <div>
             <dt className="text-(--ui-text-tertiary)">{t.owner}</dt>
             <dd>{selected.owner || t.unassigned}</dd>
-            {selected.assignment && (
-              <dd role="status">
-                {selected.assignment === 'pending'
-                  ? (locale === 'zh' ? '等待接受委派' : 'Assignment pending')
-                  : (locale === 'zh' ? '委派已拒绝' : 'Assignment rejected')}
-              </dd>
-            )}
           </div>
           {selected.criteria && (
             <div>
@@ -335,22 +291,6 @@ export function WingmanReviewPage() {
           </div>
         </dl>
         <div className="mt-4 flex flex-wrap gap-2">
-          {!selected.owner && selected.outcome === 'open' && (
-            selected.assignment === 'pending' ? (
-              <>
-                <QuietButton active={false} onClick={() => assign('accept')}>
-                  {locale === 'zh' ? '接受委派（仅预览）' : 'Accept assignment (preview only)'}
-                </QuietButton>
-                <QuietButton active={false} onClick={() => assign('reject')}>
-                  {locale === 'zh' ? '拒绝委派（仅预览）' : 'Reject assignment (preview only)'}
-                </QuietButton>
-              </>
-            ) : (
-              <QuietButton active={false} onClick={() => assign('request')}>
-                {locale === 'zh' ? '委派给 Wingman' : 'Assign to Wingman'}
-              </QuietButton>
-            )
-          )}
           {selected.id === 'WIA-001' && selected.outcome === 'open' && (
             <QuietButton active={false} onClick={() => act('modify')}>
               {t.modify}
@@ -402,7 +342,7 @@ export function WingmanReviewPage() {
     )
 
     return () => $wingmanReviewInspector.set(null)
-  }, [selected, audit, t, act, assign, locale])
+  }, [selected, audit, t, act, locale])
 
   function toggleLane(group: string) {
     setCollapsed(current => {
@@ -494,18 +434,6 @@ export function WingmanReviewPage() {
             </QuietButton>
           ))}
         </section>
-        <div className="mt-3 border-t border-(--ui-shell-divider) pt-2">
-          <Select onValueChange={setAssignee} value={assignee}>
-            <SelectTrigger aria-label={locale === 'zh' ? '按责任人筛选' : 'Filter by assignee'}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{locale === 'zh' ? '全部责任人' : 'All assignees'}</SelectItem>
-              <SelectItem value="unassigned">{t.unassigned}</SelectItem>
-              {owners.map(owner => <SelectItem key={owner} value={owner}>{owner}</SelectItem>)}
-            </SelectContent>
-          </Select>
-        </div>
         <p className="mt-3 text-xs text-(--ui-text-tertiary)">
           {locale === 'zh' ? '开发 · 合成数据' : 'DEV · synthetic data'}
         </p>
@@ -514,7 +442,7 @@ export function WingmanReviewPage() {
     )
 
     return () => $wingmanWorkRail.set(null)
-  }, [filter, groups, locale, search, t, openCreation, assignee, owners])
+  }, [filter, groups, locale, search, t, openCreation])
 
   return (
     <main className="flex h-full min-h-0 flex-col overflow-hidden text-(--ui-text-primary)" data-slot="work-view">
@@ -528,7 +456,6 @@ export function WingmanReviewPage() {
             onClick={() => {
               setSearch('')
               setFilter('all')
-              setAssignee('all')
             }}
             type="button"
           >
@@ -539,7 +466,37 @@ export function WingmanReviewPage() {
 
       <div className="@container min-h-0 flex-1 overflow-auto p-3">
         <section aria-label={t.work} className="min-w-0">
-          {view === 'kanban' ? (
+          {view === 'schedules' ? (
+            <div aria-label={t.schedules} className="overflow-x-auto rounded-lg border border-(--ui-stroke-quaternary)">
+              <table className="w-full min-w-[36rem] text-left text-xs">
+                <thead className="bg-(--ui-bg-quinary) text-(--ui-text-secondary)">
+                  <tr><th className="p-3">{locale === 'zh' ? '工作' : 'Work'}</th><th className="p-3">{locale === 'zh' ? '下一次运行' : 'Next run'}</th><th className="p-3">{locale === 'zh' ? '状态' : 'Status'}</th><th className="p-3">{t.owner}</th></tr>
+                </thead>
+                <tbody>
+                  {schedulePreview.map(item => (
+                    <tr className="border-t border-(--ui-stroke-quaternary)" key={item.id}>
+                      <td className="p-3"><button className="text-left underline-offset-2 hover:underline" onClick={() => select(item.id)} type="button">{item.goal}</button><div className="mt-1 text-(--ui-text-tertiary)">{item.id}</div></td>
+                      <td className="p-3">{reviewCommitment(item, locale) || (locale === 'zh' ? '2026年12月9日 · 09:00 GMT+8' : 'Dec 9, 2026 · 09:00 GMT+8')}</td>
+                      <td className="p-3">{item.outcome === 'open' ? (locale === 'zh' ? '工作日 · 每天 09:00' : 'Weekdays · 09:00') : t[item.outcome]}</td>
+                      <td className="p-3">{item.owner || t.unassigned}</td>
+                    </tr>
+                  ))}
+                  {schedulePreview.length === 0 && <tr><td className="p-4 text-(--ui-text-secondary)" colSpan={4}>{t.empty}</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          ) : view === 'history' ? (
+            <section aria-label={t.history} className="space-y-2">
+              {items.flatMap(item => item.events.map((event, index) => ({ item, event, index }))).reverse().map(({ item, event, index }) => (
+                <button className="flex w-full items-start gap-3 rounded-lg border border-(--ui-stroke-quaternary) p-3 text-left hover:bg-(--chrome-action-hover)" key={`${item.id}:${index}`} onClick={() => select(item.id)} type="button">
+                  <Codicon className="mt-0.5 text-(--ui-text-tertiary)" name="history" size="0.875rem" />
+                  <span className="min-w-0 flex-1"><span className="block text-xs font-medium">{event}</span><span className="mt-1 block truncate text-[0.6875rem] text-(--ui-text-secondary)">{item.goal}</span></span>
+                  <span className="shrink-0 text-[0.625rem] text-(--ui-text-tertiary)">{item.id}</span>
+                </button>
+              ))}
+              {items.length === 0 && <p className="p-4 text-sm text-(--ui-text-secondary)">{t.empty}</p>}
+            </section>
+          ) : view === 'kanban' ? (
             <div
               className={cn(
                 'flex min-h-[25rem] items-stretch gap-2 overflow-x-auto pb-3',
@@ -583,16 +540,6 @@ export function WingmanReviewPage() {
                   <KanbanColumnSurface
                     action={
                       <>
-                      {group === 'unassigned' && (
-                        <Button
-                          aria-label={locale === 'zh' ? '新建未分配工作' : 'New unassigned work'}
-                          onClick={() => openCreation()}
-                          size="icon-xs"
-                          variant="ghost"
-                        >
-                          <Codicon name="add" size="0.75rem" />
-                        </Button>
-                      )}
                       <button
                         aria-label={locale === 'zh' ? `收起${title}` : `Collapse ${title}`}
                         className="ml-auto grid size-5 place-items-center rounded hover:bg-(--chrome-action-hover)"
@@ -696,6 +643,25 @@ export function WingmanReviewPage() {
               )}
             </Suspense>
           )}
+          {view === 'kanban' && (
+            <section aria-label={locale === 'zh' ? '待分派工作恢复区' : 'Unassigned work recovery'} className="mt-3 space-y-2">
+              <h2 className="text-xs font-medium text-(--ui-text-secondary)">
+                {locale === 'zh' ? '未分配 · 恢复区' : 'Unassigned · recovery'}
+              </h2>
+              {visible.filter(item => attention(item) === null).map(item => (
+                <button
+                  aria-pressed={item.id === selectedId}
+                  className={kanbanCardClass(item.id === selectedId, 'w-full text-left')}
+                  key={item.id}
+                  onClick={() => select(item.id)}
+                  type="button"
+                >
+                  <KanbanCardContent summary={item.result} title={item.goal} />
+                  <span className="text-[0.625rem] text-(--ui-text-tertiary)">{item.id}</span>
+                </button>
+              ))}
+            </section>
+          )}
           {visible.length === 0 && <p className="p-4 text-sm text-(--ui-text-secondary)">{t.empty}</p>}
         </section>
       </div>
@@ -705,20 +671,22 @@ export function WingmanReviewPage() {
         data-slot="work-semantic-footer"
       >
         <Select onValueChange={value => {
-          if (value === view || (value !== 'kanban' && value !== 'calendar' && value !== 'list')) {return}
+          if (value === view || !(['kanban', 'calendar', 'list', 'schedules', 'history'] as const).some(candidate => candidate === value)) {return}
           setCalendarRange(undefined)
-          setView(value)
+          setView(value as View)
         }} value={view}>
           <SelectTrigger aria-label={locale === 'zh' ? '工作视图' : 'Work view'} className="h-6! w-26 shrink-0">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {(['kanban', 'calendar', 'list'] as const).map(item => (
+            {(['kanban', 'calendar', 'list', 'schedules', 'history'] as const).map(item => (
               <SelectItem key={item} value={item}>{t[item]}</SelectItem>
             ))}
           </SelectContent>
         </Select>
-        {view === 'list' ? (
+        {view === 'schedules' || view === 'history' ? (
+          <span className="min-w-0 truncate text-xs text-(--ui-text-tertiary)">{locale === 'zh' ? 'DEV · 合成数据 · 仅预览' : 'DEV · synthetic data · preview only'}</span>
+        ) : view === 'list' ? (
           <>
             <span aria-hidden="true" className="h-3 w-px shrink-0 bg-(--ui-shell-divider)" />
             <Select onValueChange={value => {
@@ -780,33 +748,24 @@ export function WingmanReviewPage() {
               goal,
               criteria: String(fields.get('criteria') ?? '').trim(),
               owner: '',
-              assignment: requestAssignment ? 'pending' : undefined,
               outcome: 'open',
               needsHuman: false,
               commitment: timing ? timing.date : '',
               timing: timing ? [{ ...timing, id: `${id}:timing`, kind: timingKind, end: timingKind === 'commitment' ? timing.end : undefined }] : undefined,
               result: 'No confirmed effect.',
               evidence: '',
-              events: requestAssignment ? ['Work created', 'Assignment requested'] : ['Work created']
+              events: ['Work created']
             }
 
             setItems(current => [item, ...current])
             setCreation(null)
             setFilter('all')
-            setAssignee('all')
             setSearch('')
             select(id)
           }}>
             <DialogTitle>{locale === 'zh' ? '新建工作' : 'New work'}</DialogTitle>
             <label className="block text-sm">{locale === 'zh' ? '目标' : 'Goal'}<Input name="goal" required /></label>
             <label className="block text-sm">{locale === 'zh' ? '完成标准' : 'Completion criteria'}<Input name="criteria" /></label>
-            <Select onValueChange={value => setRequestAssignment(value === 'wingman')} value={requestAssignment ? 'wingman' : 'unassigned'}>
-              <SelectTrigger aria-label={locale === 'zh' ? '委派' : 'Assignment'}><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="unassigned">{t.unassigned}</SelectItem>
-                <SelectItem value="wingman">Wingman</SelectItem>
-              </SelectContent>
-            </Select>
             {creation?.timing && (
               <fieldset className="space-y-1 text-sm">
                 <legend>{locale === 'zh' ? '拟定时间' : 'Proposed timing'}</legend>

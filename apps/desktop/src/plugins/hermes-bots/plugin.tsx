@@ -466,7 +466,7 @@ export default {
       area: 'panes',
       // `title` is sampled at register (module import, before the locale has
       // loaded) — the tab renders `tabTitle` below so BOTS follows the locale.
-      title: translateNow('common.wingmanTab'),
+      title: translateNow(window.hermesDesktop?.semantierUi ? 'common.sessionsTab' : 'common.wingmanTab'),
       // dock: explicit adoption gesture — CENTER-STACK into the sessions zone
       // so the sidebar grows a SESSIONS | BOTS tab strip instead of splitting
       // two cramped panes down the column. Center is safe now: insertAtGroup
@@ -494,8 +494,8 @@ export default {
         width: '260px',
         collapsible: true,
         hideOnly: true,
-        tabTitle: () => <LocalizedTabTitle select={t => t.common.wingmanTab} />,
-        tabTitleText: () => translateNow('common.wingmanTab'),
+        tabTitle: () => <LocalizedTabTitle select={t => window.hermesDesktop?.semantierUi ? t.common.sessionsTab : t.common.wingmanTab} />,
+        tabTitleText: () => translateNow(window.hermesDesktop?.semantierUi ? 'common.sessionsTab' : 'common.wingmanTab'),
         dock: {
           pane: 'sessions',
           pos: 'center',

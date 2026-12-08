@@ -32,9 +32,14 @@ import {
 import { $boardSlug, bindApi, boardKey, fetchBoard, useKanbanScope } from './api'
 import { KanbanBoardPage } from './board'
 import { KANBAN_LOCALES } from './i18n'
+import { SemantierWorkPage } from './semantier-work-page'
+import { SemantierWorkPageFixture } from './semantier-work-page-fixture'
 import { $newTaskLane, useKanban } from './ui'
 import { WingmanReviewPage } from './wingman-review'
 import { wingmanReviewEnabled as reviewEnabled } from './wingman-review-slots'
+
+const workPageFixtureEnabled =
+  import.meta.env.DEV && import.meta.env.VITE_WINGMAN_WORK_PAGE_FIXTURE === '1'
 
 // Live "N running / ready" pill — one glance at fleet activity from anywhere,
 // clicks through to the board. Shares the board query (one cache, one poll with
@@ -83,7 +88,7 @@ const plugin: HermesPlugin = {
   id: 'kanban',
   name: 'Kanban',
   description: 'Multi-agent task board — board page, sidebar entry, and a live in-flight count in the status bar.',
-  defaultEnabled: reviewEnabled,
+  defaultEnabled: reviewEnabled || window.hermesDesktop?.semantierUi === true,
   register(ctx) {
     ctx.i18n.register(KANBAN_LOCALES)
     ctx.onDispose(bindApi(ctx.rest, ctx.storage, ctx.socket, { os: ctx.os, t: ctx.i18n.t }))
@@ -110,7 +115,16 @@ const plugin: HermesPlugin = {
         id: 'page',
         area: ROUTES_AREA,
         data: { path: '/kanban' } satisfies RouteContribution,
-        render: () => (reviewEnabled ? <WingmanReviewPage /> : <KanbanBoardPage />)
+        render: () =>
+          workPageFixtureEnabled ? (
+            <SemantierWorkPageFixture />
+          ) : reviewEnabled ? (
+            <WingmanReviewPage />
+          ) : window.hermesDesktop?.semantierUi === true ? (
+            <SemantierWorkPage />
+          ) : (
+            <KanbanBoardPage />
+          )
       },
       {
         id: 'count',

@@ -62,6 +62,39 @@ it('forwards incremental reads through the same before-and-after account guard',
   expect(fetch).toHaveBeenCalledTimes(3)
 })
 
+it('checks the signed Workspace scope before and after Core Work reads', async () => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(identity))
+    .mockResolvedValueOnce(Response.json({ items: [{ id: 'work-a' }], next_cursor: null }))
+    .mockResolvedValueOnce(Response.json(identity))
+  vi.mocked(session.fromPartition).mockReturnValue({ fetch } as never)
+  vi.mocked(ipcMain.handle).mockClear()
+  registerSemantierWorkspaceIpc()
+  const handler = vi.mocked(ipcMain.handle).mock.calls.find(([name]) => name === 'hermes:workspace:core-work-list')![1]
+
+  await expect(handler({} as never, 'https://cloud.example', scope)).resolves.toEqual([{ id: 'work-a' }])
+  expect(fetch).toHaveBeenCalledTimes(3)
+  expect(fetch.mock.calls[1][0]).toBe('https://cloud.example/api/work-items?limit=100')
+  expect(fetch.mock.calls[1][1]).toMatchObject({ method: 'GET', credentials: 'include' })
+})
+
+it('checks the signed Workspace scope around Core Scheduled Work creation', async () => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(identity))
+    .mockResolvedValueOnce(Response.json({ id: 'schedule-a' }))
+    .mockResolvedValueOnce(Response.json(identity))
+  vi.mocked(session.fromPartition).mockReturnValue({ fetch } as never)
+  vi.mocked(ipcMain.handle).mockClear()
+  registerSemantierWorkspaceIpc()
+  const handler = vi.mocked(ipcMain.handle).mock.calls.find(([name]) => name === 'hermes:workspace:scheduled-work-create')![1]
+  const body = { request_id: 'schedule-request-a', title: 'Prepare brief', input: { instruction: 'Collect links.' }, scheduled_at: '2026-12-09T01:00:00.000Z' }
+
+  await expect(handler({} as never, 'https://cloud.example', scope, body)).resolves.toMatchObject({ id: 'schedule-a' })
+  expect(fetch).toHaveBeenCalledTimes(3)
+  expect(fetch.mock.calls[1][0]).toBe('https://cloud.example/api/scheduled-work')
+  expect(fetch.mock.calls[1][1]).toMatchObject({ method: 'POST', credentials: 'include', body: JSON.stringify(body) })
+})
+
 it('checks the authenticated scope before canonical Chat creation', async () => {
   const fetch=vi.fn().mockResolvedValue(Response.json({...identity,user:{...identity.user,user_id:'user-b'}}))
   vi.mocked(session.fromPartition).mockReturnValue({fetch} as never)

@@ -17565,7 +17565,9 @@ ipcMain.on('hermes:feature-flags', (event: IpcMainEvent): void => {
     // Dev-only: `--fresh-install` makes onboarding treat this launch as a fresh
     // install. Packaged builds never honour it.
     assumeFreshInstall: !app.isPackaged && process.argv.includes('--fresh-install'),
-    semantierUi: SEMANTIER_UI
+    semantierUi: SEMANTIER_UI,
+    workspaceDevServer: !app.isPackaged && Boolean(process.env.HERMES_DESKTOP_DEV_SERVER),
+    workspaceOriginOverride: !app.isPackaged ? process.env.HERMES_DESKTOP_DEV_WORKSPACE_ORIGIN : undefined
   }
 })
 
