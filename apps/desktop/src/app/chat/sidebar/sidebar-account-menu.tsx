@@ -19,6 +19,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
 import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
+import { UserCircle } from '@/lib/icons'
 import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin, workspaceAccountScope } from '@/lib/semantier-workspace-connection'
 import { $previewTabs, closeRightRailTab, openBrowserTab, openPreview } from '@/store/preview'
 
@@ -147,7 +148,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
                     ? <img alt="" className="size-full object-cover" onError={() => setFailedImage(photo)} referrerPolicy="no-referrer" src={photo} />
                     : undefined}
                 </AvatarChip>
-              ) : <span aria-hidden className="inline-grid size-6 shrink-0 place-items-center"><Codicon name="account" size={20} /></span>}
+              ) : <span aria-hidden className="inline-grid size-6 shrink-0 place-items-center"><UserCircle className="size-3.5" /></span>}
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-56" side="top">

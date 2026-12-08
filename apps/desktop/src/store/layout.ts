@@ -42,6 +42,14 @@ import type { SessionStatusBucket } from './session-dot-state'
 
 export const SIDEBAR_DEFAULT_WIDTH = 237
 export const SIDEBAR_MAX_WIDTH = 360
+/** Default Asimov rail-to-header alignment. Pane cards leave an 8px lane gap
+ *  centered on the root track seam. */
+export const ASIMOV_DEFAULT_RAIL_GEOMETRY = {
+  cardGap: 8,
+  /** The pane-tree content starts 10px before the measured native caption controls. */
+  captionToContentOffset: 10,
+  fallbackTrackWidth: SIDEBAR_DEFAULT_WIDTH
+} as const
 // Open at the same width as the sessions sidebar so the two rails match, but
 // allow shrinking well below that (~30% under the old 14rem floor) for users who
 // want a narrow tree.

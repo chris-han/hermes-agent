@@ -108,6 +108,7 @@ import {
   Translate as AsimovTranslate,
   Trash as AsimovTrash,
   UploadSimple as AsimovUploadSimple,
+  UserCircle as AsimovUserCircle,
   Users as AsimovUsers,
   Warning as AsimovWarning,
   WarningCircle as AsimovWarningCircle,
@@ -259,6 +260,7 @@ export const Sun = themedIcon(Legacy.IconSun, AsimovSun)
 export const Terminal = themedIcon(Legacy.IconTerminal2, AsimovTerminalWindow)
 export const Trash2 = themedIcon(Legacy.IconTrash, AsimovTrash)
 export const Upload = themedIcon(Legacy.IconUpload, AsimovUploadSimple)
+export const UserCircle = themedIcon(Legacy.IconUserCircle, AsimovUserCircle)
 export const Users = themedIcon(Legacy.IconUsers, AsimovUsers)
 export const Volume2 = themedIcon(Legacy.IconVolume2, AsimovSpeakerHigh)
 export const Volume2Icon = themedIcon(Legacy.IconVolume2, AsimovSpeakerHigh)

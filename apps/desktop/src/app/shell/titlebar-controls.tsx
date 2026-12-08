@@ -1,6 +1,6 @@
 import { compactNumber } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, type MouseEvent, type ReactNode, useContext, useEffect, useRef, useState } from 'react'
+import { type ComponentProps, type CSSProperties, type MouseEvent, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from '@/app/chat/sidebar/split-submenu'
@@ -10,7 +10,9 @@ import { AsimovIconMenu } from '@/components/asimov/asimov-icon-menu'
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { OrganizationBrand } from '@/components/organization-brand'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
-import { $narrowPaneReveal, $narrowViewport, resetLayoutTree, setTreeGroupMinimized } from '@/components/pane-shell/tree/store'
+import { allPaneIds } from '@/components/pane-shell/tree/model'
+import { fixedTrackSize, resolveCssPx } from '@/components/pane-shell/tree/renderer/track-model'
+import { $hiddenTreePanes, $narrowPaneReveal, $narrowViewport, resetLayoutTree, rootRow, setTreeGroupMinimized } from '@/components/pane-shell/tree/store'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
@@ -33,7 +35,7 @@ import {
   $fileBrowserOpen,
   $leftSideOpen,
   $panesFlipped,
-  SIDEBAR_DEFAULT_WIDTH,
+  ASIMOV_DEFAULT_RAIL_GEOMETRY,
   toggleAsimovRightLane,
   toggleLeftSide,
   togglePanesFlipped,
@@ -185,7 +187,28 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   // actively projecting chrome into the band right now.
   const titleBarLeft = useContributions('titleBar.left')
   const titleBarRight = useContributions('titleBar.right')
+  const paneContributions = useContributions('panes')
+  const hiddenTreePanes = useStore($hiddenTreePanes)
   const pageOwnsTitlebar = titleBarLeft.length + titleBarRight.length > 0
+  const defaultRailWidth = useMemo(() => {
+    const row = rootRow()
+    const workspaceIndex = row?.children.findIndex(child => allPaneIds(child).includes('workspace')) ?? -1
+    const leftTrack = workspaceIndex > 0 ? row?.children[workspaceIndex - 1] : undefined
+    const expandedTrack = leftTrack?.type === 'group' && leftTrack.minimized ? { ...leftTrack, minimized: false } : leftTrack
+
+    if (!expandedTrack) {
+      return ASIMOV_DEFAULT_RAIL_GEOMETRY.fallbackTrackWidth
+    }
+
+    const declaredWidth = fixedTrackSize(expandedTrack, 'row', {
+      paneFor: id => paneContributions.find(pane => pane.id === id),
+      paneGone: id => !paneContributions.some(pane => pane.id === id) || hiddenTreePanes.has(id),
+      overrides: {}
+    })
+    const resolvedWidth = declaredWidth ? resolveCssPx(document.documentElement, declaredWidth, true) : null
+
+    return resolvedWidth ?? ASIMOV_DEFAULT_RAIL_GEOMETRY.fallbackTrackWidth
+  }, [hiddenTreePanes, paneContributions])
 
   // POSITIONAL toggles: each button shows/hides everything on its physical
   // side of the main zone (the layout tree collapses the whole side), so they
@@ -336,16 +359,21 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
 
     return (
       <header
-        className="fixed inset-x-0 top-0 z-60 flex cursor-grab select-none items-center gap-2 bg-(--ui-bg-chrome) pl-(--titlebar-controls-left) pr-(--titlebar-tools-right) [-webkit-app-region:drag] after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-px after:bg-(--ui-shell-divider)"
+        className="fixed inset-x-0 top-0 z-60 flex cursor-grab select-none items-center bg-(--ui-bg-chrome) pl-(--titlebar-controls-left) pr-(--titlebar-tools-right) [-webkit-app-region:drag] after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-px after:bg-(--ui-shell-divider)"
         data-asimov-global-header=""
         data-semantier-compact-header={semantierUi ? "" : undefined}
-        style={{ height: ASIMOV_TITLEBAR_CSS_HEIGHT }}
+        style={{
+          gap: ASIMOV_DEFAULT_RAIL_GEOMETRY.cardGap,
+          height: ASIMOV_TITLEBAR_CSS_HEIGHT
+        } as CSSProperties}
       >
-        {/* The pane's 237px default plus its 9px titlebar inset aligns the card's outer edge. */}
+        {/* Keep the app controls at the default rail's card edge. The native
+            caption inset can change by route; the lane divider remains fixed
+            to the body track seam. */}
         <div
           className="flex h-full shrink-0 items-center justify-between"
           data-titlebar-left-slot=""
-          style={{ width: SIDEBAR_DEFAULT_WIDTH + 9 }}
+          style={{ width: defaultRailWidth - ASIMOV_DEFAULT_RAIL_GEOMETRY.captionToContentOffset - ASIMOV_DEFAULT_RAIL_GEOMETRY.cardGap / 2 }}
         >
           <OrganizationBrand compact markClassName="size-6" wordmarkClassName="truncate text-xs [@media(max-width:850px)]:[[data-semantier-compact-header]_&]:sr-only" />
           <TitlebarToolButton navigate={navigate} tool={sidebarTool} />
@@ -361,7 +389,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           aria-hidden="true"
           className="pointer-events-none absolute top-1/2 h-3 w-px -translate-y-1/2 bg-border"
           data-titlebar-lane-divider=""
-          style={{ left: `calc(var(--titlebar-controls-left) + ${SIDEBAR_DEFAULT_WIDTH + 9}px + var(--asimov-workbench-gap, 8px) / 2)` }}
+          style={{ left: `calc(var(--titlebar-controls-left) + ${defaultRailWidth - ASIMOV_DEFAULT_RAIL_GEOMETRY.captionToContentOffset}px)` }}
         />
         {/* The flex allocation is drag chrome; only actual controls opt out. */}
         <div className="flex h-full min-w-0 flex-1 items-center gap-2">

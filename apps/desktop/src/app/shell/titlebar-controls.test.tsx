@@ -81,13 +81,13 @@ describe('TitlebarControls fixed clusters', () => {
     const slot = globalThis.document.querySelector<HTMLElement>('[data-titlebar-left-slot]')
 
     expect(slot).not.toBeNull()
-    expect(slot?.style.width).toBe('246px')
+    expect(slot?.style.width).toBe('223px')
     const leftToggle = within(slot!).getByLabelText('Hide sidebar')
     expect(leftToggle.getAttribute('aria-pressed')).toBe('true')
     expect(leftToggle.querySelector('[data-asimov-lane-fill="left"]')?.getAttribute('data-open')).toBe('true')
 
     const divider = document.querySelector<HTMLElement>('[data-titlebar-lane-divider]')
-    expect(divider?.style.left).toBe('calc(var(--titlebar-controls-left) + 246px + var(--asimov-workbench-gap, 8px) / 2)')
+    expect(divider?.style.left).toBe('calc(var(--titlebar-controls-left) + 227px)')
 
     const rightIndicator = document.querySelector<HTMLElement>('[data-asimov-lane-indicator="right"]')
     expect(rightIndicator?.parentElement?.getAttribute('aria-pressed')).toBe(rightIndicator?.dataset.open)

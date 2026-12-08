@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { AsimovIconContext } from '@/lib/icons'
+
 import { SidebarAccountMenu } from './sidebar-account-menu'
 
 afterEach(() => {
@@ -24,7 +26,7 @@ it.each([false, true])('shows primary Billing only for a signed Cloud account (%
   })
   render(
     <MemoryRouter>
-      <SidebarAccountMenu collapsed statusbar settingsItems={[{ id: 'billing', label: 'Billing', to: '/settings?tab=billing' }]} />
+      <SidebarAccountMenu collapsed settingsItems={[{ id: 'billing', label: 'Billing', to: '/settings?tab=billing' }]} statusbar />
       <RouteReadout />
     </MemoryRouter>
   )
@@ -41,4 +43,28 @@ it.each([false, true])('shows primary Billing only for a signed Cloud account (%
   } else {
     expect(billing).toBeNull()
   }
+})
+
+it('renders the signed-out footer account control with the canonical Phosphor Thin icon', async () => {
+  vi.stubGlobal('hermesDesktop', { workspace: { identity: async () => ({ authenticated: false }) } })
+  render(
+    <AsimovIconContext.Provider value>
+      <MemoryRouter>
+        <SidebarAccountMenu collapsed statusbar />
+      </MemoryRouter>
+    </AsimovIconContext.Provider>
+  )
+
+  const trigger = await screen.findByRole('button', { name: 'Account menu' })
+  const icon = trigger.querySelector('svg')
+  const path = icon?.querySelector('path')
+  expect(trigger.getAttribute('data-icon-face')).toBe('compact')
+  expect(icon?.getAttribute('viewBox')).toBe('0 0 256 256')
+  expect(icon?.getAttribute('class')).toContain('size-3.5')
+  expect(icon?.getAttribute('fill')).toBe('currentColor')
+  expect(path?.getAttribute('d')).toMatch(/^M128,28A100,100/)
+  trigger.focus()
+  expect(globalThis.document.activeElement).toBe(trigger)
+  fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+  expect(await screen.findByRole('menu')).toBeTruthy()
 })
