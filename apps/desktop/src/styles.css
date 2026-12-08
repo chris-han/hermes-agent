@@ -4838,12 +4838,12 @@ html[data-hud-window] [data-slot='popover-content'] {
 }
 
 [data-asimov-layout='true'] {
-  padding: 4px 4px 0;
+  padding: calc(var(--asimov-default-rail-card-gap) / 2) calc(var(--asimov-default-rail-card-gap) / 2) 0;
   --pane-inner-radius: calc(var(--dt-radius-panel) - 1px);
 }
 
 [data-asimov-layout='true'] [data-tree-group]:not([data-pane-host]) {
-  margin: 4px;
+  margin: calc(var(--asimov-default-rail-card-gap) / 2);
   border: 1px solid var(--ui-stroke-secondary);
   border-radius: var(--dt-radius-panel);
 }

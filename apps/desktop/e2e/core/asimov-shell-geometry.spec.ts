@@ -22,15 +22,19 @@ test('the fixed Asimov header divider follows default rail geometry across rende
     const sessionsRect = sessions.getBoundingClientRect()
     const workspaceRect = workspace.getBoundingClientRect()
     const bodyRoot = document.querySelector<HTMLElement>('[data-tree-split="spl-root"]')
+    const layoutRoot = document.querySelector<HTMLElement>('[data-asimov-layout="true"]')
     const sessionsTrack = bodyRoot?.firstElementChild as HTMLElement | null
 
     return {
       bodyRootLeft: bodyRoot?.getBoundingClientRect().left,
       captionLeft: Number.parseFloat(getComputedStyle(document.querySelector('[data-asimov-global-header]')!).getPropertyValue('--titlebar-controls-left')),
+      cardGapContract: Number.parseFloat(getComputedStyle(layoutRoot!).getPropertyValue('--asimov-default-rail-card-gap')),
       dividerCenter: dividerRect.left + dividerRect.width / 2,
       gapMidpoint: (sessionsRect.right + workspaceRect.left) / 2,
       headerTop: document.querySelector('[data-asimov-global-header]')?.getBoundingClientRect().top,
       gapWidth: workspaceRect.left - sessionsRect.right,
+      sessionsMarginRight: Number.parseFloat(getComputedStyle(sessions).marginRight),
+      workspaceMarginLeft: Number.parseFloat(getComputedStyle(workspace).marginLeft),
       sessionsTrackLeft: sessionsTrack?.getBoundingClientRect().left,
       sessionsTrackWidth: sessionsTrack?.getBoundingClientRect().width,
       sessions: { left: sessionsRect.left, right: sessionsRect.right, width: sessionsRect.width },
@@ -78,7 +82,10 @@ test('the fixed Asimov header divider follows default rail geometry across rende
       await app.evaluate(({ BrowserWindow }, nextWidth) => BrowserWindow.getAllWindows()[0].setSize(nextWidth, 860), width)
       await expect.poll(async () => (await page.evaluate(() => innerWidth))).toBe(width)
       const geometry = await pipeAndGap()
-      expect(geometry.gapWidth).toBeCloseTo(8, 0)
+      expect(geometry.cardGapContract).toBe(8)
+      expect(geometry.gapWidth).toBe(geometry.cardGapContract)
+      expect(geometry.sessionsMarginRight).toBe(geometry.cardGapContract / 2)
+      expect(geometry.workspaceMarginLeft).toBe(geometry.cardGapContract / 2)
       expect(Math.abs(geometry.dividerCenter - geometry.gapMidpoint), JSON.stringify({ width, ...geometry })).toBeLessThanOrEqual(1)
       expect(geometry.headerTop).toBe(0)
       fixedCenter = geometry.dividerCenter
@@ -92,6 +99,7 @@ test('the fixed Asimov header divider follows default rail geometry across rende
 
     const firstSeam = page.locator('[data-tree-split="spl-root"] [role="separator"]').first()
     const box = await firstSeam.boundingBox()
+
     if (!box) {
       throw new Error('The expanded Sessions seam is not rendered')
     }

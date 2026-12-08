@@ -21,13 +21,13 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useEffect } from 'react'
+import { type CSSProperties, type ReactNode, useEffect } from 'react'
 
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { PaneStripGlyph } from '@/components/ui/pane-tab'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
-import { $sidebarOpen, setSidebarOpen, sidebarSide } from '@/store/layout'
+import { $sidebarOpen, ASIMOV_DEFAULT_RAIL_GEOMETRY, setSidebarOpen, sidebarSide } from '@/store/layout'
 
 import { useLayoutEditHotkey } from '../../edit-mode'
 import { publishWorkspaceGeometry } from '../../geometry'
@@ -62,7 +62,11 @@ export function LayoutTreeRoot({ children, globalHeader = false, titlebar = fals
   useEffect(publishWorkspaceGeometry, [])
 
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1" data-asimov-layout={globalHeader || undefined}>
+    <div
+      className="relative flex min-h-0 min-w-0 flex-1"
+      data-asimov-layout={globalHeader || undefined}
+      style={globalHeader ? { '--asimov-default-rail-card-gap': `${ASIMOV_DEFAULT_RAIL_GEOMETRY.cardGap}px` } as CSSProperties : undefined}
+    >
       {/* THE SEAM INVARIANT: boundaries are drawn by the tree (one sash
           hairline per seam) — content mounted in a zone must not paint its
           own edge chrome. App components (asides, the shadcn sidebar) carry
