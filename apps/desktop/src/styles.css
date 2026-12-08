@@ -26,6 +26,29 @@
 @import '@fontsource/noto-sans-sc/600.css';
 @import '@fontsource/noto-sans-sc/700.css';
 
+/* Native details/summary disclosure: the Phosphor CaretRight Thin glyph
+   (2.1.10), matching the shared React icon boundary. Preserve native keyboard
+   and open-state behavior; leave summaries with their own controls alone. */
+:where(details > summary:not(.list-none, [data-slot='disclosure-summary'])) {
+  list-style: none;
+}
+:where(details > summary:not(.list-none, [data-slot='disclosure-summary']))::-webkit-details-marker {
+  display: none;
+}
+:where(details > summary:not(.list-none, [data-slot='disclosure-summary']))::before {
+  content: '';
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin-inline-end: 0.25em;
+  vertical-align: -0.125em;
+  background-color: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M178.83,130.83l-80,80a4,4,0,0,1-5.66-5.66L170.34,128,93.17,50.83a4,4,0,0,1,5.66-5.66l80,80A4,4,0,0,1,178.83,130.83Z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+:where(details[open] > summary:not(.list-none, [data-slot='disclosure-summary']))::before {
+  transform: rotate(90deg);
+}
+
 /* Docked and revealed sessions headers have their own brand and toggle. */
 body:has([data-compact-sessions-header], [data-narrow-sessions-header]) [data-titlebar-cluster='left'] [data-tour='sidebar-toggle'],
 :is([data-compact-sessions-header], [data-narrow-overlay]:has([data-narrow-sessions-header])) [data-sidebar-organization-brand] {
