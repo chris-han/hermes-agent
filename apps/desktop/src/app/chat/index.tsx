@@ -268,9 +268,8 @@ export function ChatRuntimeBoundary({
     ? getSessionOwnerHint(storedId, connectionId ? { connectionId, profile: activeProfile } : undefined)
     : undefined
 
-  const hostedOwner = storedId && connection?.transport === 'semantier-workspace-http'
-    ? getSessionOwnerHint(storedId)
-    : undefined
+  const hostedOwner =
+    storedId && connection?.transport === 'semantier-workspace-http' ? getSessionOwnerHint(storedId) : undefined
 
   const composerOwner = ownerRoute ?? (hostedOwner?.connectionId === connectionId ? hostedOwner : undefined)
   const composerConnection = composerOwner?.connectionId
@@ -540,9 +539,11 @@ const ChatViewContent = memo(function ChatViewContent({
   const storedId = useStore(view.$storedId)
 
   const weixin = useWeixinWork({
-    gateway, requestOwner: requestModelOptionsForOwner, sessionId: storedId || activeSessionId,
+    gateway,
+    requestOwner: requestModelOptionsForOwner,
+    sessionId: storedId || activeSessionId,
     ownerConnectionId: modelOptionsOwnerConnectionId || composerScope?.connectionId,
-    profile: modelOptionsProfile || composerScope?.profile,
+    profile: modelOptionsProfile || composerScope?.profile
   })
 
   const onSubmit: ChatViewProps['onSubmit'] = (text, options) =>
