@@ -244,7 +244,7 @@ const LOCALES = {
 }
 
 const WARNING = 'DEVELOPMENT / NOT LEGALLY CERTIFIED'
-const stack = { display: 'grid', gap: 12 }
+const stack = { display: 'grid', gridTemplateColumns: 'minmax(0,1fr)', minWidth: 0, gap: 12 }
 const mono = { fontFamily: 'var(--font-mono)', fontSize: 11, overflowWrap: 'anywhere' }
 const quoteStyle = { whiteSpace: 'pre-wrap', lineHeight: 1.7, margin: 0, overflowWrap: 'anywhere' }
 const pin = (kind, value, prefix) => ({
@@ -253,7 +253,7 @@ const pin = (kind, value, prefix) => ({
 const sameSubject = (a, b) => a?.evidence_ref === b?.evidence_ref && a?.selector_hash === b?.selector_hash
 const field = (title, control) => h('label', { style: { ...stack, gap: 8 } }, h('span', null, title), control)
 const select = (label, value, options, onChange, disabled) => h(Select, { value, onValueChange: onChange, disabled },
-  h(SelectTrigger, { 'aria-label': label }, h(SelectValue, { placeholder: label })),
+  h(SelectTrigger, { 'aria-label': label, style: { minWidth: 0, maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' } }, h(SelectValue, { placeholder: label })),
   h(SelectContent, null, ...options.map(([id, text]) => h(SelectItem, { key: id, value: id }, text))))
 const json = value => JSON.stringify(value, null, 2)
 
@@ -279,7 +279,8 @@ function MissingBasis({ projection }) {
           h('pre', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, JSON.stringify({ source, check: condition.check, proof: rule.proof }, null, 2))))))))))
 }
 
-function TenderPage({ request, view = 'review' }) {
+function TenderPage({ request, view: initialView = 'review' }) {
+  const [view, setView] = useState(initialView)
   const t = usePluginI18n('tender_journey')
   const profile = useValue(host.state.profile)
   const connectionId = useValue(host.state.connectionId)
@@ -373,7 +374,7 @@ function TenderPage({ request, view = 'review' }) {
   }
   const action = (label, onClick, disabled = false, variant = 'default') => h(Button, {
     type: 'button', onClick, disabled: busy || disabled, variant,
-    style: { justifySelf: 'start', maxWidth: '100%', whiteSpace: 'normal' }
+    style: { justifySelf: 'start', minWidth: 0, maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }
   }, label)
   const allItems = context?.source_items || []
   const items = allItems.filter(i => !search || i.exact_quote.includes(search)).slice(0, 60)
@@ -386,13 +387,17 @@ function TenderPage({ request, view = 'review' }) {
   }, [data, view])
   const knowledgeNavigation = h('nav', { 'aria-label': t('knowledge'), style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
     ...[
-      ['/knowledge-assets', t('assets')],
-      ['/knowledge-documents', t('documents')],
-      ['/knowledge-law-packs', t('packs')]
-    ].map(([path, label]) => h(Button, { key: path, type: 'button', variant: 'ghost', onClick: () => host.navigate(path) }, label)))
+      ['overview', t('assets')],
+      ['documents', t('documents')],
+      ['law-packs', t('packs')]
+    ].map(([section, label]) => h(Button, {
+      key: section, type: 'button', variant: 'ghost',
+      'aria-current': view === section ? 'page' : undefined,
+      style: { minWidth: 0, maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' },
+      onClick: () => setView(section)
+    }, label)))
   const overview = context && h('section', { style: stack, 'data-testid': 'native-knowledge-overview' },
-    h('h2', { style: { margin: 0, fontSize: 18 } }, t('assets')),
-    h('dl', { style: { display: 'grid', gridTemplateColumns: 'max-content minmax(0,1fr)', columnGap: 16, rowGap: 8, margin: 0 } },
+    h('dl', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 140px), 1fr))', columnGap: 16, rowGap: 8, margin: 0 } },
       h('dt', null, t('documents')),
       h('dd', { style: { ...mono, margin: 0 } }, `${t('passageCount', context.source_items?.length ?? 0)} · ${context.target_artifact_pin?.artifact_ref ?? t('noDocumentSelected')}`),
       h('dt', null, t('packs')),
@@ -403,9 +408,9 @@ function TenderPage({ request, view = 'review' }) {
       h('dd', { role: 'status', style: { margin: 0 } }, t('unknownCoverage')),
       h('dt', null, t('reports')),
       h('dd', { style: { margin: 0 } }, String(savedReports.length))),
-    h(Button, { type: 'button', variant: 'secondary', onClick: () => host.navigate('/tender-law-review') }, t('review')))
+    h(Button, { type: 'button', variant: 'secondary', onClick: () => setView('review') }, t('review')))
 
-  return h('main', { 'data-testid': 'native-tender-page', style: { ...stack, padding: 24, height: '100%', overflow: 'auto', alignContent: 'start' } },
+  return h('main', { 'data-testid': 'native-tender-page', style: { ...stack, padding: 'clamp(8px, 4%, 24px)', height: '100%', overflow: 'auto', overflowWrap: 'anywhere', alignContent: 'start' } },
     h('header', { style: stack },
       h('h1', { style: { margin: 0, fontSize: 22, fontWeight: 600 } }, view === 'overview' ? t('assets') : view === 'documents' ? t('documents') : view === 'law-packs' ? t('packs') : t('tenderLawReview')),
       knowledgeNavigation,
@@ -506,7 +511,7 @@ function TenderPage({ request, view = 'review' }) {
           field(t('findAClause'), h(Input, { 'aria-label': t('findTenderClause'), value: search, disabled: busy, onChange: e => setSearch(e.target.value) })),
           h('div', { 'data-testid': 'native-tender-sources', style: { ...stack, maxHeight: 240, overflow: 'auto', gap: 4 } },
             ...items.map(i => h(Button, { key: i.subject.evidence_ref, type: 'button', variant: 'ghost', disabled: busy,
-              style: { textAlign: 'left', whiteSpace: 'normal', justifyContent: 'flex-start' },
+              style: { textAlign: 'left', whiteSpace: 'normal', overflowWrap: 'anywhere', minWidth: 0, justifyContent: 'flex-start' },
               onClick: () => chooseItem(i), 'aria-pressed': sameSubject(item?.subject, i.subject) }, i.exact_quote))),
           h('small', null, t('showingUpToMatchingSourceOccurrences')),
           item && h('section', { style: stack, 'data-testid': 'native-tender-document-evidence' },
