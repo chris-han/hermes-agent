@@ -1004,7 +1004,20 @@ export async function workspaceDesktopRead(
 
     if (match[2]) {
       const history = await client.history(sessionId)
-      const messages = workspaceTranscript(history)
+      const messages = workspaceTranscript(history).map(row => ({ ...row, session_id: history.sessionId }))
+      const offset = Number(url.searchParams.get('offset') ?? 0)
+      const limit = Number(url.searchParams.get('limit') ?? 200)
+
+      // Workspace returns its latest window in chronological order. Keep that
+      // order while taking the requested tail within the returned window.
+      if (url.searchParams.get('order') === 'latest' && offset === 0 && Number.isInteger(limit) && limit > 0) {
+        const page = messages.slice(-limit)
+
+        return {
+          session_id: history.sessionId, messages: page, total: messages.length,
+          pagination: { order: 'latest', limit, offset, returned: page.length },
+        }
+      }
 
       return { session_id: history.sessionId, messages, total: messages.length }
     }

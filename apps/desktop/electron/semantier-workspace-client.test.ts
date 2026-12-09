@@ -46,6 +46,12 @@ it('projects server conversation and message IDs without replacement or precisio
   const client = createSemantierWorkspaceClient('https://cloud.example', transport)
   const page = await workspaceDesktopRead(client, '/api/sessions/session_original/messages?order=latest')
   expect(page).toMatchObject({ session_id: 'session_original', total: 2 })
+  transport.mockImplementationOnce(async () => Response.json(history))
+  await expect(workspaceDesktopRead(client, '/api/sessions/session_original/messages?order=latest&limit=1')).resolves.toMatchObject({
+    session_id: 'session_original', total: 2,
+    messages: [{ messageId: '9007199254740993', session_id: 'session_original' }],
+    pagination: { order: 'latest', limit: 1, offset: 0, returned: 1 },
+  })
   await expect(workspaceDesktopRead(client, '/api/config/private')).rejects.toMatchObject({ statusCode: 404 })
 })
 
