@@ -223,6 +223,19 @@ def stage_distribution_assets(repo: Path, cache: Path) -> None:
         shutil.copyfile(path, destination / entry["name"])
 
 
+def write_payload_import_paths(repo: Path, site: Path, *, embed_runtime: bool) -> None:
+    """Bind sealed source roots using the launcher's existing .pth mechanism."""
+    roots = [repo]
+    if embed_runtime:
+        roots.append(repo / "semantier-runtime" / "src")
+        if not roots[-1].is_dir():
+            raise ValueError("embedded Runtime source is missing from the payload")
+    (site / "hermes-agent.pth").write_text(
+        "".join(Path(os.path.relpath(root, site)).as_posix() + "\n" for root in roots),
+        encoding="utf-8",
+    )
+
+
 def stage_pm_runtime(root: Path, python: Path, repo: Path, *, offline: bool = False,
                      cache: Path | None = None) -> None:
     """Publish the same PM dependency graph as source installs, ready offline."""
@@ -486,8 +499,7 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
     from scripts.bundles.native_prepared import publish_prepared
 
     site = dependency_site(venv_dir, python_fact["version"], current_target())
-    (site / "hermes-agent.pth").write_text(
-        Path(os.path.relpath(repo_dir, site)).as_posix() + "\n", encoding="utf-8")
+    write_payload_import_paths(repo_dir, site, embed_runtime=selected is not None)
     from scripts.bundles.payload import relativize_links
     with measure(log_root, "runtime.links"):
         relativize_links(out)
