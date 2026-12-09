@@ -20,6 +20,65 @@ def _pin(kind, value, prefix):
     return dict(artifact_kind=kind, artifact_ref=value[prefix+'_ref'], artifact_hash=value[prefix+'_hash'])
 
 
+def _published_observations(package, *, plan, target_evidence_ref, scope):
+    """Resolve only a projection receipt bound to this plan and selected source occurrence."""
+    from contracts.ontology_paired_evaluation import ObservedFactsV1
+    from contracts.tender_observed_facts_projection import TenderObservedFactsProjectionReceiptV1
+    from services.tender_observed_facts_projection_service import TenderObservedFactsProjectionService
+
+    plan_pin = ArtifactPinV1(artifact_kind='compiled_rule_plan', artifact_ref=plan.plan_ref,
+        artifact_hash=plan.plan_hash)
+    required = TenderObservedFactsProjectionService.required_fact_refs(plan)
+    matches = []
+    for entry in package['artifacts']:
+        if entry.get('artifact_kind') != 'tender_observed_facts_projection_receipt':
+            continue
+        try:
+            projection = TenderObservedFactsProjectionReceiptV1.model_validate(entry.get('payload'))
+        except (TypeError, ValueError) as exc:
+            raise ValueError('NATIVE_TENDER_FACT_PROJECTION_INVALID') from exc
+        projection_pin = projection.pin()
+        if (entry.get('artifact_ref'), entry.get('artifact_hash'), entry.get('schema_version')) != (
+                projection_pin.artifact_ref, projection_pin.artifact_hash, projection.schema_version):
+            raise ValueError('NATIVE_TENDER_FACT_PROJECTION_PIN_MISMATCH')
+        selected = tuple(pin for pin in projection.target_evidence
+            if pin.artifact_kind == 'evidence' and pin.artifact_ref == target_evidence_ref)
+        if not selected:
+            continue
+        if (len(selected) != 1 or (projection.organization_id, projection.workspace_id) !=
+                (scope['organization_id'], scope['workspace_id']) or projection.compiled_plan != plan_pin or
+                projection.subject_binding is None or projection.subject_binding.occurrence_evidence != selected[0] or
+                projection.required_fact_refs != required):
+            raise ValueError('NATIVE_TENDER_FACT_PROJECTION_MISMATCH')
+        facts_entries = [candidate for candidate in package['artifacts']
+            if candidate.get('artifact_kind') == projection.observed_facts.artifact_kind
+            and candidate.get('artifact_ref') == projection.observed_facts.artifact_ref
+            and candidate.get('artifact_hash') == projection.observed_facts.artifact_hash]
+        if len(facts_entries) != 1:
+            raise ValueError('NATIVE_TENDER_OBSERVED_FACTS_ARTIFACT_MISMATCH')
+        facts_entry = facts_entries[0]
+        try:
+            facts = ObservedFactsV1.model_validate(facts_entry.get('payload'))
+        except (TypeError, ValueError) as exc:
+            raise ValueError('NATIVE_TENDER_OBSERVED_FACTS_INVALID') from exc
+        if (facts_entry.get('schema_version') != facts.schema_version or
+                (facts.facts_ref, facts.facts_hash) !=
+                (projection.observed_facts.artifact_ref, projection.observed_facts.artifact_hash) or
+                (facts.organization_id, facts.workspace_id) !=
+                (scope['organization_id'], scope['workspace_id']) or
+                set(facts.facts) != set(required) - set(projection.unresolved_fact_refs) or
+                tuple(facts.evidence_refs) != tuple(pin.artifact_ref for pin in projection.target_evidence)):
+            raise ValueError('NATIVE_TENDER_OBSERVED_FACTS_MISMATCH')
+        matches.append((facts, projection_pin))
+    if len(matches) > 1:
+        raise ValueError('NATIVE_TENDER_FACT_PROJECTION_AMBIGUOUS')
+    if not matches:
+        return {}, None, None
+    facts, projection_pin = matches[0]
+    return facts.facts, projection_pin.model_dump(mode='json'), dict(
+        artifact_kind='paired_observed_facts', artifact_ref=facts.facts_ref, artifact_hash=facts.facts_hash)
+
+
 def verify_published_tender_pack(package, release_pin):
     """Validate the downloaded package bytes against the selected release."""
     if not isinstance(package, dict) or set(package) != {'schema_version','release_pin','artifacts','package_hash'}:
@@ -46,14 +105,17 @@ def evaluate_verified_published_tender_pack(package, *, release_pin, imported, t
         raise ValueError('NATIVE_TENDER_COMPILED_PLAN_PIN_MISMATCH')
     if (plan.organization_id, plan.workspace_id) != (scope['organization_id'], scope['workspace_id']):
         raise PermissionError('NATIVE_TENDER_COMPILED_PLAN_SCOPE_MISMATCH')
+    observed_facts, facts_projection_pin, observed_facts_pin = _published_observations(
+        package, plan=plan, target_evidence_ref=target_evidence_ref, scope=scope)
     native = DeterministicRuleEvaluator().evaluate(
-        plan=plan, execution_epoch_ref=release_pin['artifact_ref'], observed_facts={},
+        plan=plan, execution_epoch_ref=release_pin['artifact_ref'], observed_facts=observed_facts,
         target_evidence_refs=(target_evidence_ref,), evaluated_at=datetime.now(timezone.utc),
         include_all_rules=True)
     return dict(
         runtime='embedded-semantier', implementation='services.deterministic_rule_evaluator.DeterministicRuleEvaluator',
         release_pin=release_pin, compiled_plan_pin=imported['compiled_plan_pin'],
         package_hash=package['package_hash'], target_evidence_ref=target_evidence_ref,
+        facts_projection_pin=facts_projection_pin, observed_facts_pin=observed_facts_pin,
         evaluated_at=native.evaluated_at,
         rule_outcomes=[{'rule_id': item.rule_id, 'outcome': item.outcome}
                        for item in native.candidate_rule_evaluations],
@@ -304,12 +366,11 @@ class NativeTenderDevSession:
         return dict(package=package, release_pin=value)
 
     def execute_published_pack(self, *, package, release_pin, target_evidence_ref):
-        """Verify a downloaded admitted pack, execute its exact compiled plan locally,
-        then save the same bounded advisory through the governed report owner.
+        """Verify a downloaded admitted pack and execute against its exact reviewed evidence.
 
-        The server import revalidates admission and tenant scope before report creation;
-        the local Runtime independently runs the pinned compiled plan with no inferred
-        facts, so unresolved requirements remain UNKNOWN.
+        Facts are consumed only from an admitted projection receipt pinned to the selected
+        occurrence and compiled plan. Without that receipt, missing facts remain UNKNOWN.
+        The server import and report owner independently revalidate tenant and admission.
         """
         self._authorize()
         verify_published_tender_pack(package, release_pin)
@@ -318,6 +379,7 @@ class NativeTenderDevSession:
             package, release_pin=release_pin, imported=imported,
             target_evidence_ref=target_evidence_ref, scope=self.scope,
         )
+        facts_projection_pin = native['facts_projection_pin']
         context = self._request('GET', '/api/tender-review/context').json()
         request = 'native-published-tender:' + uuid4().hex
         report = self._request('POST', '/api/tender-review/reports', json=dict(
@@ -325,7 +387,8 @@ class NativeTenderDevSession:
             target_artifact_pin=context['target_artifact_pin'], preparation_pin=context['preparation_pin'],
             review_record_pins=[], episode_pin=None,
             expected_material_context_revision=context['material_context_revision'], predecessor_report_pin=None,
-            admitted_advisory=dict(release_pin=release_pin, target_evidence_ref=target_evidence_ref))).json()
+            admitted_advisory=dict(release_pin=release_pin, target_evidence_ref=target_evidence_ref,
+                **({'facts_projection_pin': facts_projection_pin} if facts_projection_pin is not None else {})))).json()
         advisory = report.get('admitted_advisory') or {}
         local_outcomes = [(item['rule_id'], item['outcome']) for item in native['rule_outcomes']]
         server_outcomes = [(item['rule_id'], item['outcome']) for item in advisory.get('rule_evaluations', [])]
