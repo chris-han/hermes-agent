@@ -1,8 +1,247 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import {
   Button, Input, Textarea, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
-  host, useValue, ROUTES_AREA, SIDEBAR_NAV_AREA, PALETTE_AREA
+  host, useValue, usePluginI18n, ROUTES_AREA, SIDEBAR_NAV_AREA, PALETTE_AREA
 } from '@hermes/plugin-sdk'
+
+const LOCALES = {
+  "en": {
+    linkedConditions: n => `${n} linked necessary conditions remain unresolved. An unknown result does not establish a violation or legal finding. Policy adoption is unverified.`,
+    ruleOutcome: outcome => `Recorded rule outcome: ${outcome}`,
+    packIdentity: (pack, release) => `Package ${pack} · release ${release}`,
+    executionParity: (parity, count) => `Native execution and saved report agree (${parity}). Unknown rules: ${count}.`,
+    "conditionsSatisfied": "Recorded rule conditions are satisfied",
+    "qualificationMissing": "Mandatory qualification evidence is not established",
+    "inputMissing": "A material input remains unresolved",
+    "unsupportedSemantics": "Rule semantics are unsupported",
+    "conditionUnsatisfied": "A necessary condition is not satisfied",
+    "exceptionSatisfied": "A recorded exception is satisfied",
+    "frozenSource": "Frozen source edition",
+    "localExecution": "Local native execution: ",
+    "counterfactualNotice": "COUNTERFACTUAL — these are not observed document facts.",
+    "observedNotice": "Observed facts only; missing inputs remain UNKNOWN.",
+    "docxTooLarge": "DOCX size exceeds 20 MiB",
+    "selectAdmittedPack": "Select an admitted Tender Law Knowledge Pack first",
+    "selectSourceAndPack": "Select a source occurrence and download a published Knowledge Pack first",
+    "releaseMismatch": "Selected release does not match the downloaded package",
+    "evaluationVerified": "Evaluated and verified by the local native deterministic runtime.",
+    "reopenedReviewPins": "Reopened immutable review. The stored evaluation is shown with its original pins.",
+    "reviewSaved": "Review saved with the exact model, evidence and native-replayed preview.",
+    "author": "Author: ",
+    "savedReviewReopened": "Exact saved review reopened.",
+    "reportSaved": "Immutable documentary report saved.",
+    "frozenReport": "Frozen report: current selections do not rebind its source or review snapshot.",
+    "savedReportReopened": "Exact saved report reopened.",
+    docxDownload: hash => `DOCX download requested. Verified content: ${hash}`,
+    "reportHistory": "Saved report history",
+    "historicalReport": "Historical immutable report reopened.",
+    "reviewHistory": "Saved review history",
+    "ruleProof": "Rule, version and full proof",
+    "jointRequirements": "All mandatory qualifications must be established jointly; one alone cannot qualify the conclusion.",
+    "knowledge": "Knowledge",
+    "assets": "My Assets",
+    "documents": "Documents",
+    "packs": "Law Packs",
+    "noPack": "No admitted pack is available in this workspace context",
+    "coverage": "Catalog coverage",
+    "unknownCoverage": "Unknown. A complete current discovery scan is unverified.",
+    "reports": "Saved review reports",
+    "review": "Review a Tender",
+    "downloadPack": "Download selected published pack",
+    "findTenderClause": "Find tender clause",
+    "organization": "Organization: ",
+    "workspace": "Workspace: ",
+    "nativeProfile": "Native profile: ",
+    "document": "Document: ",
+    "openSavedReport": "Open saved report ",
+    "binding": "Binding: ",
+    "semantics": "Semantics: ",
+    "sourceVersion": "Source version: ",
+    "docxImported": "Original DOCX imported through governed upload and preparation.",
+    "packDownloaded": "Exact published Knowledge Pack downloaded and its immutable package hash verified.",
+    "reportReopened": "Exact immutable saved report reopened; its original pins and derivative remain unchanged.",
+    "passageCount": n => `${n} retained source passages`,
+    "tenderLawReview": "Tender Law Review",
+    "openTenderLawReview": "Open Tender Law Review",
+    "advisoryNotALegalFinding": "ADVISORY / NOT A LEGAL FINDING",
+    "runTheExactPublishedAdmittedKnowledge": "Run the exact published, admitted Knowledge Pack in the embedded Semantier Runtime. Missing facts remain UNKNOWN; this is not a legal finding.",
+    "working": "Working…",
+    "workspaceReviewSessions": "Workspace review sessions",
+    "managedSignIn": "Managed sign-in",
+    "account": "Account",
+    "password": "Password",
+    "tenderAccount": "Tender account",
+    "tenderPassword": "Tender password",
+    "signInToTenderReview": "Sign in to Tender review",
+    "tenderReviewSession": "Tender review session",
+    "openReviewSession": "Open review session",
+    "reloadSavedReview": "Reload saved review",
+    "changeReviewSession": "Change review session",
+    "disconnectReview": "Disconnect review",
+    "openOriginalDocxWithNativeFile": "Open original DOCX with native file picker",
+    "openOriginalDocx": "Open original DOCX",
+    "publishedTenderLawKnowledgePack": "Published Tender Law Knowledge Pack",
+    "downloadOneExactAdmittedReleaseFrom": "Download one exact admitted release from the authenticated Runtime. Its package and release pins are verified before native execution.",
+    "admittedLawRelease": "Admitted law release",
+    "downloadPublishedPack": "Download published pack",
+    "runPublishedPackAndSaveAdvisory": "Run published pack and save advisory",
+    "nativeExecutionReceipt": "Native execution receipt",
+    "savedDevelopmentReviewReports": "Saved DEVELOPMENT review reports",
+    "documentSource": "Document source",
+    "findAClause": "Find a clause",
+    "showingUpToMatchingSourceOccurrences": "Showing up to 60 matching source occurrences; search covers the retained document.",
+    "selectedOriginalClause": "Selected original clause",
+    "documentOccurrenceAndExactAnchor": "Document occurrence and exact anchor",
+    "noDocumentSelected": "No document selected",
+    "developmentModel": "Development model",
+    "observationMode": "Observation mode",
+    "observedDocumentFacts": "Observed document facts",
+    "counterfactualNotDocumentFacts": "Counterfactual — not document facts",
+    "developmentFacts": "Development facts",
+    "nativeDevelopmentFacts": "Native development facts",
+    "observationBasis": "Observation basis",
+    "nativeObservationBasis": "Native observation basis",
+    "evaluateSelectedDevModel": "Evaluate selected DEV model",
+    "ruleOutcomesAndEvidence": "Rule outcomes and evidence",
+    "executionReceipt": "Execution receipt",
+    "sourceLawAndRuleLineage": "Source law and rule lineage",
+    "reviewerDisposition": "Reviewer disposition",
+    "leaveUnresolved": "Leave unresolved",
+    "requestMaterial": "Request material",
+    "requestedMaterial": "Requested material",
+    "advisoryNote": "Advisory note",
+    "nativeAdvisoryNote": "Native advisory note",
+    "saveDevelopmentReview": "Save development review",
+    "savedReview": "Saved review",
+    "reopenSavedReview": "Reopen saved review",
+    "generateDevelopmentReport": "Generate development report",
+    "annotatedDocx": "Annotated DOCX",
+    "reopenSavedReport": "Reopen saved report",
+    "exportAnnotatedDocx": "Export annotated DOCX",
+    "signedInSelectTheRetainedTender": "Signed in. Select the retained Tender review session.",
+    "retainedDocumentAndExactModelCatalog": "Retained document and exact model catalog loaded.",
+    "exactRuleProofUnavailableMissingConditions": "Exact rule proof unavailable. Missing conditions are not inferred.",
+    "applicabilityNotYetEstablished": "Applicability not yet established"
+  },
+  "zh": {
+    linkedConditions: n => `仍有 ${n} 项已关联的必要条件未确定。未知结果不代表违规或法律认定。政策采纳状态未经验证。`,
+    ruleOutcome: outcome => `记录的规则结果：${outcome}`,
+    packIdentity: (pack, release) => `知识包 ${pack} · 发布版本 ${release}`,
+    executionParity: (parity, count) => `本机执行与已保存报告一致（${parity}）。结果未知的规则：${count} 项。`,
+    "conditionsSatisfied": "记录中的规则条件已满足",
+    "qualificationMissing": "尚未确立必备资格的证据",
+    "inputMissing": "一项关键输入仍未确定",
+    "unsupportedSemantics": "暂不支持该规则语义",
+    "conditionUnsatisfied": "一项必要条件未满足",
+    "exceptionSatisfied": "符合记录中的例外条件",
+    "frozenSource": "已冻结的来源版本",
+    "localExecution": "本机原生执行：",
+    "counterfactualNotice": "反事实假设：这些内容并非文档中观察到的事实。",
+    "observedNotice": "仅包含已观察事实，缺失输入仍为未知。",
+    "docxTooLarge": "DOCX 文件超过 20 MiB",
+    "selectAdmittedPack": "请先选择已准入的招标法律知识包",
+    "selectSourceAndPack": "请先选择原文位置并下载已发布的知识包",
+    "releaseMismatch": "所选发布版本与下载的知识包不一致",
+    "evaluationVerified": "已由本机确定性运行时评估并验证。",
+    "reopenedReviewPins": "已重新打开不可变审阅。评估结果使用原有版本引用。",
+    "reviewSaved": "审阅及其对应的模型、证据和本机重放预览已保存。",
+    "author": "作者：",
+    "savedReviewReopened": "已重新打开指定的审阅。",
+    "reportSaved": "已保存不可变文档报告。",
+    "frozenReport": "报告已冻结。当前选择不会改变其来源或审阅快照。",
+    "savedReportReopened": "已重新打开指定的报告。",
+    docxDownload: hash => `已请求下载 DOCX。已验证内容：${hash}`,
+    "reportHistory": "已保存的报告历史",
+    "historicalReport": "已重新打开历史不可变报告。",
+    "reviewHistory": "已保存的审阅历史",
+    "ruleProof": "规则、版本及完整证明",
+    "jointRequirements": "所有必备条件必须同时成立，单个条件不足以得出结论。",
+    "knowledge": "知识",
+    "assets": "我的资产",
+    "documents": "文档",
+    "packs": "法律知识包",
+    "noPack": "当前工作区上下文中没有可用的已准入知识包",
+    "coverage": "目录覆盖",
+    "unknownCoverage": "未知。尚未验证完整的当前发现扫描。",
+    "reports": "已保存的审阅报告",
+    "review": "审阅招标文件",
+    "downloadPack": "下载所选的已发布知识包",
+    "findTenderClause": "查找招标条款",
+    "organization": "组织：",
+    "workspace": "工作区：",
+    "nativeProfile": "本机配置：",
+    "document": "文档：",
+    "openSavedReport": "打开已保存的报告 ",
+    "binding": "绑定：",
+    "semantics": "语义：",
+    "sourceVersion": "来源版本：",
+    "docxImported": "原始 DOCX 已通过受治理的上传和准备流程导入。",
+    "packDownloaded": "已下载指定的已发布知识包并验证其不可变哈希。",
+    "reportReopened": "已重新打开指定的不可变报告。原有版本引用和衍生文档保持不变。",
+    "passageCount": n => `${n} 处保留的来源段落`,
+    "tenderLawReview": "招标法律审阅",
+    "openTenderLawReview": "打开招标法律审阅",
+    "advisoryNotALegalFinding": "仅供参考，不构成法律认定",
+    "runTheExactPublishedAdmittedKnowledge": "在内置 Semantier Runtime 中运行已发布且获准使用的确切知识包。缺失事实仍为未知，此结果不构成法律认定。",
+    "working": "处理中…",
+    "workspaceReviewSessions": "工作区审阅会话",
+    "managedSignIn": "登录审阅",
+    "account": "账号",
+    "password": "密码",
+    "tenderAccount": "招标审阅账号",
+    "tenderPassword": "招标审阅密码",
+    "signInToTenderReview": "登录招标审阅",
+    "tenderReviewSession": "招标审阅会话",
+    "openReviewSession": "打开审阅会话",
+    "reloadSavedReview": "重新加载已保存的审阅",
+    "changeReviewSession": "切换审阅会话",
+    "disconnectReview": "断开审阅连接",
+    "openOriginalDocxWithNativeFile": "选择原始 DOCX 文件",
+    "openOriginalDocx": "打开原始 DOCX",
+    "publishedTenderLawKnowledgePack": "已发布的招标法律知识包",
+    "downloadOneExactAdmittedReleaseFrom": "从已验证身份的 Runtime 下载指定的准入版本。原生执行前会验证知识包及其发布版本。",
+    "admittedLawRelease": "已准入的法律版本",
+    "downloadPublishedPack": "下载已发布的知识包",
+    "runPublishedPackAndSaveAdvisory": "运行已发布的知识包并保存审阅意见",
+    "nativeExecutionReceipt": "原生执行凭证",
+    "savedDevelopmentReviewReports": "已保存的开发环境审阅报告",
+    "documentSource": "文档来源",
+    "findAClause": "查找条款",
+    "showingUpToMatchingSourceOccurrences": "最多显示 60 处匹配内容，搜索范围为保留的原始文档。",
+    "selectedOriginalClause": "所选原文条款",
+    "documentOccurrenceAndExactAnchor": "原文位置与精确锚点",
+    "noDocumentSelected": "未选择文档",
+    "developmentModel": "开发模型",
+    "observationMode": "观察模式",
+    "observedDocumentFacts": "文档中观察到的事实",
+    "counterfactualNotDocumentFacts": "反事实假设",
+    "developmentFacts": "开发验证事实",
+    "nativeDevelopmentFacts": "原生开发验证事实",
+    "observationBasis": "观察依据",
+    "nativeObservationBasis": "原生观察依据",
+    "evaluateSelectedDevModel": "评估所选开发模型",
+    "ruleOutcomesAndEvidence": "规则结果与证据",
+    "executionReceipt": "执行凭证",
+    "sourceLawAndRuleLineage": "法律来源与规则沿袭",
+    "reviewerDisposition": "审阅处理",
+    "leaveUnresolved": "保持未解决",
+    "requestMaterial": "请求补充材料",
+    "requestedMaterial": "所需材料",
+    "advisoryNote": "审阅意见",
+    "nativeAdvisoryNote": "原生审阅意见",
+    "saveDevelopmentReview": "保存开发审阅",
+    "savedReview": "已保存的审阅",
+    "reopenSavedReview": "重新打开已保存的审阅",
+    "generateDevelopmentReport": "生成开发报告",
+    "annotatedDocx": "带批注的 DOCX",
+    "reopenSavedReport": "重新打开已保存的报告",
+    "exportAnnotatedDocx": "导出带批注的 DOCX",
+    "signedInSelectTheRetainedTender": "已登录，请选择保留的招标审阅会话。",
+    "retainedDocumentAndExactModelCatalog": "已加载保留的文档和对应模型目录。",
+    "exactRuleProofUnavailableMissingConditions": "暂无法关联确切的规则执行依据。缺失条件不会被推断。",
+    "applicabilityNotYetEstablished": "暂无法完成适用性判断"
+  }
+}
 
 const WARNING = 'DEVELOPMENT / NOT LEGALLY CERTIFIED'
 const stack = { display: 'grid', gap: 12 }
@@ -19,27 +258,29 @@ const select = (label, value, options, onChange, disabled) => h(Select, { value,
 const json = value => JSON.stringify(value, null, 2)
 
 function MissingBasis({ projection }) {
+  const t = usePluginI18n('tender_journey')
   if (!projection || projection.status !== 'LINKED') return h('p', { role: 'status' },
-    '规则执行依据暂不可关联 / Exact rule proof unavailable. Missing conditions are not inferred.')
-  const reasonText = { RULE_CONDITIONS_SATISFIED: 'Recorded rule conditions are satisfied', QUALIFIED_INPUT_NOT_ESTABLISHED: 'Mandatory qualification evidence is not established', MISSING_MATERIAL_INPUT: 'A material input remains unresolved', UNSUPPORTED_SEMANTICS: 'Rule semantics are unsupported', RULE_CONDITIONS_NOT_SATISFIED: 'A necessary condition is not satisfied', EXPLICIT_EXCEPTION_APPLIES: 'A recorded exception is satisfied' }
+    t('exactRuleProofUnavailableMissingConditions'))
+  const reasonText = { RULE_CONDITIONS_SATISFIED: t('conditionsSatisfied'), QUALIFIED_INPUT_NOT_ESTABLISHED: t('qualificationMissing'), MISSING_MATERIAL_INPUT: t('inputMissing'), UNSUPPORTED_SEMANTICS: t('unsupportedSemantics'), RULE_CONDITIONS_NOT_SATISFIED: t('conditionUnsatisfied'), EXPLICIT_EXCEPTION_APPLIES: t('exceptionSatisfied') }
   const count = projection.rules.reduce((n, r) => n + r.conditions.length, 0)
   return h('section', { 'data-testid': 'native-tender-missing-basis' },
-    count > 0 && h('h3', null, '暂无法完成适用性判断 / Applicability not yet established'),
-    count > 0 && h('p', null, `${count} linked necessary conditions remain unresolved. UNKNOWN is not a confirmed violation or legality judgment. Policy adoption is not established.`),
+    count > 0 && h('h3', null, t('applicabilityNotYetEstablished')),
+    count > 0 && h('p', null, t('linkedConditions', count)),
     ...projection.rules.map(rule => h('section', { key: rule.rule_id },
-      h('p', null, reasonText[rule.reason_code] || `Recorded rule outcome: ${rule.outcome}`),
-      h('details', null, h('summary', null, 'Rule, version and full proof'), h('pre', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, json({ ...rule, conditions: undefined }))),
-      rule.jointly_required && rule.conditions.length > 0 && h('p', null, 'All mandatory qualifications must be established jointly; one alone cannot qualify the conclusion.'),
+      h('p', null, reasonText[rule.reason_code] || t('ruleOutcome', rule.outcome)),
+      h('details', null, h('summary', null, t('ruleProof')), h('pre', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, json({ ...rule, conditions: undefined }))),
+      rule.jointly_required && rule.conditions.length > 0 && h('p', null, t('jointRequirements')),
       h('ol', null, ...rule.conditions.map(condition => h('li', { key: condition.predicate_id },
         h('p', null, `${condition.definition} · ${condition.observed_state}`),
         h('p', null, condition.effect), h('p', null, condition.recommended_evidence),
         ...condition.sources.map(source => h('details', { key: source.evidence.evidenceRef },
-          h('summary', null, `${source.identity.originalName} · ${rule.source_version.includes('sha256:') ? 'Frozen source edition' : rule.source_version} · ${rule.source_role}`),
+          h('summary', null, `${source.identity.originalName} · ${rule.source_version.includes('sha256:') ? t('frozenSource') : rule.source_version} · ${rule.source_role}`),
           h('blockquote', { style: { whiteSpace: 'pre-wrap' } }, source.evidence.selector.exactQuote),
           h('pre', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, JSON.stringify({ source, check: condition.check, proof: rule.proof }, null, 2))))))))))
 }
 
 function TenderPage({ request, view = 'review' }) {
+  const t = usePluginI18n('tender_journey')
   const profile = useValue(host.state.profile)
   const connectionId = useValue(host.state.connectionId)
   const gateway = useValue(host.state.gateway)
@@ -143,109 +384,109 @@ function TenderPage({ request, view = 'review' }) {
     const targetId = view === 'documents' ? 'knowledge-documents' : 'knowledge-law-packs'
     requestAnimationFrame(() => document.getElementById(targetId)?.scrollIntoView({ block: 'start' }))
   }, [data, view])
-  const knowledgeNavigation = h('nav', { 'aria-label': 'Knowledge / 知识', style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
+  const knowledgeNavigation = h('nav', { 'aria-label': t('knowledge'), style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
     ...[
-      ['/knowledge-assets', 'My Assets / 我的资产'],
-      ['/knowledge-documents', 'Documents / 文档'],
-      ['/knowledge-law-packs', 'Law Packs / 法律知识包']
+      ['/knowledge-assets', t('assets')],
+      ['/knowledge-documents', t('documents')],
+      ['/knowledge-law-packs', t('packs')]
     ].map(([path, label]) => h(Button, { key: path, type: 'button', variant: 'ghost', onClick: () => host.navigate(path) }, label)))
   const overview = context && h('section', { style: stack, 'data-testid': 'native-knowledge-overview' },
-    h('h2', { style: { margin: 0, fontSize: 18 } }, 'My Assets / 我的资产'),
+    h('h2', { style: { margin: 0, fontSize: 18 } }, t('assets')),
     h('dl', { style: { display: 'grid', gridTemplateColumns: 'max-content minmax(0,1fr)', columnGap: 16, rowGap: 8, margin: 0 } },
-      h('dt', null, 'Documents / 文档'),
-      h('dd', { style: { ...mono, margin: 0 } }, `${context.source_items?.length ?? 0} retained source passages · ${context.target_artifact_pin?.artifact_ref ?? 'No document selected'}`),
-      h('dt', null, 'Law Packs / 法律知识包'),
+      h('dt', null, t('documents')),
+      h('dd', { style: { ...mono, margin: 0 } }, `${t('passageCount', context.source_items?.length ?? 0)} · ${context.target_artifact_pin?.artifact_ref ?? t('noDocumentSelected')}`),
+      h('dt', null, t('packs')),
       h('dd', { style: { margin: 0 } }, context.admitted_advisory_releases?.length
         ? context.admitted_advisory_releases.map(release => `${release.jurisdiction} · ${release.rule_sections.join(', ')} · ${release.pin.artifact_ref} · ${release.pin.artifact_hash}`).join('; ')
-        : 'No admitted pack is available in this workspace context / 当前工作区上下文中没有可用的已准入知识包'),
-      h('dt', null, 'Catalog coverage / 目录覆盖'),
-      h('dd', { role: 'status', style: { margin: 0 } }, 'Unknown — a complete current discovery scan is not verified in this view / 未知 — 此视图尚未验证完整的当前发现扫描'),
-      h('dt', null, 'Saved review reports / 已保存审阅报告'),
+        : t('noPack')),
+      h('dt', null, t('coverage')),
+      h('dd', { role: 'status', style: { margin: 0 } }, t('unknownCoverage')),
+      h('dt', null, t('reports')),
       h('dd', { style: { margin: 0 } }, String(savedReports.length))),
-    h(Button, { type: 'button', variant: 'secondary', onClick: () => host.navigate('/tender-law-review') }, 'Review a Tender / 审阅招标文件'))
+    h(Button, { type: 'button', variant: 'secondary', onClick: () => host.navigate('/tender-law-review') }, t('review')))
 
   return h('main', { 'data-testid': 'native-tender-page', style: { ...stack, padding: 24, height: '100%', overflow: 'auto', alignContent: 'start' } },
     h('header', { style: stack },
-      h('h1', { style: { margin: 0, fontSize: 22, fontWeight: 600 } }, view === 'overview' ? 'My Assets / 我的资产' : view === 'documents' ? 'Documents / 文档' : view === 'law-packs' ? 'Law Packs / 法律知识包' : 'Tender Law Review'),
+      h('h1', { style: { margin: 0, fontSize: 22, fontWeight: 600 } }, view === 'overview' ? t('assets') : view === 'documents' ? t('documents') : view === 'law-packs' ? t('packs') : t('tenderLawReview')),
       knowledgeNavigation,
-      h('strong', { role: 'note' }, 'ADVISORY / NOT A LEGAL FINDING'),
-      h('p', { style: { margin: 0 } }, 'Run the exact published, admitted Knowledge Pack in the embedded Semantier Runtime. Missing facts remain UNKNOWN; this is not a legal finding.')),
+      h('strong', { role: 'note' }, t('advisoryNotALegalFinding')),
+      h('p', { style: { margin: 0 } }, t('runTheExactPublishedAdmittedKnowledge'))),
     error && h('div', { role: 'alert', style: { whiteSpace: 'pre-wrap' } }, error),
-    status && h('div', { role: 'status' }, status),
-    busy && h('div', { role: 'status' }, 'Working…'),
+    status && h('div', { role: 'status' }, t(...status)),
+    busy && h('div', { role: 'status' }, t('working')),
     !data && h('section', { style: { ...stack, maxWidth: 520 } },
-      h('h2', { style: { margin: 0, fontSize: 16 } }, managed ? 'Workspace review sessions' : 'Managed sign-in'),
+      h('h2', { style: { margin: 0, fontSize: 16 } }, managed ? t('workspaceReviewSessions') : t('managedSignIn')),
       !managed && h('div', { style: stack },
-      field('Account', h(Input, { 'aria-label': 'Tender account', value: login, autoComplete: 'username', disabled: busy, onChange: e => setLogin(e.target.value) })),
-      field('Password', h(Input, { 'aria-label': 'Tender password', type: 'password', value: password, autoComplete: 'current-password', disabled: busy, onChange: e => setPassword(e.target.value) })),
-      action('Sign in to Tender review', () => perform(async live => {
+      field(t('account'), h(Input, { 'aria-label': t('tenderAccount'), value: login, autoComplete: 'username', disabled: busy, onChange: e => setLogin(e.target.value) })),
+      field(t('password'), h(Input, { 'aria-label': t('tenderPassword'), type: 'password', value: password, autoComplete: 'current-password', disabled: busy, onChange: e => setPassword(e.target.value) })),
+      action(t('signInToTenderReview'), () => perform(async live => {
         try {
           const value = await api('/connect', { method: 'POST', body: { login, password } })
-          if (live()) { setConnection(value); setPassword(''); setStatus('Signed in. Select the retained Tender review session.') }
+          if (live()) { setConnection(value); setPassword(''); setStatus(['signedInSelectTheRetainedTender']) }
         } finally { setPassword('') }
       }), !login || !password)),
-      connection && select('Tender review session', session, connection.sessions.map(s => [s.key, s.title]), setSession, busy),
-      connection && action('Open review session', () => perform(async live => {
+      connection && select(t('tenderReviewSession'), session, connection.sessions.map(s => [s.key, s.title]), setSession, busy),
+      connection && action(t('openReviewSession'), () => perform(async live => {
         const value = managed ? await api('/context') : await api('/select', { method: 'POST', body: { session_ref: session } })
-        if (live()) { setData(value); setStatus('Retained document and exact model catalog loaded.') }
+        if (live()) { setData(value); setStatus(['retainedDocumentAndExactModelCatalog']) }
       }), !session)),
     data && h('section', { style: stack },
       h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' } },
-        h('span', null, 'Organization: ' + data.scope.organization_id),
-        h('span', { style: mono }, 'Workspace: ' + data.scope.workspace_id),
-        h('span', null, 'Native profile: ' + profile),
-        action('Reload saved review', refresh),
-        managed && action('Change review session', () => {
+        h('span', null, t('organization') + data.scope.organization_id),
+        h('span', { style: mono }, t('workspace') + data.scope.workspace_id),
+        h('span', null, t('nativeProfile') + profile),
+        action(t('reloadSavedReview'), refresh),
+        managed && action(t('changeReviewSession'), () => {
           const inventory = connection
           clearReview()
           setConnection(inventory)
         }),
-        !managed && action('Disconnect review', () => perform(async live => {
+        !managed && action(t('disconnectReview'), () => perform(async live => {
           await api('/disconnect', { method: 'POST' }); if (live()) clearReview()
         }))),
       view === 'overview' && overview,
-      !managed && field('Open original DOCX with native file picker', h('input', { type: 'file', accept: '.docx',
-        'aria-label': 'Open original DOCX', disabled: busy,
+      !managed && field(t('openOriginalDocxWithNativeFile'), h('input', { type: 'file', accept: '.docx',
+        'aria-label': t('openOriginalDocx'), disabled: busy,
         onChange: event => {
           const file = event.target.files?.[0]
           event.target.value = ''
           if (!file) return
           perform(async live => {
-            if (file.size > 20 * 1024 * 1024) throw Error('DOCX size exceeds 20 MiB')
+            if (file.size > 20 * 1024 * 1024) throw Error(t('docxTooLarge'))
             const bytes = new Uint8Array(await file.arrayBuffer())
             let binary = ''
             for (let offset = 0; offset < bytes.length; offset += 8192) binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192))
             const value = await api('/import-docx', { method: 'POST', body: {
               filename: file.name, content_base64: btoa(binary), cursor_ref: context.cursor_ref,
               expected_material_context_revision: context.material_context_revision } })
-            if (live()) { setData(value); setItem(null); setEvaluation(null); setRecord(null); setReport(null); setNote(''); setStatus('Original DOCX imported through governed upload and preparation.') }
+            if (live()) { setData(value); setItem(null); setEvaluation(null); setRecord(null); setReport(null); setNote(''); setStatus(['docxImported']) }
           })
         } })),
       h('section', { id: 'knowledge-law-packs', style: stack, 'data-testid': 'native-tender-published-pack' },
-        h('h2', { style: { margin: 0, fontSize: 16 } }, 'Published Tender Law Knowledge Pack'),
-        h('p', null, 'Download one exact admitted release from the authenticated Runtime. Its package and release pins are verified before native execution.'),
-        context?.admitted_advisory_releases?.length > 0 && select('Admitted law release', publishedReleaseRef,
+        h('h2', { style: { margin: 0, fontSize: 16 } }, t('publishedTenderLawKnowledgePack')),
+        h('p', null, t('downloadOneExactAdmittedReleaseFrom')),
+        context?.admitted_advisory_releases?.length > 0 && select(t('admittedLawRelease'), publishedReleaseRef,
           context.admitted_advisory_releases.map(release => [release.pin.artifact_ref, `${release.jurisdiction} · ${release.rule_sections.join(', ')}`]), setPublishedReleaseRef, busy),
-        action('Download selected published pack', () => perform(async live => {
+        action(t('downloadPack'), () => perform(async live => {
           const release = context.admitted_advisory_releases.find(value => value.pin.artifact_ref === publishedReleaseRef)
-          if (!release) throw Error('Select an admitted Tender Law Knowledge Pack first')
+          if (!release) throw Error(t('selectAdmittedPack'))
           const value = await api('/download-published-pack', { method: 'POST', body: { release_pin: release.pin } })
-          if (live()) { setPublishedPack(value.package); setNativeExecution(null); setStatus('Exact published Knowledge Pack downloaded and its immutable package hash verified.') }
+          if (live()) { setPublishedPack(value.package); setNativeExecution(null); setStatus(['packDownloaded']) }
         }), !context?.admitted_advisory_releases?.some(value => value.pin.artifact_ref === publishedReleaseRef)),
-        publishedPack && h('div', { style: mono }, `Package ${publishedPack.package_hash} · release ${publishedPack.release_pin.artifact_hash}`),
-        action('Run published pack and save advisory', () => perform(async live => {
-          if (!publishedPack || !item) throw Error('Select a source occurrence and download a published Knowledge Pack first')
+        publishedPack && h('div', { style: mono }, t('packIdentity', publishedPack.package_hash, publishedPack.release_pin.artifact_hash)),
+        action(t('runPublishedPackAndSaveAdvisory'), () => perform(async live => {
+          if (!publishedPack || !item) throw Error(t('selectSourceAndPack'))
           const release = context.admitted_advisory_releases.find(value => value.pin.artifact_ref === publishedReleaseRef)
-          if (!release || release.pin.artifact_hash !== publishedPack.release_pin.artifact_hash) throw Error('Selected release does not match the downloaded package')
+          if (!release || release.pin.artifact_hash !== publishedPack.release_pin.artifact_hash) throw Error(t('releaseMismatch'))
           const value = await api('/execute-published-pack', { method: 'POST', body: { package: publishedPack, release_pin: release.pin, target_evidence_ref: item.subject.evidence_ref } })
-          if (live()) { setNativeExecution(value.native_execution); setReport(value.report); setStatus(`Native execution and saved report agree (${value.native_execution.parity}); ${value.native_execution.rule_outcomes.filter(row => row.outcome === 'UNKNOWN').length} rule(s) remain UNKNOWN.`) }
+          if (live()) { setNativeExecution(value.native_execution); setReport(value.report); setStatus(['executionParity', value.native_execution.parity, value.native_execution.rule_outcomes.filter(row => row.outcome === 'UNKNOWN').length]) }
         }), !publishedPack || !item || !context?.admitted_advisory_releases?.some(value => value.pin.artifact_ref === publishedReleaseRef)),
-        nativeExecution && h('details', { open: true }, h('summary', null, 'Native execution receipt'),
+        nativeExecution && h('details', { open: true }, h('summary', null, t('nativeExecutionReceipt')),
           h('pre', { style: { ...mono, whiteSpace: 'pre-wrap' } }, json(nativeExecution)))),
-      h('div', { style: mono }, 'Document: ' + json(context.target_artifact_pin)),
+      h('div', { style: mono }, t('document') + json(context.target_artifact_pin)),
       savedReports.length > 0 && h('details', null,
-        h('summary', null, 'Saved DEVELOPMENT review reports'),
-        ...savedReports.map(saved => action('Open saved report ' + saved.recorded_at, () => perform(async live => {
+        h('summary', null, t('savedDevelopmentReviewReports')),
+        ...savedReports.map(saved => action(t('openSavedReport') + saved.recorded_at, () => perform(async live => {
           const value = await api('/reopen', { method: 'POST', body: pin('tender_review_report', saved, 'report') })
           if (live()) {
             setReport(value)
@@ -256,52 +497,52 @@ function TenderPage({ request, view = 'review' }) {
             setFacts(json(reviewed?.dev_preview_snapshot?.observations || {})); setBasis(reviewed?.dev_preview_snapshot?.observation_note || ''); setKind(reviewed?.dev_preview_snapshot?.observation_kind || 'MANUAL_SOURCE_OBSERVATIONS')
             setDisposition(reviewed?.action || 'LEAVE_UNRESOLVED'); setRequestedMaterial(reviewed?.requested_material || '')
             setEvaluation(reviewed ? { preview: reviewed.dev_preview_snapshot, native_execution: null } : null)
-            setStatus('Exact immutable saved report reopened; its original pins and derivative remain unchanged.')
+            setStatus(['reportReopened'])
           }
         })))),
       h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,300px),1fr))', gap: 24, alignItems: 'start' } },
         h('section', { id: 'knowledge-documents', style: stack },
-          h('h2', { style: { margin: 0, fontSize: 16 } }, 'Document source'),
-          field('Find a clause', h(Input, { 'aria-label': 'Find tender clause', value: search, disabled: busy, onChange: e => setSearch(e.target.value) })),
+          h('h2', { style: { margin: 0, fontSize: 16 } }, t('documentSource')),
+          field(t('findAClause'), h(Input, { 'aria-label': t('findTenderClause'), value: search, disabled: busy, onChange: e => setSearch(e.target.value) })),
           h('div', { 'data-testid': 'native-tender-sources', style: { ...stack, maxHeight: 240, overflow: 'auto', gap: 4 } },
             ...items.map(i => h(Button, { key: i.subject.evidence_ref, type: 'button', variant: 'ghost', disabled: busy,
               style: { textAlign: 'left', whiteSpace: 'normal', justifyContent: 'flex-start' },
               onClick: () => chooseItem(i), 'aria-pressed': sameSubject(item?.subject, i.subject) }, i.exact_quote))),
-          h('small', null, 'Showing up to 60 matching source occurrences; search covers the retained document.'),
+          h('small', null, t('showingUpToMatchingSourceOccurrences')),
           item && h('section', { style: stack, 'data-testid': 'native-tender-document-evidence' },
-            h('h3', { style: { margin: 0 } }, 'Selected original clause'),
+            h('h3', { style: { margin: 0 } }, t('selectedOriginalClause')),
             h('blockquote', { style: quoteStyle }, item.exact_quote),
-            h('details', null, h('summary', null, 'Document occurrence and exact anchor'),
+            h('details', null, h('summary', null, t('documentOccurrenceAndExactAnchor')),
               h('pre', { style: { ...mono, whiteSpace: 'pre-wrap' } }, json({ subject: item.subject, location: item.resolved_location }))))),
         !managed && h('section', { style: stack },
-          h('h2', { style: { margin: 0, fontSize: 16 } }, 'Development model'),
-          select('Development model', modelRef, data.models.map(m => [m.model_pin.artifact_ref, 'DEV · ' + m.model_pin.artifact_hash]), value => { setModelRef(value); setEvaluation(null) }, busy),
+          h('h2', { style: { margin: 0, fontSize: 16 } }, t('developmentModel')),
+          select(t('developmentModel'), modelRef, data.models.map(m => [m.model_pin.artifact_ref, 'DEV · ' + m.model_pin.artifact_hash]), value => { setModelRef(value); setEvaluation(null) }, busy),
           model && h('div', { 'data-testid': 'native-tender-model', style: { ...stack, gap: 8 } },
             h('div', { style: mono }, model.model_pin.artifact_ref),
-            h('div', { style: mono }, 'Binding: ' + model.binding_hash),
-            h('div', null, 'Semantics: ' + model.semantic_profile),
-            h('div', { style: mono }, 'Source version: ' + model.source_version)),
-          field('Observation mode', select('Observation mode', kind,
-            [['MANUAL_SOURCE_OBSERVATIONS', 'Observed document facts'], ['COUNTERFACTUAL', 'Counterfactual — not document facts']],
+            h('div', { style: mono }, t('binding') + model.binding_hash),
+            h('div', null, t('semantics') + model.semantic_profile),
+            h('div', { style: mono }, t('sourceVersion') + model.source_version)),
+          field(t('observationMode'), select(t('observationMode'), kind,
+            [['MANUAL_SOURCE_OBSERVATIONS', t('observedDocumentFacts')], ['COUNTERFACTUAL', t('counterfactualNotDocumentFacts')]],
             value => { setKind(value); setEvaluation(null) }, busy)),
-          field('Development facts', h(Textarea, { 'aria-label': 'Native development facts', value: facts, disabled: busy,
+          field(t('developmentFacts'), h(Textarea, { 'aria-label': t('nativeDevelopmentFacts'), value: facts, disabled: busy,
             style: { minHeight: 110, ...mono }, onChange: e => { setFacts(e.target.value); setEvaluation(null) } })),
-          field('Observation basis', h(Textarea, { 'aria-label': 'Native observation basis', value: basis, disabled: busy, onChange: e => setBasis(e.target.value) })),
-          action('Evaluate selected DEV model', () => perform(async live => {
+          field(t('observationBasis'), h(Textarea, { 'aria-label': t('nativeObservationBasis'), value: basis, disabled: busy, onChange: e => setBasis(e.target.value) })),
+          action(t('evaluateSelectedDevModel'), () => perform(async live => {
             const value = await api('/evaluate', { method: 'POST', body: {
               cursor_ref: context.cursor_ref, expected_material_context_revision: context.material_context_revision,
               target_artifact_pin: context.target_artifact_pin, preparation_pin: context.preparation_pin,
               model_pin: model.model_pin, binding_hash: model.binding_hash,
               subject: item.subject, observations: JSON.parse(facts), observation_kind: kind, observation_note: basis } })
-            if (live()) { setEvaluation(value); setStatus('Evaluated and verified by the local native deterministic runtime.'); setReport(null) }
+            if (live()) { setEvaluation(value); setStatus(['evaluationVerified']); setReport(null) }
           }), !item || !model || !basis))),
       preview && h('section', { style: stack, 'data-testid': 'native-tender-result' },
-        h('h2', { style: { margin: 0, fontSize: 16 } }, 'Rule outcomes and evidence'),
-        h('div', null, preview.observation_kind === 'COUNTERFACTUAL' ? 'COUNTERFACTUAL — these are not observed document facts.' : 'Observed facts only; missing inputs remain UNKNOWN.'),
+        h('h2', { style: { margin: 0, fontSize: 16 } }, t('ruleOutcomesAndEvidence')),
+        h('div', null, preview.observation_kind === 'COUNTERFACTUAL' ? t('counterfactualNotice') : t('observedNotice')),
         evaluation.native_execution && h('div', { 'data-testid': 'native-tender-execution', style: mono },
-          'Local native execution: ' + evaluation.native_execution.host_platform + ' · ' + evaluation.native_execution.implementation + ' · ' + preview.evaluation.evaluation_hash),
-        !evaluation.native_execution && h('div', null, 'Reopened immutable review. The stored evaluation is shown with its original pins.'),
-        h('details', null, h('summary', null, 'Execution receipt'),
+          t('localExecution') + evaluation.native_execution.host_platform + ' · ' + evaluation.native_execution.implementation + ' · ' + preview.evaluation.evaluation_hash),
+        !evaluation.native_execution && h('div', null, t('reopenedReviewPins')),
+        h('details', null, h('summary', null, t('executionReceipt')),
           h('pre', { 'data-testid': 'native-tender-receipt', style: { ...mono, whiteSpace: 'pre-wrap' } },
             json({ authority: WARNING, preview_pin: pin('tender_dev_preview', preview, 'preview'),
               model_pin: preview.model_binding.model_pin, binding_hash: preview.model_binding.binding_hash,
@@ -311,43 +552,43 @@ function TenderPage({ request, view = 'review' }) {
         ...preview.evaluation.rule_evaluations.map(rule => h('details', { key: rule.rule_id, 'data-testid': 'native-rule-' + rule.rule_id },
           h('summary', { style: { cursor: 'pointer', paddingBlock: 8 } }, rule.rule_id + ' — ' + rule.outcome),
           h('pre', { style: { ...mono, whiteSpace: 'pre-wrap' } }, json(rule)),
-          h('h3', null, 'Source law and rule lineage'),
+          h('h3', null, t('sourceLawAndRuleLineage')),
           ...preview.model_binding.source_evidence.filter(s => preview.model_binding.rules.find(r => r.rule_id === rule.rule_id)?.evidence_refs.includes(s.evidence.evidenceRef))
             .map(s => h('section', { key: s.evidence.evidenceRef, style: stack },
               h('blockquote', { style: quoteStyle }, s.location.exactText || ''),
               h('div', { style: mono }, s.evidence.evidenceRef),
               h('pre', { style: { ...mono, whiteSpace: 'pre-wrap' } }, json({ source: s.identity, location: s.location, rule: preview.model_binding.rules.find(r => r.rule_id === rule.rule_id) })))))),
-        select('Reviewer disposition', disposition, [['LEAVE_UNRESOLVED', 'Leave unresolved'], ['REQUEST_MATERIAL', 'Request material']], setDisposition, busy),
-        disposition === 'REQUEST_MATERIAL' && field('Requested material', h(Textarea, { 'aria-label': 'Requested material', value: requestedMaterial, disabled: busy, onChange: e => setRequestedMaterial(e.target.value) })),
-        field('Advisory note', h(Textarea, { 'aria-label': 'Native advisory note', value: note, disabled: busy, style: { minHeight: 140 }, onChange: e => setNote(e.target.value) })),
-        action('Save development review', () => perform(async live => {
+        select(t('reviewerDisposition'), disposition, [['LEAVE_UNRESOLVED', t('leaveUnresolved')], ['REQUEST_MATERIAL', t('requestMaterial')]], setDisposition, busy),
+        disposition === 'REQUEST_MATERIAL' && field(t('requestedMaterial'), h(Textarea, { 'aria-label': t('requestedMaterial'), value: requestedMaterial, disabled: busy, onChange: e => setRequestedMaterial(e.target.value) })),
+        field(t('advisoryNote'), h(Textarea, { 'aria-label': t('nativeAdvisoryNote'), value: note, disabled: busy, style: { minHeight: 140 }, onChange: e => setNote(e.target.value) })),
+        action(t('saveDevelopmentReview'), () => perform(async live => {
           const value = await api('/save', { method: 'POST', body: { preview_pin: pin('tender_dev_preview', preview, 'preview'),
             user_note: note, action: disposition, requested_material: requestedMaterial, expected_head_pin: record ? pin('tender_review_record', record, 'record') : null } })
-          if (live()) { setRecord(value); setStatus('Review saved with the exact model, evidence and native-replayed preview.'); setReport(null) }
+          if (live()) { setRecord(value); setStatus(['reviewSaved']); setReport(null) }
         }), !note || (disposition === 'REQUEST_MATERIAL' && !requestedMaterial.trim()) || !item || !sameSubject(preview.subject, item.subject))),
       record && h('section', { style: stack, 'data-testid': 'native-tender-record' },
-        h('h2', { style: { margin: 0, fontSize: 16 } }, 'Saved review'),
+        h('h2', { style: { margin: 0, fontSize: 16 } }, t('savedReview')),
         h('div', { style: mono }, record.record_ref + ' · ' + record.record_hash),
-        h('div', null, 'Author: ' + record.recorded_by + ' · ' + record.recorded_at),
-        action('Reopen saved review', () => perform(async live => {
+        h('div', null, t('author') + record.recorded_by + ' · ' + record.recorded_at),
+        action(t('reopenSavedReview'), () => perform(async live => {
           const value = await api('/reopen', { method: 'POST', body: pin('tender_review_record', record, 'record') })
-          if (live()) { setRecord(value); setNote(value.user_note); setDisposition(value.action); setRequestedMaterial(value.requested_material); setEvaluation({ preview: value.dev_preview_snapshot, native_execution: null }); setStatus('Exact saved review reopened.') }
+          if (live()) { setRecord(value); setNote(value.user_note); setDisposition(value.action); setRequestedMaterial(value.requested_material); setEvaluation({ preview: value.dev_preview_snapshot, native_execution: null }); setStatus(['savedReviewReopened']) }
         })),
-        action('Generate development report', () => perform(async live => {
+        action(t('generateDevelopmentReport'), () => perform(async live => {
           const value = await api('/report', { method: 'POST', body: pin('tender_review_record', record, 'record') })
-          if (live()) { setReport(value); setStatus('Immutable documentary report saved.') }
+          if (live()) { setReport(value); setStatus(['reportSaved']) }
         }))),
       report && h('section', { style: stack, 'data-testid': 'native-tender-report' },
-        h('h2', { style: { margin: 0, fontSize: 16 } }, 'Annotated DOCX'),
-        h('p', null, 'Frozen report: current selections do not rebind its source or review snapshot.'),
+        h('h2', { style: { margin: 0, fontSize: 16 } }, t('annotatedDocx')),
+        h('p', null, t('frozenReport')),
         ...report.records.map(r => h('blockquote', { key: r.record_ref, style: quoteStyle }, r.exact_quote)),
         h('div', { style: mono }, report.report_ref + ' · ' + report.report_hash),
         h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
-          action('Reopen saved report', () => perform(async live => {
+          action(t('reopenSavedReport'), () => perform(async live => {
             const value = await api('/reopen', { method: 'POST', body: pin('tender_review_report', report, 'report') })
-            if (live()) { setReport(value); setStatus('Exact saved report reopened.') }
+            if (live()) { setReport(value); setStatus(['savedReportReopened']) }
           }), false, 'outline'),
-          action('Export annotated DOCX', () => perform(async live => {
+          action(t('exportAnnotatedDocx'), () => perform(async live => {
             const value = await api('/export', { method: 'POST', body: pin('tender_review_report', report, 'report') })
             if (!live()) return
             const bytes = Uint8Array.from(atob(value.content_base64), c => c.charCodeAt(0))
@@ -355,15 +596,15 @@ function TenderPage({ request, view = 'review' }) {
             const link = document.createElement('a'); link.href = url; link.download = value.filename
             document.body.appendChild(link); link.click(); link.remove()
             setTimeout(() => URL.revokeObjectURL(url), 60000)
-            setStatus('DOCX download requested. Verified content: ' + value.content_hash)
+            setStatus(['docxDownload', value.content_hash])
           })))),
-      h('details', null, h('summary', null, 'Saved report history'),
+      h('details', null, h('summary', null, t('reportHistory')),
         ...(context.reports || []).filter(r => r.records?.some(v => v.dev_preview_pin) || r.admitted_advisory).map(r => h('div', { key: r.report_ref, style: { marginBlock: 8 } },
           action(r.recorded_at + ' · ' + r.report_ref.slice(-12), () => perform(async live => {
             const value = await api('/reopen', { method: 'POST', body: pin('tender_review_report', r, 'report') })
-            if (live()) { setReport(value); setStatus('Historical immutable report reopened.') }
+            if (live()) { setReport(value); setStatus(['historicalReport']) }
           }))))),
-      h('details', null, h('summary', null, 'Saved review history'),
+      h('details', null, h('summary', null, t('reviewHistory')),
         ...(context.records || []).filter(r => r.dev_preview_pin).map(r => h('div', { key: r.record_ref, style: { marginBlock: 8 } },
           action(r.recorded_at + ' · ' + r.record_ref.slice(-12), () => perform(async live => {
             const value = await api('/reopen', { method: 'POST', body: pin('tender_review_record', r, 'record') })
@@ -381,16 +622,25 @@ export default {
   description: 'Download and execute published admitted Tender Law Knowledge Packs with evidence-linked reports and annotated DOCX.',
   defaultEnabled: true,
   register(ctx) {
+    ctx.i18n.register(LOCALES)
+    const t = ctx.i18n.t
     ctx.registerMany([
       { id: 'assets-page', area: ROUTES_AREA, data: { path: '/knowledge-assets' }, render: () => h(TenderPage, { request: ctx.rest, view: 'overview' }) },
       { id: 'documents-page', area: ROUTES_AREA, data: { path: '/knowledge-documents' }, render: () => h(TenderPage, { request: ctx.rest, view: 'documents' }) },
       { id: 'law-packs-page', area: ROUTES_AREA, data: { path: '/knowledge-law-packs' }, render: () => h(TenderPage, { request: ctx.rest, view: 'law-packs' }) },
-      { id: 'page', area: ROUTES_AREA, data: { path: '/tender-law-review' }, render: () => h(TenderPage, { request: ctx.rest }) },
-      { id: 'assets-nav', area: SIDEBAR_NAV_AREA, data: { icon: 'law', label: 'My Assets / 我的资产', path: '/knowledge-assets' } },
-      { id: 'documents-nav', area: SIDEBAR_NAV_AREA, data: { icon: 'file', label: 'Documents / 文档', path: '/knowledge-documents' } },
-      { id: 'law-packs-nav', area: SIDEBAR_NAV_AREA, data: { icon: 'law', label: 'Law Packs / 法律知识包', path: '/knowledge-law-packs' } },
-      { id: 'nav', area: SIDEBAR_NAV_AREA, data: { icon: 'law', label: 'Tender Law Review', path: '/tender-law-review' } },
-      { id: 'open', area: PALETTE_AREA, data: { id: 'tender-law-review.open', label: 'Open Tender Law Review', keywords: ['tender', 'law', 'knowledge pack', 'review'], run: () => host.navigate('/tender-law-review') } }
+      { id: 'page', area: ROUTES_AREA, data: { path: '/tender-law-review' }, render: () => h(TenderPage, { request: ctx.rest }) }
     ])
+    const registerLabels = () => ctx.registerMany([
+      { id: 'assets-nav', area: SIDEBAR_NAV_AREA, data: { icon: 'law', label: t('assets'), path: '/knowledge-assets' } },
+      { id: 'documents-nav', area: SIDEBAR_NAV_AREA, data: { icon: 'file', label: t('documents'), path: '/knowledge-documents' } },
+      { id: 'law-packs-nav', area: SIDEBAR_NAV_AREA, data: { icon: 'law', label: t('packs'), path: '/knowledge-law-packs' } },
+      { id: 'nav', area: SIDEBAR_NAV_AREA, data: { icon: 'law', label: t('tenderLawReview'), path: '/tender-law-review' } },
+      { id: 'open', area: PALETTE_AREA, data: { id: 'tender-law-review.open', label: t('openTenderLawReview'), keywords: ['tender', 'law', 'knowledge pack', 'review'], run: () => host.navigate('/tender-law-review') } }
+    ])
+    let disposeLabels = registerLabels()
+    ctx.i18n.onLocaleChange(() => {
+      disposeLabels()
+      disposeLabels = registerLabels()
+    })
   }
 }
