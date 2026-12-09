@@ -438,7 +438,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
             }} />
           </>}
           <TitlebarToolButton navigate={navigate} tool={rightSidebarTool} />
-          <span aria-hidden="true" className="mx-2 h-3 w-px shrink-0 bg-border" />
+          {!semantierUi && <span aria-hidden="true" className="mx-2 h-3 w-px shrink-0 bg-border" />}
         </div>
       </header>
     )
