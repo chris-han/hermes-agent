@@ -61,9 +61,9 @@ it('requires the actual completed SSE terminal and rejects failed or uncertain o
   await expect(requireWorkspaceCompletion(new Response('event: delta\ndata: {"text":"unfinished"}\n\n'))).rejects.toThrow('uncertain')
 })
 
-it('reads activity only for the exact signed Core history turn', async () => {
-  const sessionId = 'conversation_' + 'a'.repeat(32)
-
+it.each([
+  'conversation_' + 'a'.repeat(32), 'conversation_uiactivity24112c46681796830551226',
+])('reads activity only for the exact signed Core history turn in %s', async (sessionId) => {
   const transport = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(Response.json({ sessionId, messages: [{ messageId: 'run:user', linkedAttemptId: 'run', role: 'user' }] }))
     .mockResolvedValueOnce(Response.json({ conversation_id: sessionId, turn_id: 'run', state: 'uncertain', observations: { items: [{ duration_ms: 172 }] } }))

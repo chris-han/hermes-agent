@@ -844,7 +844,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       return result
     },
     async coreActivity(sessionKey: string, turnId: string): Promise<unknown> {
-      if (!/^conversation_[a-f0-9]{32}$/.test(sessionKey) || !/^[A-Za-z0-9_-]{1,100}$/.test(turnId)) {return}
+      if (!/^conversation_[A-Za-z0-9_-]{1,87}$/.test(sessionKey) || !/^[A-Za-z0-9_-]{1,100}$/.test(turnId)) {return}
 
       const value = await (await request(
         '/api/conversation-history/' + sessionKey + '/turns/' + turnId + '/inspection'

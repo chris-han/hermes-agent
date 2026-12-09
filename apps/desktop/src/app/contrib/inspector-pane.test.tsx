@@ -96,3 +96,22 @@ it('uses authoritative retained supplier and tool timing each time Inspector ope
   await screen.findByLabelText('Activity 2: Supplier, 1.535 s')
   expect(fixture.getSessionMessages).toHaveBeenCalledTimes(2)
 })
+
+it('refreshes signed Core activity while the focused turn is running', async () => {
+  fixture.running = false
+
+  const snapshot = (state: string, items: unknown[]) => ({
+    session_id: fixture.sessionId, pagination: { order: 'latest' },
+    messages: [{ role: 'user', session_id: fixture.sessionId, content: 'Core Chat', id: 100 }],
+    core_activity: { turnId: 'turn', state, items },
+  })
+
+  fixture.getSessionMessages.mockClear()
+    .mockResolvedValueOnce(snapshot('running', []))
+    .mockResolvedValueOnce(snapshot('completed', [{ kind: 'model_call',
+      source: 'billing_wire_receipt', duration_ms: 1500, model: 'DeepSeek' }]))
+  render(<InspectorPane />)
+  await screen.findByText(/Running.*Total duration unavailable/)
+  await screen.findByLabelText('Activity 2: Supplier, 1.500 s', {}, { timeout: 2500 })
+  expect(fixture.getSessionMessages).toHaveBeenCalledTimes(2)
+})

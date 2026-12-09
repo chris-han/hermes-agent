@@ -201,20 +201,32 @@ export function InspectorPane() {
     }
 
     let current = true
-    void readTrace(sessionId, { connectionId, profile }).then(
-      trace => {
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined
+
+    const read = async () => {
+      try {
+        const trace = await readTrace(sessionId, { connectionId, profile })
+
         if (current) {
           setResult({ key, trace })
+
+          if (trace.coreActivity?.state === 'accepted' || trace.coreActivity?.state === 'running') {
+            refreshTimer = setTimeout(() => void read(), 1000)
+          }
         }
-      },
-      () => {
+      } catch {
         if (current) {
           setResult({ key })
         }
       }
-    )
+    }
 
-    return () => { current = false }
+    void read()
+
+    return () => {
+      current = false
+      clearTimeout(refreshTimer)
+    }
   }, [connectionId, key, messageCount, profile, running, sessionId, visible])
 
   const current = result?.key === key ? result : undefined
@@ -235,6 +247,7 @@ export function InspectorPane() {
   const steps = turns[turnIndex] ?? []
   const last = steps.at(-1)?.row
   const coreState = turnIndex === latest && !running ? trace?.coreActivity?.state : undefined
+  const activeTurn = turnIndex === latest && (running || coreState === 'accepted' || coreState === 'running')
   const failed = last?.display_kind === 'failed_turn' || coreState === 'failed'
   const finished = last?.finish_reason === 'stop' || coreState === 'completed'
   const hasTerminalTranscriptRow = last?.display_kind === 'failed_turn' || last?.finish_reason === 'stop'
@@ -262,7 +275,7 @@ export function InspectorPane() {
             </label>
           )}
           <p className="mb-3 text-xs text-muted-foreground">
-            {running && turnIndex === latest ? 'Running' : failed ? 'Failed' : finished ? 'Complete' : coreState === 'uncertain' ? 'Outcome uncertain' : 'Completion unrecorded'}
+            {activeTurn ? 'Running' : failed ? 'Failed' : finished ? 'Complete' : coreState === 'uncertain' ? 'Outcome uncertain' : 'Completion unrecorded'}
             {' · '}{total === undefined ? 'Total duration unavailable' : `Observed total ${durationText(total)}`}
           </p>
           {steps.some(step => step.duration !== undefined) && (
