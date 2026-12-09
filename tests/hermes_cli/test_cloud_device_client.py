@@ -1,7 +1,41 @@
 """Native device lifecycle against the frozen Cloud v1.0.1 external wire seam."""
 import json
+import sys
+from subprocess import CompletedProcess
 import pytest
 from cryptography.fernet import Fernet
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='Linux Secret Service boundary')
+def test_linux_protected_journal_requires_the_original_profile_key(tmp_path, monkeypatch):
+    from hermes_cli import cloud_device_client as device
+
+    home = tmp_path / 'profile'
+    home.mkdir()
+    monkeypatch.setattr(device, 'get_hermes_home', lambda: home)
+    entries = {}
+
+    def secret_tool(argv, *, input=None, **kwargs):
+        assert argv[0] == 'secret-tool'
+        if argv[1] == 'store':
+            assert input
+            entries[tuple(argv[3:])] = input
+            return CompletedProcess(argv, 0, b'', b'')
+        value = entries.get(tuple(argv[2:]))
+        return CompletedProcess(argv, 0 if value else 1, value or b'', b'')
+
+    monkeypatch.setattr(device.subprocess, 'run', secret_tool)
+    state = {'proof': 'test-possession-proof'}
+    device._write(state)
+    journal = home / '.cloud-device.bin'
+    assert b'test-possession-proof' not in journal.read_bytes()
+    assert device._read()['proof'] == 'test-possession-proof'
+    entries.clear()
+    with pytest.raises(device.CloudConnectionError, match='Linux credential storage'):
+        device._read()
+    with pytest.raises(device.CloudConnectionError, match='Linux credential storage'):
+        device._write(state)
+    assert not entries
 
 
 @pytest.fixture

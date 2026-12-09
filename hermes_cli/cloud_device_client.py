@@ -1,10 +1,11 @@
-"""Windows-native Cloud device connection v1.0.1; no secrets cross the local API.
+"""Native Cloud device connection v1.0.1; no secrets cross the local API.
 
 The existing profile scope/config writer own selection. This owner persists the
-private protocol journal with DPAPI; network replies never become config authority
+private protocol journal with OS-protected storage; replies never become config authority
 until their exact original profile generation is committed.
 """
 from contextlib import contextmanager
+import base64
 from datetime import datetime, timezone, UTC
 from hashlib import sha256
 import json
@@ -12,6 +13,7 @@ import os
 import secrets
 import socket
 import ssl
+import subprocess
 import sys
 import threading
 from urllib.parse import parse_qs, urlsplit
@@ -128,11 +130,46 @@ def _dpapi(value, decrypt=False):
         ctypes.windll.kernel32.LocalFree(ctypes.cast(result.data, ctypes.c_void_p))
 
 
+def _linux_cloud_key(*, create):
+    profile = _digest(os.fsencode(get_hermes_home().resolve()))
+    attributes = ['application', 'semantier-cloud-device', 'profile', profile]
+    try:
+        found = subprocess.run(['secret-tool', 'lookup', *attributes],
+                               capture_output=True, check=False, timeout=10)
+        if found.returncode == 0:
+            key = base64.b64decode(found.stdout.strip(), validate=True)
+            if len(key) == 32:
+                return key
+        elif create and found.returncode == 1 and not found.stdout and not found.stderr:
+            key = secrets.token_bytes(32)
+            subprocess.run(['secret-tool', 'store', '--label=Semantier Cloud device', *attributes],
+                           input=base64.b64encode(key), capture_output=True, check=True, timeout=10)
+            return key
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    raise CloudConnectionError('cloud_storage_unavailable',
+                               'Protected Linux credential storage is unavailable. Unlock the system keyring and retry.',
+                               503, recovery='retry')
+
+
 def _protect(value):
+    if sys.platform == 'linux':
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        nonce = secrets.token_bytes(12)
+        cipher = AESGCM(_linux_cloud_key(create=not _path().exists()))
+        return nonce + cipher.encrypt(nonce, value, b'semantier-cloud-device-v1')
     return _dpapi(value)
 
 
 def _unprotect(value):
+    if sys.platform == 'linux':
+        from cryptography.exceptions import InvalidTag
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        cipher = AESGCM(_linux_cloud_key(create=False))
+        try:
+            return cipher.decrypt(value[:12], value[12:], b'semantier-cloud-device-v1')
+        except (InvalidTag, ValueError):
+            raise ValueError('Invalid protected Linux device journal') from None
     return _dpapi(value, decrypt=True)
 
 
