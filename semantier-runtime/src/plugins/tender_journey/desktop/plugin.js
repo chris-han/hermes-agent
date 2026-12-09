@@ -44,6 +44,14 @@ const LOCALES = {
     "packs": "Law Packs",
     "noPack": "No admitted pack is available in this workspace context",
     "coverage": "Catalog coverage",
+    "catalogComplete": "Collection complete for this scope",
+    "catalogIncomplete": "Latest collection incomplete",
+    "catalogAttempt": "Last attempt (UTC)",
+    "catalogLastComplete": "Last completed collection (UTC)",
+    "catalogOriginal": "Last collected original",
+    "catalogRevisions": "Revision review work",
+    "catalogReplay": "Historical replay",
+    "catalogLastReplay": "Last completed replay (UTC)",
     "unknownCoverage": "Unknown. A complete current discovery scan is unverified.",
     "reports": "Saved review reports",
     "review": "Review a Tender",
@@ -162,6 +170,14 @@ const LOCALES = {
     "packs": "法律知识包",
     "noPack": "当前工作区上下文中没有可用的已准入知识包",
     "coverage": "目录覆盖",
+    "catalogComplete": "已完成本范围采集",
+    "catalogIncomplete": "本次采集未完成",
+    "catalogAttempt": "最近尝试（UTC）",
+    "catalogLastComplete": "最近完成采集（UTC）",
+    "catalogOriginal": "上次采集的原文",
+    "catalogRevisions": "修订审阅工作",
+    "catalogReplay": "历史回放",
+    "catalogLastReplay": "最近完成回放（UTC）",
     "unknownCoverage": "未知。尚未验证完整的当前发现扫描。",
     "reports": "已保存的审阅报告",
     "review": "审阅招标文件",
@@ -324,6 +340,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
   const [managed, setManaged] = useState(false)
   const [connection, setConnection] = useState(null)
   const [data, setData] = useState(null)
+  const [catalogReadback, setCatalogReadback] = useState(null)
   const [session, setSession] = useState('')
   const [login, setLogin] = useState('')
   const [password, setPassword] = useState('')
@@ -354,7 +371,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
     managed && session ? path + '?session_ref=' + encodeURIComponent(session) : path, options)
 
   function clearReview() {
-    setData(null); setConnection(null); setSession(''); setItem(null); setEvaluation(null)
+    setData(null); setCatalogReadback(null); setConnection(null); setSession(''); setItem(null); setEvaluation(null)
     setRecord(null); setReport(null); setNote(''); setModelRef(''); setFacts('{}'); setBasis('')
     setPublishedPack(null); setPublishedReleaseRef(''); setNativeExecution(null)
     setKind('MANUAL_SOURCE_OBSERVATIONS'); setDisposition('LEAVE_UNRESOLVED'); setRequestedMaterial('')
@@ -433,6 +450,31 @@ function TenderPage({ request, view: initialView = 'review' }) {
     const targetId = view === 'documents' ? 'knowledge-documents' : 'knowledge-law-packs'
     requestAnimationFrame(() => document.getElementById(targetId)?.scrollIntoView({ block: 'start' }))
   }, [data, view])
+  useEffect(() => {
+    if (!data || managed || view !== 'overview') return
+    let current = true
+    request('/catalog-coverage')
+      .then(value => { if (current) setCatalogReadback(value) })
+      .catch(() => { if (current) setCatalogReadback(null) })
+    return () => { current = false }
+  }, [data, managed, view, request])
+  const catalogTime = (label, iso) => h('p', null, t(label), ' ',
+    iso ? h('time', { dateTime: iso }, iso) : t('unknownCoverage'))
+  const catalogLink = (url, label) => url?.startsWith('https://')
+    ? h('a', { href: url, target: '_blank', rel: 'noreferrer' }, label) : label
+  const catalogCoverage = catalogReadback?.catalogs.length
+    ? catalogReadback.catalogs.map(row => h('section', { key: row.source_mode + ':' + row.catalog_key },
+      h('p', null, catalogLink(row.listing_url, row.publisher)),
+      h('p', null, row.scope),
+      row.source_mode === 'HISTORICAL_REPLAY' && h('p', null, t('catalogReplay')),
+      h('p', null, t(row.coverage === 'COMPLETE' ? 'catalogComplete' : 'catalogIncomplete')),
+      catalogTime('catalogAttempt', row.attempted_at),
+      catalogTime(row.source_mode === 'HISTORICAL_REPLAY' ? 'catalogLastReplay' : 'catalogLastComplete', row.last_complete_at),
+      row.latest_complete_original && h('p', null,
+        catalogLink(row.latest_complete_original.url, t('catalogOriginal')), ' ',
+        h('code', null, row.latest_complete_original.content_hash)),
+      h('code', null, row.observation_pin.artifact_hash)))
+    : t('unknownCoverage')
   const knowledgeNavigation = h('nav', { 'aria-label': t('knowledge'), style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
     ...[
       ['overview', t('assets')],
@@ -453,9 +495,14 @@ function TenderPage({ request, view: initialView = 'review' }) {
         ? context.admitted_advisory_releases.map(release => `${release.jurisdiction} · ${release.rule_sections.join(', ')} · ${release.pin.artifact_ref} · ${release.pin.artifact_hash}`).join('; ')
         : t('noPack')),
       h('dt', null, t('coverage')),
-      h('dd', { role: 'status', style: { margin: 0 } }, t('unknownCoverage')),
+      h('dd', { style: { margin: 0 } }, catalogCoverage),
       h('dt', null, t('reports')),
       h('dd', { style: { margin: 0 } }, String(savedReports.length))),
+    catalogReadback?.revision_work.length > 0 && h('details', null,
+      h('summary', null, t('catalogRevisions')),
+      h('ul', null, ...catalogReadback.revision_work.map(row =>
+        h('li', { key: row.work_id }, h('code', null, row.work_id), ' · ',
+          h('code', null, row.observation_pin.artifact_hash))))),
     h(Button, { type: 'button', variant: 'secondary', onClick: () => setView('review') }, t('review')))
 
   return h('main', { 'data-testid': 'native-tender-page', style: { ...stack, padding: 'clamp(8px, 4%, 24px)', height: '100%', overflow: 'auto', overflowWrap: 'anywhere', alignContent: 'start' } },

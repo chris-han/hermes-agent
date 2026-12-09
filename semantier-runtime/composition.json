@@ -3676,11 +3676,11 @@
     },
     {
       "path": "src/plugins/tender_journey/dashboard/plugin_api.py",
-      "sha256": "901d876d198e5bd6313d9afd27f49a98b873e825f8e3dc1a8a37bd623e7a7bba"
+      "sha256": "db564be214d11ac4da02d0a4674b2a9feca5ac21b60eb148e1bf86975328a2cc"
     },
     {
       "path": "src/plugins/tender_journey/desktop/plugin.js",
-      "sha256": "6a79e20a12f8f86e84eb65e49efdceeeb6032aa1d4df939af34d466b50ec9b2c"
+      "sha256": "c7669471a2f43e12fb295c07521de159ef92cea190781d64c193bca9a4f808f1"
     },
     {
       "path": "src/plugins/tender_journey/plugin.yaml",
@@ -6496,7 +6496,7 @@
     },
     {
       "path": "src/services/tender_native_dev_session.py",
-      "sha256": "f9e42224d29cddc495ef385f2f164e88f10122b1b6a639b5d0c5cc6623b9c5b5"
+      "sha256": "f1502227df893f5754a8b1a8a222ab5aac7c1ff1abbe4d8eccd83357f2057723"
     },
     {
       "path": "src/services/tender_observed_facts_projection_service.py",

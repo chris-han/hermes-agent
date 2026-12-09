@@ -239,6 +239,30 @@ class NativeTenderDevSession:
         self.previews = {p['preview_ref']:p for p in previews}
         return dict(scope=self.scope,session_ref=self.session_ref,context=context,models=models,previews=previews)
 
+    def catalog_coverage(self):
+        self._authorize()
+        payload = self._request("GET", "/api/scheduled-work").json()
+        latest = {}
+        reviews = {}
+        for series in payload["items"]:
+            for occurrence in (series, *series.get("occurrences", [])):
+                result = occurrence.get("result") or {}
+                if result.get("schema_version") != "china_law_catalog_result.v1":
+                    continue
+                for observation in result["catalogs"]:
+                    if (observation["organization_id"], observation["workspace_id"]) != (
+                        self.scope["organization_id"], self.scope["workspace_id"],
+                    ):
+                        raise PermissionError("NATIVE_DEV_CATALOG_SCOPE_MISMATCH")
+                    key = (observation["source_mode"], observation["catalog_key"])
+                    previous = latest.get(key)
+                    if previous is None or observation["attempted_at"] > previous["attempted_at"]:
+                        latest[key] = observation
+                for review in result.get("revision_work", []):
+                    if any(review["observation_pin"] == row.get("observation_pin") for row in result["catalogs"]):
+                        reviews[review["work_id"]] = review
+        return {"catalogs": list(latest.values()), "revision_work": list(reviews.values())}
+
     def evaluate(self, *, cursor_ref, expected_material_context_revision, target_artifact_pin, preparation_pin,
                  model_pin, binding_hash, subject, observations, observation_kind, observation_note, weighted_scenario=None):
         current = self.context()

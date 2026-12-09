@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { useContributions } from '@/contrib/react/use-contributions'
 import { getAgentProfileMarket, installAgentProfile } from '@/api/profiles'
 import { getSkillHubSources, previewSkillHub, type ProfileScope, profileScopeKey, searchSkillsHub } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -14,6 +15,7 @@ import { notify, notifyError } from '@/store/notifications'
 import { selectProfile } from '@/store/profile'
 
 import { DetailColumn, ListColumn, MasterDetail } from '../../master-detail'
+import { SIDEBAR_NAV_AREA, type SidebarNavContribution } from '../../routes'
 import { InventoryItems, InventoryRow, InventorySelect } from '../inventory'
 
 import { marketplaceSources, readMarketplaceSource, saveMarketplaceSource } from './marketplace-source'
@@ -48,6 +50,9 @@ function ScopedMarketplace({
 }) {
   const { t } = useI18n()
   const c = useInventoryCopy()
+  const lawPacks = useContributions(SIDEBAR_NAV_AREA)
+    .map(contribution => contribution.data as Partial<SidebarNavContribution> | undefined)
+    .find(entry => entry?.path === '/knowledge-law-packs')
   const [search, setSearch] = useState(query)
   const [source, setSource] = useState(() => readMarketplaceSource(profileScopeKey(profile)))
   const [url, setUrl] = useState('')
@@ -118,6 +123,11 @@ function ScopedMarketplace({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {lawPacks?.label && (
+        <a className="self-start rounded px-2 py-1 text-sm underline" href="#/knowledge-law-packs">
+          {lawPacks.label}
+        </a>
+      )}
       {(agentProfiles.data?.profiles ?? []).length > 0 && (
         <InventoryItems>
           {(agentProfiles.data?.profiles ?? []).map(agentProfile => (

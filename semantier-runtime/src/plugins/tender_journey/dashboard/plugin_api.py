@@ -227,6 +227,12 @@ def context():
     with _session() as session:return session.context()
 
 
+@router.get('/catalog-coverage')
+def catalog_coverage():
+    with _session() as session:
+        return session.catalog_coverage()
+
+
 @router.post('/evaluate')
 def evaluate(command: Evaluate):
     with _session() as session:return dict(session.evaluate(**command.model_dump(mode='json')), core_source=_CORE_BINDING)
