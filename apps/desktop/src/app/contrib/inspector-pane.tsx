@@ -38,7 +38,7 @@ function retainedTurns(rows: SessionMessage[], sessionId: string): TraceStep[][]
 
       if (steps.length) {turns.push(steps)}
       calls.clear()
-    } else if (steps.length && row.role === 'assistant' && !row.display_kind && Array.isArray(row.tool_calls)) {
+    } else if (steps.length && row.role === 'assistant' && !row.display_kind && Array.isArray(row.tool_calls) && row.tool_calls.length > 0) {
       for (const call of row.tool_calls) {
         const name = call?.function?.name
         const id = call?.id
@@ -87,7 +87,7 @@ function liveSteps(messages: ChatMessage[]): TraceStep[] {
       if (part.type !== 'tool-call' && part.type !== 'reasoning' && part.type !== 'text') {continue}
       steps.push({
         label: part.type === 'tool-call' ? part.toolName : part.type === 'reasoning' ? 'Reasoning observed' : 'Response observed',
-        detail: part.type === 'tool-call' ? undefined : part.text,
+        detail: part.type === 'text' ? part.text : undefined,
         row: { id: part.sourceRowId, timestamp: part.timestamp },
         duration: elapsed(part.timestamp, part.completedAt),
       })
