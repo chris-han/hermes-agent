@@ -1,9 +1,25 @@
 import fs from 'node:fs'
 
-import { expect, test } from '@playwright/test'
+import { expect, type Page, test } from '@playwright/test'
 
 import { DesktopFixtureSession } from './fixture-session'
 import { buildAppEnv, createSandbox, setupNoProvider } from './fixtures'
+
+async function expectReadyDefaultProfile(page: Page) {
+  await expect(page.getByRole('button', { name: /Sign in to Semantier Model Provider|登录 Semantier 模型服务/ })).toBeVisible({
+    timeout: process.platform === 'win32' ? 180_000 : 90_000
+  })
+
+  const active = await page.evaluate(() => {
+    const desktop = (window as Window & {
+      hermesDesktop: { profile: { get: () => Promise<{ profile: string }> } }
+    }).hermesDesktop
+
+    return desktop.profile.get()
+  })
+
+  expect(active.profile).toBe('default')
+}
 
 // eslint-disable-next-line no-empty-pattern -- Electron supplies its own page; only Playwright TestInfo is used.
 test('source Electron fixture boots canonical default and produces useful failure diagnostics', async ({}, info) => {
@@ -24,10 +40,7 @@ test('source Electron fixture boots canonical default and produces useful failur
   try {
     const { page } = await fixture.launch()
     await fixture.stage('desktop.ready', async () => {
-      await expect(page.getByRole('button', { name: 'default', exact: true })).toHaveAttribute('aria-pressed', 'true', {
-        timeout: process.platform === 'win32' ? 180_000 : 90_000
-      })
-      await expect(fixture.button('Sign in to Semantier Model Provider').or(fixture.button('登录 Semantier 模型服务'))).toBeVisible({ timeout: 30_000 })
+      await expectReadyDefaultProfile(page)
     })
     // A deliberate caught failure qualifies the diagnostic path on actual Electron DOM.
     await expect(
@@ -49,6 +62,6 @@ test('existing no-provider fixture also uses the source-renderer lane without a 
   const fixture = await setupNoProvider()
 
   try {
-    await expect(fixture.page.getByRole('button', { name: 'default', exact: true })).toHaveAttribute('aria-pressed', 'true', { timeout: 90_000 })
+    await expectReadyDefaultProfile(fixture.page)
   } finally { await fixture.cleanup() }
 })
