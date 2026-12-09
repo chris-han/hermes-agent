@@ -38,6 +38,40 @@ async function readShellGeometry(page: Page) {
   })
 }
 
+async function expectBorderlessChrome(page: Page) {
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme })
+    const root = page.locator('html')
+
+    if (colorScheme === 'dark') {
+      await expect(root).toHaveClass(/\bdark\b/)
+    } else {
+      await expect(root).not.toHaveClass(/\bdark\b/)
+    }
+
+    const edges = await page.evaluate(() =>
+      [
+        [document.querySelector('[data-asimov-global-header]')!, 'borderBottomWidth'],
+        [document.querySelector('[data-slot="statusbar"]')!, 'borderTopWidth'],
+      ].map(([element, edge]) => {
+        const node = element as Element
+        const style = getComputedStyle(node)
+
+        return {
+          border: style[edge as 'borderBottomWidth' | 'borderTopWidth'],
+          shadow: style.boxShadow,
+          before: getComputedStyle(node, '::before').content,
+          after: getComputedStyle(node, '::after').content,
+        }
+      })
+    )
+
+    expect(edges).toEqual(Array(2).fill({ border: '0px', shadow: 'none', before: 'none', after: 'none' }))
+  }
+
+  await page.emulateMedia({ colorScheme: null })
+}
+
 function expectShellGeometry(geometry: Awaited<ReturnType<typeof readShellGeometry>>) {
   expect(geometry.groups).toHaveLength(3)
   const [left, center, right] = geometry.groups
@@ -92,6 +126,7 @@ test('source Electron fixture boots canonical default and produces useful failur
       await info.attach('shell-geometry', { body: JSON.stringify(geometry), contentType: 'application/json' })
       await info.attach('native-shell', { body: await page.screenshot(), contentType: 'image/png' })
       expectShellGeometry(geometry)
+      await expectBorderlessChrome(page)
     })
     await fixture.stage('desktop.lane-keyboard', async () => {
       const header = page.locator('[data-asimov-global-header]')
@@ -108,6 +143,56 @@ test('source Electron fixture boots canonical default and produces useful failur
         await target.press('Enter')
         await expect(target).toHaveAttribute('aria-pressed', 'true')
       }
+    })
+
+    await fixture.stage('desktop.keyboard-menu-and-draft', async () => {
+      const header = page.locator('[data-asimov-global-header]')
+      const nav = header.getByRole('navigation')
+      const chat = nav.getByRole('button', { name: /^(Chat|对话|對話)$/ })
+      const work = nav.getByRole('button', { name: /^(Work|工作)$/ })
+
+      await chat.focus()
+      await page.keyboard.press('Tab')
+      await expect(work).toBeFocused()
+      await page.keyboard.press('Enter')
+
+      const firstItem = page.getByRole('menu').getByRole('menuitem').first()
+
+      await expect(firstItem).toBeFocused()
+      await page.keyboard.press('ArrowDown')
+      await expect(page.getByRole('menu').getByRole('menuitem').nth(1)).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect(work).toBeFocused()
+      await expect(page.getByRole('menu')).toHaveCount(0)
+
+      const draft = 'Unsent keyboard acceptance draft'
+      const composer = page.getByRole('textbox', { name: /^(Message|消息|訊息)$/ })
+      const left = header.getByRole('button').filter({ has: page.locator('[data-asimov-lane-indicator="left"]') })
+
+      await composer.fill(draft)
+      await expect(composer).toHaveText(draft)
+      await left.press('Enter')
+      await expect(left).toHaveAttribute('aria-pressed', 'false')
+      await left.press('Enter')
+      await expect(left).toHaveAttribute('aria-pressed', 'true')
+      await expect(composer).toHaveText(draft)
+
+      await work.press('Enter')
+      await page.getByRole('menuitem', { name: /Cron|Scheduled jobs|定时任务|定時任務/i }).press('Enter')
+      await expect(page).toHaveURL(/\/cron(?:[?#]|$)/)
+      await expect(work).toHaveAttribute('aria-current', 'page')
+
+      const capabilities = nav.getByRole('button', { name: /^(Capabilities|能力)$/ })
+
+      await capabilities.press('Enter')
+      await page.getByRole('menuitem', { name: /^(Skills|技能)$/ }).press('Enter')
+      await expect(page).toHaveURL(/\/capabilities\?tab=skills(?:[&#]|$)/)
+      await expect(capabilities).toHaveAttribute('aria-current', 'page')
+
+      await chat.press('Enter')
+      await expect(chat).toHaveAttribute('aria-current', 'page')
+      await expect(composer).toHaveText(draft)
+      await composer.fill('')
     })
 
     if (process.platform === 'win32') {
@@ -147,6 +232,7 @@ test('source Electron fixture boots canonical default and produces useful failur
         await expect.poll(() => page.evaluate(() => window.innerWidth)).not.toBe(restored)
         expectShellGeometry(await readShellGeometry(page))
 
+        await expectBorderlessChrome(page)
         await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].unmaximize())
         await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(restored)
         expectShellGeometry(await readShellGeometry(page))

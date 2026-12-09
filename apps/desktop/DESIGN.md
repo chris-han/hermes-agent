@@ -203,11 +203,12 @@ renderer and Electron's first window paint.
 
 ## Stroke & color tokens
 
+The native header, caption and statusbar implement the [canonical borderless global chrome contract](../../../docs/operational/design.md#borderless-global-chrome-ui-fix-10).
+
 | Token | Use |
 | --- | --- |
 | `--ui-stroke-primary…quaternary` | hairlines, in descending strength |
 | `--ui-stroke-tertiary` | the default in-panel divider / list hairline — and every bordered surface in the transcript |
-| `--ui-shell-divider` | Asimov global header/statusbar boundary; default theme border, transparent in Semantier Graphite Blue dark mode. Consume directly; see canonical theme-controlled style ownership. |
 | `--stroke-nous` | the overlay hairline (pairs with `shadow-nous`) |
 | `--ui-text-primary / -secondary / -tertiary` | text hierarchy |
 | `--ui-bg-quaternary` | soft control fill (secondary button) |
@@ -751,7 +752,7 @@ Desktop's shared `AsimovSelect` implements the Runtime dropdown sizing contract.
 
 The Runtime interaction-state contract also applies to native Asimov controls. Unfilled icon utilities use one neutral 1 CSS px inset circle with a transparent interior. The standard face is 32px, and established compact controls keep their smaller faces. The status-bar avatar keeps its 24px footprint and existing hit target. When its 1px muted-text ring is visible, a 1px clear gap separates the ring from the clipped 20px fill. Keyboard focus remains independent of the hover edge. Line tabs change foreground on hover and retain their active underline for selection. Menu and inventory rows use the shared neutral row hover. Preserve native caption behavior and functional source highlighting.
 
-The default dark Semantier theme uses Graphite Blue `#282c32` for recessed controls, global chrome and menus, and `#343a42` for neutral hover and selected inventory rows. Content panels remain `#191c1d`, the canvas remains `#1a1b1e`, and the work stage remains black. Global header and footer edges have no bright stroke.
+The default dark Semantier theme uses Graphite Blue `#282c32` for recessed controls, global chrome and menus, and `#343a42` for neutral hover and selected inventory rows. Content panels remain `#191c1d`, the canvas remains `#1a1b1e`, and the work stage remains black.
 
 The density refinement keeps Project filtering in the global header. The footer folder menu belongs to the focused session and retains change-directory, copy and permitted reveal actions. An exact local project-root match needs only the folder icon. A different working directory, a different worktree or All sessions uses an explicit CWD label and exposes the full path in the tooltip. The footer device and backend controls retain their existing scope.
 
