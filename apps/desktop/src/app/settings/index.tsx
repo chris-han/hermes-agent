@@ -91,14 +91,32 @@ const SETTINGS_VIEWS: readonly SettingsViewId[] = [
 ]
 
 const SETTINGS_NAV_ORDER = [
-  'vault', 'providers', 'config:model', 'billing',
-  'agent-configuration', 'config:workspace', 'file-sync', 'sessions', 'config:chat', 'config:memory', 'config:voice',
-  'config:appearance', 'notifications', 'keybinds',
-  'config:safety', 'config:browser', 'gateway', 'keys', 'config:advanced', 'plugins'
+  'vault',
+  'providers',
+  'config:model',
+  'billing',
+  'agent-configuration',
+  'config:workspace',
+  'file-sync',
+  'sessions',
+  'config:chat',
+  'config:memory',
+  'config:voice',
+  'config:appearance',
+  'notifications',
+  'keybinds',
+  'config:safety',
+  'config:browser',
+  'gateway',
+  'keys',
+  'config:advanced',
+  'plugins'
 ]
 
 const settingsNavPosition = (id: string) => {
-  if (id === 'about') {return SETTINGS_NAV_ORDER.length + 1}
+  if (id === 'about') {
+    return SETTINGS_NAV_ORDER.length + 1
+  }
   const position = SETTINGS_NAV_ORDER.indexOf(id)
 
   return position === -1 ? SETTINGS_NAV_ORDER.length : position
@@ -108,7 +126,7 @@ const settingsNavPosition = (id: string) => {
 const SUBPAGE_VIEWS: Partial<Record<SettingsViewId, ComponentType<{ subpage?: string }>>> = {
   'config:appearance': AppearanceSettings,
   about: AboutSettings,
-  'file-sync':FileSyncSettings,
+  'file-sync': FileSyncSettings,
   // 'connections' renders the unified page too so the frame before the alias
   // redirect lands doesn't flash the fallback view.
   connections: GatewaySettings,
@@ -270,7 +288,10 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
 
             return {
               active: activeView === view,
-              gapBefore: s.id === 'workspace' && !window.hermesDesktop?.semantierUi || s.id === 'appearance' || s.id === 'safety',
+              gapBefore:
+                (s.id === 'workspace' && !window.hermesDesktop?.semantierUi) ||
+                s.id === 'appearance' ||
+                s.id === 'safety',
               icon: s.icon,
               id: view,
               label: t.settings.sections[s.id] ?? s.label,
@@ -348,7 +369,13 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
             label: serviceCopy.title,
             onSelect: () => setActiveView('providers')
           },
-          {active:activeView==='file-sync',icon:RefreshCw,id:'file-sync',label:locale==='zh'?'文件同步':'File Sync',onSelect:()=>setActiveView('file-sync')},
+          {
+            active: activeView === 'file-sync',
+            icon: RefreshCw,
+            id: 'file-sync',
+            label: locale === 'zh' ? '文件同步' : 'File Sync',
+            onSelect: () => setActiveView('file-sync')
+          },
           {
             active: activeView === 'gateway',
             icon: Globe,
@@ -357,14 +384,16 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
             onSelect: () => setActiveView('gateway')
           },
           ...(window.hermesDesktop?.semantierUi
-            ? [{
-                active: false,
-                gapBefore: true,
-                icon: Settings2,
-                id: 'agent-configuration',
-                label: semantierWorkspaceCopy(locale).agentConfiguration,
-                onSelect: () => navigate(PROFILES_ROUTE)
-              }]
+            ? [
+                {
+                  active: false,
+                  gapBefore: true,
+                  icon: Settings2,
+                  id: 'agent-configuration',
+                  label: semantierWorkspaceCopy(locale).agentConfiguration,
+                  onSelect: () => navigate(PROFILES_ROUTE)
+                }
+              ]
             : []),
           {
             active: activeView === 'keybinds',
@@ -420,23 +449,25 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
             onSelect: () => setActiveView('about')
           }
         ] as OverlayNavGroup[]
-      ).sort((a, b) => settingsNavPosition(a.id) - settingsNavPosition(b.id)).map(group => {
-        const view = group.id as SettingsViewId
-        const children = settingsSubpages(view)
+      )
+        .sort((a, b) => settingsNavPosition(a.id) - settingsNavPosition(b.id))
+        .map(group => {
+          const view = group.id as SettingsViewId
+          const children = settingsSubpages(view)
 
-        return children.length
-          ? {
-              ...group,
-              children: children.map(page => ({
-                active: group.active && subpage === page.id,
-                icon: settingsSubpageIcon(page, group.icon),
-                id: `${view}:${page.id}`,
-                label: t.settings.subpages[page.labelKey],
-                onSelect: () => openSettingsPage(view, page.id)
-              }))
-            }
-          : group
-      }),
+          return children.length
+            ? {
+                ...group,
+                children: children.map(page => ({
+                  active: group.active && subpage === page.id,
+                  icon: settingsSubpageIcon(page, group.icon),
+                  id: `${view}:${page.id}`,
+                  label: t.settings.subpages[page.labelKey],
+                  onSelect: () => openSettingsPage(view, page.id)
+                }))
+              }
+            : group
+        }),
     [
       locale,
       navigate,
@@ -578,9 +609,11 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
       target={plugins.target}
     />
   ) : activeView === 'vault' ? (
-    subpage === 'cloud-account'
-      ? <CloudAccountSettings />
-      : <VaultSettings key={vaultOwnerKey(activeConnectionId, scopeProfile)} subpage={subpage} />
+    subpage === 'cloud-account' ? (
+      <CloudAccountSettings />
+    ) : (
+      <VaultSettings key={vaultOwnerKey(activeConnectionId, scopeProfile)} subpage={subpage} />
+    )
   ) : (
     <SessionsSettings subpage={subpage} />
   )

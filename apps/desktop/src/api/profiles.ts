@@ -26,7 +26,11 @@ export async function getAgentProfileMarket(): Promise<{ ok: boolean; profiles: 
 
 export async function installAgentProfile(identifier: string, _scope?: ProfileScope): Promise<string> {
   const result = await window.hermesDesktop.profile.installAgentProfile(identifier)
-  if (!result?.ok || typeof result.name !== 'string') throw new Error('Hermes did not confirm the imported profile')
+
+  if (!result?.ok || typeof result.name !== 'string') {
+    throw new Error('Hermes did not confirm the imported profile')
+  }
+
   return result.name
 }
 
@@ -38,7 +42,9 @@ export function getProfiles(scope?: ProfileScope): Promise<ProfilesResponse> {
   })
 }
 
-export function createProfile(body: ProfileCreatePayload): Promise<{ name: string; ok: boolean; path: string; soul_set?: boolean }> {
+export function createProfile(
+  body: ProfileCreatePayload
+): Promise<{ name: string; ok: boolean; path: string; soul_set?: boolean }> {
   return hermesApi<{ name: string; ok: boolean; path: string; soul_set?: boolean }>({
     path: '/api/profiles',
     method: 'POST',

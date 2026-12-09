@@ -25,8 +25,10 @@ const buttonVariants = cva(
         // Soft-fill action (the default "non-primary button" look).
         secondary:
           'bg-(--ui-bg-quaternary) text-(--ui-text-primary) hover:bg-(--chrome-action-hover) hover:text-(--ui-text-primary) active:bg-(--ui-control-active-background)',
-        ghost: 'text-(--ui-text-secondary) hover:bg-[var(--ui-quiet-hover-background,var(--chrome-action-hover))] hover:text-(--ui-text-primary)',
-        utility: 'text-(--ui-text-secondary) hover:bg-(--ui-control-hover-background) hover:text-(--ui-text-primary) active:bg-(--ui-control-active-background) data-[state=open]:bg-(--ui-control-active-background)',
+        ghost:
+          'text-(--ui-text-secondary) hover:bg-[var(--ui-quiet-hover-background,var(--chrome-action-hover))] hover:text-(--ui-text-primary)',
+        utility:
+          'text-(--ui-text-secondary) hover:bg-(--ui-control-hover-background) hover:text-(--ui-text-primary) active:bg-(--ui-control-active-background) data-[state=open]:bg-(--ui-control-active-background)',
         grip: 'bg-transparent text-(--ui-text-tertiary) transition-colors hover:text-(--ui-text-secondary) focus-visible:text-(--ui-text-primary)',
         // A control floating free of any surface (fan-menu discs, detached
         // chips): the menu/popover treatment — opaque popover fill + the
