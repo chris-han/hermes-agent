@@ -12,7 +12,17 @@ import { useI18n } from '@/i18n'
 import { reestablishCloudAgentSession } from '@/lib/cloud-agent-session'
 import { DESKTOP_DOCS_URL } from '@/lib/docs'
 import { openExternalLink } from '@/lib/external-link'
-import { AlertCircle, ChevronLeft, ExternalLink, FileText, Loader2, LogIn, RefreshCw, SlidersHorizontal, Wrench } from '@/lib/icons'
+import {
+  AlertCircle,
+  ChevronLeft,
+  ExternalLink,
+  FileText,
+  Loader2,
+  LogIn,
+  RefreshCw,
+  SlidersHorizontal,
+  Wrench
+} from '@/lib/icons'
 import { $desktopBoot } from '@/store/boot'
 import { notify, notifyError } from '@/store/notifications'
 import { $desktopOnboarding } from '@/store/onboarding'
@@ -448,24 +458,25 @@ export function BootFailureOverlay() {
     // bundled install is not fixed by reinstalling.
     const damagedPayload: boolean = bundled && classifyLocalBootFailure(boot.error) === 'installMissing'
 
-    const fixAction: RecoveryAction | null = damagedPayload && !window.hermesDesktop?.semantierUi
-      ? {
-          key: 'reinstall',
-          label: copy.reinstallApp,
-          onClick: () => openExternalLink(DESKTOP_DOCS_URL),
-          icon: <ExternalLink />,
-          variant: 'secondary'
-        }
-      : bundled
-        ? null
-        : {
-            key: 'repair',
-            label: copy.repairInstall,
-            onClick: () => void repair(),
-            icon: <Wrench />,
-            variant: 'secondary',
-            busy: 'repair'
+    const fixAction: RecoveryAction | null =
+      damagedPayload && !window.hermesDesktop?.semantierUi
+        ? {
+            key: 'reinstall',
+            label: copy.reinstallApp,
+            onClick: () => openExternalLink(DESKTOP_DOCS_URL),
+            icon: <ExternalLink />,
+            variant: 'secondary'
           }
+        : bundled
+          ? null
+          : {
+              key: 'repair',
+              label: copy.repairInstall,
+              onClick: () => void repair(),
+              icon: <Wrench />,
+              variant: 'secondary',
+              busy: 'repair'
+            }
 
     actions = [retryAction, ...(fixAction ? [fixAction] : []), { ...settingsAction, variant: 'ghost' }]
     hint = damagedPayload ? copy.bundledReinstallHint : bundled ? '' : copy.repairHint
