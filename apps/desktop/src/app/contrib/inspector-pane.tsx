@@ -162,7 +162,7 @@ export function InspectorPane() {
   const messageCount = live?.storedSessionId === sessionId ? live?.messages.length : 0
   const visible = useStore($paneVisible('inspector'))
   const ambient = useStore($apiRequestScope)
-  const [selected, setSelected] = useState<{ sessionId: string | null; index: number }>()
+  const [selected, setSelected] = useState<{ key: string; promptId: TraceStep['row']['id'] }>()
   const [result, setResult] = useState<{ key: string; trace?: Trace }>()
   const scope = profileScopeForSessionOwner(knownOwnerForSession(sessionId))
   const connectionId = scope && typeof scope === 'object' ? scope.connectionId : ambient.connectionId
@@ -195,12 +195,17 @@ export function InspectorPane() {
   const trace = current?.trace
   const retained = trace?.turns ?? []
   const liveTurn = running && sessionId && live ? liveSteps(live.messages) : []
-  const retainedPrompt = retained.at(-1)?.[0].row.timestamp
-  const livePrompt = liveTurn[0]?.row.timestamp
-  const samePrompt = retainedPrompt !== undefined && livePrompt !== undefined && retainedPrompt === livePrompt
+  const retainedPrompt = retained.at(-1)?.[0].row
+  const livePrompt = liveTurn[0]?.row
+  const samePrompt = livePrompt?.id != null && livePrompt.id === retainedPrompt?.id
   const turns = liveTurn.length ? [...retained.slice(0, samePrompt ? -1 : retained.length), liveTurn] : retained
   const latest = turns.length - 1
-  const turnIndex = selected && selected.sessionId === sessionId && selected.index <= latest ? selected.index : latest
+
+  const selectedIndex = selected?.key === key && selected.promptId != null
+    ? turns.findIndex(turn => turn[0].row.id === selected.promptId)
+    : -1
+
+  const turnIndex = selectedIndex < 0 ? latest : selectedIndex
   const steps = turns[turnIndex] ?? []
   const last = steps.at(-1)?.row
   const failed = last?.display_kind === 'failed_turn'
@@ -222,7 +227,7 @@ export function InspectorPane() {
           {turns.length > 1 && (
             <label className="mb-2 grid gap-1 text-xs">
               Turn
-              <select className="w-fit rounded border bg-background" onChange={event => setSelected({ sessionId, index: Number(event.target.value) })}
+              <select className="w-fit rounded border bg-background" onChange={event => setSelected({ key, promptId: turns[Number(event.target.value)]?.[0].row.id })}
                 value={turnIndex}>
                 {turns.map((_, index) => <option key={index} value={index}>Turn {index + 1}{index === latest ? ' (latest)' : ''}</option>)}
               </select>
