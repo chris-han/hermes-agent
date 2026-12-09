@@ -9,7 +9,7 @@ import { $focusedStoredSessionId } from '@/store/session-focus'
 import { assertSessionOwnerResolved } from '@/store/session-owner-resolution'
 import { profileScopeForSessionOwner } from '@/store/session-request-router'
 import { $focusedSessionState, knownOwnerForSession } from '@/store/session-states'
-import type { SessionMessage } from '@/types/hermes'
+import type { SessionMessage, SessionMessagesResponse } from '@/types/hermes'
 
 const PAGE_SIZE = 64
 
@@ -17,6 +17,7 @@ interface TraceStep {
   label: string
   detail?: string
   duration?: number
+  category?: 'Tool' | 'Model observation' | 'Supplier'
   row: Pick<SessionMessage, 'id' | 'timestamp' | 'tool_call_id' | 'display_kind' | 'finish_reason'>
 }
 
@@ -38,7 +39,7 @@ function retainedTurns(rows: SessionMessage[], sessionId: string): TraceStep[][]
 
       if (steps.length) {turns.push(steps)}
       calls.clear()
-    } else if (steps.length && row.role === 'assistant' && !row.display_kind && Array.isArray(row.tool_calls)) {
+    } else if (steps.length && row.role === 'assistant' && !row.display_kind && Array.isArray(row.tool_calls) && row.tool_calls.length > 0) {
       for (const call of row.tool_calls) {
         const name = call?.function?.name
         const id = call?.id
@@ -50,7 +51,7 @@ function retainedTurns(rows: SessionMessage[], sessionId: string): TraceStep[][]
       }
     } else if (steps.length && row.role === 'tool' && row.tool_call_id && calls.has(row.tool_call_id)) {
       const call = calls.get(row.tool_call_id)!
-      steps.push({ label: `Result · ${call.name}`, detail: messageText(row), row, duration: elapsed(call.timestamp, row.timestamp) })
+      steps.push({ label: `Result · ${call.name}`, detail: messageText(row), row, duration: elapsed(call.timestamp, row.timestamp), category: 'Tool' })
       calls.delete(row.tool_call_id)
     } else if (steps.length && row.display_kind === 'failed_turn') {
       steps.push({ label: 'Failed turn', detail: messageText(row), row })
@@ -87,9 +88,10 @@ function liveSteps(messages: ChatMessage[]): TraceStep[] {
       if (part.type !== 'tool-call' && part.type !== 'reasoning' && part.type !== 'text') {continue}
       steps.push({
         label: part.type === 'tool-call' ? part.toolName : part.type === 'reasoning' ? 'Reasoning observed' : 'Response observed',
-        detail: part.type === 'tool-call' ? undefined : part.text,
+        detail: part.type === 'text' ? part.text : undefined,
         row: { id: part.sourceRowId, timestamp: part.timestamp },
         duration: elapsed(part.timestamp, part.completedAt),
+        category: part.type === 'tool-call' ? 'Tool' : 'Model observation',
       })
     }
   }
@@ -112,22 +114,48 @@ function recordedTime(timestamp?: number): string {
 interface Trace {
   turns: TraceStep[][]
   logs: string[]
+  awaitingCoreTurn?: boolean
+  coreActivity?: SessionMessagesResponse['core_activity']
 }
 
 async function readTrace(sessionId: string, scope: ProfileScope): Promise<Trace> {
   assertSessionOwnerResolved(knownOwnerForSession(sessionId), { method: 'Inspector', sessionId })
-  const page = await getSessionMessages(sessionId, scope, { limit: PAGE_SIZE, order: 'latest' }, { passive: true })
+  const page = await getSessionMessages(sessionId, scope, { limit: PAGE_SIZE, order: 'latest' }, { passive: true, inspectActivity: true })
 
   const turns = page.session_id === sessionId && page.pagination?.order === 'latest'
     ? retainedTurns(page.messages, sessionId)
     : []
 
   const steps = turns.at(-1) ?? []
+  const awaitingCoreTurn = page.session_id === sessionId && page.core_history && page.messages.length === 0
+  const coreActivity = page.session_id === sessionId && page.pagination?.order === 'latest' ? page.core_activity : undefined
+
+  if (coreActivity && steps.length) {
+    const recorded = coreActivity.items.flatMap((item): TraceStep[] => {
+      if (item.source !== 'billing_wire_receipt' && item.source !== 'native_progress') {return []}
+      const timestamp = item.captured_at ? Date.parse(item.captured_at) / 1000 : undefined
+
+      const duration = typeof item.duration_ms === 'number' && Number.isFinite(item.duration_ms) && item.duration_ms >= 0
+        ? item.duration_ms / 1000 : undefined
+
+      const supplier = item.source === 'billing_wire_receipt'
+
+      return [{ label: supplier ? `Supplier · ${item.model ?? 'Model'}` : `Tool · ${item.tool_name ?? 'Result'}`,
+        detail: supplier ? 'Physical send claim to final receipt' : 'Recorded native tool duration',
+        row: { timestamp }, duration, category: supplier ? 'Supplier' : 'Tool' }]
+    })
+
+    if (recorded.length) {
+      turns[turns.length - 1] = [steps[0], ...recorded, ...steps.slice(1).filter(step => step.label === 'Final response' || step.label === 'Failed turn')]
+    }
+
+    return { turns, logs: [], coreActivity }
+  }
 
   // Logs identify the session. Only attach them where the retained page and
   // the log both identify a single turn and the log names that exact prompt.
   if (steps.at(-1)?.row.finish_reason !== 'stop' || page.messages.length >= PAGE_SIZE || page.messages.filter(row => row.role === 'user').length !== 1) {
-    return { turns, logs: [] }
+    return { turns, logs: [], awaitingCoreTurn }
   }
 
   const log = await getLogs({ file: 'agent', search: `[${sessionId}]`, lines: 40 }, scope, { passive: true })
@@ -162,7 +190,7 @@ export function InspectorPane() {
   const messageCount = live?.storedSessionId === sessionId ? live?.messages.length : 0
   const visible = useStore($paneVisible('inspector'))
   const ambient = useStore($apiRequestScope)
-  const [selected, setSelected] = useState<{ sessionId: string | null; index: number }>()
+  const [selected, setSelected] = useState<{ key: string; promptId: TraceStep['row']['id'] }>()
   const [result, setResult] = useState<{ key: string; trace?: Trace }>()
   const scope = profileScopeForSessionOwner(knownOwnerForSession(sessionId))
   const connectionId = scope && typeof scope === 'object' ? scope.connectionId : ambient.connectionId
@@ -175,37 +203,57 @@ export function InspectorPane() {
     }
 
     let current = true
-    void readTrace(sessionId, { connectionId, profile }).then(
-      trace => {
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined
+
+    const read = async () => {
+      try {
+        const trace = await readTrace(sessionId, { connectionId, profile })
+
         if (current) {
           setResult({ key, trace })
+
+          if (trace.awaitingCoreTurn || trace.coreActivity?.state === 'accepted' || trace.coreActivity?.state === 'running') {
+            refreshTimer = setTimeout(() => void read(), 1000)
+          }
         }
-      },
-      () => {
+      } catch {
         if (current) {
           setResult({ key })
         }
       }
-    )
+    }
 
-    return () => { current = false }
+    void read()
+
+    return () => {
+      current = false
+      clearTimeout(refreshTimer)
+    }
   }, [connectionId, key, messageCount, profile, running, sessionId, visible])
 
   const current = result?.key === key ? result : undefined
   const trace = current?.trace
   const retained = trace?.turns ?? []
   const liveTurn = running && sessionId && live ? liveSteps(live.messages) : []
-  const retainedPrompt = retained.at(-1)?.[0].row.timestamp
-  const livePrompt = liveTurn[0]?.row.timestamp
-  const samePrompt = retainedPrompt !== undefined && livePrompt !== undefined && retainedPrompt === livePrompt
+  const retainedPrompt = retained.at(-1)?.[0].row
+  const livePrompt = liveTurn[0]?.row
+  const samePrompt = livePrompt?.id != null && livePrompt.id === retainedPrompt?.id
   const turns = liveTurn.length ? [...retained.slice(0, samePrompt ? -1 : retained.length), liveTurn] : retained
   const latest = turns.length - 1
-  const turnIndex = selected && selected.sessionId === sessionId && selected.index <= latest ? selected.index : latest
+
+  const selectedIndex = selected?.key === key && selected.promptId != null
+    ? turns.findIndex(turn => turn[0].row.id === selected.promptId)
+    : -1
+
+  const turnIndex = selectedIndex < 0 ? latest : selectedIndex
   const steps = turns[turnIndex] ?? []
   const last = steps.at(-1)?.row
-  const failed = last?.display_kind === 'failed_turn'
-  const finished = last?.finish_reason === 'stop'
-  const total = failed || finished ? elapsed(steps[0]?.row.timestamp, last?.timestamp) : undefined
+  const coreState = turnIndex === latest && !running ? trace?.coreActivity?.state : undefined
+  const activeTurn = turnIndex === latest && (running || coreState === 'accepted' || coreState === 'running')
+  const failed = last?.display_kind === 'failed_turn' || coreState === 'failed'
+  const finished = last?.finish_reason === 'stop' || coreState === 'completed'
+  const hasTerminalTranscriptRow = last?.display_kind === 'failed_turn' || last?.finish_reason === 'stop'
+  const total = hasTerminalTranscriptRow ? elapsed(steps[0]?.row.timestamp, last?.timestamp) : undefined
   const maxDuration = Math.max(0.001, ...steps.map(step => step.duration ?? 0))
 
   const status = !sessionId ? 'Open a chat to inspect its activity.'
@@ -222,24 +270,24 @@ export function InspectorPane() {
           {turns.length > 1 && (
             <label className="mb-2 grid gap-1 text-xs">
               Turn
-              <select className="w-fit rounded border bg-background" onChange={event => setSelected({ sessionId, index: Number(event.target.value) })}
+              <select className="w-fit rounded border bg-background" onChange={event => setSelected({ key, promptId: turns[Number(event.target.value)]?.[0].row.id })}
                 value={turnIndex}>
                 {turns.map((_, index) => <option key={index} value={index}>Turn {index + 1}{index === latest ? ' (latest)' : ''}</option>)}
               </select>
             </label>
           )}
           <p className="mb-3 text-xs text-muted-foreground">
-            {running && turnIndex === latest ? 'Running' : failed ? 'Failed' : finished ? 'Complete' : 'Completion unrecorded'}
+            {activeTurn ? 'Running' : failed ? 'Failed' : finished ? 'Complete' : coreState === 'uncertain' ? 'Outcome uncertain' : 'Completion unrecorded'}
             {' · '}{total === undefined ? 'Total duration unavailable' : `Observed total ${durationText(total)}`}
           </p>
           {steps.some(step => step.duration !== undefined) && (
             <div aria-label="Observed activity durations in execution order" className="mb-3 min-w-0 overflow-x-auto" role="group">
               <ol className="flex w-max gap-1">
-                {steps.map(({ duration }, index) => (
-                  <li aria-label={`Activity ${index + 1}: ${duration === undefined ? 'duration unavailable' : durationText(duration)}`} className="grid w-7 justify-items-center text-[10px]"
+                {steps.map(({ category, duration }, index) => (
+                  <li aria-label={`Activity ${index + 1}: ${category ? category + ', ' : ''}${duration === undefined ? 'duration unavailable' : durationText(duration)}`} className="grid w-7 justify-items-center text-[10px]"
                     key={index}>
                     <div aria-hidden="true" className="flex h-10 w-full items-end border-b">
-                      {duration !== undefined && <span className="w-full bg-primary" style={{ height: `${duration / maxDuration * 100}%` }} />}
+                      {duration !== undefined && <span className={category === 'Tool' ? 'w-full bg-(--ui-green)' : 'w-full bg-(--ui-blue)'} style={{ height: `${duration / maxDuration * 100}%` }} />}
                     </div>
                     <span aria-hidden="true">{index + 1}</span>
                   </li>

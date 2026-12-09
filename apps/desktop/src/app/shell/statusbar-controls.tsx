@@ -109,7 +109,7 @@ export function StatusbarControls({ className, leftItems = [], items = [], ...pr
         <footer
           className={cn(
             'flex h-5 shrink-0 items-stretch justify-between gap-2 bg-(--ui-sidebar-surface-background) px-1 py-0 text-(--ui-text-tertiary) [-webkit-app-region:no-drag]',
-            asimov && 'h-8 gap-2 border-t border-(--ui-shell-divider) bg-(--ui-bg-chrome) px-2',
+            asimov && 'h-8 gap-2 bg-(--ui-bg-chrome) px-2',
             asimov && window.hermesDesktop?.semantierUi && 'h-7',
             className
           )}

@@ -46,6 +46,12 @@ it('projects server conversation and message IDs without replacement or precisio
   const client = createSemantierWorkspaceClient('https://cloud.example', transport)
   const page = await workspaceDesktopRead(client, '/api/sessions/session_original/messages?order=latest')
   expect(page).toMatchObject({ session_id: 'session_original', total: 2 })
+  transport.mockImplementationOnce(async () => Response.json(history))
+  await expect(workspaceDesktopRead(client, '/api/sessions/session_original/messages?order=latest&limit=1')).resolves.toMatchObject({
+    session_id: 'session_original', total: 2,
+    messages: [{ messageId: '9007199254740993', session_id: 'session_original' }],
+    pagination: { order: 'latest', limit: 1, offset: 0, returned: 1 },
+  })
   await expect(workspaceDesktopRead(client, '/api/config/private')).rejects.toMatchObject({ statusCode: 404 })
 })
 
@@ -53,6 +59,21 @@ it('requires the actual completed SSE terminal and rejects failed or uncertain o
   await expect(requireWorkspaceCompletion(new Response('event: done\r\ndata: {"state":"complete"}\r\n\r\n'))).resolves.toBeUndefined()
   await expect(requireWorkspaceCompletion(new Response('event: done\ndata: {"state":"error"}\n\n'))).rejects.toThrow('failed')
   await expect(requireWorkspaceCompletion(new Response('event: delta\ndata: {"text":"unfinished"}\n\n'))).rejects.toThrow('uncertain')
+})
+
+it.each([
+  'conversation_' + 'a'.repeat(32), 'conversation_uiactivity24112c46681796830551226',
+])('reads activity only for the exact signed Core history turn in %s', async (sessionId) => {
+  const transport = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ sessionId, messages: [{ messageId: 'run:user', linkedAttemptId: 'run', role: 'user' }] }))
+    .mockResolvedValueOnce(Response.json({ conversation_id: sessionId, turn_id: 'run', state: 'uncertain', observations: { items: [{ duration_ms: 172 }] } }))
+
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+  await expect(workspaceDesktopRead(client, `/api/sessions/${sessionId}/messages?order=latest&inspect_activity=1`))
+    .resolves.toMatchObject({ core_history: true, core_activity: { turnId: 'run', items: [{ duration_ms: 172 }] } })
+  expect(transport.mock.calls[1][0]).toBe('https://cloud.example/api/conversation-history/' + sessionId + '/turns/run/inspection')
+  transport.mockResolvedValueOnce(Response.json({ conversation_id: 'foreign', turn_id: 'run', observations: { items: [] } }))
+  await expect(client.coreActivity(sessionId, 'run')).resolves.toBeUndefined()
 })
 
 it.each(['Wingman', 'Custom Wing'])('projects the server-selected Bot label %s and canonical chat', async displayName => {

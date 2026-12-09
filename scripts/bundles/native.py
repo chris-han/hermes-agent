@@ -482,12 +482,12 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
         recorded = {name: fact["entry"] for name in names if (fact := facts.get(name)) and "entry" in fact}
         with measure(log_root, "runtime.tool-digests"):
             record_tools(out, paths.lockfile_path(), current_target(), recorded)
+    from scripts.build.agent import write_payload_import_paths
     from scripts.build.inputs import AgentInputs, RESOURCE_ENV, dependency_site
     from scripts.bundles.native_prepared import publish_prepared
 
     site = dependency_site(venv_dir, python_fact["version"], current_target())
-    (site / "hermes-agent.pth").write_text(
-        Path(os.path.relpath(repo_dir, site)).as_posix() + "\n", encoding="utf-8")
+    write_payload_import_paths(repo_dir, site, embed_runtime=selected is not None)
     from scripts.bundles.payload import relativize_links
     with measure(log_root, "runtime.links"):
         relativize_links(out)

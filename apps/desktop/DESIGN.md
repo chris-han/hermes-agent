@@ -203,11 +203,12 @@ renderer and Electron's first window paint.
 
 ## Stroke & color tokens
 
+The native header, caption and statusbar implement the [canonical borderless global chrome contract](../../../docs/operational/design.md#borderless-global-chrome-ui-fix-10).
+
 | Token | Use |
 | --- | --- |
 | `--ui-stroke-primary…quaternary` | hairlines, in descending strength |
 | `--ui-stroke-tertiary` | the default in-panel divider / list hairline — and every bordered surface in the transcript |
-| `--ui-shell-divider` | Asimov global header/statusbar boundary; default theme border, transparent in Semantier Graphite Blue dark mode. Consume directly; see canonical theme-controlled style ownership. |
 | `--stroke-nous` | the overlay hairline (pairs with `shadow-nous`) |
 | `--ui-text-primary / -secondary / -tertiary` | text hierarchy |
 | `--ui-bg-quaternary` | soft control fill (secondary button) |
@@ -737,7 +738,11 @@ Global navigation keeps title-case 12px medium Sans UI labels and a 3px Action Y
 
 The unified header keeps the native contextual right-pane control and caption controls with project context and functional navigation. Language, theme, HUD and Layout are footer or Settings-owned actions, not header utilities. Theme toggles the resolved light or dark mode directly through the existing preference owner; Appearance continues to expose system mode.
 
-The native window keeps its 45 DIP caption targets. Align the workbench rail tops immediately below the application header and center the left 1 by 12 CSS px pipe in the resized lane gutter. The space between the right lane toggle and the native caption controls stays clear. Reuse the palette adapter for the recessed rail headers and panel bodies, and keep the stage and command dock on their distinct surface roles. The compact 28 CSS px status band centers its existing controls and preserves visible keyboard focus.
+The native window keeps its 45 DIP caption targets. Align the workbench rail tops immediately below the application header and center the left 1 by 12 CSS px pipe in the resized lane gutter. The space between the right lane toggle and the native caption controls stays clear. Reuse the palette adapter for the recessed rail headers and panel bodies, and keep the stage and command dock on their distinct surface roles.
+
+The compact 28 CSS px status band follows the [canonical footer interaction contract](../../../docs/operational/design.md#compact-global-footer-ui-fix-07). Native icon controls use the approved 24 CSS px ring inside their existing hit targets. The native statusbar shares one bounded neutral highlight for Gateway and Approval Mode dropdown triggers and preserves visible keyboard focus.
+
+The startup recovery dialog uses neutral Asimov surface, border and foreground roles for the notice and expanded details. The small error icon carries the destructive color. Recovery actions keep intrinsic width and use the shared button and disclosure interactions.
 
 Asimov value selects, command menus and searchable dropdowns share an opaque, clipped neutral surface, compact rows, a single selection indicator and visible keyboard focus. Menu-role popovers follow the same contract. Desktop retains its Radix and cmdk interaction owners, including the catalog’s grouped results, favorites, effort and commands. Open header dropdowns return blank drag chrome to ordinary dismissal hit testing until closed. The composer reserves the Voice button and engine-chevron width together for Voice, Send and Stop, with an empty noninteractive slot when the engine menu is absent. The dictation fan has no decorative hint chevron. Browser Ctrl+Enter completes only a bare hostname with .com through the existing navigation owner.
 
@@ -749,7 +754,7 @@ Desktop's shared `AsimovSelect` implements the Runtime dropdown sizing contract.
 
 The Runtime interaction-state contract also applies to native Asimov controls. Unfilled icon utilities use one neutral 1 CSS px inset circle with a transparent interior. The standard face is 32px, and established compact controls keep their smaller faces. The status-bar avatar keeps its 24px footprint and existing hit target. When its 1px muted-text ring is visible, a 1px clear gap separates the ring from the clipped 20px fill. Keyboard focus remains independent of the hover edge. Line tabs change foreground on hover and retain their active underline for selection. Menu and inventory rows use the shared neutral row hover. Preserve native caption behavior and functional source highlighting.
 
-The default dark Semantier theme uses Graphite Blue `#282c32` for recessed controls, global chrome and menus, and `#343a42` for neutral hover and selected inventory rows. Content panels remain `#191c1d`, the canvas remains `#1a1b1e`, and the work stage remains black. Global header and footer edges have no bright stroke.
+The default dark Semantier theme uses Graphite Blue `#282c32` for recessed controls, global chrome and menus, and `#343a42` for neutral hover and selected inventory rows. Content panels remain `#191c1d`, the canvas remains `#1a1b1e`, and the work stage remains black.
 
 The density refinement keeps Project filtering in the global header. The footer folder menu belongs to the focused session and retains change-directory, copy and permitted reveal actions. An exact local project-root match needs only the folder icon. A different working directory, a different worktree or All sessions uses an explicit CWD label and exposes the full path in the tooltip. The footer device and backend controls retain their existing scope.
 

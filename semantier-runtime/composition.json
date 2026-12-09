@@ -6496,7 +6496,7 @@
     },
     {
       "path": "src/services/tender_native_dev_session.py",
-      "sha256": "91466bbe5b588285a4976dba99b326860177baccdb980bdc8d6cbf0f8f1cd0d6"
+      "sha256": "34debedfe9f9975f0e74f66957712948f5158f07de550db4b662f298ff2617bd"
     },
     {
       "path": "src/services/tender_observed_facts_projection_service.py",

@@ -4100,13 +4100,8 @@ html[data-hud-window] [data-slot='popover-content'] {
   --ui-info: #6fb5e0;
 }
 
-:root[data-hermes-design='asimov'] {
-  --ui-shell-divider: var(--dt-border);
-}
-
 :root.dark[data-hermes-theme='semantier'][data-hermes-design='asimov'] {
   --ui-bg-chrome: var(--dt-muted);
-  --ui-shell-divider: transparent;
 }
 
 /* Role-based radii replace the scalar only for the native Asimov theme.
@@ -4448,6 +4443,20 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 :root[data-hermes-design='asimov'] [data-variant='utility'][data-size='icon-titlebar'] {
   --asimov-icon-edge-size: var(--titlebar-control-size);
+}
+
+:root[data-hermes-design='asimov'] [data-slot='statusbar'] :is([data-variant='utility'], [data-icon-face]) {
+  --asimov-icon-edge-size: 24px;
+}
+
+:root[data-hermes-design='asimov'] [data-slot='statusbar'] button[aria-haspopup='menu']:not([data-icon-face]) {
+  padding-block: 2px;
+  background-clip: content-box;
+}
+
+:root[data-hermes-design='asimov'] [data-slot='statusbar'] button[aria-haspopup='menu']:not([data-icon-face], :disabled, [aria-disabled='true']):is(:hover, :active, [data-state='open']) {
+  background-color: var(--ui-control-hover-background);
+  color: var(--ui-text-primary);
 }
 
 :root[data-hermes-design='asimov'] :is([data-variant='utility'], [data-icon-face])::after {

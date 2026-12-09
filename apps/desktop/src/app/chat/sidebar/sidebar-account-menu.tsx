@@ -135,7 +135,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
           <DropdownMenuTrigger asChild>
             <Button
               aria-label={user ? `${zh ? '用户账户' : 'User account'}: ${name}` : zh ? '账号菜单' : 'Account menu'}
-              className={!hasAvatar ? 'group rounded-full bg-transparent' : 'rounded-full bg-transparent'}
+              className={!hasAvatar ? 'group size-7 rounded-full bg-transparent' : 'size-7 rounded-full bg-transparent'}
               data-icon-face={hasAvatar ? 'avatar' : 'compact'}
               ref={accountTrigger}
               size="icon-sm"

@@ -471,7 +471,7 @@ export function getSessionMessages(
   id: string,
   profile?: ProfileScope,
   page: { limit?: number; offset?: number; order?: 'latest' | 'oldest'; includeCompacted?: boolean } = {},
-  options: { passive?: boolean } = {}
+  options: { passive?: boolean; inspectActivity?: boolean } = {}
 ): Promise<SessionMessagesResponse> {
   const query = new URLSearchParams()
 
@@ -497,6 +497,8 @@ export function getSessionMessages(
   if (page.includeCompacted !== undefined) {
     query.set('include_compacted', String(page.includeCompacted))
   }
+
+  if (options.inspectActivity) {query.set('inspect_activity', '1')}
 
   const suffix = query.size ? `?${query.toString()}` : ''
 

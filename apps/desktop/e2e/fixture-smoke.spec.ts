@@ -1,9 +1,89 @@
 import fs from 'node:fs'
 
-import { expect, test } from '@playwright/test'
+import { expect, type Page, test } from '@playwright/test'
 
 import { DesktopFixtureSession } from './fixture-session'
 import { buildAppEnv, createSandbox, setupNoProvider } from './fixtures'
+
+async function expectReadyDefaultProfile(page: Page) {
+  await expect(page.getByRole('button', { name: /Sign in to Semantier Model Provider|登录 Semantier 模型服务/ })).toBeVisible({
+    timeout: process.platform === 'win32' ? 180_000 : 90_000
+  })
+
+  const active = await page.evaluate(() => {
+    const desktop = (window as Window & {
+      hermesDesktop: { profile: { get: () => Promise<{ profile: string }> } }
+    }).hermesDesktop
+
+    return desktop.profile.get()
+  })
+
+  expect(active.profile).toBe('default')
+}
+
+async function readShellGeometry(page: Page) {
+  return page.evaluate(() => {
+    const rect = (element: Element) => element.getBoundingClientRect().toJSON()
+    const header = document.querySelector('[data-asimov-global-header]')!
+    const divider = header.querySelector('[data-titlebar-lane-divider]')!
+    const status = document.querySelector('[data-slot="statusbar"]')!
+
+    const groups = [...document.querySelectorAll('[data-tree-group]:not([data-pane-host])')]
+      .filter(element => !element.parentElement?.closest('[data-tree-group]'))
+      .map(element => ({ id: element.getAttribute('data-tree-group'), ...rect(element) }))
+      .filter(group => group.width > 40 && group.height > 40)
+      .sort((left, right) => left.x - right.x)
+
+    return { header: rect(header), divider: rect(divider), status: rect(status), groups }
+  })
+}
+
+async function expectBorderlessChrome(page: Page) {
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme })
+    const root = page.locator('html')
+
+    if (colorScheme === 'dark') {
+      await expect(root).toHaveClass(/\bdark\b/)
+    } else {
+      await expect(root).not.toHaveClass(/\bdark\b/)
+    }
+
+    const edges = await page.evaluate(() =>
+      [
+        [document.querySelector('[data-asimov-global-header]')!, 'borderBottomWidth'],
+        [document.querySelector('[data-slot="statusbar"]')!, 'borderTopWidth'],
+      ].map(([element, edge]) => {
+        const node = element as Element
+        const style = getComputedStyle(node)
+
+        return {
+          border: style[edge as 'borderBottomWidth' | 'borderTopWidth'],
+          shadow: style.boxShadow,
+          before: getComputedStyle(node, '::before').content,
+          after: getComputedStyle(node, '::after').content,
+        }
+      })
+    )
+
+    expect(edges).toEqual(Array(2).fill({ border: '0px', shadow: 'none', before: 'none', after: 'none' }))
+  }
+
+  await page.emulateMedia({ colorScheme: null })
+}
+
+function expectShellGeometry(geometry: Awaited<ReturnType<typeof readShellGeometry>>) {
+  expect(geometry.groups).toHaveLength(3)
+  const [left, center, right] = geometry.groups
+
+  expect(Math.abs(center.top - geometry.header.bottom)).toBeLessThanOrEqual(1)
+  expect(Math.abs(left.top - center.top)).toBeLessThanOrEqual(2)
+  expect(Math.abs(right.top - center.top)).toBeLessThanOrEqual(2)
+  expect(geometry.divider.width).toBeCloseTo(1, 1)
+  expect(geometry.divider.height).toBeCloseTo(12, 1)
+  expect(Math.abs(geometry.divider.x + geometry.divider.width / 2 - (left.right + center.left) / 2)).toBeLessThanOrEqual(2)
+  expect(geometry.status.height).toBeCloseTo(28, 1)
+}
 
 // eslint-disable-next-line no-empty-pattern -- Electron supplies its own page; only Playwright TestInfo is used.
 test('source Electron fixture boots canonical default and produces useful failure diagnostics', async ({}, info) => {
@@ -22,13 +102,240 @@ test('source Electron fixture boots canonical default and produces useful failur
   const fixture = new DesktopFixtureSession(sandbox, env, info)
 
   try {
-    const { page } = await fixture.launch()
+    const { page, app } = await fixture.launch()
     await fixture.stage('desktop.ready', async () => {
-      await expect(page.getByRole('button', { name: 'default', exact: true })).toHaveAttribute('aria-pressed', 'true', {
-        timeout: process.platform === 'win32' ? 180_000 : 90_000
-      })
-      await expect(fixture.button('Sign in to Semantier Model Provider').or(fixture.button('登录 Semantier 模型服务'))).toBeVisible({ timeout: 30_000 })
+      await expectReadyDefaultProfile(page)
     })
+    await fixture.stage('desktop.shell-geometry', async () => {
+      if (process.platform === 'win32') {
+        const width = await app.evaluate(({ BrowserWindow }) => {
+          const win = BrowserWindow.getAllWindows()[0]
+
+          win.setContentSize(1440, 900)
+
+          return win.getContentBounds().width
+        })
+
+        await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeCloseTo(width, 0)
+      } else {
+        await page.setViewportSize({ width: 1440, height: 900 })
+      }
+
+      const geometry = await readShellGeometry(page)
+
+      await info.attach('shell-geometry', { body: JSON.stringify(geometry), contentType: 'application/json' })
+      await info.attach('native-shell', { body: await page.screenshot(), contentType: 'image/png' })
+      expectShellGeometry(geometry)
+      await expectBorderlessChrome(page)
+      const footer = page.locator('[data-slot="statusbar"]')
+      const account = footer.locator('[data-sidebar-account] button')
+
+      const glyphs = await footer.evaluate(element => {
+        const center = (node: Element) => {
+          const { top, height } = node.getBoundingClientRect()
+
+          return top + height / 2
+        }
+
+        const avatar = element.querySelector('[data-sidebar-account] button svg')!
+
+        const theme = [...element.querySelectorAll('button svg')].find(svg =>
+          !svg.closest('[data-sidebar-account]')
+        )!
+
+        const paintedCenter = (svg: SVGSVGElement) => {
+          const box = svg.getBBox()
+
+          return new DOMPoint(box.x + box.width / 2, box.y + box.height / 2)
+            .matrixTransform(svg.getScreenCTM()!).y
+        }
+
+        return {
+          footer: center(element),
+          avatar: center(avatar),
+          theme: center(theme),
+          avatarGlyph: paintedCenter(avatar as SVGSVGElement),
+          themeGlyph: paintedCenter(theme as SVGSVGElement),
+        }
+      })
+
+      await expect(account).toBeVisible()
+      await info.attach('footer-icon-alignment', { body: JSON.stringify(glyphs), contentType: 'application/json' })
+      await info.attach('native-footer', { body: await footer.screenshot(), contentType: 'image/png' })
+      expect(Math.abs(glyphs.avatar - glyphs.theme)).toBeLessThanOrEqual(0.5)
+    })
+    await fixture.stage('desktop.lane-keyboard', async () => {
+      const header = page.locator('[data-asimov-global-header]')
+      const left = header.getByRole('button').filter({ has: page.locator('[data-asimov-lane-indicator="left"]') })
+      const right = header.getByRole('button').filter({ has: page.locator('[data-asimov-lane-indicator="right"]') })
+
+      for (const [target, other] of [[left, right], [right, left]]) {
+        await expect(target).toHaveAttribute('aria-pressed', 'true')
+        await target.focus()
+        await expect(target).toBeFocused()
+        await target.press('Enter')
+        await expect(target).toHaveAttribute('aria-pressed', 'false')
+        await expect(other).toHaveAttribute('aria-pressed', 'true')
+        await target.press('Enter')
+        await expect(target).toHaveAttribute('aria-pressed', 'true')
+      }
+    })
+
+    await fixture.stage('desktop.keyboard-menu-and-draft', async () => {
+      const header = page.locator('[data-asimov-global-header]')
+      const nav = header.getByRole('navigation')
+      const chat = nav.getByRole('button', { name: /^(Chat|对话|對話)$/ })
+      const work = nav.getByRole('button', { name: /^(Work|工作)$/ })
+
+      await chat.focus()
+      await page.keyboard.press('Tab')
+      await expect(work).toBeFocused()
+      await page.keyboard.press('Enter')
+
+      const firstItem = page.getByRole('menu').getByRole('menuitem').first()
+
+      await expect(firstItem).toBeFocused()
+      await page.keyboard.press('ArrowDown')
+      await expect(page.getByRole('menu').getByRole('menuitem').nth(1)).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect(work).toBeFocused()
+      await expect(page.getByRole('menu')).toHaveCount(0)
+
+      const draft = 'Unsent keyboard acceptance draft'
+      const composer = page.getByRole('textbox', { name: /^(Message|消息|訊息)$/ })
+      const left = header.getByRole('button').filter({ has: page.locator('[data-asimov-lane-indicator="left"]') })
+
+      await composer.fill(draft)
+      await expect(composer).toHaveText(draft)
+      await left.press('Enter')
+      await expect(left).toHaveAttribute('aria-pressed', 'false')
+      await left.press('Enter')
+      await expect(left).toHaveAttribute('aria-pressed', 'true')
+      await expect(composer).toHaveText(draft)
+
+      await work.press('Enter')
+      await page.getByRole('menuitem', { name: /Cron|Scheduled jobs|定时任务|定時任務/i }).press('Enter')
+      await expect(page).toHaveURL(/\/cron(?:[?#]|$)/)
+      await expect(work).toHaveAttribute('aria-current', 'page')
+
+      const capabilities = nav.getByRole('button', { name: /^(Capabilities|能力)$/ })
+
+      await capabilities.press('Enter')
+      await page.getByRole('menuitem', { name: /^(Skills|技能)$/ }).press('Enter')
+      await expect(page).toHaveURL(/\/capabilities\?tab=skills(?:[&#]|$)/)
+      await expect(capabilities).toHaveAttribute('aria-current', 'page')
+
+      await chat.press('Enter')
+      await expect(chat).toHaveAttribute('aria-current', 'page')
+      await expect(composer).toHaveText(draft)
+      await composer.fill('')
+    })
+
+    if (process.platform === 'win32') {
+      await fixture.stage('desktop.native-resize', async () => {
+        const restored = await app.evaluate(({ BrowserWindow }) => {
+          const win = BrowserWindow.getAllWindows()[0]
+
+          win.setContentSize(1160, 760)
+
+          return win.getContentBounds().width
+        })
+
+        await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(restored)
+        const resized = await readShellGeometry(page)
+
+        expectShellGeometry(resized)
+
+        const sash = await page.locator('[data-sash-overlap="trailing"]').evaluateAll((elements, seam) =>
+          elements.map(element => element.getBoundingClientRect())
+            .filter(rect => rect.height > rect.width)
+            .sort((first, second) => Math.abs(first.x - seam) - Math.abs(second.x - seam))
+            .map(rect => ({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }))[0],
+          resized.groups[1].left
+        )
+
+        expect(sash).toBeDefined()
+        await page.mouse.move(sash.x, sash.y)
+        await page.mouse.down()
+        await page.mouse.move(sash.x + 36, sash.y, { steps: 4 })
+        await page.mouse.up()
+        await expect.poll(async () => (await readShellGeometry(page)).groups[0].width)
+          .toBeGreaterThan(resized.groups[0].width + 16)
+        expectShellGeometry(await readShellGeometry(page))
+
+        await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].maximize())
+        await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized())).toBe(true)
+        await expect.poll(() => page.evaluate(() => window.innerWidth)).not.toBe(restored)
+        expectShellGeometry(await readShellGeometry(page))
+
+        await expectBorderlessChrome(page)
+        await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].unmaximize())
+        await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(restored)
+        expectShellGeometry(await readShellGeometry(page))
+
+        const deviceScale = await page.evaluate(() => window.devicePixelRatio)
+
+        await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1.25))
+        await expect.poll(() => page.evaluate(() => window.devicePixelRatio)).toBeCloseTo(deviceScale * 1.25, 2)
+        expectShellGeometry(await readShellGeometry(page))
+        await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1))
+        await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(restored)
+      })
+    }
+
+    if (process.platform === 'win32') {
+      await fixture.stage('desktop.native-monitor-scale', async () => {
+        const layout = await app.evaluate(({ BrowserWindow, screen }) => {
+          const win = BrowserWindow.getAllWindows()[0]
+          const bounds = win.getBounds()
+          const source = screen.getDisplayMatching(bounds)
+          const displays = screen.getAllDisplays()
+
+          const target = displays.find(display => display.scaleFactor !== source.scaleFactor)
+            ?? displays.find(display => display.id !== source.id)
+
+          return { bounds, source, target }
+        })
+
+        await info.attach('native-monitor-scale', { body: JSON.stringify(layout), contentType: 'application/json' })
+        const target = layout.target
+
+        if (!target) {return}
+
+        try {
+          await app.evaluate(({ BrowserWindow }, area) => {
+            BrowserWindow.getAllWindows()[0].setBounds({
+              x: area.x + 10,
+              y: area.y + 10,
+              width: Math.min(1100, area.width - 20),
+              height: Math.min(760, area.height - 20),
+            })
+          }, target.workArea)
+          await expect.poll(() => app.evaluate(({ BrowserWindow, screen }) =>
+            screen.getDisplayMatching(BrowserWindow.getAllWindows()[0].getBounds()).id
+          )).toBe(target.id)
+          await expect.poll(() => page.evaluate(() => window.devicePixelRatio)).toBeCloseTo(target.scaleFactor, 2)
+          const shell = await readShellGeometry(page)
+
+          expect(shell.groups.length).toBeGreaterThan(0)
+
+          for (const lane of shell.groups) {
+            expect(Math.abs(lane.top - shell.header.bottom)).toBeLessThanOrEqual(2)
+          }
+
+          expect(shell.status.height).toBeCloseTo(28, 1)
+          await expectBorderlessChrome(page)
+        } finally {
+          await app.evaluate(({ BrowserWindow }, bounds) => {
+            BrowserWindow.getAllWindows()[0].setBounds(bounds)
+          }, layout.bounds)
+        }
+
+        await expect.poll(() => page.evaluate(() => window.devicePixelRatio)).toBeCloseTo(layout.source.scaleFactor, 2)
+        expectShellGeometry(await readShellGeometry(page))
+      })
+    }
+
     // A deliberate caught failure qualifies the diagnostic path on actual Electron DOM.
     await expect(
       fixture.stage('diagnostic.counterexample', async () => {
@@ -49,6 +356,6 @@ test('existing no-provider fixture also uses the source-renderer lane without a 
   const fixture = await setupNoProvider()
 
   try {
-    await expect(fixture.page.getByRole('button', { name: 'default', exact: true })).toHaveAttribute('aria-pressed', 'true', { timeout: 90_000 })
+    await expectReadyDefaultProfile(fixture.page)
   } finally { await fixture.cleanup() }
 })
