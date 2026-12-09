@@ -114,6 +114,7 @@ function recordedTime(timestamp?: number): string {
 interface Trace {
   turns: TraceStep[][]
   logs: string[]
+  awaitingCoreTurn?: boolean
   coreActivity?: SessionMessagesResponse['core_activity']
 }
 
@@ -126,6 +127,7 @@ async function readTrace(sessionId: string, scope: ProfileScope): Promise<Trace>
     : []
 
   const steps = turns.at(-1) ?? []
+  const awaitingCoreTurn = page.session_id === sessionId && page.core_history && page.messages.length === 0
   const coreActivity = page.session_id === sessionId && page.pagination?.order === 'latest' ? page.core_activity : undefined
 
   if (coreActivity && steps.length) {
@@ -153,7 +155,7 @@ async function readTrace(sessionId: string, scope: ProfileScope): Promise<Trace>
   // Logs identify the session. Only attach them where the retained page and
   // the log both identify a single turn and the log names that exact prompt.
   if (steps.at(-1)?.row.finish_reason !== 'stop' || page.messages.length >= PAGE_SIZE || page.messages.filter(row => row.role === 'user').length !== 1) {
-    return { turns, logs: [] }
+    return { turns, logs: [], awaitingCoreTurn }
   }
 
   const log = await getLogs({ file: 'agent', search: `[${sessionId}]`, lines: 40 }, scope, { passive: true })
@@ -210,7 +212,7 @@ export function InspectorPane() {
         if (current) {
           setResult({ key, trace })
 
-          if (trace.coreActivity?.state === 'accepted' || trace.coreActivity?.state === 'running') {
+          if (trace.awaitingCoreTurn || trace.coreActivity?.state === 'accepted' || trace.coreActivity?.state === 'running') {
             refreshTimer = setTimeout(() => void read(), 1000)
           }
         }

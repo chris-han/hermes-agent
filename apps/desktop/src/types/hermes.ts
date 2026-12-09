@@ -753,6 +753,7 @@ export interface SessionMessage {
 }
 
 export interface SessionMessagesResponse {
+  core_history?: boolean
   core_activity?: {
     turnId: string
     state: string

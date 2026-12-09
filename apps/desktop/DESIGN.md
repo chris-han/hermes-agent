@@ -738,7 +738,9 @@ Global navigation keeps title-case 12px medium Sans UI labels and a 3px Action Y
 
 The unified header keeps the native contextual right-pane control and caption controls with project context and functional navigation. Language, theme, HUD and Layout are footer or Settings-owned actions, not header utilities. Theme toggles the resolved light or dark mode directly through the existing preference owner; Appearance continues to expose system mode.
 
-The native window keeps its 45 DIP caption targets. Align the workbench rail tops immediately below the application header and center the left 1 by 12 CSS px pipe in the resized lane gutter. The space between the right lane toggle and the native caption controls stays clear. Reuse the palette adapter for the recessed rail headers and panel bodies, and keep the stage and command dock on their distinct surface roles. The compact 28 CSS px status band centers its existing controls and preserves visible keyboard focus.
+The native window keeps its 45 DIP caption targets. Align the workbench rail tops immediately below the application header and center the left 1 by 12 CSS px pipe in the resized lane gutter. The space between the right lane toggle and the native caption controls stays clear. Reuse the palette adapter for the recessed rail headers and panel bodies, and keep the stage and command dock on their distinct surface roles.
+
+The compact 28 CSS px status band follows the [canonical footer interaction contract](../../../docs/operational/design.md#compact-global-footer-ui-fix-07). Native icon controls use the approved 24 CSS px ring inside their existing hit targets. The native statusbar shares one bounded neutral highlight for Gateway and Approval Mode dropdown triggers and preserves visible keyboard focus.
 
 The startup recovery dialog uses neutral Asimov surface, border and foreground roles for the notice and expanded details. The small error icon carries the destructive color. Recovery actions keep intrinsic width and use the shared button and disclosure interactions.
 

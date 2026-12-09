@@ -97,21 +97,31 @@ it('uses authoritative retained supplier and tool timing each time Inspector ope
   expect(fixture.getSessionMessages).toHaveBeenCalledTimes(2)
 })
 
-it('refreshes signed Core activity while the focused turn is running', async () => {
+it('follows an empty signed Core conversation through live activity and completion', async () => {
   fixture.running = false
 
   const snapshot = (state: string, items: unknown[]) => ({
     session_id: fixture.sessionId, pagination: { order: 'latest' },
+    core_history: true,
     messages: [{ role: 'user', session_id: fixture.sessionId, content: 'Core Chat', id: 100 }],
     core_activity: { turnId: 'turn', state, items },
   })
 
-  fixture.getSessionMessages.mockClear()
-    .mockResolvedValueOnce(snapshot('running', []))
-    .mockResolvedValueOnce(snapshot('completed', [{ kind: 'model_call',
-      source: 'billing_wire_receipt', duration_ms: 1500, model: 'DeepSeek' }]))
+  const measured = [
+    { kind: 'model_call', source: 'billing_wire_receipt', duration_ms: 1751.736, model: 'DeepSeek' },
+    { kind: 'tool_result', source: 'native_progress', duration_ms: 329, tool_name: 'terminal' },
+    { kind: 'model_call', source: 'billing_wire_receipt', duration_ms: 588.869, model: 'DeepSeek' },
+  ]
+
+  fixture.getSessionMessages.mockReset()
+    .mockResolvedValueOnce({ session_id: fixture.sessionId, pagination: { order: 'latest' }, core_history: true, messages: [] })
+    .mockResolvedValueOnce(snapshot('running', measured.slice(0, 2)))
+    .mockResolvedValue(snapshot('completed', measured))
   render(<InspectorPane />)
-  await screen.findByText(/Running.*Total duration unavailable/)
-  await screen.findByLabelText('Activity 2: Supplier, 1.500 s', {}, { timeout: 2500 })
-  expect(fixture.getSessionMessages).toHaveBeenCalledTimes(2)
+  await screen.findByText('No turn is available in the retained history.')
+  await screen.findByText(/Running.*Total duration unavailable/, {}, { timeout: 2500 })
+  expect(screen.getByLabelText('Activity 3: Tool, 0.329 s')).toBeDefined()
+  await screen.findByText(/^Complete · Total duration unavailable/, {}, { timeout: 2500 })
+  expect(screen.getByLabelText('Activity 4: Supplier, 0.589 s')).toBeDefined()
+  expect(fixture.getSessionMessages).toHaveBeenCalledTimes(3)
 })

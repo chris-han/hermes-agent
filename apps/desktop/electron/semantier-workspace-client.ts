@@ -1026,14 +1026,16 @@ export async function workspaceDesktopRead(
         const page = messages.slice(-limit)
         const prompt = page.findLast(row => row.role === 'user')
         const turnId = prompt?.linkedAttemptId
+        const coreHistory = url.searchParams.get('inspect_activity') === '1' && /^conversation_[A-Za-z0-9_-]{1,87}$/.test(sessionId)
 
-        const coreActivity = url.searchParams.get('inspect_activity') === '1' && turnId && prompt?.messageId === turnId + ':user'
+        const coreActivity = coreHistory && turnId && prompt?.messageId === turnId + ':user'
           ? await client.coreActivity(sessionId, turnId).catch(() => undefined)
           : undefined
 
         return {
           session_id: history.sessionId, messages: page, total: messages.length,
           pagination: { order: 'latest', limit, offset, returned: page.length },
+          ...(coreHistory ? { core_history: true } : {}),
           ...(coreActivity ? { core_activity: coreActivity } : {}),
         }
       }

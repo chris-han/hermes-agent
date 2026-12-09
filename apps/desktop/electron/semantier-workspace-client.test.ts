@@ -70,7 +70,7 @@ it.each([
 
   const client = createSemantierWorkspaceClient('https://cloud.example', transport)
   await expect(workspaceDesktopRead(client, `/api/sessions/${sessionId}/messages?order=latest&inspect_activity=1`))
-    .resolves.toMatchObject({ core_activity: { turnId: 'run', items: [{ duration_ms: 172 }] } })
+    .resolves.toMatchObject({ core_history: true, core_activity: { turnId: 'run', items: [{ duration_ms: 172 }] } })
   expect(transport.mock.calls[1][0]).toBe('https://cloud.example/api/conversation-history/' + sessionId + '/turns/run/inspection')
   transport.mockResolvedValueOnce(Response.json({ conversation_id: 'foreign', turn_id: 'run', observations: { items: [] } }))
   await expect(client.coreActivity(sessionId, 'run')).resolves.toBeUndefined()
