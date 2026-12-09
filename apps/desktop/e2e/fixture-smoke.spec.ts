@@ -247,6 +247,59 @@ test('source Electron fixture boots canonical default and produces useful failur
       })
     }
 
+    if (process.platform === 'win32') {
+      await fixture.stage('desktop.native-monitor-scale', async () => {
+        const layout = await app.evaluate(({ BrowserWindow, screen }) => {
+          const win = BrowserWindow.getAllWindows()[0]
+          const bounds = win.getBounds()
+          const source = screen.getDisplayMatching(bounds)
+          const displays = screen.getAllDisplays()
+
+          const target = displays.find(display => display.scaleFactor !== source.scaleFactor)
+            ?? displays.find(display => display.id !== source.id)
+
+          return { bounds, source, target }
+        })
+
+        await info.attach('native-monitor-scale', { body: JSON.stringify(layout), contentType: 'application/json' })
+        const target = layout.target
+
+        if (!target) {return}
+
+        try {
+          await app.evaluate(({ BrowserWindow }, area) => {
+            BrowserWindow.getAllWindows()[0].setBounds({
+              x: area.x + 10,
+              y: area.y + 10,
+              width: Math.min(1100, area.width - 20),
+              height: Math.min(760, area.height - 20),
+            })
+          }, target.workArea)
+          await expect.poll(() => app.evaluate(({ BrowserWindow, screen }) =>
+            screen.getDisplayMatching(BrowserWindow.getAllWindows()[0].getBounds()).id
+          )).toBe(target.id)
+          await expect.poll(() => page.evaluate(() => window.devicePixelRatio)).toBeCloseTo(target.scaleFactor, 2)
+          const shell = await readShellGeometry(page)
+
+          expect(shell.groups.length).toBeGreaterThan(0)
+
+          for (const lane of shell.groups) {
+            expect(Math.abs(lane.top - shell.header.bottom)).toBeLessThanOrEqual(2)
+          }
+
+          expect(shell.status.height).toBeCloseTo(28, 1)
+          await expectBorderlessChrome(page)
+        } finally {
+          await app.evaluate(({ BrowserWindow }, bounds) => {
+            BrowserWindow.getAllWindows()[0].setBounds(bounds)
+          }, layout.bounds)
+        }
+
+        await expect.poll(() => page.evaluate(() => window.devicePixelRatio)).toBeCloseTo(layout.source.scaleFactor, 2)
+        expectShellGeometry(await readShellGeometry(page))
+      })
+    }
+
     // A deliberate caught failure qualifies the diagnostic path on actual Electron DOM.
     await expect(
       fixture.stage('diagnostic.counterexample', async () => {
