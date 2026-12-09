@@ -46,6 +46,12 @@ def _bind_development_core():
     if observed != expected:
         raise RuntimeError("NATIVE_DEV_CORE_COMMIT_MISMATCH")
     sys.path.insert(0, str(source))
+    # Desktop may have initialized the shared plugin namespace before loading
+    # this pinned development core. Refresh its search path for core adapters.
+    import plugins
+    from pkgutil import extend_path
+
+    plugins.__path__ = extend_path(plugins.__path__, plugins.__name__)
     for name in ("contracts", "services"):
         spec = importlib.util.find_spec(name)
         if spec is None or not spec.origin or not Path(spec.origin).resolve().is_relative_to(source):
