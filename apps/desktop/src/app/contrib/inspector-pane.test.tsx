@@ -8,6 +8,7 @@ const fixture = vi.hoisted(() => ({
   sessionId: 'session',
   livePromptId: 30,
   timedParts: false,
+  running: true,
   getSessionMessages: vi.fn(),
 }))
 
@@ -22,7 +23,7 @@ vi.mock('@/store/session-states', () => ({
   knownOwnerForSession: () => undefined,
   $focusedSessionState: () => ({
     storedSessionId: fixture.sessionId,
-    turnLive: true,
+    turnLive: fixture.running,
     messages: [
       { role: 'user', rowId: fixture.livePromptId, timestamp: 100, parts: [{ type: 'text', text: 'Live prompt' }] },
       ...(fixture.timedParts ? [{
@@ -39,6 +40,7 @@ vi.mock('@/store/session-states', () => ({
 afterEach(() => {
   cleanup()
   fixture.timedParts = false
+  fixture.running = true
 })
 
 it('deduplicates by durable prompt and clears the selected turn across connections', async () => {
@@ -73,4 +75,24 @@ it('shows separately labeled tool and model observations with a shared duration 
   expect(model.querySelector('[style]')?.getAttribute('style')).toContain('50%')
   expect(screen.getByLabelText('Activity 1: duration unavailable').querySelector('[style]')).toBeNull()
   expect(screen.queryByText('Private reasoning')).toBeNull()
+})
+
+it('uses authoritative retained supplier and tool timing each time Inspector opens', async () => {
+  fixture.running = false
+  fixture.getSessionMessages.mockClear().mockResolvedValue({
+    session_id: fixture.sessionId, pagination: { order: 'latest' },
+    messages: [{ role: 'user', session_id: fixture.sessionId, content: 'Retained', id: 100 }],
+    core_activity: { turnId: 'turn', state: 'uncertain', items: [
+      { kind: 'model_call', source: 'billing_wire_receipt', duration_ms: 1535.124, model: 'DeepSeek' },
+      { kind: 'tool_result', source: 'native_progress', duration_ms: 172, tool_name: 'terminal' },
+    ] },
+  })
+  const first = render(<InspectorPane />)
+  await screen.findByLabelText('Activity 2: Supplier, 1.535 s')
+  expect(screen.getByLabelText('Activity 3: Tool, 0.172 s')).toBeDefined()
+  expect(screen.getByText(/Outcome uncertain.*Total duration unavailable/)).toBeDefined()
+  first.unmount()
+  render(<InspectorPane />)
+  await screen.findByLabelText('Activity 2: Supplier, 1.535 s')
+  expect(fixture.getSessionMessages).toHaveBeenCalledTimes(2)
 })

@@ -61,6 +61,21 @@ it('requires the actual completed SSE terminal and rejects failed or uncertain o
   await expect(requireWorkspaceCompletion(new Response('event: delta\ndata: {"text":"unfinished"}\n\n'))).rejects.toThrow('uncertain')
 })
 
+it('reads activity only for the exact signed Core history turn', async () => {
+  const sessionId = 'conversation_' + 'a'.repeat(32)
+
+  const transport = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ sessionId, messages: [{ messageId: 'run:user', linkedAttemptId: 'run', role: 'user' }] }))
+    .mockResolvedValueOnce(Response.json({ conversation_id: sessionId, turn_id: 'run', state: 'uncertain', observations: { items: [{ duration_ms: 172 }] } }))
+
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+  await expect(workspaceDesktopRead(client, `/api/sessions/${sessionId}/messages?order=latest&inspect_activity=1`))
+    .resolves.toMatchObject({ core_activity: { turnId: 'run', items: [{ duration_ms: 172 }] } })
+  expect(transport.mock.calls[1][0]).toBe('https://cloud.example/api/conversation-history/' + sessionId + '/turns/run/inspection')
+  transport.mockResolvedValueOnce(Response.json({ conversation_id: 'foreign', turn_id: 'run', observations: { items: [] } }))
+  await expect(client.coreActivity(sessionId, 'run')).resolves.toBeUndefined()
+})
+
 it.each(['Wingman', 'Custom Wing'])('projects the server-selected Bot label %s and canonical chat', async displayName => {
   const profile = { name: 'winman-server', path: 'profile-server', display_name: displayName, ui_meta: { 'hermes-bots': { title: displayName } },
     canonical_session: { id: 'canonical-server', resolved_id: 'canonical-server' } }

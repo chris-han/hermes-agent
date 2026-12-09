@@ -753,6 +753,11 @@ export interface SessionMessage {
 }
 
 export interface SessionMessagesResponse {
+  core_activity?: {
+    turnId: string
+    state: string
+    items: Array<{ kind: string; source: string; captured_at?: string; duration_ms?: number; tool_name?: string; model?: string }>
+  }
   /** Profile the page was read from (the serving process's own when the
    *  request named none). Absent on backends that predate the field. */
   profile?: string

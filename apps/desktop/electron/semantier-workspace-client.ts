@@ -200,6 +200,7 @@ export interface ManagedDeviceRow {
 export interface WorkspaceMessage {
   messageId: string
   role: string
+  linkedAttemptId?: string
   text?: string
   content?: unknown
   metadata?: Record<string, unknown>
@@ -842,6 +843,17 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
       return result
     },
+    async coreActivity(sessionKey: string, turnId: string): Promise<unknown> {
+      if (!/^conversation_[a-f0-9]{32}$/.test(sessionKey) || !/^[A-Za-z0-9_-]{1,100}$/.test(turnId)) {return}
+
+      const value = await (await request(
+        '/api/conversation-history/' + sessionKey + '/turns/' + turnId + '/inspection'
+      )).json()
+
+      if (value.conversation_id !== sessionKey || value.turn_id !== turnId) {return}
+
+      return { turnId, state: value.state, items: value.observations?.items ?? [] }
+    },
     async send(sessionKey: string, message: string, requestIdentity: string, signal?: AbortSignal) {
       if (!requestIdentity.trim()) { throw new Error('A message request identity is required.') }
 
@@ -1012,10 +1024,17 @@ export async function workspaceDesktopRead(
       // order while taking the requested tail within the returned window.
       if (url.searchParams.get('order') === 'latest' && offset === 0 && Number.isInteger(limit) && limit > 0) {
         const page = messages.slice(-limit)
+        const prompt = page.findLast(row => row.role === 'user')
+        const turnId = prompt?.linkedAttemptId
+
+        const coreActivity = url.searchParams.get('inspect_activity') === '1' && turnId && prompt?.messageId === turnId + ':user'
+          ? await client.coreActivity(sessionId, turnId).catch(() => undefined)
+          : undefined
 
         return {
           session_id: history.sessionId, messages: page, total: messages.length,
           pagination: { order: 'latest', limit, offset, returned: page.length },
+          ...(coreActivity ? { core_activity: coreActivity } : {}),
         }
       }
 
