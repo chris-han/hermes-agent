@@ -87,7 +87,7 @@ describe('TitlebarControls fixed clusters', () => {
     expect(leftToggle.querySelector('[data-asimov-lane-fill="left"]')?.getAttribute('data-open')).toBe('true')
 
     const divider = document.querySelector<HTMLElement>('[data-titlebar-lane-divider]')
-    expect(divider?.style.left).toBe('calc(var(--titlebar-controls-left) + 227px)')
+    expect(divider?.style.left).toBe('calc(var(--workspace-left, calc(var(--titlebar-controls-left) + 231px)) - 4.5px)')
 
     const rightIndicator = document.querySelector<HTMLElement>('[data-asimov-lane-indicator="right"]')
     expect(rightIndicator?.parentElement?.getAttribute('aria-pressed')).toBe(rightIndicator?.dataset.open)

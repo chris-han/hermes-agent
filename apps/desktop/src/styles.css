@@ -4058,7 +4058,7 @@ html[data-hud-window] [data-slot='popover-content'] {
   --sidebar-edge-border: var(--dt-sidebar-border);
   --stroke-nous: var(--dt-border);
   --ui-chat-surface-background: var(--dt-muted);
-  --ui-sidebar-surface-background: var(--ui-bg-sidebar);
+  --ui-sidebar-surface-background: var(--dt-card);
   --ui-editor-surface-background: var(--ui-bg-editor);
   --ui-terminal-surface-background: var(--ui-chat-surface-background);
   --ui-widget-surface-background: var(--ui-bg-editor);
@@ -4703,7 +4703,7 @@ html[data-hud-window] [data-slot='popover-content'] {
   height: 36px;
   padding-inline: 12px;
   border-bottom: 1px solid var(--ui-stroke-secondary);
-  background: var(--ui-control-active-background);
+  background: var(--dt-muted);
 }
 
 :root[data-hermes-design='asimov'] [data-asimov-rail-header='true'] [data-slot='pane-tab'] {
@@ -4737,7 +4737,7 @@ html[data-hud-window] [data-slot='popover-content'] {
 [data-contrib-shell][data-asimov-header='true'] [data-slot='composer-dock']:not([data-popped-out])
   [data-slot='composer-root'] {
   --composer-control-primary-size: var(--composer-control-size);
-  --composer-fill: var(--theme-card-seed);
+  --composer-fill: var(--dt-card);
   --composer-surface-pad-x: 10px;
   padding: 4px 0 0;
   border-top: 1px solid var(--ui-stroke-secondary);

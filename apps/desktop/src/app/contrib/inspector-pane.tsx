@@ -4,10 +4,11 @@ import { useEffect, useState } from 'react'
 import { $apiRequestScope } from '@/api/client'
 import { $paneVisible } from '@/components/pane-shell/tree/store'
 import { getLogs, getSessionMessages, type ProfileScope } from '@/hermes'
+import type { ChatMessage } from '@/lib/chat-messages'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { assertSessionOwnerResolved } from '@/store/session-owner-resolution'
 import { profileScopeForSessionOwner } from '@/store/session-request-router'
-import { knownOwnerForSession } from '@/store/session-states'
+import { $focusedSessionState, knownOwnerForSession } from '@/store/session-states'
 import type { SessionMessage } from '@/types/hermes'
 
 const PAGE_SIZE = 64
@@ -15,7 +16,8 @@ const PAGE_SIZE = 64
 interface TraceStep {
   label: string
   detail?: string
-  row: SessionMessage
+  duration?: number
+  row: Pick<SessionMessage, 'id' | 'timestamp' | 'tool_call_id' | 'display_kind' | 'finish_reason'>
 }
 
 function messageText(row: SessionMessage): string {
@@ -24,14 +26,17 @@ function messageText(row: SessionMessage): string {
   return typeof value === 'string' ? value : value == null ? '' : JSON.stringify(value)
 }
 
-function retainedTrace(rows: SessionMessage[], sessionId: string): TraceStep[] {
+function retainedTurns(rows: SessionMessage[], sessionId: string): TraceStep[][] {
   const messages = rows.filter(row => row.session_id === sessionId && row.display_kind !== 'hidden')
+  const turns: TraceStep[][] = []
   let steps: TraceStep[] = []
-  const calls = new Map<string, string>()
+  const calls = new Map<string, { name: string; timestamp?: number }>()
 
   for (const row of messages) {
     if (row.role === 'user') {
       steps = row.display_kind ? [] : [{ label: 'Prompt', detail: messageText(row), row }]
+
+      if (steps.length) {turns.push(steps)}
       calls.clear()
     } else if (steps.length && row.role === 'assistant' && !row.display_kind && Array.isArray(row.tool_calls)) {
       for (const call of row.tool_calls) {
@@ -39,12 +44,13 @@ function retainedTrace(rows: SessionMessage[], sessionId: string): TraceStep[] {
         const id = call?.id
 
         if (typeof id === 'string' && id && typeof name === 'string' && name && !calls.has(id)) {
-          calls.set(id, name)
+          calls.set(id, { name, timestamp: row.timestamp })
           steps.push({ label: `Call · ${name}`, detail: typeof call.function.arguments === 'string' ? call.function.arguments : undefined, row: { ...row, tool_call_id: id } })
         }
       }
     } else if (steps.length && row.role === 'tool' && row.tool_call_id && calls.has(row.tool_call_id)) {
-      steps.push({ label: `Result · ${calls.get(row.tool_call_id)}`, detail: messageText(row), row })
+      const call = calls.get(row.tool_call_id)!
+      steps.push({ label: `Result · ${call.name}`, detail: messageText(row), row, duration: elapsed(call.timestamp, row.timestamp) })
       calls.delete(row.tool_call_id)
     } else if (steps.length && row.display_kind === 'failed_turn') {
       steps.push({ label: 'Failed turn', detail: messageText(row), row })
@@ -53,7 +59,46 @@ function retainedTrace(rows: SessionMessage[], sessionId: string): TraceStep[] {
     }
   }
 
+  return turns
+}
+
+function elapsed(start?: number, end?: number): number | undefined {
+  if (typeof start === 'number' && typeof end === 'number' && Number.isFinite(start) && Number.isFinite(end) && start > 0 && end >= start) {
+    return end - start
+  }
+}
+
+function liveSteps(messages: ChatMessage[]): TraceStep[] {
+  const start = messages.findLastIndex(message => message.role === 'user' && !message.hidden)
+
+  if (start < 0) {return []}
+  const prompt = messages[start]
+
+  const steps: TraceStep[] = [{
+    label: 'Prompt',
+    row: { id: prompt.rowId, timestamp: prompt.timestamp },
+    detail: prompt.parts.flatMap(part => part.type === 'text' ? [part.text] : []).join(''),
+  }]
+
+  for (const message of messages.slice(start + 1)) {
+    if (message.role !== 'assistant' || message.hidden) {continue}
+
+    for (const part of message.parts) {
+      if (part.type !== 'tool-call' && part.type !== 'reasoning' && part.type !== 'text') {continue}
+      steps.push({
+        label: part.type === 'tool-call' ? part.toolName : part.type === 'reasoning' ? 'Reasoning observed' : 'Response observed',
+        detail: part.type === 'tool-call' ? undefined : part.text,
+        row: { id: part.sourceRowId, timestamp: part.timestamp },
+        duration: elapsed(part.timestamp, part.completedAt),
+      })
+    }
+  }
+
   return steps
+}
+
+function durationText(seconds: number): string {
+  return `${seconds.toFixed(3)} s`
 }
 
 function recordedTime(timestamp?: number): string {
@@ -65,7 +110,7 @@ function recordedTime(timestamp?: number): string {
 }
 
 interface Trace {
-  steps: TraceStep[]
+  turns: TraceStep[][]
   logs: string[]
 }
 
@@ -73,14 +118,16 @@ async function readTrace(sessionId: string, scope: ProfileScope): Promise<Trace>
   assertSessionOwnerResolved(knownOwnerForSession(sessionId), { method: 'Inspector', sessionId })
   const page = await getSessionMessages(sessionId, scope, { limit: PAGE_SIZE, order: 'latest' }, { passive: true })
 
-  const steps = page.session_id === sessionId && page.pagination?.order === 'latest'
-    ? retainedTrace(page.messages, sessionId)
+  const turns = page.session_id === sessionId && page.pagination?.order === 'latest'
+    ? retainedTurns(page.messages, sessionId)
     : []
+
+  const steps = turns.at(-1) ?? []
 
   // Logs identify the session. Only attach them where the retained page and
   // the log both identify a single turn and the log names that exact prompt.
   if (steps.at(-1)?.row.finish_reason !== 'stop' || page.messages.length >= PAGE_SIZE || page.messages.filter(row => row.role === 'user').length !== 1) {
-    return { steps, logs: [] }
+    return { turns, logs: [] }
   }
 
   const log = await getLogs({ file: 'agent', search: `[${sessionId}]`, lines: 40 }, scope, { passive: true })
@@ -91,13 +138,13 @@ async function readTrace(sessionId: string, scope: ProfileScope): Promise<Trace>
   const ends = lines.filter(line => line.includes('agent.conversation_loop: Turn ended:'))
 
   if (starts.length !== 1 || ends.length !== 1 || !starts[0].includes(`msg='${steps[0].detail}'`)) {
-    return { steps, logs: [] }
+    return { turns, logs: [] }
   }
 
   const start = lines.indexOf(starts[0])
   const end = lines.indexOf(ends[0])
 
-  return { steps, logs: end > start ? lines.slice(start, end + 1) : [] }
+  return { turns, logs: end > start ? lines.slice(start, end + 1) : [] }
 }
 
 function InspectorDisclosureSummary({ label, className }: { label: string; className: string }) {
@@ -110,8 +157,12 @@ function InspectorDisclosureSummary({ label, className }: { label: string; class
 
 export function InspectorPane() {
   const sessionId = useStore($focusedStoredSessionId)
+  const live = useStore($focusedSessionState)
+  const running = live?.storedSessionId === sessionId && live?.turnLive
+  const messageCount = live?.storedSessionId === sessionId ? live?.messages.length : 0
   const visible = useStore($paneVisible('inspector'))
   const ambient = useStore($apiRequestScope)
+  const [selected, setSelected] = useState<{ sessionId: string | null; index: number }>()
   const [result, setResult] = useState<{ key: string; trace?: Trace }>()
   const scope = profileScopeForSessionOwner(knownOwnerForSession(sessionId))
   const connectionId = scope && typeof scope === 'object' ? scope.connectionId : ambient.connectionId
@@ -124,7 +175,6 @@ export function InspectorPane() {
     }
 
     let current = true
-    setResult(undefined)
     void readTrace(sessionId, { connectionId, profile }).then(
       trace => {
         if (current) {
@@ -139,47 +189,83 @@ export function InspectorPane() {
     )
 
     return () => { current = false }
-  }, [connectionId, key, profile, sessionId, visible])
+  }, [connectionId, key, messageCount, profile, running, sessionId, visible])
 
   const current = result?.key === key ? result : undefined
   const trace = current?.trace
+  const retained = trace?.turns ?? []
+  const liveTurn = running && sessionId && live ? liveSteps(live.messages) : []
+  const retainedPrompt = retained.at(-1)?.[0].row.timestamp
+  const livePrompt = liveTurn[0]?.row.timestamp
+  const samePrompt = retainedPrompt !== undefined && livePrompt !== undefined && retainedPrompt === livePrompt
+  const turns = liveTurn.length ? [...retained.slice(0, samePrompt ? -1 : retained.length), liveTurn] : retained
+  const latest = turns.length - 1
+  const turnIndex = selected && selected.sessionId === sessionId && selected.index <= latest ? selected.index : latest
+  const steps = turns[turnIndex] ?? []
+  const last = steps.at(-1)?.row
+  const failed = last?.display_kind === 'failed_turn'
+  const finished = last?.finish_reason === 'stop'
+  const total = failed || finished ? elapsed(steps[0]?.row.timestamp, last?.timestamp) : undefined
+  const maxDuration = Math.max(0.001, ...steps.map(step => step.duration ?? 0))
 
   const status = !sessionId ? 'Open a chat to inspect its activity.'
-    : !current ? 'Reading retained evidence…'
-    : !trace ? 'Retained evidence could not be read. Reopen Inspector to retry.'
-    : !trace.steps.length ? 'No turn is available in the retained history.'
+    : !current && !liveTurn.length ? 'Reading retained evidence…'
+    : !trace && !liveTurn.length ? 'Retained evidence could not be read. Reopen Inspector to retry.'
+    : !steps.length && !running ? 'No turn is available in the retained history.'
     : ''
 
   return (
     <section aria-label="Execution trace" className="h-full min-h-0 overflow-y-auto px-3 py-3 text-sm">
       <h2 className="mb-1 font-medium">Execution trace</h2>
-      {status ? <p className="text-muted-foreground" role="status">{status}</p> : trace && (
+      {status ? <p className="text-muted-foreground" role="status">{status}</p> : (trace || liveTurn.length > 0) && (
         <>
-          <p className="mb-3 text-xs text-muted-foreground">Latest retained turn · Chronological order</p>
+          {turns.length > 1 && (
+            <label className="mb-2 grid gap-1 text-xs">
+              Turn
+              <select className="w-fit rounded border bg-background" onChange={event => setSelected({ sessionId, index: Number(event.target.value) })}
+                value={turnIndex}>
+                {turns.map((_, index) => <option key={index} value={index}>Turn {index + 1}{index === latest ? ' (latest)' : ''}</option>)}
+              </select>
+            </label>
+          )}
+          <p className="mb-3 text-xs text-muted-foreground">
+            {running && turnIndex === latest ? 'Running' : failed ? 'Failed' : finished ? 'Complete' : 'Completion unrecorded'}
+            {' · '}{total === undefined ? 'Total duration unavailable' : `Observed total ${durationText(total)}`}
+          </p>
+          {steps.some(step => step.duration !== undefined) && (
+            <div aria-label="Observed activity durations in execution order" className="mb-3 min-w-0 overflow-x-auto" role="group">
+              <ol className="flex w-max gap-1">
+                {steps.map(({ duration }, index) => (
+                  <li aria-label={`Activity ${index + 1}: ${duration === undefined ? 'duration unavailable' : durationText(duration)}`} className="grid w-7 justify-items-center text-[10px]"
+                    key={index}>
+                    <div aria-hidden="true" className="flex h-10 w-full items-end border-b">
+                      {duration !== undefined && <span className="w-full bg-primary" style={{ height: `${duration / maxDuration * 100}%` }} />}
+                    </div>
+                    <span aria-hidden="true">{index + 1}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
           <ol className="space-y-2">
-            {trace.steps.map(({ label, detail, row }, index) => (
+            {steps.map(({ label, detail, duration, row }, index) => (
               <li className="min-w-0" key={index}>
-                <p className="font-medium [overflow-wrap:anywhere]">{label}</p>
-                {row.tool_call_id ? (
-                  <details className="mt-0.5">
-                    <InspectorDisclosureSummary className="text-xs text-muted-foreground" label="Recorded evidence" />
+                <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3">
+                  <details className="min-w-0">
+                    <InspectorDisclosureSummary className="[overflow-wrap:anywhere]" label={`${index + 1}. ${label}`} />
                     <p className="my-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
-                      {recordedTime(row.timestamp)} · Row {row.id ?? 'unavailable'} · Call {row.tool_call_id}
+                      {recordedTime(row.timestamp)} · Row {row.id ?? 'unavailable'}{row.tool_call_id && ` · Call ${row.tool_call_id}`}
                     </p>
                     <pre className="whitespace-pre-wrap text-xs [overflow-wrap:anywhere]">{detail || 'Content unavailable'}</pre>
                   </details>
-                ) : (
-                  <>
-                    <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{detail}</p>
-                    <p className="text-xs text-muted-foreground">{recordedTime(row.timestamp)}</p>
-                  </>
-                )}
+                  <span className="text-xs tabular-nums text-muted-foreground">{duration === undefined ? 'Duration unavailable' : durationText(duration)}</span>
+                </div>
               </li>
             ))}
           </ol>
           <details className="mt-4 border-t border-border pt-2">
             <InspectorDisclosureSummary className="font-medium" label="Agent log" />
-            {trace.logs.length ? (
+            {!running && turnIndex === latest && !!trace?.logs.length ? (
               <>
                 <p className="mt-2 text-xs text-muted-foreground">Timestamps shown as recorded in the agent log.</p>
                 <pre className="mt-2 whitespace-pre-wrap text-xs [overflow-wrap:anywhere]">{trace.logs.join('\n')}</pre>
