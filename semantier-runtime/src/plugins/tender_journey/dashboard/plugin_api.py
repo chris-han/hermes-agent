@@ -62,6 +62,7 @@ def _bind_development_core():
 _CORE_BINDING = _bind_development_core()
 
 from contracts.ontology_building import ArtifactPinV1
+from contracts.tender_dev_preview import WeightedScenarioSelectionV1
 from services.tender_native_dev_session import (
     NativeTenderDevSession,
     evaluate_verified_published_tender_pack,
@@ -88,6 +89,7 @@ class SelectSession(Command):
 
 
 class Evaluate(Command):
+    weighted_scenario: WeightedScenarioSelectionV1 | None = None
     cursor_ref: str = Field(min_length=1)
     expected_material_context_revision: int = Field(strict=True,ge=0)
     target_artifact_pin: ArtifactPinV1

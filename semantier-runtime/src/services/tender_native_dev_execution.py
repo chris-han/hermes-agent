@@ -1,8 +1,43 @@
 """Native DEV execution over exact owner payloads; no authoring or authority store."""
 from contracts.ontology_validation import CompiledRulePlanV1
 from contracts.tender_dev_preview import TenderDevPreviewV1
+from contracts.ontology_admission import RuntimeExecutionEpochV1
+from contracts.ontology_paired_evaluation import ObservedFactsV1
 from eos.artifact_hashing import content_hash
 from services.deterministic_rule_evaluator import DeterministicRuleEvaluator
+
+
+DEV_PACK_SCHEMA = 'tender_development_knowledge_pack.v1'
+DEV_AUTHORITY = 'DEVELOPMENT / NOT LEGALLY CERTIFIED'
+
+
+def build_dev_knowledge_pack(plan, binding):
+    payload = dict(schema_version=DEV_PACK_SCHEMA, authority=DEV_AUTHORITY,
+                   compiled_plan=plan.model_dump(mode='json'), binding=binding)
+    return dict(payload, package_hash='sha256:' + content_hash(payload))
+
+
+def open_dev_knowledge_pack(package, *, expected_binding, scope):
+    if not isinstance(package, dict) or set(package) != {
+        'schema_version', 'authority', 'compiled_plan', 'binding', 'package_hash',
+    } or (package['schema_version'], package['authority']) != (DEV_PACK_SCHEMA, DEV_AUTHORITY):
+        raise ValueError('NATIVE_DEV_PACK_SCHEMA_INVALID')
+    payload = {key: value for key, value in package.items() if key != 'package_hash'}
+    if package['package_hash'] != 'sha256:' + content_hash(payload):
+        raise ValueError('NATIVE_DEV_PACK_HASH_MISMATCH')
+    binding = package['binding']
+    if binding != expected_binding or binding.get('authority') != DEV_AUTHORITY:
+        raise ValueError('NATIVE_DEV_STALE_MODEL_BINDING')
+    plan = CompiledRulePlanV1.model_validate(package['compiled_plan'])
+    validate_dev_plan_identity(plan)
+    expected_scope = (scope['organization_id'], scope['workspace_id'])
+    if ((plan.organization_id, plan.workspace_id) != expected_scope
+        or (binding.get('organization_id'), binding.get('workspace_id')) != expected_scope):
+        raise ValueError('NATIVE_DEV_PACK_SCOPE_MISMATCH')
+    if binding.get('model_pin') != dict(artifact_kind='compiled_rule_plan',
+                                      artifact_ref=plan.plan_ref, artifact_hash=plan.plan_hash):
+        raise ValueError('NATIVE_DEV_MODEL_PIN_MISMATCH')
+    return package['compiled_plan']
 
 
 def validate_dev_plan_identity(plan):
@@ -41,7 +76,7 @@ def replay_native_preview(raw_plan, raw_preview, *, scope, model_pin, binding_ha
         raise ValueError('NATIVE_DEV_CANDIDATE_MISMATCH')
     sources = binding.get('source_evidence', [])
     if (not sources or any(s.get('status') != 'exact' for s in sources)
-        or {s['evidence']['evidenceRef'] for s in sources} != {ref for rule in plan.rules for ref in rule.evidence_refs}):
+        or {s['evidence']['evidenceRef'] for s in sources} != plan.required_source_evidence_refs):
         raise ValueError('NATIVE_DEV_EXACT_SOURCE_REQUIRED')
     projected = binding.get('rules', [])
     if len(projected) != len(plan.rules):
@@ -52,9 +87,9 @@ def replay_native_preview(raw_plan, raw_preview, *, scope, model_pin, binding_ha
             or projection.get('rule_hash') != 'sha256:' + content_hash(raw)
             or not projection.get('frame_hash')):
             raise ValueError('NATIVE_DEV_RULE_LINEAGE_MISMATCH')
-    result = DeterministicRuleEvaluator().evaluate(plan=plan,
-        execution_epoch_ref=preview.evaluation.execution_epoch_ref, observed_facts=preview.observations,
-        target_evidence_refs=preview.target_evidence_refs, evaluated_at=preview.evaluation.evaluated_at, include_all_rules=True)
+    result = DeterministicRuleEvaluator().evaluate_rules(plan=plan,
+        execution_epoch=preview.execution_epoch, observed_facts=preview.observed_facts,
+        target_evidence_refs=preview.target_evidence_refs, evaluated_at=preview.evaluation.evaluated_at)
     if result != preview.evaluation:
         raise ValueError('NATIVE_DEV_REPLAY_MISMATCH')
     return dict(authority=preview.authority, compiled_plan_hash=plan.plan_hash, binding_hash=binding_hash,

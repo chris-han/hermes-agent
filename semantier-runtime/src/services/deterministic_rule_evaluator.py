@@ -18,13 +18,14 @@ from contracts.ontology_validation import (
     PredicateEvaluationV1,
     PrecedenceEvaluationV1,
     RuntimeJustificationV1,
-    RuntimeSemanticEvaluationBundleV1,
 )
+from contracts.ontology_admission import RuntimeExecutionEpochV1
+from contracts.ontology_building import ArtifactPinV1
+from contracts.ontology_paired_evaluation import ObservedFactsV1
 from eos.artifact_hashing import content_hash
 
 if TYPE_CHECKING:
-    from contracts.ontology_building import ArtifactPinV1
-    from contracts.runtime_semantic_evaluation import RuntimeRuleEvaluationSetV1
+    from contracts.ontology_validation import RuntimeRuleEvaluationSetV1
 
 
 SUPPORTED_OPERATORS = frozenset(
@@ -60,9 +61,9 @@ class _PerRuleEvaluation(NamedTuple):
 
 
 class DeterministicRuleEvaluator:
-    def _evaluate_input_requirement(self, predicate, facts, *, semantic_profile="semantier_deterministic_v1"):
+    def _evaluate_input_requirement(self, predicate, facts):
         return self._evaluate_predicate(predicate, facts, optional_absence_is_failure=False,
-            strict_operands=True, semantic_profile=semantic_profile)
+            strict_operands=True)
 
     @staticmethod
     def _operand_kinds_valid(predicate, observed):
@@ -101,9 +102,9 @@ class DeterministicRuleEvaluator:
             return "UNKNOWN"
         return "MATCH"
 
-    def _precedence_check(self, relation, higher_outcome, observed_facts, *, semantic_profile="semantier_deterministic_v1"):
+    def _precedence_check(self, relation, higher_outcome, observed_facts):
         conditions = tuple(self._evaluate_predicate(
-            predicate, observed_facts, optional_absence_is_failure=False, semantic_profile=semantic_profile)
+            predicate, observed_facts, optional_absence_is_failure=False)
             for predicate in relation.conditions)
         guard = self._conjunction(conditions)
         outcome = ("NO_MATCH" if "NO_MATCH" in (higher_outcome, guard) else
@@ -120,7 +121,6 @@ class DeterministicRuleEvaluator:
         *,
         optional_absence_is_failure: bool,
         strict_operands: bool = False,
-        semantic_profile: str = "semantier_deterministic_v1",
     ) -> PredicateEvaluationV1:
         operator = predicate.operator
         present = predicate.fact_ref in facts
@@ -132,7 +132,7 @@ class DeterministicRuleEvaluator:
             result = "SATISFIED" if present and observed not in (None, "") else "FAILED"
         elif not present:
             result = "FAILED" if optional_absence_is_failure else "UNKNOWN"
-        elif semantic_profile == "semantier_deterministic_v2" and operator in {"NOT", "AND", "OR"}:
+        elif operator in {"NOT", "AND", "OR"}:
             # Validate the entire domain before considering a decisive Boolean.
             # Malformed values must not be hidden by short-circuit evaluation.
             if operator == "NOT":
@@ -229,20 +229,18 @@ class DeterministicRuleEvaluator:
         rule: CompiledRuleV1,
         observed_facts: dict[str, Any],
         precedences: tuple[CompiledPrecedenceV1, ...] = (),
-        *, semantic_profile="semantier_deterministic_v1",
     ) -> _PerRuleEvaluation:
-        input_results = tuple(self._evaluate_input_requirement(predicate, observed_facts, semantic_profile=semantic_profile)
+        input_results = tuple(self._evaluate_input_requirement(predicate, observed_facts)
             for predicate in (rule.input_requirements or ()))
         predicate_results = tuple(
             self._evaluate_predicate(
-                predicate, observed_facts, optional_absence_is_failure=False, semantic_profile=semantic_profile
+                predicate, observed_facts, optional_absence_is_failure=False
             )
             for predicate in rule.predicates
         )
         exception_results = tuple(
             self._evaluate_predicate(
                 predicate, observed_facts, optional_absence_is_failure=rule.exception_groups is None,
-                semantic_profile=semantic_profile
             )
             for predicate in rule.exception_predicates
         )
@@ -261,7 +259,7 @@ class DeterministicRuleEvaluator:
                 if not relations:
                     groups.append(body)
                 for relation in relations:
-                    check = self._precedence_check(relation, self._conjunction(body), observed_facts, semantic_profile=semantic_profile)
+                    check = self._precedence_check(relation, self._conjunction(body), observed_facts)
                     precedence_checks.append(check)
                     groups.append(body + check.condition_results)
             exception_applies = any(all(item.result == "SATISFIED" for item in group) for group in groups)
@@ -393,7 +391,7 @@ class DeterministicRuleEvaluator:
     def evaluate_rules_without_precedence(self, plan, observed_facts):
         """Evaluate intrinsic rule applicability without cross-rule priority suppression."""
         return tuple(
-            self._evaluate_rule(rule, observed_facts, semantic_profile=plan.semantic_profile).candidate_evaluation
+            self._evaluate_rule(rule, observed_facts).candidate_evaluation
             for rule in plan.rules
         )
 
@@ -406,7 +404,6 @@ class DeterministicRuleEvaluator:
         return tuple(
             self._precedence_check(
                 relation, intrinsic.get(relation.higher_priority_ref, "UNKNOWN"), observed_facts,
-                semantic_profile=plan.semantic_profile
             )
             for relation in (plan.precedences or ())
             if relation.higher_priority_kind == "rule"
@@ -414,7 +411,7 @@ class DeterministicRuleEvaluator:
 
     def _evaluate_plan(self, plan, observed_facts):
         if not plan.precedences:
-            return tuple(self._evaluate_rule(rule, observed_facts, semantic_profile=plan.semantic_profile) for rule in plan.rules)
+            return tuple(self._evaluate_rule(rule, observed_facts) for rule in plan.rules)
         rules = {rule.rule_id: rule for rule in plan.rules}
         dependencies = {ref: set() for ref in rules}
         for relation in plan.precedences:
@@ -424,11 +421,10 @@ class DeterministicRuleEvaluator:
         for ref in TopologicalSorter(dependencies).static_order():
             relations = tuple(item for item in plan.precedences if item.lower_priority_ref == ref)
             value = self._evaluate_rule(rules[ref], observed_facts, tuple(
-                item for item in relations if item.higher_priority_kind == "exception"),
-                semantic_profile=plan.semantic_profile)
+                item for item in relations if item.higher_priority_kind == "exception"))
             checks = tuple(self._precedence_check(
                 item, evaluated[item.higher_priority_ref].candidate_evaluation.outcome, observed_facts,
-                semantic_profile=plan.semantic_profile)
+                )
                 for item in relations if item.higher_priority_kind == "rule")
             if not checks:
                 evaluated[ref] = value
@@ -473,82 +469,14 @@ class DeterministicRuleEvaluator:
                 unknown_inputs=unknown, unsupported_semantics=unsupported)
         return tuple(evaluated[rule.rule_id] for rule in plan.rules)
 
-    def evaluate(
-        self,
-        *,
-        plan: CompiledRulePlanV1,
-        execution_epoch_ref: str,
-        observed_facts: dict[str, Any],
-        target_evidence_refs: tuple[str, ...],
-        evaluated_at: datetime,
-        include_all_rules: bool = False,
-    ) -> RuntimeSemanticEvaluationBundleV1:
-        rule_results = self._evaluate_plan(plan, observed_facts)
-        rule_evaluation = rule_results[0]
-        # The legacy scalar result still concerns the first rule. For precedence
-        # plans retain all per-rule decisions that can explain its dependencies.
-        candidate_evaluations = tuple(item.candidate_evaluation for item in rule_results) if include_all_rules or plan.precedences else (rule_evaluation.candidate_evaluation,)
-        candidate_evaluation = rule_evaluation.candidate_evaluation
-        satisfied = rule_evaluation.satisfied_predicates
-        failed = rule_evaluation.failed_predicates
-        exception_results = rule_evaluation.exception_checks
-        unknown_inputs = rule_evaluation.unknown_inputs
-        unsupported = rule_evaluation.unsupported_semantics
-        competency_refs = rule_evaluation.competency_refs
-        ir_node_refs = rule_evaluation.ir_node_refs
-        source_evidence_refs = rule_evaluation.source_evidence_refs
-        justification = rule_evaluation.justification
-        result = candidate_evaluation.outcome
-        basis = {
-            "execution_epoch_ref": execution_epoch_ref,
-            "plan_ref": plan.plan_ref,
-            "plan_hash": plan.plan_hash,
-            "result": result,
-            "observed_facts": observed_facts,
-            "target_evidence_refs": target_evidence_refs,
-            "candidate_rule_evaluations": [
-                item.model_dump(mode="json") for item in candidate_evaluations
-            ],
-            "justification": justification.model_dump(mode="json"),
-        }
-        complete = {"all_rule_justifications": tuple(item.justification for item in rule_results)} if include_all_rules else {}
-        if complete:
-            basis["all_rule_justifications"] = [item.model_dump(mode="json") for item in complete["all_rule_justifications"]]
-        # Fresh evaluations must not collide with an earlier timestamped receipt.
-        digest = content_hash(dict(basis, evaluated_at=evaluated_at.isoformat()))
-        return RuntimeSemanticEvaluationBundleV1(
-            bundle_ref=f"runtime-semantic-evaluation:{digest}",
-            bundle_hash=f"sha256:{digest}",
-            organization_id=plan.organization_id,
-            workspace_id=plan.workspace_id,
-            execution_epoch_ref=execution_epoch_ref,
-            plan_ref=plan.plan_ref,
-            plan_hash=plan.plan_hash,
-            result=result,
-            observed_facts=observed_facts,
-            target_evidence_refs=target_evidence_refs,
-            candidate_rule_evaluations=candidate_evaluations,
-            satisfied_predicates=satisfied,
-            failed_predicates=failed,
-            exception_checks=exception_results,
-            unknown_inputs=unknown_inputs,
-            unsupported_semantics=unsupported,
-            competency_refs=competency_refs,
-            ir_node_refs=ir_node_refs,
-            source_evidence_refs=source_evidence_refs,
-            justification=justification,
-            evaluated_at=evaluated_at,
-            **complete,
-        )
-
     def evaluate_scoped_disposition(
-        self, *, candidate, plan, rule_id, observed_facts, context_pin,
-        execution_epoch_ref, target_evidence_refs, evaluated_at,
+        self, *, candidate, plan, rule_id, observed_facts: ObservedFactsV1, context_pin,
+        execution_epoch: RuntimeExecutionEpochV1, target_evidence_refs, evaluated_at,
     ):
         """Compute a proposal, never authority, from one exact source rule.
 
         Publication additionally requires the Tender verified binding/record owner.
-        Legacy MATCH semantics and the evaluator's first-rule scalar stay unchanged.
+        The selected rule is returned from the complete, artifact-bound result set.
         """
         from services.ontology_rule_plan_compiler import OntologyRulePlanCompiler
 
@@ -570,14 +498,24 @@ class DeterministicRuleEvaluator:
                   semantic_profile=plan.semantic_profile)
         if recompiled != plan:
             raise ValueError("NORMATIVE_PLAN_CONTENT_MISMATCH")
-        bundle = self.evaluate(
-            plan=plan, observed_facts=observed_facts, execution_epoch_ref=execution_epoch_ref,
+        evaluation = self.evaluate_rules(
+            plan=plan, observed_facts=observed_facts, execution_epoch=execution_epoch,
             target_evidence_refs=target_evidence_refs, evaluated_at=evaluated_at,
-            include_all_rules=True,
         )
-        selected = next(item for item in bundle.candidate_rule_evaluations if item.rule_id == rule_id)
-        justification = next(item for item in bundle.all_rule_justifications if rule_id in item.rule_refs)
-        rule, frame = rules[0], frames[0]
+        return self._scoped_disposition_from_evaluation(
+            candidate=candidate, plan=plan, rule_id=rule_id, observed_facts=observed_facts,
+            context_pin=context_pin, evaluation=evaluation,
+        )
+
+    def _scoped_disposition_from_evaluation(
+        self, *, candidate, plan, rule_id, observed_facts, context_pin, evaluation,
+    ):
+        """Project a verified plan and the complete evaluation produced by its owner."""
+        evaluated_at = evaluation.evaluated_at
+        rule, = (item for item in plan.rules if item.rule_id == rule_id)
+        frame, = (item for item in candidate.frames if item.frame_kind == "rule" and item.frame_id == rule_id)
+        selected = next(item for item in evaluation.rule_evaluations if item.rule_id == rule_id)
+        justification = next(item for item in evaluation.justifications if item.rule_refs == (rule_id,))
         applicability_refs = set((*frame.scope_refs, *frame.temporal_condition_refs))
         for distinction in candidate.frames:
             if distinction.frame_kind == "entity_distinction" and any(
@@ -588,7 +526,7 @@ class DeterministicRuleEvaluator:
         applicability = tuple(item for item in selected.predicate_results
                               if item.ir_node_ref in applicability_refs)
         effects = tuple(self._evaluate_predicate(
-            effect, observed_facts, optional_absence_is_failure=False, semantic_profile=plan.semantic_profile,
+            effect, observed_facts.facts, optional_absence_is_failure=False,
         ) for effect in (rule.disposition_effects or ()))
         outcome, reason = "UNKNOWN", "SOURCE_DISPOSITION_POLICY_UNRESOLVED"
         if frame.interpretation_required:
@@ -616,7 +554,7 @@ class DeterministicRuleEvaluator:
             NormativeSetCompiler, NormativeCompatibilityEvaluator, ConflictResolver,
         )
         normative_set = NormativeSetCompiler().compile(
-            candidate=candidate, plan=plan, evaluation=bundle,
+            candidate=candidate, plan=plan, evaluation=evaluation, observed_facts=observed_facts,
             context_ref=context_pin.artifact_ref, context_hash=context_pin.artifact_hash, formed_at=evaluated_at,
         )
         compatibility = None
@@ -630,7 +568,7 @@ class DeterministicRuleEvaluator:
             if compatibility.outcome == "CONFLICT":
                 core = evaluator.extract_core(normative_set=normative_set, result=compatibility)
                 resolution = ConflictResolver().resolve(
-                    core=core, plan=plan, observed_facts=observed_facts, resolved_at=evaluated_at,
+                    core=core, plan=plan, observed_facts=observed_facts.facts, resolved_at=evaluated_at,
                 )
                 if outcome != "NOT_APPLICABLE":
                     if resolution.outcome == "UNRESOLVED" and rule_id in core.member_rule_refs:
@@ -644,7 +582,7 @@ class DeterministicRuleEvaluator:
         return dict(
             policy_version="source_rule_effect_disposition.v2", rule_id=rule_id,
             qualification="REQUIRES_VERIFIED_BINDING", proposed_outcome=outcome,
-            reason_code=reason, evaluation=bundle, effect_results=effects,
+            reason_code=reason, evaluation=evaluation, selected_evaluation=selected, effect_results=effects,
             applicability_results=applicability, normative_set=normative_set,
             compatibility=compatibility, conflict_resolution=resolution,
         )
@@ -653,17 +591,35 @@ class DeterministicRuleEvaluator:
         self,
         *,
         plan: CompiledRulePlanV1,
-        execution_epoch: ArtifactPinV1,
-        observed_facts: dict[str, Any],
-        observed_facts_pin: ArtifactPinV1,
+        execution_epoch: RuntimeExecutionEpochV1,
+        observed_facts: ObservedFactsV1,
         target_evidence_refs: tuple[str, ...],
         evaluated_at: datetime,
     ) -> RuntimeRuleEvaluationSetV1:
-        from contracts.ontology_building import ArtifactPinV1
-        from contracts.runtime_semantic_evaluation import RuntimeRuleEvaluationSetV1
+        from contracts.ontology_validation import RuntimeRuleEvaluationSetV1
 
-        rule_results = self._evaluate_plan(plan, observed_facts)
-        evaluations = tuple(item.candidate_evaluation for item in rule_results)
+        if not isinstance(execution_epoch, RuntimeExecutionEpochV1):
+            raise TypeError("complete evaluation requires a typed runtime execution epoch")
+        if not isinstance(observed_facts, ObservedFactsV1):
+            raise TypeError("complete evaluation requires typed observed facts")
+        if (execution_epoch.organization_id, execution_epoch.workspace_id,
+            execution_epoch.plan_ref, execution_epoch.plan_version_hash) != (
+            plan.organization_id, plan.workspace_id, plan.plan_ref, plan.plan_hash
+        ):
+            raise ValueError("execution epoch does not bind the exact compiled plan and scope")
+        if (observed_facts.organization_id, observed_facts.workspace_id) != (
+            plan.organization_id, plan.workspace_id
+        ):
+            raise ValueError("observed facts cross the compiled plan scope")
+        if (not target_evidence_refs or
+            not set(target_evidence_refs).issubset(observed_facts.evidence_refs)):
+            raise ValueError("target evidence must be bound by observed facts")
+
+        rule_results = self._evaluate_plan(plan, observed_facts.facts)
+        evaluations = tuple(item.candidate_evaluation.model_copy(update={
+            "unknown_inputs": item.unknown_inputs,
+            "unsupported_semantics": item.unsupported_semantics,
+        }) for item in rule_results)
         justifications = tuple(item.justification for item in rule_results)
         counts = {
             outcome: sum(evaluation.outcome == outcome for evaluation in evaluations)
@@ -678,8 +634,12 @@ class DeterministicRuleEvaluator:
                 artifact_ref=plan.plan_ref,
                 artifact_hash=plan.plan_hash,
             ),
-            execution_epoch=execution_epoch,
-            observed_facts=observed_facts_pin,
+            execution_epoch=execution_epoch.pin(),
+            observed_facts=ArtifactPinV1(
+                artifact_kind="paired_observed_facts",
+                artifact_ref=observed_facts.facts_ref,
+                artifact_hash=observed_facts.facts_hash,
+            ),
             target_evidence_refs=target_evidence_refs,
             rule_evaluations=evaluations,
             justifications=justifications,

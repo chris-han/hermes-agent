@@ -256,6 +256,42 @@ const select = (label, value, options, onChange, disabled) => h(Select, { value,
   h(SelectTrigger, { 'aria-label': label, style: { minWidth: 0, maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' } }, h(SelectValue, { placeholder: label })),
   h(SelectContent, null, ...options.map(([id, text]) => h(SelectItem, { key: id, value: id }, text))))
 const json = value => JSON.stringify(value, null, 2)
+const weightValue = (facts, ref) => {
+  try {
+    const value = JSON.parse(facts)?.[ref]
+    return Number.isInteger(value) ? value : ''
+  } catch {
+    return ''
+  }
+}
+
+function WeightedRegion({ preview }) {
+  const scenario = preview.weighted_scenario
+  const facts = preview.observed_facts.facts
+  const price = facts[scenario.selection.price_fact_ref]
+  const second = facts[scenario.selection.second_fact_ref]
+  const percent = bp => `${bp / 100}%`
+  const polygon = scenario.vertices?.map(([x, y]) => `${percent(x)} ${percent(10000 - y)}`).join(', ')
+  const pointInChart = price >= 0 && price <= 10000 && second >= 0 && second <= 10000
+  return h('section', { style: stack, 'aria-label': 'Governed what-if result' },
+    h('h3', null, 'Governed what-if'),
+    h('p', { role: 'status' }, scenario.accepted === null
+      ? `Feasible region unavailable · ${scenario.applicability}`
+      : scenario.accepted ? 'Inside the numeric feasible region' : 'Outside the numeric feasible region'),
+    h('p', null, `Price ${percent(price)} · Second weight ${percent(second)} · Residual ${percent(scenario.residual_bp)}`),
+    polygon && h('div', {
+      role: 'img', 'aria-label': 'Numeric feasible region with price on the horizontal axis and second weight on the vertical axis',
+      style: { position: 'relative', height: 150, maxWidth: 360, borderInlineStart: '1px solid currentColor', borderBlockEnd: '1px solid currentColor' },
+    },
+    h('div', { style: { position: 'absolute', inset: 0, background: 'currentColor', opacity: 0.18, clipPath: `polygon(${polygon})` } }),
+    pointInChart && h('span', { style: { position: 'absolute', left: percent(price), bottom: percent(second), borderRadius: '50%', background: 'currentColor', width: 8, height: 8, transform: 'translate(-50%, 50%)' } })),
+    h('small', null, `Scope: exact numeric allocation · ${scenario.reason_code}`),
+    h('details', null,
+      h('summary', null, 'Formal assurance scope'),
+      h('p', null, 'Lean 4.20 kernel-checked the three-weight model for an applicable supplied floor. The theorem covers nonnegative integer basis-point weights summing to 100% and meeting that floor.'),
+      h('code', null, 'GovernedWhatIf.liftAllocation_exact'),
+      h('p', null, 'Runtime boundary comparisons provide implementation evidence. Applicability, legal interpretation and deployment enforcement remain outside the theorem.')))
+}
 
 function MissingBasis({ projection }) {
   const t = usePluginI18n('tender_journey')
@@ -295,6 +331,8 @@ function TenderPage({ request, view: initialView = 'review' }) {
   const [item, setItem] = useState(null)
   const [modelRef, setModelRef] = useState('')
   const [facts, setFacts] = useState('{}')
+  const [scenarioRule, setScenarioRule] = useState('')
+  const [secondWeight, setSecondWeight] = useState('')
   const [kind, setKind] = useState('MANUAL_SOURCE_OBSERVATIONS')
   const [basis, setBasis] = useState('')
   const [evaluation, setEvaluation] = useState(null)
@@ -363,7 +401,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
     setRecord(latest); setNote(latest?.user_note || ''); setDisposition(latest?.action || 'LEAVE_UNRESOLVED'); setRequestedMaterial(latest?.requested_material || '')
     if (latest?.dev_preview_snapshot) {
       setEvaluation({ preview: latest.dev_preview_snapshot, native_execution: null })
-      setFacts(json(latest.dev_preview_snapshot.observations)); setBasis(latest.dev_preview_snapshot.observation_note); setKind(latest.dev_preview_snapshot.observation_kind)
+      setFacts(json(latest.dev_preview_snapshot.observed_facts.facts)); setBasis(latest.dev_preview_snapshot.observation_note); setKind(latest.dev_preview_snapshot.observation_kind)
     }
   }
   async function refresh() {
@@ -379,6 +417,16 @@ function TenderPage({ request, view: initialView = 'review' }) {
   const allItems = context?.source_items || []
   const items = allItems.filter(i => !search || i.exact_quote.includes(search)).slice(0, 60)
   const preview = evaluation?.preview
+  const weightedRules = (model?.rules || []).filter(rule => rule.source_modality === 'obligation'
+    && rule.disposition_effects?.length === 1 && rule.disposition_effects[0].operator === 'GE'
+    && model.fact_definitions.some(fact => fact.fact_ref === rule.disposition_effects[0].fact_ref && fact.weight_axis?.role === 'price' && fact.weight_axis.unit === 'basis_points'))
+  const selectedWeightRule = weightedRules.find(rule => rule.rule_id === scenarioRule)
+  const priceWeight = selectedWeightRule?.disposition_effects[0].fact_ref
+  const allocation = model?.fact_definitions.find(fact => fact.fact_ref === priceWeight)?.weight_axis?.allocation_ref
+  const secondAxes = (model?.fact_definitions || []).filter(fact => fact.weight_axis?.role === 'nonprice'
+    && fact.weight_axis.unit === 'basis_points' && fact.weight_axis.allocation_ref === allocation)
+  const scenarioSelection = kind === 'COUNTERFACTUAL' && priceWeight && secondAxes.some(fact => fact.fact_ref === secondWeight)
+    ? { rule_id: scenarioRule, price_fact_ref: priceWeight, second_fact_ref: secondWeight } : null
   const savedReports = (context?.reports || []).filter(r => r.schema_version === 'tender_review_report.v1' && (r.records?.some(record => record.dev_preview_snapshot) || r.admitted_advisory))
   useEffect(() => {
     if (!data || (view !== 'documents' && view !== 'law-packs')) return
@@ -499,7 +547,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
             setRecord(reviewed); setNote(reviewed?.user_note || '')
             setItem(reviewed ? context.source_items.find(i => sameSubject(i.subject, reviewed.subject)) || null : null)
             setModelRef(reviewed?.dev_preview_snapshot?.model_binding.model_pin.artifact_ref || '')
-            setFacts(json(reviewed?.dev_preview_snapshot?.observations || {})); setBasis(reviewed?.dev_preview_snapshot?.observation_note || ''); setKind(reviewed?.dev_preview_snapshot?.observation_kind || 'MANUAL_SOURCE_OBSERVATIONS')
+            setFacts(json(reviewed?.dev_preview_snapshot?.observed_facts.facts || {})); setBasis(reviewed?.dev_preview_snapshot?.observation_note || ''); setKind(reviewed?.dev_preview_snapshot?.observation_kind || 'MANUAL_SOURCE_OBSERVATIONS')
             setDisposition(reviewed?.action || 'LEAVE_UNRESOLVED'); setRequestedMaterial(reviewed?.requested_material || '')
             setEvaluation(reviewed ? { preview: reviewed.dev_preview_snapshot, native_execution: null } : null)
             setStatus(['reportReopened'])
@@ -532,17 +580,41 @@ function TenderPage({ request, view: initialView = 'review' }) {
             value => { setKind(value); setEvaluation(null) }, busy)),
           field(t('developmentFacts'), h(Textarea, { 'aria-label': t('nativeDevelopmentFacts'), value: facts, disabled: busy,
             style: { minHeight: 110, ...mono }, onChange: e => { setFacts(e.target.value); setEvaluation(null) } })),
+          kind === 'COUNTERFACTUAL' && weightedRules.length > 0 && h('details', { style: stack },
+            h('summary', null, 'Explore weighted allocation'),
+            select('Price-floor obligation', scenarioRule, weightedRules.map(rule => [rule.rule_id, rule.rule_id]),
+              value => { setScenarioRule(value); setSecondWeight(''); setEvaluation(null) }, busy),
+            priceWeight && select('Second weight', secondWeight, secondAxes.map(fact => [fact.fact_ref, fact.definition]),
+              value => { setSecondWeight(value); setEvaluation(null) }, busy),
+            scenarioSelection && [priceWeight, secondWeight].map(ref => h('div', { key: ref },
+              field(model.fact_definitions.find(fact => fact.fact_ref === ref).definition, h(Input, {
+                type: 'number', step: 1, disabled: busy, placeholder: 'Basis points', value: weightValue(facts, ref),
+                onChange: event => {
+                  try {
+                    const current = JSON.parse(facts)
+                    setFacts(json({ ...current, [ref]: event.target.value === '' ? null : Number(event.target.value) }))
+                    setEvaluation(null)
+                  } catch { setStatus('Correct the development facts before editing the weights.') }
+                },
+              }))))),
           field(t('observationBasis'), h(Textarea, { 'aria-label': t('nativeObservationBasis'), value: basis, disabled: busy, onChange: e => setBasis(e.target.value) })),
           action(t('evaluateSelectedDevModel'), () => perform(async live => {
             const value = await api('/evaluate', { method: 'POST', body: {
               cursor_ref: context.cursor_ref, expected_material_context_revision: context.material_context_revision,
               target_artifact_pin: context.target_artifact_pin, preparation_pin: context.preparation_pin,
               model_pin: model.model_pin, binding_hash: model.binding_hash,
-              subject: item.subject, observations: JSON.parse(facts), observation_kind: kind, observation_note: basis } })
-            if (live()) { setEvaluation(value); setStatus(['evaluationVerified']); setReport(null) }
+              subject: item.subject, observations: JSON.parse(facts), observation_kind: kind, observation_note: basis, weighted_scenario: scenarioSelection } })
+            if (live()) {
+              setEvaluation(value)
+              if (value.preview.weighted_scenario) setData(previous => ({
+                ...previous, previews: [value.preview, ...(previous.previews || []).filter(saved => saved.preview_ref !== value.preview.preview_ref)],
+              }))
+              setStatus(['evaluationVerified']); setReport(null)
+            }
           }), !item || !model || !basis))),
       preview && h('section', { style: stack, 'data-testid': 'native-tender-result' },
         h('h2', { style: { margin: 0, fontSize: 16 } }, t('ruleOutcomesAndEvidence')),
+        preview.weighted_scenario && h(WeightedRegion, { preview }),
         h('div', null, preview.observation_kind === 'COUNTERFACTUAL' ? t('counterfactualNotice') : t('observedNotice')),
         evaluation.native_execution && h('div', { 'data-testid': 'native-tender-execution', style: mono },
           t('localExecution') + evaluation.native_execution.host_platform + ' · ' + evaluation.native_execution.implementation + ' · ' + preview.evaluation.evaluation_hash),
@@ -552,7 +624,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
             json({ authority: WARNING, preview_pin: pin('tender_dev_preview', preview, 'preview'),
               model_pin: preview.model_binding.model_pin, binding_hash: preview.model_binding.binding_hash,
               source_version: preview.model_binding.source_version, source_hash: preview.model_binding.source_hash,
-              observations: preview.observations, core_source: evaluation.core_source || null, native_execution: evaluation.native_execution }))),
+              observations: preview.observed_facts.facts, core_source: evaluation.core_source || null, native_execution: evaluation.native_execution }))),
         h(MissingBasis, { projection: preview.missing_basis }),
         ...preview.evaluation.rule_evaluations.map(rule => h('details', { key: rule.rule_id, 'data-testid': 'native-rule-' + rule.rule_id },
           h('summary', { style: { cursor: 'pointer', paddingBlock: 8 } }, rule.rule_id + ' — ' + rule.outcome),
@@ -563,10 +635,10 @@ function TenderPage({ request, view: initialView = 'review' }) {
               h('blockquote', { style: quoteStyle }, s.location.exactText || ''),
               h('div', { style: mono }, s.evidence.evidenceRef),
               h('pre', { style: { ...mono, whiteSpace: 'pre-wrap' } }, json({ source: s.identity, location: s.location, rule: preview.model_binding.rules.find(r => r.rule_id === rule.rule_id) })))))),
-        select(t('reviewerDisposition'), disposition, [['LEAVE_UNRESOLVED', t('leaveUnresolved')], ['REQUEST_MATERIAL', t('requestMaterial')]], setDisposition, busy),
-        disposition === 'REQUEST_MATERIAL' && field(t('requestedMaterial'), h(Textarea, { 'aria-label': t('requestedMaterial'), value: requestedMaterial, disabled: busy, onChange: e => setRequestedMaterial(e.target.value) })),
-        field(t('advisoryNote'), h(Textarea, { 'aria-label': t('nativeAdvisoryNote'), value: note, disabled: busy, style: { minHeight: 140 }, onChange: e => setNote(e.target.value) })),
-        action(t('saveDevelopmentReview'), () => perform(async live => {
+        !preview.weighted_scenario && select(t('reviewerDisposition'), disposition, [['LEAVE_UNRESOLVED', t('leaveUnresolved')], ['REQUEST_MATERIAL', t('requestMaterial')]], setDisposition, busy),
+        !preview.weighted_scenario && disposition === 'REQUEST_MATERIAL' && field(t('requestedMaterial'), h(Textarea, { 'aria-label': t('requestedMaterial'), value: requestedMaterial, disabled: busy, onChange: e => setRequestedMaterial(e.target.value) })),
+        !preview.weighted_scenario && field(t('advisoryNote'), h(Textarea, { 'aria-label': t('nativeAdvisoryNote'), value: note, disabled: busy, style: { minHeight: 140 }, onChange: e => setNote(e.target.value) })),
+        !preview.weighted_scenario && action(t('saveDevelopmentReview'), () => perform(async live => {
           const value = await api('/save', { method: 'POST', body: { preview_pin: pin('tender_dev_preview', preview, 'preview'),
             user_note: note, action: disposition, requested_material: requestedMaterial, expected_head_pin: record ? pin('tender_review_record', record, 'record') : null } })
           if (live()) { setRecord(value); setStatus(['reviewSaved']); setReport(null) }
@@ -608,6 +680,23 @@ function TenderPage({ request, view: initialView = 'review' }) {
           action(r.recorded_at + ' · ' + r.report_ref.slice(-12), () => perform(async live => {
             const value = await api('/reopen', { method: 'POST', body: pin('tender_review_report', r, 'report') })
             if (live()) { setReport(value); setStatus(['historicalReport']) }
+          }))))),
+      h('details', null, h('summary', null, 'Saved what-if scenarios'),
+        ...(data.previews || []).filter(saved => saved.weighted_scenario).map(saved =>
+          h('div', { key: saved.preview_ref }, action(saved.recorded_at + ' · ' + saved.preview_ref.slice(-12), () => perform(async live => {
+            const reopened = await api('/reopen', { method: 'POST', body: pin('tender_dev_preview', saved, 'preview') })
+            if (!live()) return
+            setItem(allItems.find(source => sameSubject(source.subject, reopened.subject)) || null)
+            setModelRef(reopened.model_binding.model_pin.artifact_ref)
+            setFacts(json(reopened.observed_facts.facts))
+            setBasis(reopened.observation_note)
+            setKind(reopened.observation_kind)
+            setScenarioRule(reopened.weighted_scenario.selection.rule_id)
+            setSecondWeight(reopened.weighted_scenario.selection.second_fact_ref)
+            setEvaluation({ preview: reopened, native_execution: null })
+            setReport(null)
+            setRecord(null)
+            setStatus('Exact what-if scenario reopened.')
           }))))),
       h('details', null, h('summary', null, t('reviewHistory')),
         ...(context.records || []).filter(r => r.dev_preview_pin).map(r => h('div', { key: r.record_ref, style: { marginBlock: 8 } },

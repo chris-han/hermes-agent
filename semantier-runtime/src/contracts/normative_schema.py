@@ -83,6 +83,13 @@ class NormativeSchemaSlotV1(_Contract):
         return self
 
 
+class NormativeWeightAxisV1(_Contract):
+    """Role of a basis-point fact within one normalized scoring model."""
+    allocation_ref: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@+\-]*$")
+    role: Literal["price", "nonprice"]
+    unit: Literal["basis_points"] = "basis_points"
+
+
 class NormativeFactDefinitionV1(_Contract):
     """Source-derived input vocabulary, without observations or expected judgments."""
     fact_ref: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@+\-]*$")
@@ -94,8 +101,13 @@ class NormativeFactDefinitionV1(_Contract):
     allowed_values: tuple[str, ...] | None = Field(
         default=None, min_length=1, exclude_if=lambda value: value is None)
 
+    weight_axis: NormativeWeightAxisV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None)
+
     @model_validator(mode="after")
     def categorical_domain_is_valid(self):
+        if self.weight_axis is not None and self.value_type != "integer":
+            raise ValueError("a basis-point weight axis requires an integer fact")
         if self.allowed_values is not None and (
             self.value_type != "string"
             or len(set(self.allowed_values)) != len(self.allowed_values)

@@ -2,7 +2,9 @@
 from typing import Any, Literal
 from pydantic import Field, model_validator
 from contracts.ontology_building import ArtifactPinV1
-from contracts.ontology_validation import RuntimeSemanticEvaluationBundleV1
+from contracts.ontology_admission import RuntimeExecutionEpochV1
+from contracts.ontology_paired_evaluation import ObservedFactsV1
+from contracts.ontology_validation import RuntimeRuleEvaluationSetV1
 from contracts.tender_review import _Artifact, _Contract, SourceOccurrenceSubjectV1
 
 
@@ -12,7 +14,20 @@ class AdditionalDevModelV1(_Contract):
     observations: dict[str, Any]
 
 
+class WeightedScenarioSelectionV1(_Contract):
+    rule_id: str = Field(min_length=1)
+    price_fact_ref: str = Field(min_length=1)
+    second_fact_ref: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def distinct_axes(self):
+        if self.price_fact_ref == self.second_fact_ref:
+            raise ValueError("weighted scenario axes must be distinct")
+        return self
+
+
 class TenderDevPreviewCommandV1(_Contract):
+    weighted_scenario: WeightedScenarioSelectionV1 | None = None
     additional_models: tuple[AdditionalDevModelV1, ...] = Field(default=(), max_length=1)
     cursor_ref: str
     expected_material_context_revision: int
@@ -20,12 +35,31 @@ class TenderDevPreviewCommandV1(_Contract):
     preparation_pin: ArtifactPinV1
     model_pin: ArtifactPinV1
     binding_hash: str = Field(pattern=r'^sha256:[0-9a-f]{64}$')
+    observations: dict[str, Any]
     subject: SourceOccurrenceSubjectV1
     supporting_subject: SourceOccurrenceSubjectV1 | None = None
-    observations: dict[str, Any]
     observation_kind: Literal['MANUAL_SOURCE_OBSERVATIONS', 'COUNTERFACTUAL']
     observation_note: str = Field(min_length=1, max_length=4000)
     request_id: str = Field(min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def weighted_scenario_uses_one_counterfactual_plan(self):
+        if self.weighted_scenario is not None and (
+            self.observation_kind != "COUNTERFACTUAL" or self.additional_models
+        ):
+            raise ValueError("weighted scenario requires a single counterfactual plan")
+        return self
+
+
+class WeightedScenarioSnapshotV1(_Contract):
+    selection: WeightedScenarioSelectionV1
+    evaluation_policy: Literal["source_rule_effect_disposition.v2"]
+    outcome: str
+    reason_code: str
+    applicability: Literal["TRUE", "FALSE", "UNKNOWN", "STRUCTURAL_UNKNOWN", "NOT_APPLICABLE", "CONFLICT"]
+    residual_bp: int
+    vertices: tuple[tuple[int, int], ...] | None
+    accepted: bool | None
 
 
 class TenderDevPreviewV1(_Artifact):
@@ -34,14 +68,16 @@ class TenderDevPreviewV1(_Artifact):
     preview_hash: str
     authority: Literal['DEVELOPMENT / NOT LEGALLY CERTIFIED'] = 'DEVELOPMENT / NOT LEGALLY CERTIFIED'
     model_binding: dict
+    weighted_scenario: WeightedScenarioSnapshotV1 | None = Field(default=None, exclude_if=lambda v: v is None)
     missing_basis: dict | None = Field(default=None, exclude_if=lambda v: v is None)
     combined_context: dict | None = Field(default=None, exclude_if=lambda v: v is None)
     subject: SourceOccurrenceSubjectV1
-    observations: dict[str, Any]
     observation_kind: Literal['MANUAL_SOURCE_OBSERVATIONS', 'COUNTERFACTUAL']
     observation_note: str
     document_evidence: dict
-    evaluation: RuntimeSemanticEvaluationBundleV1
+    execution_epoch: RuntimeExecutionEpochV1
+    observed_facts: ObservedFactsV1
+    evaluation: RuntimeRuleEvaluationSetV1
     REF_FIELD = 'preview_ref'
     HASH_FIELD = 'preview_hash'
     KIND = 'tender_dev_preview'
@@ -66,13 +102,41 @@ class TenderDevPreviewV1(_Artifact):
             (binding.get('organization_id'), binding.get('workspace_id')) != (self.organization_id, self.workspace_id) or
             binding.get('semantic_profile') != 'semantier_deterministic_v2' or
             not str(pin.get('artifact_ref', '')).startswith('compiled-rule-plan:dev-source-local:') or
-            (pin.get('artifact_ref'), pin.get('artifact_hash')) != (self.evaluation.plan_ref, self.evaluation.plan_hash) or
+            (pin.get('artifact_ref'), pin.get('artifact_hash')) != (self.evaluation.plan.artifact_ref, self.evaluation.plan.artifact_hash) or
             (self.evaluation.organization_id, self.evaluation.workspace_id) != (self.organization_id, self.workspace_id) or
-            self.evaluation.observed_facts != self.observations or
+            (self.execution_epoch.organization_id, self.execution_epoch.workspace_id) != (self.organization_id, self.workspace_id) or
+            self.execution_epoch.pin() != self.evaluation.execution_epoch or
+            (self.execution_epoch.plan_ref, self.execution_epoch.plan_version_hash) !=
+                (self.evaluation.plan.artifact_ref, self.evaluation.plan.artifact_hash) or
+            self.observed_facts.facts_ref != self.evaluation.observed_facts.artifact_ref or
+            self.observed_facts.facts_hash != self.evaluation.observed_facts.artifact_hash or
+            (self.observed_facts.organization_id, self.observed_facts.workspace_id) != (self.organization_id, self.workspace_id) or
+            not set(self.evaluation.target_evidence_refs).issubset(self.observed_facts.evidence_refs) or
             self.evaluation.target_evidence_refs != self.target_evidence_refs or
             self.document_evidence.get('subject') != self.subject.model_dump(mode='json') or
-            not self.evaluation.execution_epoch_ref.startswith('tender-dev-preview:')):
+            not self.execution_epoch.business_event_ref.startswith('tender-dev-preview:')):
             raise ValueError('DEV_PREVIEW_BINDING_MISMATCH')
+        if self.weighted_scenario is not None:
+            from services.governed_what_if_projection import project_weighted_allocation
+
+            snapshot = self.weighted_scenario
+            selection = snapshot.selection
+            rules = [rule for rule in binding.get("rules", ()) if rule.get("rule_id") == selection.rule_id]
+            if self.observation_kind != "COUNTERFACTUAL" or self.combined_context is not None or len(rules) != 1:
+                raise ValueError("WEIGHTED_SCENARIO_BINDING_MISMATCH")
+            rule = rules[0]
+            effects = rule.get("disposition_effects") or ()
+            if (rule.get("source_modality") != "obligation" or len(effects) != 1
+                or effects[0].get("operator") != "GE" or effects[0].get("fact_ref") != selection.price_fact_ref):
+                raise ValueError("WEIGHTED_SCENARIO_BINDING_MISMATCH")
+            point = project_weighted_allocation(
+                minimum_bp=effects[0].get("expected_value"),
+                price_bp=self.observed_facts.facts.get(selection.price_fact_ref),
+                second_bp=self.observed_facts.facts.get(selection.second_fact_ref),
+                applicability=snapshot.applicability,
+            )
+            if (point.vertices, point.accepted, point.residual_bp) != (snapshot.vertices, snapshot.accepted, snapshot.residual_bp):
+                raise ValueError("WEIGHTED_SCENARIO_PROJECTION_MISMATCH")
         if self.combined_context is not None:
             from eos.artifact_hashing import content_hash
             combined = self.combined_context
@@ -81,6 +145,7 @@ class TenderDevPreviewV1(_Artifact):
                 or combined['context_ref'] != 'tender-dual-source-context:'+content_hash(frozen)
                 or frozen['members'][0]['binding'] != binding
                 or frozen['members'][0]['evaluation'] != self.evaluation.model_dump(mode='json')
+                or frozen['members'][0]['observed_facts'] != self.observed_facts.model_dump(mode='json')
                 or frozen['target_artifact_pin'] != self.target_artifact_pin.model_dump(mode='json')
                 or frozen['preparation_pin'] != self.preparation_pin.model_dump(mode='json')
                 or frozen['subject'] != self.subject.model_dump(mode='json')

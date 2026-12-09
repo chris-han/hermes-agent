@@ -7,10 +7,16 @@ from uuid import uuid4
 
 import httpx
 from datetime import datetime, timezone
+from hashlib import sha256
+from pathlib import Path
 
 from contracts.ontology_building import ArtifactPinV1
+from contracts.ontology_admission import RuntimeExecutionEpochV1
+from contracts.ontology_paired_evaluation import ObservedFactsV1
+from contracts.normative_semantics import NormativeSemanticCandidateSetV1
 from contracts.tender_review import TenderReviewRecordV1
-from services.tender_native_dev_execution import replay_native_preview
+from contracts.tender_dev_preview import TenderDevPreviewV1
+from services.tender_native_dev_execution import open_dev_knowledge_pack, replay_native_preview
 from eos.artifact_hashing import canonical_json, content_hash
 from contracts.ontology_validation import CompiledRulePlanV1
 from services.deterministic_rule_evaluator import DeterministicRuleEvaluator
@@ -22,7 +28,6 @@ def _pin(kind, value, prefix):
 
 def _published_observations(package, *, plan, target_evidence_ref, scope):
     """Resolve only a projection receipt bound to this plan and selected source occurrence."""
-    from contracts.ontology_paired_evaluation import ObservedFactsV1
     from contracts.tender_observed_facts_projection import TenderObservedFactsProjectionReceiptV1
     from services.tender_observed_facts_projection_service import TenderObservedFactsProjectionService
 
@@ -73,10 +78,9 @@ def _published_observations(package, *, plan, target_evidence_ref, scope):
     if len(matches) > 1:
         raise ValueError('NATIVE_TENDER_FACT_PROJECTION_AMBIGUOUS')
     if not matches:
-        return {}, None, None
+        return None, None
     facts, projection_pin = matches[0]
-    return facts.facts, projection_pin.model_dump(mode='json'), dict(
-        artifact_kind='paired_observed_facts', artifact_ref=facts.facts_ref, artifact_hash=facts.facts_hash)
+    return facts, projection_pin.model_dump(mode='json')
 
 
 def verify_published_tender_pack(package, release_pin):
@@ -105,20 +109,39 @@ def evaluate_verified_published_tender_pack(package, *, release_pin, imported, t
         raise ValueError('NATIVE_TENDER_COMPILED_PLAN_PIN_MISMATCH')
     if (plan.organization_id, plan.workspace_id) != (scope['organization_id'], scope['workspace_id']):
         raise PermissionError('NATIVE_TENDER_COMPILED_PLAN_SCOPE_MISMATCH')
-    observed_facts, facts_projection_pin, observed_facts_pin = _published_observations(
+    candidate_entry, = (entry for entry in package['artifacts']
+        if entry.get('artifact_kind') == 'normative_semantic_candidate_set'
+        and entry.get('artifact_ref') == plan.candidate_set_ref
+        and entry.get('artifact_hash') == plan.candidate_set_hash)
+    candidate = NormativeSemanticCandidateSetV1.model_validate(candidate_entry['payload'])
+    evaluated_at = datetime.now(timezone.utc)
+    evidence_refs = (target_evidence_ref,)
+    observed, facts_projection_pin = _published_observations(
         package, plan=plan, target_evidence_ref=target_evidence_ref, scope=scope)
-    native = DeterministicRuleEvaluator().evaluate(
-        plan=plan, execution_epoch_ref=release_pin['artifact_ref'], observed_facts=observed_facts,
-        target_evidence_refs=(target_evidence_ref,), evaluated_at=datetime.now(timezone.utc),
-        include_all_rules=True)
+    if observed is None:
+        observed = ObservedFactsV1.create(organization_id=plan.organization_id,
+            workspace_id=plan.workspace_id, facts={}, evidence_refs=evidence_refs,
+            frozen_at=evaluated_at)
+    evaluator_path = Path(__file__).with_name('deterministic_rule_evaluator.py')
+    epoch = RuntimeExecutionEpochV1.create(organization_id=plan.organization_id,
+        workspace_id=plan.workspace_id, business_event_ref=release_pin['artifact_ref'],
+        plan_ref=plan.plan_ref, plan_version_hash=plan.plan_hash,
+        canonical_normative_ir_hash=candidate.canonical_source_ir_hash,
+        effective_policy_ref=plan.plan_ref, effective_policy_hash=plan.plan_hash,
+        runtime_program_hash='sha256:' + sha256(evaluator_path.read_bytes()).hexdigest(),
+        intake_at=evaluated_at, business_effective_at=evaluated_at)
+    native = DeterministicRuleEvaluator().evaluate_rules(plan=plan,
+        execution_epoch=epoch, observed_facts=observed,
+        target_evidence_refs=evidence_refs, evaluated_at=evaluated_at)
     return dict(
         runtime='embedded-semantier', implementation='services.deterministic_rule_evaluator.DeterministicRuleEvaluator',
         release_pin=release_pin, compiled_plan_pin=imported['compiled_plan_pin'],
         package_hash=package['package_hash'], target_evidence_ref=target_evidence_ref,
-        facts_projection_pin=facts_projection_pin, observed_facts_pin=observed_facts_pin,
+        facts_projection_pin=facts_projection_pin,
+        observed_facts_pin=native.observed_facts.model_dump(mode='json') if facts_projection_pin else None,
         evaluated_at=native.evaluated_at,
         rule_outcomes=[{'rule_id': item.rule_id, 'outcome': item.outcome}
-                       for item in native.candidate_rule_evaluations],
+                       for item in native.rule_evaluations],
     )
 
 
@@ -217,7 +240,7 @@ class NativeTenderDevSession:
         return dict(scope=self.scope,session_ref=self.session_ref,context=context,models=models,previews=previews)
 
     def evaluate(self, *, cursor_ref, expected_material_context_revision, target_artifact_pin, preparation_pin,
-                 model_pin, binding_hash, subject, observations, observation_kind, observation_note):
+                 model_pin, binding_hash, subject, observations, observation_kind, observation_note, weighted_scenario=None):
         current = self.context()
         context = current['context']
         if (context['cursor_ref'] != cursor_ref or context['material_context_revision'] != expected_material_context_revision
@@ -228,16 +251,18 @@ class NativeTenderDevSession:
             raise ValueError('NATIVE_DEV_STALE_MODEL_BINDING')
         execution = self._request('GET','/api/tender-review/dev-model-execution',params={
             'model_ref':model_pin['artifact_ref'],'model_hash':model_pin['artifact_hash'],'binding_hash':binding_hash}).json()
-        if execution['binding'] != model:raise ValueError('NATIVE_DEV_STALE_MODEL_BINDING')
+        plan = open_dev_knowledge_pack(execution, expected_binding=model, scope=self.scope)
         body = {k:context[k] for k in ('cursor_ref','target_artifact_pin','preparation_pin')}
         body.update(expected_material_context_revision=context['material_context_revision'],model_pin=model_pin,
             binding_hash=binding_hash,subject=subject,observations=observations,observation_kind=observation_kind,
             observation_note=observation_note,request_id='native-dev:'+uuid4().hex)
+        if weighted_scenario is not None:
+            body['weighted_scenario'] = weighted_scenario
         preview = self._request('POST','/api/tender-review/dev-previews',json=body).json()
-        result = replay_native_preview(execution['compiled_plan'],preview,scope=self.scope,
+        result = replay_native_preview(plan,preview,scope=self.scope,
             model_pin=model_pin,binding_hash=binding_hash)
         self.previews[preview['preview_ref']] = preview
-        return dict(preview=preview,native_execution=dict(result,host_platform=platform.system(),
+        return dict(preview=preview,native_execution=dict(result,package_hash=execution['package_hash'],host_platform=platform.system(),
             implementation='services.deterministic_rule_evaluator.DeterministicRuleEvaluator'))
 
     def import_docx(self, *, filename, content_base64, cursor_ref, expected_material_context_revision):
@@ -279,7 +304,7 @@ class NativeTenderDevSession:
         current = projection()
         if current['cursor_ref'] != cursor_ref or current['material_context_revision'] != expected_material_context_revision:
             raise ValueError('NATIVE_DEV_STALE_CONTEXT')
-        target = current['runtime_target']
+        target = current['workspace_runtime_target_head']
         self._request('PUT', '/api/workbench/artifact-bindings/RUNTIME/TARGET', json=dict(
             **request_fields(), schema_version='bind_lifecycle_artifact_command.v1', artifact_pin=artifact,
             preparation_pin=prepared['preparation_pin'], lifecycle='RUNTIME', role='TARGET',
@@ -311,6 +336,26 @@ class NativeTenderDevSession:
     def reopen(self, pin):
         self._authorize()
         pin = ArtifactPinV1.model_validate(pin)
+        if pin.artifact_kind == 'tender_dev_preview':
+            if not self.session_ref:
+                raise ValueError('NATIVE_DEV_SESSION_REQUIRED')
+            context = self._request('GET', '/api/tender-review/context').json()
+            canonical_session = context.get('session_ref')
+            if not canonical_session or self.session_ref not in (
+                canonical_session, context.get('requested_session_ref'),
+            ):
+                raise PermissionError('NATIVE_DEV_AUTHENTICATED_SCOPE_MISMATCH')
+            value = self._request('GET', '/api/tender-review/dev-previews', params={
+                'preview_ref': pin.artifact_ref, 'hash': pin.artifact_hash,
+            }).json()
+            preview = TenderDevPreviewV1.model_validate(value)
+            if (preview.organization_id, preview.workspace_id, preview.session_ref) != (
+                self.scope['organization_id'], self.scope['workspace_id'], canonical_session,
+            ):
+                raise PermissionError('NATIVE_DEV_AUTHENTICATED_SCOPE_MISMATCH')
+            if preview.pin() != pin:
+                raise ValueError('NATIVE_DEV_EXACT_PREVIEW_REQUIRED')
+            return preview.model_dump(mode='json')
         if pin.artifact_kind not in {'tender_review_record','tender_review_report'}:
             raise ValueError('NATIVE_DEV_REVIEW_PIN_REQUIRED')
         kind = 'records' if pin.artifact_kind=='tender_review_record' else 'reports'
@@ -366,11 +411,12 @@ class NativeTenderDevSession:
         return dict(package=package, release_pin=value)
 
     def execute_published_pack(self, *, package, release_pin, target_evidence_ref):
-        """Verify a downloaded admitted pack and execute against its exact reviewed evidence.
+        """Verify a downloaded admitted pack, execute its exact compiled plan locally,
+        then save the same bounded advisory through the governed report owner.
 
-        Facts are consumed only from an admitted projection receipt pinned to the selected
-        occurrence and compiled plan. Without that receipt, missing facts remain UNKNOWN.
-        The server import and report owner independently revalidate tenant and admission.
+        The server import revalidates admission and tenant scope before report creation;
+        the local Runtime uses facts from the admitted projection pinned to the selected
+        occurrence. Without a projection, unresolved requirements remain UNKNOWN.
         """
         self._authorize()
         verify_published_tender_pack(package, release_pin)
@@ -379,7 +425,9 @@ class NativeTenderDevSession:
             package, release_pin=release_pin, imported=imported,
             target_evidence_ref=target_evidence_ref, scope=self.scope,
         )
-        facts_projection_pin = native['facts_projection_pin']
+        selection = dict(release_pin=release_pin, target_evidence_ref=target_evidence_ref)
+        if native['facts_projection_pin'] is not None:
+            selection['facts_projection_pin'] = native['facts_projection_pin']
         context = self._request('GET', '/api/tender-review/context').json()
         request = 'native-published-tender:' + uuid4().hex
         report = self._request('POST', '/api/tender-review/reports', json=dict(
@@ -387,8 +435,7 @@ class NativeTenderDevSession:
             target_artifact_pin=context['target_artifact_pin'], preparation_pin=context['preparation_pin'],
             review_record_pins=[], episode_pin=None,
             expected_material_context_revision=context['material_context_revision'], predecessor_report_pin=None,
-            admitted_advisory=dict(release_pin=release_pin, target_evidence_ref=target_evidence_ref,
-                **({'facts_projection_pin': facts_projection_pin} if facts_projection_pin is not None else {})))).json()
+            admitted_advisory=selection)).json()
         advisory = report.get('admitted_advisory') or {}
         local_outcomes = [(item['rule_id'], item['outcome']) for item in native['rule_outcomes']]
         server_outcomes = [(item['rule_id'], item['outcome']) for item in advisory.get('rule_evaluations', [])]

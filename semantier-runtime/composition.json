@@ -211,19 +211,19 @@
       "sha256": "bbf78c5d2ce7e64f0134deab1bdf1fb608710e473f99f302b1305524f3930e8a"
     },
     {
-      "path": "docs/workshop/materials/\u5317\u4eac\u8c61\u9c9c\u79d1\u6280\u6709\u9650\u516c\u53f8_\u53d1\u7968\u91d1\u989d45.92\u5143.pdf",
+      "path": "docs/workshop/materials/北京象鲜科技有限公司_发票金额45.92元.pdf",
       "sha256": "0cd38513c4e542626c5abd45f9a4d13b52566b3e847e82156078203aed17e80f"
     },
     {
-      "path": "docs/workshop/materials/\u8d22\u52a1\u62a5\u9500\u653f\u7b56-v2-development.md",
+      "path": "docs/workshop/materials/财务报销政策-v2-development.md",
       "sha256": "7c1548d830f1bf93e02f4dadf4b579bf1b5f6803d76b14e7ca1cca97e6fecfb9"
     },
     {
-      "path": "docs/workshop/materials/\u8d22\u52a1\u62a5\u9500\u653f\u7b56.md",
+      "path": "docs/workshop/materials/财务报销政策.md",
       "sha256": "cea66b2e5a27bc3fbeb22438524e370f238c729c01c3dbe3c6d8ccc76e94e32e"
     },
     {
-      "path": "docs/workshop/materials/\u8d22\u52a1\u62a5\u9500\u653f\u7b56.pdf",
+      "path": "docs/workshop/materials/财务报销政策.pdf",
       "sha256": "e01cd3b648361881e405e5cdba70643001a7e782b059d085c4e05ff32202f4c8"
     },
     {
@@ -1264,7 +1264,7 @@
     },
     {
       "path": "src/agents/webapi/tender_review_routes.py",
-      "sha256": "e5b7a5512cd16ca2b5543fef4444a810212ccf2a732f5d9af5c29d7fa02d2e61"
+      "sha256": "2a3a54c0cfd8b8bbb3f80bd59b9365885a2797993c5775e7ebc8e32dbd8226f1"
     },
     {
       "path": "src/agents/webapi/tutor_invocation.py",
@@ -1992,7 +1992,7 @@
     },
     {
       "path": "src/contracts/normative_schema.py",
-      "sha256": "0664f447712d97a9c43c04d6e93499b79f445be3726b292d863b825664451349"
+      "sha256": "225d8874fc8e6712c2105b7a28630d947d94ffb231633f7df0d8ac9fd7e2830a"
     },
     {
       "path": "src/contracts/normative_semantics.py",
@@ -2076,7 +2076,7 @@
     },
     {
       "path": "src/contracts/ontology_validation.py",
-      "sha256": "fb86046381de9cf9d7852d20f16c85f4799861edc8b5b28035f0588cebd89fa9"
+      "sha256": "fd7103cef6b309bcae97341e3a65938717f42d19f1e2f40d2d537e3b7861860f"
     },
     {
       "path": "src/contracts/ontology_workbench_context.py",
@@ -2356,7 +2356,7 @@
     },
     {
       "path": "src/contracts/tender_dev_preview.py",
-      "sha256": "8a5301e5dfc78ab6b2be1c6a472409306f78e94071d9bbd73a7c084cf379a848"
+      "sha256": "0c861eb42b901a3f670534b8c8901f021e8d417913abc3844f0798c7690da52e"
     },
     {
       "path": "src/contracts/tender_document_date_observation.py",
@@ -2388,7 +2388,7 @@
     },
     {
       "path": "src/contracts/tender_review.py",
-      "sha256": "c1d3fdf902c30401236133ebb95c2b9edf32469273eae3b7582308947afe9a5a"
+      "sha256": "81c0f024037163058561a1bc0952f1f48feef2ae9c6b7281eaeca1d8b5ede37c"
     },
     {
       "path": "src/contracts/tender_sensitive_term_detection_modeling_core.py",
@@ -3676,11 +3676,11 @@
     },
     {
       "path": "src/plugins/tender_journey/dashboard/plugin_api.py",
-      "sha256": "e915c4a6594bcdb54cbf38599ce2fec248733fc997adda43e35377329628509e"
+      "sha256": "901d876d198e5bd6313d9afd27f49a98b873e825f8e3dc1a8a37bd623e7a7bba"
     },
     {
       "path": "src/plugins/tender_journey/desktop/plugin.js",
-      "sha256": "e4ab6f92c974427aa47621077e799e301ad93103665c319c50492656a0e2cd4b"
+      "sha256": "6a79e20a12f8f86e84eb65e49efdceeeb6032aa1d4df939af34d466b50ec9b2c"
     },
     {
       "path": "src/plugins/tender_journey/plugin.yaml",
@@ -5596,7 +5596,7 @@
     },
     {
       "path": "src/services/deterministic_rule_evaluator.py",
-      "sha256": "ec66b8f0743c0c213b3b0c81b0d31d8e8dc7f86e13444e5fcff49e8c4964a7d6"
+      "sha256": "9224327f49c1d6f5cafa0af9adfb9348efba673a1650eb5e9e6b8d72fd3b6fc9"
     },
     {
       "path": "src/services/dev_source_local_schema_eligibility.py",
@@ -6432,7 +6432,7 @@
     },
     {
       "path": "src/services/tender_dev_preview_service.py",
-      "sha256": "7a56edeee5b7582b9dcc7360a6e7196b41f485656169ea1c7f79ba6421ac1a41"
+      "sha256": "692feda222bcbe1e8cd891b14e6af49fe88b6e9231302aebe096004520c378ee"
     },
     {
       "path": "src/services/tender_document_date_observation_service.py",
@@ -6492,11 +6492,11 @@
     },
     {
       "path": "src/services/tender_native_dev_execution.py",
-      "sha256": "c9578b8dc29b184dcb30c48deef0c082fb0104078fcda7964afc178911b34a5b"
+      "sha256": "242859e21882b6cccb323dcbcbb763a504e788798183aa2418ff9d50b6366408"
     },
     {
       "path": "src/services/tender_native_dev_session.py",
-      "sha256": "34debedfe9f9975f0e74f66957712948f5158f07de550db4b662f298ff2617bd"
+      "sha256": "f9e42224d29cddc495ef385f2f164e88f10122b1b6a639b5d0c5cc6623b9c5b5"
     },
     {
       "path": "src/services/tender_observed_facts_projection_service.py",
@@ -7065,6 +7065,10 @@
     {
       "path": "src/type_system.py",
       "sha256": "f56324fcad8003f5947382c3fc019f802ea37179bee0503dfc308a740c94e6f9"
+    },
+    {
+      "path": "src/services/governed_what_if_projection.py",
+      "sha256": "c6bdebc11ef1425bb10ecdd91b41852a99dbaad7b084e3ee493f63b5ddc46907"
     }
   ],
   "models": [

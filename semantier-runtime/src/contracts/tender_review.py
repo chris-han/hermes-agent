@@ -189,7 +189,7 @@ class _Artifact(_Contract):
             if name not in values and not field.is_required():
                 values[name] = field.get_default(call_default_factory=True)
         # Absent optional citations preserve every legacy hash and wire shape.
-        for optional in ("supporting_citations", "professional_assessment_pin", "dev_preview_pin", "dev_preview_snapshot", "combined_context", "missing_basis", "admitted_advisory"):
+        for optional in ("supporting_citations", "professional_assessment_pin", "dev_preview_pin", "dev_preview_snapshot", "combined_context", "missing_basis", "admitted_advisory", "weighted_scenario"):
             if values.get(optional) is None:
                 values.pop(optional, None)
         digest = content_hash(values)

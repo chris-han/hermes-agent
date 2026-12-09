@@ -1,7 +1,11 @@
 """Scoped DEV consumption through existing review, source and evaluator owners."""
 import json
 from datetime import datetime
+from hashlib import sha256
+from pathlib import Path
 from contracts.ontology_building import ArtifactPinV1
+from contracts.ontology_admission import RuntimeExecutionEpochV1
+from contracts.ontology_paired_evaluation import ObservedFactsV1
 from contracts.ontology_validation import CompiledRulePlanV1
 from contracts.normative_schema import NormativeSchemaProposalEvidenceV1
 from contracts.evidence_location import EvidenceRef
@@ -57,7 +61,7 @@ class TenderDevPreviewService:
         if identity.source_hash != candidate.source_hash:
             raise ValueError('DEV_PREVIEW_SOURCE_HASH_MISMATCH')
         evidence = []
-        required = {ref for r in plan.rules for ref in r.evidence_refs}
+        required = plan.required_source_evidence_refs
         for raw in NormativeSchemaProductionService.source_evidence(source):
             if raw['evidenceRef'] not in required:
                 continue
@@ -159,6 +163,58 @@ class TenderDevPreviewService:
                 raise ValueError('DEV_PREVIEW_FACT_TYPE_MISMATCH')
         return {key: value for key, value in observations.items() if value is not None}
 
+    @staticmethod
+    def _evaluation_inputs(*, plan, candidate, facts, target_refs, evaluated_at, event_ref):
+        observed = ObservedFactsV1.create(
+            organization_id=plan.organization_id, workspace_id=plan.workspace_id,
+            facts=facts, evidence_refs=target_refs, frozen_at=evaluated_at)
+        evaluator_path = Path(__file__).with_name('deterministic_rule_evaluator.py')
+        epoch = RuntimeExecutionEpochV1.create(
+            organization_id=plan.organization_id, workspace_id=plan.workspace_id,
+            business_event_ref=event_ref, plan_ref=plan.plan_ref,
+            plan_version_hash=plan.plan_hash,
+            canonical_normative_ir_hash=candidate.canonical_source_ir_hash,
+            effective_policy_ref=plan.plan_ref, effective_policy_hash=plan.plan_hash,
+            runtime_program_hash='sha256:' + sha256(evaluator_path.read_bytes()).hexdigest(),
+            intake_at=evaluated_at, business_effective_at=evaluated_at)
+        return epoch, observed
+
+    @staticmethod
+    def _require_weight_axes(binding, selection):
+        from contracts.normative_schema import NormativeFactDefinitionV1
+
+        definitions = {item["fact_ref"]: item for item in binding["fact_definitions"]}
+        axes = []
+        for ref, role in ((selection.price_fact_ref, "price"), (selection.second_fact_ref, "nonprice")):
+            if ref not in definitions:
+                raise ValueError("WEIGHTED_SCENARIO_AXIS_REQUIRED")
+            axis = NormativeFactDefinitionV1.model_validate(definitions[ref]).weight_axis
+            if axis is None or axis.role != role:
+                raise ValueError("WEIGHTED_SCENARIO_AXIS_REQUIRED")
+            axes.append(axis)
+        if axes[0].allocation_ref != axes[1].allocation_ref:
+            raise ValueError("WEIGHTED_SCENARIO_ALLOCATION_MISMATCH")
+
+    @staticmethod
+    def _weighted_snapshot(*, selection, plan, candidate, observed_facts, evaluation, context_pin):
+        from dataclasses import asdict
+        from contracts.tender_dev_preview import WeightedScenarioSnapshotV1
+        from services.governed_what_if_projection import project_evaluated_allocation
+
+        disposition = DeterministicRuleEvaluator()._scoped_disposition_from_evaluation(
+            candidate=candidate, plan=plan, rule_id=selection.rule_id, observed_facts=observed_facts,
+            context_pin=context_pin, evaluation=evaluation,
+        )
+        point = project_evaluated_allocation(
+            plan=plan, disposition=disposition, observed_facts=observed_facts,
+            price_fact_ref=selection.price_fact_ref, second_fact_ref=selection.second_fact_ref,
+        )
+        return WeightedScenarioSnapshotV1(
+            selection=selection, evaluation_policy=disposition["policy_version"],
+            outcome=disposition["proposed_outcome"], reason_code=disposition["reason_code"],
+            **asdict(point),
+        )
+
     def evaluate(self, ctx, command):
         self._scope(ctx)
         cursor = self.review._cursor(ctx, command.cursor_ref)
@@ -209,11 +265,17 @@ class TenderDevPreviewService:
             subject=command.subject.model_dump(mode='json'), observations=observations,
             kind=command.observation_kind, note=command.observation_note, request_id=command.request_id,
             **({'supporting_subject':command.supporting_subject.model_dump(mode='json')} if command.supporting_subject else {}),
+            **({'weighted_scenario': command.weighted_scenario.model_dump(mode='json')} if command.weighted_scenario else {}),
             **({'additional_models':[{**member.model_dump(mode='json'), 'observations': facts}
                                      for member, (_, _, facts) in zip(command.additional_models, additional)]} if additional else {})))
-        result = DeterministicRuleEvaluator().evaluate(plan=plan, execution_epoch_ref=epoch,
-            observed_facts=observations, target_evidence_refs=target_refs,
-            evaluated_at=datetime.fromisoformat(basis['recorded_at'].replace('Z','+00:00')), include_all_rules=True)
+        evaluated_at = datetime.fromisoformat(basis['recorded_at'].replace('Z','+00:00'))
+        candidate = self._candidates[plan.plan_ref]
+        execution_epoch, observed_facts = self._evaluation_inputs(
+            plan=plan, candidate=candidate, facts=observations, target_refs=target_refs,
+            evaluated_at=evaluated_at, event_ref=epoch)
+        result = DeterministicRuleEvaluator().evaluate_rules(plan=plan,
+            execution_epoch=execution_epoch, observed_facts=observed_facts,
+            target_evidence_refs=target_refs, evaluated_at=evaluated_at)
         combined = None
         if additional:
             from services.tender_dual_source_service import TenderDualSourceService
@@ -221,17 +283,31 @@ class TenderDevPreviewService:
             for member_plan, member_binding, facts in [(plan,binding,observations), *additional]:
                 candidate = NormativeSemanticProductionService.read_persisted(store=self.store, **self._scope(ctx),
                     candidate_pin=ArtifactPinV1.model_validate(member_binding['candidate_pin']))
-                evaluation = result if member_plan == plan else DeterministicRuleEvaluator().evaluate(
-                    plan=member_plan, execution_epoch_ref=epoch, observed_facts=facts,
-                    target_evidence_refs=target_refs, evaluated_at=result.evaluated_at, include_all_rules=True)
-                inputs.append(dict(plan=member_plan,binding=member_binding,candidate=candidate,evaluation=evaluation))
+                member_epoch, member_observed = (execution_epoch, observed_facts) if member_plan == plan else self._evaluation_inputs(
+                    plan=member_plan, candidate=candidate, facts=facts, target_refs=target_refs,
+                    evaluated_at=result.evaluated_at, event_ref=epoch)
+                evaluation = result if member_plan == plan else DeterministicRuleEvaluator().evaluate_rules(
+                    plan=member_plan, execution_epoch=member_epoch, observed_facts=member_observed,
+                    target_evidence_refs=target_refs, evaluated_at=result.evaluated_at)
+                inputs.append(dict(plan=member_plan,binding=member_binding,candidate=candidate,
+                    execution_epoch=member_epoch,observed_facts=member_observed,evaluation=evaluation))
             combined = TenderDualSourceService().compose(inputs=inputs,context_basis=dict(
                 target_artifact_pin=basis['target_artifact_pin'],preparation_pin=basis['preparation_pin'],
                 subject=command.subject.model_dump(mode='json'),actor_ref=ctx.user_id,session_ref=self.review._session,
                 observation_kind=command.observation_kind,observation_note=command.observation_note),evaluated_at=result.evaluated_at)
+        weighted_scenario = None
+        if command.weighted_scenario is not None:
+            self._require_weight_axes(binding, command.weighted_scenario)
+            weighted_scenario = self._weighted_snapshot(
+                selection=command.weighted_scenario, plan=plan, candidate=candidate,
+                observed_facts=observed_facts, evaluation=result, context_pin=command.preparation_pin,
+            )
         preview = TenderDevPreviewV1.create(**basis,
+            **({"weighted_scenario": weighted_scenario.model_dump(mode="json")} if weighted_scenario else {}),
             **({'combined_context':combined} if combined else {}), request_id=command.request_id, idempotency_key=command.request_id,
-            model_binding=binding, subject=command.subject.model_dump(mode='json'), observations=observations,
+            model_binding=binding, subject=command.subject.model_dump(mode='json'),
+            execution_epoch=execution_epoch.model_dump(mode='json'),
+            observed_facts=observed_facts.model_dump(mode='json'),
             observation_kind=command.observation_kind, observation_note=command.observation_note,
             document_evidence=item, evaluation=result.model_dump(mode='json'))
         from services.tender_missing_basis import project_missing_basis
@@ -266,11 +342,19 @@ class TenderDevPreviewService:
         if binding != preview.model_binding:
             raise ValueError('DEV_PREVIEW_STALE_BINDING')
         # Replay uses the facts persisted at evaluation time, including historical nulls.
-        replay = DeterministicRuleEvaluator().evaluate(plan=plan,
-            execution_epoch_ref=preview.evaluation.execution_epoch_ref, observed_facts=preview.observations,
-            target_evidence_refs=preview.target_evidence_refs, evaluated_at=preview.evaluation.evaluated_at, include_all_rules=True)
+        replay = DeterministicRuleEvaluator().evaluate_rules(plan=plan,
+            execution_epoch=preview.execution_epoch, observed_facts=preview.observed_facts,
+            target_evidence_refs=preview.target_evidence_refs, evaluated_at=preview.evaluation.evaluated_at)
         if replay != preview.evaluation:
             raise ValueError('DEV_PREVIEW_REPLAY_MISMATCH')
+        if preview.weighted_scenario is not None:
+            self._require_weight_axes(binding, preview.weighted_scenario.selection)
+            projected = self._weighted_snapshot(
+                selection=preview.weighted_scenario.selection, plan=plan, candidate=self._candidates[plan.plan_ref],
+                observed_facts=preview.observed_facts, evaluation=replay, context_pin=preview.preparation_pin,
+            )
+            if projected != preview.weighted_scenario:
+                raise ValueError("WEIGHTED_SCENARIO_REPLAY_MISMATCH")
         if preview.combined_context is not None:
             from services.tender_dual_source_service import TenderDualSourceService
             saved = preview.combined_context
@@ -279,24 +363,31 @@ class TenderDevPreviewService:
                 member_plan, member_binding = self.model(ctx, ArtifactPinV1.model_validate(member['binding']['model_pin']))
                 if member_binding != member['binding']:
                     raise ValueError('DEV_PREVIEW_STALE_BINDING')
-                self.validate_observations(member_binding, member['observations'])
+                member_observed = ObservedFactsV1.model_validate(member['observed_facts'])
+                self.validate_observations(member_binding, member_observed.facts)
                 candidate = NormativeSemanticProductionService.read_persisted(store=self.store, **self._scope(ctx),
                     candidate_pin=ArtifactPinV1.model_validate(member_binding['candidate_pin']))
-                result = DeterministicRuleEvaluator().evaluate(plan=member_plan,
-                    execution_epoch_ref=preview.evaluation.execution_epoch_ref, observed_facts=member['observations'],
-                    target_evidence_refs=preview.target_evidence_refs, evaluated_at=preview.evaluation.evaluated_at, include_all_rules=True)
+                member_epoch = RuntimeExecutionEpochV1.model_validate(member['execution_epoch'])
+                result = DeterministicRuleEvaluator().evaluate_rules(plan=member_plan,
+                    execution_epoch=member_epoch, observed_facts=member_observed,
+                    target_evidence_refs=preview.target_evidence_refs, evaluated_at=preview.evaluation.evaluated_at)
                 if result.model_dump(mode='json') != member['evaluation']:
                     raise ValueError('DUAL_SOURCE_REPLAY_MISMATCH')
-                inputs.append(dict(plan=member_plan,binding=member_binding,candidate=candidate,evaluation=result))
+                inputs.append(dict(plan=member_plan,binding=member_binding,candidate=candidate,
+                    execution_epoch=member_epoch,observed_facts=member_observed,evaluation=result))
             frozen={k:v for k,v in saved['binding'].items() if k not in {'policy_version','authority','members','fact_mappings','mapping_basis'}}
             if TenderDualSourceService().compose(inputs=inputs,context_basis=frozen,evaluated_at=preview.evaluation.evaluated_at,
                 fact_mappings=saved['binding']['fact_mappings'] if saved['binding']['mapping_basis']=='EXPLICIT_EQUAL_SEMANTICS' else None)!=saved:
                 raise ValueError('DUAL_SOURCE_REPLAY_MISMATCH')
         return preview
 
+    def reopen(self, ctx, pin):
+        return self.validate_saved(ctx, self.review._get(ctx, pin, TenderDevPreviewV1))
+
     def advisory_snapshot(self, ctx, pin, command, target):
-        preview = self.review._get(ctx, pin, TenderDevPreviewV1)
-        self.validate_saved(ctx, preview)
+        preview = self.reopen(ctx, pin)
+        if preview.weighted_scenario is not None:
+            raise ValueError("WEIGHTED_SCENARIO_IS_COUNTERFACTUAL_ONLY")
         basis = self.review._basis(ctx, target)
         if (preview.subject != command.subject or
             any(preview.model_dump(mode='json')[name] != basis[name] for name in

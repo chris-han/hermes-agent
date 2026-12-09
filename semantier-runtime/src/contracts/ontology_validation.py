@@ -1,15 +1,16 @@
-"""Deterministic A1 runtime-plan and evaluation evidence contracts."""
+"""Current deterministic rule-plan and evaluation evidence contracts."""
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta
 from graphlib import CycleError, TopologicalSorter
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 from eos.artifact_hashing import content_hash
+from contracts.ontology_building import ArtifactPinV1
 from contracts.normative_conflict import NormativeDomainBasisV2
 
 
@@ -114,11 +115,28 @@ class CompiledRulePlanV1(_Contract):
     validation_contract_hash: str = Field(pattern=SHA256_PATTERN)
     compiler_ref: str = Field(min_length=1)
     compiler_hash: str = Field(pattern=SHA256_PATTERN)
-    semantic_profile: Literal["semantier_deterministic_v1", "semantier_deterministic_v2"]
+    semantic_profile: Literal["semantier_deterministic_v2"]
     rules: tuple[CompiledRuleV1, ...] = Field(min_length=1)
     precedences: tuple[CompiledPrecedenceV1, ...] | None = Field(
         default=None, exclude_if=lambda value: value is None)
     compiled_at: datetime
+
+    @property
+    def required_source_evidence_refs(self) -> frozenset[str]:
+        """Exact source closure for the executable predicates and effects."""
+        refs = set()
+        for rule in self.rules:
+            refs.update(rule.evidence_refs)
+            for item in (
+                *rule.predicates, *rule.exception_predicates,
+                *(rule.input_requirements or ()), *(rule.disposition_effects or ()),
+                *(rule.exception_groups or ()),
+            ):
+                refs.update(item.evidence_refs)
+        for relation in self.precedences or ():
+            for condition in relation.conditions:
+                refs.update(condition.evidence_refs)
+        return frozenset(refs)
 
     @model_validator(mode="after")
     def executable_precedence(self):
@@ -208,6 +226,8 @@ class CandidateRuleEvaluationV1(_Contract):
     predicate_results: tuple[PredicateEvaluationV1, ...]
     exception_results: tuple[PredicateEvaluationV1, ...]
     rejection_reasons: tuple[str, ...]
+    unknown_inputs: tuple[str, ...] = ()
+    unsupported_semantics: tuple[str, ...] = ()
     input_requirement_results: tuple[PredicateEvaluationV1, ...] | None = Field(
         default=None, exclude_if=lambda value: value is None)
     precedence_results: tuple[PrecedenceEvaluationV1, ...] | None = Field(
@@ -224,57 +244,61 @@ class RuntimeJustificationV1(_Contract):
     source_evidence_refs: tuple[str, ...]
 
 
-class RuntimeSemanticEvaluationBundleV1(_Contract):
-    schema_version: Literal["runtime_semantic_evaluation_bundle.v1"] = (
-        "runtime_semantic_evaluation_bundle.v1"
-    )
-    bundle_ref: str = Field(min_length=1)
-    bundle_hash: str = Field(pattern=SHA256_PATTERN)
+class RuntimeRuleEvaluationSetV1(BaseModel):
+    """One ordered, addressed evaluation for every rule in a compiled plan."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["runtime_rule_evaluation_set.v1"]
+    evaluation_ref: str = Field(min_length=1)
+    evaluation_hash: str = Field(pattern=SHA256_PATTERN)
     organization_id: str = Field(min_length=1)
     workspace_id: str = Field(min_length=1)
-    execution_epoch_ref: str = Field(min_length=1)
-    plan_ref: str = Field(min_length=1)
-    plan_hash: str = Field(pattern=SHA256_PATTERN)
-    result: Literal["MATCH", "NO_MATCH", "UNKNOWN"]
-    observed_facts: dict[str, Any]
-    target_evidence_refs: tuple[str, ...] = Field(min_length=1)
-    candidate_rule_evaluations: tuple[CandidateRuleEvaluationV1, ...] = Field(
-        min_length=1
-    )
-    satisfied_predicates: tuple[str, ...]
-    failed_predicates: tuple[str, ...]
-    exception_checks: tuple[PredicateEvaluationV1, ...]
-    unknown_inputs: tuple[str, ...]
-    unsupported_semantics: tuple[str, ...]
-    competency_refs: tuple[str, ...] = Field(min_length=1)
-    ir_node_refs: tuple[str, ...] = Field(min_length=1)
-    source_evidence_refs: tuple[str, ...] = Field(min_length=1)
-    justification: RuntimeJustificationV1
-    all_rule_justifications: tuple[RuntimeJustificationV1, ...] | None = Field(
-        default=None, min_length=1, exclude_if=lambda value: value is None)
+    plan: ArtifactPinV1
+    execution_epoch: ArtifactPinV1
+    observed_facts: ArtifactPinV1
+    target_evidence_refs: tuple[Annotated[str, Field(min_length=1)], ...] = Field(min_length=1)
+    rule_evaluations: tuple[CandidateRuleEvaluationV1, ...] = Field(min_length=1)
+    justifications: tuple[RuntimeJustificationV1, ...] = Field(min_length=1)
+    counts: dict[Literal["MATCH", "NO_MATCH", "UNKNOWN"], Annotated[int, Field(strict=True, ge=0)]]
     evaluated_at: datetime
 
     @model_validator(mode="after")
-    def result_has_learning_grade_trace(self) -> "RuntimeSemanticEvaluationBundleV1":
-        if self.all_rule_justifications is not None:
-            evaluations = self.candidate_rule_evaluations
-            if (len(evaluations) != len(self.all_rule_justifications)
-                or len({item.rule_id for item in evaluations}) != len(evaluations)
-                or any(proof.rule_refs != (item.rule_id,) or proof.result != item.outcome
-                    for item, proof in zip(evaluations, self.all_rule_justifications, strict=True))):
-                raise ValueError("complete rule evaluations require exact per-rule justifications")
-        if self.result == "MATCH" and not self.satisfied_predicates:
-            raise ValueError("MATCH requires supporting predicates")
-        if self.result == "NO_MATCH" and not any(
-            item.rejection_reasons or item.exception_results
-            for item in self.candidate_rule_evaluations
+    def validate_complete_evaluation(self):
+        if self.evaluated_at.tzinfo is None or self.evaluated_at.utcoffset() != timedelta(0):
+            raise ValueError("evaluated_at must be timezone-aware UTC")
+        if self.plan.artifact_kind != "compiled_rule_plan":
+            raise ValueError("plan must pin a compiled_rule_plan")
+        if self.execution_epoch.artifact_kind != "runtime_execution_epoch":
+            raise ValueError("execution_epoch must pin a runtime_execution_epoch")
+        if self.observed_facts.artifact_kind != "paired_observed_facts":
+            raise ValueError("observed_facts must pin paired_observed_facts")
+        rule_ids = tuple(item.rule_id for item in self.rule_evaluations)
+        if len(rule_ids) != len(set(rule_ids)):
+            raise ValueError("rule evaluations must contain each rule ID at most once")
+        outcomes = ("MATCH", "NO_MATCH", "UNKNOWN")
+        if set(self.counts) != set(outcomes):
+            raise ValueError("counts must contain exactly MATCH, NO_MATCH, and UNKNOWN")
+        expected = {outcome: sum(item.outcome == outcome for item in self.rule_evaluations) for outcome in outcomes}
+        if self.counts != expected or sum(self.counts.values()) != len(self.rule_evaluations):
+            raise ValueError("counts must equal the complete rule evaluation outcomes")
+        if len(self.rule_evaluations) != len(self.justifications):
+            raise ValueError("rule evaluations and justifications must have equal lengths")
+        for evaluation, justification in zip(self.rule_evaluations, self.justifications, strict=True):
+            if justification.result != evaluation.outcome or justification.rule_refs != (evaluation.rule_id,):
+                raise ValueError("each justification must match its result and single matching rule ID")
+        digest = content_hash(self.model_dump(mode="json", exclude={"evaluation_ref", "evaluation_hash"}))
+        if (self.evaluation_ref, self.evaluation_hash) != (
+            f"runtime-rule-evaluation-set:{digest}", f"sha256:{digest}"
         ):
-            raise ValueError("NO_MATCH requires bounded rejection or exception trace")
-        if self.result == "UNKNOWN" and not (
-            self.unknown_inputs or self.unsupported_semantics
-        ):
-            raise ValueError("UNKNOWN requires exact unknown inputs or unsupported semantics")
+            raise ValueError("rule evaluation set identity does not bind exact content")
         return self
+
+    @classmethod
+    def create(cls, **values):
+        provisional = cls.model_construct(**values, evaluation_ref="pending", evaluation_hash="sha256:" + "0" * 64)
+        digest = content_hash(provisional.model_dump(mode="json", exclude={"evaluation_ref", "evaluation_hash"}))
+        return cls(**values, evaluation_ref=f"runtime-rule-evaluation-set:{digest}", evaluation_hash=f"sha256:{digest}")
 
 
 __all__ = [
@@ -287,5 +311,5 @@ __all__ = [
     "PredicateEvaluationV1",
     "PrecedenceEvaluationV1",
     "RuntimeJustificationV1",
-    "RuntimeSemanticEvaluationBundleV1",
+    "RuntimeRuleEvaluationSetV1",
 ]

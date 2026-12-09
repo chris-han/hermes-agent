@@ -356,8 +356,9 @@ def context(request: Request):
     if "episode_ref" in query and "journey_ref" not in query:
         raise HTTPException(400, "PAIRED_EPISODE_SELECTION_REQUIRED")
     with _owner(request, cursor_ref=query.get("cursor_ref"), native="journey_ref" in query, adoption=True) as (ctx, service):
-        # Reuse the existing artifact owner for initial cursor genesis.
-        service._artifacts.list(ctx=ctx)
+        # This initializes cursor genesis when needed and supplies the context's
+        # material projection when its cursor revision remains current.
+        artifact_projection = service._artifacts.list(ctx=ctx)
         journey = None
         episode_ref = query.get("episode_ref")
         if query.get("journey_ref"):
@@ -368,7 +369,7 @@ def context(request: Request):
             journey = service._journeys.project(head).model_dump(mode="json")
             if episode_ref is None and head.current_phase == "REVIEW_RESULTS":
                 episode_ref = head.latest_transition_id
-        result = service.context(ctx=ctx, cursor_ref=query.get("cursor_ref"),
+        result = service.context(ctx=ctx, cursor_ref=query.get("cursor_ref"), artifact_projection=artifact_projection,
             journey_ref=query.get("journey_ref") if episode_ref else None, episode_ref=episode_ref)
         if journey is not None:
             result["native_journey"] = journey
@@ -609,10 +610,16 @@ def dev_models(request: Request):
 
 @router.get("/api/tender-review/dev-previews")
 def dev_previews(request: Request):
-    _query(request, ())
+    query = _query(request, ("preview_ref", "hash"))
+    if query and set(query) != {"preview_ref", "hash"}:
+        raise HTTPException(422, "EXACT_DEV_PREVIEW_PIN_REQUIRED")
     from services.tender_dev_preview_service import TenderDevPreviewService
     with _owner(request) as (ctx, service):
-        return TenderDevPreviewService(service).history(ctx)
+        owner = TenderDevPreviewService(service)
+        if query:
+            pin = _pin("tender_dev_preview", query["preview_ref"], query["hash"])
+            return owner.reopen(ctx, pin).model_dump(mode="json")
+        return owner.history(ctx)
 
 
 @router.post("/api/tender-review/dev-previews", status_code=201)
@@ -630,11 +637,12 @@ async def evaluate_dev_preview(request: Request):
 def dev_model_execution(request: Request):
     query = _query(request, ("model_ref","model_hash","binding_hash"), ("model_ref","model_hash","binding_hash"))
     from services.tender_dev_preview_service import TenderDevPreviewService
+    from services.tender_native_dev_execution import build_dev_knowledge_pack
     with _owner(request) as (ctx, service):
         plan, binding = TenderDevPreviewService(service).model(ctx, _pin("compiled_rule_plan",query["model_ref"],query["model_hash"]))
         if binding["binding_hash"] != query["binding_hash"]:
             raise HTTPException(409,"DEV_PREVIEW_STALE_BINDING")
-        return dict(compiled_plan=plan.model_dump(mode="json"),binding=binding)
+        return build_dev_knowledge_pack(plan, binding)
 
 
 @router.get('/api/tender-review/dev-policy-candidates')
