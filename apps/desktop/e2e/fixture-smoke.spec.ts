@@ -42,6 +42,53 @@ test('source Electron fixture boots canonical default and produces useful failur
     await fixture.stage('desktop.ready', async () => {
       await expectReadyDefaultProfile(page)
     })
+    await fixture.stage('desktop.shell-geometry', async () => {
+      await page.setViewportSize({ width: 1440, height: 900 })
+
+      const geometry = await page.evaluate(() => {
+        const rect = (element: Element) => element.getBoundingClientRect().toJSON()
+        const header = document.querySelector('[data-asimov-global-header]')!
+        const divider = header.querySelector('[data-titlebar-lane-divider]')!
+        const status = document.querySelector('[data-slot="statusbar"]')!
+
+        const groups = [...document.querySelectorAll('[data-tree-group]:not([data-pane-host])')]
+          .filter(element => !element.parentElement?.closest('[data-tree-group]'))
+          .map(element => ({ id: element.getAttribute('data-tree-group'), ...rect(element) }))
+          .filter(group => group.width > 40 && group.height > 40)
+          .sort((left, right) => left.x - right.x)
+
+        return { header: rect(header), divider: rect(divider), status: rect(status), groups }
+      })
+
+      await info.attach('shell-geometry', { body: JSON.stringify(geometry), contentType: 'application/json' })
+      await info.attach('native-shell', { body: await page.screenshot(), contentType: 'image/png' })
+      expect(geometry.groups).toHaveLength(3)
+      const [left, center, right] = geometry.groups
+
+      expect(Math.abs(center.top - geometry.header.bottom)).toBeLessThanOrEqual(1)
+      expect(Math.abs(left.top - center.top)).toBeLessThanOrEqual(2)
+      expect(Math.abs(right.top - center.top)).toBeLessThanOrEqual(2)
+      expect(geometry.divider.width).toBeCloseTo(1, 1)
+      expect(geometry.divider.height).toBeCloseTo(12, 1)
+      expect(Math.abs(geometry.divider.x + geometry.divider.width / 2 - (left.right + center.left) / 2)).toBeLessThanOrEqual(2)
+      expect(geometry.status.height).toBeCloseTo(28, 1)
+    })
+    await fixture.stage('desktop.lane-keyboard', async () => {
+      const header = page.locator('[data-asimov-global-header]')
+      const left = header.getByRole('button').filter({ has: page.locator('[data-asimov-lane-indicator="left"]') })
+      const right = header.getByRole('button').filter({ has: page.locator('[data-asimov-lane-indicator="right"]') })
+
+      for (const [target, other] of [[left, right], [right, left]]) {
+        await expect(target).toHaveAttribute('aria-pressed', 'true')
+        await target.focus()
+        await expect(target).toBeFocused()
+        await target.press('Enter')
+        await expect(target).toHaveAttribute('aria-pressed', 'false')
+        await expect(other).toHaveAttribute('aria-pressed', 'true')
+        await target.press('Enter')
+        await expect(target).toHaveAttribute('aria-pressed', 'true')
+      }
+    })
     // A deliberate caught failure qualifies the diagnostic path on actual Electron DOM.
     await expect(
       fixture.stage('diagnostic.counterexample', async () => {
