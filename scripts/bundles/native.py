@@ -507,6 +507,26 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
         return publish_prepared(out, source, revision, inputs)
 
 
+def verify_windows_embedded_runtime(repo: Path, site: Path, target: str) -> None:
+    """Check final product assembly, not the earlier preparation receipt."""
+    from pm.features import distribution_extras
+
+    if distribution_extras(repo, target=target) is None:
+        return
+    runtime = repo / "semantier-runtime" / "src"
+    expected = [Path(os.path.relpath(root, site)).as_posix() for root in (repo, runtime)]
+    actual = (site / "hermes-agent.pth").read_text(encoding="utf-8").splitlines()
+    if actual != expected:
+        raise ValueError("final Windows payload lost the relative Agent/embedded Runtime import roots")
+    for path in (
+        runtime / "services" / "deterministic_rule_evaluator.py",
+        repo / "plugins" / "tender_journey" / "dashboard" / "manifest.json",
+        repo / "plugins" / "tender_journey" / "dashboard" / "plugin_api.py",
+    ):
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError("final Windows payload missing embedded Tender input: " + str(path.relative_to(repo)))
+
+
 def finish_native(prepared: Path, frontends: dict[str, Path], *, verify: bool = True) -> int:
     """Consume verified job-local paths. No dependency acquisition or repair."""
     from scripts.build.agent import assemble
@@ -532,7 +552,15 @@ def finish_native(prepared: Path, frontends: dict[str, Path], *, verify: bool = 
         values["frontends"] = {name: Path(path).absolute() for name, path in frontends.items()}
         print("assembling verified payload", flush=True)
         with measure(log_root, "runtime.assembly"):
-            assemble(AgentInputs.from_dict(values), out)
+            final_inputs = AgentInputs.from_dict(values)
+            assemble(final_inputs, out)
+            try:
+                verify_windows_embedded_runtime(out / final_inputs.repo, final_inputs.site_packages, final_inputs.target)
+            except (OSError, ValueError):
+                # A rejected assembly must not leave a consumable completion marker.
+                (out / "manifest.json").unlink(missing_ok=True)
+                (out / "command-map.json").unlink(missing_ok=True)
+                raise
     print(f"✓ manifest ({out / 'manifest.json'})")
     return 0
 

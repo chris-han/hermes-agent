@@ -19,6 +19,39 @@ import pytest
 from scripts.bundles import native
 
 
+def test_final_windows_product_rejects_lost_embedded_runtime_import_root(tmp_path):
+    repo = tmp_path / "hermes-agent"
+    site = tmp_path / "venv" / "Lib" / "site-packages"
+    site.mkdir(parents=True)
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text(
+        '[project.optional-dependencies]\nprobe = []\n'
+        '[tool.hermes.windows-cpu-distribution]\nextras = ["probe"]\n',
+        encoding="utf-8",
+    )
+    for relative in (
+        "semantier-runtime/src/services/deterministic_rule_evaluator.py",
+        "plugins/tender_journey/dashboard/manifest.json",
+        "plugins/tender_journey/dashboard/plugin_api.py",
+    ):
+        path = repo / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture", encoding="utf-8")
+    binding = site / "hermes-agent.pth"
+    correct = "../../../hermes-agent\n../../../hermes-agent/semantier-runtime/src\n"
+    binding.write_text(correct, encoding="utf-8")
+    native.verify_windows_embedded_runtime(repo, site, "win32-x64")
+    binding.write_text("../../../hermes-agent\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="lost the relative"):
+        native.verify_windows_embedded_runtime(repo, site, "win32-x64")
+    # Non-product targets retain their original source/assembly contract.
+    native.verify_windows_embedded_runtime(repo, site, "linux-x64")
+    binding.write_text(correct, encoding="utf-8")
+    (repo / "plugins/tender_journey/dashboard/plugin_api.py").unlink()
+    with pytest.raises(ValueError, match="missing embedded Tender input"):
+        native.verify_windows_embedded_runtime(repo, site, "win32-x64")
+
+
 def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_path, monkeypatch):
     import importlib
     import inspect
