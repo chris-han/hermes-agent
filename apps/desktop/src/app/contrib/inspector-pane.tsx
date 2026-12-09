@@ -27,15 +27,12 @@ function messageText(row: SessionMessage): string {
 function retainedTrace(rows: SessionMessage[], sessionId: string): TraceStep[] {
   const messages = rows.filter(row => row.session_id === sessionId && row.display_kind !== 'hidden')
   let steps: TraceStep[] = []
-  let latest: TraceStep[] = []
   const calls = new Map<string, string>()
-  let resultCount = 0
 
   for (const row of messages) {
     if (row.role === 'user') {
       steps = row.display_kind ? [] : [{ label: 'Prompt', detail: messageText(row), row }]
       calls.clear()
-      resultCount = 0
     } else if (steps.length && row.role === 'assistant' && !row.display_kind && Array.isArray(row.tool_calls)) {
       for (const call of row.tool_calls) {
         const name = call?.function?.name
@@ -49,19 +46,14 @@ function retainedTrace(rows: SessionMessage[], sessionId: string): TraceStep[] {
     } else if (steps.length && row.role === 'tool' && row.tool_call_id && calls.has(row.tool_call_id)) {
       steps.push({ label: `Result · ${calls.get(row.tool_call_id)}`, detail: messageText(row), row })
       calls.delete(row.tool_call_id)
-      resultCount++
-    } else if (row.role === 'tool' || row.display_kind === 'failed_turn') {
-      steps = []
+    } else if (steps.length && row.display_kind === 'failed_turn') {
+      steps.push({ label: 'Failed turn', detail: messageText(row), row })
     } else if (steps.length && row.role === 'assistant' && !row.display_kind && row.finish_reason === 'stop') {
-      if (resultCount && !calls.size && messageText(row)) {
-        latest = [...steps, { label: 'Final response', detail: messageText(row), row }]
-      }
-
-      steps = []
+      steps.push({ label: 'Final response', detail: messageText(row), row })
     }
   }
 
-  return latest
+  return steps
 }
 
 function recordedTime(timestamp?: number): string {
@@ -87,7 +79,7 @@ async function readTrace(sessionId: string, scope: ProfileScope): Promise<Trace>
 
   // Logs identify the session. Only attach them where the retained page and
   // the log both identify a single turn and the log names that exact prompt.
-  if (!steps.length || page.messages.length >= PAGE_SIZE || page.messages.filter(row => row.role === 'user').length !== 1) {
+  if (steps.at(-1)?.row.finish_reason !== 'stop' || page.messages.length >= PAGE_SIZE || page.messages.filter(row => row.role === 'user').length !== 1) {
     return { steps, logs: [] }
   }
 
@@ -152,10 +144,10 @@ export function InspectorPane() {
   const current = result?.key === key ? result : undefined
   const trace = current?.trace
 
-  const status = !sessionId ? 'Open a chat to inspect a completed turn.'
+  const status = !sessionId ? 'Open a chat to inspect its activity.'
     : !current ? 'Reading retained evidence…'
     : !trace ? 'Retained evidence could not be read. Reopen Inspector to retry.'
-    : !trace.steps.length ? 'No completed tool-using turn is available in the retained history.'
+    : !trace.steps.length ? 'No turn is available in the retained history.'
     : ''
 
   return (
@@ -163,10 +155,10 @@ export function InspectorPane() {
       <h2 className="mb-1 font-medium">Execution trace</h2>
       {status ? <p className="text-muted-foreground" role="status">{status}</p> : trace && (
         <>
-          <p className="mb-3 text-xs text-muted-foreground">Latest retained tool-using turn · Chronological order</p>
-          <ol className="ml-1 space-y-3 border-l border-border pl-3">
+          <p className="mb-3 text-xs text-muted-foreground">Latest retained turn · Chronological order</p>
+          <ol className="space-y-2">
             {trace.steps.map(({ label, detail, row }, index) => (
-              <li className="relative min-w-0 before:absolute before:top-2 before:-left-[16px] before:size-[7px] before:rounded-full before:bg-foreground/50" key={index}>
+              <li className="min-w-0" key={index}>
                 <p className="font-medium [overflow-wrap:anywhere]">{label}</p>
                 {row.tool_call_id ? (
                   <details className="mt-0.5">
