@@ -4088,7 +4088,7 @@ html[data-hud-window] [data-slot='popover-content'] {
   --font-chat: var(--font-ui);
   --font-report-ui: var(--font-ui);
   --asimov-select-height: 24px;
-  --dt-radius-control: 3px;
+  --dt-radius-control: 8px;
   --dt-radius-content: 4px;
   --dt-radius-panel: 8px;
 }
@@ -4105,7 +4105,10 @@ html[data-hud-window] [data-slot='popover-content'] {
 }
 
 /* Role-based radii replace the scalar only for the native Asimov theme.
-   Full circles (avatars, switches, activity dots) keep their semantic geometry. */
+   Standard controls use the canonical 8px radius; binary/circular geometry stays distinct. */
+:root[data-hermes-design='asimov'] [data-slot='checkbox'] {
+  border-radius: 3px;
+}
 :root[data-hermes-design='asimov']
   :is(
     [data-slot='button']:not([data-size='grip']),

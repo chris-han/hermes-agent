@@ -155,7 +155,7 @@ try {
       for (const key of ['quiet', 'primary', 'danger']) assert(values[key] >= 4.5, key + ' contrast: ' + values[key])
       assert(values.focus >= 3, 'Focus contrast')
       assert.equal(values.outline, '2px')
-      assert.equal(values.radius, '3px')
+      assert.equal(values.radius, '8px')
       assert.equal(values.icon, '0 0 256 256')
       assert(Object.values(values.fontsLoaded).every(Boolean), 'Required bundled font missing: ' + JSON.stringify({ checks: values.fontsLoaded, faces: values.faceCounts }))
       assert(!values.overflow)
