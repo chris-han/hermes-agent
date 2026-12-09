@@ -39,7 +39,7 @@ function MissingBasis({ projection }) {
           h('pre', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, JSON.stringify({ source, check: condition.check, proof: rule.proof }, null, 2))))))))))
 }
 
-function TenderPage({ request }) {
+function TenderPage({ request, view = 'review' }) {
   const profile = useValue(host.state.profile)
   const connectionId = useValue(host.state.connectionId)
   const gateway = useValue(host.state.gateway)
@@ -135,10 +135,36 @@ function TenderPage({ request }) {
   const items = allItems.filter(i => !search || i.exact_quote.includes(search)).slice(0, 60)
   const preview = evaluation?.preview
   const savedReports = (context?.reports || []).filter(r => r.schema_version === 'tender_review_report.v1' && (r.records?.some(record => record.dev_preview_snapshot) || r.admitted_advisory))
+  useEffect(() => {
+    if (!data || view === 'overview') return
+    const targetId = view === 'documents' ? 'knowledge-documents' : 'knowledge-law-packs'
+    requestAnimationFrame(() => document.getElementById(targetId)?.scrollIntoView({ block: 'start' }))
+  }, [data, view])
+  const knowledgeNavigation = h('nav', { 'aria-label': 'Knowledge / 知识', style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
+    ...[
+      ['/knowledge-assets', 'My Assets / 我的资产'],
+      ['/knowledge-documents', 'Documents / 文档'],
+      ['/knowledge-law-packs', 'Law Packs / 法律知识包']
+    ].map(([path, label]) => h(Button, { key: path, type: 'button', variant: 'ghost', onClick: () => host.navigate(path) }, label)))
+  const overview = context && h('section', { style: stack, 'data-testid': 'native-knowledge-overview' },
+    h('h2', { style: { margin: 0, fontSize: 18 } }, 'My Assets / 我的资产'),
+    h('dl', { style: { display: 'grid', gridTemplateColumns: 'max-content minmax(0,1fr)', columnGap: 16, rowGap: 8, margin: 0 } },
+      h('dt', null, 'Documents / 文档'),
+      h('dd', { style: { ...mono, margin: 0 } }, `${context.source_items?.length ?? 0} retained source passages · ${context.target_artifact_pin?.artifact_ref ?? 'No document selected'}`),
+      h('dt', null, 'Law Packs / 法律知识包'),
+      h('dd', { style: { margin: 0 } }, context.admitted_advisory_releases?.length
+        ? context.admitted_advisory_releases.map(release => `${release.jurisdiction} · ${release.rule_sections.join(', ')} · ${release.pin.artifact_ref} · ${release.pin.artifact_hash}`).join('; ')
+        : 'No admitted pack is available in this workspace context / 当前工作区上下文中没有可用的已准入知识包'),
+      h('dt', null, 'Catalog coverage / 目录覆盖'),
+      h('dd', { role: 'status', style: { margin: 0 } }, 'Unknown — a complete current discovery scan is not verified in this view / 未知 — 此视图尚未验证完整的当前发现扫描'),
+      h('dt', null, 'Saved review reports / 已保存审阅报告'),
+      h('dd', { style: { margin: 0 } }, String(savedReports.length))),
+    h(Button, { type: 'button', variant: 'secondary', onClick: () => host.navigate('/tender-law-review') }, 'Review a Tender / 审阅招标文件'))
 
   return h('main', { 'data-testid': 'native-tender-page', style: { ...stack, padding: 24, height: '100%', overflow: 'auto', alignContent: 'start' } },
     h('header', { style: stack },
-      h('h1', { style: { margin: 0, fontSize: 22, fontWeight: 600 } }, 'Tender Law Review'),
+      h('h1', { style: { margin: 0, fontSize: 22, fontWeight: 600 } }, view === 'overview' ? 'My Assets / 我的资产' : view === 'documents' ? 'Documents / 文档' : view === 'law-packs' ? 'Law Packs / 法律知识包' : 'Tender Law Review'),
+      knowledgeNavigation,
       h('strong', { role: 'note' }, 'ADVISORY / NOT A LEGAL FINDING'),
       h('p', { style: { margin: 0 } }, 'Run the exact published, admitted Knowledge Pack in the embedded Semantier Runtime. Missing facts remain UNKNOWN; this is not a legal finding.')),
     error && h('div', { role: 'alert', style: { whiteSpace: 'pre-wrap' } }, error),
@@ -174,6 +200,7 @@ function TenderPage({ request }) {
         !managed && action('Disconnect review', () => perform(async live => {
           await api('/disconnect', { method: 'POST' }); if (live()) clearReview()
         }))),
+      view === 'overview' && overview,
       !managed && field('Open original DOCX with native file picker', h('input', { type: 'file', accept: '.docx',
         'aria-label': 'Open original DOCX', disabled: busy,
         onChange: event => {
@@ -191,7 +218,7 @@ function TenderPage({ request }) {
             if (live()) { setData(value); setItem(null); setEvaluation(null); setRecord(null); setReport(null); setNote(''); setStatus('Original DOCX imported through governed upload and preparation.') }
           })
         } })),
-      h('section', { style: stack, 'data-testid': 'native-tender-published-pack' },
+      h('section', { id: 'knowledge-law-packs', style: stack, 'data-testid': 'native-tender-published-pack' },
         h('h2', { style: { margin: 0, fontSize: 16 } }, 'Published Tender Law Knowledge Pack'),
         h('p', null, 'Download one exact admitted release from the authenticated Runtime. Its package and release pins are verified before native execution.'),
         context?.admitted_advisory_releases?.length > 0 && select('Admitted law release', publishedReleaseRef,
@@ -230,7 +257,7 @@ function TenderPage({ request }) {
           }
         })))),
       h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(300px,1fr))', gap: 24, alignItems: 'start' } },
-        h('section', { style: stack },
+        h('section', { id: 'knowledge-documents', style: stack },
           h('h2', { style: { margin: 0, fontSize: 16 } }, 'Document source'),
           field('Find a clause', h(Input, { 'aria-label': 'Find tender clause', value: search, disabled: busy, onChange: e => setSearch(e.target.value) })),
           h('div', { 'data-testid': 'native-tender-sources', style: { ...stack, maxHeight: 240, overflow: 'auto', gap: 4 } },
@@ -351,7 +378,13 @@ export default {
   defaultEnabled: true,
   register(ctx) {
     ctx.registerMany([
+      { id: 'assets-page', area: ROUTES_AREA, data: { path: '/knowledge-assets' }, render: () => h(TenderPage, { request: ctx.rest, view: 'overview' }) },
+      { id: 'documents-page', area: ROUTES_AREA, data: { path: '/knowledge-documents' }, render: () => h(TenderPage, { request: ctx.rest, view: 'documents' }) },
+      { id: 'law-packs-page', area: ROUTES_AREA, data: { path: '/knowledge-law-packs' }, render: () => h(TenderPage, { request: ctx.rest, view: 'law-packs' }) },
       { id: 'page', area: ROUTES_AREA, data: { path: '/tender-law-review' }, render: () => h(TenderPage, { request: ctx.rest }) },
+      { id: 'assets-nav', area: SIDEBAR_NAV_AREA, data: { icon: 'law', label: 'My Assets / 我的资产', path: '/knowledge-assets' } },
+      { id: 'documents-nav', area: SIDEBAR_NAV_AREA, data: { icon: 'file', label: 'Documents / 文档', path: '/knowledge-documents' } },
+      { id: 'law-packs-nav', area: SIDEBAR_NAV_AREA, data: { icon: 'law', label: 'Law Packs / 法律知识包', path: '/knowledge-law-packs' } },
       { id: 'nav', area: SIDEBAR_NAV_AREA, data: { icon: 'law', label: 'Tender Law Review', path: '/tender-law-review' } },
       { id: 'open', area: PALETTE_AREA, data: { id: 'tender-law-review.open', label: 'Open Tender Law Review', keywords: ['tender', 'law', 'knowledge pack', 'review'], run: () => host.navigate('/tender-law-review') } }
     ])

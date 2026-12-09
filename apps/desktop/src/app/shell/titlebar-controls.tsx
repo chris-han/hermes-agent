@@ -544,6 +544,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const pathOf = (item: (typeof destinations)[number]) => routePathname(item.value)
   const workPaths = new Set([CRON_ROUTE, ARTIFACTS_ROUTE, '/kanban'])
   const capabilityPaths = new Set([CAPABILITIES_ROUTE, WEBHOOKS_ROUTE])
+  const knowledgePaths = new Set(['/knowledge-assets', '/knowledge-documents', '/knowledge-law-packs'])
 
   const capabilityDestinations = semantierUi
     ? [
@@ -555,6 +556,20 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
         ...destinations.filter(item => pathOf(item) === WEBHOOKS_ROUTE)
       ]
     : destinations.filter(item => capabilityPaths.has(pathOf(item)))
+
+  const knowledgeDestinations = semantierUi
+    ? destinations
+        .filter(item => knowledgePaths.has(pathOf(item)))
+        .map(item => ({
+          ...item,
+          label:
+            pathOf(item) === '/knowledge-assets'
+              ? navigationCopy.navigationMyAssets
+              : pathOf(item) === '/knowledge-documents'
+                ? navigationCopy.navigationDocuments
+                : navigationCopy.navigationLawPacks
+        }))
+    : []
 
   const isDestinationActive = (item: (typeof destinations)[number]) => {
     const path = pathOf(item)
@@ -572,9 +587,10 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const groups = [
     { label: navigationCopy.navigationWork, items: destinations.filter(item => workPaths.has(pathOf(item))) },
     { label: navigationCopy.navigationCapabilities, items: capabilityDestinations },
+    { label: navigationCopy.navigationKnowledge, items: knowledgeDestinations },
     {
       label: navigationCopy.navigationMore,
-      items: destinations.filter(item => !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(pathOf(item)))
+      items: destinations.filter(item => !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && !knowledgePaths.has(pathOf(item)) && ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(pathOf(item)))
     }
   ].filter(group => group.items.length)
 

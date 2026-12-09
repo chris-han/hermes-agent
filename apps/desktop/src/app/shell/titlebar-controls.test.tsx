@@ -9,7 +9,7 @@ import { I18nProvider } from '@/i18n'
 import { AsimovIconContext } from '@/lib/icons'
 import { setTitlebarAppActionsSide } from '@/store/titlebar-app-actions'
 
-import { ROUTES_AREA } from '../routes'
+import { ROUTES_AREA, SIDEBAR_NAV_AREA } from '../routes'
 
 import { TITLEBAR_CHROME_CHANGED_EVENT } from './titlebar'
 import { TitlebarControls, type TitlebarTool } from './titlebar-controls'
@@ -112,6 +112,32 @@ describe('TitlebarControls fixed clusters', () => {
       const reopenedMenu = await screen.findByRole('menu')
       expect(within(reopenedMenu).getByRole('menuitem', { name: 'Skills' }).getAttribute('aria-current')).toBe('page')
     } finally {
+      window.hermesDesktop = originalBridge
+    }
+  })
+
+  it('groups Knowledge destinations under the existing Knowledge shell menu', async () => {
+    const originalBridge = window.hermesDesktop
+    window.hermesDesktop = { ...originalBridge, semantierUi: true }
+    const disposeKnowledge = registry.registerMany([
+      ...[
+        ['/knowledge-assets', 'My Assets'],
+        ['/knowledge-documents', 'Documents'],
+        ['/knowledge-law-packs', 'Law Packs']
+      ].flatMap(([path, label], index) => [
+        { area: ROUTES_AREA, id: `knowledge-route-${index}`, data: { path }, render: () => null },
+        { area: SIDEBAR_NAV_AREA, id: `knowledge-nav-${index}`, data: { icon: 'law', label, path } }
+      ])
+    ])
+
+    try {
+      renderControls('/knowledge-assets', { asimov: true })
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'Knowledge' }), { button: 0, pointerType: 'mouse' })
+      const menu = await screen.findByRole('menu')
+      expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual(['My Assets', 'Documents', 'Law Packs'])
+      expect(within(menu).getByRole('menuitem', { name: 'My Assets' }).getAttribute('aria-current')).toBe('page')
+    } finally {
+      disposeKnowledge()
       window.hermesDesktop = originalBridge
     }
   })

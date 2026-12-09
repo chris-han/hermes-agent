@@ -14,7 +14,12 @@ it('loads Tender Review from the embedded product through the bundled plugin lif
 
   const tenderRoutes = () => registry.getArea(ROUTES_AREA).filter(entry => entry.source === 'plugin:tender_journey')
   expect($pluginRecords.get().tender_journey).toMatchObject({ kind: 'bundled', status: 'loaded' })
-  expect(tenderRoutes()).toHaveLength(1)
+  expect(tenderRoutes().map(entry => (entry.data as { path?: string } | undefined)?.path)).toEqual([
+    '/knowledge-assets',
+    '/knowledge-documents',
+    '/knowledge-law-packs',
+    '/tender-law-review'
+  ])
 
   await setPluginEnabled('tender_journey', false)
   expect(tenderRoutes()).toHaveLength(0)
