@@ -73,6 +73,19 @@ def write_metadata(project_path: Path, repo: Path) -> None:
     (info / "entry_points.txt").write_text(text + "\n", encoding="utf-8")
 
 
+def write_payload_import_paths(repo: Path, site: Path, *, embed_runtime: bool) -> None:
+    """Bind sealed source roots using the launcher's existing .pth mechanism."""
+    roots = [repo]
+    if embed_runtime:
+        roots.append(repo / "semantier-runtime" / "src")
+        if not roots[-1].is_dir():
+            raise ValueError("embedded Runtime source is missing from the payload")
+    (site / "hermes-agent.pth").write_text(
+        "".join(Path(os.path.relpath(root, site)).as_posix() + "\n" for root in roots),
+        encoding="utf-8",
+    )
+
+
 def assemble(inputs: AgentInputs, out: Path) -> dict:
     out = out.absolute()
     out.mkdir(parents=True, exist_ok=True)
@@ -99,8 +112,10 @@ def assemble(inputs: AgentInputs, out: Path) -> dict:
         # (Docker's config migration, plugins), not only generated launchers.
         if not inputs.site_packages.resolve().is_relative_to(out):
             raise ValueError("source binding requires an output-owned dependency directory")
-        relative_code = Path(os.path.relpath(repo, inputs.site_packages)).as_posix()
-        (inputs.site_packages / "hermes-agent.pth").write_text(relative_code + "\n", encoding="utf-8")
+        write_payload_import_paths(
+            repo, inputs.site_packages,
+            embed_runtime=(repo / "semantier-runtime" / "src").is_dir(),
+        )
     for source, destination in ((inputs.stamp, repo / "install-stamp.json"),
                                 (inputs.features, out / "enabled-features.json")):
         if source is not None:

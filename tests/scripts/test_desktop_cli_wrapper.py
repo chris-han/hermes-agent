@@ -236,40 +236,79 @@ def test_rendered_wrapper_dispatches_to_the_entry_module(tmp_path):
 
 
 def test_relocated_windows_payload_imports_embedded_runtime(tmp_path):
+    import json
+    import shutil
+    import sysconfig
+
+    from scripts.build.agent import assemble, write_payload_import_paths
+    from scripts.build.inputs import AgentInputs
     from scripts.build.launchers import render_wrapper
-    from scripts.bundles.native import write_payload_import_paths
 
     stage = tmp_path / "stage"
     repo = stage / "hermes-agent"
-    source = repo / "semantier-runtime" / "src"
-    source.mkdir(parents=True)
-    (source / "sealed_runtime_probe.py").write_text("VALUE = 'embedded'\n", encoding="utf-8")
-    site = stage / "venv" / "Lib" / "site-packages"
+    repo.mkdir(parents=True)
+    for source in _REPO.glob("*.py"):
+        shutil.copy2(source, repo / source.name)
+    for name in ("agent", "gateway", "hermes_cli", "pm", "semantier-runtime"):
+        shutil.copytree(_REPO / name, repo / name, ignore=shutil.ignore_patterns("__pycache__"))
+    tender = repo / "plugins/tender_journey"
+    shutil.copytree(repo / "semantier-runtime/src/plugins/tender_journey/dashboard", tender / "dashboard")
+
+    site = stage / "venv/Lib/site-packages"
     site.mkdir(parents=True)
     write_payload_import_paths(repo, site, embed_runtime=True)
-    launcher = stage / "bin" / "hermes"
-    launcher.parent.mkdir()
-    launcher.write_text(
-        render_wrapper("unused:main", "../hermes-agent", "../venv/Lib/site-packages"),
-        encoding="utf-8",
+    pm = stage / "pm-runtime"
+    (pm / "site").mkdir(parents=True)
+    python = stage / "tools/python.exe"
+    python.parent.mkdir()
+    python.touch()
+    (pm / "pm-runtime.json").write_text(
+        json.dumps({"python": "../tools/python.exe", "sitePackages": "site"}), encoding="utf-8",
     )
+    project = repo / "pyproject.toml"
+    project.write_text('[project]\nname="payload-probe"\nversion="1.0.0"\n[project.scripts]\n', encoding="utf-8")
+    assemble(AgentInputs(
+        project=project, code=repo, repo="hermes-agent", placement="contained",
+        target="win32-x64", python=python, site_packages=site, environment=stage / "venv",
+        pm_runtime=pm,
+    ), stage)
+    launcher = stage / "bin/hermes"
+    launcher.write_text(render_wrapper("unused:main", "../hermes-agent", "../venv/Lib/site-packages"),
+                        encoding="utf-8")
     installed = stage.rename(tmp_path / "installed payload")
+
     code = """
+import os
 from pathlib import Path
 import sys
 
 launcher = Path(sys.argv[1])
+repo = launcher.parent.parent / "hermes-agent"
+os.environ["HERMES_HOME"] = str(launcher.parent.parent / "home")
+os.environ["HERMES_BUNDLED_PLUGINS"] = str(repo / "plugins")
 wrapper = {"__name__": "test_launcher"}
 exec(launcher.read_text(encoding="utf-8"), wrapper)
 wrapper["configure"](str(launcher.parent), {})
-import sealed_runtime_probe
-assert sealed_runtime_probe.VALUE == "embedded"
-assert Path(sealed_runtime_probe.__file__).resolve() == (
-    launcher.parent.parent / "hermes-agent/semantier-runtime/src/sealed_runtime_probe.py"
-).resolve()
+# Import test dependencies without activating their .pth files or editable installs.
+sys.path.extend(sys.argv[2:])
+
+from fastapi import FastAPI
+from hermes_cli.web_server_dashboard import _discover_dashboard_plugins, _mount_one_plugin_api
+from services import deterministic_rule_evaluator
+
+assert Path(deterministic_rule_evaluator.__file__).resolve().is_relative_to(
+    repo / "semantier-runtime/src"
+)
+tender = next(plugin for plugin in _discover_dashboard_plugins() if plugin["name"] == "tender_journey")
+assert Path(tender["_dir"]).resolve().is_relative_to(repo / "plugins")
+app = FastAPI()
+assert _mount_one_plugin_api(app, tender, set(), set())
+assert "post" in app.openapi()["paths"]["/api/plugins/tender_journey/native-pack-verify"]
 """
+    env = {key: value for key, value in os.environ.items()
+           if key not in {"SEMANTIER_TENDER_DEV_CORE_ROOT", "SEMANTIER_TENDER_DEV_CORE_COMMIT"}}
+    dependencies = sorted({sysconfig.get_path("purelib"), sysconfig.get_path("platlib")})
     subprocess.run(
-        [sys.executable, "-I", "-S", "-B", "-c", code, str(installed / "bin" / "hermes")],
-        cwd=tmp_path,
-        check=True,
+        [sys.executable, "-I", "-S", "-B", "-c", code, str(installed / "bin/hermes"), *dependencies],
+        cwd=tmp_path, env=env, check=True, timeout=45,
     )
