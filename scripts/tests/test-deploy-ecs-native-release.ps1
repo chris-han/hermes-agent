@@ -3,6 +3,43 @@ $path=Join-Path $PSScriptRoot '../deploy-ecs.ps1'
 $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($path,[ref]$null,[ref]$errors)
 if($errors){throw ($errors | Out-String)}
+# Exercise the actual final archive predicate without building or signing a package.
+foreach($name in @('Read-ZipText','Assert-MsixTenderRuntimeClosure')){
+  $definition=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
+  if(!$definition){throw "Missing final MSIX validator: $name"}
+  . ([scriptblock]::Create($definition.Extent.Text))
+}
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$payloadFixture=Join-Path ([IO.Path]::GetTempPath()) ('final-payload-'+[guid]::NewGuid().ToString('N')+'.msix')
+try {
+  $zip=[IO.Compression.ZipFile]::Open($payloadFixture,'Create')
+  try {
+    $base='app/resources/agent-payload/'
+    $entries=[ordered]@{
+      'venv/Lib/site-packages/hermes-agent.pth'="../../../hermes-agent`n../../../hermes-agent/semantier-runtime/src`n";
+      'hermes-agent/semantier-runtime/src/services/deterministic_rule_evaluator.py'='fixture';
+      'hermes-agent/plugins/tender_journey/dashboard/manifest.json'='fixture';
+      'hermes-agent/plugins/tender_journey/dashboard/plugin_api.py'='fixture'
+    }
+    foreach($key in $entries.Keys){
+      $writer=[IO.StreamWriter]::new($zip.CreateEntry($base+$key).Open())
+      try{$writer.Write($entries[$key])}finally{$writer.Dispose()}
+    }
+  } finally {$zip.Dispose()}
+  Assert-MsixTenderRuntimeClosure $payloadFixture
+  # The actual v173 failure: final assembly replaced the two-root binding.
+  $zip=[IO.Compression.ZipFile]::Open($payloadFixture,'Update')
+  try {
+    $name=$base+'venv/Lib/site-packages/hermes-agent.pth'
+    $zip.GetEntry($name).Delete()
+    $writer=[IO.StreamWriter]::new($zip.CreateEntry($name).Open())
+    try{$writer.Write("../../../hermes-agent`n")}finally{$writer.Dispose()}
+  } finally {$zip.Dispose()}
+  $rejected=$false
+  try{Assert-MsixTenderRuntimeClosure $payloadFixture}catch{$rejected=$_.Exception.Message -like '*relative import roots*'}
+  if(!$rejected){throw 'Final MSIX one-root binding accepted'}
+} finally {Remove-Item -LiteralPath $payloadFixture -Force}
+'FINAL_MSIX_RUNTIME_IMPORT_CLOSURE_PASS'
 $fn=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-NativeReleaseOptions'},$true)
 if(!$fn){throw 'Missing deterministic native release option validator'}
 . ([scriptblock]::Create($fn.Extent.Text))

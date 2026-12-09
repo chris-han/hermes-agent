@@ -1430,18 +1430,27 @@ function Invoke-RollbackRetirement {
   $result | ConvertTo-Json -Depth 10 -Compress
   if($failed){throw 'Rollback retirement STOP; see existing receipt.rollbackRetirement.'}
 }
+function Get-EcsCapacitySources {
+  # A valid Git pin does not prove actual sparse-checkout contents.
+  $sources=[ordered]@{cloud=(Join-Path (Split-Path -Parent $Repository) 'deploy/ecs-cloud/operations.py');publisher=(Join-Path $PSScriptRoot 'releases/channel1.py')}
+  foreach($path in $sources.Values){
+    if(!(Test-Path -LiteralPath $path -PathType Leaf)){throw "Required publication helper missing from selected checkout: $path"}
+    $stream=[IO.File]::OpenRead($path)
+    try {if($stream.Length -eq 0){throw "Required publication helper is empty: $path"}} finally {$stream.Dispose()}
+  }
+  return $sources
+}
 function Get-EcsCapacityRecovery([string]$Stage,[long]$Size) {
-  $cloud=Join-Path (Split-Path -Parent $Repository) 'deploy/ecs-cloud/operations.py'
-  if(!(Test-Path -LiteralPath $cloud)){throw 'Maintained ECS cleanup owner missing from selected Runtime.'}
+  $sources=Get-EcsCapacitySources
   # Explicit retirement is a separate operation; omit its unused functions from
   # this bounded Windows SSH payload, retaining the existing publisher verbatim.
-  $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'releases/channel1.py')).Replace("`r`n","`n")
+  $source=[IO.File]::ReadAllText($sources.publisher).Replace("`r`n","`n")
   $retirementStart=$source.IndexOf("`ndef _assert_package_inactive(")
   $mainStart=$source.IndexOf("`ndef main():",$retirementStart)
   if($retirementStart -lt 0 -or $mainStart -le $retirementStart){throw 'Publisher retirement source boundary missing.'}
   $source=$source.Remove($retirementStart,$mainStart-$retirementStart)
   $publisher=ConvertTo-ReleasePayload ([Text.Encoding]::UTF8.GetBytes($source))
-  $operations=ConvertTo-ReleasePayload ([IO.File]::ReadAllBytes($cloud))
+  $operations=ConvertTo-ReleasePayload ([IO.File]::ReadAllBytes($sources.cloud))
   $argsJson=@{root=$RemoteRoot;stage=$Stage;size=$Size;expected=$ExpectedChannelSha256} | ConvertTo-Json -Compress
   $args64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($argsJson))
   $body=@'
@@ -2249,6 +2258,22 @@ function Assert-MsixWithoutUvCache([string]$Path) {
     }
   } finally {$archive.Dispose()}
 }
+function Assert-MsixTenderRuntimeClosure([string]$Path) {
+  # Validate the actual final unsigned package, including on same-run resume.
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $archive=[IO.Compression.ZipFile]::OpenRead($Path)
+  try {
+    $payload='app/resources/agent-payload/'
+    $roots=@((Read-ZipText $archive ($payload+'venv/Lib/site-packages/hermes-agent.pth')) -split '\r?\n' | Where-Object {$_ -ne ''})
+    if(($roots -join "`n") -cne "../../../hermes-agent`n../../../hermes-agent/semantier-runtime/src"){
+      throw 'Final MSIX lost the sealed Agent/embedded Runtime relative import roots.'
+    }
+    foreach($name in @('hermes-agent/semantier-runtime/src/services/deterministic_rule_evaluator.py','hermes-agent/plugins/tender_journey/dashboard/manifest.json','hermes-agent/plugins/tender_journey/dashboard/plugin_api.py')){
+      $entry=$archive.GetEntry($payload+$name)
+      if(!$entry -or $entry.Length -le 0){throw "Final MSIX embedded Tender payload missing: $name"}
+    }
+  } finally {$archive.Dispose()}
+}
 function Initialize-CommitInputs($record) {
   $source=[string]$record.source
   Initialize-BuildPreflight -NativeOnly:($BuildMode -ne 'Prod')
@@ -2351,6 +2376,7 @@ function Build-CommitPackage {
   if($record.stage -eq 'built'){
     if($BuildMode -eq 'Prod' -and (Hash $record.msix) -cne $record.sha256){throw 'Checkpoint unsigned MSIX integrity mismatch.'}
     Assert-MsixWithoutUvCache $record.msix
+    Assert-MsixTenderRuntimeClosure $record.msix
     if(!$BuildOnly -and !$AcceptanceNodeModules -and !$ExpressLocalUpdate){Initialize-CommitInputs $record}
     Report-Status 'Reusing checkpointed unsigned MSIX; no rebuild.'
     return $record
@@ -2411,6 +2437,7 @@ function Build-CommitPackage {
   if($stamp.commit -cne $Commit -or $stamp.dirty -or $stamp.channelBuild.buildId -cne $request.buildId){throw 'New MSIX source/build stamp mismatch.'}
   }
   Assert-MsixWithoutUvCache $packages[0].FullName
+  Assert-MsixTenderRuntimeClosure $packages[0].FullName
   Copy-Item -LiteralPath $packages[0].FullName -Destination $record.msix
   $record.sha256=Hash $record.msix;$record.stage='built'
   Write-RunEvent @{type='build';build=$record;at=[DateTime]::UtcNow.ToString('o')}
@@ -2542,6 +2569,11 @@ if($directoryVersion){
   }
 }
 Initialize-ReleasePaths
+# Check publication-only helper files before native preflight, reservation, build or signing.
+# Local-only, unsigned-build, Desktop-only and Setup-only operations do not use this owner.
+if(!$LocalOnly -and !$BuildOnly -and !$DesktopOnly -and !$SetupOnly -and !$LocalSetup -and !$UpdateSetup -and (!$PreflightOnly -or $NativePublishOnly)){
+  $null=Get-EcsCapacitySources
+}
 if(($NativeUpdateFrom -or $FirstChannel1Head) -and !$WhatIfPreference){
   . (Join-Path $PSScriptRoot 'deploy-ecs-channel1.ps1')
   $script:sshOptions=Get-EcsSshOptions

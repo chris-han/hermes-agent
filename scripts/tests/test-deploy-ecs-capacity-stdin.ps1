@@ -7,7 +7,7 @@ $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($Operator,[ref]$null,[ref]$errors)
 if($errors){throw ($errors|Out-String)}
 $definitions=@()
-foreach($name in @('ConvertTo-ReleasePayload','Get-EcsCapacityRecovery')){
+foreach($name in @('ConvertTo-ReleasePayload','Get-EcsCapacitySources','Get-EcsCapacityRecovery')){
  $fn=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
  $definitions+=$fn.Extent.Text
 }
@@ -18,6 +18,15 @@ try {
 $RemoteRoot='/opt/semantier-client-distribution/channel1-storage-root/releases'
 $ExpectedChannelSha256='a'*64
 $script:received=$null
+# A pinned but incomplete sparse checkout must fail before any remote work.
+$missingRoot=Join-Path ([IO.Path]::GetTempPath()) ('missing-capacity-owner-'+[guid]::NewGuid().ToString('N'))
+$originalRepository=$Repository
+try {
+  $Repository=Join-Path $missingRoot 'hermes-agent'
+  $rejected=$false
+  try{$null=Get-EcsCapacitySources}catch{$rejected=$_.Exception.Message -like '*operations.py*'}
+  if(!$rejected){throw 'Missing selected Runtime capacity helper accepted'}
+} finally {$Repository=$originalRepository}
 function Ssh([string]$Command,[string]$InputText){
  if($Command.Length -gt 300 -or !$PSBoundParameters.ContainsKey('InputText')){throw 'Capacity source still travels in native command arguments'}
  $script:received=$InputText
