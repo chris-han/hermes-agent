@@ -127,6 +127,42 @@ test('source Electron fixture boots canonical default and produces useful failur
       await info.attach('native-shell', { body: await page.screenshot(), contentType: 'image/png' })
       expectShellGeometry(geometry)
       await expectBorderlessChrome(page)
+      const footer = page.locator('[data-slot="statusbar"]')
+      const account = footer.locator('[data-sidebar-account] button')
+
+      const glyphs = await footer.evaluate(element => {
+        const center = (node: Element) => {
+          const { top, height } = node.getBoundingClientRect()
+
+          return top + height / 2
+        }
+
+        const avatar = element.querySelector('[data-sidebar-account] button svg')!
+
+        const theme = [...element.querySelectorAll('button svg')].find(svg =>
+          !svg.closest('[data-sidebar-account]')
+        )!
+
+        const paintedCenter = (svg: SVGSVGElement) => {
+          const box = svg.getBBox()
+
+          return new DOMPoint(box.x + box.width / 2, box.y + box.height / 2)
+            .matrixTransform(svg.getScreenCTM()!).y
+        }
+
+        return {
+          footer: center(element),
+          avatar: center(avatar),
+          theme: center(theme),
+          avatarGlyph: paintedCenter(avatar as SVGSVGElement),
+          themeGlyph: paintedCenter(theme as SVGSVGElement),
+        }
+      })
+
+      await expect(account).toBeVisible()
+      await info.attach('footer-icon-alignment', { body: JSON.stringify(glyphs), contentType: 'application/json' })
+      await info.attach('native-footer', { body: await footer.screenshot(), contentType: 'image/png' })
+      expect(Math.abs(glyphs.avatar - glyphs.theme)).toBeLessThanOrEqual(0.5)
     })
     await fixture.stage('desktop.lane-keyboard', async () => {
       const header = page.locator('[data-asimov-global-header]')
