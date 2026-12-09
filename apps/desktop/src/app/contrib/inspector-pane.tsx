@@ -3,7 +3,6 @@ import { useEffect, useState } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
 import { $paneVisible } from '@/components/pane-shell/tree/store'
-import { Codicon } from '@/components/ui/codicon'
 import { getLogs, getSessionMessages, type ProfileScope } from '@/hermes'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { assertSessionOwnerResolved } from '@/store/session-owner-resolution'
@@ -111,8 +110,7 @@ async function readTrace(sessionId: string, scope: ProfileScope): Promise<Trace>
 
 function InspectorDisclosureSummary({ label, className }: { label: string; className: string }) {
   return (
-    <summary className={`flex cursor-pointer list-none items-center gap-1.5 [&::-webkit-details-marker]:hidden ${className}`}>
-      <Codicon className="shrink-0 group-open/disclosure:rotate-90" name="chevron-right" size="0.75rem" />
+    <summary className={`cursor-pointer ${className}`}>
       {label}
     </summary>
   )
@@ -171,7 +169,7 @@ export function InspectorPane() {
               <li className="relative min-w-0 before:absolute before:top-2 before:-left-[16px] before:size-[7px] before:rounded-full before:bg-foreground/50" key={index}>
                 <p className="font-medium [overflow-wrap:anywhere]">{label}</p>
                 {row.tool_call_id ? (
-                  <details className="group/disclosure mt-0.5">
+                  <details className="mt-0.5">
                     <InspectorDisclosureSummary className="text-xs text-muted-foreground" label="Recorded evidence" />
                     <p className="my-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
                       {recordedTime(row.timestamp)} · Row {row.id ?? 'unavailable'} · Call {row.tool_call_id}
@@ -187,7 +185,7 @@ export function InspectorPane() {
               </li>
             ))}
           </ol>
-          <details className="group/disclosure mt-4 border-t border-border pt-2">
+          <details className="mt-4 border-t border-border pt-2">
             <InspectorDisclosureSummary className="font-medium" label="Agent log" />
             {trace.logs.length ? (
               <>
