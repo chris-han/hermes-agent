@@ -389,7 +389,9 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           aria-hidden="true"
           className="pointer-events-none absolute top-1/2 h-3 w-px -translate-y-1/2 bg-border"
           data-titlebar-lane-divider=""
-          style={{ left: `calc(var(--titlebar-controls-left) + ${defaultRailWidth - ASIMOV_DEFAULT_RAIL_GEOMETRY.captionToContentOffset}px)` }}
+          style={{
+            left: `calc(var(--workspace-left, calc(var(--titlebar-controls-left) + ${defaultRailWidth - ASIMOV_DEFAULT_RAIL_GEOMETRY.captionToContentOffset + ASIMOV_DEFAULT_RAIL_GEOMETRY.cardGap / 2}px)) - ${ASIMOV_DEFAULT_RAIL_GEOMETRY.cardGap / 2 + 0.5}px)`
+          }}
         />
         {/* The flex allocation is drag chrome; only actual controls opt out. */}
         <div className="flex h-full min-w-0 flex-1 items-center gap-2">

@@ -4871,6 +4871,14 @@ html[data-hud-window] [data-slot='popover-content'] {
   border-radius: var(--dt-radius-panel);
 }
 
+/* The Semantier workbench starts at the bottom of the native header band. */
+body:has([data-semantier-compact-header]) [data-asimov-layout='true'] {
+  padding-block-start: 0;
+}
+body:has([data-semantier-compact-header]) [data-asimov-layout='true'] [data-tree-group]:not([data-pane-host]) {
+  margin-block-start: 0;
+}
+
 /* The collapsed Sessions rail sits directly on the workbench shell. */
 [data-asimov-layout='true'] [data-tree-group][data-asimov-sessions-rail]:not([data-pane-host]) {
   border: 0;

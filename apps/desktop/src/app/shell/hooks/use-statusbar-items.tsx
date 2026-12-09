@@ -429,7 +429,7 @@ export function useStatusbarItems({
 
   const themeStatusbarItem: StatusbarItem = {
     accessibleLabel: t.settings.modeOptions[nextThemeMode].label,
-    className: 'size-8 justify-center px-0',
+    className: 'h-full w-7 justify-center px-0',
     icon: nextThemeMode === 'dark' ? <Moon className="size-3.5" /> : <Sun className="size-3.5" />,
     id: 'theme',
     lockedVisible: true,
