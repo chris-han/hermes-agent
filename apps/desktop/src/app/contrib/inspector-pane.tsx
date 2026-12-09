@@ -17,6 +17,7 @@ interface TraceStep {
   label: string
   detail?: string
   duration?: number
+  category?: 'Tool' | 'Model observation'
   row: Pick<SessionMessage, 'id' | 'timestamp' | 'tool_call_id' | 'display_kind' | 'finish_reason'>
 }
 
@@ -50,7 +51,7 @@ function retainedTurns(rows: SessionMessage[], sessionId: string): TraceStep[][]
       }
     } else if (steps.length && row.role === 'tool' && row.tool_call_id && calls.has(row.tool_call_id)) {
       const call = calls.get(row.tool_call_id)!
-      steps.push({ label: `Result · ${call.name}`, detail: messageText(row), row, duration: elapsed(call.timestamp, row.timestamp) })
+      steps.push({ label: `Result · ${call.name}`, detail: messageText(row), row, duration: elapsed(call.timestamp, row.timestamp), category: 'Tool' })
       calls.delete(row.tool_call_id)
     } else if (steps.length && row.display_kind === 'failed_turn') {
       steps.push({ label: 'Failed turn', detail: messageText(row), row })
@@ -90,6 +91,7 @@ function liveSteps(messages: ChatMessage[]): TraceStep[] {
         detail: part.type === 'text' ? part.text : undefined,
         row: { id: part.sourceRowId, timestamp: part.timestamp },
         duration: elapsed(part.timestamp, part.completedAt),
+        category: part.type === 'tool-call' ? 'Tool' : 'Model observation',
       })
     }
   }
@@ -240,11 +242,11 @@ export function InspectorPane() {
           {steps.some(step => step.duration !== undefined) && (
             <div aria-label="Observed activity durations in execution order" className="mb-3 min-w-0 overflow-x-auto" role="group">
               <ol className="flex w-max gap-1">
-                {steps.map(({ duration }, index) => (
-                  <li aria-label={`Activity ${index + 1}: ${duration === undefined ? 'duration unavailable' : durationText(duration)}`} className="grid w-7 justify-items-center text-[10px]"
+                {steps.map(({ category, duration }, index) => (
+                  <li aria-label={`Activity ${index + 1}: ${category ? category + ', ' : ''}${duration === undefined ? 'duration unavailable' : durationText(duration)}`} className="grid w-7 justify-items-center text-[10px]"
                     key={index}>
                     <div aria-hidden="true" className="flex h-10 w-full items-end border-b">
-                      {duration !== undefined && <span className="w-full bg-primary" style={{ height: `${duration / maxDuration * 100}%` }} />}
+                      {duration !== undefined && <span className={category === 'Tool' ? 'w-full bg-(--ui-green)' : 'w-full bg-(--ui-blue)'} style={{ height: `${duration / maxDuration * 100}%` }} />}
                     </div>
                     <span aria-hidden="true">{index + 1}</span>
                   </li>

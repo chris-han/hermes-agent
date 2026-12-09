@@ -7,6 +7,7 @@ const fixture = vi.hoisted(() => ({
   connectionId: 'first',
   sessionId: 'session',
   livePromptId: 30,
+  timedParts: false,
   getSessionMessages: vi.fn(),
 }))
 
@@ -22,11 +23,23 @@ vi.mock('@/store/session-states', () => ({
   $focusedSessionState: () => ({
     storedSessionId: fixture.sessionId,
     turnLive: true,
-    messages: [{ role: 'user', rowId: fixture.livePromptId, timestamp: 100, parts: [{ type: 'text', text: 'Live prompt' }] }],
+    messages: [
+      { role: 'user', rowId: fixture.livePromptId, timestamp: 100, parts: [{ type: 'text', text: 'Live prompt' }] },
+      ...(fixture.timedParts ? [{
+        role: 'assistant',
+        parts: [
+          { type: 'tool-call', toolName: 'Read', timestamp: 101, completedAt: 103 },
+          { type: 'reasoning', text: 'Private reasoning', timestamp: 103, completedAt: 104 },
+        ],
+      }] : []),
+    ],
   }),
 }))
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  fixture.timedParts = false
+})
 
 it('deduplicates by durable prompt and clears the selected turn across connections', async () => {
   fixture.getSessionMessages.mockImplementation(async () => ({
@@ -46,4 +59,18 @@ it('deduplicates by durable prompt and clears the selected turn across connectio
   fixture.connectionId = 'second'
   view.rerender(<InspectorPane />)
   await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('1'))
+})
+
+it('shows separately labeled tool and model observations with a shared duration scale', async () => {
+  fixture.timedParts = true
+  fixture.getSessionMessages.mockResolvedValue({ session_id: fixture.sessionId, pagination: { order: 'latest' }, messages: [] })
+  render(<InspectorPane />)
+
+  const tool = await screen.findByLabelText('Activity 2: Tool, 2.000 s')
+  const model = screen.getByLabelText('Activity 3: Model observation, 1.000 s')
+
+  expect(tool.querySelector('[style]')?.getAttribute('style')).toContain('100%')
+  expect(model.querySelector('[style]')?.getAttribute('style')).toContain('50%')
+  expect(screen.getByLabelText('Activity 1: duration unavailable').querySelector('[style]')).toBeNull()
+  expect(screen.queryByText('Private reasoning')).toBeNull()
 })
