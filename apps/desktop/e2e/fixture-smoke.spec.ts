@@ -21,6 +21,36 @@ async function expectReadyDefaultProfile(page: Page) {
   expect(active.profile).toBe('default')
 }
 
+async function readShellGeometry(page: Page) {
+  return page.evaluate(() => {
+    const rect = (element: Element) => element.getBoundingClientRect().toJSON()
+    const header = document.querySelector('[data-asimov-global-header]')!
+    const divider = header.querySelector('[data-titlebar-lane-divider]')!
+    const status = document.querySelector('[data-slot="statusbar"]')!
+
+    const groups = [...document.querySelectorAll('[data-tree-group]:not([data-pane-host])')]
+      .filter(element => !element.parentElement?.closest('[data-tree-group]'))
+      .map(element => ({ id: element.getAttribute('data-tree-group'), ...rect(element) }))
+      .filter(group => group.width > 40 && group.height > 40)
+      .sort((left, right) => left.x - right.x)
+
+    return { header: rect(header), divider: rect(divider), status: rect(status), groups }
+  })
+}
+
+function expectShellGeometry(geometry: Awaited<ReturnType<typeof readShellGeometry>>) {
+  expect(geometry.groups).toHaveLength(3)
+  const [left, center, right] = geometry.groups
+
+  expect(Math.abs(center.top - geometry.header.bottom)).toBeLessThanOrEqual(1)
+  expect(Math.abs(left.top - center.top)).toBeLessThanOrEqual(2)
+  expect(Math.abs(right.top - center.top)).toBeLessThanOrEqual(2)
+  expect(geometry.divider.width).toBeCloseTo(1, 1)
+  expect(geometry.divider.height).toBeCloseTo(12, 1)
+  expect(Math.abs(geometry.divider.x + geometry.divider.width / 2 - (left.right + center.left) / 2)).toBeLessThanOrEqual(2)
+  expect(geometry.status.height).toBeCloseTo(28, 1)
+}
+
 // eslint-disable-next-line no-empty-pattern -- Electron supplies its own page; only Playwright TestInfo is used.
 test('source Electron fixture boots canonical default and produces useful failure diagnostics', async ({}, info) => {
   test.skip(!process.env.HERMES_DESKTOP_DEV_SERVER, 'Use scripts/run-fixture-e2e.mjs')
@@ -38,40 +68,30 @@ test('source Electron fixture boots canonical default and produces useful failur
   const fixture = new DesktopFixtureSession(sandbox, env, info)
 
   try {
-    const { page } = await fixture.launch()
+    const { page, app } = await fixture.launch()
     await fixture.stage('desktop.ready', async () => {
       await expectReadyDefaultProfile(page)
     })
     await fixture.stage('desktop.shell-geometry', async () => {
-      await page.setViewportSize({ width: 1440, height: 900 })
+      if (process.platform === 'win32') {
+        const width = await app.evaluate(({ BrowserWindow }) => {
+          const win = BrowserWindow.getAllWindows()[0]
 
-      const geometry = await page.evaluate(() => {
-        const rect = (element: Element) => element.getBoundingClientRect().toJSON()
-        const header = document.querySelector('[data-asimov-global-header]')!
-        const divider = header.querySelector('[data-titlebar-lane-divider]')!
-        const status = document.querySelector('[data-slot="statusbar"]')!
+          win.setContentSize(1440, 900)
 
-        const groups = [...document.querySelectorAll('[data-tree-group]:not([data-pane-host])')]
-          .filter(element => !element.parentElement?.closest('[data-tree-group]'))
-          .map(element => ({ id: element.getAttribute('data-tree-group'), ...rect(element) }))
-          .filter(group => group.width > 40 && group.height > 40)
-          .sort((left, right) => left.x - right.x)
+          return win.getContentBounds().width
+        })
 
-        return { header: rect(header), divider: rect(divider), status: rect(status), groups }
-      })
+        await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeCloseTo(width, 0)
+      } else {
+        await page.setViewportSize({ width: 1440, height: 900 })
+      }
+
+      const geometry = await readShellGeometry(page)
 
       await info.attach('shell-geometry', { body: JSON.stringify(geometry), contentType: 'application/json' })
       await info.attach('native-shell', { body: await page.screenshot(), contentType: 'image/png' })
-      expect(geometry.groups).toHaveLength(3)
-      const [left, center, right] = geometry.groups
-
-      expect(Math.abs(center.top - geometry.header.bottom)).toBeLessThanOrEqual(1)
-      expect(Math.abs(left.top - center.top)).toBeLessThanOrEqual(2)
-      expect(Math.abs(right.top - center.top)).toBeLessThanOrEqual(2)
-      expect(geometry.divider.width).toBeCloseTo(1, 1)
-      expect(geometry.divider.height).toBeCloseTo(12, 1)
-      expect(Math.abs(geometry.divider.x + geometry.divider.width / 2 - (left.right + center.left) / 2)).toBeLessThanOrEqual(2)
-      expect(geometry.status.height).toBeCloseTo(28, 1)
+      expectShellGeometry(geometry)
     })
     await fixture.stage('desktop.lane-keyboard', async () => {
       const header = page.locator('[data-asimov-global-header]')
@@ -89,6 +109,58 @@ test('source Electron fixture boots canonical default and produces useful failur
         await expect(target).toHaveAttribute('aria-pressed', 'true')
       }
     })
+
+    if (process.platform === 'win32') {
+      await fixture.stage('desktop.native-resize', async () => {
+        const restored = await app.evaluate(({ BrowserWindow }) => {
+          const win = BrowserWindow.getAllWindows()[0]
+
+          win.setContentSize(1160, 760)
+
+          return win.getContentBounds().width
+        })
+
+        await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(restored)
+        const resized = await readShellGeometry(page)
+
+        expectShellGeometry(resized)
+
+        const sash = await page.locator('[data-sash-overlap="trailing"]').evaluateAll((elements, seam) =>
+          elements.map(element => element.getBoundingClientRect())
+            .filter(rect => rect.height > rect.width)
+            .sort((first, second) => Math.abs(first.x - seam) - Math.abs(second.x - seam))
+            .map(rect => ({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }))[0],
+          resized.groups[1].left
+        )
+
+        expect(sash).toBeDefined()
+        await page.mouse.move(sash.x, sash.y)
+        await page.mouse.down()
+        await page.mouse.move(sash.x + 36, sash.y, { steps: 4 })
+        await page.mouse.up()
+        await expect.poll(async () => (await readShellGeometry(page)).groups[0].width)
+          .toBeGreaterThan(resized.groups[0].width + 16)
+        expectShellGeometry(await readShellGeometry(page))
+
+        await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].maximize())
+        await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized())).toBe(true)
+        await expect.poll(() => page.evaluate(() => window.innerWidth)).not.toBe(restored)
+        expectShellGeometry(await readShellGeometry(page))
+
+        await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].unmaximize())
+        await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(restored)
+        expectShellGeometry(await readShellGeometry(page))
+
+        const deviceScale = await page.evaluate(() => window.devicePixelRatio)
+
+        await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1.25))
+        await expect.poll(() => page.evaluate(() => window.devicePixelRatio)).toBeCloseTo(deviceScale * 1.25, 2)
+        expectShellGeometry(await readShellGeometry(page))
+        await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1))
+        await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(restored)
+      })
+    }
+
     // A deliberate caught failure qualifies the diagnostic path on actual Electron DOM.
     await expect(
       fixture.stage('diagnostic.counterexample', async () => {
