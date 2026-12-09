@@ -233,3 +233,43 @@ def test_rendered_wrapper_dispatches_to_the_entry_module(tmp_path):
     python = Path(sys.base_prefix) / "python.exe" if sys.platform == "win32" else sys.executable
     proc = subprocess.run([str(python), str(wrapper), "--version"], capture_output=True, text=True, env=env, check=False)
     assert proc.returncode == 7, proc.stderr
+
+
+def test_relocated_windows_payload_imports_embedded_runtime(tmp_path):
+    from scripts.build.launchers import render_wrapper
+    from scripts.bundles.native import write_payload_import_paths
+
+    stage = tmp_path / "stage"
+    repo = stage / "hermes-agent"
+    source = repo / "semantier-runtime" / "src"
+    source.mkdir(parents=True)
+    (source / "sealed_runtime_probe.py").write_text("VALUE = 'embedded'\n", encoding="utf-8")
+    site = stage / "venv" / "Lib" / "site-packages"
+    site.mkdir(parents=True)
+    write_payload_import_paths(repo, site, embed_runtime=True)
+    launcher = stage / "bin" / "hermes"
+    launcher.parent.mkdir()
+    launcher.write_text(
+        render_wrapper("unused:main", "../hermes-agent", "../venv/Lib/site-packages"),
+        encoding="utf-8",
+    )
+    installed = stage.rename(tmp_path / "installed payload")
+    code = """
+from pathlib import Path
+import sys
+
+launcher = Path(sys.argv[1])
+wrapper = {"__name__": "test_launcher"}
+exec(launcher.read_text(encoding="utf-8"), wrapper)
+wrapper["configure"](str(launcher.parent), {})
+import sealed_runtime_probe
+assert sealed_runtime_probe.VALUE == "embedded"
+assert Path(sealed_runtime_probe.__file__).resolve() == (
+    launcher.parent.parent / "hermes-agent/semantier-runtime/src/sealed_runtime_probe.py"
+).resolve()
+"""
+    subprocess.run(
+        [sys.executable, "-I", "-S", "-B", "-c", code, str(installed / "bin" / "hermes")],
+        cwd=tmp_path,
+        check=True,
+    )
