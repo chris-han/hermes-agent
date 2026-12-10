@@ -168,7 +168,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
               </Button>
             </DropdownMenuTrigger>
           </Tip>
-          <DropdownMenuContent align="start" className="w-56" side="top">
+          <DropdownMenuContent align="start" className="w-max min-w-52" side="top" sideOffset={8}>
             <DropdownMenuSub>
               <DropdownMenuSubTrigger>{zh ? '用户账户' : 'User account'}</DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="w-56">

@@ -4417,6 +4417,8 @@ html[data-hud-window] [data-slot='popover-content'] {
   [data-slot='context-menu-sub-content'],
   [data-slot='popover-content'][data-menu-popup]
 ) {
+  border-color: var(--theme-menu-border);
+  background-color: var(--theme-menu-surface);
   font: 500 12px var(--font-mono);
 }
 
@@ -4781,6 +4783,7 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 /* Header nav already has intrinsic labels and fixed vertical geometry. */
 .asimov-functional-tab-active > [data-slot='line-tab-label']::after {
+  inset-block-end: -2px;
   height: var(--asimov-line-tab-indicator-size, 2px);
   background: var(--theme-primary);
 }

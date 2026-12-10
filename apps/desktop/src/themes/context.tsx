@@ -380,6 +380,8 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
     '--theme-background-seed': c.background,
     '--theme-sidebar-seed': c.sidebarBackground ?? c.background,
     '--theme-card-seed': c.card,
+    '--theme-menu-surface': c.menu ?? 'color-mix(in srgb, var(--theme-card-seed) 90%, var(--foreground))',
+    '--theme-menu-border': c.menuBorder ?? 'color-mix(in srgb, var(--ui-stroke-secondary) 85%, var(--foreground))',
     '--theme-elevated-seed': c.popover,
     '--theme-bubble-seed': c.userBubble ?? c.popover
   }

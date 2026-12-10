@@ -47,6 +47,8 @@ export interface DesktopThemeColors {
   sidebarBorder?: string
   userBubble?: string
   userBubbleBorder?: string
+  menu?: string
+  menuBorder?: string
 }
 
 export interface DesktopThemeTypography {
