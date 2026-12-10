@@ -8,6 +8,20 @@ it('refuses insecure remote origins and URL credentials', () => {
   }
 })
 
+it('opens the exact signed Workspace session exposed to Tender', async () => {
+  const transport = vi.fn<typeof fetch>().mockImplementation(async () =>
+    Response.json({ sessions: [{ id: 'session_owned', title: 'Tender review' }] })
+  )
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+
+  await expect(workspaceDesktopRead(client, '/api/sessions/session_owned')).resolves.toMatchObject({
+    id: 'session_owned',
+    title: 'Tender review',
+    profile: 'default'
+  })
+  await expect(workspaceDesktopRead(client, '/api/sessions/session_foreign')).rejects.toMatchObject({ statusCode: 404 })
+})
+
 it('does not adopt a foreign history placeholder as the requested session', async () => {
   const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({ sessionId: 'new', messages: [] })))
   const client = createSemantierWorkspaceClient('https://cloud.example', transport)

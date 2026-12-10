@@ -668,7 +668,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
       return result
     },
-    async sessions(): Promise<{ sessions: Array<{ key: string; title?: string }> }> {
+    async sessions(): Promise<{ sessions: Array<{ id?: string; key?: string; title?: string }> }> {
       return (await request('/api/sessions')).json()
     },
     async nativeContext(sessionId: string): Promise<WorkspaceMainContext | null> {
@@ -990,7 +990,7 @@ export async function workspaceDesktopRead(
       }
 
       return {
-        ...row, id: row.key || row.session_key, profile: 'default',
+        ...row, id: row.key || row.session_key || row.id, profile: 'default',
         started_at: row.createdAt === undefined ? row.started_at : row.createdAt / 1000,
         last_active: row.updatedAt === undefined ? row.last_active : row.updatedAt / 1000,
         is_active: row.status === undefined ? row.is_active : row.status === 'running',
