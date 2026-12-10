@@ -1,0 +1,50 @@
+diff --git a/ui/views/accessibility/view_ax_platform_node_delegate_win.cc b/ui/views/accessibility/view_ax_platform_node_delegate_win.cc
+index 6174b6dd90..475fa9162b 100644
+--- a/ui/views/accessibility/view_ax_platform_node_delegate_win.cc
++++ b/ui/views/accessibility/view_ax_platform_node_delegate_win.cc
+@@ -24,6 +24,7 @@
+ #include "ui/aura/window_tree_host.h"
+ #include "ui/base/win/atl_module.h"
+ #include "ui/display/win/screen_win.h"
++#include "ui/gfx/geometry/rect_conversions.h"
+ #include "ui/views/accessibility/atomic_view_ax_tree_manager.h"
+ #include "ui/views/accessibility/views_utilities_aura.h"
+ #include "ui/views/controls/button/button.h"
+@@ -102,9 +103,35 @@ gfx::Rect ViewAXPlatformNodeDelegateWin::GetBoundsRect(
+     const ui::AXClippingBehavior clipping_behavior,
+     ui::AXOffscreenResult* offscreen_result) const {
+   switch (coordinate_system) {
+-    case ui::AXCoordinateSystem::kScreenPhysicalPixels:
++    case ui::AXCoordinateSystem::kScreenPhysicalPixels: {
++      const HWND hwnd = HWNDForView(view());
++      if (view()->GetWidget()) {
++        gfx::RectF bounds_in_widget(view()->GetLocalBounds());
++        for (const View* ancestor = view(); ancestor;
++             ancestor = ancestor->parent()) {
++          bounds_in_widget = ancestor->GetTransform().MapRect(bounds_in_widget);
++          bounds_in_widget.Offset(
++              ancestor->GetMirroredPosition().OffsetFromOrigin());
++        }
++
++        const gfx::Rect client_bounds =
++            view()->GetWidget()->GetClientAreaBoundsInScreen();
++        const gfx::Point client_origin_in_pixels =
++            display::win::GetScreenWin()
++                ->DIPToScreenRect(
++                    hwnd,
++                    gfx::Rect(client_bounds.origin(), gfx::Size(1, 1)))
++                .origin();
++        gfx::Rect bounds_in_pixels = gfx::ToEnclosingRectIgnoringError(
++            gfx::ScaleRect(bounds_in_widget,
++                           display::win::GetScreenWin()->GetScaleFactorForHWND(
++                               hwnd)));
++        bounds_in_pixels.Offset(client_origin_in_pixels.OffsetFromOrigin());
++        return bounds_in_pixels;
++      }
+       return display::win::GetScreenWin()->DIPToScreenRect(
+-          HWNDForView(view()), view()->GetBoundsInScreen());
++          hwnd, view()->GetBoundsInScreen());
++    }
+     case ui::AXCoordinateSystem::kScreenDIPs:
+       // We could optionally add clipping here if ever needed.
+       return view()->GetBoundsInScreen();

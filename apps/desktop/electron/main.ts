@@ -689,7 +689,7 @@ import {
   registrySshScopeForWindowRoute,
   WindowConnectionRouteRegistry
 } from './window-connection-route'
-import { ASIMOV_TITLEBAR_HEIGHT, registerWindowControlIpc, windowControlState } from './window-controls'
+import { registerWindowControlIpc, windowControlState } from './window-controls'
 import { revealAction, shouldFocusToTakeKeyboard } from './window-focus-policy'
 import { isAppSized, registerWindowSizing } from './window-growth'
 import { windowMenuTemplate } from './window-menu'
@@ -1732,14 +1732,13 @@ function getTitleBarOverlayOptions(win?) {
   return titleBarOverlayOptions({
     platform: IS_MAC ? 'mac' : IS_WINDOWS ? 'windows' : IS_WSL ? 'wslg' : 'linux',
     darwinMajor: DARWIN_MAJOR,
-    titlebarHeight: asimovHeader ? ASIMOV_TITLEBAR_HEIGHT : TITLEBAR_HEIGHT,
+    titlebarHeight: TITLEBAR_HEIGHT,
     squareCaptionButtons: asimovHeader,
     color: TITLEBAR_OVERLAY_COLOR,
     foreground:
       rendererTitleBarTheme && isHexColor(rendererTitleBarTheme.foreground) ? rendererTitleBarTheme.foreground : null,
     dark: nativeTheme.shouldUseDarkColors,
-    // The native WCO buttons don't scale with the page; scale the overlay so
-    // its height tracks the zoomed renderer titlebar (#81086).
+    // Legacy overlay sizing follows the zoomed renderer titlebar (#81086).
     zoomFactor: win?.webContents?.getZoomFactor?.()
   })
 }

@@ -55,6 +55,7 @@ import {
   Zap
 } from '@/lib/icons'
 import { type KeybindContribution, KEYBINDS_AREA } from '@/lib/keybinds/actions'
+import { isWindowsPlatform } from '@/lib/platform'
 import { TRANSCRIPT_DIRECTIVE_AREA, type TranscriptDirectiveContribution } from '@/lib/transcript-directives'
 import { setYoloEnabled } from '@/lib/yolo-session'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -100,7 +101,7 @@ import { watchUnreadWriteGuard } from '@/store/session-unread-remote'
 import { $statusbarVisible } from '@/store/statusbar-prefs'
 import { isBrowserWindow, isHudWindow } from '@/store/windows'
 
-import { ASIMOV_TITLEBAR_CSS_HEIGHT } from '../../../electron/window-controls'
+import { asimovTitlebarCssHeight } from '../../../electron/window-controls'
 import { BrowserPopoutShell } from '../chat/browser-popout-shell'
 import type { SessionDragPayload } from '../chat/composer/inline-refs'
 import { watchPreviewTiles } from '../chat/preview-tile'
@@ -847,7 +848,7 @@ export function ContribController() {
           data-contrib-shell=""
           style={{
             '--titlebar-height': '0px',
-            paddingTop: globalHeader ? ASIMOV_TITLEBAR_CSS_HEIGHT : undefined
+            paddingTop: globalHeader ? asimovTitlebarCssHeight(isWindowsPlatform()) : undefined
           } as CSSProperties}
         >
           <LayoutTreeRoot globalHeader={globalHeader} titlebar />

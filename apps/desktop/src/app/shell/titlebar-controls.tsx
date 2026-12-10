@@ -26,6 +26,7 @@ import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
 import { triggerHaptic } from '@/lib/haptics'
 import { AsimovIconContext, Moon, Sun, Translate } from '@/lib/icons'
 import { formatModifierToken } from '@/lib/keybinds/combo'
+import { isWindowsPlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { recordAction } from '@/store/desktop-metrics'
 import { toggleHud } from '@/store/hud'
@@ -47,7 +48,7 @@ import { $unreadSessionCount } from '@/store/session-dot-state'
 import { $titlebarAppActionsSide, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-app-actions'
 import { useTheme } from '@/themes'
 
-import { ASIMOV_TITLEBAR_CSS_HEIGHT } from '../../../electron/window-controls'
+import { asimovTitlebarCssHeight } from '../../../electron/window-controls'
 import { appViewForPath, ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, CRON_ROUTE, hidesFixedTitlebarClusters, isOverlayView, MESSAGING_ROUTE, navigateToWorkspacePage, NEW_CHAT_ROUTE, PROFILES_ROUTE, routePathname, SETTINGS_ROUTE, WEBHOOKS_ROUTE } from '../routes'
 
 import { AsimovProjectSelector } from './asimov-project-selector'
@@ -364,7 +365,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
         data-semantier-compact-header={semantierUi ? "" : undefined}
         style={{
           gap: ASIMOV_DEFAULT_RAIL_GEOMETRY.cardGap,
-          height: ASIMOV_TITLEBAR_CSS_HEIGHT
+          height: asimovTitlebarCssHeight(isWindowsPlatform())
         } as CSSProperties}
       >
         {/* Keep the app controls at the default rail's card edge. The native

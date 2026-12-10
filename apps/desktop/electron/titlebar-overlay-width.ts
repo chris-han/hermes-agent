@@ -1,3 +1,5 @@
+import { ASIMOV_WINDOWS_CAPTION_SIZE } from './window-controls'
+
 export const OVERLAY_FALLBACK_WIDTH = 144
 
 interface TitleBarOverlayOptionsInput {
@@ -66,7 +68,7 @@ export function titleBarOverlayOptions({
 
   return {
     color,
-    height: squareWindowsCaption ? Math.max(titlebarHeight, scaledHeight) : scaledHeight,
+    height: squareWindowsCaption ? ASIMOV_WINDOWS_CAPTION_SIZE : scaledHeight,
     symbolColor: foreground || (dark ? '#f7f7f7' : '#242424'),
     // The native frame prototype recognizes this option on Windows.
     ...(platform === 'windows' && squareCaptionButtons !== undefined ? { squareCaptionButtons } : {})
