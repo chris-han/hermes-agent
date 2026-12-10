@@ -65,7 +65,7 @@ describe('WslgWindowControls', () => {
     renderControls(false, '/', false, true)
 
     for (const name of ['Minimize window', 'Maximize window', 'Close window']) {
-      expect(screen.getByRole('button', { name }).style.width).toBe('45px')
+      expect(screen.getByRole('button', { name }).style.width).toBe('40px')
     }
   })
 

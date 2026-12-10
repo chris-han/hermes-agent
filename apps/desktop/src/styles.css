@@ -1193,7 +1193,7 @@ body:has([data-compact-sessions-header], [data-narrow-sessions-header]) [data-ti
   min-height: 0;
   flex: 1 1 auto;
   flex-direction: column;
-  padding-top: 12px;
+  padding-top: 8px;
   overflow: hidden;
 }
 
@@ -1201,7 +1201,7 @@ body:has([data-compact-sessions-header], [data-narrow-sessions-header]) [data-ti
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   margin-bottom: 4px;
 }
 
@@ -4781,10 +4781,16 @@ html[data-hud-window] [data-slot='popover-content'] {
   content: '';
 }
 
-/* Header nav already has intrinsic labels and fixed vertical geometry. */
-.asimov-functional-tab-active > [data-slot='line-tab-label']::after {
-  inset-block-end: -2px;
-  height: var(--asimov-line-tab-indicator-size, 2px);
+/* Global navigation has its own compact text-relative selection geometry.
+   Keep the trigger allocation and the other line-tab variants unchanged. */
+[data-asimov-global-header] [data-slot='line-tab-label'] {
+  position: relative;
+  align-self: center;
+  line-height: 1;
+}
+[data-asimov-global-header] .asimov-functional-tab-active > [data-slot='line-tab-label']::after {
+  inset: calc(100% + 2px) 0 auto;
+  height: 2px;
   background: var(--theme-primary);
 }
 
@@ -4817,8 +4823,8 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 :root[data-hermes-design='asimov'] [data-asimov-rail-header='true'] {
   --asimov-line-tab-indicator-size: 2px;
-  height: 36px;
-  padding-inline: 12px;
+  height: 32px;
+  padding-inline: 8px;
   border-bottom: 1px solid var(--ui-stroke-secondary);
   background: var(--dt-muted);
 }
@@ -4978,7 +4984,7 @@ html[data-hud-window] [data-slot='popover-content'] {
 }
 
 [data-asimov-layout='true'] {
-  padding: calc(var(--asimov-default-rail-card-gap) / 2) calc(var(--asimov-default-rail-card-gap) / 2) 0;
+  padding: calc(var(--asimov-default-rail-card-gap) / 2);
   --pane-inner-radius: calc(var(--dt-radius-rail) - 1px);
 }
 
@@ -4986,14 +4992,6 @@ html[data-hud-window] [data-slot='popover-content'] {
   margin: calc(var(--asimov-default-rail-card-gap) / 2);
   border: 1px solid var(--ui-stroke-secondary);
   border-radius: var(--dt-radius-rail);
-}
-
-/* The Semantier workbench starts at the bottom of the native header band. */
-body:has([data-semantier-compact-header]) [data-asimov-layout='true'] {
-  padding-block-start: 0;
-}
-body:has([data-semantier-compact-header]) [data-asimov-layout='true'] [data-tree-group]:not([data-pane-host]) {
-  margin-block-start: 0;
 }
 
 /* Review presents its file list and selected diff as peer cards. */
