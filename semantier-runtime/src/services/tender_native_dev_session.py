@@ -239,6 +239,13 @@ class NativeTenderDevSession:
         self.previews = {p['preview_ref']:p for p in previews}
         return dict(scope=self.scope,session_ref=self.session_ref,context=context,models=models,previews=previews)
 
+    def law_pack_inventory(self, *, included=False):
+        self._authorize()
+        path = "default-law-pack" if included else "admitted-law-packs"
+        value = self._request('GET', '/api/tender-review/' + path).json()
+        self._authorize()
+        return value
+
     def catalog_coverage(self):
         self._authorize()
         payload = self._request("GET", "/api/scheduled-work").json()

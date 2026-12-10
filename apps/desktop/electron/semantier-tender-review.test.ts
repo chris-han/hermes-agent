@@ -78,6 +78,22 @@ it('reads Tender’s included Law Pack in signed scope without a review session'
   expect(owners.native).not.toHaveBeenCalled()
 })
 
+it('reads exact admitted packs without a review session and rechecks signed scope', async () => {
+  const value = { items: [{ pin: artifact, jurisdiction: 'CN', rule_sections: ['Article 33'] }] }
+  const authorize = vi.fn(async () => undefined)
+  const cloud = vi.fn(async () => Response.json(value))
+  const owners = { scope, authorize, cloud, native: vi.fn() }
+  const read = () => tenderWorkspaceOperation(tenderPluginPath + '/admitted-law-packs', 'GET', undefined, owners)
+
+  await expect(read()).resolves.toEqual(value)
+  expect(cloud).toHaveBeenCalledExactlyOnceWith('/api/tender-review/admitted-law-packs')
+  expect(authorize).toHaveBeenCalledTimes(2)
+  expect(owners.native).not.toHaveBeenCalled()
+
+  authorize.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Workspace changed'))
+  await expect(read()).rejects.toThrow('Workspace changed')
+})
+
 it('compares saved alternatives only through the signed DEVELOPMENT owner', async () => {
   const command = { alternatives: [artifact] }
   const comparison = { status: 'COMPARED', recommended: [] }

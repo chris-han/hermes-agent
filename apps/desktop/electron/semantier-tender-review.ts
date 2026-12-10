@@ -123,6 +123,28 @@ export async function tenderWorkspaceOperation(
     return dependency
   }
 
+  if (action === '/admitted-law-packs' && method === 'GET' && !url.search && body === undefined) {
+    const { items } = object(await (await cloud(review + '/admitted-law-packs')).json())
+    if (!Array.isArray(items)) {
+      throw new Error('Workspace returned an invalid Law Pack inventory.')
+    }
+
+    const inventory = items.map(item => {
+      const row = object(item)
+
+      if (typeof row.jurisdiction !== 'string' || !Array.isArray(row.rule_sections)
+          || row.rule_sections.some(section => typeof section !== 'string')) {
+        throw new Error('Workspace returned an invalid Law Pack inventory.')
+      }
+
+      return { pin: pin(row.pin, ['ontology_release_bundle']), jurisdiction: row.jurisdiction, rule_sections: row.rule_sections }
+    })
+
+    await authorize()
+
+    return { items: inventory }
+  }
+
   if (action === '/managed-session' && method === 'GET') {
     const { sessions } = await (await cloud('/api/sessions?limit=500')).json()
 

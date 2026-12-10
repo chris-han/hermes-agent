@@ -228,6 +228,18 @@ def context():
     with _session() as session:return session.context()
 
 
+@router.get('/default-law-pack')
+def default_law_pack():
+    with _session() as session:
+        return session.law_pack_inventory(included=True)
+
+
+@router.get('/admitted-law-packs')
+def admitted_law_packs():
+    with _session() as session:
+        return session.law_pack_inventory()
+
+
 @router.get('/catalog-coverage')
 def catalog_coverage():
     with _session() as session:

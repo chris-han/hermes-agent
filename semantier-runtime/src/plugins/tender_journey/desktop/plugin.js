@@ -98,6 +98,10 @@ const LOCALES = {
     "publishedTenderLawKnowledgePack": "Published Tender Law Knowledge Pack",
     includedLawPack: version => `Included · Article 33 · v${version}`,
     "includedLawPackUnavailable": "The signed workspace could not resolve the included release.",
+    "admittedPacks": "Additional packs admitted to this workspace",
+    "noAdmittedPacks": "No additional admitted Law Packs in this workspace.",
+    "admittedPacksUnavailable": "Admitted Law Packs could not be read for this workspace.",
+    "loadingAdmittedPacks": "Reading admitted Law Packs.",
     "suggestedIntentRole": "Suggested",
     "decisionIntentEvidence": "Decision intent evidence",
     "findIntentEvidence": "Find intent evidence",
@@ -285,6 +289,10 @@ const LOCALES = {
     "publishedTenderLawKnowledgePack": "已发布的招标法律知识包",
     includedLawPack: version => `已包含 · 第三十三条 · v${version}`,
     "includedLawPackUnavailable": "当前登录工作区无法解析此随附版本。",
+    "admittedPacks": "工作区已准入的其他知识包",
+    "noAdmittedPacks": "此工作区暂无已准入的其他法律知识包。",
+    "admittedPacksUnavailable": "暂时无法读取此工作区已准入的法律知识包。",
+    "loadingAdmittedPacks": "正在读取已准入的法律知识包。",
     "suggestedIntentRole": "建议",
     "decisionIntentEvidence": "决策意图证据",
     "findIntentEvidence": "查找意图证据",
@@ -785,6 +793,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
   const [report, setReport] = useState(null)
   const [publishedPack, setPublishedPack] = useState(null)
   const [includedReadback, setIncludedReadback] = useState(null)
+  const [admittedReadback, setAdmittedReadback] = useState(null)
   const [publishedReleaseRef, setPublishedReleaseRef] = useState('')
   const [nativeExecution, setNativeExecution] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -794,6 +803,8 @@ function TenderPage({ request, view: initialView = 'review' }) {
   const context = data?.context
   const includedPack = context?.included_law_pack ?? includedReadback
   const advisoryReleases = context?.admitted_advisory_releases ?? []
+  const additionalPacks = admittedReadback?.items?.filter(({ pin }) =>
+    pin.artifact_hash !== includedPack?.release_pin?.artifact_hash)
   const selectedRelease = advisoryReleases.find(release => release.pin.artifact_ref ===
     (publishedReleaseRef || (includedPack?.status === 'AVAILABLE' && includedPack.release_pin.artifact_ref)))
   const includedSelected = selectedRelease?.pin.artifact_hash === includedPack?.release_pin.artifact_hash
@@ -808,7 +819,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
     setDecisionIntent([])
     setData(null); setCatalogReadback(null); setScenarioHistory(null); setConnection(null); setSession(''); setItem(null); setEvaluation(null)
     setRecord(null); setReport(null); setNote(''); setModelRef(''); setFacts('{}'); setBasis('')
-    setPublishedPack(null); setPublishedReleaseRef(''); setNativeExecution(null); setIncludedReadback(null)
+    setPublishedPack(null); setPublishedReleaseRef(''); setNativeExecution(null); setIncludedReadback(null); setAdmittedReadback(null)
     setKind('MANUAL_SOURCE_OBSERVATIONS'); setDisposition('LEAVE_UNRESOLVED'); setRequestedMaterial('')
     setLogin(''); setPassword(''); setSearch(''); setStatus('')
   }
@@ -907,13 +918,17 @@ function TenderPage({ request, view: initialView = 'review' }) {
     requestAnimationFrame(() => document.getElementById(targetId)?.scrollIntoView({ block: 'start' }))
   }, [data, view])
   useEffect(() => {
-    if (!managed || context?.included_law_pack || view !== 'law-packs') return
+    if ((!managed && !connection) || data || view !== 'law-packs') return
     let current = true
+    setAdmittedReadback(null)
+    request('/admitted-law-packs')
+      .then(value => { if (current) setAdmittedReadback(value) })
+      .catch(() => { if (current) setAdmittedReadback({}) })
     request('/default-law-pack')
       .then(pack => { if (current) setIncludedReadback(pack) })
       .catch(() => { if (current) setIncludedReadback({ status: 'UNAVAILABLE' }) })
     return () => { current = false }
-  }, [managed, context?.included_law_pack, view, request])
+  }, [managed, connection, data, view, request])
   useEffect(() => {
     if (!managed || !data || view !== 'review' || data.session_ref !== session) return
     let current = true
@@ -992,6 +1007,14 @@ function TenderPage({ request, view: initialView = 'review' }) {
       h('p', { role: 'status' }, includedPack.status === 'AVAILABLE'
         ? t('includedLawPack', includedPack.version) : t('includedLawPackUnavailable')),
       includedPack.status === 'AVAILABLE' && h('code', { style: mono }, includedPack.release_pin.artifact_hash)),
+    !data && view === 'law-packs' && (managed || connection) &&
+      h('section', { style: stack, 'data-testid': 'native-tender-admitted-packs' },
+        h('h2', { style: { margin: 0, fontSize: 16 } }, t('admittedPacks')),
+        additionalPacks?.length > 0 ? h('ul', null, additionalPacks.map(({ pin, jurisdiction, rule_sections }) =>
+          h('li', { key: pin.artifact_hash }, jurisdiction + ' · ' + rule_sections.join(', '),
+            h('div', null, h('code', null, pin.artifact_hash))))) :
+          h('p', { role: 'status' }, t(!admittedReadback ? 'loadingAdmittedPacks' :
+            additionalPacks ? 'noAdmittedPacks' : 'admittedPacksUnavailable'))),
     !data && h('section', { style: { ...stack, maxWidth: 520 } },
       h('h2', { style: { margin: 0, fontSize: 16 } }, managed ? t('workspaceReviewSessions') : t('managedSignIn')),
       !managed && h('div', { style: stack },
