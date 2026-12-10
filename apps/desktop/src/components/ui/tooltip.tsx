@@ -169,7 +169,7 @@ function PaneClippedContent({
   children,
   className,
   collisionBoundary,
-  collisionPadding = 12,
+  collisionPadding,
   hideWhenDetached,
   placement = 'control',
   boundary = placement === 'control' || placement === 'toolbar' ? 'pane' : 'viewport',
@@ -216,7 +216,7 @@ function PaneClippedContent({
         className
       )}
       collisionBoundary={collisionBoundary ?? pane ?? undefined}
-      collisionPadding={collisionPadding}
+      collisionPadding={collisionPadding ?? (boundary === 'viewport' ? { top: 12, right: 4, bottom: 12, left: 4 } : 12)}
       data-slot="tooltip-content"
       // Radix's `collisionPadding` also insets the hide middleware's clip box, so
       // a 7px rail tick drawn flush against the strip's edge reads as scrolled
