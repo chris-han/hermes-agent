@@ -9,9 +9,21 @@ vi.mock('./right-rail/preview-console-store', () => ({
 }))
 
 import { findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
-import { $layoutTree, constrainAsimovLayout, isPaneVisible, setTreePaneHidden } from '@/components/pane-shell/tree/store'
+import {
+  $layoutTree,
+  constrainAsimovLayout,
+  isPaneVisible,
+  setTreePaneHidden
+} from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
-import { $contextualBrowserRail, $previewTabs, closeRightRail, closeRightRailTab, noteBrowserPage, openPreview } from '@/store/preview'
+import {
+  $contextualBrowserRail,
+  $previewTabs,
+  closeRightRail,
+  closeRightRailTab,
+  noteBrowserPage,
+  openPreview
+} from '@/store/preview'
 
 import { browserTabExternalUrl, browserTabLabel, watchPreviewTiles } from './preview-tile'
 

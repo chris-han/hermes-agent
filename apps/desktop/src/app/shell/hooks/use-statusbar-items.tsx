@@ -91,7 +91,14 @@ import {
 import { useTheme } from '@/themes'
 import type { StatusResponse, UsageStats } from '@/types/hermes'
 
-import { CRON_ROUTE, MESSAGING_ROUTE, PROFILES_ROUTE, routePathname, SETTINGS_ROUTE, WEBHOOKS_ROUTE } from '../../routes'
+import {
+  CRON_ROUTE,
+  MESSAGING_ROUTE,
+  PROFILES_ROUTE,
+  routePathname,
+  SETTINGS_ROUTE,
+  WEBHOOKS_ROUTE
+} from '../../routes'
 import type { StatusbarItem } from '../statusbar-controls'
 
 const EMPTY_USAGE: UsageStats = { calls: 0, input: 0, output: 0, total: 0 }
@@ -163,22 +170,25 @@ export function useStatusbarItems({
     ? semantierWorkspaceCopy(locale).configurationCenter
     : t.titlebar.openSettings
 
-  const settingsMenuItems = useMemo(() => [
-    { id: 'configuration-center', label: settingsLabel, to: SETTINGS_ROUTE },
-    { id: 'billing', label: t.settings.nav.billing, to: `${SETTINGS_ROUTE}?tab=billing` },
-    ...(semantierUi
-      ? [{ id: 'agent-configuration', label: semantierWorkspaceCopy(locale).agentConfiguration, to: PROFILES_ROUTE }]
-      : []),
-    ...sidebarNavigation.flatMap(item => {
-      const pathname = item.route ? routePathname(item.route) : undefined
+  const settingsMenuItems = useMemo(
+    () => [
+      { id: 'configuration-center', label: settingsLabel, to: SETTINGS_ROUTE },
+      { id: 'billing', label: t.settings.nav.billing, to: `${SETTINGS_ROUTE}?tab=billing` },
+      ...(semantierUi
+        ? [{ id: 'agent-configuration', label: semantierWorkspaceCopy(locale).agentConfiguration, to: PROFILES_ROUTE }]
+        : []),
+      ...sidebarNavigation.flatMap(item => {
+        const pathname = item.route ? routePathname(item.route) : undefined
 
-      if (!item.route || (pathname !== MESSAGING_ROUTE && (semantierUi || pathname !== PROFILES_ROUTE))) {
-        return []
-      }
+        if (!item.route || (pathname !== MESSAGING_ROUTE && (semantierUi || pathname !== PROFILES_ROUTE))) {
+          return []
+        }
 
-      return [{ id: item.id, label: t.sidebar.nav[item.id] ?? item.label, to: item.route }]
-    })
-  ], [locale, semantierUi, settingsLabel, sidebarNavigation, t])
+        return [{ id: item.id, label: t.sidebar.nav[item.id] ?? item.label, to: item.route }]
+      })
+    ],
+    [locale, semantierUi, settingsLabel, sidebarNavigation, t]
+  )
 
   const copy = t.shell.statusbar
   const freeTierCopy = t.freeTier
@@ -329,7 +339,10 @@ export function useStatusbarItems({
   const projectPath = projectTree.find(project => project.id === projectScope && !project.isNoProject)?.path
 
   const cwdMatchesProject = Boolean(
-    currentCwd && projectPath && !focusedWorkspaceRemote && offerLocalReveal &&
+    currentCwd &&
+    projectPath &&
+    !focusedWorkspaceRemote &&
+    offerLocalReveal &&
     comparisonPath(cleanPath(currentCwd)) === comparisonPath(cleanPath(projectPath))
   )
 
@@ -403,7 +416,12 @@ export function useStatusbarItems({
     [activeGatewayProfile]
   )
 
-  const approvalModeItem = useApprovalModeStatusbarItem(activeGatewayProfile, requestApprovalModeGateway, gatewayState === 'open', connection?.connectionId)
+  const approvalModeItem = useApprovalModeStatusbarItem(
+    activeGatewayProfile,
+    requestApprovalModeGateway,
+    gatewayState === 'open',
+    connection?.connectionId
+  )
 
   const gatewayMenuContent = useMemo(
     () => (close: () => void) => (
@@ -461,7 +479,9 @@ export function useStatusbarItems({
       <>
         <DropdownMenuItem onSelect={() => toggleLayoutEditMode()}>{t.titlebar.layoutEditor}</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => togglePanesFlipped()}>{t.titlebar.swapSidebarSides}</DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => resetLayoutTree()}>{locale === 'zh' ? '重置布局' : 'Reset layout'}</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => resetLayoutTree()}>
+          {locale === 'zh' ? '重置布局' : 'Reset layout'}
+        </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => setInterfaceMode(interfaceMode === 'simple' ? 'advanced' : 'simple')}>
           {t.interfaceMode[interfaceMode === 'simple' ? 'advanced' : 'simple'].label}
@@ -497,18 +517,26 @@ export function useStatusbarItems({
     restarting: gatewayRestarting
   })
 
-  const environmentTone = gatewayConnecting ? 'connecting'
-    : gatewayRestarting ? 'warning'
-    : !gatewayOpen ? 'error'
-    : gatewayHealth.degraded || inferenceStatus?.ready === false ? 'warning' : 'neutral'
+  const environmentTone = gatewayConnecting
+    ? 'connecting'
+    : gatewayRestarting
+      ? 'warning'
+      : !gatewayOpen
+        ? 'error'
+        : gatewayHealth.degraded || inferenceStatus?.ready === false
+          ? 'warning'
+          : 'neutral'
 
-  const environmentReadiness = gatewayOpen && !gatewayRestarting
-    ? `${t.shell.gatewayMenu.connected} · ${inferenceStatus?.ready
-      ? t.shell.gatewayMenu.inferenceReady
-      : inferenceStatus
-        ? t.shell.gatewayMenu.inferenceNotReady
-        : t.shell.gatewayMenu.checkingInference}${gatewayHealth.degraded ? ` · ${gatewayHealth.detail}` : ''}`
-    : gatewayHealth.detail
+  const environmentReadiness =
+    gatewayOpen && !gatewayRestarting
+      ? `${t.shell.gatewayMenu.connected} · ${
+          inferenceStatus?.ready
+            ? t.shell.gatewayMenu.inferenceReady
+            : inferenceStatus
+              ? t.shell.gatewayMenu.inferenceNotReady
+              : t.shell.gatewayMenu.checkingInference
+        }${gatewayHealth.degraded ? ` · ${gatewayHealth.detail}` : ''}`
+      : gatewayHealth.detail
 
   const inferenceReady = gatewayOpen && inferenceStatus?.ready === true && !gatewayHealth.degraded
   const gatewayDegraded = gatewayOpen || gatewayConnecting || gatewayHealth.degraded
@@ -588,31 +616,33 @@ export function useStatusbarItems({
   const coreLeftStatusbarItems = useMemo<readonly StatusbarItem[]>(
     () => [
       accountStatusbarItem,
-      asimov ? {
-        accessibleLabel: settingsLabel,
-        actionId: 'nav.settings',
-        className: 'asimov-statusbar-settings size-8 justify-center px-0',
-        icon: <TitlebarIcon name="settings-gear" />,
-        id: 'settings',
-        hidden: semantierUi,
-        lockedVisible: true,
-        menuItems: settingsMenuItems,
-        title: settingsLabel,
-        toggleLabel: settingsLabel,
-        variant: 'menu'
-      } : {
-        className: `w-7 justify-center px-0${commandCenterOpen ? ' bg-accent/55 text-foreground' : ''}`,
-        icon: <Command className="size-3.5" />,
-        id: 'command-center',
-        hidden: Boolean(window.hermesDesktop?.semantierUi),
-        // The system icon: the way into every other surface, including the
-        // settings that would bring a hidden item back. Never hideable.
-        lockedVisible: true,
-        onSelect: toggleCommandCenter,
-        title: commandCenterOpen ? copy.closeCommandCenter : copy.openCommandCenter,
-        toggleLabel: copy.toggleCommandCenter,
-        variant: 'action'
-      },
+      asimov
+        ? {
+            accessibleLabel: settingsLabel,
+            actionId: 'nav.settings',
+            className: 'asimov-statusbar-settings size-8 justify-center px-0',
+            icon: <TitlebarIcon name="settings-gear" />,
+            id: 'settings',
+            hidden: semantierUi,
+            lockedVisible: true,
+            menuItems: settingsMenuItems,
+            title: settingsLabel,
+            toggleLabel: settingsLabel,
+            variant: 'menu'
+          }
+        : {
+            className: `w-7 justify-center px-0${commandCenterOpen ? ' bg-accent/55 text-foreground' : ''}`,
+            icon: <Command className="size-3.5" />,
+            id: 'command-center',
+            hidden: Boolean(window.hermesDesktop?.semantierUi),
+            // The system icon: the way into every other surface, including the
+            // settings that would bring a hidden item back. Never hideable.
+            lockedVisible: true,
+            onSelect: toggleCommandCenter,
+            title: commandCenterOpen ? copy.closeCommandCenter : copy.openCommandCenter,
+            toggleLabel: copy.toggleCommandCenter,
+            variant: 'action'
+          },
       {
         hidden: !asimov && !sessionsShowing,
         id: 'gateway-switcher',
@@ -699,7 +729,9 @@ export function useStatusbarItems({
         // the shared display formatter (home → ~) so statusbar and branch bar
         // agree on how a path looks.
         label: asimov
-          ? cwdMatchesProject || !currentCwd ? undefined : `CWD · ${pathLeaf(currentCwd)}`
+          ? cwdMatchesProject || !currentCwd
+            ? undefined
+            : `CWD · ${pathLeaf(currentCwd)}`
           : projectName || (currentCwd ? pathLeaf(currentCwd) : undefined),
         menuItems: currentCwd
           ? [
@@ -925,7 +957,10 @@ export function useStatusbarItems({
   )
 
   const leftStatusbarItems = useMemo(
-    () => [...coreLeftStatusbarItems, ...extraLeftItems.filter(item => !semantierUi || item.id !== 'hermes-bots:main-agent-profile')],
+    () => [
+      ...coreLeftStatusbarItems,
+      ...extraLeftItems.filter(item => !semantierUi || item.id !== 'hermes-bots:main-agent-profile')
+    ],
     [coreLeftStatusbarItems, extraLeftItems, semantierUi]
   )
 
@@ -937,7 +972,13 @@ export function useStatusbarItems({
   return { leftStatusbarItems, statusbarItems }
 }
 
-function StatusbarGatewaySwitcher({ environmentTone, readiness, onDiagnostics, extraContent, showOrigin }: {
+function StatusbarGatewaySwitcher({
+  environmentTone,
+  readiness,
+  onDiagnostics,
+  extraContent,
+  showOrigin
+}: {
   environmentTone?: React.ComponentProps<typeof ConnectionSwitcher>['environmentTone']
   readiness?: string
   onDiagnostics?: () => void
