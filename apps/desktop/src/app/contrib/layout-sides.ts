@@ -1,7 +1,12 @@
 import { computed } from 'nanostores'
 
 import { allPaneIds } from '@/components/pane-shell/tree/model'
-import { $layoutTree, bindTreeSideVisibility, mirrorLayoutTree, usesAsimovPaneLayout } from '@/components/pane-shell/tree/store'
+import {
+  $layoutTree,
+  bindTreeSideVisibility,
+  mirrorLayoutTree,
+  usesAsimovPaneLayout
+} from '@/components/pane-shell/tree/store'
 import { modeLayout } from '@/store/interface-mode'
 import { $fileBrowserOpen, $panesFlipped, $sidebarOpen, setFileBrowserOpen, setSidebarOpen } from '@/store/layout'
 
@@ -47,12 +52,16 @@ export function bindLayoutSides() {
     flipped ? sidebar : files
   )
 
-  bindTreeSideVisibility('left', $leftEdgeOpen, open =>
-    ($panesFlipped.get() ? setFileBrowserOpen : setSidebarOpen)(open),
+  bindTreeSideVisibility(
+    'left',
+    $leftEdgeOpen,
+    open => ($panesFlipped.get() ? setFileBrowserOpen : setSidebarOpen)(open),
     () => !usesAsimovPaneLayout() || !$panesFlipped.get()
   )
-  bindTreeSideVisibility('right', $rightEdgeOpen, open =>
-    ($panesFlipped.get() ? setSidebarOpen : setFileBrowserOpen)(open),
+  bindTreeSideVisibility(
+    'right',
+    $rightEdgeOpen,
+    open => ($panesFlipped.get() ? setSidebarOpen : setFileBrowserOpen)(open),
     () => !usesAsimovPaneLayout() || $panesFlipped.get()
   )
 }

@@ -20,19 +20,39 @@ import {
 } from '@/store/approval-mode'
 import { notifyError } from '@/store/notifications'
 
-export function useApprovalModeStatusbarItem(profile: string, requestGateway: ApprovalModeRequester, connected = true, connectionId?: string): StatusbarItem {
+export function useApprovalModeStatusbarItem(
+  profile: string,
+  requestGateway: ApprovalModeRequester,
+  connected = true,
+  connectionId?: string
+): StatusbarItem {
   const { locale, t } = useI18n()
   const copy = t.shell.approvalMode
   const modes = useStore($approvalModes)
-  const [checked, setChecked] = useState<{ request: ApprovalModeRequester; profile: string; connectionId?: string; ok: boolean }>()
+  const [checked, setChecked] = useState<{
+    request: ApprovalModeRequester
+    profile: string
+    connectionId?: string
+    ok: boolean
+  }>()
   const [saving, setSaving] = useState(false)
-  const currentRead = connected && checked?.request === requestGateway && checked.profile === profile && checked.connectionId === connectionId
+  const currentRead =
+    connected &&
+    checked?.request === requestGateway &&
+    checked.profile === profile &&
+    checked.connectionId === connectionId
   const mode = currentRead && checked.ok ? modes[profile.trim() || 'default'] : undefined
   const pendingLabel = locale === 'zh' ? '读取审批模式…' : 'Checking approval mode…'
   const unavailableLabel = locale === 'zh' ? '审批模式不可用' : 'Approval mode unavailable'
 
   const offLabel = window.hermesDesktop?.semantierUi
-    ? locale === 'zh' ? '全自动' : locale === 'zh-hant' ? '全自動' : locale === 'en' ? 'Full Auto' : copy.off
+    ? locale === 'zh'
+      ? '全自动'
+      : locale === 'zh-hant'
+        ? '全自動'
+        : locale === 'en'
+          ? 'Full Auto'
+          : copy.off
     : copy.off
 
   const labels = useMemo<Record<ApprovalMode, string>>(
@@ -51,9 +71,11 @@ export function useApprovalModeStatusbarItem(profile: string, requestGateway: Ap
 
   useEffect(() => {
     setChecked(undefined)
+
     if (!connected) {
       return
     }
+
     let active = true
     void syncApprovalModeForProfile(requestGateway, profile).then(
       () => {
@@ -67,7 +89,10 @@ export function useApprovalModeStatusbarItem(profile: string, requestGateway: Ap
         }
       }
     )
-    return () => { active = false }
+
+    return () => {
+      active = false
+    }
   }, [connected, connectionId, profile, requestGateway])
 
   return {
@@ -87,12 +112,14 @@ export function useApprovalModeStatusbarItem(profile: string, requestGateway: Ap
             if (!mode || saving) {
               return
             }
+
             setSaving(true)
             void setApprovalModeForProfile(requestGateway, profile, value as ApprovalMode)
               .catch(error => {
                 if (error instanceof ApprovalModeUnconfirmedError) {
-                  setChecked(current => current && current === checked ? { ...current, ok: false } : current)
+                  setChecked(current => (current && current === checked ? { ...current, ok: false } : current))
                 }
+
                 notifyError(error, copy.title)
               })
               .finally(() => setSaving(false))
