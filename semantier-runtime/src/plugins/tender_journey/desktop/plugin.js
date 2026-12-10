@@ -104,6 +104,14 @@ const LOCALES = {
     "noDesignReference": "Add and prepare a design reference in Workspace Materials.",
     "noIntentPassages": "No matching passages.",
     "intentAwaitingConfirmation": "Objectives and preferences await confirmation.",
+    "intentObjective": "Objective",
+    "intentPreference": "Preference",
+    "intentAssumption": "Assumption",
+    "intentPotentialConstraint": "Potential constraint",
+    "intentRole": "Intent role",
+    "intentInterpretation": "Reviewer interpretation",
+    "confirmIntent": "Confirm for this scenario",
+    "removeIntent": "Remove",
     "downloadOneExactAdmittedReleaseFrom": "Download one exact admitted release from the authenticated Runtime. Its package and release pins are verified before native execution.",
     "admittedLawRelease": "Admitted law release",
     "downloadPublishedPack": "Download published pack",
@@ -245,6 +253,14 @@ const LOCALES = {
     "noDesignReference": "请在工作区的材料栏添加并准备设计参考文件。",
     "noIntentPassages": "没有匹配的原文。",
     "intentAwaitingConfirmation": "目标和偏好尚待确认。",
+    "intentObjective": "目标",
+    "intentPreference": "偏好",
+    "intentAssumption": "假设",
+    "intentPotentialConstraint": "潜在约束",
+    "intentRole": "意图类型",
+    "intentInterpretation": "审阅者解读",
+    "confirmIntent": "确认用于此情景",
+    "removeIntent": "移除",
     "downloadOneExactAdmittedReleaseFrom": "从已验证身份的 Runtime 下载指定的准入版本。原生执行前会验证知识包及其发布版本。",
     "admittedLawRelease": "已准入的法律版本",
     "downloadPublishedPack": "下载已发布的知识包",
@@ -311,10 +327,16 @@ const weightValue = (facts, ref) => {
   }
 }
 
-function DecisionIntentEvidence({ materials }) {
+function DecisionIntentEvidence({ materials, entries, updateEntries }) {
   const t = usePluginI18n('tender_journey')
   const [selected, setSelected] = useState('')
   const [query, setQuery] = useState('')
+  const [role, setRole] = useState('OBJECTIVE')
+  const [interpretation, setInterpretation] = useState('')
+  const roles = [['OBJECTIVE', t('intentObjective')], ['PREFERENCE', t('intentPreference')],
+    ['ASSUMPTION', t('intentAssumption')], ['POTENTIAL_CONSTRAINT', t('intentPotentialConstraint')]]
+  const keyOf = citation => citation.preparation_pin.artifact_hash + ':' + citation.subject.evidence_ref
+  const existing = entries.find(entry => keyOf(entry.citation) === selected)
   const passages = (materials ?? [])
     .filter(material => material.access_state === 'AVAILABLE')
     .flatMap(material => material.provisions
@@ -322,7 +344,7 @@ function DecisionIntentEvidence({ materials }) {
       .map(citation => ({
         citation,
         name: material.original_name,
-        id: citation.preparation_pin.artifact_hash + ':' + citation.subject.evidence_ref,
+        id: keyOf(citation),
       })))
   const passage = passages.find(({ id }) => id === selected)?.citation
   const term = query.trim().toLocaleLowerCase()
@@ -337,15 +359,35 @@ function DecisionIntentEvidence({ materials }) {
         select(t('selectIntentPassage'), selected, matching.map(({ id, name, citation }) => {
           const start = Math.max(0, citation.exact_quote.toLocaleLowerCase().indexOf(term) - 24)
           return [id, `${name} · ${start ? '…' : ''}${citation.exact_quote.slice(start, start + 100)}`]
-        }), setSelected, false),
+        }), id => {
+          const entry = entries.find(row => keyOf(row.citation) === id)
+          setSelected(id)
+          setRole(entry?.role ?? 'OBJECTIVE')
+          setInterpretation(entry?.interpretation ?? '')
+        }, false),
       passage && h('div', { style: stack },
         h('blockquote', { style: quoteStyle }, passage.exact_quote),
-        h('p', null, t('intentAwaitingConfirmation')),
+        !existing && h('p', null, t('intentAwaitingConfirmation')),
+        updateEntries && h('div', { style: stack },
+          select(t('intentRole'), role, roles, setRole, false),
+          h(Textarea, { 'aria-label': t('intentInterpretation'), value: interpretation, maxLength: 1000,
+            onChange: event => setInterpretation(event.target.value) }),
+          h(Button, { type: 'button', disabled: !interpretation.trim() || (!existing && entries.length >= 12),
+            onClick: () => updateEntries([
+              ...entries.filter(row => keyOf(row.citation) !== selected),
+              { role, interpretation: interpretation.trim(), citation: passage },
+            ]) }, t('confirmIntent'))),
         h('details', null, h('summary', null, t('documentOccurrenceAndExactAnchor')),
           h('pre', { style: { ...mono, whiteSpace: 'pre-wrap' } }, json({
             source: passage.source_identity.originalName, preparation: passage.preparation_pin,
             subject: passage.subject, location: passage.resolved_location,
-          })))) ))
+          }))))),
+    entries.length > 0 && h('ul', null, entries.map(entry =>
+      h('li', { key: keyOf(entry.citation) },
+        `${roles.find(([value]) => entry.role === value)?.[1]} · ${entry.interpretation} · ${entry.citation.source_identity.originalName}`,
+        updateEntries && h(Button, { type: 'button', variant: 'ghost',
+          onClick: () => updateEntries(entries.filter(row => row !== entry)) }, t('removeIntent'))))),
+  )
 }
 
 function WeightedRegion({ preview }) {
@@ -421,6 +463,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
   const [kind, setKind] = useState('MANUAL_SOURCE_OBSERVATIONS')
   const [basis, setBasis] = useState('')
   const [evaluation, setEvaluation] = useState(null)
+  const [decisionIntent, setDecisionIntent] = useState([])
   const [note, setNote] = useState('')
   const [disposition, setDisposition] = useState('LEAVE_UNRESOLVED')
   const [requestedMaterial, setRequestedMaterial] = useState('')
@@ -448,6 +491,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
     managed && session ? path + '?session_ref=' + encodeURIComponent(session) : path, options)
 
   function clearReview() {
+    setDecisionIntent([])
     setData(null); setCatalogReadback(null); setScenarioHistory(null); setConnection(null); setSession(''); setItem(null); setEvaluation(null)
     setRecord(null); setReport(null); setNote(''); setModelRef(''); setFacts('{}'); setBasis('')
     setPublishedPack(null); setPublishedReleaseRef(''); setNativeExecution(null); setIncludedReadback(null)
@@ -489,6 +533,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
   }, [connectionId, gateway, profile])
 
   function chooseItem(value) {
+    setDecisionIntent([])
     setItem(value); setEvaluation(null); setReport(null); setFacts('{}'); setBasis(''); setKind('MANUAL_SOURCE_OBSERVATIONS')
     const latest = context.records.filter(r => sameSubject(r.subject, value.subject))
       .sort((a, b) => b.recorded_at.localeCompare(a.recorded_at))[0] || null
@@ -501,7 +546,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
   async function refresh() {
     await perform(async live => {
       const value = await api('/context')
-      if (live()) { setData(value); setItem(null); setRecord(null); setReport(null); setEvaluation(null); setNote('') }
+      if (live()) { setData(value); setItem(null); setRecord(null); setReport(null); setEvaluation(null); setDecisionIntent([]); setNote('') }
     })
   }
   const action = (label, onClick, disabled = false, variant = 'default') => h(Button, {
@@ -524,6 +569,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
     setKind(reopened.observation_kind)
     setScenarioRule(reopened.weighted_scenario.selection.rule_id)
     setSecondWeight(reopened.weighted_scenario.selection.second_fact_ref)
+    setDecisionIntent(reopened.decision_intent ?? [])
     setEvaluation({ preview: reopened, native_execution: null })
     setReport(null)
     setRecord(null)
@@ -666,6 +712,8 @@ function TenderPage({ request, view: initialView = 'review' }) {
       view === 'review' && context && h(DecisionIntentEvidence, {
         key: JSON.stringify([context.session_ref, context.material_context_revision]),
         materials: context.reference_materials,
+        entries: decisionIntent,
+        updateEntries: !managed && scenarioSelection && !busy ? entries => { setDecisionIntent(entries); setEvaluation(null) } : undefined,
       }),
       !managed && field(t('openOriginalDocxWithNativeFile'), h('input', { type: 'file', accept: '.docx',
         'aria-label': t('openOriginalDocx'), disabled: busy,
@@ -681,7 +729,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
             const value = await api('/import-docx', { method: 'POST', body: {
               filename: file.name, content_base64: btoa(binary), cursor_ref: context.cursor_ref,
               expected_material_context_revision: context.material_context_revision } })
-            if (live()) { setData(value); setItem(null); setEvaluation(null); setRecord(null); setReport(null); setNote(''); setStatus(['docxImported']) }
+            if (live()) { setData(value); setItem(null); setEvaluation(null); setDecisionIntent([]); setRecord(null); setReport(null); setNote(''); setStatus(['docxImported']) }
           })
         } })),
       h('section', { id: 'knowledge-law-packs', style: stack, 'data-testid': 'native-tender-published-pack' },
@@ -780,7 +828,8 @@ function TenderPage({ request, view: initialView = 'review' }) {
               cursor_ref: context.cursor_ref, expected_material_context_revision: context.material_context_revision,
               target_artifact_pin: context.target_artifact_pin, preparation_pin: context.preparation_pin,
               model_pin: model.model_pin, binding_hash: model.binding_hash,
-              subject: item.subject, observations: JSON.parse(facts), observation_kind: kind, observation_note: basis, weighted_scenario: scenarioSelection } })
+              subject: item.subject, observations: JSON.parse(facts), observation_kind: kind, observation_note: basis, weighted_scenario: scenarioSelection,
+              ...(scenarioSelection && decisionIntent.length ? { decision_intent: decisionIntent } : {}) } })
             if (live()) {
               setEvaluation(value)
               if (value.preview.weighted_scenario) setData(previous => ({

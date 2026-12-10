@@ -264,7 +264,7 @@ class NativeTenderDevSession:
         return {"catalogs": list(latest.values()), "revision_work": list(reviews.values())}
 
     def evaluate(self, *, cursor_ref, expected_material_context_revision, target_artifact_pin, preparation_pin,
-                 model_pin, binding_hash, subject, observations, observation_kind, observation_note, weighted_scenario=None):
+                 model_pin, binding_hash, subject, observations, observation_kind, observation_note, weighted_scenario=None, decision_intent=()):
         current = self.context()
         context = current['context']
         if (context['cursor_ref'] != cursor_ref or context['material_context_revision'] != expected_material_context_revision
@@ -282,6 +282,8 @@ class NativeTenderDevSession:
             observation_note=observation_note,request_id='native-dev:'+uuid4().hex)
         if weighted_scenario is not None:
             body['weighted_scenario'] = weighted_scenario
+        if decision_intent:
+            body['decision_intent'] = decision_intent
         preview = self._request('POST','/api/tender-review/dev-previews',json=body).json()
         result = replay_native_preview(plan,preview,scope=self.scope,
             model_pin=model_pin,binding_hash=binding_hash)

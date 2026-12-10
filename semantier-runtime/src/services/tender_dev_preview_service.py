@@ -226,6 +226,9 @@ class TenderDevPreviewService:
         item = items.get(command.subject.evidence_ref)
         if item is None or item['subject'] != command.subject.model_dump(mode='json'):
             raise ValueError('DEV_PREVIEW_DOCUMENT_EVIDENCE_MISMATCH')
+        if command.decision_intent:
+            self.review._validate_supporting_citations(ctx, tuple(entry.citation for entry in command.decision_intent))
+        intent = {"decision_intent": [entry.model_dump(mode="json") for entry in command.decision_intent]} if command.decision_intent else {}
         target_refs = (command.subject.evidence_ref,)
         if command.supporting_subject is not None:
             supporting = items.get(command.supporting_subject.evidence_ref)
@@ -264,6 +267,7 @@ class TenderDevPreviewService:
             binding=binding['binding_hash'], target=basis['target_artifact_pin'], preparation=basis['preparation_pin'],
             subject=command.subject.model_dump(mode='json'), observations=observations,
             kind=command.observation_kind, note=command.observation_note, request_id=command.request_id,
+            **intent,
             **({'supporting_subject':command.supporting_subject.model_dump(mode='json')} if command.supporting_subject else {}),
             **({'weighted_scenario': command.weighted_scenario.model_dump(mode='json')} if command.weighted_scenario else {}),
             **({'additional_models':[{**member.model_dump(mode='json'), 'observations': facts}
@@ -302,7 +306,7 @@ class TenderDevPreviewService:
                 selection=command.weighted_scenario, plan=plan, candidate=candidate,
                 observed_facts=observed_facts, evaluation=result, context_pin=command.preparation_pin,
             )
-        preview = TenderDevPreviewV1.create(**basis,
+        preview = TenderDevPreviewV1.create(**basis, **intent,
             **({"weighted_scenario": weighted_scenario.model_dump(mode="json")} if weighted_scenario else {}),
             **({'combined_context':combined} if combined else {}), request_id=command.request_id, idempotency_key=command.request_id,
             model_binding=binding, subject=command.subject.model_dump(mode='json'),
@@ -338,6 +342,8 @@ class TenderDevPreviewService:
 
     def validate_saved(self, ctx, preview):
         self._scope(ctx)
+        if preview.decision_intent:
+            self.review._validate_supporting_citations(ctx, tuple(entry.citation for entry in preview.decision_intent))
         plan, binding = self.model(ctx, ArtifactPinV1.model_validate(preview.model_binding['model_pin']))
         if binding != preview.model_binding:
             raise ValueError('DEV_PREVIEW_STALE_BINDING')

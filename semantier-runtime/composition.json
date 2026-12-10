@@ -2356,7 +2356,7 @@
     },
     {
       "path": "src/contracts/tender_dev_preview.py",
-      "sha256": "0c861eb42b901a3f670534b8c8901f021e8d417913abc3844f0798c7690da52e"
+      "sha256": "305305b347115796ab1bf1a43cf20e2e5de9f2798f9fb69bec4ee243c48fd4a9"
     },
     {
       "path": "src/contracts/tender_document_date_observation.py",
@@ -2388,7 +2388,7 @@
     },
     {
       "path": "src/contracts/tender_review.py",
-      "sha256": "81c0f024037163058561a1bc0952f1f48feef2ae9c6b7281eaeca1d8b5ede37c"
+      "sha256": "102fe1cbd16ddc73a1e890516797a795f24db034ab04fd4dc7a1c22eaa3abdfb"
     },
     {
       "path": "src/contracts/tender_sensitive_term_detection_modeling_core.py",
@@ -3676,7 +3676,7 @@
     },
     {
       "path": "src/plugins/tender_journey/dashboard/plugin_api.py",
-      "sha256": "db564be214d11ac4da02d0a4674b2a9feca5ac21b60eb148e1bf86975328a2cc"
+      "sha256": "41a906fcb6af3fcc111fa4d1bc00a049a1c549864fbfe72b237de7dabbfae62f"
     },
     {
       "path": "src/plugins/tender_journey/default-law-pack.json",
@@ -3684,7 +3684,7 @@
     },
     {
       "path": "src/plugins/tender_journey/desktop/plugin.js",
-      "sha256": "811283e4c0bc1b8267d353076f8b1a8c677483b24aa1d3c1337dd691ab279760"
+      "sha256": "2babcc31be68bb2d5ac7a32c91dff3cb5240789b6bef0b94c56e028ca79c689f"
     },
     {
       "path": "src/plugins/tender_journey/plugin.yaml",
@@ -6436,7 +6436,7 @@
     },
     {
       "path": "src/services/tender_dev_preview_service.py",
-      "sha256": "692feda222bcbe1e8cd891b14e6af49fe88b6e9231302aebe096004520c378ee"
+      "sha256": "476c69da1fd2c91b7a19d3532b58944faf11105e38df5d11c4c69965cea7fe70"
     },
     {
       "path": "src/services/tender_document_date_observation_service.py",
@@ -6500,7 +6500,7 @@
     },
     {
       "path": "src/services/tender_native_dev_session.py",
-      "sha256": "f1502227df893f5754a8b1a8a222ab5aac7c1ff1abbe4d8eccd83357f2057723"
+      "sha256": "31dbcf749388b77b419b4c373e1ce1872fb3f3941e99d57641194803473df651"
     },
     {
       "path": "src/services/tender_observed_facts_projection_service.py",

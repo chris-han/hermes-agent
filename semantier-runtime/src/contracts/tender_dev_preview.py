@@ -5,7 +5,7 @@ from contracts.ontology_building import ArtifactPinV1
 from contracts.ontology_admission import RuntimeExecutionEpochV1
 from contracts.ontology_paired_evaluation import ObservedFactsV1
 from contracts.ontology_validation import RuntimeRuleEvaluationSetV1
-from contracts.tender_review import _Artifact, _Contract, SourceOccurrenceSubjectV1
+from contracts.tender_review import _Artifact, _Contract, SourceOccurrenceSubjectV1, TenderSupportingCitationV1
 
 
 class AdditionalDevModelV1(_Contract):
@@ -26,8 +26,21 @@ class WeightedScenarioSelectionV1(_Contract):
         return self
 
 
+class DecisionIntentEntryV1(_Contract):
+    role: Literal["OBJECTIVE", "PREFERENCE", "ASSUMPTION", "POTENTIAL_CONSTRAINT"]
+    interpretation: str = Field(min_length=1, max_length=1000)
+    citation: TenderSupportingCitationV1
+
+    @model_validator(mode="after")
+    def design_source_required(self):
+        if self.citation.preparation_purpose != "DESIGN_SOURCE" or not self.interpretation.strip():
+            raise ValueError("DECISION_INTENT_REQUIRES_PREPARED_DESIGN_SOURCE_AND_INTERPRETATION")
+        return self
+
+
 class TenderDevPreviewCommandV1(_Contract):
     weighted_scenario: WeightedScenarioSelectionV1 | None = None
+    decision_intent: tuple[DecisionIntentEntryV1, ...] = Field(default=(), max_length=12)
     additional_models: tuple[AdditionalDevModelV1, ...] = Field(default=(), max_length=1)
     cursor_ref: str
     expected_material_context_revision: int
@@ -48,6 +61,8 @@ class TenderDevPreviewCommandV1(_Contract):
             self.observation_kind != "COUNTERFACTUAL" or self.additional_models
         ):
             raise ValueError("weighted scenario requires a single counterfactual plan")
+        if self.decision_intent and self.weighted_scenario is None:
+            raise ValueError("DECISION_INTENT_REQUIRES_WEIGHTED_COUNTERFACTUAL")
         return self
 
 
@@ -68,6 +83,7 @@ class TenderDevPreviewV1(_Artifact):
     preview_hash: str
     authority: Literal['DEVELOPMENT / NOT LEGALLY CERTIFIED'] = 'DEVELOPMENT / NOT LEGALLY CERTIFIED'
     model_binding: dict
+    decision_intent: tuple[DecisionIntentEntryV1, ...] | None = Field(default=None, min_length=1, max_length=12, exclude_if=lambda v: v is None)
     weighted_scenario: WeightedScenarioSnapshotV1 | None = Field(default=None, exclude_if=lambda v: v is None)
     missing_basis: dict | None = Field(default=None, exclude_if=lambda v: v is None)
     combined_context: dict | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -96,6 +112,8 @@ class TenderDevPreviewV1(_Artifact):
 
     @model_validator(mode='after')
     def preview_is_bound_and_non_authoritative(self):
+        if self.decision_intent and (self.weighted_scenario is None or self.observation_kind != "COUNTERFACTUAL"):
+            raise ValueError("DECISION_INTENT_REQUIRES_WEIGHTED_COUNTERFACTUAL")
         binding = self.model_binding
         pin = binding.get('model_pin', {})
         if (binding.get('authority') != self.authority or
