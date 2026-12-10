@@ -12,6 +12,56 @@ type TenderContext = {
 }
 type ScopedArtifact = { organization_id: string; workspace_id: string; session_ref: string }
 
+
+type CatalogObservation = {
+  organization_id: string
+  workspace_id: string
+  catalog_key: string
+  source_mode: 'LIVE' | 'HISTORICAL_REPLAY'
+  attempted_at: string
+  observation_pin: ArtifactPin
+}
+type RevisionWork = { work_id: string; observation_pin: ArtifactPin }
+type CatalogOccurrence = {
+  result?: { schema_version: string; catalogs: CatalogObservation[]; revision_work?: RevisionWork[] }
+}
+type CatalogSeries = CatalogOccurrence & { occurrences?: CatalogOccurrence[] }
+
+function currentCatalogCoverage(items: CatalogSeries[], scope: WorkspaceScope) {
+  const latest = new Map<string, CatalogObservation>()
+  const revisions = new Map<string, RevisionWork>()
+
+  for (const series of items) {
+    for (const occurrence of [series, ...(series.occurrences ?? [])]) {
+      const result = occurrence.result
+      if (result?.schema_version !== 'china_law_catalog_result.v1') { continue }
+
+      for (const row of result.catalogs) {
+        if (row.organization_id !== scope.organizationId || row.workspace_id !== scope.workspaceId) {
+          throw new Error('The catalog observation belongs to a different Workspace.')
+        }
+
+        const key = row.source_mode + ':' + row.catalog_key
+        const previous = latest.get(key)
+
+        if (!previous || Date.parse(row.attempted_at) > Date.parse(previous.attempted_at)) {
+          latest.set(key, row)
+        }
+      }
+
+      for (const work of result.revision_work ?? []) {
+        const { artifact_kind, artifact_ref, artifact_hash } = work.observation_pin
+        if (result.catalogs.some(({ observation_pin: source }) => source.artifact_kind === artifact_kind &&
+            source.artifact_ref === artifact_ref && source.artifact_hash === artifact_hash)) {
+          revisions.set(work.work_id, work)
+        }
+      }
+    }
+  }
+
+  return { catalogs: [...latest.values()], revision_work: [...revisions.values()] }
+}
+
 const review = '/api/tender-review'
 export const tenderPluginPath = '/api/plugins/tender_journey'
 
@@ -54,6 +104,14 @@ export async function tenderWorkspaceOperation(
   const signedScope = {user_id: scope.userId, organization_id: scope.organizationId, workspace_id: scope.workspaceId}
 
   await authorize()
+
+  if (action === '/catalog-coverage' && method === 'GET' && !url.search && body === undefined) {
+    const { items } = await (await cloud('/api/scheduled-work')).json()
+    const result = currentCatalogCoverage(items, scope)
+    await authorize()
+
+    return result
+  }
 
   if (action === '/managed-session' && method === 'GET') {
     const { sessions } = await (await cloud('/api/sessions?limit=500')).json()

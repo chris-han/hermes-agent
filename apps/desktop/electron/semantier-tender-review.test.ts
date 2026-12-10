@@ -65,3 +65,27 @@ it('requires the signed account before forwarding a protected Tender request', a
   expect(owners.cloud).not.toHaveBeenCalled()
   expect(owners.native).not.toHaveBeenCalled()
 })
+
+it('reads catalog observations through the signed managed Workspace without a Tender session', async () => {
+  const observation = {
+    catalog_key: 'catalog', source_mode: 'LIVE', attempted_at: '2026-12-10T00:00:00Z',
+    organization_id: scope.organizationId, workspace_id: scope.workspaceId,
+    observation_pin: artifact
+  }
+  const newer = {...observation, attempted_at: '2026-12-10T00:01:00Z'}
+  const review = {work_id: 'revision:exact', observation_pin: artifact}
+  const series = () => Response.json({ items: [{ occurrences: [
+    {result: { schema_version: 'china_law_catalog_result.v1', catalogs: [newer] }},
+    {result: { schema_version: 'china_law_catalog_result.v1', catalogs: [observation], revision_work: [review] }}
+  ] }] })
+  const owners = { scope, authorize: vi.fn(async () => {}), cloud: vi.fn(async () => series()), native: vi.fn() }
+  const read = () => tenderWorkspaceOperation(tenderPluginPath + '/catalog-coverage', 'GET', undefined, owners)
+
+  await expect(read()).resolves.toEqual({catalogs: [newer], revision_work: [review]})
+  expect(owners.cloud).toHaveBeenCalledExactlyOnceWith('/api/scheduled-work')
+  expect(owners.authorize).toHaveBeenCalledTimes(2)
+  expect(owners.native).not.toHaveBeenCalled()
+
+  observation.workspace_id = 'different-workspace'
+  await expect(read()).rejects.toThrow('different Workspace')
+})

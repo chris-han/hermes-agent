@@ -387,6 +387,10 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     async tender(path: string, scope: WorkspaceScope, workbenchSession?: string, body?: Record<string, unknown>) {
       const url = new URL(path, base)
 
+      if (path === '/api/scheduled-work' && !workbenchSession && body === undefined) {
+        return request(path, undefined, 'GET', undefined, scope)
+      }
+
       if (url.origin !== base.origin || (url.pathname !== '/api/sessions' && !url.pathname.startsWith('/api/tender-review/'))) {
         throw new Error('Unsupported Tender Workspace request.')
       }

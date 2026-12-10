@@ -451,7 +451,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
     requestAnimationFrame(() => document.getElementById(targetId)?.scrollIntoView({ block: 'start' }))
   }, [data, view])
   useEffect(() => {
-    if (!data || managed || view !== 'overview') return
+    if (!data || view !== 'overview') return
     let current = true
     request('/catalog-coverage')
       .then(value => { if (current) setCatalogReadback(value) })
