@@ -84,13 +84,19 @@ export function ReviewPane() {
       aria-label={c.review}
       className={cn(
         'before:pointer-events-none relative flex h-full w-full min-w-0 flex-col overflow-hidden border-(--ui-stroke-secondary) bg-(--ui-sidebar-surface-background) pt-(--titlebar-height) text-(--ui-text-tertiary)',
-        asimov ? 'gap-2 border-0 bg-transparent pt-0 shadow-none' : panesFlipped
-          ? 'border-r shadow-[inset_-0.0625rem_0_0_color-mix(in_srgb,white_18%,transparent)]'
-          : 'border-l shadow-[inset_0.0625rem_0_0_color-mix(in_srgb,white_18%,transparent)]'
+        asimov
+          ? 'gap-2 border-0 bg-transparent pt-0 shadow-none'
+          : panesFlipped
+            ? 'border-r shadow-[inset_-0.0625rem_0_0_color-mix(in_srgb,white_18%,transparent)]'
+            : 'border-l shadow-[inset_0.0625rem_0_0_color-mix(in_srgb,white_18%,transparent)]'
       )}
     >
       <div
-        className={asimov ? 'flex min-h-0 flex-1 flex-col overflow-hidden rounded-(--dt-radius-panel) border border-border bg-card' : 'contents'}
+        className={
+          asimov
+            ? 'flex min-h-0 flex-1 flex-col overflow-hidden rounded-(--dt-radius-panel) border border-border bg-card'
+            : 'contents'
+        }
         data-asimov-inspector-card={asimov || undefined}
       >
         {showChrome && (
@@ -169,7 +175,6 @@ export function ReviewPane() {
           // No repo at all → same terse empty state, just without the chrome.
           <PaneEmptyState label={t.rightSidebar.noDiffs} />
         )}
-
       </div>
 
       {/* Selected file's diff — reuses the shiki-highlighted FileDiffPanel. */}
@@ -177,7 +182,9 @@ export function ReviewPane() {
         <div
           className={cn(
             'flex max-h-[55%] shrink-0 flex-col',
-            asimov ? 'overflow-hidden rounded-(--dt-radius-panel) border border-border bg-card' : 'border-t border-(--ui-stroke-secondary)'
+            asimov
+              ? 'overflow-hidden rounded-(--dt-radius-panel) border border-border bg-card'
+              : 'border-t border-(--ui-stroke-secondary)'
           )}
           data-asimov-inspector-card={asimov || undefined}
         >
