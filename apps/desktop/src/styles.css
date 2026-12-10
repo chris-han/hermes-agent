@@ -4088,6 +4088,7 @@ html[data-hud-window] [data-slot='popover-content'] {
   --dt-radius-create: 6px;
   --dt-radius-content: 4px;
   --dt-radius-panel: 4px;
+  --dt-radius-rail: 8px;
 }
 
 :root.dark[data-hermes-design='asimov'] {
@@ -4872,13 +4873,13 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 [data-asimov-layout='true'] {
   padding: calc(var(--asimov-default-rail-card-gap) / 2) calc(var(--asimov-default-rail-card-gap) / 2) 0;
-  --pane-inner-radius: calc(var(--dt-radius-panel) - 1px);
+  --pane-inner-radius: calc(var(--dt-radius-rail) - 1px);
 }
 
 [data-asimov-layout='true'] [data-tree-group]:not([data-pane-host]) {
   margin: calc(var(--asimov-default-rail-card-gap) / 2);
   border: 1px solid var(--ui-stroke-secondary);
-  border-radius: var(--dt-radius-panel);
+  border-radius: var(--dt-radius-rail);
 }
 
 /* The Semantier workbench starts at the bottom of the native header band. */
@@ -4913,7 +4914,7 @@ body:has([data-semantier-compact-header]) [data-asimov-layout='true'] [data-tree
 
 /* The xterm overlay ends at the terminal rail on the right. */
 [data-persistent-terminal][data-asimov-terminal-card] {
-  clip-path: inset(0 round 0 0 0 calc(var(--dt-radius-panel) - 1px));
+  clip-path: inset(0 round 0 0 0 calc(var(--dt-radius-rail) - 1px));
 }
 
 @media (max-width: 850px) {

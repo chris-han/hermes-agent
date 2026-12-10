@@ -250,7 +250,7 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
             // Align the revealed panel with the workbench inset and frame.
             asimovSessionsOverlay && (sideOf(revealed) === 'left' ? 'left-2 border-l' : 'right-2 border-r'),
             asimovSessionsOverlay && 'top-2 bottom-0 border-t border-(--ui-stroke-secondary)',
-            asimovWorkStrip && 'top-2 right-2 bottom-0 border border-(--ui-stroke-secondary) rounded-(--dt-radius-panel) shadow-none'
+            asimovWorkStrip && 'top-2 right-2 bottom-0 border border-(--ui-stroke-secondary) rounded-(--dt-radius-rail) shadow-none'
           )}
           data-asimov-work-card={asimovWorkStrip || undefined}
           // Floats OVER the layout, so under glass its surface must mask the
