@@ -14,6 +14,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import type { DesktopRegistryConnection } from '@/global'
 import { useI18n } from '@/i18n'
 import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
@@ -179,6 +180,22 @@ export function ConnectionSwitcher({
     })()
   }
 
+  const trigger = (
+    <DropdownMenuTrigger asChild>
+      <ConnectionSwitcherTrigger
+        activeConnection={activeConnection}
+        compact={compact}
+        environmentTone={environmentTone}
+        footer={footer}
+        localLabel={readiness ? cloudCopy.thisDevice : undefined}
+        pending={signingIn || pendingConnectionId !== null}
+        readiness={readiness}
+        showOrigin={showOrigin}
+        title={title}
+      />
+    </DropdownMenuTrigger>
+  )
+
   return (
     <div
       aria-busy={signingIn || pendingConnectionId !== null}
@@ -197,19 +214,14 @@ export function ConnectionSwitcher({
         }}
         open={menuOpen}
       >
-        <DropdownMenuTrigger asChild>
-          <ConnectionSwitcherTrigger
-            activeConnection={activeConnection}
-            compact={compact}
-            environmentTone={environmentTone}
-            footer={footer}
-            localLabel={readiness ? cloudCopy.thisDevice : undefined}
-            pending={signingIn || pendingConnectionId !== null}
-            readiness={readiness}
-            showOrigin={showOrigin}
-            title={title}
-          />
-        </DropdownMenuTrigger>
+        {footer && readiness ? (
+          <TooltipProvider delayDuration={0}>
+            <Tooltip>
+              <TooltipTrigger asChild>{trigger}</TooltipTrigger>
+              <TooltipContent boundary="viewport">{readiness}</TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        ) : trigger}
         <DropdownMenuContent
           align="start"
           className={cn('min-w-52 max-w-72', extraContent && 'max-h-[min(80vh,36rem)] overflow-y-auto', searchable && 'w-72 overflow-hidden p-0')}
@@ -353,13 +365,14 @@ function ConnectionSwitcherTrigger({
       {...triggerProps}
       aria-label={activeConnection ? `${title}: ${label}${readiness ? ` · ${readiness}` : ''}` : title}
       className={cn(
-        'w-full min-w-0 justify-between overflow-hidden px-1 text-(--ui-text-secondary) data-[state=open]:bg-(--ui-control-active-background) data-[state=open]:text-foreground',
+        'w-full min-w-0 justify-between overflow-hidden px-1 text-(--ui-text-secondary)',
+        !footer && 'data-[state=open]:bg-(--ui-control-active-background) data-[state=open]:text-foreground',
         compact && 'h-full min-h-0 rounded-none px-1.5 text-[0.6875rem] font-normal',
         triggerProps.className
       )}
       data-footer-action={footer ? 'true' : undefined}
       size="xs"
-      title={readiness ? `${label ?? title} · ${readiness}` : undefined}
+      title={!footer && readiness ? `${label ?? title} · ${readiness}` : undefined}
       type="button"
       variant="ghost"
     >

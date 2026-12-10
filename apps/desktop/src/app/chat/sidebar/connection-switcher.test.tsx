@@ -303,7 +303,7 @@ describe('Semantier execution environment', () => {
 
       expect(trigger.getAttribute('data-footer-action')).toBe('true')
       expect(trigger.textContent).toBe('This device')
-      expect(trigger.title).toBe(`This device · ${status}`)
+      expect(trigger.hasAttribute('title')).toBe(false)
       expect(label.classList.contains('text-(--ui-warning)')).toBe(tone === 'warning')
       expect(label.classList.contains('text-destructive')).toBe(tone === 'error')
       expect(label.classList.contains('semantier-environment-connecting')).toBe(false)

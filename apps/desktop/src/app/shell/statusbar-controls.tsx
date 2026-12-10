@@ -350,7 +350,7 @@ const StatusbarItemView = memo(function StatusbarItemView({
           <TooltipProvider delayDuration={0}>
             <Tooltip>
               <TooltipTrigger asChild>{trigger}</TooltipTrigger>
-              <TooltipContent>{tooltipLabel}</TooltipContent>
+              <TooltipContent boundary="viewport">{tooltipLabel}</TooltipContent>
             </Tooltip>
           </TooltipProvider>
         ) : (

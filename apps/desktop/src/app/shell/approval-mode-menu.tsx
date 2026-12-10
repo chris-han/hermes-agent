@@ -71,7 +71,7 @@ export function useApprovalModeStatusbarItem(profile: string, requestGateway: Ap
   }, [connected, connectionId, profile, requestGateway])
 
   return {
-    className: mode === 'off' ? 'bg-(--chrome-action-hover) text-foreground' : undefined,
+    className: !window.hermesDesktop?.semantierUi && mode === 'off' ? 'bg-(--chrome-action-hover) text-foreground' : undefined,
     icon: window.hermesDesktop?.semantierUi ? <Zap className="size-3.5" /> : mode === 'off' ? <ZapFilled className="size-3.5" /> : <Zap className="size-3.5 opacity-70" />,
     id: 'approval-mode',
     label: mode ? labels[mode] : currentRead ? unavailableLabel : pendingLabel,
