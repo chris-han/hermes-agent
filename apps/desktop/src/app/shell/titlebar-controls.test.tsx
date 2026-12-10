@@ -9,7 +9,7 @@ import { I18nProvider } from '@/i18n'
 import { AsimovIconContext } from '@/lib/icons'
 import { setTitlebarAppActionsSide } from '@/store/titlebar-app-actions'
 
-import { ROUTES_AREA } from '../routes'
+import { ROUTES_AREA, SIDEBAR_NAV_AREA } from '../routes'
 
 import { TITLEBAR_CHROME_CHANGED_EVENT } from './titlebar'
 import { TitlebarControls, type TitlebarTool } from './titlebar-controls'
@@ -112,6 +112,33 @@ describe('TitlebarControls fixed clusters', () => {
       const reopenedMenu = await screen.findByRole('menu')
       expect(within(reopenedMenu).getByRole('menuitem', { name: 'Skills' }).getAttribute('aria-current')).toBe('page')
     } finally {
+      window.hermesDesktop = originalBridge
+    }
+  })
+
+  it('keeps Knowledge and Applications distinct with contributed routes', async () => {
+    const originalBridge = window.hermesDesktop
+    window.hermesDesktop = { ...originalBridge, semantierUi: true }
+    const disposeNav = registry.registerMany([
+      { area: SIDEBAR_NAV_AREA, id: 'asset-nav', data: { path: '/knowledge-assets', label: 'My Assets' } },
+      { area: SIDEBAR_NAV_AREA, id: 'tender-nav', data: { path: '/tender-law-review', label: 'Tender Review' } }
+    ])
+
+    try {
+      renderControls('/tender-law-review', { asimov: true })
+      expect(screen.getByRole('button', { name: 'Applications' }).getAttribute('aria-current')).toBe('page')
+      expect(screen.getByRole('button', { name: 'Knowledge' }).getAttribute('aria-current')).toBeNull()
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'Knowledge' }), { button: 0, pointerType: 'mouse' })
+      let menu = await screen.findByRole('menu')
+      expect(within(menu).getByRole('menuitem', { name: 'My Assets' })).toBeTruthy()
+      expect(within(menu).queryByRole('menuitem', { name: 'Tender Review' })).toBeNull()
+      fireEvent.keyDown(menu, { key: 'Escape' })
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'Applications' }), { button: 0, pointerType: 'mouse' })
+      menu = await screen.findByRole('menu')
+      expect(within(menu).getByRole('menuitem', { name: 'Tender Review' }).getAttribute('aria-current')).toBe('page')
+      expect(within(menu).queryByRole('menuitem', { name: 'My Assets' })).toBeNull()
+    } finally {
+      disposeNav()
       window.hermesDesktop = originalBridge
     }
   })

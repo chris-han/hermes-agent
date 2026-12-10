@@ -1,6 +1,6 @@
 import { compactNumber } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, type CSSProperties, type MouseEvent, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { type ComponentProps, type CSSProperties, Fragment, type MouseEvent, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from '@/app/chat/sidebar/split-submenu'
@@ -16,7 +16,7 @@ import { $hiddenTreePanes, $narrowPaneReveal, $narrowViewport, resetLayoutTree, 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { Slot } from '@/contrib/react/slot'
 import { useContributions } from '@/contrib/react/use-contributions'
@@ -544,6 +544,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const pathOf = (item: (typeof destinations)[number]) => routePathname(item.value)
   const workPaths = new Set([CRON_ROUTE, ARTIFACTS_ROUTE, '/kanban'])
   const capabilityPaths = new Set([CAPABILITIES_ROUTE, WEBHOOKS_ROUTE])
+  const knowledgePaths = new Set(['/knowledge-assets', '/knowledge-documents', '/knowledge-law-packs'])
 
   const capabilityDestinations = semantierUi
     ? [
@@ -551,8 +552,8 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
         { value: `${CAPABILITIES_ROUTE}?tab=toolsets`, label: t.skills.tabToolsets, id: 'capability-tools' },
         { value: `${CAPABILITIES_ROUTE}?tab=plugins`, label: t.skills.tabPlugins, id: 'capability-plugins' },
         { value: `${CAPABILITIES_ROUTE}?tab=connectors`, label: locale.startsWith('zh') ? navigationCopy.navigationConnectors : t.connectorsPage.title, id: 'capability-connectors' },
-        { value: `${CAPABILITIES_ROUTE}?tab=marketplace`, label: inventoryCopy.marketplace, id: 'capability-marketplace' },
-        ...destinations.filter(item => pathOf(item) === WEBHOOKS_ROUTE)
+        ...destinations.filter(item => pathOf(item) === WEBHOOKS_ROUTE),
+        { value: `${CAPABILITIES_ROUTE}?tab=marketplace`, label: inventoryCopy.marketplace, id: 'capability-marketplace' }
       ]
     : destinations.filter(item => capabilityPaths.has(pathOf(item)))
 
@@ -569,13 +570,23 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
     return pathname === path || (path !== '/' && pathname.startsWith(`${path}/`))
   }
 
+  const otherDestinations = destinations.filter(item =>
+    !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(pathOf(item))
+  )
   const groups = [
-    { label: navigationCopy.navigationWork, items: destinations.filter(item => workPaths.has(pathOf(item))) },
-    { label: navigationCopy.navigationCapabilities, items: capabilityDestinations },
     {
-      label: navigationCopy.navigationMore,
-      items: destinations.filter(item => !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(pathOf(item)))
-    }
+      label: navigationCopy.navigationWork,
+      items: destinations.filter(item => workPaths.has(pathOf(item))).map(item =>
+        semantierUi && pathOf(item) === CRON_ROUTE ? { ...item, label: navigationCopy.navigationScheduledJobs } : item
+      )
+    },
+    { label: navigationCopy.navigationCapabilities, items: capabilityDestinations },
+    ...(semantierUi
+      ? [
+          { label: navigationCopy.navigationKnowledge, items: otherDestinations.filter(item => knowledgePaths.has(pathOf(item))) },
+          { label: navigationCopy.navigationApplications, items: otherDestinations.filter(item => !knowledgePaths.has(pathOf(item))) }
+        ]
+      : [{ label: navigationCopy.navigationMore, items: otherDestinations }])
   ].filter(group => group.items.length)
 
   const navigateTo = (next: string) => {
@@ -605,10 +616,16 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
                 size="sm" variant="ghost"><span data-slot="line-tab-label">{navigationCopy.navigationMore}</span></Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              {groups.flatMap(group => group.items.map(option => (
-                <DropdownMenuItem aria-current={isDestinationActive(option) ? 'page' : undefined}
-                  key={option.value} onSelect={() => navigateTo(option.value)}>{option.label}</DropdownMenuItem>
-              )))}
+              {groups.map((group, index) => (
+                <Fragment key={group.label}>
+                  {index > 0 && <DropdownMenuSeparator />}
+                  <DropdownMenuLabel>{group.label}</DropdownMenuLabel>
+                  {group.items.map(option => (
+                    <DropdownMenuItem aria-current={isDestinationActive(option) ? 'page' : undefined}
+                      key={option.value} onSelect={() => navigateTo(option.value)}>{option.label}</DropdownMenuItem>
+                  ))}
+                </Fragment>
+              ))}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
