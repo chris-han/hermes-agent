@@ -17,7 +17,8 @@ export function AccentSwatch({
   onColorChange?: (hex: string) => void
   onPick?: () => void
 }) {
-  const className = 'relative inline-flex size-9 items-center justify-center rounded-full border border-foreground/15 transition-colors hover:border-(--ui-stroke-primary) focus-visible:outline-2 focus-visible:outline-ring'
+  const className =
+    'relative inline-flex size-9 items-center justify-center rounded-full border border-foreground/15 transition-colors hover:border-(--ui-stroke-primary) focus-visible:outline-2 focus-visible:outline-ring'
 
   const style = {
     background: hex,

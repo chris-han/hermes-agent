@@ -27,19 +27,16 @@ it.each(['add', 'account', 'empty-window', 'chevron-right', 'check', 'settings-g
   }
 )
 
-it.each(['chrome-close', 'gripper', 'n8n'])(
-  'preserves specialized %s glyph behavior in Semantier chrome',
-  name => {
-    const { container } = render(
-      <AsimovIconContext.Provider value>
-        <Codicon name={name} />
-      </AsimovIconContext.Provider>
-    )
+it.each(['chrome-close', 'gripper', 'n8n'])('preserves specialized %s glyph behavior in Semantier chrome', name => {
+  const { container } = render(
+    <AsimovIconContext.Provider value>
+      <Codicon name={name} />
+    </AsimovIconContext.Provider>
+  )
 
-    expect(container.querySelector(`i.codicon-${name}`)).not.toBeNull()
-    expect(container.querySelector('svg')).toBeNull()
-  }
-)
+  expect(container.querySelector(`i.codicon-${name}`)).not.toBeNull()
+  expect(container.querySelector('svg')).toBeNull()
+})
 
 it('keeps upstream Codicon behavior outside the Semantier theme', () => {
   const { container } = render(<Codicon name="add" />)

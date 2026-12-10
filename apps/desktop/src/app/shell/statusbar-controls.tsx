@@ -293,15 +293,28 @@ const StatusbarItemView = memo(function StatusbarItemView({
   const tooltipLabel = item.actionId ? <TipKeybindLabel actionId={item.actionId} text={item.title} /> : item.title
   const iconFace = item.icon && !item.label && !item.detail ? 'utility' : undefined
 
-  const detailTextClass = window.hermesDesktop?.semantierUi
-    ? 'text-(--ui-text-tertiary)'
-    : 'text-muted-foreground/80'
+  const detailTextClass = window.hermesDesktop?.semantierUi ? 'text-(--ui-text-tertiary)' : 'text-muted-foreground/80'
 
   const content = (
     <>
-      {item.icon && (asimov ? <span className="inline-grid size-3.5 shrink-0 place-items-center" data-slot="statusbar-glyph">{item.icon}</span> : item.icon)}
-      {item.label && <span className="truncate leading-none" data-slot="statusbar-label">{item.label}</span>}
-      {item.detail && <span className={cn('truncate leading-none', detailTextClass)} data-slot="statusbar-detail">{item.detail}</span>}
+      {item.icon &&
+        (asimov ? (
+          <span className="inline-grid size-3.5 shrink-0 place-items-center" data-slot="statusbar-glyph">
+            {item.icon}
+          </span>
+        ) : (
+          item.icon
+        ))}
+      {item.label && (
+        <span className="truncate leading-none" data-slot="statusbar-label">
+          {item.label}
+        </span>
+      )}
+      {item.detail && (
+        <span className={cn('truncate leading-none', detailTextClass)} data-slot="statusbar-detail">
+          {item.detail}
+        </span>
+      )}
     </>
   )
 
@@ -322,7 +335,9 @@ const StatusbarItemView = memo(function StatusbarItemView({
           type="button"
         >
           {content}
-          {asimov && item.label && <ChevronDown aria-hidden className="size-3 shrink-0" data-slot="statusbar-chevron" />}
+          {asimov && item.label && (
+            <ChevronDown aria-hidden className="size-3 shrink-0" data-slot="statusbar-chevron" />
+          )}
         </button>
       </DropdownMenuTrigger>
     )
@@ -405,7 +420,14 @@ const StatusbarItemView = memo(function StatusbarItemView({
   if (item.href || item.variant === 'link') {
     return (
       <Tip label={tooltipLabel}>
-        <a className={cn(STATUSBAR_ACTION_CLASS, item.className)} data-icon-face={iconFace} data-slot="statusbar-action" href={item.href} rel="noreferrer" target="_blank">
+        <a
+          className={cn(STATUSBAR_ACTION_CLASS, item.className)}
+          data-icon-face={iconFace}
+          data-slot="statusbar-action"
+          href={item.href}
+          rel="noreferrer"
+          target="_blank"
+        >
           {content}
         </a>
       </Tip>
