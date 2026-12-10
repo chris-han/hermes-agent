@@ -1069,17 +1069,20 @@ function TenderPage({ request, view: initialView = 'review' }) {
       const selectedScope = connection?.scope
       const stillOwnsSession = async () => {
         const { scope, sessions } = await request('/managed-session')
-        return live() && scope?.user_id === selectedScope?.user_id
+        return scope?.user_id === selectedScope?.user_id
           && scope?.organization_id === selectedScope?.organization_id
           && scope?.workspace_id === selectedScope?.workspace_id
           && sessions.some(row => row.key === session)
       }
-      if (!selectedScope || !await stillOwnsSession()) {
+      if (!selectedScope || !await stillOwnsSession() || !live()) {
         if (live()) setStatus(['scenarioChatUnavailable'])
         return
       }
-      await host.openSession(session, { intent: 'tab', awaitHydration: true })
-      if (!live() || !await stillOwnsSession()) {
+      // Leaving Tender for the main Chat route unmounts this view. The signed
+      // inventory and focused session still have to agree before insertion.
+      await host.openSession(session, { intent: 'main', awaitHydration: true })
+      if (!await stillOwnsSession() || host.state.connectionId.get() !== connectionId
+          || host.state.profile.get() !== profile || host.state.focusedStoredSessionId.get() !== session) {
         if (live()) setStatus(['scenarioChatUnavailable'])
         return
       }
