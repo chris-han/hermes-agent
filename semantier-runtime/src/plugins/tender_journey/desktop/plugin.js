@@ -110,6 +110,7 @@ const LOCALES = {
     "admittedPacksUnavailable": "Admitted Law Packs could not be read for this workspace.",
     "loadingAdmittedPacks": "Reading admitted Law Packs.",
     "suggestedIntentRole": "Suggested",
+    "decisionDesign": "Decision Design",
     "decisionIntentEvidence": "Decision intent evidence",
     "findIntentEvidence": "Find intent evidence",
     "selectIntentPassage": "Select intent passage",
@@ -308,6 +309,7 @@ const LOCALES = {
     "admittedPacksUnavailable": "暂时无法读取此工作区已准入的法律知识包。",
     "loadingAdmittedPacks": "正在读取已准入的法律知识包。",
     "suggestedIntentRole": "建议",
+    "decisionDesign": "决策推演",
     "decisionIntentEvidence": "决策意图证据",
     "findIntentEvidence": "查找意图证据",
     "selectIntentPassage": "选择意图原文",
@@ -1094,18 +1096,20 @@ function TenderPage({ request, view: initialView = 'review' }) {
           await api('/disconnect', { method: 'POST' }); if (live()) clearReview()
         }))),
       view === 'overview' && overview,
-      view === 'review' && context && h(ScenarioComparison, {
-        key: 'comparison:' + JSON.stringify([context.session_ref, context.material_context_revision]),
-        scenarios: previews,
-        request: api,
-      }),
-      view === 'review' && context && h(DecisionIntentEvidence, {
-        key: JSON.stringify([context.session_ref, context.material_context_revision]),
-        materials: context.reference_materials,
-        candidates: context.decision_intent_candidates,
-        entries: decisionIntent,
-        updateEntries: !managed && scenarioSelection && !busy ? entries => { setDecisionIntent(entries); setEvaluation(null) } : undefined,
-      }),
+      view === 'review' && context && h('details', { style: stack, key: context.session_ref },
+        h('summary', null, t('decisionDesign')),
+        h(DecisionIntentEvidence, {
+          key: JSON.stringify([context.session_ref, context.material_context_revision]),
+          materials: context.reference_materials,
+          candidates: context.decision_intent_candidates,
+          entries: decisionIntent,
+          updateEntries: !managed && scenarioSelection && !busy ? entries => { setDecisionIntent(entries); setEvaluation(null) } : undefined,
+        }),
+        h(ScenarioComparison, {
+          key: 'comparison:' + JSON.stringify([context.session_ref, context.material_context_revision]),
+          scenarios: previews,
+          request: api,
+        })),
       !managed && field(t('openOriginalDocxWithNativeFile'), h('input', { type: 'file', accept: '.docx',
         'aria-label': t('openOriginalDocx'), disabled: busy,
         onChange: event => {
