@@ -3679,8 +3679,12 @@
       "sha256": "db564be214d11ac4da02d0a4674b2a9feca5ac21b60eb148e1bf86975328a2cc"
     },
     {
+      "path": "src/plugins/tender_journey/default-law-pack.json",
+      "sha256": "78bc9ab9717a834c9d6a536622be801a6396139de59ee535bbad76416077fa93"
+    },
+    {
       "path": "src/plugins/tender_journey/desktop/plugin.js",
-      "sha256": "14f158a6288708003ffbf66249d1ee4de679f9b20c7a303ec44969deff06f770"
+      "sha256": "7a1d66d0dd765df15e962c9193bc1292335b4e6be68f65b2b84f3b571ed2fef0"
     },
     {
       "path": "src/plugins/tender_journey/plugin.yaml",

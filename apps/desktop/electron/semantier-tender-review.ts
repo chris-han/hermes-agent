@@ -114,6 +114,15 @@ export async function tenderWorkspaceOperation(
     return result
   }
 
+  if (action === '/default-law-pack' && method === 'GET' && !url.search && body === undefined) {
+    const dependency = object(await (await cloud(review + '/default-law-pack')).json())
+
+    pin(dependency.release_pin, ['ontology_release_bundle'])
+    await authorize()
+
+    return dependency
+  }
+
   if (action === '/managed-session' && method === 'GET') {
     const { sessions } = await (await cloud('/api/sessions?limit=500')).json()
 

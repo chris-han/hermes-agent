@@ -96,6 +96,8 @@ const LOCALES = {
     "openOriginalDocxWithNativeFile": "Open original DOCX with native file picker",
     "openOriginalDocx": "Open original DOCX",
     "publishedTenderLawKnowledgePack": "Published Tender Law Knowledge Pack",
+    includedLawPack: version => `Included · Article 33 · v${version}`,
+    "includedLawPackUnavailable": "The signed workspace could not resolve the included release.",
     "downloadOneExactAdmittedReleaseFrom": "Download one exact admitted release from the authenticated Runtime. Its package and release pins are verified before native execution.",
     "admittedLawRelease": "Admitted law release",
     "downloadPublishedPack": "Download published pack",
@@ -229,6 +231,8 @@ const LOCALES = {
     "openOriginalDocxWithNativeFile": "选择原始 DOCX 文件",
     "openOriginalDocx": "打开原始 DOCX",
     "publishedTenderLawKnowledgePack": "已发布的招标法律知识包",
+    includedLawPack: version => `已包含 · 第三十三条 · v${version}`,
+    "includedLawPackUnavailable": "当前登录工作区无法解析此随附版本。",
     "downloadOneExactAdmittedReleaseFrom": "从已验证身份的 Runtime 下载指定的准入版本。原生执行前会验证知识包及其发布版本。",
     "admittedLawRelease": "已准入的法律版本",
     "downloadPublishedPack": "下载已发布的知识包",
@@ -374,6 +378,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
   const [record, setRecord] = useState(null)
   const [report, setReport] = useState(null)
   const [publishedPack, setPublishedPack] = useState(null)
+  const [includedReadback, setIncludedReadback] = useState(null)
   const [publishedReleaseRef, setPublishedReleaseRef] = useState('')
   const [nativeExecution, setNativeExecution] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -381,6 +386,14 @@ function TenderPage({ request, view: initialView = 'review' }) {
   const [status, setStatus] = useState('')
   const generation = useRef(0)
   const context = data?.context
+  const includedPack = context?.included_law_pack ?? includedReadback
+  const advisoryReleases = context?.admitted_advisory_releases ?? []
+  const selectedRelease = advisoryReleases.find(release => release.pin.artifact_ref ===
+    (publishedReleaseRef || (includedPack?.status === 'AVAILABLE' && includedPack.release_pin.artifact_ref)))
+  const includedSelected = selectedRelease?.pin.artifact_hash === includedPack?.release_pin.artifact_hash
+    && includedPack?.status === 'AVAILABLE'
+  const verifiedPackage = selectedRelease && publishedPack?.release_pin.artifact_hash === selectedRelease.pin.artifact_hash
+    ? publishedPack : null
   const model = data?.models.find(m => m.model_pin.artifact_ref === modelRef)
   const api = (path, options) => request(
     managed && session ? path + '?session_ref=' + encodeURIComponent(session) : path, options)
@@ -388,7 +401,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
   function clearReview() {
     setData(null); setCatalogReadback(null); setScenarioHistory(null); setConnection(null); setSession(''); setItem(null); setEvaluation(null)
     setRecord(null); setReport(null); setNote(''); setModelRef(''); setFacts('{}'); setBasis('')
-    setPublishedPack(null); setPublishedReleaseRef(''); setNativeExecution(null)
+    setPublishedPack(null); setPublishedReleaseRef(''); setNativeExecution(null); setIncludedReadback(null)
     setKind('MANUAL_SOURCE_OBSERVATIONS'); setDisposition('LEAVE_UNRESOLVED'); setRequestedMaterial('')
     setLogin(''); setPassword(''); setSearch(''); setStatus('')
   }
@@ -485,6 +498,14 @@ function TenderPage({ request, view: initialView = 'review' }) {
     requestAnimationFrame(() => document.getElementById(targetId)?.scrollIntoView({ block: 'start' }))
   }, [data, view])
   useEffect(() => {
+    if (!managed || context?.included_law_pack || view !== 'law-packs') return
+    let current = true
+    request('/default-law-pack')
+      .then(pack => { if (current) setIncludedReadback(pack) })
+      .catch(() => { if (current) setIncludedReadback({ status: 'UNAVAILABLE' }) })
+    return () => { current = false }
+  }, [managed, context?.included_law_pack, view, request])
+  useEffect(() => {
     if (!managed || !data || view !== 'review' || data.session_ref !== session) return
     let current = true
     setScenarioHistory(null)
@@ -557,6 +578,11 @@ function TenderPage({ request, view: initialView = 'review' }) {
     error && h('div', { role: 'alert', style: { whiteSpace: 'pre-wrap' } }, error),
     status && h('div', { role: 'status' }, t(...status)),
     busy && h('div', { role: 'status' }, t('working')),
+    !data && view === 'law-packs' && includedPack && h('section', { style: stack, 'data-testid': 'native-tender-included-pack' },
+      h('h2', { style: { margin: 0, fontSize: 16 } }, t('publishedTenderLawKnowledgePack')),
+      h('p', { role: 'status' }, includedPack.status === 'AVAILABLE'
+        ? t('includedLawPack', includedPack.version) : t('includedLawPackUnavailable')),
+      includedPack.status === 'AVAILABLE' && h('code', { style: mono }, includedPack.release_pin.artifact_hash)),
     !data && h('section', { style: { ...stack, maxWidth: 520 } },
       h('h2', { style: { margin: 0, fontSize: 16 } }, managed ? t('workspaceReviewSessions') : t('managedSignIn')),
       !managed && h('div', { style: stack },
@@ -608,22 +634,29 @@ function TenderPage({ request, view: initialView = 'review' }) {
       h('section', { id: 'knowledge-law-packs', style: stack, 'data-testid': 'native-tender-published-pack' },
         h('h2', { style: { margin: 0, fontSize: 16 } }, t('publishedTenderLawKnowledgePack')),
         h('p', null, t('downloadOneExactAdmittedReleaseFrom')),
-        context?.admitted_advisory_releases?.length > 0 && select(t('admittedLawRelease'), publishedReleaseRef,
-          context.admitted_advisory_releases.map(release => [release.pin.artifact_ref, `${release.jurisdiction} · ${release.rule_sections.join(', ')}`]), setPublishedReleaseRef, busy),
+        includedPack && h('p', { role: 'status' }, includedPack.status === 'AVAILABLE'
+          ? t('includedLawPack', includedPack.version) : t('includedLawPackUnavailable')),
+        advisoryReleases.length > 0 && select(t('admittedLawRelease'), selectedRelease?.pin.artifact_ref ?? '',
+          advisoryReleases.map(release => [release.pin.artifact_ref, release.pin.artifact_hash === includedPack?.release_pin.artifact_hash
+            ? t('includedLawPack', includedPack.version) : `${release.jurisdiction} · ${release.rule_sections.join(', ')}`]),
+          ref => { setPublishedReleaseRef(ref); setNativeExecution(null) }, busy),
         action(t('downloadPack'), () => perform(async live => {
-          const release = context.admitted_advisory_releases.find(value => value.pin.artifact_ref === publishedReleaseRef)
-          if (!release) throw Error(t('selectAdmittedPack'))
-          const value = await api('/download-published-pack', { method: 'POST', body: { release_pin: release.pin } })
+          if (!selectedRelease) throw Error(t('selectAdmittedPack'))
+          const value = await api('/download-published-pack', { method: 'POST', body: { release_pin: selectedRelease.pin } })
           if (live()) { setPublishedPack(value.package); setNativeExecution(null); setStatus(['packDownloaded']) }
-        }), !context?.admitted_advisory_releases?.some(value => value.pin.artifact_ref === publishedReleaseRef)),
-        publishedPack && h('div', { style: mono }, t('packIdentity', publishedPack.package_hash, publishedPack.release_pin.artifact_hash)),
+        }), !selectedRelease),
+        verifiedPackage && h('div', { style: mono }, t('packIdentity', verifiedPackage.package_hash, verifiedPackage.release_pin.artifact_hash)),
         action(t('runPublishedPackAndSaveAdvisory'), () => perform(async live => {
-          if (!publishedPack || !item) throw Error(t('selectSourceAndPack'))
-          const release = context.admitted_advisory_releases.find(value => value.pin.artifact_ref === publishedReleaseRef)
-          if (!release || release.pin.artifact_hash !== publishedPack.release_pin.artifact_hash) throw Error(t('releaseMismatch'))
-          const value = await api('/execute-published-pack', { method: 'POST', body: { package: publishedPack, release_pin: release.pin, target_evidence_ref: item.subject.evidence_ref } })
+          if (!selectedRelease || !item) throw Error(t('selectSourceAndPack'))
+          const pack = verifiedPackage ?? (await api('/download-published-pack', {
+            method: 'POST', body: { release_pin: selectedRelease.pin },
+          })).package
+          if (pack.release_pin.artifact_hash !== selectedRelease.pin.artifact_hash) throw Error(t('releaseMismatch'))
+          if (!live()) return
+          setPublishedPack(pack)
+          const value = await api('/execute-published-pack', { method: 'POST', body: { package: pack, release_pin: selectedRelease.pin, target_evidence_ref: item.subject.evidence_ref } })
           if (live()) { setNativeExecution(value.native_execution); setReport(value.report); setStatus(['executionParity', value.native_execution.parity, value.native_execution.rule_outcomes.filter(row => row.outcome === 'UNKNOWN').length]) }
-        }), !publishedPack || !item || !context?.admitted_advisory_releases?.some(value => value.pin.artifact_ref === publishedReleaseRef)),
+        }), !selectedRelease || !item || (!includedSelected && !verifiedPackage)),
         nativeExecution && h('details', { open: true }, h('summary', null, t('nativeExecutionReceipt')),
           h('pre', { style: { ...mono, whiteSpace: 'pre-wrap' } }, json(nativeExecution)))),
       h('div', { style: mono }, t('document') + json(context.target_artifact_pin)),

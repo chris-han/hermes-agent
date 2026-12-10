@@ -66,6 +66,18 @@ it('requires the signed account before forwarding a protected Tender request', a
   expect(owners.native).not.toHaveBeenCalled()
 })
 
+it('reads Tender’s included Law Pack in signed scope without a review session', async () => {
+  const dependency = { release_pin: artifact, version: '2.0.0', status: 'AVAILABLE' }
+  const owners = { scope, authorize: vi.fn(async () => {}),
+    cloud: vi.fn(async () => Response.json(dependency)), native: vi.fn() }
+
+  await expect(tenderWorkspaceOperation(tenderPluginPath + '/default-law-pack', 'GET', undefined, owners))
+    .resolves.toEqual(dependency)
+  expect(owners.cloud).toHaveBeenCalledExactlyOnceWith('/api/tender-review/default-law-pack')
+  expect(owners.authorize).toHaveBeenCalledTimes(2)
+  expect(owners.native).not.toHaveBeenCalled()
+})
+
 it('reads and reopens exact scenarios only in the signed DEVELOPMENT workspace', async () => {
   const preview = {
     organization_id: scope.organizationId, workspace_id: scope.workspaceId,
