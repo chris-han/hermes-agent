@@ -121,10 +121,10 @@ function previewFile(path: string) {
 // and titlebar clearance are per-wrapper concerns.
 const ZONE_CONTENT = 'h-full [&>aside]:h-full [&>aside]:w-full [&>aside]:pt-0'
 
-export function FilesPane() {
+export function FilesPane({ changeSessionCwd }: { changeSessionCwd: (cwd: string, sessionId?: string) => Promise<void> }) {
   return (
     <div className={ZONE_CONTENT}>
-      <RightSidebarPane onActivateFile={previewFile} onActivateFolder={previewFile} />
+      <RightSidebarPane changeSessionCwd={changeSessionCwd} onActivateFile={previewFile} onActivateFolder={previewFile} />
     </div>
   )
 }

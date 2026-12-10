@@ -126,7 +126,7 @@ import { TermsButterbar } from '../shell/terms-butterbar'
 import { InspectorPane } from './inspector-pane'
 import { ASIMOV_DEFAULT_TREE, BASIC_TREE, DEFAULT_TREE, registerLayoutPresets } from './layout-presets'
 import { bindLayoutSides } from './layout-sides'
-import { FilesPane, LogsPane, ReviewPaneContent } from './panes'
+import { LogsPane, ReviewPaneContent } from './panes'
 import { ContribWiring, WiredPane } from './wiring'
 import { WorkspacePageHeaderHostContext } from './workspace-page-header'
 
@@ -274,7 +274,7 @@ registry.registerMany([
       tabTitle: () => <LocalizedTabTitle select={t => t.sidebar.files} />,
       tabTitleText: () => translateNow('sidebar.files')
     },
-    render: () => idle(<FilesPane />)
+    render: () => idle(<WiredPane part="files" />)
   },
   {
     id: 'review',

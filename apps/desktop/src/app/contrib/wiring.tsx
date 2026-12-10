@@ -171,7 +171,7 @@ import { usePetBridge } from './hooks/use-pet-bridge'
 import { useQuickEntryBridge } from './hooks/use-quick-entry-bridge'
 import { useSessionTileDelegate } from './hooks/use-session-tile-delegate'
 import { McpInstallDeepLinkDialog } from './mcp-install-deeplink-dialog'
-import { useTitlebarToolContributions } from './panes'
+import { FilesPane, useTitlebarToolContributions } from './panes'
 import { type AmbientGatewayRequest, createSessionRpcDispatcher } from './session-rpc-dispatcher'
 import { ChatRoutesSurface, SidebarSurface, StatusbarSurface, TerminalSurface } from './surfaces'
 import type { WiringActions, WiringApi } from './types'
@@ -1193,14 +1193,17 @@ export function ContribWiring({ children, globalHeader = false }: { children: Re
     [actions, voiceMaxRecordingSeconds]
   )
 
+  const filesNode = useMemo(() => <FilesPane changeSessionCwd={changeSessionCwd} />, [changeSessionCwd])
+
   const api = useMemo<WiringApi>(
     () => ({
       chatRoutes: chatRoutesNode,
+      files: filesNode,
       sidebar: sidebarNode,
       statusbar: statusbarNode,
       terminal: terminalNode
     }),
-    [chatRoutesNode, sidebarNode, statusbarNode, terminalNode]
+    [chatRoutesNode, filesNode, sidebarNode, statusbarNode, terminalNode]
   )
 
   // The REAL titlebar tool clusters (sidebar/flip toggles, haptics, keybinds,

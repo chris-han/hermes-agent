@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $activeTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
 import type { HermesReadDirResult } from '@/global'
+import type * as DesktopFs from '@/lib/desktop-fs'
+import { AsimovIconContext } from '@/lib/icons'
 import { $connection, $selectedStoredSessionId, $sessions, $workspaceCwdOwner, setCurrentCwd } from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
 
@@ -12,6 +14,13 @@ import { RightSidebarPane } from './index'
 
 const readDir = vi.fn<(path: string) => Promise<HermesReadDirResult>>()
 const repoStatus = vi.fn<(cwd: string) => Promise<null>>()
+
+const selectDesktopPaths = vi.hoisted(() => vi.fn<(options?: unknown) => Promise<string[]>>())
+
+vi.mock('@/lib/desktop-fs', async importOriginal => ({
+  ...await importOriginal<typeof DesktopFs>(),
+  selectDesktopPaths
+}))
 
 function installBridge() {
   ;(
@@ -33,6 +42,7 @@ describe('RightSidebarPane', () => {
     repoStatus.mockReset()
     repoStatus.mockResolvedValue(null)
     installBridge()
+    selectDesktopPaths.mockReset()
   })
 
   afterEach(() => {
@@ -48,7 +58,7 @@ describe('RightSidebarPane', () => {
   it('renders the tree whenever the session has a working dir (repo or not) — no picker', async () => {
     setCurrentCwd('/repo')
 
-    render(<RightSidebarPane onActivateFile={vi.fn()} onActivateFolder={vi.fn()} />)
+    render(<RightSidebarPane changeSessionCwd={vi.fn()} onActivateFile={vi.fn()} onActivateFolder={vi.fn()} />)
 
     const refresh = await screen.findByRole('button', { name: 'Refresh tree' })
 
@@ -60,12 +70,37 @@ describe('RightSidebarPane', () => {
     expect(screen.queryByRole('button', { name: 'Open folder' })).toBeNull()
   })
 
+  it('changes the working directory from the Files root header and leaves it in place on cancel', async () => {
+    Object.assign(window.hermesDesktop!, { semantierUi: true })
+    setCurrentCwd('/repo')
+    selectDesktopPaths.mockResolvedValueOnce([]).mockResolvedValueOnce(['/next'])
+    const changeSessionCwd = vi.fn(async (cwd: string) => setCurrentCwd(cwd))
+
+    render(
+      <AsimovIconContext.Provider value>
+        <RightSidebarPane changeSessionCwd={changeSessionCwd} onActivateFile={vi.fn()} onActivateFolder={vi.fn()} />
+      </AsimovIconContext.Provider>
+    )
+
+    const change = await screen.findByRole('button', { name: 'Change working directory' })
+
+    expect(change.parentElement?.textContent).toContain('repo')
+    fireEvent.click(change)
+    await waitFor(() => expect(selectDesktopPaths).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: '/repo' })))
+    expect(changeSessionCwd).not.toHaveBeenCalled()
+
+    fireEvent.click(change)
+    await waitFor(() => expect(changeSessionCwd).toHaveBeenCalledWith('/next', undefined))
+    await waitFor(() => expect(readDir).toHaveBeenCalledWith('/next'))
+    expect(change.parentElement?.textContent).toContain('next')
+  })
+
   it('does not read a retained cwd while it belongs to a previous session', async () => {
     $selectedStoredSessionId.set('new-session')
     $workspaceCwdOwner.set('previous-session')
     setCurrentCwd('/home/doug/default-profile-workspace')
 
-    render(<RightSidebarPane onActivateFile={vi.fn()} onActivateFolder={vi.fn()} />)
+    render(<RightSidebarPane changeSessionCwd={vi.fn()} onActivateFile={vi.fn()} onActivateFolder={vi.fn()} />)
 
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Refresh tree' })).toBeNull())
     expect(readDir).not.toHaveBeenCalled()
@@ -74,7 +109,7 @@ describe('RightSidebarPane', () => {
   it('shows no tree for a detached chat (no working dir)', async () => {
     setCurrentCwd('')
 
-    render(<RightSidebarPane onActivateFile={vi.fn()} onActivateFolder={vi.fn()} />)
+    render(<RightSidebarPane changeSessionCwd={vi.fn()} onActivateFile={vi.fn()} onActivateFolder={vi.fn()} />)
 
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Refresh tree' })).toBeNull())
     expect(readDir).not.toHaveBeenCalled()
@@ -95,7 +130,7 @@ describe('RightSidebarPane', () => {
     } as any)
     $activeTreeGroup.set('grp-1')
 
-    render(<RightSidebarPane onActivateFile={vi.fn()} onActivateFolder={vi.fn()} />)
+    render(<RightSidebarPane changeSessionCwd={vi.fn()} onActivateFile={vi.fn()} onActivateFolder={vi.fn()} />)
 
     const refresh = await screen.findByRole('button', { name: 'Refresh tree' })
     readDir.mockClear()
@@ -123,7 +158,7 @@ describe('RightSidebarPane', () => {
     // User clicks into the files sidebar group:
     $activeTreeGroup.set('grp-files')
 
-    render(<RightSidebarPane onActivateFile={vi.fn()} onActivateFolder={vi.fn()} />)
+    render(<RightSidebarPane changeSessionCwd={vi.fn()} onActivateFile={vi.fn()} onActivateFolder={vi.fn()} />)
 
     const refresh = await screen.findByRole('button', { name: 'Refresh tree' })
     readDir.mockClear()

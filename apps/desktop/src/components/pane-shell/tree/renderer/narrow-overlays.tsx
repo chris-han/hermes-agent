@@ -298,9 +298,7 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
             <PaneTabStrip
               data-sessions-rail-tabs={hasSessions || undefined}
               leading={asimovWorkStrip && <AsimovWorkMenu panes={zonePaneIds} />}
-              trailing={asimovWorkStrip ? (
-                <PaneStripGlyph icon={<Codicon name="add" size="0.8125rem" />} label={t.zones.newTab} onSelect={() => newBrowserTab()} />
-              ) : globalHeader && hasSessions && (
+              trailing={!asimovWorkStrip && globalHeader && hasSessions && (
                 <div className="grid size-9 shrink-0 place-items-center">
                   <PaneStripGlyph
                   expanded
@@ -361,6 +359,9 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
                   </PaneTab>
                 )
               })}
+              {asimovWorkStrip && (
+                <PaneStripGlyph icon={<Codicon name="add" size="0.8125rem" />} label={t.zones.newTab} onSelect={() => newBrowserTab()} />
+              )}
             </PaneTabStrip>
           )}
           {stableHosts && paneChrome(revealed).lifecycleKeepAlive ? (

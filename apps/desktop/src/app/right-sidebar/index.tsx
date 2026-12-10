@@ -1,6 +1,9 @@
 import { useStore } from '@nanostores/react'
 import { type ComponentProps, useCallback, useContext, useEffect } from 'react'
 
+import { useChangeWorkspaceItem } from '@/app/shell/hooks/use-change-workspace'
+import { useFocusedSessionRow } from '@/app/shell/hooks/use-focused-session-row'
+import type { StatusbarMenuItem } from '@/app/shell/statusbar-controls'
 import { TreeSkeleton } from '@/components/chat/skeletons'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { Button } from '@/components/ui/button'
@@ -10,13 +13,16 @@ import { useDelayedTrue } from '@/hooks/use-delayed-true'
 import { useI18n } from '@/i18n'
 import { AsimovIconContext } from '@/lib/icons'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { refreshRepoStatus, registerRepoStatusCwd } from '@/store/coding-status'
 import { $panesFlipped } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { openPreview } from '@/store/preview'
 import { openFolderAsProject } from '@/store/projects'
-import { $focusedWorkspaceCwd } from '@/store/session-states'
+import { $busy, $selectedStoredSessionId } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
+import { $focusedRuntimeId, $focusedSessionState, $focusedWorkspaceCwd } from '@/store/session-states'
 
 import { SidebarPanelLabel } from '../shell/sidebar-label'
 
@@ -24,17 +30,31 @@ import { ProjectTree } from './files/tree'
 import { useProjectTree } from './files/use-project-tree'
 
 interface RightSidebarPaneProps {
+  changeSessionCwd: (cwd: string, sessionId?: string) => Promise<void>
   onActivateFile: (path: string) => void
   onActivateFolder: (path: string) => void
 }
 
-export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSidebarPaneProps) {
+export function RightSidebarPane({ changeSessionCwd, onActivateFile, onActivateFolder }: RightSidebarPaneProps) {
   const { t } = useI18n()
   const asimov = useContext(AsimovIconContext)
   const r = t.rightSidebar
   const panesFlipped = useStore($panesFlipped)
   const targetCwd = useStore($focusedWorkspaceCwd)
   const hasWorkspace = Boolean(targetCwd)
+  const focusedStoredSessionId = useStore($focusedStoredSessionId)
+  const selectedStoredSessionId = useStore($selectedStoredSessionId)
+  const focusedRuntimeId = useStore($focusedRuntimeId)
+  const primaryFocused = !focusedStoredSessionId || focusedStoredSessionId === selectedStoredSessionId
+  const primaryBusy = useStore($busy)
+  const focusedBusy = useStoreSelector($focusedSessionState, state => Boolean(state?.busy))
+  const { focusedRowConnectionId } = useFocusedSessionRow(focusedStoredSessionId)
+
+  const changeWorkspace = useChangeWorkspaceItem(changeSessionCwd, targetCwd, primaryFocused ? primaryBusy : focusedBusy, {
+    focusedRowConnectionId,
+    focusedRuntimeId,
+    primaryFocused
+  })
 
   const {
     collapseAll,
@@ -104,6 +124,7 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
     >
       <FilesystemTab
         canCollapse={canCollapse}
+        changeWorkspace={asimov && window.hermesDesktop?.semantierUi ? changeWorkspace : undefined}
         collapseNonce={collapseNonce}
         cwd={effectiveCwd}
         cwdName={cwdName}
@@ -128,6 +149,7 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
 
 interface FilesystemTabProps extends FileTreeBodyProps {
   canCollapse: boolean
+  changeWorkspace?: StatusbarMenuItem
   cwdName: string
   hasWorkspace: boolean
   onCollapseAll: () => void
@@ -145,6 +167,7 @@ const HEADER_ACTION_LABEL_REVEAL = `${HEADER_ACTION_CLASS} pointer-events-none o
 
 function FilesystemTab({
   canCollapse,
+  changeWorkspace,
   collapseNonce,
   cwd,
   cwdName,
@@ -194,8 +217,22 @@ function FilesystemTab({
     <section className="flex min-h-0 flex-1 flex-col" data-asimov-inspector-card={asimov || undefined}>
       {hasWorkspace && (
         <RightSidebarSectionHeader>
-          <div className="flex min-w-0 flex-1">
+          <div className="flex min-w-0 flex-1 items-center gap-1">
             <SidebarPanelLabel>{cwdName}</SidebarPanelLabel>
+            {changeWorkspace && !changeWorkspace.hidden && (
+              <Tip label={changeWorkspace.label}>
+                <Button
+                  aria-label={changeWorkspace.label}
+                  className={HEADER_ACTION_CLASS}
+                  disabled={changeWorkspace.disabled}
+                  onClick={changeWorkspace.onSelect}
+                  size="icon-xs"
+                  variant="ghost"
+                >
+                  <Codicon name="folder-opened" size="0.8125rem" />
+                </Button>
+              </Tip>
+            )}
           </div>
           <Tip label={showIgnored ? r.hideIgnored : r.showIgnored}>
             <Button

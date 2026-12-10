@@ -709,7 +709,6 @@ export function TreeGroup({
                         <Codicon name={node.minimized ? 'chevron-up' : 'chevron-down'} size="0.75rem" />
                       </button>
                     )}
-                    {asimovWorkStrip && addTab}
                     {asimovRailHeader && (
                       <Tip label={asimovSessionsHeader ? t.titlebar.hideSidebar : t.titlebar.hideRightSidebar}>
                         <button
@@ -859,7 +858,7 @@ export function TreeGroup({
                   return <Fragment key={paneId}>{chrome.tabWrap ? chrome.tabWrap(tab) : tab}</Fragment>
                 })}
 
-                {!asimovWorkStrip && addTab}
+                {addTab}
               </PaneTabStrip>
             </ZoneMenu>
           ) : null}

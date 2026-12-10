@@ -79,6 +79,7 @@ export interface WiringActions extends SidebarActions, ChatActions {
 export interface WiringApi {
   sidebar: ReactNode
   chatRoutes: ReactNode
+  files: ReactNode
   terminal: ReactNode
   statusbar: ReactNode
 }
