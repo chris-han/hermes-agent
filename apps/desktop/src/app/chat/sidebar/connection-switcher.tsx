@@ -43,6 +43,7 @@ export function ConnectionSwitcher({
   extraContent,
   readiness,
   environmentTone,
+  footer = false,
   showOrigin = false
 }: {
   compact?: boolean
@@ -51,6 +52,7 @@ export function ConnectionSwitcher({
   extraContent?: (close: () => void) => ReactNode
   readiness?: string
   environmentTone?: EnvironmentTone
+  footer?: boolean
   showOrigin?: boolean
 }) {
   const { locale, t } = useI18n()
@@ -199,10 +201,11 @@ export function ConnectionSwitcher({
           <ConnectionSwitcherTrigger
             activeConnection={activeConnection}
             compact={compact}
+            environmentTone={environmentTone}
+            footer={footer}
             localLabel={readiness ? cloudCopy.thisDevice : undefined}
             pending={signingIn || pendingConnectionId !== null}
             readiness={readiness}
-            environmentTone={environmentTone}
             showOrigin={showOrigin}
             title={title}
           />
@@ -320,6 +323,7 @@ interface ConnectionMenuProps {
   pending: boolean
   readiness?: string
   environmentTone?: EnvironmentTone
+  footer: boolean
   showOrigin: boolean
   title: string
 }
@@ -331,6 +335,7 @@ function ConnectionSwitcherTrigger({
   pending,
   readiness,
   environmentTone,
+  footer,
   showOrigin,
   title,
   ...triggerProps
@@ -347,26 +352,30 @@ function ConnectionSwitcherTrigger({
     <Button
       {...triggerProps}
       aria-label={activeConnection ? `${title}: ${label}${readiness ? ` · ${readiness}` : ''}` : title}
-      title={readiness ? `${label ?? title} · ${readiness}` : undefined}
       className={cn(
         'w-full min-w-0 justify-between overflow-hidden px-1 text-(--ui-text-secondary) data-[state=open]:bg-(--ui-control-active-background) data-[state=open]:text-foreground',
         compact && 'h-full min-h-0 rounded-none px-1.5 text-[0.6875rem] font-normal',
         triggerProps.className
       )}
+      data-footer-action={footer ? 'true' : undefined}
       size="xs"
+      title={readiness ? `${label ?? title} · ${readiness}` : undefined}
       type="button"
       variant="ghost"
     >
       <span className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
         {pending && !environmentTone && <Loader2 aria-hidden="true" className="size-3 shrink-0 animate-spin" />}
         {activeConnection ? (
-          <ConnectionLabel connection={activeConnection} label={host} localLabel={localLabel} tone={environmentTone} />
+          <ConnectionLabel connection={activeConnection} label={host} localLabel={localLabel} tone={footer ? undefined : environmentTone} />
         ) : (
           <span className="truncate">{title}</span>
         )}
       </span>
       {readiness && !environmentTone && <span className="shrink-0 px-1 text-muted-foreground">{readiness}</span>}
-      <Codicon aria-hidden="true" className="shrink-0 opacity-60" name="chevron-down" size="0.875rem" />
+      {footer && environmentTone && environmentTone !== 'neutral' && readiness && (
+        <span className="min-w-0 truncate" data-slot="statusbar-environment-readiness">{readiness}</span>
+      )}
+      <span className="inline-grid size-3 shrink-0 place-items-center" data-slot="statusbar-chevron"><Codicon aria-hidden="true" className="shrink-0 opacity-60" name="chevron-down" size={12} /></span>
     </Button>
   )
 }

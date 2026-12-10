@@ -283,9 +283,18 @@ describe('ConnectionSwitcher', () => {
 
 
 describe('Semantier execution environment', () => {
+  it('keeps abnormal footer readiness legible without a colored environment label', () => {
+    $connectionsRegistry.set(registry([connection('local', 'Local', 'local')]))
+    render(<ConnectionSwitcher compact environmentTone="warning" footer onConnect={onConnect} readiness="Needs setup" />)
+    const trigger = screen.getByRole('button', { name: 'Execution environment: This device · Needs setup' })
+    expect(trigger.getAttribute('data-footer-action')).toBe('true')
+    expect(screen.getByText('This device', { exact: true }).classList.contains('text-(--ui-warning)')).toBe(false)
+    expect(screen.getByText('Needs setup', { exact: true })).toBeTruthy()
+  })
+
   it('paints only the target text across native environment states', () => {
     $connectionsRegistry.set(registry([connection('local', 'Local', 'local')]))
-    const view = render(<ConnectionSwitcher compact onConnect={onConnect} readiness="Ready" environmentTone="neutral" />)
+    const view = render(<ConnectionSwitcher compact environmentTone="neutral" onConnect={onConnect} readiness="Ready" />)
     const healthy = screen.getByRole('button', { name: 'Execution environment: This device · Ready' })
     const glyph = healthy.querySelector('[data-slot="connection-glyph"]')!
     const glyphMarkup = glyph.outerHTML
@@ -297,7 +306,7 @@ describe('Semantier execution environment', () => {
       ['neutral', 'Checking inference', 'truncate'],
       ['neutral', 'Ready', 'truncate'],
     ] as const) {
-      view.rerender(<ConnectionSwitcher compact onConnect={onConnect} readiness={status} environmentTone={tone} />)
+      view.rerender(<ConnectionSwitcher compact environmentTone={tone} onConnect={onConnect} readiness={status} />)
       const trigger = screen.getByRole('button', { name: `Execution environment: This device · ${status}` })
       const text = screen.getByText('This device', { exact: true })
       expect(trigger.textContent).toBe('This device')

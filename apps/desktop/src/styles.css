@@ -4067,6 +4067,7 @@ html[data-hud-window] [data-slot='popover-content'] {
   --dt-input-inset: none;
   --dt-scrollbar-thumb: var(--ui-text-tertiary);
   --ui-intelligence: #9fe870;
+  --ui-intelligence-text: #2c6816;
   --ui-intelligence-foreground: #163300;
   --ui-warning: #7d5000;
   --ui-info: #2b6c92;
@@ -4093,6 +4094,7 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 :root.dark[data-hermes-design='asimov'] {
   --ui-chat-surface-background: #000000;
+  --ui-intelligence-text: var(--ui-intelligence);
   --ui-text-tertiary: #a3a9b0;
   --ui-warning: #e8a020;
   --ui-info: #6fb5e0;
@@ -4478,13 +4480,61 @@ html[data-hud-window] [data-slot='popover-content'] {
 }
 
 :root[data-hermes-design='asimov'] [data-slot='statusbar'] button[aria-haspopup='menu']:not([data-icon-face]) {
-  padding-block: 2px;
-  background-clip: content-box;
+  padding-block: 0;
+  background-clip: border-box;
 }
 
-:root[data-hermes-design='asimov'] [data-slot='statusbar'] button[aria-haspopup='menu']:not([data-icon-face], :disabled, [aria-disabled='true']):is(:hover, :active, [data-state='open']) {
-  background-color: var(--ui-control-hover-background);
+/* Global footer owns a single quiet, monochrome control treatment. Portal menu
+   contents are outside this surface and retain their own semantic colors. */
+:root[data-hermes-design='asimov'] [data-slot='statusbar'] :is([data-slot='statusbar-action'], [data-footer-action='true']) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline: 6px;
+  font: 500 12px/1 var(--font-ui);
+  color: var(--ui-text-tertiary);
+  background: transparent;
+  box-shadow: none;
+}
+
+:root[data-hermes-design='asimov'] [data-slot='statusbar'] :is([data-slot='statusbar-action'], [data-footer-action='true']):not(:disabled, [aria-disabled='true']):is(:hover, :active, [data-state='open']) {
   color: var(--ui-text-primary);
+  background: transparent;
+  box-shadow: none;
+}
+
+:root[data-hermes-design='asimov'] [data-slot='statusbar'] :is([data-slot='statusbar-action'], [data-footer-action='true'], [data-sidebar-account] button):focus-visible {
+  outline: 1px solid var(--ui-text-secondary);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
+:root[data-hermes-design='asimov'] [data-slot='statusbar'] :is([data-slot='statusbar-label'], [data-slot='statusbar-detail'], [data-slot='connection-glyph'], [data-slot='statusbar-environment-readiness']) {
+  color: inherit;
+  line-height: 1;
+}
+
+:root[data-hermes-design='asimov'] [data-slot='statusbar'] :is([data-slot='statusbar-glyph'], [data-slot='connection-glyph']) {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  inline-size: 14px;
+  block-size: 14px;
+}
+
+:root[data-hermes-design='asimov'] [data-slot='statusbar'] :is([data-slot='statusbar-glyph'], [data-slot='connection-glyph']) > svg {
+  inline-size: 14px;
+  block-size: 14px;
+}
+
+:root[data-hermes-design='asimov'] [data-slot='statusbar'] [data-slot='statusbar-chevron'] {
+  flex: none;
+  line-height: 1;
+  transition: transform 150ms ease;
+}
+
+:root[data-hermes-design='asimov'] [data-slot='statusbar'] [data-state='open'] [data-slot='statusbar-chevron'] {
+  transform: rotate(180deg);
 }
 
 :root[data-hermes-design='asimov'] :is([data-variant='utility'], [data-icon-face])::after {
@@ -4537,6 +4587,19 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 :root[data-hermes-design='asimov'][data-input-modality='pointer'] :is([data-variant='utility'], [data-icon-face]):focus-visible {
   box-shadow: none;
+}
+
+/* Authentication, not avatar availability, is the sole persistent footer accent. */
+:root[data-hermes-design='asimov'] [data-slot='statusbar'] [data-sidebar-account] button[data-authenticated='true'] {
+  --asimov-icon-edge-color: var(--ui-intelligence-text);
+}
+
+:root[data-hermes-design='asimov'] [data-slot='statusbar'] [data-sidebar-account] button[data-authenticated='true']::after {
+  border-color: var(--ui-intelligence-text);
+}
+
+:root[data-hermes-design='asimov'] [data-slot='statusbar'] [data-sidebar-account] button[data-authenticated='true'] > .asimov-identity-face {
+  clip-path: circle(10px at center);
 }
 
 :root[data-hermes-design='asimov'] .asimov-native-icon-menu-popup[data-slot] {

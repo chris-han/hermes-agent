@@ -16,7 +16,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Tip, TipKeybindLabel, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { ContribRender } from '@/contrib/react/boundary'
 import { useI18n } from '@/i18n'
-import { AsimovIconContext } from '@/lib/icons'
+import { AsimovIconContext, ChevronDown } from '@/lib/icons'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { cn } from '@/lib/utils'
 import { $rightRailActiveTabId } from '@/store/layout'
@@ -283,6 +283,7 @@ const StatusbarItemView = memo(function StatusbarItemView({
   navigate: ReturnType<typeof useNavigate>
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
+  const asimov = useContext(AsimovIconContext)
 
   // Render escape hatch: the contribution owns its own chrome/state/tooltip.
   if (item.render) {
@@ -298,9 +299,9 @@ const StatusbarItemView = memo(function StatusbarItemView({
 
   const content = (
     <>
-      {item.icon}
-      {item.label && <span className="truncate">{item.label}</span>}
-      {item.detail && <span className={cn('truncate', detailTextClass)}>{item.detail}</span>}
+      {item.icon && (asimov ? <span className="inline-grid size-3.5 shrink-0 place-items-center" data-slot="statusbar-glyph">{item.icon}</span> : item.icon)}
+      {item.label && <span className="truncate leading-none" data-slot="statusbar-label">{item.label}</span>}
+      {item.detail && <span className={cn('truncate leading-none', detailTextClass)} data-slot="statusbar-detail">{item.detail}</span>}
     </>
   )
 
@@ -316,10 +317,12 @@ const StatusbarItemView = memo(function StatusbarItemView({
           aria-label={item.accessibleLabel}
           className={cn(STATUSBAR_ACTION_CLASS, item.className)}
           data-icon-face={iconFace}
+          data-slot="statusbar-action"
           disabled={item.disabled}
           type="button"
         >
           {content}
+          {asimov && item.label && <ChevronDown aria-hidden className="size-3 shrink-0" data-slot="statusbar-chevron" />}
         </button>
       </DropdownMenuTrigger>
     )
@@ -402,7 +405,7 @@ const StatusbarItemView = memo(function StatusbarItemView({
   if (item.href || item.variant === 'link') {
     return (
       <Tip label={tooltipLabel}>
-        <a className={cn(STATUSBAR_ACTION_CLASS, item.className)} data-icon-face={iconFace} href={item.href} rel="noreferrer" target="_blank">
+        <a className={cn(STATUSBAR_ACTION_CLASS, item.className)} data-icon-face={iconFace} data-slot="statusbar-action" href={item.href} rel="noreferrer" target="_blank">
           {content}
         </a>
       </Tip>
@@ -415,6 +418,7 @@ const StatusbarItemView = memo(function StatusbarItemView({
         aria-label={item.accessibleLabel ?? (!item.label && typeof item.title === 'string' ? item.title : undefined)}
         className={cn(STATUSBAR_ACTION_CLASS, item.className)}
         data-icon-face={iconFace}
+        data-slot="statusbar-action"
         disabled={item.disabled}
         onClick={event => {
           if (item.to) {

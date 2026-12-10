@@ -32,6 +32,7 @@ it.each([false, true])('shows primary Billing only for a signed Cloud account (%
   )
 
   const trigger = await screen.findByRole('button', { name: authenticated ? 'User account: Test account' : 'Account menu' })
+  expect(trigger.getAttribute('data-authenticated')).toBe(authenticated ? 'true' : null)
   fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
   const menu = await screen.findByRole('menu')
   const billing = within(menu).queryByRole('menuitem', { name: 'Billing' })

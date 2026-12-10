@@ -429,7 +429,7 @@ export function useStatusbarItems({
 
   const themeStatusbarItem: StatusbarItem = {
     accessibleLabel: t.settings.modeOptions[nextThemeMode].label,
-    className: 'h-full w-7 justify-center px-0',
+    label: t.settings.modeOptions[nextThemeMode].label,
     icon: nextThemeMode === 'dark' ? <Moon className="size-3.5" /> : <Sun className="size-3.5" />,
     id: 'theme',
     lockedVisible: true,
@@ -442,7 +442,7 @@ export function useStatusbarItems({
   const hudStatusbarItem: StatusbarItem = {
     accessibleLabel: t.titlebar.enterHud,
     actionId: 'view.toggleHud',
-    className: 'w-7 justify-center px-0',
+    label: 'HUD',
     icon: <TitlebarIcon name="comment-discussion" />,
     id: 'hud',
     lockedVisible: true,
@@ -454,7 +454,7 @@ export function useStatusbarItems({
 
   const layoutStatusbarItem: StatusbarItem = {
     accessibleLabel: t.titlebar.layoutEditor,
-    className: 'w-7 justify-center px-0',
+    label: locale === 'zh' ? '布局' : locale === 'zh-hant' ? '佈局' : t.titlebar.layoutEditor,
     icon: <TitlebarIcon name="layout" />,
     id: 'layout-menu',
     lockedVisible: true,
@@ -953,6 +953,7 @@ function StatusbarGatewaySwitcher({ environmentTone, readiness, onDiagnostics, e
       compact
       environmentTone={environmentTone}
       extraContent={extraContent}
+      footer
       onConnect={() => navigate(`${SETTINGS_ROUTE}?tab=gateway`)}
       onDiagnostics={readiness || showOrigin ? onDiagnostics : undefined}
       readiness={readiness}
