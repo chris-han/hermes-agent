@@ -1064,7 +1064,27 @@ function TenderPage({ request, view: initialView = 'review' }) {
   const items = allItems.filter(i => !search || i.exact_quote.includes(search)).slice(0, 60)
   const activeScenarioHistory = scenarioHistory?.session === session ? scenarioHistory : null
   const addScenarioToChat = reference => perform(async live => {
-    const inserted = await host.composer.insertText(session, json(reference), { mode: 'block' })
+    const text = json(reference)
+    if (managed) {
+      const selectedScope = connection?.scope
+      const stillOwnsSession = async () => {
+        const { scope, sessions } = await request('/managed-session')
+        return live() && scope?.user_id === selectedScope?.user_id
+          && scope?.organization_id === selectedScope?.organization_id
+          && scope?.workspace_id === selectedScope?.workspace_id
+          && sessions.some(row => row.key === session)
+      }
+      if (!selectedScope || !await stillOwnsSession()) {
+        if (live()) setStatus(['scenarioChatUnavailable'])
+        return
+      }
+      await host.openSession(session, { intent: 'tab', awaitHydration: true })
+      if (!live() || !await stillOwnsSession()) {
+        if (live()) setStatus(['scenarioChatUnavailable'])
+        return
+      }
+    }
+    const inserted = await host.composer.insertText(session, text, { mode: 'block' })
     if (live()) setStatus([inserted ? 'scenarioInChat' : 'scenarioChatUnavailable'])
   })
   const previews = managed ? (activeScenarioHistory?.previews || []) : (data?.previews || [])
