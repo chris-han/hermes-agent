@@ -399,6 +399,21 @@ it('waits for the Workspace proxy to read a retained Weixin task', async () => {
   }
 })
 
+it('waits for the Workspace proxy to read the signed schedule projection', async () => {
+  const timeout = vi.spyOn(AbortSignal, 'timeout')
+  const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json({items: []}))
+  const scope = {userId: 'user', workspaceId: 'workspace', organizationId: 'org'}
+
+  try {
+    const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+    const response = await client.tender('/api/scheduled-work', scope)
+    await expect(response.json()).resolves.toEqual({items: []})
+    expect(timeout).toHaveBeenCalledWith(70_000)
+  } finally {
+    timeout.mockRestore()
+  }
+})
+
 it('posts the retained FileX path and digest to the file approval route', async () => {
   const scope = {userId: 'user', workspaceId: 'workspace', organizationId: 'org'}
   const draft = {round: 1, peer_name: 'Fixture peer', path: 'published/agenda.docx', sha256: 'a'.repeat(64)}

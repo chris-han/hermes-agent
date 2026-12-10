@@ -335,8 +335,8 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       : path.startsWith('/auth/weixin/login/status?') ? 25_000
       : workbenchSession ? 60_000
       : path === '/auth/context' ? 35_000
-      // The retained conversation is forwarded through a bounded Workspace read.
-      : /^\/api\/conversations\/[A-Za-z0-9_-]+$/.test(path) ? 70_000
+      // Allow the bounded Workspace read to finish before the client aborts.
+      : path === '/api/scheduled-work' || /^\/api\/conversations\/[A-Za-z0-9_-]+$/.test(path) ? 70_000
       : 15_000
 
     const timeout = AbortSignal.timeout(timeoutMs)
