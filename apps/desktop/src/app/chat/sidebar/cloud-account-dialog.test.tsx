@@ -12,14 +12,18 @@ vi.mock('@/i18n', () => ({ useI18n: () => ({ locale: 'en', t: { common: { close:
 it('uses the PC provider on Desktop and displays the native QR before Cloud confirmation', async () => {
   const image = 'data:image/png;base64,iVBORw0KGgo='
   const start = vi.fn(async () => ({ state: 'pc-state', scanData: '', status: 'wait' }))
-  const status = vi.fn()
+
+  const status = vi
+    .fn()
     .mockResolvedValueOnce({ status: 'wait', qrImage: image })
     .mockResolvedValueOnce({ status: 'confirmed' })
+
   const api = {
     identity: async () => ({ authenticated: false, protected_weixin_pc_qr: true }),
     startWeixin: start,
-    weixinStatus: status,
+    weixinStatus: status
   } as unknown as DesktopWorkspaceApi
+
   const onClose = vi.fn()
   render(<CloudAccountDialog api={api} onClose={onClose} />)
 
@@ -36,7 +40,7 @@ it('asks the owner to sign in again when Identity rejects the current link sessi
   const client = createSemantierWorkspaceClient('https://cloud.semantier.cn', transport)
 
   const api = {
-    startWeixin: (_origin, provider, purpose) => client.startWeixin(provider, purpose),
+    startWeixin: (_origin, provider, purpose) => client.startWeixin(provider, purpose)
   } satisfies Pick<DesktopWorkspaceApi, 'startWeixin'>
 
   const onClose = vi.fn()
@@ -53,7 +57,8 @@ it('asks the owner to sign in again when Identity rejects the current link sessi
 it('keeps the same PC QR challenge through a transient status failure', async () => {
   const image = 'data:image/png;base64,iVBORw0KGgo='
 
-  const transport = vi.fn()
+  const transport = vi
+    .fn()
     .mockResolvedValueOnce(Response.json({ state: 'pc-state', status: 'wait' }))
     .mockResolvedValueOnce(Response.json({ status: 'wait', qr_image: image }))
     .mockResolvedValueOnce(new Response(null, { status: 503 }))
@@ -63,7 +68,7 @@ it('keeps the same PC QR challenge through a transient status failure', async ()
 
   const api = {
     startWeixin: (_origin, provider, purpose) => client.startWeixin(provider, purpose),
-    weixinStatus: (_origin, state) => client.weixinStatus(state),
+    weixinStatus: (_origin, state) => client.weixinStatus(state)
   } satisfies Pick<DesktopWorkspaceApi, 'startWeixin' | 'weixinStatus'>
 
   const onClose = vi.fn()
@@ -79,7 +84,7 @@ it('keeps the same PC QR challenge through a transient status failure', async ()
     '/auth/weixin/login/start',
     '/auth/weixin/login/status',
     '/auth/weixin/login/status',
-    '/auth/weixin/login/status',
+    '/auth/weixin/login/status'
   ])
   expect(urls.slice(1).map(url => url.searchParams.get('state'))).toEqual(['pc-state', 'pc-state', 'pc-state'])
 })

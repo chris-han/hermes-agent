@@ -26,14 +26,7 @@ function TextTab({ active = false, children, className, type = 'button', ...prop
         React.isValidElement(child) && child.type === TextTabMeta ? (
           child
         ) : (
-          <span
-            className={cn(
-              'underline-offset-4 decoration-current/25',
-              active && 'underline'
-            )}
-          >
-            {child}
-          </span>
+          <span className={cn('underline-offset-4 decoration-current/25', active && 'underline')}>{child}</span>
         )
       )}
     </button>

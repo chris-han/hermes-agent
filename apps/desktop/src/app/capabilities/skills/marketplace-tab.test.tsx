@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { readMarketplaceSource, saveMarketplaceSource } from './marketplace-source'
 import { MarketplaceTab } from './marketplace-tab'
+
 const { search, sources, preview, agentMarket, installAgent, selectProfile } = vi.hoisted(() => ({
   search: vi.fn(),
   sources: vi.fn(),
@@ -12,6 +13,7 @@ const { search, sources, preview, agentMarket, installAgent, selectProfile } = v
   installAgent: vi.fn(),
   selectProfile: vi.fn()
 }))
+
 vi.mock('@/api/profiles', () => ({ getAgentProfileMarket: agentMarket, installAgentProfile: installAgent }))
 vi.mock('@/store/profile', async original => ({ ...(await original<object>()), selectProfile }))
 vi.mock('@/hermes', async original => ({
