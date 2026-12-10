@@ -36,6 +36,12 @@ const LOCALES = {
     "reportHistory": "Saved report history",
     "historicalReport": "Historical immutable report reopened.",
     "reviewHistory": "Saved review history",
+    "resetScenario": "Reset to saved scenario",
+    "addScenarioToChat": "Add scenario reference to Chat",
+    "scenarioInChat": "Scenario reference added to the Chat draft.",
+    "scenarioChatUnavailable": "Open Chat for this review session to add its scenario reference.",
+    "scenarioReopened": "Exact what-if scenario reopened.",
+    "savedScenarios": "Saved what-if scenarios",
     "ruleProof": "Rule, version and full proof",
     "jointRequirements": "All mandatory qualifications must be established jointly; one alone cannot qualify the conclusion.",
     "knowledge": "Knowledge",
@@ -162,6 +168,12 @@ const LOCALES = {
     "reportHistory": "已保存的报告历史",
     "historicalReport": "已重新打开历史不可变报告。",
     "reviewHistory": "已保存的审阅历史",
+    "resetScenario": "重置到已保存情景",
+    "addScenarioToChat": "将情景引用加入聊天",
+    "scenarioInChat": "已将情景引用加入聊天草稿。",
+    "scenarioChatUnavailable": "请打开此审阅会话的聊天，再添加情景引用。",
+    "scenarioReopened": "已重新打开精确的权重情景。",
+    "savedScenarios": "已保存的推演情景",
     "ruleProof": "规则、版本及完整证明",
     "jointRequirements": "所有必备条件必须同时成立，单个条件不足以得出结论。",
     "knowledge": "知识",
@@ -433,6 +445,23 @@ function TenderPage({ request, view: initialView = 'review' }) {
   }, label)
   const allItems = context?.source_items || []
   const items = allItems.filter(i => !search || i.exact_quote.includes(search)).slice(0, 60)
+  const savedScenario = (data?.previews || []).find(saved =>
+    saved.weighted_scenario && sameSubject(saved.subject, item?.subject))
+  const reopenScenario = saved => perform(async live => {
+    const reopened = await api('/reopen', { method: 'POST', body: pin('tender_dev_preview', saved, 'preview') })
+    if (!live()) return
+    setItem(allItems.find(source => sameSubject(source.subject, reopened.subject)) || null)
+    setModelRef(reopened.model_binding.model_pin.artifact_ref)
+    setFacts(json(reopened.observed_facts.facts))
+    setBasis(reopened.observation_note)
+    setKind(reopened.observation_kind)
+    setScenarioRule(reopened.weighted_scenario.selection.rule_id)
+    setSecondWeight(reopened.weighted_scenario.selection.second_fact_ref)
+    setEvaluation({ preview: reopened, native_execution: null })
+    setReport(null)
+    setRecord(null)
+    setStatus(['scenarioReopened'])
+  })
   const preview = evaluation?.preview
   const weightedRules = (model?.rules || []).filter(rule => rule.source_modality === 'obligation'
     && rule.disposition_effects?.length === 1 && rule.disposition_effects[0].operator === 'GE'
@@ -644,6 +673,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
                   } catch { setStatus('Correct the development facts before editing the weights.') }
                 },
               }))))),
+          savedScenario && action(t('resetScenario'), () => reopenScenario(savedScenario)),
           field(t('observationBasis'), h(Textarea, { 'aria-label': t('nativeObservationBasis'), value: basis, disabled: busy, onChange: e => setBasis(e.target.value) })),
           action(t('evaluateSelectedDevModel'), () => perform(async live => {
             const value = await api('/evaluate', { method: 'POST', body: {
@@ -662,6 +692,11 @@ function TenderPage({ request, view: initialView = 'review' }) {
       preview && h('section', { style: stack, 'data-testid': 'native-tender-result' },
         h('h2', { style: { margin: 0, fontSize: 16 } }, t('ruleOutcomesAndEvidence')),
         preview.weighted_scenario && h(WeightedRegion, { preview }),
+        preview.weighted_scenario && action(t('addScenarioToChat'), () => perform(async live => {
+          const reference = pin('tender_dev_preview', preview, 'preview')
+          const inserted = await host.composer.insertText(session, json(reference), { mode: 'block' })
+          if (live()) setStatus([inserted ? 'scenarioInChat' : 'scenarioChatUnavailable'])
+        }), !session),
         h('div', null, preview.observation_kind === 'COUNTERFACTUAL' ? t('counterfactualNotice') : t('observedNotice')),
         evaluation.native_execution && h('div', { 'data-testid': 'native-tender-execution', style: mono },
           t('localExecution') + evaluation.native_execution.host_platform + ' · ' + evaluation.native_execution.implementation + ' · ' + preview.evaluation.evaluation_hash),
@@ -728,23 +763,10 @@ function TenderPage({ request, view: initialView = 'review' }) {
             const value = await api('/reopen', { method: 'POST', body: pin('tender_review_report', r, 'report') })
             if (live()) { setReport(value); setStatus(['historicalReport']) }
           }))))),
-      h('details', null, h('summary', null, 'Saved what-if scenarios'),
+      h('details', null, h('summary', null, t('savedScenarios')),
         ...(data.previews || []).filter(saved => saved.weighted_scenario).map(saved =>
-          h('div', { key: saved.preview_ref }, action(saved.recorded_at + ' · ' + saved.preview_ref.slice(-12), () => perform(async live => {
-            const reopened = await api('/reopen', { method: 'POST', body: pin('tender_dev_preview', saved, 'preview') })
-            if (!live()) return
-            setItem(allItems.find(source => sameSubject(source.subject, reopened.subject)) || null)
-            setModelRef(reopened.model_binding.model_pin.artifact_ref)
-            setFacts(json(reopened.observed_facts.facts))
-            setBasis(reopened.observation_note)
-            setKind(reopened.observation_kind)
-            setScenarioRule(reopened.weighted_scenario.selection.rule_id)
-            setSecondWeight(reopened.weighted_scenario.selection.second_fact_ref)
-            setEvaluation({ preview: reopened, native_execution: null })
-            setReport(null)
-            setRecord(null)
-            setStatus('Exact what-if scenario reopened.')
-          }))))),
+          h('div', { key: saved.preview_ref }, action(saved.recorded_at + ' · ' + saved.preview_ref.slice(-12),
+            () => reopenScenario(saved))))),
       h('details', null, h('summary', null, t('reviewHistory')),
         ...(context.records || []).filter(r => r.dev_preview_pin).map(r => h('div', { key: r.record_ref, style: { marginBlock: 8 } },
           action(r.recorded_at + ' · ' + r.record_ref.slice(-12), () => perform(async live => {
