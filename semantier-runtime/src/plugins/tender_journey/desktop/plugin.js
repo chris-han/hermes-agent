@@ -98,6 +98,12 @@ const LOCALES = {
     "publishedTenderLawKnowledgePack": "Published Tender Law Knowledge Pack",
     includedLawPack: version => `Included · Article 33 · v${version}`,
     "includedLawPackUnavailable": "The signed workspace could not resolve the included release.",
+    "decisionIntentEvidence": "Decision intent evidence",
+    "findIntentEvidence": "Find intent evidence",
+    "selectIntentPassage": "Select intent passage",
+    "noDesignReference": "Add and prepare a design reference in Workspace Materials.",
+    "noIntentPassages": "No matching passages.",
+    "intentAwaitingConfirmation": "Objectives and preferences await confirmation.",
     "downloadOneExactAdmittedReleaseFrom": "Download one exact admitted release from the authenticated Runtime. Its package and release pins are verified before native execution.",
     "admittedLawRelease": "Admitted law release",
     "downloadPublishedPack": "Download published pack",
@@ -233,6 +239,12 @@ const LOCALES = {
     "publishedTenderLawKnowledgePack": "已发布的招标法律知识包",
     includedLawPack: version => `已包含 · 第三十三条 · v${version}`,
     "includedLawPackUnavailable": "当前登录工作区无法解析此随附版本。",
+    "decisionIntentEvidence": "决策意图证据",
+    "findIntentEvidence": "查找意图证据",
+    "selectIntentPassage": "选择意图原文",
+    "noDesignReference": "请在工作区的材料栏添加并准备设计参考文件。",
+    "noIntentPassages": "没有匹配的原文。",
+    "intentAwaitingConfirmation": "目标和偏好尚待确认。",
     "downloadOneExactAdmittedReleaseFrom": "从已验证身份的 Runtime 下载指定的准入版本。原生执行前会验证知识包及其发布版本。",
     "admittedLawRelease": "已准入的法律版本",
     "downloadPublishedPack": "下载已发布的知识包",
@@ -297,6 +309,43 @@ const weightValue = (facts, ref) => {
   } catch {
     return ''
   }
+}
+
+function DecisionIntentEvidence({ materials }) {
+  const t = usePluginI18n('tender_journey')
+  const [selected, setSelected] = useState('')
+  const [query, setQuery] = useState('')
+  const passages = (materials ?? [])
+    .filter(material => material.access_state === 'AVAILABLE')
+    .flatMap(material => material.provisions
+      .filter(citation => citation.preparation_purpose === 'DESIGN_SOURCE')
+      .map(citation => ({
+        citation,
+        name: material.original_name,
+        id: citation.preparation_pin.artifact_hash + ':' + citation.subject.evidence_ref,
+      })))
+  const passage = passages.find(({ id }) => id === selected)?.citation
+  const term = query.trim().toLocaleLowerCase()
+  const matching = passages.filter(({ name, citation }) =>
+    `${name} ${citation.exact_quote}`.toLocaleLowerCase().includes(term))
+  return h('details', { 'data-testid': 'native-tender-intent-evidence' },
+    h('summary', null, t('decisionIntentEvidence')),
+    passages.length === 0 ? h('p', null, t('noDesignReference')) : h('div', { style: stack },
+      h(Input, { 'aria-label': t('findIntentEvidence'), value: query,
+        onChange: event => { setQuery(event.target.value); setSelected('') } }),
+      matching.length === 0 ? h('p', { role: 'status' }, t('noIntentPassages')) :
+        select(t('selectIntentPassage'), selected, matching.map(({ id, name, citation }) => {
+          const start = Math.max(0, citation.exact_quote.toLocaleLowerCase().indexOf(term) - 24)
+          return [id, `${name} · ${start ? '…' : ''}${citation.exact_quote.slice(start, start + 100)}`]
+        }), setSelected, false),
+      passage && h('div', { style: stack },
+        h('blockquote', { style: quoteStyle }, passage.exact_quote),
+        h('p', null, t('intentAwaitingConfirmation')),
+        h('details', null, h('summary', null, t('documentOccurrenceAndExactAnchor')),
+          h('pre', { style: { ...mono, whiteSpace: 'pre-wrap' } }, json({
+            source: passage.source_identity.originalName, preparation: passage.preparation_pin,
+            subject: passage.subject, location: passage.resolved_location,
+          })))) ))
 }
 
 function WeightedRegion({ preview }) {
@@ -614,6 +663,10 @@ function TenderPage({ request, view: initialView = 'review' }) {
           await api('/disconnect', { method: 'POST' }); if (live()) clearReview()
         }))),
       view === 'overview' && overview,
+      view === 'review' && context && h(DecisionIntentEvidence, {
+        key: JSON.stringify([context.session_ref, context.material_context_revision]),
+        materials: context.reference_materials,
+      }),
       !managed && field(t('openOriginalDocxWithNativeFile'), h('input', { type: 'file', accept: '.docx',
         'aria-label': t('openOriginalDocx'), disabled: busy,
         onChange: event => {
