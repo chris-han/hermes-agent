@@ -154,6 +154,11 @@ const LOCALES = {
     "applyComparisonPriority": "Use this priority",
     "comparePriorityQuestion": "Which objective should take priority for this comparison?",
     "compareConditionalPriority": "The preferred alternative depends on the objective that takes priority.",
+    "objectiveTradeoffs": "Objective tradeoffs",
+    "comparisonDecisionValues": "Decision values",
+    "comparisonBasisPoints": "bp",
+    "comparisonStatus": "Comparison status",
+    "comparisonEmptyFrontier": "No nondominated alternative is established in this comparison.",
     "compareIncomplete": "Incomplete comparison. Recommendation withheld.",
     "compareNondominated": "Nondominated",
     "compareDominated": "Dominated",
@@ -353,6 +358,11 @@ const LOCALES = {
     "applyComparisonPriority": "采用此优先目标",
     "comparePriorityQuestion": "此次比较应优先考虑哪个目标？",
     "compareConditionalPriority": "优先目标不同，适合的方案也不同。",
+    "objectiveTradeoffs": "目标权衡",
+    "comparisonDecisionValues": "决策值",
+    "comparisonBasisPoints": "基点",
+    "comparisonStatus": "比较状态",
+    "comparisonEmptyFrontier": "本次比较尚未确定非支配方案。",
     "compareIncomplete": "比较不完整，暂不提供推荐。",
     "compareNondominated": "非支配",
     "compareDominated": "被支配",
@@ -704,14 +714,29 @@ function ScenarioComparison({ scenarios, request }) {
               objective.confirmed_intent.interpretation + ' · ' + objective.assessment_basis + ' · '
                 + objective.confirmed_intent.citation.source_identity.originalName,
               h('code', { style: { ...mono, display: 'block' } }, objective.evidence_ref))))),
-          h('ul', null, result.alternatives.map(row => {
-            const scenario = alternatives.find(entry => entry.preview_hash === row.scenario.artifact_hash)
-            return h('li', { key: row.scenario.artifact_hash },
-              (scenario ? labelOf(scenario) : row.scenario.artifact_hash) + ' · ' + t(labels[row.status]) + ' · '
-                + result.objectives.map(objective => row.values[objective.evidence_ref] == null
-                  ? t('compareMissing') : `${row.values[objective.evidence_ref]} ${objective.unit}`).join(' / '),
-              result.recommended.some(pin => pin.artifact_hash === row.scenario.artifact_hash) && ' · ' + t('compareRecommended'))
-          })),
+          !result.alternatives.some(row => row.status === 'NONDOMINATED') && h('p', null, t('comparisonEmptyFrontier')),
+          h('div', { role: 'region', 'aria-label': t('objectiveTradeoffs'), tabIndex: 0, style: { maxWidth: '100%', overflowX: 'auto' } },
+            h('table', { style: { width: '100%', textAlign: 'left' } },
+              h('caption', { style: { textAlign: 'left', fontWeight: 600 } }, t('objectiveTradeoffs')),
+              h('thead', null, h('tr', null,
+                h('th', { scope: 'col' }, t('comparisonDecisionValues')),
+                ...result.objectives.map(objective => h('th', { scope: 'col', key: objective.evidence_ref },
+                  objective.confirmed_intent.interpretation,
+                  h('div', { style: { fontWeight: 'normal' } },
+                    t(objective.direction === 'MINIMIZE' ? 'compareMin' : 'compareMax') + ' · ' + objective.unit))),
+                h('th', { scope: 'col' }, t('comparisonStatus')))),
+              h('tbody', null, result.alternatives.map(row => {
+                return h('tr', { key: row.scenario.artifact_hash },
+                  h('th', { scope: 'row', style: { fontWeight: 'normal', ...quoteStyle } },
+                    ...Object.entries(row.allocation_basis_points).map(([axis, value]) =>
+                      h('div', { key: axis }, axis + ' · ' + value + ' ' + t('comparisonBasisPoints'))),
+                    h('code', null, row.scenario.artifact_hash.slice(-10))),
+                  ...result.objectives.map(objective => h('td', { key: objective.evidence_ref },
+                    row.values[objective.evidence_ref] ?? t('compareMissing'))),
+                  h('td', null, t(labels[row.status]),
+                    result.recommended.some(pin => pin.artifact_hash === row.scenario.artifact_hash)
+                      && h('div', null, t('compareRecommended'))))
+              })))),
           h('code', { style: mono }, result.comparison_hash)),
     saved && h('p', { role: 'status' },
       t('savedChoice') + ' · ' + saved.choice.selected.artifact_hash.slice(-10) + ' · ' + saved.choice.rationale,
