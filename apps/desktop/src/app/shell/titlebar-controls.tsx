@@ -373,7 +373,9 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
         <div
           className="flex h-full shrink-0 items-center justify-between"
           data-titlebar-left-slot=""
-          style={{ width: defaultRailWidth - ASIMOV_DEFAULT_RAIL_GEOMETRY.captionToContentOffset - ASIMOV_DEFAULT_RAIL_GEOMETRY.cardGap / 2 }}
+          style={{
+            width: `calc(var(--workspace-left-seam, calc(var(--titlebar-controls-left) + ${defaultRailWidth - ASIMOV_DEFAULT_RAIL_GEOMETRY.captionToContentOffset - ASIMOV_DEFAULT_RAIL_GEOMETRY.cardGap / 2}px)) - var(--titlebar-controls-left))`
+          }}
         >
           <OrganizationBrand compact markClassName="size-6" wordmarkClassName="truncate text-xs [@media(max-width:850px)]:[[data-semantier-compact-header]_&]:sr-only" />
           <TitlebarToolButton navigate={navigate} tool={sidebarTool} />
@@ -391,7 +393,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           data-titlebar-lane-divider=""
           hidden={!leftEdge.open || narrowViewport}
           style={{
-            left: `calc(var(--workspace-left, calc(var(--titlebar-controls-left) + ${defaultRailWidth - ASIMOV_DEFAULT_RAIL_GEOMETRY.captionToContentOffset + ASIMOV_DEFAULT_RAIL_GEOMETRY.cardGap / 2}px)) - ${ASIMOV_DEFAULT_RAIL_GEOMETRY.cardGap / 2 + 0.5}px)`
+            left: 'calc(var(--workspace-left-seam, -100px) - 0.5px)'
           }}
         />
         {/* The flex allocation is drag chrome; only actual controls opt out. */}

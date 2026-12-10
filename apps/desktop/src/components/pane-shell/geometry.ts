@@ -198,6 +198,7 @@ export function publishWorkspaceGeometry(): () => void {
   let el: HTMLElement | null = null
   let lastLeft = NaN
   let lastRight = NaN
+  let lastLeftSeam: number | null = null
 
   const ro = new ResizeObserver(() => measure())
 
@@ -219,6 +220,29 @@ export function publishWorkspaceGeometry(): () => void {
 
       if (el) {
         ro.observe(el)
+      }
+    }
+
+    const stage = el?.closest<HTMLElement>('[data-tree-group]')
+    const leftTrack = stage?.parentElement?.previousElementSibling
+    const leftCard = leftTrack?.matches('[data-asimov-side-track]')
+      ? leftTrack.querySelector<HTMLElement>('[data-tree-group]')
+      : null
+    const stageEdge = stage?.getBoundingClientRect()
+    const leftEdge = leftCard?.getBoundingClientRect()
+    const seam =
+      stageEdge && leftEdge && leftEdge.width > 0 && leftEdge.height > 0 &&
+      stageEdge.left > leftEdge.right && stageEdge.top < leftEdge.bottom && leftEdge.top < stageEdge.bottom
+        ? (leftEdge.right + stageEdge.left) / 2
+        : null
+
+    if (seam !== lastLeftSeam) {
+      lastLeftSeam = seam
+
+      if (seam === null) {
+        root.style.removeProperty('--workspace-left-seam')
+      } else {
+        root.style.setProperty('--workspace-left-seam', `${seam}px`)
       }
     }
 
@@ -259,6 +283,7 @@ export function publishWorkspaceGeometry(): () => void {
     ro.disconnect()
     root.style.removeProperty('--workspace-left')
     root.style.removeProperty('--workspace-right')
+    root.style.removeProperty('--workspace-left-seam')
   }
 }
 
