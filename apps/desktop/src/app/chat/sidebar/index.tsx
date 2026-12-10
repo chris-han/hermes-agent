@@ -1544,6 +1544,7 @@ export function ChatSidebar({
                     <button
                       aria-label={s.nav['new-session']}
                       className="semantier-session-create"
+                      data-shape="square-create"
                       onClick={() => {
                         navigateSidebarItem(newSessionItem)
                       }}

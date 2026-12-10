@@ -1208,7 +1208,7 @@ body:has([data-compact-sessions-header], [data-narrow-sessions-header]) [data-ti
 [data-asimov-sessions-rail='true'] .semantier-session-search-row [data-slot='search-field'] {
   padding-inline: 8px;
   border: 1px solid var(--ui-stroke-secondary);
-  border-radius: 4px;
+  border-radius: var(--dt-radius-control, 4px);
   opacity: 1;
 }
 
@@ -1224,7 +1224,7 @@ body:has([data-compact-sessions-header], [data-narrow-sessions-header]) [data-ti
   align-items: center;
   justify-content: center;
   border: 1px solid transparent;
-  border-radius: 3px;
+  border-radius: var(--dt-radius-create, 6px);
   background: var(--theme-primary);
   color: var(--dt-primary-foreground, #111);
 }
@@ -4084,8 +4084,10 @@ html[data-hud-window] [data-slot='popover-content'] {
   --asimov-select-height: 24px;
   --dt-radius-control: 4px;
   --dt-radius-inset: 2px;
+  --dt-radius-popup: 4px;
+  --dt-radius-create: 6px;
   --dt-radius-content: 4px;
-  --dt-radius-panel: 8px;
+  --dt-radius-panel: 4px;
 }
 
 :root.dark[data-hermes-design='asimov'] {
@@ -4119,6 +4121,9 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 /* Role-based radii replace the scalar only for the native Asimov theme.
    Standard controls use the canonical 4px radius; binary/circular geometry stays distinct. */
+:root[data-hermes-design='asimov'] [data-shape='square-create'] {
+  border-radius: var(--dt-radius-create);
+}
 :root[data-hermes-design='asimov'] [data-slot='segmented-control'] {
   border-radius: var(--dt-radius-control);
 }
@@ -4130,7 +4135,7 @@ html[data-hud-window] [data-slot='popover-content'] {
 }
 :root[data-hermes-design='asimov']
   :is(
-    [data-slot='button']:not([data-size='grip']),
+    [data-slot='button']:not([data-size='grip'], [data-shape='square-create']),
     .desktop-input-chrome,
     [data-slot='tabs-trigger'],
     [data-slot='toggle'],
@@ -4153,6 +4158,10 @@ html[data-hud-window] [data-slot='popover-content'] {
   box-shadow: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
+}
+
+:root[data-hermes-design='asimov'] [data-slot='popover-content']:not([data-overlay-surface]) {
+  border-radius: var(--dt-radius-popup);
 }
 
 :root[data-hermes-design='asimov'] :is(.shadow-xs, .shadow-sm, .shadow-md, .shadow-lg, .shadow-nous, .shadow-composer) {
@@ -4390,7 +4399,7 @@ html[data-hud-window] [data-slot='popover-content'] {
   [data-slot='popover-content'][data-menu-popup]
 ) {
   border: 1px solid var(--ui-stroke-secondary);
-  border-radius: var(--dt-radius-panel);
+  border-radius: var(--dt-radius-popup);
   background: var(--theme-card-seed);
   background-clip: padding-box;
   box-shadow: none;
@@ -4532,7 +4541,7 @@ html[data-hud-window] [data-slot='popover-content'] {
 :root[data-hermes-design='asimov'] .asimov-native-icon-menu-popup[data-slot] {
   min-inline-size: 184px;
   padding: 8px 10px;
-  border-radius: var(--dt-radius-panel);
+  border-radius: var(--dt-radius-popup);
 }
 
 :root[data-hermes-design='asimov'] .asimov-native-icon-menu-popup[data-side='bottom'] {
@@ -4579,7 +4588,7 @@ html[data-hud-window] [data-slot='popover-content'] {
   [data-slot='dropdown-menu-content'],
   [data-slot='popover-content'][data-menu-popup]
 ):has([data-menu-search-row]) {
-  border-radius: var(--dt-radius-content);
+  border-radius: var(--dt-radius-popup);
 }
 
 :root[data-hermes-design='asimov'] [data-menu-search-row] {
