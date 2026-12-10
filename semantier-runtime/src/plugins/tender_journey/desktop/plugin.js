@@ -112,6 +112,25 @@ const LOCALES = {
     "loadingAdmittedPacks": "Reading admitted Law Packs.",
     "suggestedIntentRole": "Suggested",
     "decisionDesign": "Decision Design",
+    "weightedResult": "Governed what-if result",
+    "weightedUnavailable": "Numeric feasible region unavailable",
+    "weightedInside": "Inside the numeric feasible region",
+    "weightedOutside": "Outside the numeric feasible region",
+    "weightedPrice": "Price",
+    "weightedSecond": "Second weight",
+    "weightedResidual": "Residual",
+    "weightedUnknown": "Unknown",
+    "weightedChart": "Feasible region: horizontal price weight, vertical second weight",
+    "weightedApplicability": "Rule applicability",
+    "weightedApplies": "Applies",
+    "weightedDoesNotApply": "Does not apply",
+    "weightedNA": "Not applicable",
+    "weightedEvidenceUnknown": "Unresolved facts or evidence",
+    "weightedModelUnknown": "Undetermined by the current rule model",
+    "weightedConflict": "Conflicting applicability evidence",
+    "weightedAssurance": "Formal assurance scope",
+    "weightedTheorem": "Lean 4.20 kernel-checked the three-weight model for an applicable supplied floor. The theorem covers nonnegative integer basis-point weights summing to 100% and meeting that floor.",
+    "weightedConformance": "Nine boundary cases provide implementation conformance evidence. Assess applicability, evidentiary sufficiency, procedural validity, legal interpretation and authority to act separately.",
     "decisionIntentEvidence": "Decision intent evidence",
     "findIntentEvidence": "Find intent evidence",
     "selectIntentPassage": "Select intent passage",
@@ -317,6 +336,25 @@ const LOCALES = {
     "loadingAdmittedPacks": "正在读取已准入的法律知识包。",
     "suggestedIntentRole": "建议",
     "decisionDesign": "决策推演",
+    "weightedResult": "权重情景结果",
+    "weightedUnavailable": "未确定数值可行域",
+    "weightedInside": "在数值可行域内",
+    "weightedOutside": "超出数值可行域",
+    "weightedPrice": "价格权重",
+    "weightedSecond": "第二权重",
+    "weightedResidual": "剩余权重",
+    "weightedUnknown": "未知",
+    "weightedChart": "横轴为价格权重，纵轴为第二权重",
+    "weightedApplicability": "规则适用性",
+    "weightedApplies": "适用",
+    "weightedDoesNotApply": "不适用",
+    "weightedNA": "不适用",
+    "weightedEvidenceUnknown": "待事实或证据确认",
+    "weightedModelUnknown": "现有规则模型无法确定",
+    "weightedConflict": "适用依据冲突",
+    "weightedAssurance": "形式化验证范围",
+    "weightedTheorem": "Lean 4.20 内核已验证三项权重模型。给定适用的下限，权重为非负整数基点，总和为 100%，且价格权重满足下限。",
+    "weightedConformance": "九个边界用例提供实现一致性证据。适用性、证据充分性、程序有效性、法律解释和实施权限分别判断。",
     "decisionIntentEvidence": "决策意图证据",
     "findIntentEvidence": "查找意图证据",
     "selectIntentPassage": "选择意图原文",
@@ -764,31 +802,36 @@ function ScenarioComparison({ scenarios, request, addScenarioToChat }) {
 }
 
 function WeightedRegion({ preview }) {
+  const t = usePluginI18n('tender_journey')
   const scenario = preview.weighted_scenario
   const facts = preview.observed_facts.facts
   const price = facts[scenario.selection.price_fact_ref]
   const second = facts[scenario.selection.second_fact_ref]
-  const percent = bp => `${bp / 100}%`
+  const percent = bp => Number.isFinite(bp) ? `${bp / 100}%` : t('weightedUnknown')
+  const applicability = {
+    TRUE: 'weightedApplies', FALSE: 'weightedDoesNotApply', NOT_APPLICABLE: 'weightedNA',
+    UNKNOWN: 'weightedEvidenceUnknown', STRUCTURAL_UNKNOWN: 'weightedModelUnknown', CONFLICT: 'weightedConflict'
+  }[scenario.applicability]
   const polygon = scenario.vertices?.map(([x, y]) => `${percent(x)} ${percent(10000 - y)}`).join(', ')
-  const pointInChart = price >= 0 && price <= 10000 && second >= 0 && second <= 10000
-  return h('section', { style: stack, 'aria-label': 'Governed what-if result' },
-    h('h3', null, 'Governed what-if'),
-    h('p', { role: 'status' }, scenario.accepted === null
-      ? `Feasible region unavailable · ${scenario.applicability}`
-      : scenario.accepted ? 'Inside the numeric feasible region' : 'Outside the numeric feasible region'),
-    h('p', null, `Price ${percent(price)} · Second weight ${percent(second)} · Residual ${percent(scenario.residual_bp)}`),
+  const pointInChart = Number.isFinite(price) && Number.isFinite(second) && price >= 0 && price <= 10000 && second >= 0 && second <= 10000
+  return h('section', { style: stack, 'aria-label': t('weightedResult') },
+    h('h3', null, t('weightedResult')),
+    h('p', { role: 'status' }, t(scenario.accepted === null ? 'weightedUnavailable'
+      : scenario.accepted ? 'weightedInside' : 'weightedOutside')),
+    h('p', null, t('weightedApplicability') + ' · ' + t(applicability ?? 'weightedUnknown')),
+    h('p', null, `${t('weightedPrice')} ${percent(price)} · ${t('weightedSecond')} ${percent(second)} · ${t('weightedResidual')} ${percent(scenario.residual_bp)}`),
     polygon && h('div', {
-      role: 'img', 'aria-label': 'Numeric feasible region with price on the horizontal axis and second weight on the vertical axis',
+      role: 'img', 'aria-label': t('weightedChart'),
       style: { position: 'relative', height: 150, maxWidth: 360, borderInlineStart: '1px solid currentColor', borderBlockEnd: '1px solid currentColor' },
     },
     h('div', { style: { position: 'absolute', inset: 0, background: 'currentColor', opacity: 0.18, clipPath: `polygon(${polygon})` } }),
     pointInChart && h('span', { style: { position: 'absolute', left: percent(price), bottom: percent(second), borderRadius: '50%', background: 'currentColor', width: 8, height: 8, transform: 'translate(-50%, 50%)' } })),
-    h('small', null, `Scope: exact numeric allocation · ${scenario.reason_code}`),
+    h('small', null, scenario.reason_code),
     h('details', null,
-      h('summary', null, 'Formal assurance scope'),
-      h('p', null, 'Lean 4.20 kernel-checked the three-weight model for an applicable supplied floor. The theorem covers nonnegative integer basis-point weights summing to 100% and meeting that floor.'),
+      h('summary', null, t('weightedAssurance')),
+      h('p', null, t('weightedTheorem')),
       h('code', null, 'GovernedWhatIf.liftAllocation_exact'),
-      h('p', null, 'Runtime boundary comparisons provide implementation evidence. Applicability, legal interpretation and deployment enforcement remain outside the theorem.')))
+      h('p', null, t('weightedConformance'))))
 }
 
 function MissingBasis({ projection }) {
