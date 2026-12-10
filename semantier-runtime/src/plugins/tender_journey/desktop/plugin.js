@@ -183,6 +183,9 @@ const LOCALES = {
     "comparisonDecisionValues": "Decision values",
     "comparisonBasisPoints": "bp",
     "comparisonStatus": "Comparison status",
+    "comparisonNoFeasible": "None of the compared alternatives meets this tested constraint. Change the allocation before comparing again.",
+    "comparisonInspectApplicability": "Inspect this scenario’s rule applicability and missing evidence.",
+    "comparisonAssessObjective": "Assess before comparing again",
     "comparisonStale": "The comparison inputs changed. Compare again to update the result.",
     "scenarioNeedsEvaluation": "The current inputs have no evaluation. Run an evaluation or reset to the saved scenario.",
     "comparisonEmptyFrontier": "No nondominated alternative is established in this comparison.",
@@ -414,6 +417,9 @@ const LOCALES = {
     "comparisonDecisionValues": "决策值",
     "comparisonBasisPoints": "基点",
     "comparisonStatus": "比较状态",
+    "comparisonNoFeasible": "本次比较的方案均未满足所检验的约束。请调整权重后重新比较。",
+    "comparisonInspectApplicability": "请核查此情景的规则适用性与缺失证据。",
+    "comparisonAssessObjective": "重新比较前请评估",
     "comparisonStale": "比较输入已更改。请重新比较以更新结果。",
     "scenarioNeedsEvaluation": "当前输入尚未评估。可重新评估，或恢复已保存的情景。",
     "comparisonEmptyFrontier": "本次比较尚未确定非支配方案。",
@@ -768,6 +774,7 @@ function ScenarioComparison({ scenarios, request, addScenarioToChat }) {
                     onClick: () => selectPriority(option.objective_evidence_ref, result.priority_options.preference_evidence_refs[0]) },
                   t('applyComparisonPriority')))))),
           result.status === 'INCOMPLETE' && h('p', null, t('compareIncomplete')),
+          result.status === 'NO_FEASIBLE_ALTERNATIVE' && h('p', null, t('comparisonNoFeasible')),
           h('details', null, h('summary', null, t('comparisonEvidence')),
             h('ul', null, result.objectives.map(objective => h('li', { key: objective.evidence_ref },
               objective.confirmed_intent.interpretation + ' · ' + objective.assessment_basis + ' · '
@@ -788,6 +795,9 @@ function ScenarioComparison({ scenarios, request, addScenarioToChat }) {
                 const hash = row.scenario.artifact_hash
                 const selectable = command && ['NONDOMINATED', 'DOMINATED'].includes(row.status)
                 const wasSaved = saved?.choice.selected.artifact_hash === hash
+                const missingObjectives = row.status === 'MISSING_OBJECTIVE_VALUES'
+                  ? result.objectives.filter(objective => row.values[objective.evidence_ref] == null)
+                  : []
                 return h('tr', { key: hash },
                   h('th', { scope: 'row', style: { fontWeight: 'normal', ...quoteStyle } },
                     ...Object.entries(row.allocation_basis_points).map(([axis, value]) =>
@@ -802,6 +812,9 @@ function ScenarioComparison({ scenarios, request, addScenarioToChat }) {
                   ...result.objectives.map(objective => h('td', { key: objective.evidence_ref },
                     row.values[objective.evidence_ref] ?? t('compareMissing'))),
                   h('td', null, t(labels[row.status]),
+                    row.status === 'UNRESOLVED_FEASIBILITY' && h('div', null, t('comparisonInspectApplicability')),
+                    missingObjectives.length > 0 && h('div', null, t('comparisonAssessObjective') + ' · '
+                      + missingObjectives.map(objective => objective.confirmed_intent.interpretation).join(', ')),
                     result.recommended.some(pin => pin.artifact_hash === row.scenario.artifact_hash)
                       && h('div', null, t('compareRecommended'))))
               })))),
