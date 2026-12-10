@@ -4497,7 +4497,7 @@ html[data-hud-window] [data-slot='popover-content'] {
   box-shadow: none;
 }
 
-:root[data-hermes-design='asimov'] [data-slot='statusbar'] :is([data-slot='statusbar-action'], [data-footer-action='true']):not(:disabled, [aria-disabled='true']):is(:hover, :active, [data-state='open']) {
+:root[data-hermes-design='asimov'] [data-slot='statusbar'] :is([data-slot='statusbar-action'], [data-footer-action='true']):not(:disabled, [aria-disabled='true']):is(:hover, :active, [data-state='open'], [aria-expanded='true']) {
   color: var(--ui-text-primary);
   background: transparent;
   box-shadow: none;
