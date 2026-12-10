@@ -183,6 +183,7 @@ const LOCALES = {
     "comparisonDecisionValues": "Decision values",
     "comparisonBasisPoints": "bp",
     "comparisonStatus": "Comparison status",
+    "comparisonBasisGroup": "Comparison basis",
     "comparisonNoFeasible": "None of the compared alternatives meets this tested constraint. Change the allocation before comparing again.",
     "comparisonInspectApplicability": "Inspect this scenario’s rule applicability and missing evidence.",
     "comparisonAssessObjective": "Assess before comparing again",
@@ -417,6 +418,7 @@ const LOCALES = {
     "comparisonDecisionValues": "决策值",
     "comparisonBasisPoints": "基点",
     "comparisonStatus": "比较状态",
+    "comparisonBasisGroup": "比较依据",
     "comparisonNoFeasible": "本次比较的方案均未满足所检验的约束。请调整权重后重新比较。",
     "comparisonInspectApplicability": "请核查此情景的规则适用性与缺失证据。",
     "comparisonAssessObjective": "重新比较前请评估",
@@ -595,16 +597,28 @@ function ScenarioComparison({ scenarios, request, addScenarioToChat }) {
   const [busy, setBusy] = useState(false)
   const current = useRef(0)
   useEffect(() => () => { current.current += 1 }, [])
-  const basis = scenarios.find(row => (row.decision_intent ?? []).filter(entry => entry.role === 'OBJECTIVE').length >= 2)
+  const [basisRef, setBasisRef] = useState('')
   const refOf = entry => entry.citation.subject.evidence_ref
+  const groups = new Map()
+  for (const row of scenarios) {
+    const selection = row.weighted_scenario?.selection
+    const rowObjectives = (row.decision_intent ?? []).filter(entry => entry.role === 'OBJECTIVE')
+    if (!selection || rowObjectives.length < 2) continue
+    const key = JSON.stringify([
+      row.subject?.evidence_ref, row.subject?.selector_hash, row.model_binding.binding_hash,
+      selection.rule_id, selection.price_fact_ref, selection.second_fact_ref,
+      rowObjectives.map(entry => JSON.stringify([refOf(entry), entry.interpretation])).sort(),
+    ])
+    const group = groups.get(key) ?? []
+    group.push(row)
+    groups.set(key, group)
+  }
+  const eligibleGroups = [...groups.values()].filter(group => group.length >= 2)
+  const group = eligibleGroups.find(rows => rows[0].preview_hash === basisRef) ?? eligibleGroups[0]
+  const basis = group?.[0]
   const objectives = (basis?.decision_intent ?? []).filter(entry => entry.role === 'OBJECTIVE').slice(0, 6)
   const preferences = (basis?.decision_intent ?? []).filter(entry => entry.role === 'PREFERENCE')
-  const alternatives = scenarios.filter(row => row.weighted_scenario
-    && sameSubject(row.subject, basis?.subject)
-    && row.model_binding.binding_hash === basis?.model_binding.binding_hash
-    && objectives.every(objective => row.decision_intent?.some(entry =>
-      entry.role === 'OBJECTIVE' && refOf(entry) === refOf(objective) && entry.interpretation === objective.interpretation,
-    ))).slice(0, 24)
+  const alternatives = group?.slice(0, 24) ?? []
   const labelOf = row => {
     const { price_fact_ref, second_fact_ref } = row.weighted_scenario.selection
     const facts = row.observed_facts.facts
@@ -727,8 +741,14 @@ function ScenarioComparison({ scenarios, request, addScenarioToChat }) {
 
   return h('details', { 'data-testid': 'native-tender-scenario-comparison' },
     h('summary', null, t('compareSavedAlternatives')),
+    eligibleGroups.length > 1 && select(t('comparisonBasisGroup'), basis?.preview_hash,
+      eligibleGroups.map(([first]) => [first.preview_hash,
+        first.decision_intent.filter(entry => entry.role === 'OBJECTIVE').map(entry => entry.interpretation).join(' · ')
+          + ' · ' + first.preview_hash.slice(-10)]), value => {
+        setBasisRef(value); setResult(null); setSaved(null); setCommand(null); setStale(false); setError('')
+      }, busy),
     alternatives.length < 2 ? h('p', null, t('compareNeedScenarios')) :
-      h('form', { style: stack, onSubmit: compare, onChange: () => { if (result) setStale(true); setResult(null); setSaved(null); setCommand(null); setError('') } },
+      h('form', { key: basis?.preview_hash, style: stack, onSubmit: compare, onChange: () => { if (result) setStale(true); setResult(null); setSaved(null); setCommand(null); setError('') } },
         h('p', null, t('compareScope')),
         h('fieldset', { disabled: busy, style: stack },
           ...objectives.map((axis, index) => h('fieldset', { key: refOf(axis), style: stack },
