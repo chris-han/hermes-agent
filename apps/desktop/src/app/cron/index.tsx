@@ -45,6 +45,8 @@ import {
   updateCronJob
 } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
+import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
+import { openExternalLink } from '@/lib/external-link'
 import { AlertTriangle } from '@/lib/icons'
 import { requestModelOptions } from '@/lib/model-options'
 import { asText } from '@/lib/text'
@@ -52,6 +54,7 @@ import { $cronFocusJobId, $cronJobs, invalidateCronJobsRequests, setCronFocusJob
 import { $changeEventsAvailable, $cronChangeTick } from '@/store/live-sync'
 import { notify, notifyError } from '@/store/notifications'
 import { $profileScope, ALL_PROFILES } from '@/store/profile'
+import { $connection } from '@/store/session'
 
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 import {
@@ -307,7 +310,31 @@ interface CronViewProps extends React.ComponentProps<'section'> {
   setStatusbarItemGroup?: SetStatusbarItemGroup
 }
 
-export function CronView({ onClose, onOpenSession, setStatusbarItemGroup: _setStatusbarItemGroup }: CronViewProps) {
+export function CronView(props: CronViewProps) {
+  const connection = useStore($connection)
+  const { locale, t } = useI18n()
+
+  if (connection?.transport !== 'semantier-workspace-http') {
+    return <NativeCronView {...props} />
+  }
+
+  const copy = semantierWorkspaceCopy(locale)
+  const jobsUrl = new URL('/jobs', connection.baseUrl).href
+
+  return (
+    <Panel closeLabel={t.cron.close} onClose={props.onClose}>
+      <PanelHeader title={t.cron.title} />
+      <PanelEmpty
+        action={<Button onClick={() => openExternalLink(jobsUrl)} size="sm">{copy.hostedJobsOpen}</Button>}
+        description={copy.hostedJobsDetail}
+        icon="watch"
+        title={copy.hostedJobsTitle}
+      />
+    </Panel>
+  )
+}
+
+function NativeCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setStatusbarItemGroup }: CronViewProps) {
   const { t } = useI18n()
   const c = t.cron
   // Source of truth is the shared atom (also fed by the controller poll), so the

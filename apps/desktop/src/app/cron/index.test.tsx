@@ -8,6 +8,7 @@ import type { CronJob, SessionInfo } from '@/hermes'
 import { queryClient } from '@/lib/query-client'
 import { $cronFocusJobId, $cronJobs, setCronFocusJobId, setCronJobs } from '@/store/cron'
 import { notifyCronChanged, setChangeEventsAvailable } from '@/store/live-sync'
+import { $connection } from '@/store/session'
 
 const getCronJobRuns = vi.fn()
 const getCronJobs = vi.fn()
@@ -87,6 +88,22 @@ afterEach(() => {
   setCronFocusJobId(null)
   setChangeEventsAvailable(false)
   vi.clearAllMocks()
+})
+
+it('directs signed Workspace jobs to their owner without loading a native cron inventory', async () => {
+  const previous = $connection.get()
+  $connection.set({ mode: 'remote', transport: 'semantier-workspace-http', baseUrl: 'https://workspace.example' } as never)
+
+  try {
+    await renderCron()
+    expect(screen.getByText('Manage scheduled jobs in Workspace')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Open Workspace Scheduled Jobs' })).toBeTruthy()
+    expect(screen.queryByText(job.name!)).toBeNull()
+    expect(getCronJobs).not.toHaveBeenCalled()
+  } finally {
+    cleanup()
+    $connection.set(previous)
+  }
 })
 
 describe('CronView queued trigger feedback (#70826)', () => {
