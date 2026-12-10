@@ -202,13 +202,17 @@ export function CapabilitiesView({
       searchHints={query ? undefined : searchHints}
       searchPlaceholder={copy.searchAll}
       searchValue={query}
-      tabs={showPageTabs ? [
-        { id: 'skills', label: t.skills.tabSkills, meta: skills?.length ?? null },
-        { id: 'toolsets', label: t.skills.tabToolsets, meta: toolsets ? visibleToolsetCount(toolsets) : null },
-        { id: 'plugins', label: t.skills.tabPlugins },
-        { id: 'connectors', label: t.connectorsPage.title },
-        { id: 'marketplace', label: copy.marketplace }
-      ] : undefined}
+      tabs={
+        showPageTabs
+          ? [
+              { id: 'skills', label: t.skills.tabSkills, meta: skills?.length ?? null },
+              { id: 'toolsets', label: t.skills.tabToolsets, meta: toolsets ? visibleToolsetCount(toolsets) : null },
+              { id: 'plugins', label: t.skills.tabPlugins },
+              { id: 'connectors', label: t.connectorsPage.title },
+              { id: 'marketplace', label: copy.marketplace }
+            ]
+          : undefined
+      }
     >
       <div className="flex h-full flex-col">
         {(searching || mode !== 'plugins') && <CapabilityScopeSelector scope={scope} />}

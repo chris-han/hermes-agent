@@ -444,6 +444,7 @@ export default {
       area: SIDEBAR_PROFILE_GROUP_HEADER_AREA,
       data: { render: (route: ProfileGroupRoute) => <ProfileGroupScreenPortal route={route} /> }
     })
+
     // Proactive reclaim refresh: when the gateway reaps the runtime behind
     // the OPEN bot chat (idle TTL, LRU cap, WS-orphan reap — the mass-reap
     // shape hits every background bot at once), re-resume the canonical
@@ -511,6 +512,7 @@ export default {
 
     const focusStore = host.state.focusedStoredSessionId ?? host.state.activeSessionId
     const stopFocusSync = focusStore?.listen?.(releaseStaleOpenBotChat)
+
     if (typeof ctx.onDispose === 'function') {
       ctx.onDispose(() => {
         stopFocusSync?.()
