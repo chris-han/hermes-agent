@@ -87,7 +87,7 @@ export const zhHantChrome = {
       capabilities: '技能與工具',
       messaging: '訊息平台',
       artifacts: '成品',
-      cron: '排程工作'
+      cron: '定時作業'
     },
     searchAria: '搜尋工作階段',
     searchPlaceholder: '搜尋工作階段…',
@@ -369,7 +369,7 @@ export const zhHantChrome = {
       failed: count => `${count} 個失敗`,
       running: count => `${count} 個執行中`,
       cron: '排程',
-      openCron: '開啟排程工作',
+      openCron: '開啟定時作業',
       starmap: '記憶圖譜',
       openStarmap: '開啟記憶圖譜',
       turnRunning: '執行中',
