@@ -34,6 +34,8 @@ const LOCALES = {
     "savedReportReopened": "Exact saved report reopened.",
     docxDownload: hash => `DOCX download requested. Verified content: ${hash}`,
     "reportHistory": "Saved report history",
+    "proposedCorrection": "Proposed change",
+    "correctionImpactUnknown": "Change proposed. Impact on related work has not been assessed.",
     "historicalReport": "Historical immutable report reopened.",
     "reviewHistory": "Saved review history",
     "resetScenario": "Reset to saved scenario",
@@ -225,6 +227,8 @@ const LOCALES = {
     "savedReportReopened": "已重新打开指定的报告。",
     docxDownload: hash => `已请求下载 DOCX。已验证内容：${hash}`,
     "reportHistory": "已保存的报告历史",
+    "proposedCorrection": "建议修改",
+    "correctionImpactUnknown": "已记录修改建议。关联工作的影响尚未评估。",
     "historicalReport": "已重新打开历史不可变报告。",
     "reviewHistory": "已保存的审阅历史",
     "resetScenario": "重置到已保存情景",
@@ -1232,7 +1236,13 @@ function TenderPage({ request, view: initialView = 'review' }) {
       report && h('section', { style: stack, 'data-testid': 'native-tender-report' },
         h('h2', { style: { margin: 0, fontSize: 16 } }, t('annotatedDocx')),
         h('p', null, t('frozenReport')),
-        ...report.records.map(r => h('blockquote', { key: r.record_ref, style: quoteStyle }, r.exact_quote)),
+        ...report.records.map(r => h('section', { key: r.record_ref, style: stack },
+          h('blockquote', { style: quoteStyle }, r.exact_quote),
+          r.user_note && h('p', { style: quoteStyle }, r.user_note),
+          r.action === 'PROPOSE_CHANGE' && h('div', { 'data-testid': 'native-tender-correction' },
+            h('h3', null, t('proposedCorrection')),
+            r.proposed_replacement && h('p', { style: quoteStyle }, r.proposed_replacement),
+            h('p', null, t('correctionImpactUnknown'))))),
         h('div', { style: mono }, report.report_ref + ' · ' + report.report_hash),
         h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
           action(t('reopenSavedReport'), () => perform(async live => {
@@ -1250,7 +1260,8 @@ function TenderPage({ request, view: initialView = 'review' }) {
             setStatus(['docxDownload', value.content_hash])
           })))),
       h('details', null, h('summary', null, t('reportHistory')),
-        ...(context.reports || []).filter(r => r.records?.some(v => v.dev_preview_pin) || r.admitted_advisory).map(r => h('div', { key: r.report_ref, style: { marginBlock: 8 } },
+        ...(context.reports || []).filter(r => r.coverage === 'MANUAL_RECORDED_SCOPE_AUTOMATION_NOT_RUN'
+          || r.records?.some(v => v.dev_preview_pin) || r.admitted_advisory).map(r => h('div', { key: r.report_ref, style: { marginBlock: 8 } },
           action(r.recorded_at + ' · ' + r.report_ref.slice(-12), () => perform(async live => {
             const value = await api('/reopen', { method: 'POST', body: pin('tender_review_report', r, 'report') })
             if (live()) { setReport(value); setStatus(['historicalReport']) }
