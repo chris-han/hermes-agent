@@ -62,7 +62,7 @@ def _bind_development_core():
 _CORE_BINDING = _bind_development_core()
 
 from contracts.ontology_building import ArtifactPinV1
-from contracts.tender_dev_preview import DecisionIntentEntryV1, WeightedScenarioSelectionV1
+from contracts.tender_dev_preview import DecisionIntentEntryV1, TenderScenarioComparisonV1, WeightedScenarioSelectionV1
 from services.tender_native_dev_session import (
     NativeTenderDevSession,
     evaluate_verified_published_tender_pack,
@@ -237,6 +237,12 @@ def catalog_coverage():
 @router.post('/evaluate')
 def evaluate(command: Evaluate):
     with _session() as session:return dict(session.evaluate(**command.model_dump(mode='json')), core_source=_CORE_BINDING)
+
+
+@router.post('/compare-scenarios')
+def compare_scenarios(command: TenderScenarioComparisonV1):
+    with _session() as session:
+        return session.compare_scenarios(command.model_dump(mode='json'))
 
 
 @router.post('/import-docx')

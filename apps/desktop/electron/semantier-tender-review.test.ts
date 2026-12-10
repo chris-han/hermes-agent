@@ -78,6 +78,23 @@ it('reads Tender’s included Law Pack in signed scope without a review session'
   expect(owners.native).not.toHaveBeenCalled()
 })
 
+it('compares saved alternatives only through the signed DEVELOPMENT owner', async () => {
+  const command = { alternatives: [artifact] }
+  const comparison = { status: 'COMPARED', recommended: [] }
+  const authorize = vi.fn(async () => 'REAL')
+  const cloud = vi.fn(async () => Response.json(comparison))
+  const owners = { scope, authorize, cloud, native: vi.fn() }
+  const run = () => tenderWorkspaceOperation(tenderPluginPath + '/compare-scenarios' + suffix, 'POST', command, owners)
+
+  await expect(run()).rejects.toThrow('signed DEVELOPMENT')
+  expect(cloud).not.toHaveBeenCalled()
+  authorize.mockResolvedValue('DEVELOPMENT')
+
+  await expect(run()).resolves.toEqual(comparison)
+  expect(cloud).toHaveBeenCalledExactlyOnceWith('/api/tender-review/dev-scenario-comparison', 'session_owned', command)
+  expect(owners.native).not.toHaveBeenCalled()
+})
+
 it('reads and reopens exact scenarios only in the signed DEVELOPMENT workspace', async () => {
   const preview = {
     organization_id: scope.organizationId, workspace_id: scope.workspaceId,

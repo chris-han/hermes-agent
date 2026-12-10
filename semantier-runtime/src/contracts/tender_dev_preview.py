@@ -1,6 +1,6 @@
 """Non-authoritative source-bound model preview, never a governed finding."""
 from typing import Any, Literal
-from pydantic import Field, model_validator
+from pydantic import Field, StrictInt, model_validator
 from contracts.ontology_building import ArtifactPinV1
 from contracts.ontology_admission import RuntimeExecutionEpochV1
 from contracts.ontology_paired_evaluation import ObservedFactsV1
@@ -35,6 +35,51 @@ class DecisionIntentEntryV1(_Contract):
     def design_source_required(self):
         if self.citation.preparation_purpose != "DESIGN_SOURCE" or not self.interpretation.strip():
             raise ValueError("DECISION_INTENT_REQUIRES_PREPARED_DESIGN_SOURCE_AND_INTERPRETATION")
+        return self
+
+
+class TenderComparisonObjectiveV1(_Contract):
+    evidence_ref: str = Field(min_length=1, max_length=500)
+    unit: str = Field(min_length=1, max_length=80)
+    assessment_basis: str = Field(min_length=1, max_length=1000)
+    direction: Literal["MAXIMIZE", "MINIMIZE"]
+
+    @model_validator(mode="after")
+    def named_assessment_basis(self):
+        if not self.unit.strip() or not self.assessment_basis.strip():
+            raise ValueError("TENDER_OBJECTIVE_ASSESSMENT_BASIS_REQUIRED")
+        return self
+
+
+class TenderComparisonAlternativeV1(_Contract):
+    scenario: ArtifactPinV1
+    # Operator assessments of this counterfactual. None records missing evidence.
+    values: dict[str, StrictInt | None] = Field(max_length=6)
+
+
+class TenderComparisonPriorityV1(_Contract):
+    preference_evidence_ref: str = Field(min_length=1, max_length=500)
+    objective_evidence_ref: str = Field(min_length=1, max_length=500)
+
+
+class TenderScenarioComparisonV1(_Contract):
+    objectives: tuple[TenderComparisonObjectiveV1, ...] = Field(min_length=2, max_length=6)
+    alternatives: tuple[TenderComparisonAlternativeV1, ...] = Field(min_length=2, max_length=24)
+    priority: TenderComparisonPriorityV1 | None = None
+
+    @model_validator(mode="after")
+    def exact_distinct_inputs(self):
+        axes = {objective.evidence_ref for objective in self.objectives}
+        pins = [alternative.scenario for alternative in self.alternatives]
+        if len(axes) != len(self.objectives):
+            raise ValueError("TENDER_COMPARISON_DISTINCT_OBJECTIVES_REQUIRED")
+        if (len({pin.artifact_ref for pin in pins}) != len(pins)
+                or any(pin.artifact_kind != "tender_dev_preview" for pin in pins)):
+            raise ValueError("TENDER_COMPARISON_DISTINCT_SCENARIOS_REQUIRED")
+        if any(not alternative.values.keys() <= axes for alternative in self.alternatives):
+            raise ValueError("TENDER_COMPARISON_UNKNOWN_OBJECTIVE")
+        if self.priority is not None and self.priority.objective_evidence_ref not in axes:
+            raise ValueError("TENDER_COMPARISON_UNKNOWN_PRIORITY")
         return self
 
 

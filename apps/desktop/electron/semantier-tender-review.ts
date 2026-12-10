@@ -173,6 +173,15 @@ export async function tenderWorkspaceOperation(
     return { scope: signedScope, session_ref: session, context: value, models: [], previews: [] }
   }
 
+  if (action === '/compare-scenarios' && method === 'POST') {
+    if (!development) { throw new Error('Tender scenario comparison requires a signed DEVELOPMENT workspace.') }
+    const comparison = await read<JsonObject>('/dev-scenario-comparison', object(body))
+
+    await authorize()
+
+    return comparison
+  }
+
   if (action === '/scenario-history' && method === 'GET') {
     const previews = development ? await read<ScopedScenario[]>('/dev-previews') : []
     if (!Array.isArray(previews)) { throw new Error('Workspace returned an invalid Tender scenario history.') }

@@ -112,6 +112,28 @@ const LOCALES = {
     "intentInterpretation": "Reviewer interpretation",
     "confirmIntent": "Confirm for this scenario",
     "removeIntent": "Remove",
+    "compareSavedAlternatives": "Compare saved alternatives",
+    "compareAlternatives": "Compare alternatives",
+    "compareScope": "Enter hypothetical assessments on a common scale. Comparison covers the selected scenarios and tested weight constraint.",
+    "compareNeedScenarios": "Save at least two weighted scenarios with the same confirmed objectives.",
+    "compareSelectTwo": "Select at least two saved alternatives.",
+    "compareSelectPriority": "Choose both a confirmed preference and its priority objective, or leave both unset.",
+    "compareUnit": "Unit",
+    "compareDirection": "Direction",
+    "compareBasis": "Assessment basis",
+    "compareMax": "Maximize",
+    "compareMin": "Minimize",
+    "comparePreference": "Confirmed preference",
+    "comparePriority": "Priority objective",
+    "compareNone": "None selected",
+    "compareIncomplete": "Incomplete comparison. Recommendation withheld.",
+    "compareNondominated": "Nondominated",
+    "compareDominated": "Dominated",
+    "compareInfeasible": "Outside the feasible slice",
+    "compareUnresolved": "Feasibility unresolved",
+    "compareMissing": "Missing objective values",
+    "compareRecommended": "Recommended for this priority",
+    "compareFailed": "Comparison failed. Check the shared evidence and rule basis.",
     "downloadOneExactAdmittedReleaseFrom": "Download one exact admitted release from the authenticated Runtime. Its package and release pins are verified before native execution.",
     "admittedLawRelease": "Admitted law release",
     "downloadPublishedPack": "Download published pack",
@@ -261,6 +283,28 @@ const LOCALES = {
     "intentInterpretation": "审阅者解读",
     "confirmIntent": "确认用于此情景",
     "removeIntent": "移除",
+    "compareSavedAlternatives": "比较已保存方案",
+    "compareAlternatives": "比较方案",
+    "compareScope": "请按同一尺度填写假设性评估。比较仅覆盖所选情景及已检验的权重约束。",
+    "compareNeedScenarios": "请保存至少两个确认了相同目标的权重情景。",
+    "compareSelectTwo": "请选择至少两个已保存的备选方案。",
+    "compareSelectPriority": "请同时选择已确认的偏好及其优先目标，或将两项留空。",
+    "compareUnit": "单位",
+    "compareDirection": "方向",
+    "compareBasis": "评估依据",
+    "compareMax": "最大化",
+    "compareMin": "最小化",
+    "comparePreference": "已确认的偏好",
+    "comparePriority": "优先目标",
+    "compareNone": "未选择",
+    "compareIncomplete": "比较不完整，暂不提供推荐。",
+    "compareNondominated": "非支配",
+    "compareDominated": "被支配",
+    "compareInfeasible": "超出可行范围",
+    "compareUnresolved": "可行性待确认",
+    "compareMissing": "缺少目标值",
+    "compareRecommended": "按此优先目标推荐",
+    "compareFailed": "比较失败。请检查证据和规则依据是否相同。",
     "downloadOneExactAdmittedReleaseFrom": "从已验证身份的 Runtime 下载指定的准入版本。原生执行前会验证知识包及其发布版本。",
     "admittedLawRelease": "已准入的法律版本",
     "downloadPublishedPack": "下载已发布的知识包",
@@ -388,6 +432,108 @@ function DecisionIntentEvidence({ materials, entries, updateEntries }) {
         updateEntries && h(Button, { type: 'button', variant: 'ghost',
           onClick: () => updateEntries(entries.filter(row => row !== entry)) }, t('removeIntent'))))),
   )
+}
+
+function ScenarioComparison({ scenarios, request }) {
+  const t = usePluginI18n('tender_journey')
+  const [result, setResult] = useState(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const current = useRef(0)
+  useEffect(() => () => { current.current += 1 }, [])
+  const basis = scenarios.find(row => (row.decision_intent ?? []).filter(entry => entry.role === 'OBJECTIVE').length >= 2)
+  const refOf = entry => entry.citation.subject.evidence_ref
+  const objectives = (basis?.decision_intent ?? []).filter(entry => entry.role === 'OBJECTIVE').slice(0, 6)
+  const preferences = (basis?.decision_intent ?? []).filter(entry => entry.role === 'PREFERENCE')
+  const alternatives = scenarios.filter(row => row.weighted_scenario
+    && sameSubject(row.subject, basis?.subject)
+    && row.model_binding.binding_hash === basis?.model_binding.binding_hash
+    && objectives.every(objective => row.decision_intent?.some(entry =>
+      entry.role === 'OBJECTIVE' && refOf(entry) === refOf(objective) && entry.interpretation === objective.interpretation,
+    ))).slice(0, 24)
+  const labelOf = row => {
+    const { price_fact_ref, second_fact_ref } = row.weighted_scenario.selection
+    const facts = row.observed_facts.facts
+    return `${facts[price_fact_ref]} / ${facts[second_fact_ref]} bp · ${row.preview_hash.slice(-10)}`
+  }
+  const labels = {
+    NONDOMINATED: 'compareNondominated', DOMINATED: 'compareDominated',
+    INFEASIBLE_IN_SLICE: 'compareInfeasible', UNRESOLVED_FEASIBILITY: 'compareUnresolved',
+    MISSING_OBJECTIVE_VALUES: 'compareMissing',
+  }
+
+  async function compare(event) {
+    event.preventDefault()
+    if (busy) return
+    const input = new FormData(event.currentTarget)
+    const selected = new Set(input.getAll('scenario'))
+    const preference = input.get('preference')
+    const priority = input.get('priority')
+    setResult(null)
+    if (selected.size < 2) { setError('compareSelectTwo'); return }
+    if (Boolean(preference) !== Boolean(priority)) { setError('compareSelectPriority'); return }
+    const generation = ++current.current
+    setError('')
+    setBusy(true)
+    try {
+      const response = await request('/compare-scenarios', { method: 'POST', body: {
+        objectives: objectives.map((axis, index) => ({
+          evidence_ref: refOf(axis), unit: input.get('unit-' + index), direction: input.get('direction-' + index),
+          assessment_basis: input.get('basis-' + index),
+        })),
+        alternatives: alternatives.filter(row => selected.has(row.preview_hash)).map(row => ({
+          scenario: pin('tender_dev_preview', row, 'preview'),
+          values: Object.fromEntries(objectives.map((axis, index) => {
+            const value = input.get('value-' + row.preview_hash + '-' + index)
+            return [refOf(axis), value === '' || value === null ? null : Number(value)]
+          })),
+        })),
+        ...(preference && priority ? { priority: { preference_evidence_ref: preference, objective_evidence_ref: priority } } : {}),
+      } })
+      if (generation === current.current) setResult(response)
+    } catch {
+      if (generation === current.current) setError('compareFailed')
+    } finally {
+      if (generation === current.current) setBusy(false)
+    }
+  }
+
+  return h('details', { 'data-testid': 'native-tender-scenario-comparison' },
+    h('summary', null, t('compareSavedAlternatives')),
+    alternatives.length < 2 ? h('p', null, t('compareNeedScenarios')) :
+      h('form', { style: stack, onSubmit: compare, onChange: () => { setResult(null); setError('') } },
+        h('p', null, t('compareScope')),
+        h('fieldset', { disabled: busy, style: stack },
+          ...objectives.map((axis, index) => h('fieldset', { key: refOf(axis), style: stack },
+            h('legend', null, axis.interpretation),
+            field(t('compareUnit'), h(Input, { name: 'unit-' + index, required: true, maxLength: 80 })),
+            field(t('compareDirection'), h('select', { name: 'direction-' + index },
+              h('option', { value: 'MAXIMIZE' }, t('compareMax')), h('option', { value: 'MINIMIZE' }, t('compareMin')))),
+            field(t('compareBasis'), h(Input, { name: 'basis-' + index, required: true, maxLength: 1000 })))),
+          ...alternatives.map(row => h('fieldset', { key: row.preview_hash, style: stack },
+            h('legend', null, h('label', null, h('input', { type: 'checkbox', name: 'scenario', value: row.preview_hash }), ' ', labelOf(row))),
+            ...objectives.map((axis, index) => h('div', { key: refOf(axis) },
+              field(axis.interpretation, h(Input, {
+                name: 'value-' + row.preview_hash + '-' + index, type: 'number', step: 1,
+                min: -Number.MAX_SAFE_INTEGER, max: Number.MAX_SAFE_INTEGER,
+              })))))),
+          preferences.length > 0 && field(t('comparePreference'), h('select', { name: 'preference' },
+            h('option', { value: '' }, t('compareNone')),
+            ...preferences.map(entry => h('option', { value: refOf(entry), key: refOf(entry) }, entry.interpretation)))),
+          preferences.length > 0 && field(t('comparePriority'), h('select', { name: 'priority' },
+            h('option', { value: '' }, t('compareNone')),
+            ...objectives.map(entry => h('option', { value: refOf(entry), key: refOf(entry) }, entry.interpretation)))),
+          h(Button, { type: 'submit' }, t(busy ? 'working' : 'compareAlternatives'))),
+        error && h('p', { role: 'alert' }, t(error)),
+        result && h('div', { role: 'status' },
+          result.status === 'INCOMPLETE' && h('p', null, t('compareIncomplete')),
+          h('ul', null, result.alternatives.map(row => {
+            const scenario = alternatives.find(entry => entry.preview_hash === row.scenario.artifact_hash)
+            return h('li', { key: row.scenario.artifact_hash },
+              (scenario ? labelOf(scenario) : row.scenario.artifact_hash) + ' · ' + t(labels[row.status]),
+              result.recommended.some(pin => pin.artifact_hash === row.scenario.artifact_hash) && ' · ' + t('compareRecommended'))
+          })),
+          h('code', { style: mono }, result.comparison_hash))))
 }
 
 function WeightedRegion({ preview }) {
@@ -709,6 +855,11 @@ function TenderPage({ request, view: initialView = 'review' }) {
           await api('/disconnect', { method: 'POST' }); if (live()) clearReview()
         }))),
       view === 'overview' && overview,
+      view === 'review' && context && h(ScenarioComparison, {
+        key: 'comparison:' + JSON.stringify([context.session_ref, context.material_context_revision]),
+        scenarios: previews,
+        request: api,
+      }),
       view === 'review' && context && h(DecisionIntentEvidence, {
         key: JSON.stringify([context.session_ref, context.material_context_revision]),
         materials: context.reference_materials,

@@ -263,6 +263,10 @@ class NativeTenderDevSession:
                         reviews[review["work_id"]] = review
         return {"catalogs": list(latest.values()), "revision_work": list(reviews.values())}
 
+    def compare_scenarios(self, command):
+        self._authorize()
+        return self._request('POST', '/api/tender-review/dev-scenario-comparison', json=command).json()
+
     def evaluate(self, *, cursor_ref, expected_material_context_revision, target_artifact_pin, preparation_pin,
                  model_pin, binding_hash, subject, observations, observation_kind, observation_note, weighted_scenario=None, decision_intent=()):
         current = self.context()
