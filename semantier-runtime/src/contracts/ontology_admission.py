@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from contracts.ontology_building import ArtifactPinV1
+from eos.artifact_hashing import content_hash
 
 
 SHA256_PATTERN = r"^sha256:[0-9a-f]{64}$"
@@ -138,6 +139,40 @@ class RuntimeExecutionEpochV1(_Contract):
     intake_at: datetime
     business_effective_at: datetime
 
+    @model_validator(mode="after")
+    def exact_identity(self):
+        digest = content_hash(
+            self.model_dump(mode="json", exclude={"epoch_ref", "epoch_hash"})
+        )
+        if (self.epoch_ref, self.epoch_hash) != (
+            f"runtime-execution-epoch:{digest}", f"sha256:{digest}"
+        ):
+            raise ValueError("runtime execution epoch identity does not bind exact content")
+        return self
+
+    @classmethod
+    def create(cls, **values) -> "RuntimeExecutionEpochV1":
+        provisional = cls.model_construct(
+            **values,
+            epoch_ref="pending",
+            epoch_hash="sha256:" + "0" * 64,
+        )
+        digest = content_hash(
+            provisional.model_dump(mode="json", exclude={"epoch_ref", "epoch_hash"})
+        )
+        return cls(
+            **values,
+            epoch_ref=f"runtime-execution-epoch:{digest}",
+            epoch_hash=f"sha256:{digest}",
+        )
+
+    def pin(self) -> ArtifactPinV1:
+        return ArtifactPinV1(
+            artifact_kind="runtime_execution_epoch",
+            artifact_ref=self.epoch_ref,
+            artifact_hash=self.epoch_hash,
+        )
+
 
 class HumanDispositionV1(_Contract):
     schema_version: Literal["human_disposition.v1"] = "human_disposition.v1"
@@ -145,8 +180,8 @@ class HumanDispositionV1(_Contract):
     disposition_hash: str = Field(pattern=SHA256_PATTERN)
     organization_id: str = Field(min_length=1)
     workspace_id: str = Field(min_length=1)
-    evaluation_bundle_ref: str = Field(min_length=1)
-    evaluation_bundle_hash: str = Field(pattern=SHA256_PATTERN)
+    evaluation_ref: str = Field(min_length=1)
+    evaluation_hash: str = Field(pattern=SHA256_PATTERN)
     actor_ref: str = Field(min_length=1)
     disposition: Literal[
         "CONFIRMED", "FALSE_POSITIVE", "FALSE_NEGATIVE", "DISPUTED", "NEEDS_MORE_EVIDENCE"
@@ -161,8 +196,8 @@ class LearningEvidenceV1(_Contract):
     learning_evidence_hash: str = Field(pattern=SHA256_PATTERN)
     organization_id: str = Field(min_length=1)
     workspace_id: str = Field(min_length=1)
-    evaluation_bundle_ref: str = Field(min_length=1)
-    evaluation_bundle_hash: str = Field(pattern=SHA256_PATTERN)
+    evaluation_ref: str = Field(min_length=1)
+    evaluation_hash: str = Field(pattern=SHA256_PATTERN)
     disposition_ref: str = Field(min_length=1)
     disposition_hash: str = Field(pattern=SHA256_PATTERN)
     fixture_candidate_kind: Literal["positive", "hard_negative", "ambiguity", "boundary", "disputed"]

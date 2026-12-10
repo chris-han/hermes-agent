@@ -2004,7 +2004,7 @@
     },
     {
       "path": "src/contracts/ontology_admission.py",
-      "sha256": "da4270a7d6c309b117aec4084c8037729f2eab824711ff6ba148dc4225cb85b8"
+      "sha256": "3fa2e056252d1de812d19034883b6edea427c502de28a7538fb32d08a51932b7"
     },
     {
       "path": "src/contracts/ontology_artifact_integrity.py",
@@ -2040,7 +2040,7 @@
     },
     {
       "path": "src/contracts/ontology_paired_evaluation.py",
-      "sha256": "dce95b94926e39b259755819521c939bdf35fd9ce3ad4698fc1df7fc77516caa"
+      "sha256": "bdda245e412fa9fb72dbd0f8874ee2d7b87e7de85dde31303f42e4e5a855ff02"
     },
     {
       "path": "src/contracts/ontology_quality.py",
@@ -2196,7 +2196,7 @@
     },
     {
       "path": "src/contracts/runtime_learning_paired_evaluation.py",
-      "sha256": "8f2a32b5932f9e1635e55e7d4b3830932eb8bc616b794a90e8eb68a98a2aaac3"
+      "sha256": "24455dba2ea162135bb0409439bd196df91b987a5f1cab50c2d51056064f18b3"
     },
     {
       "path": "src/contracts/runtime_learning_trial.py",

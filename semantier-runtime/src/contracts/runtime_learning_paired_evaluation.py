@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from contracts.ontology_building import ArtifactPinV1
 from contracts.ontology_repair import RuntimeRepairMetricResultV1
-from contracts.ontology_validation import RuntimeSemanticEvaluationBundleV1
+from contracts.ontology_validation import RuntimeRuleEvaluationSetV1
 from eos.artifact_hashing import content_hash
 
 
@@ -70,6 +70,7 @@ class RuntimeRepairObligationCaseV1(_PairedContract):
     successor_plan_pin: ArtifactPinV1 | None
     evidence_pins: tuple[ArtifactPinV1, ...]
     critical: bool
+    result_rule_ref: str | None = None
 
 
 class RuntimeRepairObligationSuiteV1(_PairedContract):
@@ -139,7 +140,7 @@ class RuntimeRepairPairedEvaluationResultV1(_PairedContract):
     baseline_run: RuntimeRepairPairedEvaluationRunV1 | None
     successor_run: RuntimeRepairPairedEvaluationRunV1 | None
     report: RuntimeRepairPairedEvaluationReportV1
-    runtime_traces: tuple[RuntimeSemanticEvaluationBundleV1, ...]
+    runtime_traces: tuple[RuntimeRuleEvaluationSetV1, ...]
 
     @model_validator(mode="after")
     def verify_complete_result_closure(self):
@@ -172,7 +173,7 @@ class RuntimeRepairPairedEvaluationResultV1(_PairedContract):
             for run in (self.baseline_run, self.successor_run) if run is not None
             for pin in run.runtime_trace_pins
         }
-        actual_traces = {(trace.bundle_ref, trace.bundle_hash) for trace in self.runtime_traces}
+        actual_traces = {(trace.evaluation_ref, trace.evaluation_hash) for trace in self.runtime_traces}
         if actual_traces != expected_traces or len(actual_traces) != len(self.runtime_traces):
             raise ValueError("runtime traces must exactly resolve paired run pins")
         return self

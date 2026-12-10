@@ -7,7 +7,7 @@ from typing import Annotated, Any, ClassVar, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from eos.artifact_hashing import content_hash
-from contracts.ontology_validation import RuntimeSemanticEvaluationBundleV1
+from contracts.ontology_validation import RuntimeRuleEvaluationSetV1
 
 HASH = r"^sha256:[0-9a-f]{64}$"
 
@@ -307,7 +307,7 @@ class OntologyPairedEvaluationResultV1(_Contract):
     baseline_run: OntologyPairedEvaluationRunV1 | None
     successor_run: OntologyPairedEvaluationRunV1 | None
     report: OntologyPairedEvaluationReportV1
-    runtime_traces: tuple[RuntimeSemanticEvaluationBundleV1, ...] = ()
+    runtime_traces: tuple[RuntimeRuleEvaluationSetV1, ...] = ()
 
     @model_validator(mode="after")
     def exact_runtime_traces(self):
@@ -338,7 +338,7 @@ class OntologyPairedEvaluationResultV1(_Contract):
             for run in (self.baseline_run, self.successor_run) if run is not None
             for case in run.cases if case.runtime_trace_ref is not None
         }
-        actual = {(trace.bundle_ref, trace.bundle_hash,
+        actual = {(trace.evaluation_ref, trace.evaluation_hash,
                    "sha256:" + content_hash(trace.model_dump(mode="json")))
                   for trace in self.runtime_traces}
         if len(actual) != len(self.runtime_traces) or actual != expected:
