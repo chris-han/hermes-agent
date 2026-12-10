@@ -389,6 +389,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           aria-hidden="true"
           className="pointer-events-none absolute top-1/2 h-3 w-px -translate-y-1/2 bg-border"
           data-titlebar-lane-divider=""
+          hidden={!leftEdge.open || narrowViewport}
           style={{
             left: `calc(var(--workspace-left, calc(var(--titlebar-controls-left) + ${defaultRailWidth - ASIMOV_DEFAULT_RAIL_GEOMETRY.captionToContentOffset + ASIMOV_DEFAULT_RAIL_GEOMETRY.cardGap / 2}px)) - ${ASIMOV_DEFAULT_RAIL_GEOMETRY.cardGap / 2 + 0.5}px)`
           }}

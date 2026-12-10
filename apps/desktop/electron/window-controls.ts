@@ -1,9 +1,8 @@
-// Electron 40.10.2 uses Chromium's 45 DIP caption face width
-// (WindowFrameUtil::kWindowsCaptionButtonWidth). Inter-button spacing
-// belongs to the native frame and is outside the face.
-export const ASIMOV_TITLEBAR_HEIGHT = 45
+// Semantier's existing square-caption overlay uses the approved full-height
+// 40 DIP caption cells at 100% zoom; the native frame owns hit testing.
+export const ASIMOV_TITLEBAR_HEIGHT = 40
 
-// Windows keeps the native target at least 45 DIPs when the page is zoomed out.
+// Windows keeps the native target at least 40 DIPs when the page is zoomed out.
 export const ASIMOV_TITLEBAR_CSS_HEIGHT =
   `max(${ASIMOV_TITLEBAR_HEIGHT}px, env(titlebar-area-height, 0px))`
 
