@@ -918,6 +918,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
   const [data, setData] = useState(null)
   const [catalogReadback, setCatalogReadback] = useState(null)
   const [scenarioHistory, setScenarioHistory] = useState(null)
+  const [scenarioBaseline, setScenarioBaseline] = useState(null)
   const [session, setSession] = useState('')
   const [login, setLogin] = useState('')
   const [password, setPassword] = useState('')
@@ -969,6 +970,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
 
   function clearReview() {
     setDecisionIntent([])
+    setScenarioBaseline(null)
     setData(null); setCatalogReadback(null); setScenarioHistory(null); setConnection(null); setSession(''); setItem(null); setEvaluation(null)
     setProposalText(''); proposalRequest.current = null
     setRecord(null); setReport(null); setNote(''); setModelRef(''); setFacts('{}'); setBasis('')
@@ -1011,6 +1013,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
   }, [connectionId, gateway, profile])
 
   function chooseItem(value) {
+    setScenarioBaseline(null)
     setProposalText(''); proposalRequest.current = null
     setDecisionIntent([])
     setItem(value); setEvaluation(null); setReport(null); setFacts('{}'); setBasis(''); setKind('MANUAL_SOURCE_OBSERVATIONS')
@@ -1025,7 +1028,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
   async function refresh() {
     await perform(async live => {
       const value = await api('/context')
-      if (live()) { setData(value); setItem(null); setRecord(null); setReport(null); setEvaluation(null); setDecisionIntent([]); setNote('') }
+      if (live()) { setData(value); setItem(null); setRecord(null); setReport(null); setEvaluation(null); setScenarioBaseline(null); setDecisionIntent([]); setNote('') }
     })
   }
   const action = (label, onClick, disabled = false, variant = 'default') => h(Button, {
@@ -1065,8 +1068,9 @@ function TenderPage({ request, view: initialView = 'review' }) {
     if (live()) setStatus([inserted ? 'scenarioInChat' : 'scenarioChatUnavailable'])
   })
   const previews = managed ? (activeScenarioHistory?.previews || []) : (data?.previews || [])
-  const savedScenario = previews.find(saved =>
-    saved.weighted_scenario && sameSubject(saved.subject, item?.subject))
+  const savedScenario = scenarioBaseline && sameSubject(scenarioBaseline.subject, item?.subject)
+    ? scenarioBaseline
+    : previews.find(saved => saved.weighted_scenario && sameSubject(saved.subject, item?.subject))
   const reopenScenario = saved => perform(async live => {
     const reopened = await api('/reopen', { method: 'POST', body: pin('tender_dev_preview', saved, 'preview') })
     if (!live()) return
@@ -1078,6 +1082,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
     setScenarioRule(reopened.weighted_scenario.selection.rule_id)
     setSecondWeight(reopened.weighted_scenario.selection.second_fact_ref)
     setDecisionIntent(reopened.decision_intent ?? [])
+    setScenarioBaseline(reopened)
     setEvaluation({ preview: reopened, native_execution: null })
     setReport(null)
     setRecord(null)
@@ -1258,7 +1263,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
             const value = await api('/import-docx', { method: 'POST', body: {
               filename: file.name, content_base64: btoa(binary), cursor_ref: context.cursor_ref,
               expected_material_context_revision: context.material_context_revision } })
-            if (live()) { setData(value); setItem(null); setEvaluation(null); setDecisionIntent([]); setRecord(null); setReport(null); setNote(''); setStatus(['docxImported']) }
+            if (live()) { setData(value); setItem(null); setEvaluation(null); setScenarioBaseline(null); setDecisionIntent([]); setRecord(null); setReport(null); setNote(''); setStatus(['docxImported']) }
           })
         } })),
       h('section', { id: 'knowledge-law-packs', style: stack, 'data-testid': 'native-tender-published-pack' },
@@ -1369,9 +1374,12 @@ function TenderPage({ request, view: initialView = 'review' }) {
               ...(scenarioSelection && decisionIntent.length ? { decision_intent: decisionIntent } : {}) } })
             if (live()) {
               setEvaluation(value)
-              if (value.preview.weighted_scenario) setData(previous => ({
-                ...previous, previews: [value.preview, ...(previous.previews || []).filter(saved => saved.preview_ref !== value.preview.preview_ref)],
-              }))
+              if (value.preview.weighted_scenario) {
+                setScenarioBaseline(value.preview)
+                setData(previous => ({
+                  ...previous, previews: [value.preview, ...(previous.previews || []).filter(saved => saved.preview_ref !== value.preview.preview_ref)],
+                }))
+              }
               setStatus(['evaluationVerified']); setReport(null)
             }
           }), !item || !model || !basis))),
