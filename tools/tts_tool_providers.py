@@ -26,6 +26,9 @@ from tools.xai_http import hermes_xai_user_agent
 logger = logging.getLogger("tools.tts_tool")
 
 DEFAULT_EDGE_VOICE = "en-US-AriaNeural"
+DEFAULT_EDGE_MANDARIN_VOICE = "zh-CN-XiaoxiaoNeural"
+_HAN_TEXT_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\U00020000-\U000323af]")
+_KANA_OR_HANGUL_RE = re.compile(r"[\u3041-\u30fa\u31f0-\u31ff\uff66-\uff9f\u1100-\u11ff\uac00-\ud7a3]")
 DEFAULT_ELEVENLABS_VOICE_ID = "pNInz6obpgDQGcFmaJgB"  # Adam
 DEFAULT_ELEVENLABS_MODEL_ID = "eleven_multilingual_v2"
 DEFAULT_ELEVENLABS_STREAMING_MODEL_ID = "eleven_flash_v2_5"
@@ -197,7 +200,12 @@ async def _generate_edge_tts(text: str, output_path: str, tts_config: dict[str, 
     edge_tts = _origin()._import_edge_tts()
     edge_config = tts_config.get("edge") or {}
     speed = float(edge_config.get("speed", tts_config.get("speed", 1.0)))
-    kwargs = {"voice": edge_config.get("voice", DEFAULT_EDGE_VOICE)}
+    voice = edge_config.get("voice") or DEFAULT_EDGE_VOICE
+    # The stock English voice can vocalize list numbers while omitting Han.
+    # Choose the existing Mandarin default for Chinese text sent to that voice.
+    if voice == DEFAULT_EDGE_VOICE and _HAN_TEXT_RE.search(text) and not _KANA_OR_HANGUL_RE.search(text):
+        voice = DEFAULT_EDGE_MANDARIN_VOICE
+    kwargs = {"voice": voice}
     if speed != 1.0:
         kwargs["rate"] = f"{round((speed - 1.0) * 100):+d}%"
     await edge_tts.Communicate(text, **kwargs).save(output_path)
