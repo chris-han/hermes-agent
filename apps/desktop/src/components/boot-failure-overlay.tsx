@@ -462,29 +462,30 @@ export function BootFailureOverlay() {
     // bundled install is not fixed by reinstalling.
     const damagedPayload = bundledInstallMissing
 
-    const fixAction: RecoveryAction | null = damagedPayload && !window.hermesDesktop?.semantierUi
-      ? {
-          key: 'reinstall',
-          label: copy.reinstallApp,
-          onClick: () => openExternalLink(DESKTOP_DOCS_URL),
-          icon: <ExternalLink />,
-          variant: 'secondary'
-        }
-      : bundled
-        ? null
-        : {
-            key: 'repair',
-            label: copy.repairInstall,
-            onClick: () => void repair(),
-            icon: <Wrench />,
-            variant: 'secondary',
-            busy: 'repair'
+    const fixAction: RecoveryAction | null =
+      damagedPayload && !window.hermesDesktop?.semantierUi
+        ? {
+            key: 'reinstall',
+            label: copy.reinstallApp,
+            onClick: () => openExternalLink(DESKTOP_DOCS_URL),
+            icon: <ExternalLink />,
+            variant: 'secondary'
           }
+        : bundled
+          ? null
+          : {
+              key: 'repair',
+              label: copy.repairInstall,
+              onClick: () => void repair(),
+              icon: <Wrench />,
+              variant: 'secondary',
+              busy: 'repair'
+            }
 
     const repairMissing = fixAction?.key === 'repair' && localCause === 'installMissing'
     actions = [
       repairMissing ? { ...retryAction, variant: 'secondary' } : retryAction,
-      ...(fixAction ? [{ ...fixAction, variant: repairMissing ? 'default' as const : fixAction.variant }] : []),
+      ...(fixAction ? [{ ...fixAction, variant: repairMissing ? ('default' as const) : fixAction.variant }] : []),
       { ...settingsAction, variant: 'ghost' }
     ]
     hint = bundled ? '' : copy.repairHint

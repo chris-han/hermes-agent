@@ -14,7 +14,15 @@ import { asLayoutIntent, type Tiered } from '@/store/interface-mode'
 
 import { allPaneIds, findGroupOfPane, isLayoutNode, type LayoutNode } from './model'
 import { stripPresetLivePanes, stripPresetResting } from './preset-tree'
-import { $dismissedPanes, $hiddenTreePanes, $layoutTree, applyTree, asimovDefaultLayout, markActivePreset, resetLayoutTree } from './store'
+import {
+  $dismissedPanes,
+  $hiddenTreePanes,
+  $layoutTree,
+  applyTree,
+  asimovDefaultLayout,
+  markActivePreset,
+  resetLayoutTree
+} from './store'
 
 export const LAYOUTS_AREA = 'layouts'
 
