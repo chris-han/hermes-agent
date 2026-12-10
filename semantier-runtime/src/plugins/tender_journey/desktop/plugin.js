@@ -111,7 +111,10 @@ const LOCALES = {
     "intentPotentialConstraint": "Potential constraint",
     "intentRole": "Intent role",
     "intentInterpretation": "Reviewer interpretation",
-    "confirmIntent": "Confirm for this scenario",
+    "queueIntent": "Queue for confirmation",
+    "removeQueuedIntent": "Remove from queue",
+    "queuedIntent": "Intent awaiting confirmation",
+    "confirmIntent": "Confirm queued intent",
     "removeIntent": "Remove",
     "compareSavedAlternatives": "Compare saved alternatives",
     "compareAlternatives": "Compare alternatives",
@@ -292,7 +295,10 @@ const LOCALES = {
     "intentPotentialConstraint": "潜在约束",
     "intentRole": "意图类型",
     "intentInterpretation": "审阅者解读",
-    "confirmIntent": "确认用于此情景",
+    "queueIntent": "加入待确认列表",
+    "removeQueuedIntent": "移出待确认列表",
+    "queuedIntent": "待确认的意图",
+    "confirmIntent": "确认所列意图",
     "removeIntent": "移除",
     "compareSavedAlternatives": "比较已保存方案",
     "compareAlternatives": "比较方案",
@@ -397,6 +403,7 @@ function DecisionIntentEvidence({ materials, candidates, entries, updateEntries 
   const [query, setQuery] = useState('')
   const [role, setRole] = useState('OBJECTIVE')
   const [interpretation, setInterpretation] = useState('')
+  const [queued, setQueued] = useState([])
   const roles = [['OBJECTIVE', t('intentObjective')], ['PREFERENCE', t('intentPreference')],
     ['ASSUMPTION', t('intentAssumption')], ['POTENTIAL_CONSTRAINT', t('intentPotentialConstraint')]]
   const keyOf = citation => citation.preparation_pin.artifact_hash + ':' + citation.subject.evidence_ref
@@ -413,6 +420,11 @@ function DecisionIntentEvidence({ materials, candidates, entries, updateEntries 
   const suggestedRoles = new Map((candidates ?? []).map(candidate =>
     [candidate.preparation_hash + ':' + candidate.evidence_ref, candidate.role]))
   const passage = passages.find(({ id }) => id === selected)?.citation
+  const availableKeys = new Set(passages.map(({ id }) => id))
+  const ready = queued.filter(entry => availableKeys.has(keyOf(entry.citation)))
+  const readyKeys = new Set(ready.map(entry => keyOf(entry.citation)))
+  const unaffected = entries.filter(entry => !readyKeys.has(keyOf(entry.citation)))
+  const occupied = new Set([...entries.map(entry => keyOf(entry.citation)), ...readyKeys])
   const term = query.trim().toLocaleLowerCase()
   const matching = passages.filter(({ name, citation }) =>
     `${name} ${citation.exact_quote}`.toLocaleLowerCase().includes(term))
@@ -428,7 +440,7 @@ function DecisionIntentEvidence({ materials, candidates, entries, updateEntries 
           const prefix = suggested ? `${t('suggestedIntentRole')}: ${suggested} · ` : ''
           return [id, `${prefix}${name} · ${start ? '…' : ''}${citation.exact_quote.slice(start, start + 100)}`]
         }), id => {
-          const entry = entries.find(row => keyOf(row.citation) === id)
+          const entry = ready.find(row => keyOf(row.citation) === id) ?? entries.find(row => keyOf(row.citation) === id)
           setSelected(id)
           setRole(entry?.role ?? suggestedRoles.get(id) ?? 'OBJECTIVE')
           setInterpretation(entry?.interpretation ?? '')
@@ -440,16 +452,26 @@ function DecisionIntentEvidence({ materials, candidates, entries, updateEntries 
           select(t('intentRole'), role, roles, setRole, false),
           h(Textarea, { 'aria-label': t('intentInterpretation'), value: interpretation, maxLength: 1000,
             onChange: event => setInterpretation(event.target.value) }),
-          h(Button, { type: 'button', disabled: !interpretation.trim() || (!existing && entries.length >= 12),
-            onClick: () => updateEntries([
-              ...entries.filter(row => keyOf(row.citation) !== selected),
+          h(Button, { type: 'button', disabled: !interpretation.trim() || (!occupied.has(selected) && occupied.size >= 12),
+            onClick: () => setQueued([
+              ...ready.filter(row => keyOf(row.citation) !== selected),
               { role, interpretation: interpretation.trim(), citation: passage },
-            ]) }, t('confirmIntent'))),
+            ]) }, t('queueIntent'))),
         h('details', null, h('summary', null, t('documentOccurrenceAndExactAnchor')),
           h('pre', { style: { ...mono, whiteSpace: 'pre-wrap' } }, json({
             source: passage.source_identity.originalName, preparation: passage.preparation_pin,
             subject: passage.subject, location: passage.resolved_location,
           }))))),
+    updateEntries && ready.length > 0 && h('div', { style: stack },
+      h('ul', { 'aria-label': t('queuedIntent') }, ready.map(entry =>
+        h('li', { key: keyOf(entry.citation) },
+          `${roles.find(([value]) => entry.role === value)?.[1]} · ${entry.interpretation} · ${entry.citation.source_identity.originalName}`,
+          h(Button, { type: 'button', variant: 'ghost',
+            onClick: () => setQueued(ready.filter(row => row !== entry)) }, t('removeQueuedIntent'))))),
+      h(Button, { type: 'button', disabled: unaffected.length + ready.length > 12, onClick: () => {
+        updateEntries([...unaffected, ...ready])
+        setQueued([])
+      } }, t('confirmIntent'))),
     entries.length > 0 && h('ul', null, entries.map(entry =>
       h('li', { key: keyOf(entry.citation) },
         `${roles.find(([value]) => entry.role === value)?.[1]} · ${entry.interpretation} · ${entry.citation.source_identity.originalName}`,
