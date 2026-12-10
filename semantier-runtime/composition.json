@@ -3684,7 +3684,7 @@
     },
     {
       "path": "src/plugins/tender_journey/desktop/plugin.js",
-      "sha256": "f5c744ef172a70832af1e4bc39d0346c9030672298b4fd8ffca97450490979d9"
+      "sha256": "5432971f4c83bc14fc0af3c45a1058c6b32cd69c6c1b2190e05406132e369485"
     },
     {
       "path": "src/plugins/tender_journey/plugin.yaml",

@@ -139,6 +139,9 @@ const LOCALES = {
     "comparePreference": "Confirmed preference",
     "comparePriority": "Priority objective",
     "compareNone": "None selected",
+    "applyComparisonPriority": "Use this priority",
+    "comparePriorityQuestion": "Which objective should take priority for this comparison?",
+    "compareConditionalPriority": "The preferred alternative depends on the objective that takes priority.",
     "compareIncomplete": "Incomplete comparison. Recommendation withheld.",
     "compareNondominated": "Nondominated",
     "compareDominated": "Dominated",
@@ -323,6 +326,9 @@ const LOCALES = {
     "comparePreference": "已确认的偏好",
     "comparePriority": "优先目标",
     "compareNone": "未选择",
+    "applyComparisonPriority": "采用此优先目标",
+    "comparePriorityQuestion": "此次比较应优先考虑哪个目标？",
+    "compareConditionalPriority": "优先目标不同，适合的方案也不同。",
     "compareIncomplete": "比较不完整，暂不提供推荐。",
     "compareNondominated": "非支配",
     "compareDominated": "被支配",
@@ -558,6 +564,28 @@ function ScenarioComparison({ scenarios, request }) {
     }
   }
 
+  async function selectPriority(objectiveRef, preferenceRef) {
+    if (!command || busy) return
+    const generation = ++current.current
+    const updated = { ...command, priority: { preference_evidence_ref: preferenceRef, objective_evidence_ref: objectiveRef } }
+    setBusy(true)
+    setError('')
+    try {
+      const response = await request('/compare-scenarios', { method: 'POST', body: updated })
+      if (generation === current.current) {
+        setResult(response)
+        setCommand(updated)
+        setChoice('')
+        setRationale('')
+        requestId.current = ''
+      }
+    } catch {
+      if (generation === current.current) setError('compareFailed')
+    } finally {
+      if (generation === current.current) setBusy(false)
+    }
+  }
+
   async function savedAction(kind, exact) {
     if (busy) return
     const generation = ++current.current
@@ -633,6 +661,19 @@ function ScenarioComparison({ scenarios, request }) {
       }, t('reopenComparison') + ' · ' + row.selected.artifact_hash.slice(-10) + ' · ' + row.pin.artifact_hash.slice(-10)))),
         error && h('p', { role: 'alert' }, t(error)),
         result && h('div', { role: 'status' },
+          result.priority_options && h('div', { style: stack },
+            h('p', null, t(result.priority_options.preference_evidence_refs.length ? 'comparePriorityQuestion' : 'compareConditionalPriority')),
+            h('ul', null, result.priority_options.options.map(option =>
+              h('li', { key: option.objective_evidence_ref },
+                result.objectives.find(objective => objective.evidence_ref === option.objective_evidence_ref)?.confirmed_intent.interpretation,
+                ' · ', option.recommended.map(pin => {
+                  const row = alternatives.find(candidate => candidate.preview_hash === pin.artifact_hash)
+                  return row ? labelOf(row) : pin.artifact_hash
+                }).join(', '),
+                command && result.priority_options.preference_evidence_refs.length === 1 &&
+                  h(Button, { type: 'button', disabled: busy,
+                    onClick: () => selectPriority(option.objective_evidence_ref, result.priority_options.preference_evidence_refs[0]) },
+                  t('applyComparisonPriority')))))),
           result.status === 'INCOMPLETE' && h('p', null, t('compareIncomplete')),
           h('details', null, h('summary', null, t('comparisonEvidence')),
             h('ul', null, result.objectives.map(objective => h('li', { key: objective.evidence_ref },
