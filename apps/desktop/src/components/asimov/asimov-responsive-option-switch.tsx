@@ -71,7 +71,7 @@ export function AsimovResponsiveOptionSwitch({
                 key={option.value}
                 value={option.value}
               >
-                {option.label}
+                <span data-slot="line-tab-label">{option.label}</span>
               </TabsTrigger>
             ))}
           </TabsList>
