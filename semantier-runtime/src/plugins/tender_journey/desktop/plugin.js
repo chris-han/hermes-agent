@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createElement as h, useEffect, useId, useRef, useState } from 'react'
 import {
   Button, Input, Textarea, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
   host, useValue, usePluginI18n, ROUTES_AREA, SIDEBAR_NAV_AREA, PALETTE_AREA
@@ -528,6 +528,7 @@ function ScenarioComparison({ scenarios, request }) {
   const [history, setHistory] = useState(null)
   const [saved, setSaved] = useState(null)
   const [choice, setChoice] = useState('')
+  const choiceGroup = useId()
   const [rationale, setRationale] = useState('')
   const requestId = useRef('')
   const [busy, setBusy] = useState(false)
@@ -726,11 +727,20 @@ function ScenarioComparison({ scenarios, request }) {
                     t(objective.direction === 'MINIMIZE' ? 'compareMin' : 'compareMax') + ' · ' + objective.unit))),
                 h('th', { scope: 'col' }, t('comparisonStatus')))),
               h('tbody', null, result.alternatives.map(row => {
-                return h('tr', { key: row.scenario.artifact_hash },
+                const hash = row.scenario.artifact_hash
+                const selectable = command && ['NONDOMINATED', 'DOMINATED'].includes(row.status)
+                const wasSaved = saved?.choice.selected.artifact_hash === hash
+                return h('tr', { key: hash },
                   h('th', { scope: 'row', style: { fontWeight: 'normal', ...quoteStyle } },
                     ...Object.entries(row.allocation_basis_points).map(([axis, value]) =>
                       h('div', { key: axis }, axis + ' · ' + value + ' ' + t('comparisonBasisPoints'))),
-                    h('code', null, row.scenario.artifact_hash.slice(-10))),
+                    selectable
+                      ? h('label', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+                        h('input', { type: 'radio', name: choiceGroup, checked: choice === hash, disabled: busy,
+                          onChange: () => { setChoice(hash); requestId.current = '' } }),
+                        t('chooseScenario'), h('code', null, hash.slice(-10)))
+                      : h('code', null, hash.slice(-10)),
+                    wasSaved && h('div', null, t('savedChoice'))),
                   ...result.objectives.map(objective => h('td', { key: objective.evidence_ref },
                     row.values[objective.evidence_ref] ?? t('compareMissing'))),
                   h('td', null, t(labels[row.status]),
@@ -742,10 +752,6 @@ function ScenarioComparison({ scenarios, request }) {
       t('savedChoice') + ' · ' + saved.choice.selected.artifact_hash.slice(-10) + ' · ' + saved.choice.rationale,
       h('code', { style: { ...mono, display: 'block' } }, saved.comparison_hash)),
     result && command && h('div', { style: stack },
-      select(t('chooseScenario'), choice, result.alternatives
-        .filter(row => ['NONDOMINATED', 'DOMINATED'].includes(row.status))
-        .map(row => [row.scenario.artifact_hash, row.scenario.artifact_hash.slice(-10) + ' · ' + t(labels[row.status])]),
-      value => { setChoice(value); requestId.current = '' }, busy),
       field(t('choiceReason'), h(Input, { 'aria-label': t('choiceReason'), disabled: busy, maxLength: 2000,
         value: rationale, onChange: event => { setRationale(event.target.value); requestId.current = '' } })),
       h(Button, { type: 'button', disabled: busy || !choice || !rationale.trim(),
