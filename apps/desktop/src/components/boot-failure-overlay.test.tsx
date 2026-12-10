@@ -185,6 +185,21 @@ describe('BootFailureOverlay', () => {
     expect(screen.queryByRole('button', { name: /use local gateway/i })).toBeNull()
   })
 
+  it('emphasizes Repair rather than Retry for a repairable missing installation', async () => {
+    const restore = stubDesktop({ mode: 'local' })
+    $desktopBoot.set({ ...$desktopBoot.get(), error: 'Part of the installation is missing' })
+    try {
+      render(<BootFailureOverlay />)
+      const repair = await screen.findByRole('button', { name: /repair install/i })
+      expect(repair.getAttribute('data-variant')).toBe('default')
+      expect(screen.getByRole('button', { name: /retry/i }).getAttribute('data-variant')).toBe('secondary')
+      expect(screen.getByText(en.boot.causes.installMissing)).toBeTruthy()
+      expect(screen.getByText(en.boot.failure.details)).toBeTruthy()
+    } finally {
+      restore()
+    }
+  })
+
   it('leads with Gateway settings and drops Repair for a remote (token) failure', async () => {
     const restore = stubDesktop(remoteToken)
 

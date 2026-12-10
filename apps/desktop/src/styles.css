@@ -4104,6 +4104,24 @@ html[data-hud-window] [data-slot='popover-content'] {
   --ui-bg-chrome: var(--dt-muted);
 }
 
+/* Recovery is one surface: type and neutral rules organize the cause and actions. */
+[data-slot='boot-recovery-icon'] {
+  color: var(--theme-primary-text, var(--dt-primary));
+}
+
+[data-slot='boot-recovery-cause'] {
+  border-block: 1px solid var(--ui-stroke-secondary);
+  padding-block: 12px;
+  overflow-wrap: anywhere;
+}
+
+:root[data-hermes-design='asimov'] [data-slot='boot-recovery-panel'] {
+  border-radius: var(--dt-radius-panel);
+  border-color: var(--ui-stroke-secondary);
+  background: var(--ui-bg-card);
+  box-shadow: none;
+}
+
 /* Role-based radii replace the scalar only for the native Asimov theme.
    Standard controls use the canonical 8px radius; binary/circular geometry stays distinct. */
 :root[data-hermes-design='asimov'] [data-slot='checkbox'] {

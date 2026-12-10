@@ -38,14 +38,14 @@ export function classifyLocalBootFailure(error: string | null | undefined): Loca
 }
 
 export interface LocalBootFailureCopy {
-  /** The one classified sentence shown in the red box. */
+  /** The one classified sentence shown in the recovery cause section. */
   headline: string
   /** Raw error text worth keeping for the collapsed details — null when the
    *  raw text is short enough that the headline already carries it. */
   rawDetail: string | null
 }
 
-/** Copy for the overlay's red box: a classified cause when one is known,
+/** Copy for the overlay's cause section: a classified cause when one is known,
  *  otherwise the raw error's FIRST line (never a traceback dump). */
 export function localBootFailureCopy(
   error: string | null | undefined,

@@ -12,7 +12,19 @@ import { useI18n } from '@/i18n'
 import { reestablishCloudAgentSession } from '@/lib/cloud-agent-session'
 import { DESKTOP_DOCS_URL } from '@/lib/docs'
 import { openExternalLink } from '@/lib/external-link'
-import { AlertCircle, ChevronLeft, ExternalLink, FileText, Loader2, LogIn, RefreshCw, SlidersHorizontal, Wrench } from '@/lib/icons'
+import {
+  AlertCircle,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  FileText,
+  Loader2,
+  LogIn,
+  RefreshCw,
+  SlidersHorizontal,
+  Wrench
+} from '@/lib/icons'
 import { $desktopBoot } from '@/store/boot'
 import { notify, notifyError } from '@/store/notifications'
 import { $desktopOnboarding } from '@/store/onboarding'
@@ -338,6 +350,8 @@ export function BootFailureOverlay() {
   const dismiss = () => setDismissedError(boot.error)
 
   const copy = t.boot.failure
+  const localCause = classifyLocalBootFailure(boot.error)
+  const bundledInstallMissing = bundled && !remoteFailure && localCause === 'installMissing'
 
   // SSH failures keep their own gloss; every other local failure is classified
   // into one plain sentence, raw output collapsed underneath (desktop-05).
@@ -352,11 +366,11 @@ export function BootFailureOverlay() {
     withProvider: copy.signInWithProvider
   })
 
-  // Recovery actions are shaped by the failure kind so the leading (primary)
-  // button is the one that actually fixes it: Sign in for a lapsed remote
-  // session, Connection settings for any other remote failure (local Retry /
-  // Repair can't revive a dead remote — Repair is dropped there), Retry for a
-  // local backend. Open logs is always appended.
+  // Recovery actions are shaped by the failure kind so primary emphasis
+  // belongs to the available action that addresses the diagnosed cause:
+  // Sign in for a lapsed remote session, Gateway settings for other remote
+  // failures, Repair for a repairable missing install, Retry otherwise.
+  // Open logs is always appended.
   type RecoveryVariant = ComponentProps<typeof Button>['variant']
   interface RecoveryAction {
     key: string
@@ -446,7 +460,7 @@ export function BootFailureOverlay() {
     // re-run: Repair is dropped, and "Reinstall the app" is offered only when
     // the payload itself is what's broken — a port clash or timeout on a
     // bundled install is not fixed by reinstalling.
-    const damagedPayload: boolean = bundled && classifyLocalBootFailure(boot.error) === 'installMissing'
+    const damagedPayload = bundledInstallMissing
 
     const fixAction: RecoveryAction | null = damagedPayload && !window.hermesDesktop?.semantierUi
       ? {
@@ -467,8 +481,13 @@ export function BootFailureOverlay() {
             busy: 'repair'
           }
 
-    actions = [retryAction, ...(fixAction ? [fixAction] : []), { ...settingsAction, variant: 'ghost' }]
-    hint = damagedPayload ? copy.bundledReinstallHint : bundled ? '' : copy.repairHint
+    const repairMissing = fixAction?.key === 'repair' && localCause === 'installMissing'
+    actions = [
+      repairMissing ? { ...retryAction, variant: 'secondary' } : retryAction,
+      ...(fixAction ? [{ ...fixAction, variant: repairMissing ? 'default' as const : fixAction.variant }] : []),
+      { ...settingsAction, variant: 'ghost' }
+    ]
+    hint = bundled ? '' : copy.repairHint
   }
 
   if (view === 'connect') {
@@ -498,25 +517,28 @@ export function BootFailureOverlay() {
 
   return (
     <BootFailureModal onDismiss={dismiss}>
-      <div className="relative w-full max-w-[40rem] overflow-hidden rounded-xl border border-(--stroke-nous) bg-(--ui-chat-bubble-background) shadow-nous">
+      <div
+        className="relative max-h-[86vh] w-full max-w-[40rem] overflow-y-auto rounded-xl border border-(--stroke-nous) bg-(--ui-bg-card)"
+        data-slot="boot-recovery-panel"
+      >
         <DialogCloseButton />
-        <div className="flex items-start gap-3 px-5 py-4 pr-12">
-          <AlertCircle aria-hidden className="mt-0.5 shrink-0 text-destructive" size="1.25rem" />
-          <div>
+        <div className="grid gap-3 px-5 pt-5">
+          <div className="flex items-center gap-3 pr-8">
+            <AlertCircle aria-hidden className="shrink-0" data-slot="boot-recovery-icon" size="1.25rem" />
             <DialogPrimitive.Title asChild>
               <h2 className="text-[0.9375rem] font-semibold tracking-tight">
                 {remoteReauth ? copy.remoteTitle : cloudDown ? copy.cloudDownTitle : copy.title}
               </h2>
             </DialogPrimitive.Title>
-            <p className="mt-1 text-[0.8125rem] leading-5 text-(--ui-text-tertiary)">
-              {remoteReauth ? copy.remoteDescription : cloudDown ? copy.cloudDownDescription : copy.description}
-            </p>
           </div>
+          <p className="text-[0.8125rem] leading-5 text-(--ui-text-secondary)">
+            {remoteReauth ? copy.remoteDescription : cloudDown ? copy.cloudDownDescription : copy.description}
+          </p>
         </div>
 
-        <div className="grid gap-4 p-5 pt-0">
-          <div className="rounded-lg border border-border bg-muted px-4 py-3 text-xs text-foreground">
-            {failureCopy.headline}
+        <div className="grid gap-4 p-5 pt-4">
+          <div className="min-w-0 text-[0.8125rem] leading-5 text-foreground" data-slot="boot-recovery-cause">
+            <p className="font-medium">{bundledInstallMissing ? copy.bundledReinstallHint : failureCopy.headline}</p>
             {failureCopy.rawDetail ? (
               <details className="mt-2 text-muted-foreground">
                 <summary className="cursor-pointer select-none font-medium">{copy.details}</summary>
@@ -549,12 +571,14 @@ export function BootFailureOverlay() {
           {logs.length > 0 ? (
             <div className="grid gap-2">
               <Button
-                className="-ml-2 self-start font-medium"
+                aria-expanded={showLogs}
+                className="self-start font-medium"
                 onClick={() => setShowLogs(v => !v)}
-                size="xs"
+                size="inline"
                 type="button"
                 variant="text"
               >
+                {showLogs ? <ChevronDown /> : <ChevronRight />}
                 {showLogs ? copy.hideRecentLogs : copy.showRecentLogs}
               </Button>
               {showLogs ? <LogView className="max-h-48">{logs.slice(-40).join('')}</LogView> : null}
