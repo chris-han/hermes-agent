@@ -117,6 +117,11 @@ const LOCALES = {
     "weightedInside": "Inside the numeric feasible region",
     "weightedOutside": "Outside the numeric feasible region",
     "weightedPrice": "Price",
+    "weightedEdit": "Explore weighted allocation",
+    "weightedFloorSelector": "Price-floor obligation",
+    "weightedSecondSelector": "Second weight",
+    "weightedUnit": "Basis points",
+    "weightedInvalidFacts": "Correct the facts JSON before editing the weights.",
     "weightedSecond": "Second weight",
     "weightedResidual": "Residual",
     "weightedUnknown": "Unknown",
@@ -343,6 +348,11 @@ const LOCALES = {
     "weightedInside": "在数值可行域内",
     "weightedOutside": "超出数值可行域",
     "weightedPrice": "价格权重",
+    "weightedEdit": "权重情景",
+    "weightedFloorSelector": "价格权重下限",
+    "weightedSecondSelector": "第二权重",
+    "weightedUnit": "基点",
+    "weightedInvalidFacts": "请先修正事实 JSON，再编辑权重。",
     "weightedSecond": "第二权重",
     "weightedResidual": "剩余权重",
     "weightedUnknown": "未知",
@@ -1298,20 +1308,20 @@ function TenderPage({ request, view: initialView = 'review' }) {
           field(t('developmentFacts'), h(Textarea, { 'aria-label': t('nativeDevelopmentFacts'), value: facts, disabled: busy,
             style: { minHeight: 110, ...mono }, onChange: e => { setFacts(e.target.value); setEvaluation(null) } })),
           kind === 'COUNTERFACTUAL' && weightedRules.length > 0 && h('details', { style: stack },
-            h('summary', null, 'Explore weighted allocation'),
-            select('Price-floor obligation', scenarioRule, weightedRules.map(rule => [rule.rule_id, rule.rule_id]),
+            h('summary', null, t('weightedEdit')),
+            select(t('weightedFloorSelector'), scenarioRule, weightedRules.map(rule => [rule.rule_id, rule.rule_id]),
               value => { setScenarioRule(value); setSecondWeight(''); setEvaluation(null) }, busy),
-            priceWeight && select('Second weight', secondWeight, secondAxes.map(fact => [fact.fact_ref, fact.definition]),
+            priceWeight && select(t('weightedSecondSelector'), secondWeight, secondAxes.map(fact => [fact.fact_ref, fact.definition]),
               value => { setSecondWeight(value); setEvaluation(null) }, busy),
             scenarioSelection && [priceWeight, secondWeight].map(ref => h('div', { key: ref },
               field(model.fact_definitions.find(fact => fact.fact_ref === ref).definition, h(Input, {
-                type: 'number', step: 1, disabled: busy, placeholder: 'Basis points', value: weightValue(facts, ref),
+                type: 'number', step: 1, disabled: busy, placeholder: t('weightedUnit'), value: weightValue(facts, ref),
                 onChange: event => {
                   try {
                     const current = JSON.parse(facts)
                     setFacts(json({ ...current, [ref]: event.target.value === '' ? null : Number(event.target.value) }))
                     setEvaluation(null)
-                  } catch { setStatus('Correct the development facts before editing the weights.') }
+                  } catch { setError(t('weightedInvalidFacts')) }
                 },
               }))))),
           savedScenario && !preview && !busy && h('p', { role: 'status' }, t('scenarioNeedsEvaluation')),
