@@ -13,25 +13,35 @@ afterEach(() => {
 
 function RouteReadout() {
   const { pathname, search } = useLocation()
-  return <output>{pathname}{search}</output>
+
+  return (
+    <output>
+      {pathname}
+      {search}
+    </output>
+  )
 }
 
 it.each([false, true])('shows primary Billing only for a signed Cloud account (%s)', async authenticated => {
   vi.stubGlobal('hermesDesktop', {
     workspace: {
-      identity: async () => authenticated
-        ? { authenticated, user: { name: 'Test account' } }
-        : { authenticated }
+      identity: async () => (authenticated ? { authenticated, user: { name: 'Test account' } } : { authenticated })
     }
   })
   render(
     <MemoryRouter>
-      <SidebarAccountMenu collapsed settingsItems={[{ id: 'billing', label: 'Billing', to: '/settings?tab=billing' }]} statusbar />
+      <SidebarAccountMenu
+        collapsed
+        settingsItems={[{ id: 'billing', label: 'Billing', to: '/settings?tab=billing' }]}
+        statusbar
+      />
       <RouteReadout />
     </MemoryRouter>
   )
 
-  const trigger = await screen.findByRole('button', { name: authenticated ? 'User account: Test account' : 'Account menu' })
+  const trigger = await screen.findByRole('button', {
+    name: authenticated ? 'User account: Test account' : 'Account menu'
+  })
   fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
   const menu = await screen.findByRole('menu')
   const billing = within(menu).queryByRole('menuitem', { name: 'Billing' })
