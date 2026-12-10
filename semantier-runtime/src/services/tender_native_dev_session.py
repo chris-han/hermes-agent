@@ -263,6 +263,15 @@ class NativeTenderDevSession:
                         reviews[review["work_id"]] = review
         return {"catalogs": list(latest.values()), "revision_work": list(reviews.values())}
 
+    def saved_comparisons(self, pin=None):
+        self._authorize()
+        params = {"comparison_ref": pin["artifact_ref"], "hash": pin["artifact_hash"]} if pin else None
+        return self._request('GET', '/api/tender-review/dev-scenario-comparison', params=params).json()
+
+    def save_comparison(self, command):
+        self._authorize()
+        return self._request('POST', '/api/tender-review/dev-scenario-comparison/save', json=command).json()
+
     def compare_scenarios(self, command):
         self._authorize()
         return self._request('POST', '/api/tender-review/dev-scenario-comparison', json=command).json()

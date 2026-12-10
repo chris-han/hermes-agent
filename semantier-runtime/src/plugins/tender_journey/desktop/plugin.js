@@ -114,6 +114,15 @@ const LOCALES = {
     "removeIntent": "Remove",
     "compareSavedAlternatives": "Compare saved alternatives",
     "compareAlternatives": "Compare alternatives",
+    "comparisonEvidence": "Objective evidence and assessments",
+    "loadComparisons": "Load saved comparisons",
+    "noSavedComparisons": "No saved comparisons.",
+    "reopenComparison": "Reopen comparison",
+    "saveComparison": "Save comparison and choice",
+    "chooseScenario": "Choose a scenario",
+    "choiceReason": "Reason for the choice",
+    "savedChoice": "Saved choice",
+    "compareSaveFailed": "Unable to save or reopen this comparison.",
     "compareScope": "Enter hypothetical assessments on a common scale. Comparison covers the selected scenarios and tested weight constraint.",
     "compareNeedScenarios": "Save at least two weighted scenarios with the same confirmed objectives.",
     "compareSelectTwo": "Select at least two saved alternatives.",
@@ -285,6 +294,15 @@ const LOCALES = {
     "removeIntent": "移除",
     "compareSavedAlternatives": "比较已保存方案",
     "compareAlternatives": "比较方案",
+    "comparisonEvidence": "目标证据和评估值",
+    "loadComparisons": "加载已保存的比较",
+    "noSavedComparisons": "暂无已保存的比较。",
+    "reopenComparison": "重新打开比较",
+    "saveComparison": "保存比较和选择",
+    "chooseScenario": "选择情景",
+    "choiceReason": "选择理由",
+    "savedChoice": "已保存的选择",
+    "compareSaveFailed": "无法保存或重新打开此比较。",
     "compareScope": "请按同一尺度填写假设性评估。比较仅覆盖所选情景及已检验的权重约束。",
     "compareNeedScenarios": "请保存至少两个确认了相同目标的权重情景。",
     "compareSelectTwo": "请选择至少两个已保存的备选方案。",
@@ -438,6 +456,12 @@ function ScenarioComparison({ scenarios, request }) {
   const t = usePluginI18n('tender_journey')
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
+  const [command, setCommand] = useState(null)
+  const [history, setHistory] = useState(null)
+  const [saved, setSaved] = useState(null)
+  const [choice, setChoice] = useState('')
+  const [rationale, setRationale] = useState('')
+  const requestId = useRef('')
   const [busy, setBusy] = useState(false)
   const current = useRef(0)
   useEffect(() => () => { current.current += 1 }, [])
@@ -476,7 +500,7 @@ function ScenarioComparison({ scenarios, request }) {
     setError('')
     setBusy(true)
     try {
-      const response = await request('/compare-scenarios', { method: 'POST', body: {
+      const comparison = {
         objectives: objectives.map((axis, index) => ({
           evidence_ref: refOf(axis), unit: input.get('unit-' + index), direction: input.get('direction-' + index),
           assessment_basis: input.get('basis-' + index),
@@ -489,10 +513,59 @@ function ScenarioComparison({ scenarios, request }) {
           })),
         })),
         ...(preference && priority ? { priority: { preference_evidence_ref: preference, objective_evidence_ref: priority } } : {}),
-      } })
-      if (generation === current.current) setResult(response)
+      }
+      const response = await request('/compare-scenarios', { method: 'POST', body: comparison })
+      if (generation === current.current) {
+        setResult(response)
+        setCommand(comparison)
+        setSaved(null)
+        setChoice('')
+        setRationale('')
+        requestId.current = ''
+      }
     } catch {
       if (generation === current.current) setError('compareFailed')
+    } finally {
+      if (generation === current.current) setBusy(false)
+    }
+  }
+
+  async function savedAction(kind, exact) {
+    if (busy) return
+    const generation = ++current.current
+    setBusy(true)
+    setError('')
+    try {
+      if (kind === 'history') {
+        const rows = await request('/saved-comparisons')
+        if (generation === current.current) setHistory(rows)
+        return
+      }
+      let value
+      if (exact) {
+        value = await request('/reopen-comparison', { method: 'POST', body: exact })
+        if (value.comparison_ref !== exact.artifact_ref || value.comparison_hash !== exact.artifact_hash)
+          throw new Error('COMPARISON_PIN_MISMATCH')
+      } else {
+        const selected = result?.alternatives.find(row => row.scenario.artifact_hash === choice)?.scenario
+        if (!command || !selected || !rationale.trim()) return
+        requestId.current ||= crypto.randomUUID()
+        value = await request('/save-comparison', { method: 'POST', body: {
+          comparison: command, expected_comparison_hash: result.comparison_hash,
+          selected, rationale: rationale.trim(), request_id: requestId.current,
+        } })
+      }
+      if (generation !== current.current) return
+      setSaved(value)
+      setResult(value.result)
+      setChoice('')
+      setRationale('')
+      setCommand(null)
+      if (!exact) setHistory(rows => [{
+        pin: pin('tender_scenario_comparison', value, 'comparison'), selected: value.choice.selected,
+      }, ...(rows ?? []).filter(row => row.pin.artifact_hash !== value.comparison_hash)])
+    } catch {
+      if (generation === current.current) setError('compareSaveFailed')
     } finally {
       if (generation === current.current) setBusy(false)
     }
@@ -501,7 +574,7 @@ function ScenarioComparison({ scenarios, request }) {
   return h('details', { 'data-testid': 'native-tender-scenario-comparison' },
     h('summary', null, t('compareSavedAlternatives')),
     alternatives.length < 2 ? h('p', null, t('compareNeedScenarios')) :
-      h('form', { style: stack, onSubmit: compare, onChange: () => { setResult(null); setError('') } },
+      h('form', { style: stack, onSubmit: compare, onChange: () => { setResult(null); setSaved(null); setCommand(null); setError('') } },
         h('p', null, t('compareScope')),
         h('fieldset', { disabled: busy, style: stack },
           ...objectives.map((axis, index) => h('fieldset', { key: refOf(axis), style: stack },
@@ -523,17 +596,43 @@ function ScenarioComparison({ scenarios, request }) {
           preferences.length > 0 && field(t('comparePriority'), h('select', { name: 'priority' },
             h('option', { value: '' }, t('compareNone')),
             ...objectives.map(entry => h('option', { value: refOf(entry), key: refOf(entry) }, entry.interpretation)))),
-          h(Button, { type: 'submit' }, t(busy ? 'working' : 'compareAlternatives'))),
+          h(Button, { type: 'submit' }, t(busy ? 'working' : 'compareAlternatives')))),
+    h('div', { style: stack },
+      h(Button, { type: 'button', disabled: busy, onClick: () => savedAction('history') }, t('loadComparisons')),
+      history?.length === 0 && h('p', null, t('noSavedComparisons')),
+      ...(history ?? []).map(row => h(Button, {
+        type: 'button', key: row.pin.artifact_hash, disabled: busy, onClick: () => savedAction('reopen', row.pin),
+      }, t('reopenComparison') + ' · ' + row.selected.artifact_hash.slice(-10) + ' · ' + row.pin.artifact_hash.slice(-10)))),
         error && h('p', { role: 'alert' }, t(error)),
         result && h('div', { role: 'status' },
           result.status === 'INCOMPLETE' && h('p', null, t('compareIncomplete')),
+          h('details', null, h('summary', null, t('comparisonEvidence')),
+            h('ul', null, result.objectives.map(objective => h('li', { key: objective.evidence_ref },
+              objective.confirmed_intent.interpretation + ' · ' + objective.assessment_basis + ' · '
+                + objective.confirmed_intent.citation.source_identity.originalName,
+              h('code', { style: { ...mono, display: 'block' } }, objective.evidence_ref))))),
           h('ul', null, result.alternatives.map(row => {
             const scenario = alternatives.find(entry => entry.preview_hash === row.scenario.artifact_hash)
             return h('li', { key: row.scenario.artifact_hash },
-              (scenario ? labelOf(scenario) : row.scenario.artifact_hash) + ' · ' + t(labels[row.status]),
+              (scenario ? labelOf(scenario) : row.scenario.artifact_hash) + ' · ' + t(labels[row.status]) + ' · '
+                + result.objectives.map(objective => row.values[objective.evidence_ref] == null
+                  ? t('compareMissing') : `${row.values[objective.evidence_ref]} ${objective.unit}`).join(' / '),
               result.recommended.some(pin => pin.artifact_hash === row.scenario.artifact_hash) && ' · ' + t('compareRecommended'))
           })),
-          h('code', { style: mono }, result.comparison_hash))))
+          h('code', { style: mono }, result.comparison_hash)),
+    saved && h('p', { role: 'status' },
+      t('savedChoice') + ' · ' + saved.choice.selected.artifact_hash.slice(-10) + ' · ' + saved.choice.rationale,
+      h('code', { style: { ...mono, display: 'block' } }, saved.comparison_hash)),
+    result && command && h('div', { style: stack },
+      select(t('chooseScenario'), choice, result.alternatives
+        .filter(row => ['NONDOMINATED', 'DOMINATED'].includes(row.status))
+        .map(row => [row.scenario.artifact_hash, row.scenario.artifact_hash.slice(-10) + ' · ' + t(labels[row.status])]),
+      value => { setChoice(value); requestId.current = '' }, busy),
+      field(t('choiceReason'), h(Input, { 'aria-label': t('choiceReason'), disabled: busy, maxLength: 2000,
+        value: rationale, onChange: event => { setRationale(event.target.value); requestId.current = '' } })),
+      h(Button, { type: 'button', disabled: busy || !choice || !rationale.trim(),
+        onClick: () => savedAction('save') }, t('saveComparison'))))
+
 }
 
 function WeightedRegion({ preview }) {

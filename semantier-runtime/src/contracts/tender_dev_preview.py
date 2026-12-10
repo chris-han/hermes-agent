@@ -83,6 +83,31 @@ class TenderScenarioComparisonV1(_Contract):
         return self
 
 
+class SaveTenderScenarioComparisonV1(_Contract):
+    comparison: TenderScenarioComparisonV1
+    expected_comparison_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    selected: ArtifactPinV1
+    rationale: str = Field(min_length=1, max_length=2000)
+    request_id: str = Field(min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def explicit_choice(self):
+        if not self.rationale.strip() or self.selected not in [row.scenario for row in self.comparison.alternatives]:
+            raise ValueError("TENDER_COMPARISON_EXPLICIT_CHOICE_REQUIRED")
+        return self
+
+
+class SavedTenderScenarioComparisonV1(_Artifact):
+    schema_version: Literal["tender_scenario_comparison.v1"] = "tender_scenario_comparison.v1"
+    comparison_ref: str
+    comparison_hash: str
+    choice: SaveTenderScenarioComparisonV1
+    result: dict
+    REF_FIELD = "comparison_ref"
+    HASH_FIELD = "comparison_hash"
+    KIND = "tender_scenario_comparison"
+
+
 class TenderDevPreviewCommandV1(_Contract):
     weighted_scenario: WeightedScenarioSelectionV1 | None = None
     decision_intent: tuple[DecisionIntentEntryV1, ...] = Field(default=(), max_length=12)

@@ -62,7 +62,7 @@ def _bind_development_core():
 _CORE_BINDING = _bind_development_core()
 
 from contracts.ontology_building import ArtifactPinV1
-from contracts.tender_dev_preview import DecisionIntentEntryV1, TenderScenarioComparisonV1, WeightedScenarioSelectionV1
+from contracts.tender_dev_preview import DecisionIntentEntryV1, SaveTenderScenarioComparisonV1, TenderScenarioComparisonV1, WeightedScenarioSelectionV1
 from services.tender_native_dev_session import (
     NativeTenderDevSession,
     evaluate_verified_published_tender_pack,
@@ -237,6 +237,26 @@ def catalog_coverage():
 @router.post('/evaluate')
 def evaluate(command: Evaluate):
     with _session() as session:return dict(session.evaluate(**command.model_dump(mode='json')), core_source=_CORE_BINDING)
+
+
+@router.get('/saved-comparisons')
+def saved_comparisons():
+    with _session() as session:
+        return session.saved_comparisons()
+
+
+@router.post('/reopen-comparison')
+def reopen_comparison(pin: ArtifactPinV1):
+    if pin.artifact_kind != 'tender_scenario_comparison':
+        raise HTTPException(400, 'TENDER_COMPARISON_PIN_REQUIRED')
+    with _session() as session:
+        return session.saved_comparisons(pin.model_dump(mode='json'))
+
+
+@router.post('/save-comparison')
+def save_comparison(command: SaveTenderScenarioComparisonV1):
+    with _session() as session:
+        return session.save_comparison(command.model_dump(mode='json'))
 
 
 @router.post('/compare-scenarios')

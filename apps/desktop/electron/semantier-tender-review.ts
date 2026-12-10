@@ -173,6 +173,21 @@ export async function tenderWorkspaceOperation(
     return { scope: signedScope, session_ref: session, context: value, models: [], previews: [] }
   }
 
+  if ((action === '/saved-comparisons' && method === 'GET') ||
+      (['/save-comparison', '/reopen-comparison'].includes(action) && method === 'POST')) {
+    if (!development) { throw new Error('Tender scenario comparison requires a signed DEVELOPMENT workspace.') }
+    const base = '/dev-scenario-comparison'
+    const exact = action === '/reopen-comparison' ? pin(body, ['tender_scenario_comparison']) : undefined
+    const target = exact ? base + '?' + new URLSearchParams({
+      comparison_ref: exact.artifact_ref, hash: exact.artifact_hash,
+    }) : action === '/save-comparison' ? base + '/save' : base
+    const comparison = await read<JsonObject>(target, action === '/save-comparison' ? object(body) : undefined)
+
+    await authorize()
+
+    return comparison
+  }
+
   if (action === '/compare-scenarios' && method === 'POST') {
     if (!development) { throw new Error('Tender scenario comparison requires a signed DEVELOPMENT workspace.') }
     const comparison = await read<JsonObject>('/dev-scenario-comparison', object(body))

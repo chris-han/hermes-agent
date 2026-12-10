@@ -95,6 +95,25 @@ it('compares saved alternatives only through the signed DEVELOPMENT owner', asyn
   expect(owners.native).not.toHaveBeenCalled()
 })
 
+it('saves and reopens a comparison through the scoped Workspace owner', async () => {
+  const exact = { ...artifact, artifact_kind: 'tender_scenario_comparison', artifact_ref: 'tender-scenario-comparison:exact' }
+  const cloud = vi.fn(async () => Response.json({ comparison_hash: exact.artifact_hash }))
+  const owners = { scope, authorize: vi.fn(async () => 'DEVELOPMENT'), cloud, native: vi.fn() }
+  const invoke = (action: string, method: string, body?: unknown) =>
+    tenderWorkspaceOperation(tenderPluginPath + action + suffix, method, body, owners)
+
+  await invoke('/save-comparison', 'POST', { selected: exact })
+  await invoke('/saved-comparisons', 'GET')
+  await invoke('/reopen-comparison', 'POST', exact)
+
+  expect(cloud.mock.calls).toEqual([
+    ['/api/tender-review/dev-scenario-comparison/save', 'session_owned', { selected: exact }],
+    ['/api/tender-review/dev-scenario-comparison', 'session_owned', undefined],
+    ['/api/tender-review/dev-scenario-comparison?comparison_ref=tender-scenario-comparison%3Aexact&hash=' + encodeURIComponent(exact.artifact_hash), 'session_owned', undefined],
+  ])
+  expect(owners.native).not.toHaveBeenCalled()
+})
+
 it('reads and reopens exact scenarios only in the signed DEVELOPMENT workspace', async () => {
   const preview = {
     organization_id: scope.organizationId, workspace_id: scope.workspaceId,
