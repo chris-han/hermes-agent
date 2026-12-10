@@ -178,6 +178,8 @@ const LOCALES = {
     "comparisonDecisionValues": "Decision values",
     "comparisonBasisPoints": "bp",
     "comparisonStatus": "Comparison status",
+    "comparisonStale": "The comparison inputs changed. Compare again to update the result.",
+    "scenarioNeedsEvaluation": "The current inputs have no evaluation. Run an evaluation or reset to the saved scenario.",
     "comparisonEmptyFrontier": "No nondominated alternative is established in this comparison.",
     "compareIncomplete": "Incomplete comparison. Recommendation withheld.",
     "compareNondominated": "Nondominated",
@@ -402,6 +404,8 @@ const LOCALES = {
     "comparisonDecisionValues": "决策值",
     "comparisonBasisPoints": "基点",
     "comparisonStatus": "比较状态",
+    "comparisonStale": "比较输入已更改。请重新比较以更新结果。",
+    "scenarioNeedsEvaluation": "当前输入尚未评估。可重新评估，或恢复已保存的情景。",
     "comparisonEmptyFrontier": "本次比较尚未确定非支配方案。",
     "compareIncomplete": "比较不完整，暂不提供推荐。",
     "compareNondominated": "非支配",
@@ -564,6 +568,7 @@ function ScenarioComparison({ scenarios, request, addScenarioToChat }) {
   const t = usePluginI18n('tender_journey')
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
+  const [stale, setStale] = useState(false)
   const [command, setCommand] = useState(null)
   const [history, setHistory] = useState(null)
   const [saved, setSaved] = useState(null)
@@ -626,6 +631,7 @@ function ScenarioComparison({ scenarios, request, addScenarioToChat }) {
       const response = await request('/compare-scenarios', { method: 'POST', body: comparison })
       if (generation === current.current) {
         setResult(response)
+        setStale(false)
         setCommand(comparison)
         setSaved(null)
         setChoice('')
@@ -688,6 +694,7 @@ function ScenarioComparison({ scenarios, request, addScenarioToChat }) {
       }
       if (generation !== current.current) return
       setSaved(value)
+      setStale(false)
       setResult(value.result)
       setChoice('')
       setRationale('')
@@ -705,7 +712,7 @@ function ScenarioComparison({ scenarios, request, addScenarioToChat }) {
   return h('details', { 'data-testid': 'native-tender-scenario-comparison' },
     h('summary', null, t('compareSavedAlternatives')),
     alternatives.length < 2 ? h('p', null, t('compareNeedScenarios')) :
-      h('form', { style: stack, onSubmit: compare, onChange: () => { setResult(null); setSaved(null); setCommand(null); setError('') } },
+      h('form', { style: stack, onSubmit: compare, onChange: () => { if (result) setStale(true); setResult(null); setSaved(null); setCommand(null); setError('') } },
         h('p', null, t('compareScope')),
         h('fieldset', { disabled: busy, style: stack },
           ...objectives.map((axis, index) => h('fieldset', { key: refOf(axis), style: stack },
@@ -735,6 +742,7 @@ function ScenarioComparison({ scenarios, request, addScenarioToChat }) {
         type: 'button', key: row.pin.artifact_hash, disabled: busy, onClick: () => savedAction('reopen', row.pin),
       }, t('reopenComparison') + ' · ' + row.selected.artifact_hash.slice(-10) + ' · ' + row.pin.artifact_hash.slice(-10)))),
         error && h('p', { role: 'alert' }, t(error)),
+        stale && h('p', { role: 'status' }, t('comparisonStale')),
         result && h('div', { role: 'status' },
           result.priority_options && h('div', { style: stack },
             h('p', null, t(result.priority_options.preference_evidence_refs.length ? 'comparePriorityQuestion' : 'compareConditionalPriority')),
@@ -1306,8 +1314,9 @@ function TenderPage({ request, view: initialView = 'review' }) {
                   } catch { setStatus('Correct the development facts before editing the weights.') }
                 },
               }))))),
+          savedScenario && !preview && !busy && h('p', { role: 'status' }, t('scenarioNeedsEvaluation')),
           savedScenario && action(t('resetScenario'), () => reopenScenario(savedScenario)),
-          field(t('observationBasis'), h(Textarea, { 'aria-label': t('nativeObservationBasis'), value: basis, disabled: busy, onChange: e => setBasis(e.target.value) })),
+          field(t('observationBasis'), h(Textarea, { 'aria-label': t('nativeObservationBasis'), value: basis, disabled: busy, onChange: e => { setBasis(e.target.value); setEvaluation(null) } })),
           action(t('evaluateSelectedDevModel'), () => perform(async live => {
             const value = await api('/evaluate', { method: 'POST', body: {
               cursor_ref: context.cursor_ref, expected_material_context_revision: context.material_context_revision,
