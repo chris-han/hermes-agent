@@ -17,6 +17,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
+import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
 import { UserCircle } from '@/lib/icons'
@@ -42,6 +43,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
   const editAgent = zh ? '编辑智能体配置' : 'Edit agent profile'
   const api = window.hermesDesktop.workspace
   const [identity, setIdentity] = useState<WorkspaceIdentity | null>(null)
+  const [identityCheck, setIdentityCheck] = useState<'checking' | 'resolved' | 'unavailable'>(api ? 'checking' : 'unavailable')
   const [dialog, setDialog] = useState(false)
   const [busy, setBusy] = useState(false)
   const [failedImage, setFailedImage] = useState<string>()
@@ -56,6 +58,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
     return api?.identity(origin).then(value => {
       if (current === revision.current) {
         setIdentity(value.authenticated ? value : null)
+        setIdentityCheck('resolved')
 
         if (!value.authenticated) {
           for (const tab of $previewTabs.get().filter(item => item.target.workspaceOrigin === origin)) {
@@ -64,7 +67,10 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
         }
       }
     }).catch(() => {
-      if (current === revision.current) {setIdentity(null)}
+      if (current === revision.current) {
+        setIdentity(null)
+        setIdentityCheck('unavailable')
+      }
     })
   }, [api])
 
@@ -86,6 +92,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
     const unsubscribe = api?.onIdentityChanged?.(changedOrigin => {
       if (changedOrigin === origin) {
         setIdentity(null)
+        setIdentityCheck('checking')
         void refresh()
       }
     })
@@ -125,6 +132,10 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
   const hasAvatar = Boolean((photo && photo !== failedImage) || user?.name?.trim())
 
   const scope = workspaceAccountScope(identity)
+  const accountTooltip = identity?.authenticated ? name
+    : identityCheck === 'checking' ? copy.checking
+    : identityCheck === 'unavailable' ? (zh ? '账户状态不可用' : 'Account unavailable')
+    : zh ? (locale === 'zh-hant' ? '請登入' : '请登录') : 'Sign in'
 
   const accountDialog = dialog && api ? <CloudAccountDialog api={api} onClose={closeDialog} restoreFocus={statusbar ? () => accountTrigger.current?.focus() : undefined} /> : null
 
@@ -132,26 +143,28 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
     return (
       <div className="grid h-full shrink-0 place-items-center" data-sidebar-account="">
         <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              aria-label={user ? `${zh ? '用户账户' : 'User account'}: ${name}` : zh ? '账号菜单' : 'Account menu'}
-              className={!hasAvatar ? 'group size-7 rounded-full bg-transparent' : 'size-7 rounded-full bg-transparent'}
-              data-authenticated={identity?.authenticated === true ? 'true' : undefined}
-              data-icon-face={hasAvatar ? 'avatar' : 'compact'}
-              ref={accountTrigger}
-              size="icon-sm"
-              type="button"
-              variant="utility"
-            >
-              {hasAvatar ? (
-                <AvatarChip aria-hidden className="asimov-identity-face size-6 overflow-hidden rounded-full" name={user?.name || ''}>
-                  {photo && photo !== failedImage
-                    ? <img alt="" className="size-full object-cover" onError={() => setFailedImage(photo)} referrerPolicy="no-referrer" src={photo} />
-                    : undefined}
-                </AvatarChip>
-              ) : <span aria-hidden className="inline-grid size-6 shrink-0 place-items-center"><UserCircle className="size-3.5 text-(--ui-text-tertiary) group-hover:text-(--ui-text-primary) group-data-[state=open]:text-(--ui-text-primary)" /></span>}
-            </Button>
-          </DropdownMenuTrigger>
+          <Tip boundary="viewport" delayDuration={0} label={accountTooltip}>
+            <DropdownMenuTrigger asChild>
+              <Button
+                aria-label={user ? `${zh ? '用户账户' : 'User account'}: ${name}` : zh ? '账号菜单' : 'Account menu'}
+                className={!hasAvatar ? 'group size-7 rounded-full bg-transparent' : 'size-7 rounded-full bg-transparent'}
+                data-authenticated={identity?.authenticated === true ? 'true' : undefined}
+                data-icon-face={hasAvatar ? 'avatar' : 'compact'}
+                ref={accountTrigger}
+                size="icon-sm"
+                type="button"
+                variant="utility"
+              >
+                {hasAvatar ? (
+                  <AvatarChip aria-hidden className="asimov-identity-face size-6 overflow-hidden rounded-full" name={user?.name || ''}>
+                    {photo && photo !== failedImage
+                      ? <img alt="" className="size-full object-cover" onError={() => setFailedImage(photo)} referrerPolicy="no-referrer" src={photo} />
+                      : undefined}
+                  </AvatarChip>
+                ) : <span aria-hidden className="inline-grid size-6 shrink-0 place-items-center"><UserCircle className="size-3.5 text-(--ui-text-tertiary) group-hover:text-(--ui-text-primary) group-data-[state=open]:text-(--ui-text-primary)" /></span>}
+              </Button>
+            </DropdownMenuTrigger>
+          </Tip>
           <DropdownMenuContent align="start" className="w-56" side="top">
             <DropdownMenuSub>
               <DropdownMenuSubTrigger>{zh ? '用户账户' : 'User account'}</DropdownMenuSubTrigger>
