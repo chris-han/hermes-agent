@@ -37,7 +37,15 @@ import { KeepAlivePanes } from './keep-alive-panes'
 import { NarrowOverlays } from './narrow-overlays'
 import { TreeNode } from './tree-node'
 
-export function LayoutTreeRoot({ children, globalHeader = false, titlebar = false }: { children?: ReactNode; globalHeader?: boolean; titlebar?: boolean }) {
+export function LayoutTreeRoot({
+  children,
+  globalHeader = false,
+  titlebar = false
+}: {
+  children?: ReactNode
+  globalHeader?: boolean
+  titlebar?: boolean
+}) {
   const tree = useStore($layoutTree)
 
   useEffect(() => {
@@ -59,7 +67,11 @@ export function LayoutTreeRoot({ children, globalHeader = false, titlebar = fals
     <div
       className="relative flex min-h-0 min-w-0 flex-1"
       data-asimov-layout={globalHeader || undefined}
-      style={globalHeader ? { '--asimov-default-rail-card-gap': `${ASIMOV_DEFAULT_RAIL_GEOMETRY.cardGap}px` } as CSSProperties : undefined}
+      style={
+        globalHeader
+          ? ({ '--asimov-default-rail-card-gap': `${ASIMOV_DEFAULT_RAIL_GEOMETRY.cardGap}px` } as CSSProperties)
+          : undefined
+      }
     >
       {/* THE SEAM INVARIANT: boundaries are drawn by the tree (one sash
           hairline per seam) — content mounted in a zone must not paint its

@@ -2,11 +2,13 @@ import { expect, it, vi } from 'vitest'
 
 import { tenderPluginPath, tenderWorkspaceOperation } from './semantier-tender-review'
 
-const scope = {userId: 'oa-test', workspaceId: 'workspace-owned', organizationId: 'organization-owned'}
+const scope = { userId: 'oa-test', workspaceId: 'workspace-owned', organizationId: 'organization-owned' }
 const suffix = '?session_ref=session_owned'
 
 const artifact = {
-  artifact_kind: 'ontology_release_bundle', artifact_ref: 'ontology-release:published', artifact_hash: 'sha256:' + 'a'.repeat(64)
+  artifact_kind: 'ontology_release_bundle',
+  artifact_ref: 'ontology-release:published',
+  artifact_hash: 'sha256:' + 'a'.repeat(64)
 }
 
 const occurrence = 'evidence:' + 'b'.repeat(64)
@@ -16,69 +18,106 @@ it('adopts the signed Workspace scope and keeps credentials out of native evalua
   const outcomes = [{ rule_id: 'rule:exact', outcome: 'UNKNOWN' }]
   const admission = { verified: true }
   const authorize = vi.fn(async () => {})
-  const native = vi.fn(async () => ({rule_outcomes: outcomes}))
+  const native = vi.fn(async () => ({ rule_outcomes: outcomes }))
 
   const cloud = vi.fn(async (path: string, session?: string, body?: unknown) => {
     if (path === '/api/sessions?limit=500') {
-      return Response.json({sessions: [{id: 'session_owned', title: 'Tender review'}]})
+      return Response.json({ sessions: [{ id: 'session_owned', title: 'Tender review' }] })
     }
 
     expect(session).toBe('session_owned')
 
-    if (path.endsWith('/published-packs/import')) { return Response.json(admission) }
+    if (path.endsWith('/published-packs/import')) {
+      return Response.json(admission)
+    }
 
     if (path.endsWith('/context')) {
       return Response.json({ ...target, session_ref: 'workspace-owned:session_owned', material_context_revision: 6 })
     }
 
     expect(path).toBe('/api/tender-review/reports')
-    expect(body).toMatchObject({ ...target, expected_material_context_revision: 6,
-      admitted_advisory: {release_pin: artifact, target_evidence_ref: occurrence} })
+    expect(body).toMatchObject({
+      ...target,
+      expected_material_context_revision: 6,
+      admitted_advisory: { release_pin: artifact, target_evidence_ref: occurrence }
+    })
 
-    return Response.json({ organization_id: scope.organizationId, workspace_id: scope.workspaceId,
+    return Response.json({
+      organization_id: scope.organizationId,
+      workspace_id: scope.workspaceId,
       session_ref: 'workspace-owned:session_owned',
-      admitted_advisory: { rule_evaluations: outcomes } })
+      admitted_advisory: { rule_evaluations: outcomes }
+    })
   })
 
   const owners = { scope, authorize, cloud, native }
   const managed = await tenderWorkspaceOperation(tenderPluginPath + '/managed-session', 'GET', undefined, owners)
-  expect(managed).toMatchObject({sessions: [{key: 'session_owned'}]})
+  expect(managed).toMatchObject({ sessions: [{ key: 'session_owned' }] })
 
-  const execution = await tenderWorkspaceOperation(tenderPluginPath + '/execute-published-pack' + suffix, 'POST',
-    { package: { package_hash: 'digest' }, release_pin: artifact, target_evidence_ref: occurrence }, owners)
+  const execution = await tenderWorkspaceOperation(
+    tenderPluginPath + '/execute-published-pack' + suffix,
+    'POST',
+    { package: { package_hash: 'digest' }, release_pin: artifact, target_evidence_ref: occurrence },
+    owners
+  )
 
   expect(execution).toMatchObject({ native_execution: { parity: 'MATCH', rule_outcomes: outcomes } })
   expect(native).toHaveBeenCalledExactlyOnceWith('native-pack-evaluate', {
-    admission, package: { package_hash: 'digest' }, release_pin: artifact, target_evidence_ref: occurrence,
+    admission,
+    package: { package_hash: 'digest' },
+    release_pin: artifact,
+    target_evidence_ref: occurrence,
     scope: { workspace_id: scope.workspaceId, organization_id: scope.organizationId }
   })
 })
 
 it('requires the signed account before forwarding a protected Tender request', async () => {
-  const owners = { scope,
-    authorize: vi.fn(async () => { throw new Error('Workspace changed') }),
-    cloud: vi.fn(), native: vi.fn()
+  const owners = {
+    scope,
+    authorize: vi.fn(async () => {
+      throw new Error('Workspace changed')
+    }),
+    cloud: vi.fn(),
+    native: vi.fn()
   }
 
-  await expect(tenderWorkspaceOperation(tenderPluginPath + '/export' + suffix, 'POST', artifact, owners))
-    .rejects.toThrow('Workspace changed')
+  await expect(
+    tenderWorkspaceOperation(tenderPluginPath + '/export' + suffix, 'POST', artifact, owners)
+  ).rejects.toThrow('Workspace changed')
   expect(owners.cloud).not.toHaveBeenCalled()
   expect(owners.native).not.toHaveBeenCalled()
 })
 
 it('reads and reopens exact scenarios only in the signed DEVELOPMENT workspace', async () => {
   const preview = {
-    organization_id: scope.organizationId, workspace_id: scope.workspaceId,
-    session_ref: 'workspace-owned:session_owned', preview_ref: 'tender-dev-preview:scenario',
-    preview_hash: 'sha256:' + 'c'.repeat(64),
+    organization_id: scope.organizationId,
+    workspace_id: scope.workspaceId,
+    session_ref: 'workspace-owned:session_owned',
+    preview_ref: 'tender-dev-preview:scenario',
+    preview_hash: 'sha256:' + 'c'.repeat(64)
   }
-  const scenario = { artifact_kind: 'tender_dev_preview', artifact_ref: preview.preview_ref, artifact_hash: preview.preview_hash }
+
+  const scenario = {
+    artifact_kind: 'tender_dev_preview',
+    artifact_ref: preview.preview_ref,
+    artifact_hash: preview.preview_hash
+  }
+
   const cloud = vi.fn(async (path: string) => {
-    if (path === '/api/tender-review/context') { return Response.json({ session_ref: preview.session_ref }) }
-    if (path === '/api/tender-review/dev-previews') { return Response.json([preview]) }
-    expect(path).toBe('/api/tender-review/dev-previews?preview_ref=tender-dev-preview%3Ascenario&hash=sha256%3A' + 'c'.repeat(64))
+    if (path === '/api/tender-review/context') {
+      return Response.json({ session_ref: preview.session_ref })
+    }
+
+    if (path === '/api/tender-review/dev-previews') {
+      return Response.json([preview])
+    }
+    expect(path).toBe(
+      '/api/tender-review/dev-previews?preview_ref=tender-dev-preview%3Ascenario&hash=sha256%3A' + 'c'.repeat(64)
+    )
+
     return Response.json(preview)
   })
+
   const owners = { scope, authorize: vi.fn(async () => 'DEVELOPMENT'), cloud, native: vi.fn() }
   const read = () => tenderWorkspaceOperation(tenderPluginPath + '/scenario-history' + suffix, 'GET', undefined, owners)
   const reopen = () => tenderWorkspaceOperation(tenderPluginPath + '/reopen' + suffix, 'POST', scenario, owners)
@@ -94,20 +133,39 @@ it('reads and reopens exact scenarios only in the signed DEVELOPMENT workspace',
 
 it('reads catalog observations through the signed managed Workspace without a Tender session', async () => {
   const observation = {
-    catalog_key: 'catalog', source_mode: 'LIVE', attempted_at: '2026-12-10T00:00:00Z',
-    organization_id: scope.organizationId, workspace_id: scope.workspaceId,
+    catalog_key: 'catalog',
+    source_mode: 'LIVE',
+    attempted_at: '2026-12-10T00:00:00Z',
+    organization_id: scope.organizationId,
+    workspace_id: scope.workspaceId,
     observation_pin: artifact
   }
-  const newer = {...observation, attempted_at: '2026-12-10T00:01:00Z'}
-  const review = {work_id: 'revision:exact', observation_pin: artifact}
-  const series = () => Response.json({ items: [{ occurrences: [
-    {result: { schema_version: 'china_law_catalog_result.v1', catalogs: [newer] }},
-    {result: { schema_version: 'china_law_catalog_result.v1', catalogs: [observation], revision_work: [review] }}
-  ] }] })
+
+  const newer = { ...observation, attempted_at: '2026-12-10T00:01:00Z' }
+  const review = { work_id: 'revision:exact', observation_pin: artifact }
+
+  const series = () =>
+    Response.json({
+      items: [
+        {
+          occurrences: [
+            { result: { schema_version: 'china_law_catalog_result.v1', catalogs: [newer] } },
+            {
+              result: {
+                schema_version: 'china_law_catalog_result.v1',
+                catalogs: [observation],
+                revision_work: [review]
+              }
+            }
+          ]
+        }
+      ]
+    })
+
   const owners = { scope, authorize: vi.fn(async () => {}), cloud: vi.fn(async () => series()), native: vi.fn() }
   const read = () => tenderWorkspaceOperation(tenderPluginPath + '/catalog-coverage', 'GET', undefined, owners)
 
-  await expect(read()).resolves.toEqual({catalogs: [newer], revision_work: [review]})
+  await expect(read()).resolves.toEqual({ catalogs: [newer], revision_work: [review] })
   expect(owners.cloud).toHaveBeenCalledExactlyOnceWith('/api/scheduled-work')
   expect(owners.authorize).toHaveBeenCalledTimes(2)
   expect(owners.native).not.toHaveBeenCalled()
