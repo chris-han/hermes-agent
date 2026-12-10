@@ -97,6 +97,41 @@ export async function publishPackagingInputs(inputs) {
 }
 
 /**
+ * Copy an already qualified Electron distribution into this packaging run and
+ * rebind the normal prepared-input manifest to its complete tree.
+ * @param {string} manifest
+ * @param {string} source
+ * @param {string} distribution
+ * @returns {Promise<{ manifest: string, electron: string, treeSha256: string }>}
+ */
+export async function bindElectronDistribution(manifest, source, distribution) {
+  const target = JSON.parse(fs.readFileSync(manifest, 'utf8')).target
+  const current = readPackagingInputs(manifest, source, target)
+  const sourceRoot = fs.realpathSync(distribution)
+  if (!fs.statSync(sourceRoot).isDirectory()) throw preparationRequired('Custom Electron input must be a distribution directory')
+  const sourceRelativeToRun = path.relative(current.out, sourceRoot)
+  const runRelativeToSource = path.relative(sourceRoot, current.out)
+  const isNested = relative => relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+  if (isNested(sourceRelativeToRun) || isNested(runRelativeToSource)) {
+    throw preparationRequired('Custom Electron distribution must be outside the prepared packaging work directory')
+  }
+  const sourceDigest = treeDigest(sourceRoot)
+  const destination = path.join(current.out, 'electron-native')
+  if (fs.existsSync(destination)) {
+    if (!fs.statSync(destination).isDirectory() || treeDigest(destination) !== sourceDigest) {
+      throw preparationRequired('Existing run-owned Electron distribution differs; inspect it before resuming')
+    }
+  } else {
+    fs.cpSync(sourceRoot, destination, { recursive: true, verbatimSymlinks: true, errorOnExist: true })
+  }
+  if (treeDigest(destination) !== sourceDigest) throw preparationRequired('Copied Electron distribution failed its tree digest')
+  const rebound = await publishPackagingInputs({ ...current, electron: destination })
+  const admitted = readPackagingInputs(rebound, source, current.target)
+  if (admitted.electron !== fs.realpathSync(destination)) throw preparationRequired('Custom Electron distribution was not rebound')
+  return { manifest: rebound, electron: admitted.electron, treeSha256: admitted.files.find(file => file.path === admitted.electron)?.digest ?? '' }
+}
+
+/**
  * Read-only admission. No supplier or installer may be imported on this path.
  * @param {string} manifest
  * @param {string} source

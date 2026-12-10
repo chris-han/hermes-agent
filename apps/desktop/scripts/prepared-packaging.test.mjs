@@ -59,3 +59,25 @@ test('prepared inputs are path-bound and reject changed or missing bytes without
   fs.rmSync(inputs.electron)
   assert.throws(() => prepared.readPackagingInputs(manifest, inputs.source, 'linux-x64'), /run preparation again/i)
 })
+
+test('custom Electron distribution is copied and bound by its complete tree digest', async () => {
+  const inputs = fixture()
+  const electronDist = path.join(inputs.source, 'qualified-electron')
+  fs.mkdirSync(path.join(electronDist, 'resources'), { recursive: true })
+  fs.writeFileSync(path.join(electronDist, 'electron.exe'), 'custom Electron executable')
+  fs.writeFileSync(path.join(electronDist, 'resources', 'resources.pak'), 'matching runtime resources')
+  const manifest = await prepared.publishPackagingInputs({
+    ...inputs, target: 'linux-x64', formats: ['dir'],
+    toolsets: { sevenZip: inputs.sevenZip, icons: inputs.icons }
+  })
+
+  const bound = await prepared.bindElectronDistribution(manifest, inputs.source, electronDist)
+  assert.equal(bound.electron, path.join(inputs.out, 'electron-native'))
+  assert.equal(bound.treeSha256, prepared.treeDigest(bound.electron))
+  assert.equal(prepared.readPackagingInputs(bound.manifest, inputs.source, 'linux-x64').electron, bound.electron)
+  assert.deepEqual(fs.readFileSync(path.join(bound.electron, 'resources', 'resources.pak')), Buffer.from('matching runtime resources'))
+
+  fs.writeFileSync(path.join(electronDist, 'electron.exe'), 'changed executable')
+  await assert.rejects(prepared.bindElectronDistribution(bound.manifest, inputs.source, electronDist), /Existing run-owned Electron distribution differs/i)
+  assert.equal(fs.readFileSync(path.join(bound.electron, 'electron.exe'), 'utf8'), 'custom Electron executable')
+})

@@ -118,6 +118,7 @@ param(
   [string]$BuildCache = 'D:\repo\deliverables\cache\desktop-inputs',
   [string]$BuildPython = '',
   [string]$AcceptanceNodeModules = '',
+  [string]$ElectronDist = '',
   [string]$VersionState = 'D:\repo\semantier-agent-build-version.json',
   [ValidateSet('Beta','Prod')][string]$BuildMode = 'Prod',
   [switch]$PreflightOnly
@@ -130,6 +131,9 @@ if($ExpressLocalUpdate){$LocalOnly=$true}
 if($RebuildLocalVersion -and (!$ExpressLocalUpdate -or !$ExpectedVersion -or !$Commit)){throw 'RebuildLocalVersion requires express local mode, an exact commit and ExpectedVersion.'}
 if($ExpressLocalUpdate -and (!$LocalOnly -or $BuildMode -cne 'Prod' -or $BuildOnly -or $DesktopOnly -or $SetupOnly -or $LocalSetup -or $UpdateSetup -or $NativePublishOnly -or $PreflightOnly -or $Latest -or $ResumeSigned -or $RetireRollbackBuild -or $NativeUpdateFrom -or $FirstChannel1Head)){
   throw 'This operation requires an explicit -BuildMode. The default is an express local application install.'
+}
+if($ElectronDist -and (!$Commit -or !$LocalOnly -or $BuildMode -cne 'Prod' -or $ResumeSigned -or $NativePublishOnly -or $Latest -or $SetupOnly -or $LocalSetup -or $UpdateSetup)){
+  throw '-ElectronDist is restricted to an explicit Production local-only Runtime-pinned build/install run.'
 }
 if($OssCacheOnlyRecovery -and (!$OssSetupQualification -or !$NativePublishOnly -or !$SkipLocalInstall -or $Commit -or $ResumeSigned -or $BuildMode -cne 'Prod' -or !$PSBoundParameters.ContainsKey('Output'))){throw 'Cache-only recovery requires the original explicit fixed-input Prod OSS publish-only run'}
 if($OssSetupQualification -and $VerifyPublicDownload){throw 'The one full OSS transfer is owned by Setup; standalone full download is forbidden.'}
@@ -258,6 +262,28 @@ function Assert-LocalWindowsPath([string]$Path) {
   $drive=New-Object IO.DriveInfo([IO.Path]::GetPathRoot($full))
   if($full.StartsWith('\\') -or $drive.DriveType -ne [IO.DriveType]::Fixed){throw 'Build staging, tools and output must be on a local fixed Windows drive.'}
   return $full
+}
+function Get-ElectronDistributionIdentity([string]$Path,[string]$ExpectedVersion) {
+  $root=Assert-LocalWindowsPath $Path
+  if(!(Test-Path -LiteralPath $root -PathType Container)){throw 'Custom Electron distribution directory is unavailable.'}
+  if((Get-Item -LiteralPath $root -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Custom Electron distribution root cannot be a reparse point.'}
+  $entries=@(Get-ChildItem -LiteralPath $root -Force -Recurse)
+  if(@($entries | Where-Object {$_.Attributes -band [IO.FileAttributes]::ReparsePoint}).Count){throw 'Custom Electron distribution cannot contain reparse points.'}
+  foreach($relative in @('electron.exe','resources.pak','chrome_100_percent.pak','v8_context_snapshot.bin','icudtl.dat','locales\en-US.pak','resources\default_app.asar')){
+    if(!(Test-Path -LiteralPath (Join-Path $root $relative) -PathType Leaf)){throw "Custom Electron distribution is incomplete: $relative"}
+  }
+  $executable=Join-Path $root 'electron.exe'
+  $fileVersion=[Diagnostics.FileVersionInfo]::GetVersionInfo($executable).ProductVersion
+  if($fileVersion -cne $ExpectedVersion){throw "Custom Electron version $fileVersion differs from the source's pinned $ExpectedVersion."}
+  $files=@(Get-ChildItem -LiteralPath $root -File -Force -Recurse | Sort-Object { $_.FullName.Substring($root.TrimEnd('\').Length+1).Replace('\','/') } | ForEach-Object {
+    [ordered]@{path=$_.FullName.Substring($root.TrimEnd('\').Length+1).Replace('\','/');sha256=(Hash $_.FullName)}
+  })
+  if(!$files.Count){throw 'Custom Electron distribution is empty.'}
+  $canonical=ConvertTo-Json -InputObject $files -Depth 4 -Compress
+  $bytes=[Text.UTF8Encoding]::new($false).GetBytes($canonical)
+  $algorithm=[Security.Cryptography.SHA256]::Create()
+  try{$treeSha=[Convert]::ToHexString($algorithm.ComputeHash($bytes)).ToLowerInvariant()}finally{$algorithm.Dispose()}
+  return [ordered]@{path=$root;version=$fileVersion;electronSha256=(Hash $executable);treeSha256=$treeSha;fileCount=$files.Count}
 }
 function Get-EcsSshUsername([string]$Path) {
   if(!$Path){return $null}
@@ -2274,7 +2300,7 @@ function Assert-MsixTenderRuntimeClosure([string]$Path) {
     }
   } finally {$archive.Dispose()}
 }
-function Initialize-CommitInputs($record) {
+function Initialize-CommitInputs($record,$ElectronIdentity) {
   $source=[string]$record.source
   Initialize-BuildPreflight -NativeOnly:($BuildMode -ne 'Prod')
   if(!(Test-Path -LiteralPath $record.request)){
@@ -2308,16 +2334,55 @@ function Initialize-CommitInputs($record) {
     Run $BuildPython @('-B',$builder,'--repo',$source,'--channel-request',$record.request,'--variant','bundled',
       '--prepare-only','--work',(Split-Path -Parent $record.prepared),'--cache',$BuildCache)
   }
+  if($ElectronIdentity){Bind-PreparedElectronDistribution $record $ElectronIdentity}
+}
+function Bind-PreparedElectronDistribution($record,$ElectronIdentity) {
+  $prepared=Get-Content -LiteralPath $record.prepared -Raw | ConvertFrom-Json
+  if($prepared.request.source -cne $record.source -or $prepared.request.commit -cne $record.commit){throw 'Prepared Desktop request differs from the selected Electron source.'}
+  $manifest=[IO.Path]::GetFullPath([string]$prepared.packager)
+  $expected=[IO.Path]::GetFullPath((Get-DeploymentPath $Output 'desktop-job\packager\prepared.json'))
+  if($manifest -ine $expected){throw 'Prepared Electron manifest escaped this owned build run.'}
+  $code=@'
+import path from 'node:path';
+import {pathToFileURL} from 'node:url';
+const [source,manifest,distribution]=process.argv.slice(1);
+const prepared=await import(pathToFileURL(path.join(source,'apps/desktop/scripts/prepared-packaging.mjs')).href);
+const bound=await prepared.bindElectronDistribution(manifest,source,distribution);
+const admitted=prepared.readPackagingInputs(bound.manifest,source);
+if(admitted.electron!==bound.electron || bound.treeSha256!==admitted.files.find(file=>file.path===bound.electron)?.digest) throw Error('Custom Electron prepared-input readback differs');
+console.log(JSON.stringify(bound));
+'@
+  Push-Location -LiteralPath $record.source
+  try {Run $Node @('--input-type=module','-e',$code,$record.source,$manifest,$ElectronIdentity.path)}
+  finally {Pop-Location}
+  $bound=Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+  $electronPath=[IO.Path]::GetFullPath([string]$bound.electron)
+  $expectedElectron=[IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $manifest) 'electron-native'))
+  $tree=$bound.files | Where-Object {$_.path -ieq $electronPath} | Select-Object -First 1
+  if($electronPath -ine $expectedElectron -or !$tree -or !$tree.digest){throw 'Prepared inputs did not bind the custom Electron distribution.'}
+  Write-RunEvent @{type='electron-runtime';at=[DateTime]::UtcNow.ToString('o');version=$ElectronIdentity.version;
+    source=$ElectronIdentity.path;sourceTreeSha256=$ElectronIdentity.treeSha256;electronExeSha256=$ElectronIdentity.electronSha256;
+    prepared=$electronPath;preparedTreeSha256=$tree.digest}
 }
 function Build-CommitPackage {
   if($Commit -cnotmatch '^[a-f0-9]{40}$'){throw '-Commit requires a complete 40-character Git commit.'}
   $resolved=& git.exe -C $Repository rev-parse --verify ($Commit+'^{commit}')
   if($LASTEXITCODE -ne 0 -or $resolved -cne $Commit){throw 'Requested commit is not available locally; fetch it first.'}
+  $electronIdentity=$null
+  if($ElectronDist){
+    $packageJson=& git.exe -C $Repository show ($Commit+':apps/desktop/package.json')
+    if($LASTEXITCODE -ne 0){throw 'Cannot read pinned Electron version from the selected Desktop source.'}
+    $electronVersion=[string](($packageJson -join "`n") | ConvertFrom-Json).devDependencies.electron
+    if($electronVersion -cnotmatch '^\d+\.\d+\.\d+$'){throw 'Pinned Electron version is not exact.'}
+    $electronIdentity=Get-ElectronDistributionIdentity $ElectronDist $electronVersion
+  }
   if($WhatIfPreference){
     [ordered]@{commit=$Commit;builder='existing scripts/bundles/desktop.py --prepare-only / --prepared';
       version='reserve next version using existing next-windows-build-version.ps1; reuse on resume';
       source=$script:SourceBinding;localBuildSource=$BuildSource;credentialsEnv=$CredentialsEnv;python=$BuildPython;node=$Node;
-      supersededBuildOutput=$SupersededBuildOutput;mode=$BuildMode;verification=($(if($BuildMode -eq 'Beta'){'SKIPPED_BETA'}else{'REQUIRED_PROD'}));cache=$BuildCache;output=$Output;publish=(!$LocalOnly -and !$BuildOnly);unsignedOnly=[bool]$BuildOnly} | ConvertTo-Json
+      electronDistribution=$electronIdentity;supersededBuildOutput=$SupersededBuildOutput;mode=$BuildMode;
+      verification=($(if($BuildMode -eq 'Beta'){'SKIPPED_BETA'}else{'REQUIRED_PROD'}));cache=$BuildCache;
+      output=$Output;publish=(!$LocalOnly -and !$BuildOnly);unsignedOnly=[bool]$BuildOnly} | ConvertTo-Json
     return
   }
   if(!(Test-Path -LiteralPath $BuildPython -PathType Leaf)){throw 'Existing build Python is unavailable; specify -BuildPython.'}
@@ -2328,10 +2393,12 @@ function Build-CommitPackage {
   if($record -and ($record.commit -cne $Commit -or $record.publicBase -cne $PublicBase -or $record.cache -cne $BuildCache -or $record.source -cne $BuildSource)){
     throw 'Saved build configuration differs. Use -NewRun or a fresh -Output.'
   }
-  $inputs=([ordered]@{python=(Hash $BuildPython);node=(Hash $Node);
+  $inputRecord=[ordered]@{python=(Hash $BuildPython);node=(Hash $Node);
     driver=(Hash (Join-Path $Repository 'scripts\bundles\desktop.py'));
     runner=(Hash (Join-Path $Repository 'apps\desktop\scripts\run-electron-builder.mjs'));
-    operator=(Hash $PSCommandPath);lock=(Hash (Join-Path $Repository 'pm\lock.json'))} | ConvertTo-Json -Compress)
+    operator=(Hash $PSCommandPath);lock=(Hash (Join-Path $Repository 'pm\lock.json'))}
+  if($electronIdentity){$inputRecord.electronDistribution=$electronIdentity}
+  $inputs=$inputRecord | ConvertTo-Json -Compress
   if($record){
     foreach($entry in @{request='channel-request.json';prepared='desktop-job\prepared.json';msix='unsigned.msix'}.GetEnumerator()){
       if($record.($entry.Key) -ine (Get-DeploymentPath $Output $entry.Value)){throw 'Saved build output escaped the selected run.'}
@@ -2377,11 +2444,12 @@ function Build-CommitPackage {
     if($BuildMode -eq 'Prod' -and (Hash $record.msix) -cne $record.sha256){throw 'Checkpoint unsigned MSIX integrity mismatch.'}
     Assert-MsixWithoutUvCache $record.msix
     Assert-MsixTenderRuntimeClosure $record.msix
-    if(!$BuildOnly -and !$AcceptanceNodeModules -and !$ExpressLocalUpdate){Initialize-CommitInputs $record}
+    if($electronIdentity){Initialize-CommitInputs $record $electronIdentity}
+    elseif(!$BuildOnly -and !$AcceptanceNodeModules -and !$ExpressLocalUpdate){Initialize-CommitInputs $record}
     Report-Status 'Reusing checkpointed unsigned MSIX; no rebuild.'
     return $record
   }
-  Initialize-CommitInputs $record
+  Initialize-CommitInputs $record $electronIdentity
   # --prepared performs the builder's own source-bound integrity checks. Never
   # delete a rejected preparation or silently reinstall all dependencies.
   Initialize-ReactCompilerCache $source
