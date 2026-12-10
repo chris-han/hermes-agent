@@ -291,6 +291,31 @@ export async function tenderWorkspaceOperation(
     return { report, native_execution: {...evaluation, parity: 'MATCH'} }
   }
 
+  if (action === '/propose-documentary-change' && method === 'POST') {
+    const input = object(body)
+    const subject = object(input.subject)
+
+    if (subject.kind !== 'SOURCE_OCCURRENCE' || typeof input.proposed_replacement !== 'string'
+        || !input.proposed_replacement.trim()) {
+      throw new Error('A documentary change requires exact source evidence and proposed text.')
+    }
+
+    const recorded = await read<ScopedArtifact>('/records', {
+      request_id: input.request_id, idempotency_key: input.request_id,
+      expected_material_context_revision: input.expected_material_context_revision,
+      cursor_ref: input.cursor_ref, target_artifact_pin: pin(input.target_artifact_pin, ['workspace_artifact']),
+      preparation_pin: pin(input.preparation_pin, ['workspace_artifact_preparation']),
+      subject, expected_head_pin: input.expected_head_pin === null ? null : pin(input.expected_head_pin, ['tender_review_record']),
+      status: 'RECORDED', action: 'PROPOSE_CHANGE', user_note: input.user_note,
+      proposed_replacement: input.proposed_replacement, requested_material: ''
+    })
+
+    verifyScope(recorded)
+    await authorize()
+
+    return recorded
+  }
+
   if (action === '/reopen') {
     if (object(body).artifact_kind === 'tender_dev_preview') {
       if (!development) { throw new Error('Tender scenario replay requires a signed DEVELOPMENT workspace.') }

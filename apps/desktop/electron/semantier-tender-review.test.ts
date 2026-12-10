@@ -179,3 +179,34 @@ it('reads catalog observations through the signed managed Workspace without a Te
   observation.workspace_id = 'different-workspace'
   await expect(read()).rejects.toThrow('different Workspace')
 })
+
+it('submits an exact-source documentary proposal through the signed review owner', async () => {
+  const target = { ...artifact, artifact_kind: 'workspace_artifact' }
+  const preparation = { ...artifact, artifact_kind: 'workspace_artifact_preparation' }
+  const head = { ...artifact, artifact_kind: 'tender_review_record' }
+  const subject = { kind: 'SOURCE_OCCURRENCE', evidence_ref: occurrence }
+  const response = {
+    organization_id: scope.organizationId, workspace_id: scope.workspaceId, session_ref: 'workspace-owned:session_owned',
+  }
+  const owners = { scope, authorize: vi.fn(async () => 'DEVELOPMENT'),
+    cloud: vi.fn(async () => Response.json(response)), native: vi.fn() }
+  const input = {
+    subject, request_id: 'request:test', cursor_ref: 'cursor:test', expected_material_context_revision: 4,
+    target_artifact_pin: target, preparation_pin: preparation, expected_head_pin: head,
+    proposed_replacement: 'Make the reference explicit.', user_note: '', action: 'NO_CONCERN_RAISED_IN_SCOPE',
+    professional_assessment_pin: artifact,
+  }
+  const submit = (value: unknown) =>
+    tenderWorkspaceOperation(tenderPluginPath + '/propose-documentary-change' + suffix, 'POST', value, owners)
+
+  await expect(submit({ ...input, proposed_replacement: ' ' })).rejects.toThrow('proposed text')
+  expect(owners.cloud).not.toHaveBeenCalled()
+  await expect(submit(input)).resolves.toEqual(response)
+  expect(owners.cloud).toHaveBeenCalledExactlyOnceWith('/api/tender-review/records', 'session_owned', {
+    subject, request_id: 'request:test', idempotency_key: 'request:test', cursor_ref: 'cursor:test',
+    expected_material_context_revision: 4, target_artifact_pin: target, preparation_pin: preparation,
+    expected_head_pin: head, proposed_replacement: 'Make the reference explicit.', user_note: '',
+    action: 'PROPOSE_CHANGE', status: 'RECORDED', requested_material: '',
+  })
+  expect(owners.native).not.toHaveBeenCalled()
+})

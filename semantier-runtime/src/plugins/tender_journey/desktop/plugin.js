@@ -35,6 +35,8 @@ const LOCALES = {
     docxDownload: hash => `DOCX download requested. Verified content: ${hash}`,
     "reportHistory": "Saved report history",
     "proposedCorrection": "Proposed change",
+    "documentaryChangeText": "Proposed text for the selected occurrence",
+    "submitDocumentaryChange": "Save proposed change",
     "correctionImpactUnknown": "Change proposed. Impact on related work has not been assessed.",
     "historicalReport": "Historical immutable report reopened.",
     "reviewHistory": "Saved review history",
@@ -228,6 +230,8 @@ const LOCALES = {
     docxDownload: hash => `已请求下载 DOCX。已验证内容：${hash}`,
     "reportHistory": "已保存的报告历史",
     "proposedCorrection": "建议修改",
+    "documentaryChangeText": "所选原文位置的建议文本",
+    "submitDocumentaryChange": "保存修改建议",
     "correctionImpactUnknown": "已记录修改建议。关联工作的影响尚未评估。",
     "historicalReport": "已重新打开历史不可变报告。",
     "reviewHistory": "已保存的审阅历史",
@@ -794,6 +798,8 @@ function TenderPage({ request, view: initialView = 'review' }) {
   const [disposition, setDisposition] = useState('LEAVE_UNRESOLVED')
   const [requestedMaterial, setRequestedMaterial] = useState('')
   const [record, setRecord] = useState(null)
+  const [proposalText, setProposalText] = useState('')
+  const proposalRequest = useRef(null)
   const [report, setReport] = useState(null)
   const [publishedPack, setPublishedPack] = useState(null)
   const [includedReadback, setIncludedReadback] = useState(null)
@@ -822,6 +828,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
   function clearReview() {
     setDecisionIntent([])
     setData(null); setCatalogReadback(null); setScenarioHistory(null); setConnection(null); setSession(''); setItem(null); setEvaluation(null)
+    setProposalText(''); proposalRequest.current = null
     setRecord(null); setReport(null); setNote(''); setModelRef(''); setFacts('{}'); setBasis('')
     setPublishedPack(null); setPublishedReleaseRef(''); setNativeExecution(null); setIncludedReadback(null); setAdmittedReadback(null)
     setKind('MANUAL_SOURCE_OBSERVATIONS'); setDisposition('LEAVE_UNRESOLVED'); setRequestedMaterial('')
@@ -862,6 +869,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
   }, [connectionId, gateway, profile])
 
   function chooseItem(value) {
+    setProposalText(''); proposalRequest.current = null
     setDecisionIntent([])
     setItem(value); setEvaluation(null); setReport(null); setFacts('{}'); setBasis(''); setKind('MANUAL_SOURCE_OBSERVATIONS')
     const latest = context.records.filter(r => sameSubject(r.subject, value.subject))
@@ -882,6 +890,31 @@ function TenderPage({ request, view: initialView = 'review' }) {
     type: 'button', onClick, disabled: busy || disabled, variant,
     style: { justifySelf: 'start', minWidth: 0, maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }
   }, label)
+  async function submitDocumentaryChange(live) {
+    const heads = context.record_head_pins ?? []
+    const previous = context.records.find(row => sameSubject(row.subject, item.subject) &&
+      heads.some(head => head.artifact_ref === row.record_ref && head.artifact_hash === row.record_hash))
+    const expected = previous ? pin('tender_review_record', previous, 'record') : null
+    const command = {
+      cursor_ref: context.cursor_ref, expected_material_context_revision: context.material_context_revision,
+      target_artifact_pin: context.target_artifact_pin, preparation_pin: context.preparation_pin, subject: item.subject,
+      expected_head_pin: expected, status: 'RECORDED', action: 'PROPOSE_CHANGE',
+      user_note: note, proposed_replacement: proposalText.trim(), requested_material: '',
+    }
+    const key = JSON.stringify(command)
+    if (proposalRequest.current?.key !== key) proposalRequest.current = { key, id: crypto.randomUUID() }
+    const id = proposalRequest.current.id
+    const value = await api('/propose-documentary-change', { method: 'POST',
+      body: { ...command, request_id: id, idempotency_key: id } })
+    if (!live()) return
+    setData(current => ({ ...current, context: { ...current.context,
+      records: [...current.context.records.filter(row => row.record_ref !== value.record_ref), value],
+      record_head_pins: [...heads.filter(head => head.artifact_ref !== expected?.artifact_ref),
+        pin('tender_review_record', value, 'record')],
+    } }))
+    setRecord(value); setReport(null); setProposalText(''); setStatus(['reviewSaved'])
+    proposalRequest.current = null
+  }
   const allItems = context?.source_items || []
   const items = allItems.filter(i => !search || i.exact_quote.includes(search)).slice(0, 60)
   const activeScenarioHistory = scenarioHistory?.session === session ? scenarioHistory : null
@@ -1138,6 +1171,13 @@ function TenderPage({ request, view: initialView = 'review' }) {
             h('blockquote', { style: quoteStyle }, item.exact_quote),
             h('details', null, h('summary', null, t('documentOccurrenceAndExactAnchor')),
               h('pre', { style: { ...mono, whiteSpace: 'pre-wrap' } }, json({ subject: item.subject, location: item.resolved_location }))))),
+        view === 'review' && item?.subject.kind === 'SOURCE_OCCURRENCE' && context.preparation_pin &&
+          h('section', { style: stack, 'data-testid': 'native-tender-proposal-editor' },
+            h('h3', null, t('proposedCorrection')),
+            field(t('documentaryChangeText'), h(Textarea, { 'aria-label': t('documentaryChangeText'),
+              maxLength: 20000, value: proposalText, disabled: busy,
+              onChange: event => setProposalText(event.target.value) })),
+            action(t('submitDocumentaryChange'), () => perform(submitDocumentaryChange), !proposalText.trim())),
         !managed && h('section', { style: stack },
           h('h2', { style: { margin: 0, fontSize: 16 } }, t('developmentModel')),
           select(t('developmentModel'), modelRef, data.models.map(m => [m.model_pin.artifact_ref, 'DEV · ' + m.model_pin.artifact_hash]), value => { setModelRef(value); setEvaluation(null) }, busy),
@@ -1225,11 +1265,14 @@ function TenderPage({ request, view: initialView = 'review' }) {
         h('h2', { style: { margin: 0, fontSize: 16 } }, t('savedReview')),
         h('div', { style: mono }, record.record_ref + ' · ' + record.record_hash),
         h('div', null, t('author') + record.recorded_by + ' · ' + record.recorded_at),
+        record.action === 'PROPOSE_CHANGE' && h('div', { 'data-testid': 'native-tender-saved-proposal' },
+          h('p', { style: quoteStyle }, record.proposed_replacement),
+          h('p', null, t('correctionImpactUnknown'))),
         action(t('reopenSavedReview'), () => perform(async live => {
           const value = await api('/reopen', { method: 'POST', body: pin('tender_review_record', record, 'record') })
           if (live()) { setRecord(value); setNote(value.user_note); setDisposition(value.action); setRequestedMaterial(value.requested_material); setEvaluation({ preview: value.dev_preview_snapshot, native_execution: null }); setStatus(['savedReviewReopened']) }
         })),
-        action(t('generateDevelopmentReport'), () => perform(async live => {
+        record.dev_preview_pin && action(t('generateDevelopmentReport'), () => perform(async live => {
           const value = await api('/report', { method: 'POST', body: pin('tender_review_record', record, 'record') })
           if (live()) { setReport(value); setStatus(['reportSaved']) }
         }))),

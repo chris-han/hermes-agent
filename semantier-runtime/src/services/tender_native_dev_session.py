@@ -362,6 +362,22 @@ class NativeTenderDevSession:
         self.previews.clear()
         return self.context()
 
+    def propose_documentary_change(self, command):
+        self._authorize()
+        if not self.session_ref:
+            raise ValueError('NATIVE_DEV_SESSION_REQUIRED')
+        if (command.action != 'PROPOSE_CHANGE' or command.status != 'RECORDED'
+            or command.subject.kind != 'SOURCE_OCCURRENCE' or not command.proposed_replacement.strip()
+            or command.dev_preview_pin is not None or command.professional_assessment_pin is not None
+            or command.supporting_citations is not None or command.requested_material):
+            raise ValueError('NATIVE_DOCUMENTARY_PROPOSAL_REQUIRED')
+        response = self._request('POST', '/api/tender-review/records', json=command.model_dump(mode='json')).json()
+        value = TenderReviewRecordV1.model_validate(response)
+        if (value.organization_id, value.workspace_id) != (self.scope['organization_id'], self.scope['workspace_id']):
+            raise PermissionError('NATIVE_DEV_AUTHENTICATED_SCOPE_MISMATCH')
+        self._authorize()
+        return value.model_dump(mode='json')
+
     def save(self, *, preview_pin, user_note, expected_head_pin, action="LEAVE_UNRESOLVED", requested_material=""):
         if action not in {"LEAVE_UNRESOLVED", "REQUEST_MATERIAL"}:
             raise ValueError("NATIVE_DEV_REVIEW_ACTION_REQUIRED")

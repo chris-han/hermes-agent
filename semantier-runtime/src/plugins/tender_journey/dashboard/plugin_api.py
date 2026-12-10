@@ -62,6 +62,7 @@ def _bind_development_core():
 _CORE_BINDING = _bind_development_core()
 
 from contracts.ontology_building import ArtifactPinV1
+from contracts.tender_review import TenderReviewRecordCommandV1
 from contracts.tender_dev_preview import DecisionIntentEntryV1, SaveTenderScenarioComparisonV1, TenderScenarioComparisonV1, WeightedScenarioSelectionV1
 from services.tender_native_dev_session import (
     NativeTenderDevSession,
@@ -280,6 +281,12 @@ def compare_scenarios(command: TenderScenarioComparisonV1):
 @router.post('/import-docx')
 def import_docx(command: ImportDocx):
     with _session() as session:return session.import_docx(**command.model_dump())
+
+
+@router.post('/propose-documentary-change')
+def propose_documentary_change(command: TenderReviewRecordCommandV1):
+    with _session() as session:
+        return session.propose_documentary_change(command)
 
 
 @router.post('/save')
