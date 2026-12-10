@@ -42,6 +42,7 @@ const LOCALES = {
     "scenarioChatUnavailable": "Open Chat for this review session to add its scenario reference.",
     "scenarioReopened": "Exact what-if scenario reopened.",
     "savedScenarios": "Saved what-if scenarios",
+    "scenarioHistoryUnavailable": "Saved scenarios are temporarily unavailable.",
     "ruleProof": "Rule, version and full proof",
     "jointRequirements": "All mandatory qualifications must be established jointly; one alone cannot qualify the conclusion.",
     "knowledge": "Knowledge",
@@ -174,6 +175,7 @@ const LOCALES = {
     "scenarioChatUnavailable": "请打开此审阅会话的聊天，再添加情景引用。",
     "scenarioReopened": "已重新打开精确的权重情景。",
     "savedScenarios": "已保存的推演情景",
+    "scenarioHistoryUnavailable": "暂时无法打开已保存的推演情景。",
     "ruleProof": "规则、版本及完整证明",
     "jointRequirements": "所有必备条件必须同时成立，单个条件不足以得出结论。",
     "knowledge": "知识",
@@ -353,6 +355,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
   const [connection, setConnection] = useState(null)
   const [data, setData] = useState(null)
   const [catalogReadback, setCatalogReadback] = useState(null)
+  const [scenarioHistory, setScenarioHistory] = useState(null)
   const [session, setSession] = useState('')
   const [login, setLogin] = useState('')
   const [password, setPassword] = useState('')
@@ -383,7 +386,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
     managed && session ? path + '?session_ref=' + encodeURIComponent(session) : path, options)
 
   function clearReview() {
-    setData(null); setCatalogReadback(null); setConnection(null); setSession(''); setItem(null); setEvaluation(null)
+    setData(null); setCatalogReadback(null); setScenarioHistory(null); setConnection(null); setSession(''); setItem(null); setEvaluation(null)
     setRecord(null); setReport(null); setNote(''); setModelRef(''); setFacts('{}'); setBasis('')
     setPublishedPack(null); setPublishedReleaseRef(''); setNativeExecution(null)
     setKind('MANUAL_SOURCE_OBSERVATIONS'); setDisposition('LEAVE_UNRESOLVED'); setRequestedMaterial('')
@@ -445,7 +448,9 @@ function TenderPage({ request, view: initialView = 'review' }) {
   }, label)
   const allItems = context?.source_items || []
   const items = allItems.filter(i => !search || i.exact_quote.includes(search)).slice(0, 60)
-  const savedScenario = (data?.previews || []).find(saved =>
+  const activeScenarioHistory = scenarioHistory?.session === session ? scenarioHistory : null
+  const previews = managed ? (activeScenarioHistory?.previews || []) : (data?.previews || [])
+  const savedScenario = previews.find(saved =>
     saved.weighted_scenario && sameSubject(saved.subject, item?.subject))
   const reopenScenario = saved => perform(async live => {
     const reopened = await api('/reopen', { method: 'POST', body: pin('tender_dev_preview', saved, 'preview') })
@@ -479,6 +484,15 @@ function TenderPage({ request, view: initialView = 'review' }) {
     const targetId = view === 'documents' ? 'knowledge-documents' : 'knowledge-law-packs'
     requestAnimationFrame(() => document.getElementById(targetId)?.scrollIntoView({ block: 'start' }))
   }, [data, view])
+  useEffect(() => {
+    if (!managed || !data || view !== 'review' || data.session_ref !== session) return
+    let current = true
+    setScenarioHistory(null)
+    request('/scenario-history?session_ref=' + encodeURIComponent(session))
+      .then(previews => { if (current) setScenarioHistory({ session, previews }) })
+      .catch(() => { if (current) setScenarioHistory({ session, failed: true }) })
+    return () => { current = false }
+  }, [data, managed, request, session, view])
   useEffect(() => {
     if (!data || view !== 'overview') return
     let current = true
@@ -764,7 +778,8 @@ function TenderPage({ request, view: initialView = 'review' }) {
             if (live()) { setReport(value); setStatus(['historicalReport']) }
           }))))),
       h('details', null, h('summary', null, t('savedScenarios')),
-        ...(data.previews || []).filter(saved => saved.weighted_scenario).map(saved =>
+        activeScenarioHistory?.failed && h('p', { role: 'status' }, t('scenarioHistoryUnavailable')),
+        ...previews.filter(saved => saved.weighted_scenario).map(saved =>
           h('div', { key: saved.preview_ref }, action(saved.recorded_at + ' · ' + saved.preview_ref.slice(-12),
             () => reopenScenario(saved))))),
       h('details', null, h('summary', null, t('reviewHistory')),

@@ -66,6 +66,32 @@ it('requires the signed account before forwarding a protected Tender request', a
   expect(owners.native).not.toHaveBeenCalled()
 })
 
+it('reads and reopens exact scenarios only in the signed DEVELOPMENT workspace', async () => {
+  const preview = {
+    organization_id: scope.organizationId, workspace_id: scope.workspaceId,
+    session_ref: 'workspace-owned:session_owned', preview_ref: 'tender-dev-preview:scenario',
+    preview_hash: 'sha256:' + 'c'.repeat(64),
+  }
+  const scenario = { artifact_kind: 'tender_dev_preview', artifact_ref: preview.preview_ref, artifact_hash: preview.preview_hash }
+  const cloud = vi.fn(async (path: string) => {
+    if (path === '/api/tender-review/context') { return Response.json({ session_ref: preview.session_ref }) }
+    if (path === '/api/tender-review/dev-previews') { return Response.json([preview]) }
+    expect(path).toBe('/api/tender-review/dev-previews?preview_ref=tender-dev-preview%3Ascenario&hash=sha256%3A' + 'c'.repeat(64))
+    return Response.json(preview)
+  })
+  const owners = { scope, authorize: vi.fn(async () => 'DEVELOPMENT'), cloud, native: vi.fn() }
+  const read = () => tenderWorkspaceOperation(tenderPluginPath + '/scenario-history' + suffix, 'GET', undefined, owners)
+  const reopen = () => tenderWorkspaceOperation(tenderPluginPath + '/reopen' + suffix, 'POST', scenario, owners)
+  await expect(read()).resolves.toEqual([preview])
+  await expect(reopen()).resolves.toEqual(preview)
+  preview.workspace_id = 'foreign-workspace'
+  await expect(reopen()).rejects.toThrow('different Workspace session')
+  owners.authorize.mockResolvedValue('REAL')
+  await expect(read()).resolves.toEqual([])
+  await expect(reopen()).rejects.toThrow('DEVELOPMENT')
+  expect(owners.native).not.toHaveBeenCalled()
+})
+
 it('reads catalog observations through the signed managed Workspace without a Tender session', async () => {
   const observation = {
     catalog_key: 'catalog', source_mode: 'LIVE', attempted_at: '2026-12-10T00:00:00Z',

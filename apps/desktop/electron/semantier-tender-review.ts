@@ -11,6 +11,7 @@ type TenderContext = {
   material_context_revision: number
 }
 type ScopedArtifact = { organization_id: string; workspace_id: string; session_ref: string }
+type ScopedScenario = ScopedArtifact & { preview_ref: string; preview_hash: string }
 
 
 type CatalogObservation = {
@@ -85,7 +86,7 @@ function pin(value: unknown, kinds: string[]): ArtifactPin {
 
 interface TenderOperations {
   scope: WorkspaceScope
-  authorize: () => Promise<void>
+  authorize: () => Promise<string | null | void>
   cloud: (path: string, sessionRef?: string, body?: JsonObject) => Promise<Response>
   native: (operation: 'native-pack-verify' | 'native-pack-evaluate', body: JsonObject) => Promise<JsonObject>
 }
@@ -103,7 +104,7 @@ export async function tenderWorkspaceOperation(
   const { scope, cloud, native, authorize } = owners
   const signedScope = {user_id: scope.userId, organization_id: scope.organizationId, workspace_id: scope.workspaceId}
 
-  await authorize()
+  const development = await authorize() === 'DEVELOPMENT'
 
   if (action === '/catalog-coverage' && method === 'GET' && !url.search && body === undefined) {
     const { items } = await (await cloud('/api/scheduled-work')).json()
@@ -161,6 +162,15 @@ export async function tenderWorkspaceOperation(
     await authorize()
 
     return { scope: signedScope, session_ref: session, context: value, models: [], previews: [] }
+  }
+
+  if (action === '/scenario-history' && method === 'GET') {
+    const previews = development ? await read<ScopedScenario[]>('/dev-previews') : []
+    if (!Array.isArray(previews)) { throw new Error('Workspace returned an invalid Tender scenario history.') }
+    previews.forEach(verifyScope)
+    await authorize()
+
+    return previews
   }
 
   if (method !== 'POST') { throw new Error('Unsupported Tender review operation.') }
@@ -227,6 +237,18 @@ export async function tenderWorkspaceOperation(
   }
 
   if (action === '/reopen') {
+    if (object(body).artifact_kind === 'tender_dev_preview') {
+      if (!development) { throw new Error('Tender scenario replay requires a signed DEVELOPMENT workspace.') }
+      const scenario = pin(body, ['tender_dev_preview'])
+      const query = new URLSearchParams({ preview_ref: scenario.artifact_ref, hash: scenario.artifact_hash })
+      const value = await read<ScopedScenario>('/dev-previews?' + query)
+      verifyScope(value)
+      if (value.preview_ref !== scenario.artifact_ref || value.preview_hash !== scenario.artifact_hash) {
+        throw new Error('The reopened Tender scenario does not match the selected version.')
+      }
+      await authorize()
+      return value
+    }
     const value = await reopen(body)
     await authorize()
 

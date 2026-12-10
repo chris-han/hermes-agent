@@ -16740,7 +16740,11 @@ async function dispatchRegistryApiRequest(
 
       return tenderWorkspaceOperation(request.path, method, request.body, {
         scope,
-        authorize: async () => assertWorkspaceScope(await client.identity(), scope),
+        authorize: async () => {
+          const identity = await client.identity()
+          assertWorkspaceScope(identity, scope)
+          return identity.dataset_type
+        },
         cloud: (endpoint, session, body) => client.tender(endpoint, scope, session, body),
         native: (operation, body) => handleHermesApiRequest({
           connectionId: LOCAL_CONNECTION_ID, profile: 'default', method: 'POST',

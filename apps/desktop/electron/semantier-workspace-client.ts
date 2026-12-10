@@ -8,6 +8,7 @@ export interface WorkspaceIdentity {
   protected_weixin_pc_qr?: boolean
   account_provisioning?: { inference_ready?: boolean; reason?: string | null }
   organization_id?: null | string
+  dataset_type?: null | string
   user?: null | { user_id: string; workspace_id: string; name?: string; avatar_url?: null | string; password_login_name?: string | null; weixin_linked?: boolean; weixin_pc_linked?: boolean; weixin_pc_connection?: string }
   workspace?: null | { id: string; slug?: string }
 }
