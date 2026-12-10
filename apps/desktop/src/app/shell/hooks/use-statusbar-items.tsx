@@ -589,7 +589,6 @@ export function useStatusbarItems({
   const coreLeftStatusbarItems = useMemo<readonly StatusbarItem[]>(
     () => [
       accountStatusbarItem,
-      themeStatusbarItem,
       asimov ? {
         accessibleLabel: settingsLabel,
         actionId: 'nav.settings',
@@ -629,13 +628,14 @@ export function useStatusbarItems({
           />
         )
       },
-      hudStatusbarItem,
-      layoutStatusbarItem,
       {
         ...approvalModeItem,
         hidden: !semantierUi || !asimov || gatewayState !== 'open',
         toggleLabel: copy.toggleApprovalMode
       },
+      themeStatusbarItem,
+      hudStatusbarItem,
+      layoutStatusbarItem,
       {
         // The rail's stand-in: the profile picker moves down here while the
         // colored strip is hidden, so switching profiles always has a door.

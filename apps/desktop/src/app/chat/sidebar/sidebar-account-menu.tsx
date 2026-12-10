@@ -147,21 +147,24 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
             <DropdownMenuTrigger asChild>
               <Button
                 aria-label={user ? `${zh ? '用户账户' : 'User account'}: ${name}` : zh ? '账号菜单' : 'Account menu'}
-                className={!hasAvatar ? 'group size-7 rounded-full bg-transparent' : 'size-7 rounded-full bg-transparent'}
+                className="group h-7 bg-transparent"
                 data-authenticated={identity?.authenticated === true ? 'true' : undefined}
-                data-icon-face={hasAvatar ? 'avatar' : 'compact'}
+                data-footer-action="true"
                 ref={accountTrigger}
-                size="icon-sm"
+                size="sm"
                 type="button"
-                variant="utility"
+                variant="ghost"
               >
-                {hasAvatar ? (
-                  <AvatarChip aria-hidden className="asimov-identity-face size-6 overflow-hidden rounded-full" name={user?.name || ''}>
-                    {photo && photo !== failedImage
-                      ? <img alt="" className="size-full object-cover" onError={() => setFailedImage(photo)} referrerPolicy="no-referrer" src={photo} />
-                      : undefined}
-                  </AvatarChip>
-                ) : <span aria-hidden className="inline-grid size-6 shrink-0 place-items-center"><UserCircle className="size-3.5 text-(--ui-text-tertiary) group-hover:text-(--ui-text-primary) group-data-[state=open]:text-(--ui-text-primary)" /></span>}
+                <span aria-hidden data-slot="footer-account-face">
+                  {hasAvatar ? (
+                    <AvatarChip aria-hidden className="size-3.5 overflow-hidden rounded-full" name={user?.name || ''}>
+                      {photo && photo !== failedImage
+                        ? <img alt="" className="size-full object-cover" onError={() => setFailedImage(photo)} referrerPolicy="no-referrer" src={photo} />
+                        : undefined}
+                    </AvatarChip>
+                  ) : <UserCircle aria-hidden className="size-3.5" />}
+                </span>
+                <span>{zh ? (locale === 'zh-hant' ? '帳戶' : '账户') : 'Account'}</span>
               </Button>
             </DropdownMenuTrigger>
           </Tip>

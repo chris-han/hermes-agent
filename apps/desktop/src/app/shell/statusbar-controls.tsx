@@ -99,9 +99,22 @@ export function StatusbarControls({ className, leftItems = [], items = [], ...pr
   const asimov = useContext(AsimovIconContext)
   const clientVersion = asimov ? items.find(item => item.id === 'version-client' && !item.hidden) : undefined
   const hiddenIds = useStore($statusbarHiddenIds)
+  const groupedFooter = asimov && window.hermesDesktop?.semantierUi
 
   const visible = (item: StatusbarItem) =>
     !item.hidden && (item.lockedVisible || !item.toggleLabel || !hiddenIds.includes(item.id))
+
+  const visibleLeft = leftItems.filter(visible)
+  const footerGroups = [
+    { id: 'personal', ids: ['account-menu'] },
+    { id: 'execution', ids: ['gateway-switcher', 'approval-mode'] },
+    { id: 'interface', ids: ['theme', 'hud', 'layout-menu'] }
+  ]
+  const groupedIds = new Set(footerGroups.flatMap(group => group.ids))
+  const groups = [
+    ...footerGroups.map(group => ({ id: group.id, items: visibleLeft.filter(item => group.ids.includes(item.id)) })),
+    { id: 'additional', items: visibleLeft.filter(item => !groupedIds.has(item.id)) }
+  ].filter(group => group.items.length > 0)
 
   return (
     <ContextMenu>
@@ -121,7 +134,11 @@ export function StatusbarControls({ className, leftItems = [], items = [], ...pr
               horizontal scrollbar across the bottom of the window. Items already
               `truncate` their labels, so clipping is the right behavior. */}
           <div className="flex min-w-0 items-stretch gap-0.5 overflow-x-clip">
-            {leftItems.filter(visible).map(item => (
+            {groupedFooter ? groups.map(group => (
+              <div data-footer-group={group.id} key={group.id}>
+                {group.items.map(item => <StatusbarItemView item={item} key={item.id} navigate={navigate} />)}
+              </div>
+            )) : visibleLeft.map(item => (
               <StatusbarItemView item={item} key={`left:${item.id}`} navigate={navigate} />
             ))}
           </div>
