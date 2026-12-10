@@ -1657,7 +1657,8 @@ export function PreviewPane({
           <div
             className={cn(
               'absolute inset-0 flex bg-transparent',
-              (isRemoteHtml || !isWebPreview || loadError) && 'pointer-events-none opacity-0'
+              (isRemoteHtml || !isWebPreview || loadError) && 'pointer-events-none opacity-0',
+              isBlankPage && 'invisible pointer-events-none'
             )}
             ref={hostRef}
           />
