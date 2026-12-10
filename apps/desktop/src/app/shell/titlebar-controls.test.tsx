@@ -135,7 +135,7 @@ describe('TitlebarControls fixed clusters', () => {
   it('marks the current functional navigation domain from the active route', () => {
     renderControls('/cron', { asimov: true })
 
-    const work = screen.getByRole('button', { name: 'Work' })
+    const work = screen.getByRole('button', { name: 'Job' })
     const chat = screen.getByRole('button', { name: 'Chat' })
     expect(work.getAttribute('aria-current')).toBe('page')
     expect(work.className).toContain('text-foreground')
@@ -158,7 +158,7 @@ describe('TitlebarControls fixed clusters', () => {
   it('pushes the functional navigation to the trailing edge of the flexible center slot', () => {
     renderControls('/', { asimov: true })
 
-    const nav = screen.getByRole('button', { name: 'Work' }).closest('nav')
+    const nav = screen.getByRole('button', { name: 'Job' }).closest('nav')
 
     expect(nav?.classList.contains('ml-auto')).toBe(true)
     expect(nav?.parentElement?.classList.contains('flex')).toBe(true)

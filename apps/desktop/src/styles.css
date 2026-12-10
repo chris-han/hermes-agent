@@ -4088,7 +4088,8 @@ html[data-hud-window] [data-slot='popover-content'] {
   --font-chat: var(--font-ui);
   --font-report-ui: var(--font-ui);
   --asimov-select-height: 24px;
-  --dt-radius-control: 8px;
+  --dt-radius-control: 4px;
+  --dt-radius-inset: 2px;
   --dt-radius-content: 4px;
   --dt-radius-panel: 8px;
 }
@@ -4123,7 +4124,13 @@ html[data-hud-window] [data-slot='popover-content'] {
 }
 
 /* Role-based radii replace the scalar only for the native Asimov theme.
-   Standard controls use the canonical 8px radius; binary/circular geometry stays distinct. */
+   Standard controls use the canonical 4px radius; binary/circular geometry stays distinct. */
+:root[data-hermes-design='asimov'] [data-slot='segmented-control'] {
+  border-radius: var(--dt-radius-control);
+}
+:root[data-hermes-design='asimov'] [data-slot='segmented-control'] > button {
+  border-radius: var(--dt-radius-inset);
+}
 :root[data-hermes-design='asimov'] [data-slot='checkbox'] {
   border-radius: 3px;
 }
@@ -4393,7 +4400,7 @@ html[data-hud-window] [data-slot='popover-content'] {
   [data-slot='popover-content'][data-menu-popup]
 ) {
   border: 1px solid var(--ui-stroke-secondary);
-  border-radius: var(--dt-radius-control);
+  border-radius: var(--dt-radius-panel);
   background: var(--theme-card-seed);
   background-clip: padding-box;
   box-shadow: none;

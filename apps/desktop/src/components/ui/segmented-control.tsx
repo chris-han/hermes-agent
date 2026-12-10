@@ -47,6 +47,7 @@ export function SegmentedControl<T extends string>({
         disabled && 'opacity-50',
         className
       )}
+      data-slot="segmented-control"
     >
       {options.map(({ id, label, icon: Icon }) => {
         const active = value === id
@@ -61,7 +62,7 @@ export function SegmentedControl<T extends string>({
                   ? rail ? 'text-foreground' : 'text-primary-foreground'
                   : 'bg-background text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground',
-              rail && 'rounded-[1px] px-2 py-0 font-mono text-[10px] focus-visible:outline-2 focus-visible:outline-(--ui-focus-ring)'
+              rail && 'rounded-(--dt-radius-inset) px-2 py-0 font-mono text-[10px] focus-visible:outline-2 focus-visible:outline-(--ui-focus-ring)'
             )}
             disabled={disabled}
             key={id}
