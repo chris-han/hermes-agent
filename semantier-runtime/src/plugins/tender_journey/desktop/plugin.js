@@ -45,6 +45,7 @@ const LOCALES = {
     "reviewHistory": "Saved review history",
     "resetScenario": "Reset to saved scenario",
     "addScenarioToChat": "Add scenario reference to Chat",
+    "addSavedChoiceToChat": "Add saved choice to Chat draft",
     "scenarioInChat": "Scenario reference added to the Chat draft.",
     "scenarioChatUnavailable": "Open Chat for this review session to add its scenario reference.",
     "scenarioReopened": "Exact what-if scenario reopened.",
@@ -249,6 +250,7 @@ const LOCALES = {
     "reviewHistory": "已保存的审阅历史",
     "resetScenario": "重置到已保存情景",
     "addScenarioToChat": "将情景引用加入聊天",
+    "addSavedChoiceToChat": "将已保存的选择加入聊天草稿",
     "scenarioInChat": "已将情景引用加入聊天草稿。",
     "scenarioChatUnavailable": "请打开此审阅会话的聊天，再添加情景引用。",
     "scenarioReopened": "已重新打开精确的权重情景。",
@@ -520,7 +522,7 @@ function DecisionIntentEvidence({ materials, candidates, entries, updateEntries 
   )
 }
 
-function ScenarioComparison({ scenarios, request }) {
+function ScenarioComparison({ scenarios, request, addScenarioToChat }) {
   const t = usePluginI18n('tender_journey')
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
@@ -751,6 +753,8 @@ function ScenarioComparison({ scenarios, request }) {
     saved && h('p', { role: 'status' },
       t('savedChoice') + ' · ' + saved.choice.selected.artifact_hash.slice(-10) + ' · ' + saved.choice.rationale,
       h('code', { style: { ...mono, display: 'block' } }, saved.comparison_hash)),
+    saved && addScenarioToChat && h(Button, { type: 'button', disabled: busy,
+      onClick: () => addScenarioToChat(saved.choice.selected) }, t('addSavedChoiceToChat')),
     result && command && h('div', { style: stack },
       field(t('choiceReason'), h(Input, { 'aria-label': t('choiceReason'), disabled: busy, maxLength: 2000,
         value: rationale, onChange: event => { setRationale(event.target.value); requestId.current = '' } })),
@@ -962,6 +966,10 @@ function TenderPage({ request, view: initialView = 'review' }) {
   const allItems = context?.source_items || []
   const items = allItems.filter(i => !search || i.exact_quote.includes(search)).slice(0, 60)
   const activeScenarioHistory = scenarioHistory?.session === session ? scenarioHistory : null
+  const addScenarioToChat = reference => perform(async live => {
+    const inserted = await host.composer.insertText(session, json(reference), { mode: 'block' })
+    if (live()) setStatus([inserted ? 'scenarioInChat' : 'scenarioChatUnavailable'])
+  })
   const previews = managed ? (activeScenarioHistory?.previews || []) : (data?.previews || [])
   const savedScenario = previews.find(saved =>
     saved.weighted_scenario && sameSubject(saved.subject, item?.subject))
@@ -1140,6 +1148,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
           key: 'comparison:' + JSON.stringify([context.session_ref, context.material_context_revision]),
           scenarios: previews,
           request: api,
+          addScenarioToChat: session && !busy ? addScenarioToChat : undefined,
         })),
       !managed && field(t('openOriginalDocxWithNativeFile'), h('input', { type: 'file', accept: '.docx',
         'aria-label': t('openOriginalDocx'), disabled: busy,
@@ -1274,11 +1283,8 @@ function TenderPage({ request, view: initialView = 'review' }) {
       preview && h('section', { style: stack, 'data-testid': 'native-tender-result' },
         h('h2', { style: { margin: 0, fontSize: 16 } }, t('ruleOutcomesAndEvidence')),
         preview.weighted_scenario && h(WeightedRegion, { preview }),
-        preview.weighted_scenario && action(t('addScenarioToChat'), () => perform(async live => {
-          const reference = pin('tender_dev_preview', preview, 'preview')
-          const inserted = await host.composer.insertText(session, json(reference), { mode: 'block' })
-          if (live()) setStatus([inserted ? 'scenarioInChat' : 'scenarioChatUnavailable'])
-        }), !session),
+        preview.weighted_scenario && action(t('addScenarioToChat'),
+          () => addScenarioToChat(pin('tender_dev_preview', preview, 'preview')), !session),
         h('div', null, preview.observation_kind === 'COUNTERFACTUAL' ? t('counterfactualNotice') : t('observedNotice')),
         evaluation.native_execution && h('div', { 'data-testid': 'native-tender-execution', style: mono },
           t('localExecution') + evaluation.native_execution.host_platform + ' · ' + evaluation.native_execution.implementation + ' · ' + preview.evaluation.evaluation_hash),
