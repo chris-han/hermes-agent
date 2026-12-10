@@ -30,6 +30,9 @@ const LOCALES = {
     "author": "Author: ",
     "savedReviewReopened": "Exact saved review reopened.",
     "reportSaved": "Immutable documentary report saved.",
+    "reportLawPackVersion": "Law Pack version used by this report",
+    currentIncludedPackVersion: version => `Law Pack currently included in this workspace · v${version}`,
+    "packVersionImpactUnknown": "This report remains pinned to its original version. The effect of using the included pack for this case has not been assessed.",
     "frozenReport": "Frozen report: current selections do not rebind its source or review snapshot.",
     "savedReportReopened": "Exact saved report reopened.",
     docxDownload: hash => `DOCX download requested. Verified content: ${hash}`,
@@ -225,6 +228,9 @@ const LOCALES = {
     "author": "作者：",
     "savedReviewReopened": "已重新打开指定的审阅。",
     "reportSaved": "已保存不可变文档报告。",
+    "reportLawPackVersion": "此报告所用的法律知识包版本",
+    currentIncludedPackVersion: version => `当前工作区随附的法律知识包 · v${version}`,
+    "packVersionImpactUnknown": "此报告仍使用原版本。使用当前随附知识包对本案的影响尚未评估。",
     "frozenReport": "报告已冻结。当前选择不会改变其来源或审阅快照。",
     "savedReportReopened": "已重新打开指定的报告。",
     docxDownload: hash => `已请求下载 DOCX。已验证内容：${hash}`,
@@ -812,6 +818,11 @@ function TenderPage({ request, view: initialView = 'review' }) {
   const generation = useRef(0)
   const context = data?.context
   const includedPack = context?.included_law_pack ?? includedReadback
+  const reportRelease = report?.admitted_advisory?.release_pin
+  const otherIncludedVersion = reportRelease && includedPack?.status === 'AVAILABLE' &&
+    (includedPack.release_pin.artifact_hash !== reportRelease.artifact_hash ||
+      includedPack.release_pin.artifact_ref !== reportRelease.artifact_ref)
+    ? includedPack : null
   const advisoryReleases = context?.admitted_advisory_releases ?? []
   const additionalPacks = admittedReadback?.items?.filter(({ pin }) =>
     pin.artifact_hash !== includedPack?.release_pin?.artifact_hash)
@@ -1279,6 +1290,12 @@ function TenderPage({ request, view: initialView = 'review' }) {
       report && h('section', { style: stack, 'data-testid': 'native-tender-report' },
         h('h2', { style: { margin: 0, fontSize: 16 } }, t('annotatedDocx')),
         h('p', null, t('frozenReport')),
+        reportRelease && h('dl', { style: stack, 'data-testid': 'native-tender-report-pack-version' },
+          h('dt', null, t('reportLawPackVersion')),
+          h('dd', { style: { margin: 0 } }, h('code', { style: quoteStyle }, reportRelease.artifact_hash)),
+          otherIncludedVersion && h('dt', null, t('currentIncludedPackVersion', otherIncludedVersion.version)),
+          otherIncludedVersion && h('dd', { style: { margin: 0 } }, h('code', { style: quoteStyle }, otherIncludedVersion.release_pin.artifact_hash))),
+        otherIncludedVersion && h('p', null, t('packVersionImpactUnknown')),
         ...report.records.map(r => h('section', { key: r.record_ref, style: stack },
           h('blockquote', { style: quoteStyle }, r.exact_quote),
           r.user_note && h('p', { style: quoteStyle }, r.user_note),
