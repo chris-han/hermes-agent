@@ -98,6 +98,7 @@ const LOCALES = {
     "publishedTenderLawKnowledgePack": "Published Tender Law Knowledge Pack",
     includedLawPack: version => `Included · Article 33 · v${version}`,
     "includedLawPackUnavailable": "The signed workspace could not resolve the included release.",
+    "suggestedIntentRole": "Suggested",
     "decisionIntentEvidence": "Decision intent evidence",
     "findIntentEvidence": "Find intent evidence",
     "selectIntentPassage": "Select intent passage",
@@ -278,6 +279,7 @@ const LOCALES = {
     "publishedTenderLawKnowledgePack": "已发布的招标法律知识包",
     includedLawPack: version => `已包含 · 第三十三条 · v${version}`,
     "includedLawPackUnavailable": "当前登录工作区无法解析此随附版本。",
+    "suggestedIntentRole": "建议",
     "decisionIntentEvidence": "决策意图证据",
     "findIntentEvidence": "查找意图证据",
     "selectIntentPassage": "选择意图原文",
@@ -389,7 +391,7 @@ const weightValue = (facts, ref) => {
   }
 }
 
-function DecisionIntentEvidence({ materials, entries, updateEntries }) {
+function DecisionIntentEvidence({ materials, candidates, entries, updateEntries }) {
   const t = usePluginI18n('tender_journey')
   const [selected, setSelected] = useState('')
   const [query, setQuery] = useState('')
@@ -408,6 +410,8 @@ function DecisionIntentEvidence({ materials, entries, updateEntries }) {
         name: material.original_name,
         id: keyOf(citation),
       })))
+  const suggestedRoles = new Map((candidates ?? []).map(candidate =>
+    [candidate.preparation_hash + ':' + candidate.evidence_ref, candidate.role]))
   const passage = passages.find(({ id }) => id === selected)?.citation
   const term = query.trim().toLocaleLowerCase()
   const matching = passages.filter(({ name, citation }) =>
@@ -420,11 +424,13 @@ function DecisionIntentEvidence({ materials, entries, updateEntries }) {
       matching.length === 0 ? h('p', { role: 'status' }, t('noIntentPassages')) :
         select(t('selectIntentPassage'), selected, matching.map(({ id, name, citation }) => {
           const start = Math.max(0, citation.exact_quote.toLocaleLowerCase().indexOf(term) - 24)
-          return [id, `${name} · ${start ? '…' : ''}${citation.exact_quote.slice(start, start + 100)}`]
+          const suggested = roles.find(([value]) => value === suggestedRoles.get(id))?.[1]
+          const prefix = suggested ? `${t('suggestedIntentRole')}: ${suggested} · ` : ''
+          return [id, `${prefix}${name} · ${start ? '…' : ''}${citation.exact_quote.slice(start, start + 100)}`]
         }), id => {
           const entry = entries.find(row => keyOf(row.citation) === id)
           setSelected(id)
-          setRole(entry?.role ?? 'OBJECTIVE')
+          setRole(entry?.role ?? suggestedRoles.get(id) ?? 'OBJECTIVE')
           setInterpretation(entry?.interpretation ?? '')
         }, false),
       passage && h('div', { style: stack },
@@ -962,6 +968,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
       view === 'review' && context && h(DecisionIntentEvidence, {
         key: JSON.stringify([context.session_ref, context.material_context_revision]),
         materials: context.reference_materials,
+        candidates: context.decision_intent_candidates,
         entries: decisionIntent,
         updateEntries: !managed && scenarioSelection && !busy ? entries => { setDecisionIntent(entries); setEvaluation(null) } : undefined,
       }),
