@@ -182,7 +182,7 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
     (globalHeader ? asimovPaneSide(c.id) : null) ?? (paneChrome(c).placement === 'left' ? 'left' : 'right')
 
   const revealed = reveal ? collapsibles.find(p => p.id === reveal.id) : undefined
-  const sides = [...new Set(collapsibles.map(sideOf))].filter(side => !(globalHeader && side === 'right' && collapsedSides.has(side)))
+  const sides = [...new Set(collapsibles.map(sideOf))].filter(side => !(globalHeader && (side === 'left' || collapsedSides.has(side))))
 
   // Size the overlay the way the pane's zone is sized while docked: declared
   // width refined by the user's drag override (fixedTrackSize), so a pane the
@@ -219,7 +219,6 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
   const hasSessions = zonePanes.some(pane => pane.id === 'sessions')
   const asimovSessionsOverlay = hasSessions && globalHeader
   const showSessionsHeader = hasSessions && !globalHeader
-  const sessions = globalHeader ? collapsibles.find(p => p.id === 'sessions') : undefined
   // The branded row must clear the fixed app controls even when the native
   // controls do not overlap the sidebar.
   const topInset = Math.max(wcOverlap ? wcOverlap.y + wcOverlap.height : 0, showSessionsHeader ? TITLEBAR_HEIGHT : 0)
@@ -241,15 +240,6 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
         />
       ))}
 
-      {sessions && !hasSessions && (
-        <div className={cn('absolute top-0 z-30 bg-(--ui-bg-sidebar)', sideOf(sessions) === 'left' ? 'left-0' : 'right-0')} data-sessions-rail-fallback="">
-          <PaneStripGlyph
-            icon={<TitlebarIcon name="layout-sidebar-left" />}
-            label={t.titlebar.showSidebar}
-            onSelect={() => setReveal({ id: sessions.id, pinned: true })}
-          />
-        </div>
-      )}
       {revealed && (
         <div
           className={cn(
@@ -257,12 +247,11 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
             sideOf(revealed) === 'left'
               ? 'left-0 border-r border-(--ui-stroke-secondary)'
               : 'right-0 border-l border-(--ui-stroke-secondary)',
-            // Align the overlay's fold cell with the docked rail's outer inset and frame.
+            // Align the revealed panel with the workbench inset and frame.
             asimovSessionsOverlay && (sideOf(revealed) === 'left' ? 'left-2 border-l' : 'right-2 border-r'),
             asimovSessionsOverlay && 'top-2 bottom-0 border-t border-(--ui-stroke-secondary)',
             asimovWorkStrip && 'top-2 right-2 bottom-0 border border-(--ui-stroke-secondary) rounded-(--dt-radius-panel) shadow-none'
           )}
-          data-asimov-sessions-overlay={asimovSessionsOverlay || undefined}
           data-asimov-work-card={asimovWorkStrip || undefined}
           // Floats OVER the layout, so under glass its surface must mask the
           // panes beneath it — a see-through overlay reads as text bleeding
@@ -320,7 +309,7 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
                   onSelect={() => {
                     setReveal(null)
                     requestAnimationFrame(() => {
-                      document.querySelector<HTMLElement>('[data-asimov-sessions-rail] button[aria-expanded="false"]')?.focus()
+                      document.querySelector<HTMLElement>('[data-tour="sidebar-toggle"]')?.focus()
                     })
                   }}
                   />

@@ -67,6 +67,20 @@ const revealPane = (id: string) => {
 const overlayTab = (paneId: string) => document.querySelector<HTMLElement>(`[data-narrow-overlay-tab="${paneId}"]`)
 
 describe('narrow overlay of a stacked zone', () => {
+  it('uses the global header reveal event with no residual Sessions restore control or hover strip', () => {
+    const { container, queryByTestId } = render(<NarrowOverlays globalHeader />)
+
+    expect(container.childElementCount).toBe(0)
+    revealPane('sessions')
+    expect(queryByTestId('sessions-body')).not.toBeNull()
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent(PANE_TOGGLE_REVEAL_EVENT, { detail: { id: 'sessions', mode: 'close' } }))
+    })
+    expect(container.childElementCount).toBe(0)
+  })
+
+
   it('mirrors the zone tab strip so every stacked collapsible stays reachable', () => {
     const { getByTestId, queryByTestId } = render(<NarrowOverlays />)
 

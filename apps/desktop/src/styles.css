@@ -55,12 +55,6 @@ body:has([data-compact-sessions-header], [data-narrow-sessions-header]) [data-ti
   display: none;
 }
 
-/* The closed Windows sessions rail is 28px wide; center its restore control
-   over the same rail instead of the titlebar cluster's wider left inset. */
-body:has([data-collapsed-sessions-rail]) [data-titlebar-cluster='left'] [data-tour='sidebar-toggle'] {
-  translate: -12px 0;
-}
-
 :is([data-compact-sessions-header], [data-narrow-overlay]:has([data-narrow-sessions-header])) [data-tour='sessions-sidebar'] [data-slot='sidebar-group'] {
   padding-top: 0.375rem;
 }
@@ -4358,10 +4352,6 @@ html[data-hud-window] [data-slot='popover-content'] {
       display 220ms allow-discrete;
   }
 
-  [data-asimov-header='true'] [data-tree-split]:not([data-sash-dragging]) > [data-asimov-center-track='true'] {
-    transition: flex-basis 220ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
   @starting-style {
     [data-asimov-header='true'] [data-tree-split]:not([data-sash-dragging]) > [data-asimov-side-track='true'] {
       flex-basis: 0;
@@ -4704,35 +4694,9 @@ html[data-hud-window] [data-slot='popover-content'] {
 }
 
 :root[data-hermes-design='asimov'] [data-slot='pane-tab'] :is(button, [tabindex]):focus-visible,
-:root[data-hermes-design='asimov'] [data-slot='pane-tab']:focus-visible,
-[data-asimov-sessions-rail] [role='tab']:focus-visible {
+:root[data-hermes-design='asimov'] [data-slot='pane-tab']:focus-visible {
   outline: 2px solid var(--ui-focus-ring, var(--ring));
   outline-offset: -2px;
-}
-
-[data-asimov-layout]:has([data-asimov-sessions-rail]) [data-sessions-rail-fallback] {
-  display: none;
-}
-
-[data-asimov-layout]:has([data-asimov-sessions-overlay]) [data-asimov-sessions-rail] {
-  visibility: hidden;
-}
-
-[data-asimov-sessions-rail] [role='tab'][data-active='true']::after {
-  content: '';
-  position: absolute;
-  pointer-events: none;
-  top: 50%;
-  right: 0;
-  width: var(--asimov-line-tab-indicator-size);
-  height: 16px; /* Match the collapsed navigation glyphs, not the hit area. */
-  transform: translateY(-50%);
-  background: var(--asimov-tab-indicator);
-}
-
-[data-asimov-sessions-rail='right'] [role='tab'][data-active='true']::after {
-  right: auto;
-  left: 0;
 }
 
 :root[data-hermes-design='asimov'] [data-asimov-rail-header='true'] {
@@ -4915,30 +4879,6 @@ body:has([data-semantier-compact-header]) [data-asimov-layout='true'] {
 body:has([data-semantier-compact-header]) [data-asimov-layout='true'] [data-tree-group]:not([data-pane-host]) {
   margin-block-start: 0;
 }
-
-/* The collapsed Sessions rail sits directly on the workbench shell. */
-[data-asimov-layout='true'] [data-tree-group][data-asimov-sessions-rail]:not([data-pane-host]) {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-
-[data-asimov-sessions-rail] :is([data-panel-header], [data-zone-tabstrip]) {
-  --pane-tab-active-bg: transparent;
-  background: transparent;
-}
-
-[data-asimov-sessions-rail] [data-zone-tabstrip] [role='tablist'] {
-  margin-block-start: 8px;
-}
-
-[data-asimov-sessions-rail] [data-zone-tabstrip] :is(button, [role='tab']) {
-  width: 100%;
-  height: 36px;
-  flex-shrink: 0;
-}
-
-/* Footer Settings and collapsed Sessions use the same 28px control width and inset. */
 
 /* Review presents its file list and selected diff as peer cards. */
 [data-asimov-layout='true'] [data-tree-group][data-asimov-rail-stack]:not([data-pane-host]) {
