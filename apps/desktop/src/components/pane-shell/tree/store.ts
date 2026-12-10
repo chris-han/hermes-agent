@@ -1640,10 +1640,32 @@ function enforceDockedPanes(
   return next
 }
 
+const retiredNavigationPanes = ['hermes-bots:pane', 'hermes-bots:routines'] as const
+
+function removeRetiredNavigation(tree: LayoutNode): LayoutNode | null {
+  let next: LayoutNode | null = tree
+
+  for (const pane of retiredNavigationPanes) {
+    if (next && findGroupOfPane(next, pane)) {
+      next = removePane(next, pane)
+    }
+  }
+
+  return next
+}
+
 export function adoptContributedPanes(): void {
-  const tree = $layoutTree.get()
+  const current = $layoutTree.get()
+
+  if (!current) {
+    return
+  }
+
+  const tree = removeRetiredNavigation(current)
 
   if (!tree) {
+    resetLayoutTree()
+
     return
   }
 
@@ -1675,7 +1697,7 @@ export function adoptContributedPanes(): void {
   )
 
   if (missing.length === 0) {
-    if (healed !== tree) {
+    if (healed !== current) {
       commit(healed)
     }
 

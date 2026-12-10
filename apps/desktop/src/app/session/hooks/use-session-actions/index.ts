@@ -1079,19 +1079,8 @@ export function useSessionActions({
         // supply its configured defaults. Ordinary Sessions tiles keep the
         // sticky composer override.
         //
-        // No `hidden` here, in either mode. Only Bot Mode's PLUMBING sessions
-        // are born hidden, and each mints its own row: the canonical Bot Chat
-        // (`hermes-bots/canonical-chat.ts`) and group member sessions
-        // (`hermes-bots/group-turns.ts`). Every session this path creates is a
-        // side chat the user asked for by hand — "New chat with this bot" and
-        // the Bot Mode tab-strip "+" / ⌘T — so it is an ordinary conversation
-        // in the bot's profile and stays listed, exactly as
-        // `apps/desktop/src/AGENTS.md` and the hide sweep's title allow-list
-        // (`hermes-bots/session-sweep.ts`) already promise. Blanket-hiding the
-        // mode stranded them: unlisted in the Sessions sidebar, skipped by
-        // `/resume`, and reachable only while their tab stayed open, since the
-        // bot row opens the canonical chat and "Open recent session" reads
-        // `last_session`, which never reports a hidden row.
+        // User-created conversations remain ordinary Sessions on the
+        // selected profile. Only internal execution plumbing owns hidden rows.
         const params = {
           ...(await desktopSessionCreateParams(
             cwd,

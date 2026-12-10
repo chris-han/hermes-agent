@@ -42,9 +42,8 @@ vi.mock('./canonical-chat', () => ({
   PROFILE_SESSION_LIST_LIMIT: 200
 }))
 
-const { $openBotChat } = await import('./bot-state')
+const { $openBotChat, releaseStaleOpenBotChat } = await import('./bot-state')
 const { openRosterBot } = await import('./roster-actions')
-const { releaseStaleOpenBotChat } = await import('./roster-pane')
 
 beforeEach(() => {
   vi.clearAllMocks()

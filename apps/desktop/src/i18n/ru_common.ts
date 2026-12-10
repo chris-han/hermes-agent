@@ -2,7 +2,7 @@ import type { TranslationOverrides } from './define-locale'
 
 export const ruCommon: TranslationOverrides['common'] = {
   sessionsTab: 'Сеансы',
-  wingmanTab: 'Напарник',
+
   apply: 'Применить',
   back: 'Назад',
   save: 'Сохранить',

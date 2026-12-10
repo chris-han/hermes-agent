@@ -373,7 +373,7 @@ export interface Translations extends NoticeTranslations {
     continue: string
     bots: string
     sessionsTab: string
-    wingmanTab: string
+
     copied: string
     copy: string
     copyFailed: string

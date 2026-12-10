@@ -2,7 +2,7 @@ import type { TranslationOverrides } from './define-locale'
 
 export const deCommon: TranslationOverrides['common'] = {
   sessionsTab: 'Sitzungen',
-  wingmanTab: 'Begleiter',
+
   apply: 'Übernehmen',
   back: 'Zurück',
   save: 'Speichern',

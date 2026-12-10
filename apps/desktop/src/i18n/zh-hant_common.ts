@@ -18,7 +18,7 @@ export const zhHantCommon = {
     continue: '繼續',
     bots: '機器人',
     sessionsTab: '會話',
-    wingmanTab: '僚機',
+
     copied: '已複製',
     copy: '複製',
     copyFailed: '複製失敗',

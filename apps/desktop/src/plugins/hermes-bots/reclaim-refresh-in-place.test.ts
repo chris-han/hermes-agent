@@ -70,8 +70,7 @@ vi.mock('./canonical-chat', () => ({
 }))
 vi.mock('./chat-empty', () => ({ BotChatEmpty: () => null }))
 vi.mock('./relay', () => ({ startBotRelay: vi.fn(), stopBotRelay: vi.fn() }))
-vi.mock('./session-sweep', () => ({ startHideSweepScheduler: vi.fn() }))
-vi.mock('./cron', () => ({ bindProfileSync: () => () => undefined, RoutinesPane: () => null }))
+vi.mock('./cron', () => ({ bindProfileSync: () => () => undefined }))
 vi.mock('./screen-autoraise', () => ({ startScreenAutoRaise: vi.fn(() => () => undefined) }))
 vi.mock('./hygiene', () => ({ annotateOrphanedGroupChatMembers: () => ({ changed: false, rooms: {} }) }))
 vi.mock('./group-chat', async () => {

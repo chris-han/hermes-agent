@@ -80,7 +80,7 @@ export const zhOverrides = {
     continue: '继续',
     bots: '机器人',
     sessionsTab: '会话',
-    wingmanTab: '僚机',
+
     copied: '已复制',
     copy: '复制',
     copyFailed: '复制失败',

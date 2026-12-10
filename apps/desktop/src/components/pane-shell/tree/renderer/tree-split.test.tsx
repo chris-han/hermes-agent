@@ -278,7 +278,7 @@ it('leaves a compact Asimov Browser in the right overlay and keeps the workspace
 
 it('releases the entire Sessions track on compact Asimov windows rather than allocating an icon rail', () => {
   const layout = split('row', [
-    group(['sessions', 'hermes-bots:pane'], { id: 'grp-sessions' }),
+    group(['sessions', 'fixture:sidebar'], { id: 'grp-sessions' }),
     group(['workspace'], { id: 'grp-main' })
   ])
   const previous = $layoutTree.get()
@@ -286,7 +286,7 @@ it('releases the entire Sessions track on compact Asimov windows rather than all
   const dispose = [
     ...registerPanes(),
     registry.register({ id: 'sessions', area: 'panes', title: 'Sessions', data: { placement: 'left', collapsible: true, width: '250px' } }),
-    registry.register({ id: 'hermes-bots:pane', area: 'panes', title: 'Wingman', data: { placement: 'left', collapsible: true, width: '250px' } })
+    registry.register({ id: 'fixture:sidebar', area: 'panes', title: 'Wingman', data: { placement: 'left', collapsible: true, width: '250px' } })
   ]
 
   try {

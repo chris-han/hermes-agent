@@ -2,7 +2,7 @@ import type { TranslationOverrides } from './define-locale'
 
 export const jaCommon: TranslationOverrides['common'] = {
   sessionsTab: 'セッション',
-  wingmanTab: 'パートナー',
+
   apply: '適用',
   back: '戻る',
   save: '保存',

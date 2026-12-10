@@ -980,7 +980,7 @@ export function TreeGroup({
       )}
 
       {asimovSessionsHeader && window.hermesDesktop?.semantierUi && (
-        <SessionsAccount collapsed={false} wingman={activeId === 'hermes-bots:pane'} />
+        <SessionsAccount collapsed={false} wingman={false} />
       )}
 
       {/* Edit-mode veil: the BODY is a drag handle for the active pane. It

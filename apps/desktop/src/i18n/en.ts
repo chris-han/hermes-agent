@@ -338,7 +338,7 @@ export const en: Translations = {
     continue: 'Continue',
     bots: 'Bots',
     sessionsTab: 'Sessions',
-    wingmanTab: 'Wingman',
+
     copied: 'Copied',
     copy: 'Copy',
     copyFailed: 'Copy failed',

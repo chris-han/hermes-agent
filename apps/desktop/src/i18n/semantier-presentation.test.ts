@@ -2,14 +2,6 @@ import { describe, expect, it } from 'vitest'
 
 import { TRANSLATIONS } from './catalog'
 
-describe('Wingman navigation naming', () => {
-  it('uses the canonical product name in English and established Chinese labels', () => {
-    expect(TRANSLATIONS.en.common.wingmanTab).toBe('Wingman')
-    expect(TRANSLATIONS.zh.common.wingmanTab).toBe('僚机')
-    expect(TRANSLATIONS['zh-hant'].common.wingmanTab).toBe('僚機')
-  })
-})
-
 describe.each(Object.entries(TRANSLATIONS))('%s Semantier presentation', (_, t) => {
   it('identifies this desktop application consistently without changing external service or runtime identity', () => {
     expect(t.updates.appName).toBe('Semantier Agent')

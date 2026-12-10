@@ -182,3 +182,23 @@ export function focusedRosterOwner(
     name
   }
 }
+
+export function releaseStaleOpenBotChat(focusedStoredId: null | string | undefined): void {
+  const open = $openBotChat.get()
+
+  if (!open) {
+    return
+  }
+
+  const focused = focusedStoredId === null || focusedStoredId === undefined ? '' : String(focusedStoredId)
+  // The focused stored id is the compression-lineage TIP; the claim carries
+  // both the durable registry id and the tip it actually opened. Either
+  // match keeps the claim — comparing only the registry id released it on
+  // the very focus edge the open itself caused.
+  const owned = [open.openedSessionId, open.openedRegistryId].filter(Boolean)
+  const stale = owned.length ? !owned.includes(focused) : Boolean(focused)
+
+  if (stale) {
+    $openBotChat.set(null)
+  }
+}
