@@ -364,17 +364,14 @@ function ConnectionSwitcherTrigger({
       variant="ghost"
     >
       <span className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
-        {pending && !environmentTone && <Loader2 aria-hidden="true" className="size-3 shrink-0 animate-spin" />}
+        {!footer && pending && !environmentTone && <Loader2 aria-hidden="true" className="size-3 shrink-0 animate-spin" />}
         {activeConnection ? (
-          <ConnectionLabel connection={activeConnection} label={host} localLabel={localLabel} tone={footer ? undefined : environmentTone} />
+          <ConnectionLabel connection={activeConnection} label={host} localLabel={localLabel} tone={footer && environmentTone === 'connecting' ? 'neutral' : environmentTone} />
         ) : (
           <span className="truncate">{title}</span>
         )}
       </span>
-      {readiness && !environmentTone && <span className="shrink-0 px-1 text-muted-foreground">{readiness}</span>}
-      {footer && environmentTone && environmentTone !== 'neutral' && readiness && (
-        <span className="min-w-0 truncate" data-slot="statusbar-environment-readiness">{readiness}</span>
-      )}
+      {!footer && readiness && !environmentTone && <span className="shrink-0 px-1 text-muted-foreground">{readiness}</span>}
       <span className="inline-grid size-3 shrink-0 place-items-center" data-slot="statusbar-chevron"><Codicon aria-hidden="true" className="shrink-0 opacity-60" name="chevron-down" size={12} /></span>
     </Button>
   )

@@ -4484,8 +4484,8 @@ html[data-hud-window] [data-slot='popover-content'] {
   background-clip: border-box;
 }
 
-/* Global footer owns a single quiet, monochrome control treatment. Portal menu
-   contents are outside this surface and retain their own semantic colors. */
+/* Global footer uses neutral controls, with semantic warning/error color
+   confined to the abnormal environment label. Portal menus retain their roles. */
 :root[data-hermes-design='asimov'] [data-slot='statusbar'] :is([data-slot='statusbar-action'], [data-footer-action='true']) {
   display: inline-flex;
   align-items: center;
@@ -4509,7 +4509,7 @@ html[data-hud-window] [data-slot='popover-content'] {
   box-shadow: none;
 }
 
-:root[data-hermes-design='asimov'] [data-slot='statusbar'] :is([data-slot='statusbar-label'], [data-slot='statusbar-detail'], [data-slot='connection-glyph'], [data-slot='statusbar-environment-readiness']) {
+:root[data-hermes-design='asimov'] [data-slot='statusbar'] :is([data-slot='statusbar-label'], [data-slot='statusbar-detail'], [data-slot='connection-glyph']) {
   color: inherit;
   line-height: 1;
 }

@@ -283,13 +283,33 @@ describe('ConnectionSwitcher', () => {
 
 
 describe('Semantier execution environment', () => {
-  it('keeps abnormal footer readiness legible without a colored environment label', () => {
+  it('keeps the footer label stable and colors only abnormal environment states', () => {
     $connectionsRegistry.set(registry([connection('local', 'Local', 'local')]))
-    render(<ConnectionSwitcher compact environmentTone="warning" footer onConnect={onConnect} readiness="Needs setup" />)
-    const trigger = screen.getByRole('button', { name: 'Execution environment: This device · Needs setup' })
-    expect(trigger.getAttribute('data-footer-action')).toBe('true')
-    expect(screen.getByText('This device', { exact: true }).classList.contains('text-(--ui-warning)')).toBe(false)
-    expect(screen.getByText('Needs setup', { exact: true })).toBeTruthy()
+    const view = render(<ConnectionSwitcher compact environmentTone="neutral" footer onConnect={onConnect} readiness="Ready" />)
+    const healthy = screen.getByRole('button', { name: 'Execution environment: This device · Ready' })
+    const glyphMarkup = healthy.querySelector('[data-slot="connection-glyph"]')?.outerHTML
+    const chevronMarkup = healthy.querySelector('[data-slot="statusbar-chevron"]')?.outerHTML
+
+    for (const [tone, status] of [
+      ['neutral', 'Ready'],
+      ['neutral', 'Checking inference'],
+      ['connecting', 'Connecting'],
+      ['warning', 'Needs setup'],
+      ['error', 'Offline']
+    ] as const) {
+      view.rerender(<ConnectionSwitcher compact environmentTone={tone} footer onConnect={onConnect} readiness={status} />)
+      const trigger = screen.getByRole('button', { name: `Execution environment: This device · ${status}` })
+      const label = screen.getByText('This device', { exact: true })
+
+      expect(trigger.getAttribute('data-footer-action')).toBe('true')
+      expect(trigger.textContent).toBe('This device')
+      expect(trigger.title).toBe(`This device · ${status}`)
+      expect(label.classList.contains('text-(--ui-warning)')).toBe(tone === 'warning')
+      expect(label.classList.contains('text-destructive')).toBe(tone === 'error')
+      expect(label.classList.contains('semantier-environment-connecting')).toBe(false)
+      expect(trigger.querySelector('[data-slot="connection-glyph"]')?.outerHTML).toBe(glyphMarkup)
+      expect(trigger.querySelector('[data-slot="statusbar-chevron"]')?.outerHTML).toBe(chevronMarkup)
+    }
   })
 
   it('paints only the target text across native environment states', () => {
