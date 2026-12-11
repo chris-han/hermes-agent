@@ -21,6 +21,8 @@ async function expectReadyDefaultProfile(page: Page) {
   expect(active.profile).toBe('default')
 }
 
+const ASIMOV_FOOTER_HEIGHT = 24
+
 async function readShellGeometry(page: Page) {
   return page.evaluate(() => {
     const rect = (element: Element) => element.getBoundingClientRect().toJSON()
@@ -80,7 +82,7 @@ function expectShellGeometry(geometry: Awaited<ReturnType<typeof readShellGeomet
   expect(Math.abs(left.top - center.top)).toBeLessThanOrEqual(2)
   expect(Math.abs(right.top - center.top)).toBeLessThanOrEqual(2)
   expect(Math.abs(geometry.toggle.right - (left.right + center.left) / 2)).toBeLessThanOrEqual(2)
-  expect(geometry.status.height).toBeCloseTo(24, 1)
+  expect(geometry.status.height).toBeCloseTo(ASIMOV_FOOTER_HEIGHT, 1)
 }
 
 // eslint-disable-next-line no-empty-pattern -- Electron supplies its own page; only Playwright TestInfo is used.
@@ -324,7 +326,7 @@ test('source Electron fixture boots canonical default and produces useful failur
             expect(Math.abs(lane.top - shell.header.bottom)).toBeLessThanOrEqual(2)
           }
 
-          expect(shell.status.height).toBeCloseTo(28, 1)
+          expect(shell.status.height).toBeCloseTo(ASIMOV_FOOTER_HEIGHT, 1)
           await expectBorderlessChrome(page)
         } finally {
           await app.evaluate(({ BrowserWindow }, bounds) => {
