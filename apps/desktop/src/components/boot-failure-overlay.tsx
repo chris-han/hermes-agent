@@ -13,7 +13,6 @@ import { reestablishCloudAgentSession } from '@/lib/cloud-agent-session'
 import { DESKTOP_DOCS_URL } from '@/lib/docs'
 import { openExternalLink } from '@/lib/external-link'
 import {
-  AlertCircle,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -524,7 +523,11 @@ export function BootFailureOverlay() {
         <DialogCloseButton />
         <div className="grid gap-3 px-5 pt-5">
           <div className="flex items-center gap-3 pr-8">
-            <AlertCircle aria-hidden className="shrink-0" data-slot="boot-recovery-icon" size="1.25rem" />
+            <svg aria-hidden="true" className="shrink-0" data-slot="boot-recovery-icon" width="1.25rem" height="1.25rem" viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="10" />
+              <path d="M12 6.5v6.75" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              <circle cx="12" cy="17" r="0.9" fill="currentColor" />
+            </svg>
             <DialogPrimitive.Title asChild>
               <h2 className="text-[0.9375rem] font-semibold tracking-tight">
                 {remoteReauth ? copy.remoteTitle : cloudDown ? copy.cloudDownTitle : copy.title}
