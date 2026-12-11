@@ -4415,9 +4415,10 @@ html[data-hud-window] [data-slot='popover-content'] {
 
   @starting-style {
     [data-asimov-header='true'] [data-tree-split]:not([data-sash-dragging]) > [data-asimov-side-track='true'] {
-      flex-basis: 0;
-      flex-grow: 0;
-      min-width: 0;
+      /* Starting values must override the track's inline settled sizing. */
+      flex-basis: 0 !important;
+      flex-grow: 0 !important;
+      min-width: 0 !important;
     }
   }
 }
