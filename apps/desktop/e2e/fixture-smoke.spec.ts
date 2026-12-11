@@ -268,7 +268,7 @@ test('source Electron fixture boots canonical default and produces useful failur
           do {
             await new Promise(requestAnimationFrame)
             reversedAt = track.getBoundingClientRect().width
-          } while (performance.now() < deadline && !(reversedAt > 1 && reversedAt < fullWidth - 1))
+          } while (performance.now() < deadline && reversedAt > fullWidth * 0.65)
 
           const reversed = await toggle()
 
@@ -286,6 +286,7 @@ test('source Electron fixture boots canonical default and produces useful failur
 
         expect(closed.side).toBe(0)
         expect(motion.reopen.at(-1)!.side).toBeCloseTo(opened.side, 1)
+        await info.attach('panel-motion', { body: JSON.stringify(motion), contentType: 'application/json' })
         expect(motion.reversedAt).toBeGreaterThan(1)
         expect(motion.reversedAt).toBeLessThan(opened.side - 1)
         expect(motion.reversed.some(frame => frame.side > motion.reversedAt && frame.side < opened.side - 1)).toBe(true)
