@@ -179,8 +179,27 @@ test('source Electron fixture boots canonical default and produces useful failur
         await target.press('Enter')
         await expect(target).toHaveAttribute('aria-pressed', 'false')
         await expect(other).toHaveAttribute('aria-pressed', 'true')
-        await target.press('Enter')
+        const openingWidths = await target.evaluate(async button => {
+          const lane = button.querySelector('[data-asimov-lane-indicator]')?.getAttribute('data-asimov-lane-indicator')
+          const group = document.querySelector(lane === 'left' ? '[data-tree-group="grp-sessions"]' : '[data-tree-group="grp-files"]')
+          const track = group?.closest('[data-asimov-side-track]')
+          if (!track) { throw new Error('Side track is missing') }
+
+          await Promise.all(track.getAnimations().map(animation => animation.finished))
+          const widths: number[] = []
+          ;(button as HTMLButtonElement).click()
+          const start = performance.now()
+
+          do {
+            await new Promise(requestAnimationFrame)
+            widths.push(track.getBoundingClientRect().width)
+          } while (performance.now() - start < 260)
+
+          return widths
+        })
         await expect(target).toHaveAttribute('aria-pressed', 'true')
+        const settledWidth = openingWidths.at(-1)!
+        expect(openingWidths.some(width => width > 0 && width < settledWidth - 1)).toBe(true)
       }
     })
 
