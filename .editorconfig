@@ -1,0 +1,13 @@
+root = true
+
+[*]
+end_of_line = lf
+
+[*.ps1]
+end_of_line = crlf
+
+[{apps/desktop/assets/filex-THIRD-PARTY-NOTICES.txt,contributors/emails/**,semantier-runtime/**}]
+end_of_line = unset
+charset = unset
+insert_final_newline = unset
+

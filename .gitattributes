@@ -1,3 +1,6 @@
+# Default to identical text checkout bytes on Windows and Linux.
+* text=auto eol=lf
+
 # Auto-generated files — collapse diffs and exclude from language stats
 web/package-lock.json linguist-generated=true
 uv.lock text eol=lf
@@ -35,3 +38,9 @@ docker/entrypoint.sh text eol=lf
 *.html  text eol=lf
 *.svg   text eol=lf
 *.ps1   text eol=crlf
+
+# Preserve externally supplied notice/marker bytes and the exact manifest-bound
+# Runtime composition, including the expected MODEL-NOTICE.txt SHA-256.
+apps/desktop/assets/filex-THIRD-PARTY-NOTICES.txt -text !eol
+contributors/emails/** -text !eol
+semantier-runtime/** -text !eol

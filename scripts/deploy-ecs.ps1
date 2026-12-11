@@ -396,9 +396,14 @@ function Initialize-ReleasePaths {
     Set-ReleaseEnvironment "GIT_CONFIG_VALUE_$count" $path
     $count++
   }
-  Set-ReleaseEnvironment "GIT_CONFIG_KEY_$count" 'core.longpaths'
-  Set-ReleaseEnvironment "GIT_CONFIG_VALUE_$count" 'true'
-  Set-ReleaseEnvironment 'GIT_CONFIG_COUNT' ([string]($count+1))
+  # Keep canonical checkout bytes in normal builds and all descendant Git processes.
+  $sourceDefaults=[ordered]@{'core.longpaths'='true';'core.autocrlf'='false';'core.eol'='lf'}
+  foreach($setting in $sourceDefaults.GetEnumerator()){
+    Set-ReleaseEnvironment "GIT_CONFIG_KEY_$count" $setting.Key
+    Set-ReleaseEnvironment "GIT_CONFIG_VALUE_$count" $setting.Value
+    $count++
+  }
+  Set-ReleaseEnvironment 'GIT_CONFIG_COUNT' ([string]$count)
   $head=& git.exe -C $Repository rev-parse HEAD
   if($LASTEXITCODE -ne 0){throw 'Native Windows Git cannot inspect the source repository.'}
   $script:SourceBinding=[ordered]@{repository=$Repository;toolingHermesHead=[string]$head;runtimeHead=$null;hermesGitlink=$null}
@@ -459,11 +464,6 @@ function Assert-ApplicationToolingBinding {
     foreach($name in @('toolingCommit','operatorSha256','recoveryCommit','recoveryOperatorSha256')){$active.$name=$c.$name}
     Assert-QualifiedToolingSource $active $PSCommandPath
     $script:qualifiedContinuation=$c
-    # The original native archive contract requires LF throughout descendants.
-    $count=[int]$env:GIT_CONFIG_COUNT
-    Set-ReleaseEnvironment "GIT_CONFIG_KEY_$count" 'core.autocrlf'
-    Set-ReleaseEnvironment "GIT_CONFIG_VALUE_$count" 'false'
-    Set-ReleaseEnvironment 'GIT_CONFIG_COUNT' ([string]($count+1))
   } else {Assert-QualifiedToolingSource $q $PSCommandPath}
 }
 function Assert-QualifiedToolingSource($Q,[string]$OperatorPath) {

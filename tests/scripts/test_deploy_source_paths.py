@@ -57,6 +57,12 @@ $script:statusLog=$null
 """
 
 
+def test_release_git_environment_preserves_descendant_checkout_bytes():
+    result = invoke_ps(SOURCE.parent / "tests/test-deploy-ecs-line-endings.ps1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "NATIVE_RELEASE_INITIALIZATION_DESCENDANT_CLONE_WORKTREE_RAW_BYTES_PASS" in result.stdout
+
+
 def test_native_worktree_lifecycle(tmp_path):
     result = invoke_ps(SOURCE.parent / "tests/test-deploy-ecs-worktree.ps1")
     assert result.returncode == 0, result.stdout + result.stderr
