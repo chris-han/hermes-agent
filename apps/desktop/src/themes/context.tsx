@@ -414,7 +414,7 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
     // instead of clashing with it. A green accent barely moves it (see
     // `harmonize`); a blue one turns the sidebar's finished dots teal rather
     // than leaving eight emerald spots fighting the theme.
-    '--ui-success': asimov ? (isDark ? '#53b8a7' : '#26776d') : harmonize('#10b981', midground, 0.25),
+    '--ui-success': asimov ? (isDark ? '#c2c7ce' : '#43474e') : harmonize('#10b981', midground, 0.25),
     '--dt-font-sans': resolveChatFontFamily(chatFontFamily, typo.fontSans),
     '--dt-font-mono': typo.fontMono,
     '--noise-opacity-mul': isDark ? 'calc(0.04 / 0.21)' : 'calc(0.34 / 0.21)'
