@@ -1145,12 +1145,23 @@ def test_direct_oss_version_path_uses_real_prepared_metadata_without_private_rol
     assert [method for method,key in calls]==['PUT','HEAD']
 
 
-def test_post_success_oss_retention_keeps_active_and_deletes_only_bound_previous(tmp_path,monkeypatch):
+@pytest.mark.parametrize("versioned_layout", [False, True])
+def test_post_success_oss_retention_keeps_active_and_deletes_only_bound_previous(tmp_path,monkeypatch,versioned_layout):
     from agents.client_operations import oss_release
     from contextlib import contextmanager
     old=tmp_path/'old';package(old,131,version='1.2.131.4')
     current=tmp_path/'current';request,_,_=package(current,132,version='1.2.132.4')
-    data=json.loads((current/'channel1-metadata.json').read_bytes());manifest=data['manifest'];active=manifest['packages'][0]['artifact']
+    artifact = current / 'SemantierAgent.msix'
+    metadata = current / 'channel1-metadata.json'
+    records = current
+    if versioned_layout:
+        records = current / 'records'
+        product = current / 'product'
+        records.mkdir()
+        product.mkdir()
+        artifact = artifact.rename(product / artifact.name)
+        metadata = metadata.rename(records / metadata.name)
+    data=json.loads(metadata.read_bytes());manifest=data['manifest'];active=manifest['packages'][0]['artifact']
     prior=json.loads((old/'channel1-metadata.json').read_bytes())['manifest']
     record=channel1._record(prior,None,protocol)
     proof={'status':'DOWNLOADED_VERIFIED_NOT_INSTALLED','sha256':active['sha256'],
@@ -1159,7 +1170,7 @@ def test_post_success_oss_retention_keeps_active_and_deletes_only_bound_previous
              'nativePreflight':{'remote':{'manifest':prior,'record':record}},
              'publication':json.dumps({'buildId':request['buildId'],'manifestSha256':proof['manifestSha256'],'channelSha256':'a'*64}),
              'plan':{'ssh':'root@123.57.184.194','remoteRoot':'/opt/semantier-client-distribution/channel1-storage-root/releases'}}
-    (current/'result.json').write_text(json.dumps(receipt))
+    (records/'result.json').write_text(json.dumps(receipt))
     obsolete=prior['packages'][0]['artifact'];objects={obsolete['key']:obsolete,active['key']:active}
     calls=[];locked=[];account=[oss_release.ACCOUNT];unknown=[]
     @contextmanager
@@ -1187,26 +1198,26 @@ def test_post_success_oss_retention_keeps_active_and_deletes_only_bound_previous
             return types.SimpleNamespace(returncode=0,stdout='{}',stderr='')
         return types.SimpleNamespace(returncode=0,stdout=json.dumps({'complete':True,'items':[{'key':active['key']},{'key':'releases/installers/semantier-setup-ch1.exe'},{'key':'skills/v1/catalog.json'},*unknown]}),stderr='')
     monkeypatch.setattr(channel1.subprocess,'run',api)
-    output=current/'oss-retention.json'
+    output=records/'oss-retention.json'
     account[0]='foreign'
-    with pytest.raises(ValueError,match='account'):channel1.retire_oss_previous(current/'SemantierAgent.msix',current/'channel1-metadata.json',output)
+    with pytest.raises(ValueError,match='account'):channel1.retire_oss_previous(artifact,metadata,output)
     account[0]=oss_release.ACCOUNT
     objects[obsolete['key']]={**obsolete,'sha256':'c'*64}
-    with pytest.raises(ValueError,match='identity'):channel1.retire_oss_previous(current/'SemantierAgent.msix',current/'channel1-metadata.json',output)
+    with pytest.raises(ValueError,match='identity'):channel1.retire_oss_previous(artifact,metadata,output)
     assert not calls and active['key'] in objects
     objects[obsolete['key']]=obsolete
-    value=channel1.retire_oss_previous(current/'SemantierAgent.msix',current/'channel1-metadata.json',output)
+    value=channel1.retire_oss_previous(artifact,metadata,output)
     assert value['result']=='ONE_ACTIVE_MSIX_AND_SETUP' and calls==[obsolete['key']]
     assert active['key'] in objects
     receipt['publication']=['sftp> progress',receipt['publication']]
-    (current/'result.json').write_text(json.dumps(receipt))
-    assert channel1.retire_oss_previous(current/'SemantierAgent.msix',current/'channel1-metadata.json',output)==value
+    (records/'result.json').write_text(json.dumps(receipt))
+    assert channel1.retire_oss_previous(artifact,metadata,output)==value
     assert calls==[obsolete['key']]
     unknown.append({'key':'staging/windows-msix/unknown.msix'})
-    with pytest.raises(ValueError,match='inventory'):channel1.retire_oss_previous(current/'SemantierAgent.msix',current/'channel1-metadata.json',output)
+    with pytest.raises(ValueError,match='inventory'):channel1.retire_oss_previous(artifact,metadata,output)
     assert calls==[obsolete['key']]
-    receipt['publicationVerification']='PENDING';(current/'result.json').write_text(json.dumps(receipt))
-    with pytest.raises(ValueError,match='qualification'):channel1.retire_oss_previous(current/'SemantierAgent.msix',current/'channel1-metadata.json',output)
+    receipt['publicationVerification']='PENDING';(records/'result.json').write_text(json.dumps(receipt))
+    with pytest.raises(ValueError,match='qualification'):channel1.retire_oss_previous(artifact,metadata,output)
     assert calls==[obsolete['key']]
 
 

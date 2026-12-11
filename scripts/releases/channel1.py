@@ -1025,7 +1025,11 @@ def _oss_retention_lock(target, root, head):
     """Hold the existing ECS publication lock while scoped WSL account IO runs."""
     import select
     import shlex
-    if target != 'root@123.57.184.194' or root != '/opt/semantier-client-distribution/channel1-storage-root/releases':
+    roots = {
+        '/opt/semantier-client-distribution/channel1-storage-root/releases',
+        '/opt/semantier-client-distribution/channel1-diagnostics-86502b0313/releases',
+    }
+    if target != 'root@123.57.184.194' or root not in roots:
         raise ValueError('Unexpected retention owner')
     code = '''import fcntl,hashlib,json,pathlib,select,sys
 root=pathlib.Path(sys.argv[1]);wanted=json.loads(sys.argv[2])
@@ -1061,9 +1065,13 @@ def retire_oss_previous(package, metadata, output, superseded=None):
     """Post-verification retention in the maintained publisher; never downloads MSIX."""
     from hermes_cli import release_channels as protocol
     from agents.client_operations import oss_release
-    package=Path(package);output=Path(output)
-    receipt=json.loads((package.parent/'result.json').read_text(encoding='utf-8-sig'))
-    data=json.loads(Path(metadata).read_text(encoding='utf-8-sig'))
+    package, metadata, output = Path(package), Path(metadata), Path(output)
+    records = metadata.parent
+    split_layout = records.name == 'records' and package.parent == records.parent / 'product'
+    if output.parent != records or (package.parent != records and not split_layout):
+        raise ValueError('Retention inputs must belong to the same publisher run')
+    receipt=json.loads((records/'result.json').read_text(encoding='utf-8-sig'))
+    data=json.loads(metadata.read_text(encoding='utf-8-sig'))
     manifest=data['manifest'];request=manifest['request'];active=manifest['packages'][0]['artifact']
     manifest_sha=hashlib.sha256(protocol.canonical_json(manifest)).hexdigest()
     proof=receipt.get('ossSetupQualification',{})
