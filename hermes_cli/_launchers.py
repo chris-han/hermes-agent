@@ -750,11 +750,6 @@ def expose_cli(project_root: Path | None = None, *, create: bool = True) -> dict
 
     root = Path(project_root or install_root()).resolve()
     if _is_windows():
-        # The installer stages the user-facing commands into $HERMES_HOME\bin
-        # and registers that directory in the User PATH. An update skipped both
-        # (this used to answer "windows-installer-owned"), so a machine updated
-        # from a release predating that convention kept the old
-        # venv\Scripts entry and never converged on it. Mirror the installer.
         return _expose_windows_user_bin(root, create=create)
     if create:
         try:
@@ -801,11 +796,12 @@ def _merge_user_path(existing: str, entry: str) -> str | None:
     Windows paths are case-insensitive and may carry a trailing separator, so
     compare that way rather than by exact string.
     """
-    wanted = entry.rstrip("\\/")
-    parts = [part for part in (existing or "").split(";") if part]
-    if any(part.rstrip("\\/").casefold() == wanted.casefold() for part in parts):
+    from hermes_cli._install_repair import _windows_path_entry_key
+
+    wanted = _windows_path_entry_key(entry)
+    if any(_windows_path_entry_key(part) == wanted for part in existing.split(";")):
         return None
-    return ";".join([entry, *parts])
+    return f"{entry};{existing}" if existing else entry
 
 
 def _register_windows_user_path(entry: Path) -> str:
@@ -823,11 +819,11 @@ def _register_windows_user_path(entry: Path) -> str:
             current, kind = winreg.QueryValueEx(key, "Path")
         except FileNotFoundError:
             current, kind = "", winreg.REG_EXPAND_SZ
-        merged = _merge_user_path(str(current), str(entry))
+        if kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
+            raise OSError("Unsupported Windows user PATH registry type")
+        merged = _merge_user_path(current, str(entry))
         if merged is None:
             return "present"
-        if kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
-            kind = winreg.REG_EXPAND_SZ
         winreg.SetValueEx(key, "Path", 0, kind, merged)
     _broadcast_environment_change()
     return "added"
@@ -844,17 +840,13 @@ def _broadcast_environment_change() -> None:
 
 
 def _expose_windows_user_bin(root: Path, *, create: bool) -> dict:
-    """Windows twin of expose_cli's POSIX half.
+    """Repair exposure only for the checkout authorized to own it."""
+    from hermes_cli._install_repair import _read_user_path_raw, _windows_cli_path_owner
 
-    Stage the user-facing commands into ``$HERMES_HOME\\bin`` and register that
-    directory in the User PATH -- the same two things scripts/install.ps1 does --
-    so an update converges a machine installed under the older venv\\Scripts
-    convention instead of leaving it there forever.
-    """
-    from hermes_constants import get_default_hermes_root
-
-    directory = get_default_hermes_root() / "bin"
     try:
+        directory = _windows_cli_path_owner(root, _read_user_path_raw)
+        if directory is None:
+            return {"ok": True, "skipped": "no-windows-path-owner"}
         if not create:
             # Bootstrap: repair only commands we already own, enable nothing new.
             published = _publish_conveniences(root, directory, WINDOWS_BIN_LAUNCHERS, create=False)

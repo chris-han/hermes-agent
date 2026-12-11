@@ -26,7 +26,27 @@ $errors = $null
 if ($errors -and $errors.Count) { Write-Host 'SYNTAX ERRORS:'; $errors | ForEach-Object { Write-Host "  $_" }; exit 1 }
 Write-Host 'syntax OK'
 
-$RealUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+function Get-PersistentPathSnapshot {
+  $keys = @(
+    [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment'),
+    [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment')
+  )
+  try {
+    foreach ($key in $keys) {
+      if ($key -and $key.GetValueNames() -contains 'Path') {
+        [PSCustomObject]@{
+          Kind = $key.GetValueKind('Path')
+          Value = $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        }
+      } else {
+        [PSCustomObject]@{ Kind = $null; Value = $null }
+      }
+    }
+  } finally {
+    foreach ($key in $keys) { if ($key) { $key.Dispose() } }
+  }
+}
+$pathBefore = Get-PersistentPathSnapshot | ConvertTo-Json -Compress
 
 function Find-RealPython {
   $cands = @(
@@ -311,8 +331,8 @@ try {
   }
 }
 finally {
-  # Never leave the real user PATH touched by a test.
-  [Environment]::SetEnvironmentVariable('Path', $RealUserPath, 'User')
+  $pathAfter = Get-PersistentPathSnapshot | ConvertTo-Json -Compress
+  Check 'persistent user and machine PATH unchanged' ($pathAfter -ceq $pathBefore)
   if ($env:SMOKE_KEEP -eq '1') { Write-Host "root kept: $Root" }
   else { Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue }
 }

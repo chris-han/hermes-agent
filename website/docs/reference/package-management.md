@@ -612,3 +612,18 @@ without upload times, it stops with `has no publish time`; use
 - **Interrupted dependency install:** startup requests the same PM repair before dependency activation. Automatic attempts are bounded; `pm repair` retries explicitly. A failed repair preserves the previous selection and its retry marker.
 - **Damaged Python executable or application source:** repair or reinstall through the package owner. PM cannot run without those files. Signed payload files are never modified by dependency repair.
 - **Unknown package or extra:** use the declared name. `pm install` takes package names, not Python extra names or pip specifications.
+
+### Windows CLI PATH ownership
+
+A standalone `install.ps1` run at the default Windows installation paths
+registers `%LOCALAPPDATA%\hermes\bin` for the current user. For a permanent
+CLI installation at custom paths, pass `-RegisterUserPath`. The bootstrap
+receipt binds that permission to the installed checkout and its launcher
+directory so repair and updates can restore the registration. Older default
+installations can migrate an existing user PATH registration to the current
+launcher directory.
+
+Development, preview, qualification, and staged application bootstrap should
+use their own Hermes home and execute their launchers by full path or through a
+process-local PATH. Keep `-RegisterUserPath` off those runs. An override to a
+runtime store outside the install's home also disables persistent registration.

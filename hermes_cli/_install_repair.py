@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import json
+import ntpath
 import os
 import sys
 from pathlib import Path
@@ -226,7 +228,9 @@ def _read_user_path_raw() -> tuple[list[str], int]:
             raw, kind = winreg.QueryValueEx(key, "Path")
         except FileNotFoundError:
             return [], winreg.REG_EXPAND_SZ
-    return [entry for entry in str(raw).split(";") if entry], int(kind)
+    if kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
+        raise OSError("Unsupported Windows user PATH registry type")
+    return raw.split(";") if raw else [], kind
 
 
 def _write_user_path_raw(entries: list[str], kind: int) -> None:
@@ -239,6 +243,85 @@ def _write_user_path_raw(entries: list[str], kind: int) -> None:
         winreg.SetValueEx(key, "Path", 0, kind, ";".join(entries))
 
 
+def _windows_path_entry_key(entry: str) -> str:
+    return _normalize_windows_path(ntpath.expandvars(entry))
+
+
+def _legacy_windows_bin_paths(root: Path) -> set[str]:
+    from pm.environments import venv_bin_dir
+
+    return {
+        _normalize_windows_path(root / "bin"),
+        _normalize_windows_path(venv_bin_dir(root / "venv", windows=True)),
+    }
+
+
+def _native_windows_local_appdata() -> Path | None:
+    """Windows' known folder, independent of a child process's environment."""
+    import ctypes
+
+    folder = ctypes.create_unicode_buffer(260)
+    csidl_local_appdata = 0x001C
+    if ctypes.windll.shell32.SHGetFolderPathW(None, csidl_local_appdata, None, 0, folder) == 0:
+        return Path(folder.value)
+    return None
+
+
+def _windows_cli_path_owner(root: Path, read_user_path) -> Path | None:
+    """Require installer consent bound to this checkout and active home.
+
+    An existing registration is legacy consent for the native default install.
+    A process-scoped runtime cannot reuse either form of consent.
+    """
+    from hermes_cli._launchers import _is_bundled_payload
+    from hermes_cli.source_stamp import BOOTSTRAP_RECEIPT
+    from hermes_cli.steward import read_install_stamp
+    from hermes_constants import get_default_hermes_root
+
+    if os.environ.get("HERMES_DESKTOP_ISOLATED_BACKEND") == "1":
+        return None
+    boundary = sys.modules.get("gateway.execution_boundary")
+    if boundary is not None and boundary.current_execution_boundary() is not None:
+        return None
+    root = root.resolve()
+    home = get_default_hermes_root().resolve()
+    active_home = os.environ.get("HERMES_HOME")
+    if active_home and Path(active_home).resolve() != home:
+        return None
+    bin_dir = home / "bin"
+    runtime = os.environ.get("HERMES_RUNTIME_DIR")
+    if runtime and Path(runtime).resolve() != home / "tools":
+        return None
+    if _is_bundled_payload(root) or read_install_stamp(root).get("updateMechanism") == "external":
+        return None
+    try:
+        receipt = json.loads((root / BOOTSTRAP_RECEIPT).read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        receipt = {}
+    except (OSError, ValueError):
+        return None
+    if not isinstance(receipt, dict):
+        return None
+    if "windowsCliPath" in receipt:
+        consent = receipt["windowsCliPath"]
+        if not isinstance(consent, dict):
+            return None
+        if (_normalize_windows_path(consent.get("checkout")) == _normalize_windows_path(root)
+                and _normalize_windows_path(consent.get("bin")) == _normalize_windows_path(bin_dir)):
+            return bin_dir
+        return None
+
+    local_appdata = _native_windows_local_appdata()
+    if local_appdata is None:
+        return None
+    default_home = (local_appdata / "hermes").resolve()
+    if home != default_home or root != default_home / "hermes-agent":
+        return None
+    entries, _ = read_user_path()
+    registered = _legacy_windows_bin_paths(root) | {_normalize_windows_path(bin_dir)}
+    return bin_dir if any(_windows_path_entry_key(e) in registered for e in entries) else None
+
+
 def migrate_windows_bin_path(
     root,
     *,
@@ -248,12 +331,9 @@ def migrate_windows_bin_path(
 ) -> bool:
     """One-time PATH migration to the ``HERMES_HOME\\bin`` launcher layout.
 
-    Runs from the ``hermes update`` tail (and mirrors what install.ps1's
-    Set-PathVariable does on fresh installs/repairs, which never reach
-    existing installs — updates don't run install.ps1):
+    Runs from the ``hermes update`` tail for installations that own exposure:
 
-    1. stage the launcher copies into the managed binary dir (via
-       :func:`ensure_windows_bin_launchers`);
+    1. stage the launcher copies into the managed binary dir;
     2. verify both launchers are present there — otherwise STOP, leaving
        the user PATH untouched (never strip a working entry before its
        replacement is proven);
@@ -278,53 +358,26 @@ def migrate_windows_bin_path(
     if not windows:
         return False
 
+    from hermes_cli._launchers import ensure_install_launchers
+
     root = Path(root)
-
-    # Same per-machine anchor as ensure_windows_bin_launchers (see there).
-    from hermes_constants import get_default_hermes_root
-    from pm.environments import venv_bin_dir
-
+    read_user_path = read_user_path or _read_user_path_raw
+    write_user_path = write_user_path or _write_user_path_raw
     try:
-        home = Path(get_default_hermes_root())
-    except Exception:
-        return False
-    if _normalize_windows_path(root.parent) != _normalize_windows_path(home):
-        return False  # not the managed clone — nothing to migrate
-
-    ensure_windows_bin_launchers(root, windows=windows, user_path_entries=[])
-
-    home_bin = home / "bin"
-    if any(
-        not ((home_bin / f"{name}.exe").is_file() or (home_bin / f"{name}.cmd").is_file())
-        for name in _WINDOWS_BIN_LAUNCHERS
-    ):
-        return False  # staging incomplete — leave the PATH alone
-
-    if read_user_path is None:
-        read_user_path = _read_user_path_raw
-    if write_user_path is None:
-        write_user_path = _write_user_path_raw
-
-    try:
+        home_bin = _windows_cli_path_owner(root, read_user_path)
+        if home_bin is None:
+            return False
         entries, kind = read_user_path()
-    except (OSError, ImportError):
+        if len(ensure_install_launchers(root, home_bin)) != len(_WINDOWS_BIN_LAUNCHERS):
+            return False
+    except (OSError, ImportError, RuntimeError):
         return False
 
-    legacy_keys = {
-        _normalize_windows_path(root / "bin"),
-        # The pre-#83797 installer put the venv's Scripts dir itself on PATH,
-        # always at the literal `venv` layout (never `.venv`) — this strips
-        # that stale entry, so it must match what the installer wrote then,
-        # not where the venv lives now.
-        _normalize_windows_path(venv_bin_dir(root / "venv", windows=True)),
-    }
+    legacy_keys = _legacy_windows_bin_paths(root.resolve())
     home_bin_key = _normalize_windows_path(home_bin)
 
-    def _entry_key(entry: str) -> str:
-        return _normalize_windows_path(os.path.expandvars(entry))
-
-    kept = [e for e in entries if _entry_key(e) not in legacy_keys]
-    have_home_bin = any(_entry_key(e) == home_bin_key for e in kept)
+    kept = [e for e in entries if _windows_path_entry_key(e) not in legacy_keys]
+    have_home_bin = any(_windows_path_entry_key(e) == home_bin_key for e in kept)
     if not have_home_bin:
         kept = [str(home_bin)] + kept
 
@@ -333,6 +386,9 @@ def migrate_windows_bin_path(
             write_user_path(kept, kind)
         except (OSError, ImportError):
             return False
+        if write_user_path is _write_user_path_raw:
+            from hermes_cli._launchers import _broadcast_environment_change
+            _broadcast_environment_change()
         with contextlib.suppress(OSError, ValueError):
             print(
                 f"  ✓ hermes launchers now resolve from {home_bin} "

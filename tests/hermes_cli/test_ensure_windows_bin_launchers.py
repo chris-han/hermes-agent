@@ -25,6 +25,7 @@ input→output checks, not host fakes.
 from pathlib import Path
 
 import json
+import os
 
 import pytest
 
@@ -245,7 +246,11 @@ def test_profile_session_still_heals_the_shared_bin(tmp_path, monkeypatch):
     home = tmp_path / "hermes"
     root = home / "hermes-agent"
     (root / "venv" / "Scripts").mkdir(parents=True)
-    monkeypatch.setenv("HERMES_HOME", str(home / "profiles" / "work"))
+    profile = home / "profiles" / "work"
+    profile.mkdir(parents=True)
+    (profile / ".env").touch()
+    (home / ".env").touch()
+    monkeypatch.setenv("HERMES_HOME", str(profile))
     _make_store(tmp_path, monkeypatch)
 
     restored = ensure_windows_bin_launchers(root, windows=True, user_path_entries=[])
@@ -287,8 +292,20 @@ def _fake_registry(initial: list[str]):
     return state, read, write
 
 
-def test_migration_moves_path_to_home_bin_and_strips_legacy(managed_install):
+def _legacy_default_install(home, monkeypatch):
+    monkeypatch.setattr(
+        "hermes_cli._install_repair._native_windows_local_appdata", lambda: home.parent
+    )
+    # Legacy PATH ownership is reclaimed with the installed store, never an
+    # independently selected runtime override.
+    store = Path(os.environ["HERMES_RUNTIME_DIR"])
+    store.rename(home / "tools")
+    monkeypatch.delenv("HERMES_RUNTIME_DIR")
+
+
+def test_migration_moves_path_to_home_bin_and_strips_legacy(managed_install, monkeypatch):
     home, root = managed_install
+    _legacy_default_install(home, monkeypatch)
     legacy_bin = str(root / "bin")
     legacy_scripts = str(root / "venv" / "Scripts")
     state, read, write = _fake_registry(
@@ -317,6 +334,7 @@ def test_migration_moves_path_to_home_bin_and_strips_legacy(managed_install):
 def test_migration_works_when_only_legacy_copy_exists(tmp_path, monkeypatch):
     home, root = _make_managed(tmp_path, monkeypatch)
     _make_store(tmp_path, monkeypatch)
+    _legacy_default_install(home, monkeypatch)
     state, read, write = _fake_registry([str(root / "bin")])
 
     ok = migrate_windows_bin_path(
@@ -330,8 +348,9 @@ def test_migration_works_when_only_legacy_copy_exists(tmp_path, monkeypatch):
     assert _normalize_windows_path(home / "bin") in keys
 
 
-def test_migration_is_idempotent(managed_install):
+def test_migration_is_idempotent(managed_install, monkeypatch):
     home, root = managed_install
+    _legacy_default_install(home, monkeypatch)
     state, read, write = _fake_registry([str(home / "bin"), r"C:\Windows\system32"])
 
     assert migrate_windows_bin_path(
@@ -353,8 +372,10 @@ def test_migration_refuses_empty_store_without_changing_path(tmp_path, monkeypat
     root = home / "hermes-agent"
     (root / "venv" / "Scripts").mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(home))
-    (tmp_path / "empty-store").mkdir()
-    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "empty-store"))
+    monkeypatch.setattr(
+        "hermes_cli._install_repair._native_windows_local_appdata", lambda: tmp_path
+    )
+    monkeypatch.delenv("HERMES_RUNTIME_DIR", raising=False)
     state, read, write = _fake_registry([str(root / "bin"), r"C:\Windows\system32"])
 
     ok = migrate_windows_bin_path(
@@ -437,3 +458,76 @@ def test_repo_gitignores_the_legacy_bin_dir():
         "bin/hermes.exe is not gitignored — hermes update's autostash "
         "(--include-untracked) would sweep pre-migration launchers off disk"
     )
+
+
+def test_temporary_managed_shape_cannot_migrate_user_path(managed_install, monkeypatch):
+    home, root = managed_install
+    # A test may emulate the default layout, complete with a previously
+    # polluted entry. LOCALAPPDATA is a process override, not ownership.
+    monkeypatch.setenv("LOCALAPPDATA", str(home.parent))
+    monkeypatch.delenv("HERMES_RUNTIME_DIR", raising=False)
+    original = [r"%SYSTEMROOT%\System32", "", str(root / "bin"), ""]
+    state, read, write = _fake_registry(original)
+
+    assert not migrate_windows_bin_path(
+        root, windows=True, read_user_path=read, write_user_path=write
+    )
+    assert state == {"entries": original, "kind": 2, "writes": 0}
+
+
+@pytest.mark.parametrize("kind", [1, 2])  # REG_SZ and REG_EXPAND_SZ
+def test_authorized_custom_install_repeatedly_repairs_exact_user_path(
+    managed_install, monkeypatch, kind
+):
+    import winreg
+    from uuid import uuid4
+
+    from hermes_cli import _launchers
+
+    home, root = managed_install
+    store = Path(os.environ["HERMES_RUNTIME_DIR"])
+    store.rename(home / "tools")
+    monkeypatch.delenv("HERMES_RUNTIME_DIR")
+    bin_dir = str(home / "bin")
+    (root / ".hermes-bootstrap-complete").write_text(
+        json.dumps({"windowsCliPath": {"checkout": str(root), "bin": bin_dir}}),
+        encoding="utf-8-sig",
+    )
+
+    # The production registrar uses real registry calls. Redirect only its
+    # Environment key so the positive test never edits the operator's PATH.
+    subkey = rf"Software\Hermes-Test-{uuid4()}"
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, subkey) as key:
+        previous = rf"%SYSTEMROOT%\System32;;{bin_dir}-extra;"
+        winreg.SetValueEx(key, "Path", 0, kind, previous)
+    open_key = winreg.OpenKey
+    set_value = winreg.SetValueEx
+    writes = []
+
+    def open_test_key(hive, name, *args):
+        if hive == winreg.HKEY_CURRENT_USER and name == "Environment":
+            name = subkey
+        return open_key(hive, name, *args)
+
+    def count_write(key, name, reserved, value_kind, value):
+        writes.append((value, value_kind))
+        set_value(key, name, reserved, value_kind, value)
+
+    monkeypatch.setattr(winreg, "OpenKey", open_test_key)
+    monkeypatch.setattr(winreg, "SetValueEx", count_write)
+    monkeypatch.setattr(_launchers, "_broadcast_environment_change", lambda: None)
+    try:
+        assert _launchers.expose_cli(root)["path"] == "added"
+        assert _launchers.expose_cli(root)["path"] == "present"
+        assert migrate_windows_bin_path(root)
+        expected = (f"{bin_dir};{previous}", kind)
+        with open_key(winreg.HKEY_CURRENT_USER, subkey) as key:
+            assert winreg.QueryValueEx(key, "Path") == expected
+        assert writes == [expected]
+
+        monkeypatch.setenv("HERMES_RUNTIME_DIR", str(home / "scratch-tools"))
+        assert _launchers.expose_cli(root)["skipped"] == "no-windows-path-owner"
+        assert not migrate_windows_bin_path(root)
+        assert writes == [expected]
+    finally:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, subkey)

@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BOOT_FILES = (
     "hermes_bootstrap.py", "hermes_constants.py", "hermes_cli/__init__.py", "hermes_cli/_launchers.py",
     "pm/environments.py", "pm/filesystem.py", "pm/paths.py", "hermes_cli/runtime_state.py",
+    "pm/payload_node.py", "pm/lock.py", "pm/registry.py", "pm/package.py", "pm/store.py",
     "hermes_cli/_early_recovery.py", "hermes_cli/_parser.py",
     "hermes_cli/venv_sync.py", "hermes_cli/steward.py",
     "hermes_cli/stderr_timestamp.py",
@@ -142,6 +143,7 @@ def test_profile_publication_preserves_shared_launcher_default_home(tmp_path, mo
     monkeypatch.setenv("HERMES_INSTALL_ROOT", str(repo))
     profile = home / "profiles" / "coder"
     profile.mkdir(parents=True)
+    (profile / ".env").touch()
     (home / "active_profile").write_text("default\n", encoding="utf-8")
     (repo / "install-stamp.json").write_text(json.dumps({
         "commit": "abcdef012345", "updateMechanism": "git", "runtimeDir": str(home / "tools"),

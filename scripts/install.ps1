@@ -5,6 +5,7 @@
 #   -Stage NAME [-Json]   run one stage
 #   -NonInteractive       skip stages that need input
 #   -SkipSetup            deprecated alias for -NonInteractive
+#   -RegisterUserPath     authorize a persistent CLI install at custom paths
 #   -IncludeDesktop       add the desktop build stage
 #   -ProtocolVersion      print the stage protocol version
 #   -SkipBrowser          do not install the browser tools (agent-browser +
@@ -31,6 +32,7 @@ param(
     [switch]$SkipSetup,
     [switch]$Json,
     [switch]$IncludeDesktop,
+    [switch]$RegisterUserPath,
     # Same opt-out as install.sh --skip-browser: PM records it, so later
     # installs and `hermes update` keep the browser tools off until
     # `hermes pm install agent-browser` opts back in.
@@ -1199,10 +1201,6 @@ function Invoke-SourceCompletion([bool]$Desktop) {
 }
 
 function Publish-UserCommand {
-    # PATH exposure stays installer-owned on Windows: expose_cli() answers
-    # "windows-installer-owned" rather than creating the user-facing command,
-    # so the install-scoped launchers the completion publishes are not the ones
-    # the user's PATH points at.
     $binDir = Join-Path $HermesHome "bin"
     $bootPy = Get-BootstrapPython
     Push-Location $InstallDir
@@ -1240,11 +1238,72 @@ function Stage-Products {
     if ($desktop) { Confirm-DesktopArtifact }
 }
 
+function Get-WindowsCliPathConsent {
+    if ($env:HERMES_DESKTOP_ISOLATED_BACKEND -eq '1') { return }
+    if ($env:HERMES_RUNTIME_DIR -and
+        (ConvertTo-LongPath $env:HERMES_RUNTIME_DIR) -ne (Join-Path $HermesHome 'tools')) {
+        return
+    }
+    $binDir = Join-Path $HermesHome 'bin'
+    if ($RegisterUserPath) { return @{ checkout = $InstallDir; bin = $binDir } }
+    if (-not $Stage) {
+        # Read the Windows known folder so a fixture's LOCALAPPDATA override
+        # cannot turn its matching directory layout into a permanent install.
+        $nativeLocal = [Environment]::GetFolderPath('LocalApplicationData')
+        if ($nativeLocal) {
+            $defaultHome = Join-Path $nativeLocal 'hermes'
+            if ($HermesHome -eq $defaultHome -and $InstallDir -eq (Join-Path $defaultHome 'hermes-agent')) {
+                return @{ checkout = $InstallDir; bin = $binDir }
+            }
+        }
+    }
+    # A repair can retain the consent of this exact installation.
+    $receipt = Join-Path $InstallDir '.hermes-bootstrap-complete'
+    if (Test-Path -LiteralPath $receipt -PathType Leaf) {
+        try {
+            $prior = (Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json).windowsCliPath
+            if ($prior.checkout -eq $InstallDir -and $prior.bin -eq $binDir) {
+                return @{ checkout = $InstallDir; bin = $binDir }
+            }
+        } catch {
+            # An unreadable receipt cannot authorize exposure.
+        }
+    }
+}
+
+function Add-LauncherPathEntry([Microsoft.Win32.RegistryKey]$key, [string]$binDir) {
+    $raw = $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    $kind = if ($null -eq $raw) { [Microsoft.Win32.RegistryValueKind]::ExpandString } else { $key.GetValueKind('Path') }
+    if ($kind -notin @([Microsoft.Win32.RegistryValueKind]::String, [Microsoft.Win32.RegistryValueKind]::ExpandString)) {
+        throw 'Unsupported Windows user PATH registry type'
+    }
+    $wanted = $binDir.Replace('/', '\').TrimEnd('\')
+    foreach ($entry in ($raw -split ';')) {
+        $expanded = [Environment]::ExpandEnvironmentVariables($entry)
+        if ($expanded.Replace('/', '\').TrimEnd('\') -eq $wanted) { return $false }
+    }
+    $updated = if ($raw) { "$binDir;$raw" } else { $binDir }
+    $key.SetValue('Path', $updated, $kind)
+    return $true
+}
+
 function Set-LauncherUserPath([string]$binDir) {
-    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-    if ($userPath -notlike "*$binDir*") {
-        [Environment]::SetEnvironmentVariable("Path", "$binDir;$userPath", "User")
-        Write-Ok "added $binDir to your user PATH (new shells pick it up)"
+    $consent = Get-WindowsCliPathConsent
+    if ($consent -and $consent.bin -eq $binDir) {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+        try {
+            $added = Add-LauncherPathEntry $key $binDir
+        } finally {
+            $key.Dispose()
+        }
+        if ($added) {
+            # Direct registry writes preserve the value kind. Notify Explorer
+            # and terminals via the same best-effort hook used by CLI repair.
+            $bootPy = Get-BootstrapPython
+            $notify = 'import sys; sys.path.insert(0, sys.argv[1]); from hermes_cli._launchers import _broadcast_environment_change; _broadcast_environment_change()'
+            try { & $bootPy -I -c $notify $InstallDir 2>$null | Out-Null } catch { }
+            Write-Ok "added $binDir to your user PATH (new shells pick it up)"
+        }
     }
     # The registry write only reaches shells started later. $env:Path is
     # process-wide, so prepending it here makes `hermes` resolve in the
@@ -1263,7 +1322,7 @@ function Write-PathReloadHint {
     # dies with it; the parent keeps the PATH it started with until reloaded.
     # iex'd text always runs in the caller's process, where the prepend in
     # Set-LauncherUserPath already made `hermes` resolvable.
-    if (-not $script:RunAsFile -or $script:BinDirOnCallerPath -ne $false) { return }
+    if (-not $script:RunAsFile -or $script:BinDirOnCallerPath -ne $false -or -not (Get-WindowsCliPathConsent)) { return }
     Log 'Restart your terminal to use hermes, or run: $env:Path = [Environment]::GetEnvironmentVariable(''Path'',''User'') + '';'' + [Environment]::GetEnvironmentVariable(''Path'',''Machine'')'
 }
 
@@ -1371,6 +1430,7 @@ function Stage-Complete {
     if ($commit) {
         $marker = [ordered]@{
             schemaVersion = 1
+            windowsCliPath = Get-WindowsCliPathConsent
             pinnedCommit = "$commit"
             pinnedBranch = $Branch
             completedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")

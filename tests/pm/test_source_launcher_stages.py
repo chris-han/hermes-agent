@@ -57,14 +57,12 @@ function Invoke-FixtureUv {
     $global:LASTEXITCODE = 0
 }
 function Invoke-WebRequest { throw 'unexpected bootstrap download' }
-# Replace only the registry publication edge, never mutate the actual user PATH.
-function Set-LauncherUserPath([string]$binDir) {
-    if ($binDir -ne (Join-Path $env:PROBE_HOME 'bin')) { throw 'wrong user PATH target' }
-    $script:publishedPath = $binDir
-    Write-Output 'REACHED_PATH_PUBLICATION'
-}
 Publish-UserCommand
-if (-not $script:publishedPath) { throw 'registry-publication seam was bypassed' }
+Publish-UserCommand
+$command = Get-Command hermes -CommandType Application
+if ((Split-Path -Parent $command.Source) -ne (Join-Path $HermesHome 'bin')) {
+    throw "temporary launch resolved $($command.Source) with home $HermesHome, PATH=$env:Path"
+}
 exit 0
 ''', encoding='utf-8-sig')
     powershell = (Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
@@ -77,10 +75,11 @@ exit 0
     env['PATH'] = os.pathsep.join([str(powershell.parent), str(Path(os.environ['SystemRoot']) / 'System32')])
     env['PATHEXT'] = '.COM;.EXE;.BAT;.CMD'
     env.pop('UV_PYTHON_INSTALL_DIR', None)
+    before = _persistent_path()
     result = subprocess.run([str(powershell), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(wrapper)],
                             cwd=tmp_path, env=env, capture_output=True, timeout=90, check=False)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert b'REACHED_PATH_PUBLICATION' in result.stdout
+    assert _persistent_path() == before
+    assert result.returncode == 0, (result.stdout + result.stderr).decode("utf-8", errors="replace")
     assert calls.read_text(encoding='utf-8-sig').splitlines() == [
         f'python find --managed-python --no-project {py_request}',
     ]
@@ -95,3 +94,88 @@ exit 0
         assert witness['value'] == 11 and witness['argv'] == ['from-powershell']
         assert Path(witness['home']) == home and Path(witness['exe']).samefile(interpreter)
     assert not (repo / 'venv').exists()
+    assert _persistent_path() == before
+
+
+
+def _persistent_path():
+    import winreg
+
+    result = []
+    for hive, subkey in (
+        (winreg.HKEY_CURRENT_USER, "Environment"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+    ):
+        with winreg.OpenKey(hive, subkey) as key:
+            try:
+                result.append(winreg.QueryValueEx(key, "Path"))
+            except FileNotFoundError:
+                result.append(None)
+    return tuple(result)
+
+
+@pytest.mark.platforms("windows")
+def test_temporary_windows_repair_and_update_preserve_persistent_path(tmp_path, monkeypatch):
+    from hermes_cli._install_repair import migrate_windows_bin_path
+    from hermes_cli._launchers import expose_cli
+
+    home = tmp_path / "private-profile"
+    root = home / "hermes-agent"
+    root.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_RUNTIME_DIR", raising=False)
+    # Staged/non-path installs also leave a bootstrap receipt.
+    (root / ".hermes-bootstrap-complete").write_text(
+        '{"schemaVersion":1,"windowsCliPath":null}', encoding="utf-8-sig"
+    )
+    before = _persistent_path()
+    assert expose_cli(root, create=False)["skipped"] == "no-windows-path-owner"
+    assert _persistent_path() == before
+    assert expose_cli(root)["skipped"] == "no-windows-path-owner"
+    assert _persistent_path() == before
+    assert not migrate_windows_bin_path(root)
+    assert _persistent_path() == before
+    assert not (home / "bin").exists()
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("kind", ["String", "ExpandString"])
+def test_powershell_permanent_registration_is_exact_and_idempotent(tmp_path, kind):
+    wrapper = tmp_path / "registry.ps1"
+    wrapper.write_text(r"""
+$ErrorActionPreference = 'Stop'
+. $env:PROBE_INSTALLER -HermesHome $env:PROBE_HOME -RegisterUserPath
+Initialize-ResolvedPaths
+$consent = Get-WindowsCliPathConsent
+if ($consent.checkout -ne $InstallDir -or $consent.bin -ne (Join-Path $HermesHome 'bin')) {
+    throw 'explicit permanent install lost PATH consent'
+}
+$name = 'Software\Hermes-Test-' + [Guid]::NewGuid().ToString()
+$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($name)
+try {
+    $bin = $consent.bin
+    $raw = "%SYSTEMROOT%\System32;;${bin}-extra;"
+    $kind = [Microsoft.Win32.RegistryValueKind]$env:PROBE_VALUE_KIND
+    $key.SetValue('Path', $raw, $kind)
+    if (-not (Add-LauncherPathEntry $key $bin)) { throw 'first registration did not add an exact entry' }
+    if (Add-LauncherPathEntry $key ($bin.ToUpperInvariant() + '/')) { throw 'second registration duplicated the entry' }
+    $value = $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    if ($value -cne "$bin;$raw" -or $key.GetValueKind('Path') -ne $kind) {
+        throw 'registration changed unrelated entries or the registry value type'
+    }
+} finally {
+    $key.Dispose()
+    [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKey($name)
+}
+""", encoding="utf-8-sig")
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    env = dict(os.environ, PROBE_INSTALLER=str(ROOT / "scripts/install.ps1"),
+               PROBE_HOME=str(tmp_path / "durable"), PROBE_VALUE_KIND=kind)
+    env.pop("HERMES_RUNTIME_DIR", None)
+    before = _persistent_path()
+    result = subprocess.run(
+        [str(shell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(wrapper)],
+        cwd=tmp_path, env=env, capture_output=True, timeout=30, check=False,
+    )
+    assert _persistent_path() == before
+    assert result.returncode == 0, result.stdout + result.stderr
