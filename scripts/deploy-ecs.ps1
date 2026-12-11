@@ -132,8 +132,13 @@ if($RebuildLocalVersion -and (!$ExpressLocalUpdate -or !$ExpectedVersion -or !$C
 if($ExpressLocalUpdate -and (!$LocalOnly -or $BuildMode -cne 'Prod' -or $BuildOnly -or $DesktopOnly -or $SetupOnly -or $LocalSetup -or $UpdateSetup -or $NativePublishOnly -or $PreflightOnly -or $Latest -or $ResumeSigned -or $RetireRollbackBuild -or $NativeUpdateFrom -or $FirstChannel1Head)){
   throw 'This operation requires an explicit -BuildMode. The default is an express local application install.'
 }
-if($ElectronDist -and (!$Commit -or !$LocalOnly -or $BuildMode -cne 'Prod' -or $ResumeSigned -or $NativePublishOnly -or $Latest -or $SetupOnly -or $LocalSetup -or $UpdateSetup)){
-  throw '-ElectronDist is restricted to an explicit Production local-only Runtime-pinned build/install run.'
+if($ElectronDist){
+  $pinnedOssBuild=$NativePublishOnly -and $SkipLocalInstall -and $OssSetupQualification -and
+    $NativeUpdateFrom -and !$ForwardOnly -and $ExpectedRuntimeCommit -and $PSBoundParameters.ContainsKey('BuildMode')
+  if(!$Commit -or (!$LocalOnly -and !$pinnedOssBuild) -or $BuildMode -cne 'Prod' -or
+     $ResumeSigned -or $Latest -or $SetupOnly -or $LocalSetup -or $UpdateSetup){
+    throw '-ElectronDist requires a pinned Prod local build or a Runtime-pinned, non-installing Prod OSS build.'
+  }
 }
 if($OssCacheOnlyRecovery -and (!$OssSetupQualification -or !$NativePublishOnly -or !$SkipLocalInstall -or $Commit -or $ResumeSigned -or $BuildMode -cne 'Prod' -or !$PSBoundParameters.ContainsKey('Output'))){throw 'Cache-only recovery requires the original explicit fixed-input Prod OSS publish-only run'}
 if($OssSetupQualification -and $VerifyPublicDownload){throw 'The one full OSS transfer is owned by Setup; standalone full download is forbidden.'}
