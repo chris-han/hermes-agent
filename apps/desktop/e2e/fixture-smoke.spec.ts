@@ -274,9 +274,13 @@ test('source Electron fixture boots canonical default and produces useful failur
             const frames: { side: number; center: number }[] = []
             const trigger = button as HTMLButtonElement
 
+            const observer = onRetarget ? new MutationObserver(() => {
+              observer?.disconnect()
+              onRetarget()
+            }) : undefined
+
+            observer?.observe(track, { attributes: true, attributeFilter: ['style'] })
             trigger.click()
-            await Promise.resolve()
-            onRetarget?.()
             const start = performance.now()
 
             do {
@@ -284,6 +288,7 @@ test('source Electron fixture boots canonical default and produces useful failur
               frames.push({ side: track.getBoundingClientRect().width, center: center.getBoundingClientRect().width })
             } while (performance.now() - start < 260)
 
+            observer?.disconnect()
             await settled()
             await new Promise(requestAnimationFrame)
             frames.push({ side: track.getBoundingClientRect().width, center: center.getBoundingClientRect().width })
