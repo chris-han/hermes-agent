@@ -2336,35 +2336,26 @@ function Initialize-CommitInputs($record,$ElectronIdentity) {
       Move-Item -LiteralPath $resolvedPayload -Destination $savedPayload
     }
     Report-Status 'Preparing dependencies through the existing native builder; its receipts determine cache HIT/MISS.'
-    Run $BuildPython @('-B',$builder,'--repo',$source,'--channel-request',$record.request,'--variant','bundled',
-      '--prepare-only','--work',(Split-Path -Parent $record.prepared),'--cache',$BuildCache)
+    $electronArgs=@()
+    if($ElectronIdentity){$electronArgs=@('--electron-dist',$ElectronIdentity.path)}
+    Run $BuildPython (@('-B',$builder,'--repo',$source,'--channel-request',$record.request,'--variant','bundled',
+      '--prepare-only','--work',(Split-Path -Parent $record.prepared),'--cache',$BuildCache)+$electronArgs)
   }
-  if($ElectronIdentity){Bind-PreparedElectronDistribution $record $ElectronIdentity}
+  if($ElectronIdentity){Confirm-PreparedElectronDistribution $record $ElectronIdentity}
 }
-function Bind-PreparedElectronDistribution($record,$ElectronIdentity) {
+function Confirm-PreparedElectronDistribution($record,$ElectronIdentity) {
   $prepared=Get-Content -LiteralPath $record.prepared -Raw | ConvertFrom-Json
   if($prepared.request.source -cne $record.source -or $prepared.request.commit -cne $record.commit){throw 'Prepared Desktop request differs from the selected Electron source.'}
   $manifest=[IO.Path]::GetFullPath([string]$prepared.packager)
   $expected=[IO.Path]::GetFullPath((Get-DeploymentPath $Output 'desktop-job\packager\prepared.json'))
-  if($manifest -ine $expected){throw 'Prepared Electron manifest escaped this owned build run.'}
-  $code=@'
-import path from 'node:path';
-import {pathToFileURL} from 'node:url';
-const [source,manifest,distribution]=process.argv.slice(1);
-const prepared=await import(pathToFileURL(path.join(source,'apps/desktop/scripts/prepared-packaging.mjs')).href);
-const bound=await prepared.bindElectronDistribution(manifest,source,distribution);
-const admitted=prepared.readPackagingInputs(bound.manifest,source);
-if(admitted.electron!==bound.electron || bound.treeSha256!==admitted.files.find(file=>file.path===bound.electron)?.digest) throw Error('Custom Electron prepared-input readback differs');
-console.log(JSON.stringify(bound));
-'@
-  Push-Location -LiteralPath $record.source
-  try {Run $Node @('--input-type=module','-e',$code,$record.source,$manifest,$ElectronIdentity.path)}
-  finally {Pop-Location}
+  if($manifest -ine $expected -or (Hash $manifest) -cne $prepared.digests.PSObject.Properties[$manifest].Value){throw 'Prepared Electron manifest differs from the sealed build inputs.'}
   $bound=Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
   $electronPath=[IO.Path]::GetFullPath([string]$bound.electron)
   $expectedElectron=[IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $manifest) 'electron-native'))
   $tree=$bound.files | Where-Object {$_.path -ieq $electronPath} | Select-Object -First 1
   if($electronPath -ine $expectedElectron -or !$tree -or !$tree.digest){throw 'Prepared inputs did not bind the custom Electron distribution.'}
+  $staged=Get-ElectronDistributionIdentity $electronPath $ElectronIdentity.version
+  if($staged.treeSha256 -cne $ElectronIdentity.treeSha256){throw 'Prepared Electron bytes differ from the selected distribution.'}
   Write-RunEvent @{type='electron-runtime';at=[DateTime]::UtcNow.ToString('o');version=$ElectronIdentity.version;
     source=$ElectronIdentity.path;sourceTreeSha256=$ElectronIdentity.treeSha256;electronExeSha256=$ElectronIdentity.electronSha256;
     prepared=$electronPath;preparedTreeSha256=$tree.digest}

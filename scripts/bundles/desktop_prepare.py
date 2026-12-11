@@ -111,11 +111,13 @@ class BuildRequest:
     bundle_env: dict[str, str | None]
     channel_request: dict | None = None
     release_epoch: int | None = None
+    electron_dist: str | None = None
 
     @classmethod
     def create(cls, source: Path, *, tag: str | None, commit: str | None, variant: str,
                work: Path, cache: Path, bundle_env: dict[str, str | None],
-               channel_request: dict | None = None, release_commit: str | None = None) -> BuildRequest:
+               channel_request: dict | None = None, release_commit: str | None = None,
+               electron_dist: Path | None = None) -> BuildRequest:
         from pm.store import current_target
         from scripts.bundles.desktop import release_version
         from scripts.releases.bundle_env import validate
@@ -185,10 +187,13 @@ class BuildRequest:
                 raise ValueError("channel sourceVersion differs from checkout project version")
             version = channel_request["version"]
         return cls(source, work, cache, commit, tag, version, variant, current_target(), bundle_env,
-                   channel_request, release_epoch)
+                   channel_request, release_epoch, str(electron_dist.resolve()) if electron_dist else None)
 
     def data(self) -> dict:
-        return {**asdict(self), "source": str(self.source), "work": str(self.work), "cache": str(self.cache)}
+        data = {**asdict(self), "source": str(self.source), "work": str(self.work), "cache": str(self.cache)}
+        if self.electron_dist is None:
+            del data["electron_dist"]
+        return data
 
     @classmethod
     def from_data(cls, data: dict) -> BuildRequest:
@@ -197,6 +202,9 @@ class BuildRequest:
         return request
 
     def validate_channel(self) -> None:
+        if self.electron_dist and (self.target != "win32-x64" or self.channel_request is None
+                                   or not Path(self.electron_dist).is_absolute()):
+            raise ValueError("custom Electron requires an absolute path and a pinned Windows x64 channel request")
         if self.channel_request is None:
             return
         channel = validate_channel_request(self.channel_request)
@@ -401,8 +409,9 @@ def prepare_in_worker(request: BuildRequest) -> Path:
         from apps.desktop.scripts.prepare_dmgbuild import prepare_dmgbuild
         dmg = prepare_dmgbuild(request.cache / "tools", request.cache / "python/build")
         dmg_args = ["--dmgbuild", str(dmg)]
+    electron_args = ["--electron-dist", request.electron_dist] if request.electron_dist else []
     run([str(node), "apps/desktop/scripts/prepare-packaging-tools.mjs", "--source", str(request.source),
-         "--out", str(packager), "--cache", str(request.cache / "packager"), "--target", request.target, *dmg_args],
+         "--out", str(packager), "--cache", str(request.cache / "packager"), "--target", request.target, *dmg_args, *electron_args],
         cwd=request.source, env=env)
     run([str(node), "apps/desktop/scripts/probe-prepared-native.mjs", "--source", str(request.source),
          "--native-deps", str(native), "--packaging", str(packager / "prepared.json"),

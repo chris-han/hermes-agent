@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { isMain } from './utils.mjs'
-import { publishPackagingInputs } from './prepared-packaging.mjs'
+import { bindElectronDistribution, publishPackagingInputs } from './prepared-packaging.mjs'
 import { ensureWindowsBundleTools } from './windows-bundle-tools.mjs'
 import { prepareDmgbuild } from './prepare-dmgbuild.mjs'
 
@@ -127,8 +127,11 @@ async function acquirePackagingTools({ source, out, cache, target, formats, buil
 if (isMain(import.meta.url)) {
   const { values } = parseArgs({ options: {
     source: { type: 'string' }, out: { type: 'string' }, cache: { type: 'string' }, target: { type: 'string' },
+    'electron-dist': { type: 'string' },
     format: { type: 'string', multiple: true }, dmgbuild: { type: 'string' },
   } })
   if (!values.source || !values.out || !values.cache) throw new Error('Usage: prepare-packaging-tools.mjs --source REPO --out WORK/packager --cache CACHE/packager [--target same-OS-target] [--format FORMAT] [--dmgbuild PM_BINARY]')
-  console.log(await preparePackagingTools({ source: values.source, out: values.out, cache: values.cache, target: values.target, formats: values.format, dmgbuild: values.dmgbuild }))
+  const manifest = await preparePackagingTools({ source: values.source, out: values.out, cache: values.cache, target: values.target, formats: values.format, dmgbuild: values.dmgbuild })
+  if (values['electron-dist']) await bindElectronDistribution(manifest, values.source, values['electron-dist'])
+  console.log(manifest)
 }

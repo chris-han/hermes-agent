@@ -46,16 +46,20 @@ export function probePreparedNative({ source, nativeDeps, packaging, out, native
   const inputs = readPackagingInputs(packaging, source)
   fs.mkdirSync(out, { recursive: true })
   const work = fs.mkdtempSync(path.join(path.resolve(out), 'electron-probe-'))
-  const bin = path.join(inputs.toolsets.sevenZip, 'bin')
-  const archiveTool = fs.readdirSync(bin).find(name => /^(7zz|7za|7z)(\.exe)?$/.test(name))
-  if (!archiveTool) throw new Error('Prepared 7zip executable is missing')
-  const extract = spawnSync(path.join(bin, archiveTool), ['x', '-y', `-o${work}`, inputs.electron], {
-    encoding: 'utf8', timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  if (extract.error || extract.status !== 0) throw new Error(`Electron extraction failed: ${extract.error?.message || extract.stderr}`)
+  let runtime = inputs.electron
+  if (!fs.statSync(runtime).isDirectory()) {
+    const bin = path.join(inputs.toolsets.sevenZip, 'bin')
+    const archiveTool = fs.readdirSync(bin).find(name => /^(7zz|7za|7z)(\.exe)?$/.test(name))
+    if (!archiveTool) throw new Error('Prepared 7zip executable is missing')
+    const extract = spawnSync(path.join(bin, archiveTool), ['x', '-y', `-o${work}`, inputs.electron], {
+      encoding: 'utf8', timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    if (extract.error || extract.status !== 0) throw new Error(`Electron extraction failed: ${extract.error?.message || extract.stderr}`)
+    runtime = work
+  }
   const executable = new Map([['win32', 'electron.exe'], ['darwin', 'Electron.app/Contents/MacOS/Electron'], ['linux', 'electron']]).get(process.platform)
   if (!executable) throw new Error(`Unsupported native probe platform: ${process.platform}`)
-  const child = spawnSync(path.join(work, executable), [fileURLToPath(import.meta.url), '--child', admitted], {
+  const child = spawnSync(path.join(runtime, executable), [fileURLToPath(import.meta.url), '--child', admitted], {
     cwd: work, encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL',
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore', 'pipe', 'pipe'],
   })
