@@ -80,7 +80,7 @@ function expectShellGeometry(geometry: Awaited<ReturnType<typeof readShellGeomet
   expect(Math.abs(left.top - center.top)).toBeLessThanOrEqual(2)
   expect(Math.abs(right.top - center.top)).toBeLessThanOrEqual(2)
   expect(Math.abs(geometry.toggle.right - (left.right + center.left) / 2)).toBeLessThanOrEqual(2)
-  expect(geometry.status.height).toBeCloseTo(28, 1)
+  expect(geometry.status.height).toBeCloseTo(24, 1)
 }
 
 // eslint-disable-next-line no-empty-pattern -- Electron supplies its own page; only Playwright TestInfo is used.
@@ -103,6 +103,9 @@ test('source Electron fixture boots canonical default and produces useful failur
     const { page, app } = await fixture.launch()
     await fixture.stage('desktop.ready', async () => {
       await expectReadyDefaultProfile(page)
+      await expect(page.locator('[data-slot="connection-switcher"]').getByRole('button', {
+        name: /This device · Connected · Inference not ready|本机 · 已连接 · 推理未就绪/
+      })).toBeVisible()
     })
     await fixture.stage('desktop.shell-geometry', async () => {
       if (process.platform === 'win32') {
