@@ -215,7 +215,7 @@ test('source Electron fixture boots canonical default and produces useful failur
       await expect(composer).toHaveText(draft)
 
       await job.press('Enter')
-      await page.getByRole('menuitem', { name: /Cron|Scheduled jobs|定时任务|定時任務/i }).press('Enter')
+      await page.getByRole('menuitem', { name: /Cron|Scheduled jobs|定时作业|定時作業/i }).press('Enter')
       await expect(page).toHaveURL(/\/cron(?:[?#]|$)/)
       await expect(job).toHaveAttribute('aria-current', 'page')
 
