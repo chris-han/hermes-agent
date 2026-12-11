@@ -272,7 +272,7 @@ export const PaneTabStrip = React.forwardRef<HTMLDivElement, PaneTabStripProps>(
       ref={ref}
       {...props}
     >
-      {leading && <div className={cn('grid h-9 shrink-0 place-items-center', vertical ? 'w-full' : 'w-9')}>{leading}</div>}
+      {leading && <div className={cn('grid shrink-0 place-items-center', vertical ? 'h-9 w-full' : 'w-9')}>{leading}</div>}
       <div
         aria-orientation={vertical ? 'vertical' : undefined}
         className={cn(

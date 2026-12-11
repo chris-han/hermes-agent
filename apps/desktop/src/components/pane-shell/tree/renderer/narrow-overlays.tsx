@@ -296,12 +296,13 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
               (SESSIONS | BOTS) — a lone pane keeps the stripless form. */}
           {(zonePanes.length > 1 || asimovWorkStrip || asimovSessionsOverlay) && (
             <PaneTabStrip
+              data-asimov-rail-header={asimovWorkStrip || asimovSessionsOverlay || undefined}
               data-sessions-rail-tabs={hasSessions || undefined}
               leading={asimovWorkStrip && <AsimovWorkMenu panes={zonePaneIds} />}
               trailing={!asimovWorkStrip && globalHeader && hasSessions && (
-                <div className="grid size-9 shrink-0 place-items-center">
+                <div className={cn('grid shrink-0 place-items-center', !asimovSessionsOverlay && 'size-9')}>
                   <PaneStripGlyph
-                  expanded
+                  expanded={!asimovSessionsOverlay}
                   icon={<TitlebarIcon name="layout-sidebar-left" />}
                   label={t.titlebar.hideSidebar}
                   onSelect={() => {

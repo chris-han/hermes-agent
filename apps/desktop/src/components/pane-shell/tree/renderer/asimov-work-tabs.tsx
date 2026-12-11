@@ -13,7 +13,7 @@ export function AsimovWorkMenu({ panes }: { panes: readonly string[] }) {
   const tool = panes.find(isAsimovWorkTool)
 
   return (
-    <div className="shrink-0 self-center [-webkit-app-region:no-drag]" onPointerDown={event => event.stopPropagation()}>
+    <div className="flex shrink-0 [-webkit-app-region:no-drag]" onPointerDown={event => event.stopPropagation()}>
       <AsimovIconMenu align="start" compact icon={<Codicon name="menu" size="0.875rem" />} label="Contextual tools">
         {ASIMOV_WORK_TOOLS.map(id => (
           <DropdownMenuItem key={id} onSelect={() => {

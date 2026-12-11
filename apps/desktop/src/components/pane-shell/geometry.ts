@@ -45,13 +45,15 @@ export function intersect(a: Rect, b: Rect): Rect | null {
 // Native window controls rect
 // ---------------------------------------------------------------------------
 
-/** Height of the band the native controls live in. */
-const CONTROLS_BAND_HEIGHT = 34
+/** Baseline fallback for hosts without Window Controls Overlay geometry. */
+const CONTROLS_BAND_FALLBACK = 36
 /** Width of the macOS traffic-light cluster measured from the buttons' x. */
 const MACOS_LIGHTS_WIDTH = 58
 const MACOS_FALLBACK_BUTTON_X = 24
+const MACOS_LIGHTS_BAND_HEIGHT = 34
 
 interface ConnectionLike {
+  nativeOverlayHeight?: number | null
   windowButtonPosition?: { x: number; y: number } | null
   nativeOverlayWidth?: number | null
   isFullscreen?: boolean | null
@@ -77,7 +79,12 @@ export function windowControlsRect(connection: ConnectionLike | null, viewportWi
   const overlayWidth = connection?.nativeOverlayWidth ?? 0
 
   if (overlayWidth > 0) {
-    return { x: viewportWidth - overlayWidth, y: 0, width: overlayWidth, height: CONTROLS_BAND_HEIGHT }
+    const measuredHeight = connection?.nativeOverlayHeight
+    const height = Number.isFinite(measuredHeight) && measuredHeight! > 0
+      ? measuredHeight!
+      : CONTROLS_BAND_FALLBACK
+
+    return { x: viewportWidth - overlayWidth, y: 0, width: overlayWidth, height }
   }
 
   // macOS: traffic lights on the top-left. windowButtonPosition === null means
@@ -96,7 +103,7 @@ export function windowControlsRect(connection: ConnectionLike | null, viewportWi
 
   const x = pos?.x ?? MACOS_FALLBACK_BUTTON_X
 
-  return { x: 0, y: 0, width: x + MACOS_LIGHTS_WIDTH, height: CONTROLS_BAND_HEIGHT }
+  return { x: 0, y: 0, width: x + MACOS_LIGHTS_WIDTH, height: MACOS_LIGHTS_BAND_HEIGHT }
 }
 
 // ---------------------------------------------------------------------------
@@ -111,7 +118,12 @@ function rectKey(r: Rect | null) {
 }
 
 function readControlsRect(): Rect | null {
-  const next = windowControlsRect($connection.get(), typeof window === 'undefined' ? 0 : window.innerWidth)
+  const connection = $connection.get()
+  const nativeOverlayHeight = readNativeOverlayHeight()
+  const next = windowControlsRect(
+    connection ? { ...connection, nativeOverlayHeight } : null,
+    typeof window === 'undefined' ? 0 : window.innerWidth
+  )
   const key = rectKey(next)
 
   // Referentially stable snapshot for useSyncExternalStore.
@@ -125,12 +137,40 @@ function readControlsRect(): Rect | null {
 
 function subscribeControlsRect(cb: () => void) {
   const unsubConnection = $connection.subscribe(() => cb())
+  const overlay = getNativeWindowControlsOverlay()
   window.addEventListener('resize', cb)
+  overlay?.addEventListener('geometrychange', cb)
 
   return () => {
     unsubConnection()
     window.removeEventListener('resize', cb)
+    overlay?.removeEventListener('geometrychange', cb)
   }
+}
+
+interface NativeWindowControlsOverlay extends EventTarget {
+  getTitlebarAreaRect(): Pick<DOMRect, 'height'>
+  visible: boolean
+}
+
+function getNativeWindowControlsOverlay(): NativeWindowControlsOverlay | null {
+  if (typeof navigator === 'undefined') {
+    return null
+  }
+
+  return (navigator as Navigator & { windowControlsOverlay?: NativeWindowControlsOverlay }).windowControlsOverlay ?? null
+}
+
+function readNativeOverlayHeight(): number | null {
+  const overlay = getNativeWindowControlsOverlay()
+
+  if (!overlay?.visible) {
+    return null
+  }
+
+  const height = overlay.getTitlebarAreaRect().height
+
+  return Number.isFinite(height) && height > 0 ? height : null
 }
 
 /** Reactive native window-controls rect (connection + viewport aware). */

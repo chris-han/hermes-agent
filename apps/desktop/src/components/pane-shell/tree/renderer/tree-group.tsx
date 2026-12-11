@@ -576,6 +576,14 @@ export function TreeGroup({
             : undefined
       }
     >
+      {asimov && wcOverlap && headerVisible && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 z-0 bg-(--dt-muted)"
+          data-asimov-panel-header-bleed=""
+          style={{ height: wcOverlap.y + wcOverlap.height }}
+        />
+      )}
       {wcOverlap && (
         <div
           aria-hidden="true"
@@ -713,7 +721,7 @@ export function TreeGroup({
                       <Tip label={asimovSessionsHeader ? t.titlebar.hideSidebar : t.titlebar.hideRightSidebar}>
                         <button
                           aria-label={asimovSessionsHeader ? t.titlebar.hideSidebar : t.titlebar.hideRightSidebar}
-                          className="grid size-7 shrink-0 place-items-center self-center rounded text-(--ui-text-secondary) hover:bg-(--ui-control-hover-background) hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [-webkit-app-region:no-drag]"
+                          className="grid size-6 shrink-0 place-items-center self-center rounded text-(--ui-text-secondary) hover:bg-(--ui-control-hover-background) hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [-webkit-app-region:no-drag]"
                           data-icon-face="rail-close"
                           onClick={() => {
                             if (asimovSessionsHeader) {

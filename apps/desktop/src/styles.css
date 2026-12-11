@@ -4100,9 +4100,6 @@ html[data-hud-window] [data-slot='popover-content'] {
   --asimov-attention-e3-fg: #ffffff;
   --asimov-attention-e3-border: var(--asimov-control-border);
   --asimov-selection-indicator: var(--asimov-tab-indicator, var(--theme-primary));
-  --asimov-selection-indicator-backing: #1a1b1e;
-  --asimov-selection-indicator-backing-width: 1px;
-  --asimov-selection-indicator-paint: linear-gradient(to bottom, var(--asimov-selection-indicator) 0 calc(100% - var(--asimov-selection-indicator-backing-width)), var(--asimov-selection-indicator-backing) calc(100% - var(--asimov-selection-indicator-backing-width)) 100%);
   --asimov-selected-surface: var(--dt-muted);
   --asimov-selection-outline: var(--ui-text-primary);
   --asimov-link-fg: var(--ui-text-primary);
@@ -4138,9 +4135,6 @@ html[data-hud-window] [data-slot='popover-content'] {
   --ui-text-tertiary: #a3a9b0;
   --asimov-control-border-hover: #a3a9b0;
   --asimov-attention-e3-surface: var(--dt-muted);
-  --asimov-selection-indicator-backing: transparent;
-  --asimov-selection-indicator-backing-width: 0px;
-  --asimov-selection-indicator-paint: var(--asimov-selection-indicator);
   --asimov-disabled-fg: #8a9096;
 }
 
@@ -4646,6 +4640,34 @@ html[data-hud-window] [data-slot='popover-content'] {
   box-shadow: none;
 }
 
+/* Global header icon cells share one flat hover surface. Keyboard focus uses
+   the independent Asimov focus-visible outline. */
+:root[data-hermes-design='asimov'] [data-asimov-global-header]
+  :is([data-size^='icon'], [data-icon-face], .asimov-header-icon-utility) {
+  background-color: transparent;
+  border-radius: 0;
+  box-shadow: none;
+  transition: none;
+}
+
+:root[data-hermes-design='asimov'] [data-asimov-global-header]
+  :is([data-size^='icon'], [data-icon-face], .asimov-header-icon-utility)::after {
+  content: none;
+}
+
+:root[data-hermes-design='asimov'] [data-asimov-global-header]
+  :is([data-size^='icon'], [data-icon-face], .asimov-header-icon-utility):not(:disabled, [aria-disabled='true'], [data-disabled]):is(:active, [data-state='open']) {
+  background-color: var(--ui-control-active-background);
+}
+
+@media (hover: hover) {
+  :root[data-hermes-design='asimov'] [data-asimov-global-header]
+    :is([data-size^='icon'], [data-icon-face], .asimov-header-icon-utility):not(:disabled, [aria-disabled='true'], [data-disabled]):hover:not(:active, [data-state='open']) {
+    background-color: var(--ui-control-hover-background);
+    color: var(--ui-text-primary);
+  }
+}
+
 /* Footer semantic groups use a centered pipe only between nonempty groups. */
 :root[data-hermes-design='asimov'] [data-slot='statusbar'] [data-footer-group] {
   display: inline-flex;
@@ -4811,10 +4833,6 @@ html[data-hud-window] [data-slot='popover-content'] {
   box-shadow: none;
 }
 
-:root[data-hermes-design='asimov'] {
-  --asimov-line-tab-indicator-size: 3px;
-}
-
 /* Line indicators are anchored to the label, never the trigger's allocation. */
 .asimov-functional-tab-active > [data-slot='line-tab-label'],
 :root[data-hermes-design='asimov'] .asimov-native-tab > [data-slot='line-tab-label'],
@@ -4830,23 +4848,42 @@ html[data-hud-window] [data-slot='popover-content'] {
 :root[data-hermes-design='asimov'] [role='tablist']:has(> [data-slot='pane-tab']:not([hidden], [aria-hidden='true']) ~ [data-slot='pane-tab']:not([hidden], [aria-hidden='true'])) [data-slot='pane-tab'][data-active='true']:not([data-vertical]) [data-slot='pane-tab-label']::after {
   position: absolute;
   inset: auto 0 0;
-  height: var(--asimov-line-tab-indicator-size);
-  background: var(--asimov-selection-indicator-paint);
+  height: 2px;
+  background: var(--asimov-selection-indicator);
   pointer-events: none;
   content: '';
 }
 
-/* Global navigation has its own compact text-relative selection geometry.
-   Keep the trigger allocation and the other line-tab variants unchanged. */
+/* The project control's bottom edge sets the global indicator's position. */
 [data-asimov-global-header] [data-slot='line-tab-label'] {
   position: relative;
   align-self: center;
   line-height: 1;
+  transform: translateY(1px);
 }
 [data-asimov-global-header] .asimov-functional-tab-active > [data-slot='line-tab-label']::after {
-  inset: calc(100% + 2px) 0 auto;
-  height: var(--asimov-line-tab-indicator-size);
-  background: var(--asimov-selection-indicator-paint);
+  inset: auto 0 calc((1lh - var(--asimov-global-header-control-size, 28px)) / 2 + 1px);
+}
+[data-asimov-global-header] .asimov-functional-tab-active > [data-slot='line-tab-label'] {
+  color: var(--ui-text-primary);
+}
+[data-asimov-global-header] [data-titlebar-lane-divider] {
+  top: 50%;
+}
+[data-asimov-global-header] :is(button[data-slot='tooltip-trigger'], button[data-size^='icon']) {
+  height: min(28px, env(titlebar-area-height, 28px));
+  min-height: min(28px, env(titlebar-area-height, 28px));
+}
+[data-asimov-global-header] :is(button[data-slot='tooltip-trigger'], button[data-size^='icon']) {
+  width: min(28px, env(titlebar-area-height, 28px));
+}
+:root[data-hermes-design='asimov'] [data-slot='statusbar'] button {
+  height: 24px;
+  min-height: 24px;
+}
+[data-asimov-global-header] [data-organization-brand] img {
+  width: min(28px, env(titlebar-area-height, 28px));
+  height: min(28px, env(titlebar-area-height, 28px));
 }
 
 /* PaneTab owns the treatment for Sessions, work objects and collapsed rails.
@@ -4877,10 +4914,8 @@ html[data-hud-window] [data-slot='popover-content'] {
 }
 
 :root[data-hermes-design='asimov'] [data-asimov-rail-header='true'] {
-  --asimov-line-tab-indicator-size: 3px;
-  height: 32px;
+  height: 28px;
   padding-inline: 8px;
-  border-bottom: 1px solid var(--ui-stroke-secondary);
   background: var(--dt-muted);
 }
 

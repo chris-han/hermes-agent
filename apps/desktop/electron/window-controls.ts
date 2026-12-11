@@ -1,10 +1,10 @@
-export const ASIMOV_TITLEBAR_HEIGHT = 40
-export const ASIMOV_WINDOWS_CAPTION_SIZE = 32
+export const ASIMOV_TITLEBAR_HEIGHT = 36
+export const ASIMOV_WINDOWS_CAPTION_SIZE = 36
 
 // The Windows native overlay can be shorter in CSS units when text is enlarged.
 export function asimovTitlebarCssHeight(isWindows: boolean): string {
   return isWindows
-    ? `max(1.75rem, env(titlebar-area-height, ${ASIMOV_WINDOWS_CAPTION_SIZE}px))`
+    ? `env(titlebar-area-height, ${ASIMOV_TITLEBAR_HEIGHT}px)`
     : `max(${ASIMOV_TITLEBAR_HEIGHT}px, env(titlebar-area-height, 0px))`
 }
 

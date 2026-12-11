@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 
 import { describe, test } from 'vitest'
 
-import { customWindowControlsEnabled, performWindowControl, registerWindowControlIpc } from './window-controls'
+import { asimovTitlebarCssHeight, customWindowControlsEnabled, performWindowControl, registerWindowControlIpc } from './window-controls'
 
 class FakeWindow {
   closed = false
@@ -93,6 +93,11 @@ test('custom window controls read WSL env vars without touching the filesystem',
   assert.equal(customWindowControlsEnabled({ env: { WSL_INTEROP: '/run/WSL/1_interop' }, platform: 'linux' }), true)
   assert.equal(customWindowControlsEnabled({ env: {}, platform: 'linux' }), false)
   assert.equal(customWindowControlsEnabled({ env: { WSL_DISTRO_NAME: 'Ubuntu' }, platform: 'darwin' }), false)
+})
+
+test('Asimov shell tracks native overlay height with a 36px baseline fallback', () => {
+  assert.equal(asimovTitlebarCssHeight(true), 'env(titlebar-area-height, 36px)')
+  assert.equal(asimovTitlebarCssHeight(false), 'max(36px, env(titlebar-area-height, 0px))')
 })
 
 describe('registerWindowControlIpc', () => {

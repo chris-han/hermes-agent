@@ -365,7 +365,9 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
         data-semantier-compact-header={semantierUi ? "" : undefined}
         style={{
           gap: ASIMOV_DEFAULT_RAIL_GEOMETRY.cardGap,
-          height: asimovTitlebarCssHeight(isWindowsPlatform())
+          height: asimovTitlebarCssHeight(isWindowsPlatform()),
+          '--asimov-global-header-control-size': 'min(28px, env(titlebar-area-height, 28px))',
+          '--asimov-select-height': 'min(28px, env(titlebar-area-height, 28px))'
         } as CSSProperties}
       >
         {/* Keep the app controls at the default rail's card edge. The native
@@ -432,7 +434,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
               </DropdownMenuItem>
             </AsimovIconMenu>
             <LanguageSwitcher
-              className="size-6 justify-center border-transparent bg-transparent p-0"
+              className="asimov-header-icon-utility size-6 justify-center border-transparent bg-transparent p-0"
               collapsed
               icon={<Translate aria-hidden className="size-3.5" />}
             />

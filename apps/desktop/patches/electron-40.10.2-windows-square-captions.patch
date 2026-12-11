@@ -92,7 +92,7 @@ index 400d140..91cc066 100644
 +        RECT visible_bounds{};
 +        const UINT dpi = ::GetDpiForWindow(hwnd);
 +        const int caption_side =
-+            ::MulDiv(32, dpi, USER_DEFAULT_SCREEN_DPI);
++            ::MulDiv(36, dpi, USER_DEFAULT_SCREEN_DPI);
 +        if (caption_side > 0 && SUCCEEDED(::DwmGetWindowAttribute(
 +                                     hwnd, DWMWA_EXTENDED_FRAME_BOUNDS,
 +                                     &visible_bounds, sizeof(visible_bounds)))) {
@@ -141,14 +141,32 @@ index c966eb7..b33d869 100644
    const int display_order_index = GetButtonDisplayOrderIndex();
    return display_order_index == 0
               ? 0
-@@ -184,7 +187,9 @@ void WinCaptionButton::PaintSymbol(gfx::Canvas* canvas) {
+@@ -173,18 +176,24 @@ void WinCaptionButton::PaintSymbol(gfx::Canvas* canvas) {
+   gfx::ScopedCanvas scoped_canvas(canvas);
+   const float scale = canvas->UndoDeviceScaleFactor();
+ 
+-  const int symbol_size_pixels = base::ClampRound(10 * scale);
++  const bool square_caption = frame_view_->window()->square_caption_buttons();
++  // Keep the native glyph box square and smaller than its 36 DIP hit cell.
++  // The sidebar toggle remains the optical size reference; caption hit-area
++  // geometry must not stretch the maximize, restore or close glyphs.
++  const gfx::Size symbol_size_pixels(
++      base::ClampRound((square_caption ? 16 : 10) * scale),
++      base::ClampRound((square_caption ? 16 : 10) * scale));
+   gfx::RectF bounds_rect(GetContentsBounds());
+   bounds_rect.Scale(scale);
+   gfx::Rect symbol_rect(gfx::ToEnclosingRect(bounds_rect));
+-  symbol_rect.ClampToCenteredSize(
+-      gfx::Size(symbol_size_pixels, symbol_size_pixels));
++  symbol_rect.ClampToCenteredSize(symbol_size_pixels);
+ 
+   cc::PaintFlags flags;
    flags.setAntiAlias(false);
    flags.setColor(symbol_color);
    flags.setStyle(cc::PaintFlags::kStroke_Style);
 -  const int stroke_width = base::ClampRound(scale);
-+  const float stroke_width = frame_view_->window()->square_caption_buttons()
-+                                 ? scale
-+                                 : base::ClampRound(scale);
++  const float stroke_width = square_caption ? 1.5f * scale
++                                             : base::ClampRound(scale);
    flags.setStrokeWidth(stroke_width);
  
    switch (button_type_) {
@@ -268,7 +286,7 @@ index 697243c..3a96cc2 100644
 +  const int custom_height = window()->titlebar_overlay_height();
 +  const int native_face_width = WindowFrameUtil::kWindowsCaptionButtonWidth;
 +  if (window()->square_caption_buttons() && !frame()->IsFullscreen()) {
-+    constexpr int kCaptionSizeDip = 32;
++    constexpr int kCaptionSizeDip = 36;
 +    const HWND hwnd = HWNDForView(this);
 +    const UINT monitor_dpi = ::GetDpiForWindow(hwnd);
 +    const float views_scale =
@@ -361,8 +379,8 @@ index 697243c..3a96cc2 100644
 +        monitor_dpi && views_scale > 0
 +            ? monitor_dpi / (USER_DEFAULT_SCREEN_DPI * views_scale)
 +            : 1.0f;
-+    overlay_width = std::lround(3 * 32 * caption_scale);
-+    overlay_height = std::lround(32 * caption_scale);
++    overlay_width = std::lround(3 * 36 * caption_scale);
++    overlay_height = std::lround(36 * caption_scale);
 +  } else if (overlay_height == 0) {
 +    // Account for the 1 pixel margin at the top of the button container.
 +    overlay_height = caption_button_container_->bounds().bottom();
