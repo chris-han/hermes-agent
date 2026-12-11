@@ -777,9 +777,7 @@ export function TreeSplit({
             key={child.id}
             style={
               collapsed
-                ? sideTrack
-                  ? { visibility: 'hidden', flex: '0 1 0px', minWidth: 0 }
-                  : { display: 'none', flexBasis: 0 }
+                ? { display: 'none', flexBasis: 0 }
                 : minimized
                   ? { flex: `0 0 ${horizontal ? MINIMIZED_TRACK : 'auto'}` }
                   : {
