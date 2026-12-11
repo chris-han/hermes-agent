@@ -173,6 +173,29 @@ test('source Electron fixture boots canonical default and produces useful failur
         has: page.locator('[data-asimov-lane-indicator="right"]')
       })
 
+      if (process.platform === 'win32') {
+        const header = page.locator('[data-asimov-global-header]')
+        const applications = header.getByRole('button', { name: /^(Applications|应用|應用)$/ })
+        const pipe = header.locator(':scope > span.bg-border')
+        const [appBounds, pipeBounds, toggleBounds] = await Promise.all([
+          applications.boundingBox(), pipe.boundingBox(), right.boundingBox()
+        ])
+        const captionLeft = await page.evaluate(() => (
+          navigator as Navigator & { windowControlsOverlay?: { getTitlebarAreaRect(): DOMRect } }
+        ).windowControlsOverlay?.getTitlebarAreaRect().right)
+
+        if (!appBounds || !pipeBounds || !toggleBounds || captionLeft === undefined) {
+          throw new Error('Applications, right pipe, right toggle and native captions must be visible')
+        }
+
+        const gaps = [pipeBounds.x - appBounds.x - appBounds.width,
+          toggleBounds.x - pipeBounds.x - pipeBounds.width,
+          captionLeft - toggleBounds.x - toggleBounds.width]
+
+        await info.attach('right-utility-gaps', { body: JSON.stringify(gaps), contentType: 'application/json' })
+        expect(gaps.every(gap => Math.abs(gap - 4) <= 1)).toBe(true)
+      }
+
       try {
         for (const colorScheme of ['light', 'dark'] as const) {
           await page.emulateMedia({ colorScheme })
