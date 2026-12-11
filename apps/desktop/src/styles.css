@@ -4856,7 +4856,10 @@ html[data-hud-window] [data-slot='popover-content'] {
   color: var(--ui-text-primary);
 }
 [data-asimov-global-header] [data-titlebar-lane-divider] {
-  top: 50%;
+  top: calc(50% + var(--asimov-global-header-content-offset, 0px));
+}
+[data-asimov-global-header] > :not([data-titlebar-lane-divider]) {
+  transform: translateY(var(--asimov-global-header-content-offset, 0px));
 }
 [data-asimov-global-header] :is(button[data-slot='tooltip-trigger'], button[data-size^='icon']) {
   height: var(--asimov-global-header-control-size);
