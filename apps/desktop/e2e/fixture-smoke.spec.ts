@@ -204,7 +204,7 @@ test('source Electron fixture boots canonical default and produces useful failur
           expect(hover.background).not.toBe('rgba(0, 0, 0, 0)')
           await list.focus()
           await list.press('Enter')
-          await expect(list).toHaveAttribute('aria-expanded', 'true')
+          await expect(page.getByRole('menu')).toBeVisible()
           await page.keyboard.press('Escape')
           await expect(list).toBeFocused()
           await expect(list).toHaveAttribute('aria-expanded', 'false')
