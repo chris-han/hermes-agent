@@ -5070,6 +5070,10 @@ html[data-hud-window] [data-slot='popover-content'] {
   border-radius: var(--dt-radius-rail);
 }
 
+[data-asimov-layout='true'] > [data-tree-split] > [data-asimov-side-track]:last-child > [data-tree-group] {
+  margin-top: calc(var(--asimov-default-rail-card-gap) / -2);
+}
+
 /* Review presents its file list and selected diff as peer cards. */
 [data-asimov-layout='true'] [data-tree-group][data-asimov-rail-stack]:not([data-pane-host]) {
   border: 0;
