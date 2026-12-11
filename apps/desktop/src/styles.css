@@ -5061,6 +5061,7 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 [data-asimov-layout='true'] {
   padding: calc(var(--asimov-default-rail-card-gap) / 2);
+  padding-top: 0;
   --pane-inner-radius: calc(var(--dt-radius-rail) - 1px);
 }
 
@@ -5070,8 +5071,8 @@ html[data-hud-window] [data-slot='popover-content'] {
   border-radius: var(--dt-radius-rail);
 }
 
-[data-asimov-layout='true'] > [data-tree-split] > [data-asimov-side-track]:last-child > [data-tree-group] {
-  margin-top: calc(var(--asimov-default-rail-card-gap) / -2);
+[data-asimov-layout='true'] > [data-tree-split] > * > [data-tree-group] {
+  margin-top: 0;
 }
 
 /* Review presents its file list and selected diff as peer cards. */
