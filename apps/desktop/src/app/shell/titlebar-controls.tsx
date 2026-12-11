@@ -367,7 +367,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           gap: ASIMOV_DEFAULT_RAIL_GEOMETRY.cardGap,
           height: 'var(--asimov-global-header-height)',
           '--asimov-global-header-height': asimovTitlebarCssHeight(isWindowsPlatform()),
-          '--asimov-global-header-control-size': 'min(28px, calc(var(--asimov-global-header-height) * 7 / 9))',
+          '--asimov-global-header-control-size': 'min(28px, calc(var(--asimov-global-header-height) * 2 / 3))',
           '--asimov-select-height': 'var(--asimov-global-header-control-size)'
         } as CSSProperties}
       >
