@@ -167,6 +167,52 @@ test('source Electron fixture boots canonical default and produces useful failur
       await info.attach('native-footer', { body: await footer.screenshot(), contentType: 'image/png' })
       expect(Math.abs(glyphs.avatar - glyphs.theme)).toBeLessThanOrEqual(0.5)
     })
+    await fixture.stage('desktop.header-utilities', async () => {
+      const list = page.getByRole('button', { name: 'Contextual tools' })
+      const right = page.locator('[data-asimov-global-header] button').filter({
+        has: page.locator('[data-asimov-lane-indicator="right"]')
+      })
+
+      try {
+        for (const colorScheme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme })
+          const clearances = await list.evaluate(button => {
+            const glyph = button.querySelector('svg path') as SVGGraphicsElement
+            const panel = button.closest('[data-tree-group]')!
+            const panelBounds = panel.getBoundingClientRect()
+            const panelStyle = getComputedStyle(panel)
+            const bounds = glyph.getBBox()
+            const painted = new DOMPoint(bounds.x, bounds.y).matrixTransform(glyph.getScreenCTM()!)
+
+            return {
+              left: painted.x - panelBounds.left - parseFloat(panelStyle.borderLeftWidth),
+              top: painted.y - panelBounds.top - parseFloat(panelStyle.borderTopWidth),
+              viewBox: glyph.ownerSVGElement?.getAttribute('viewBox')
+            }
+          })
+
+          expect(clearances.viewBox).toBe('0 0 256 256')
+          expect(Math.abs(clearances.left - clearances.top)).toBeLessThanOrEqual(1)
+          await right.hover()
+          const hover = await right.evaluate(button => {
+            const style = getComputedStyle(button)
+
+            return { radius: style.borderRadius, background: style.backgroundColor }
+          })
+
+          expect(hover.radius).toBe('4px')
+          expect(hover.background).not.toBe('rgba(0, 0, 0, 0)')
+          await list.focus()
+          await list.press('Enter')
+          await expect(list).toHaveAttribute('aria-expanded', 'true')
+          await page.keyboard.press('Escape')
+          await expect(list).toBeFocused()
+          await expect(list).toHaveAttribute('aria-expanded', 'false')
+        }
+      } finally {
+        await page.emulateMedia({ colorScheme: null })
+      }
+    })
     await fixture.stage('desktop.lane-keyboard', async () => {
       const header = page.locator('[data-asimov-global-header]')
       const left = header.getByRole('button').filter({ has: page.locator('[data-asimov-lane-indicator="left"]') })
