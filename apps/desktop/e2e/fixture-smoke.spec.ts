@@ -270,17 +270,18 @@ test('source Electron fixture boots canonical default and produces useful failur
               }))
             }
           }
-          const toggle = async (onFirstFrame?: () => void) => {
+          const toggle = async (onRetarget?: () => void) => {
             const frames: { side: number; center: number }[] = []
             const trigger = button as HTMLButtonElement
 
             trigger.click()
+            await Promise.resolve()
+            onRetarget?.()
             const start = performance.now()
 
             do {
               await new Promise(requestAnimationFrame)
               frames.push({ side: track.getBoundingClientRect().width, center: center.getBoundingClientRect().width })
-              if (frames.length === 1) { onFirstFrame?.() }
             } while (performance.now() - start < 260)
 
             await settled()
