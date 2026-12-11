@@ -2751,8 +2751,10 @@ if($BuildMode -eq 'Prod' -and !$ExpressLocalUpdate){
   $null=Assert-LocalWindowsPath $AcceptanceNodeModules
   if(!(Test-Path -LiteralPath (Join-Path $AcceptanceNodeModules '@playwright\test'))){throw 'Existing Windows Playwright dependencies unavailable; no npm installation attempted.'}
   }
-  & $BuildPython -B -c 'import curl_cffi'
-  if($LASTEXITCODE -ne 0){throw 'Prod public checks need an existing Windows Python with curl_cffi; select it with -BuildPython. No dependencies installed.'}
+  if(!$LocalOnly){
+    & $BuildPython -B -c 'import curl_cffi'
+    if($LASTEXITCODE -ne 0){throw 'Prod public checks need an existing Windows Python with curl_cffi; select it with -BuildPython. No dependencies installed.'}
+  }
 }
 if($BuildMode -eq 'Prod'){
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -2855,7 +2857,13 @@ if($saved) {
   # Explicitly selected older runs may predate checkpoints. Adopt only their
   # verified signed artifact; never infer local acceptance or publication.
   $previous=Get-Content -LiteralPath (Get-DeploymentPath $Output 'result.json') -Raw | ConvertFrom-Json
-  if(!(Preserve-ToolingPreparationFailure $previous)){
+  if($previous.result -ceq 'UNSIGNED_LOCAL_BUILD'){
+    $unsignedPath=if($previous.unsignedMsix){[IO.Path]::GetFullPath([string]$previous.unsignedMsix)}else{''}
+    if($previous.commit -cne $SourceCommit -or $previous.version -cne ([Version]$Version).ToString(3) -or
+      $previous.sha256 -cne $ExpectedInputSha256 -or $unsignedPath -ine [IO.Path]::GetFullPath($Msix)){
+      throw 'Unsigned build receipt does not match the fixed signed input.'
+    }
+  } elseif(!(Preserve-ToolingPreparationFailure $previous)){
     if($previous.unsignedSha256 -cne $ExpectedInputSha256 -or $previous.plan.sourceCommit -cne $SourceCommit){throw 'Older run source mismatch.'}
     if($previous.sha256 -and (Test-Path -LiteralPath (Get-DeploymentPath $Output 'SemantierAgent.msix')) -and
       (Hash (Get-DeploymentPath $Output 'SemantierAgent.msix')) -ceq $previous.sha256) {
