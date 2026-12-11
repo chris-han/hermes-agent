@@ -337,14 +337,14 @@ test('source Electron fixture boots canonical default and produces useful failur
         // Native frame delivery can resume late in a shortened CSS reversal.
         // The browser-created transition must still start at the sampled width.
         const reversal = motion.afterReversal?.transitions.find(transition =>
-          transition.keyframes?.some(keyframe => 'flexBasis' in keyframe)
+          transition.keyframes?.some(keyframe => 'minWidth' in keyframe)
         )
 
         expect(reversal).toBeDefined()
         expect(Number(reversal?.duration)).toBeGreaterThan(0)
-        expect(Math.abs(parseFloat(String(reversal?.keyframes?.[0]?.flexBasis)) - motion.reversedAt))
+        expect(Math.abs(parseFloat(String(reversal?.keyframes?.[0]?.minWidth)) - motion.reversedAt))
           .toBeLessThanOrEqual(1)
-        expect(parseFloat(String(reversal?.keyframes?.at(-1)?.flexBasis))).toBeCloseTo(opened.side, 1)
+        expect(parseFloat(String(reversal?.keyframes?.at(-1)?.minWidth))).toBeCloseTo(opened.side, 1)
         expect(motion.reversed.at(-1)!.side).toBeCloseTo(opened.side, 1)
       }
     })
