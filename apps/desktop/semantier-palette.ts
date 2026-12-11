@@ -23,7 +23,7 @@ export const SYSTEM_MONO = '"JetBrains Mono", ' + SYSTEM_MONO_FALLBACK
 export const SEMANTIER_FONT_MONO = '"JetBrains Mono", "Noto Sans SC", ' + SYSTEM_MONO_FALLBACK
 
 export const ACTION_YELLOW = '#e8c92d'
-export const ACTION_INK = '#1a2028'
+export const ACTION_INK = '#1a1b1e'
 
 export const SEMANTIER_FONT_SANS = '"Source Sans 3", "Noto Sans SC", "Microsoft YaHei", "PingFang SC", ' + SYSTEM_SANS
 
@@ -46,11 +46,11 @@ export const SEMANTIER_LIGHT_COLORS = {
   accentForeground: '#1a1b1e',
   border: '#c2c7ce',
   input: '#72787e',
-  ring: '#665300',
-  midground: '#665300',
+  ring: '#1a1b1e',
+  midground: '#1a1b1e',
   midgroundForeground: '#ffffff',
-  composerRing: '#665300',
-  destructive: '#c43418',
+  composerRing: '#1a1b1e',
+  destructive: '#1a1b1e',
   destructiveForeground: '#ffffff',
   sidebarBackground: '#f8f9fa',
   sidebarBorder: '#c2c7ce',
@@ -77,11 +77,11 @@ export const SEMANTIER_DARK_COLORS = {
   accentForeground: '#ffffff',
   border: '#43474e',
   input: '#72787e',
-  ring: ACTION_YELLOW,
-  midground: ACTION_YELLOW,
+  ring: '#ffffff',
+  midground: '#ffffff',
   midgroundForeground: ACTION_INK,
-  composerRing: ACTION_YELLOW,
-  destructive: '#e05a3f',
+  composerRing: '#ffffff',
+  destructive: '#ffffff',
   destructiveForeground: '#1a1b1e',
   sidebarBackground: '#191c1d',
   sidebarBorder: '#43474e',
