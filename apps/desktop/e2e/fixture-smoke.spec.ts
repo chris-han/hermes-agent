@@ -225,27 +225,51 @@ test('source Electron fixture boots canonical default and produces useful failur
         await target.press('Enter')
         await expect(target).toHaveAttribute('aria-pressed', 'false')
         await expect(other).toHaveAttribute('aria-pressed', 'true')
-        const openingWidths = await target.evaluate(async button => {
+        const motion = await target.evaluate(async button => {
           const lane = button.querySelector('[data-asimov-lane-indicator]')?.getAttribute('data-asimov-lane-indicator')
           const group = document.querySelector(lane === 'left' ? '[data-tree-group="grp-sessions"]' : '[data-tree-group="grp-files"]')
           const track = group?.closest('[data-asimov-side-track]')
-          if (!track) { throw new Error('Side track is missing') }
+          const center = document.querySelector('[data-tree-group="grp-main"]')
 
-          await Promise.all(track.getAnimations().map(animation => animation.finished))
-          const widths: number[] = []
-          ;(button as HTMLButtonElement).click()
-          const start = performance.now()
+          if (!track || !center) { throw new Error('Side and center tracks are required') }
 
-          do {
-            await new Promise(requestAnimationFrame)
-            widths.push(track.getBoundingClientRect().width)
-          } while (performance.now() - start < 260)
+          const settled = () => Promise.all(track.getAnimations().map(animation => animation.finished))
+          const toggle = async () => {
+            const frames: { side: number; center: number }[] = []
+            const trigger = button as HTMLButtonElement
 
-          return widths
+            trigger.click()
+            const start = performance.now()
+
+            do {
+              await new Promise(requestAnimationFrame)
+              frames.push({ side: track.getBoundingClientRect().width, center: center.getBoundingClientRect().width })
+            } while (performance.now() - start < 260)
+
+            await settled()
+
+            return frames
+          }
+
+          await settled()
+          const open = await toggle()
+          const close = await toggle()
+          const reopen = await toggle()
+
+          return { open, close, reopen }
         })
+
         await expect(target).toHaveAttribute('aria-pressed', 'true')
-        const settledWidth = openingWidths.at(-1)!
-        expect(openingWidths.some(width => width > 0 && width < settledWidth - 1)).toBe(true)
+        const opened = motion.open.at(-1)!
+        const closed = motion.close.at(-1)!
+
+        for (const frames of Object.values(motion)) {
+          expect(frames.some(frame => frame.side > 1 && frame.side < opened.side - 1 &&
+            frame.center > opened.center + 1 && frame.center < closed.center - 1)).toBe(true)
+        }
+
+        expect(closed.side).toBe(0)
+        expect(motion.reopen.at(-1)!.side).toBeCloseTo(opened.side, 1)
       }
     })
 
