@@ -331,7 +331,7 @@ body:has([data-compact-sessions-header], [data-narrow-sessions-header]) [data-ti
     --ui-diff-remove-background: color-mix(in srgb, var(--ui-red) 12%, transparent);
     --ui-diff-remove-foreground: color-mix(in srgb, var(--ui-red) 70%, #000);
 
-    /* Overlay ladder. DESIGN.md: app-wide surfaces must not compete through
+    /* Overlay ladder. Runtime docs/operational/design.md: app-wide surfaces must not compete through
        ad-hoc z-index literals — pick the rung that describes the surface.
        Values are deliberately sparse so a one-off can slot between two rungs
        without a renumber. Local stacking inside a component (a sticky header
@@ -4854,9 +4854,6 @@ html[data-hud-window] [data-slot='popover-content'] {
 }
 [data-asimov-global-header] .asimov-functional-tab-active > [data-slot='line-tab-label'] {
   color: var(--ui-text-primary);
-}
-[data-asimov-global-header] [data-titlebar-lane-divider] {
-  top: 50%;
 }
 [data-asimov-global-header] :is(button[data-slot='tooltip-trigger'], button[data-size^='icon']) {
   height: var(--asimov-global-header-control-size);

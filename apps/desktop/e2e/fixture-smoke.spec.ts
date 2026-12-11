@@ -25,7 +25,7 @@ async function readShellGeometry(page: Page) {
   return page.evaluate(() => {
     const rect = (element: Element) => element.getBoundingClientRect().toJSON()
     const header = document.querySelector('[data-asimov-global-header]')!
-    const divider = header.querySelector('[data-titlebar-lane-divider]')!
+    const toggle = header.querySelector<HTMLElement>('[data-titlebar-left-slot] button')!
     const status = document.querySelector('[data-slot="statusbar"]')!
 
     const groups = [...document.querySelectorAll('[data-tree-group]:not([data-pane-host])')]
@@ -34,7 +34,7 @@ async function readShellGeometry(page: Page) {
       .filter(group => group.width > 40 && group.height > 40)
       .sort((left, right) => left.x - right.x)
 
-    return { header: rect(header), divider: rect(divider), status: rect(status), groups }
+    return { header: rect(header), toggle: rect(toggle), status: rect(status), groups }
   })
 }
 
@@ -79,9 +79,7 @@ function expectShellGeometry(geometry: Awaited<ReturnType<typeof readShellGeomet
   expect(Math.abs(center.top - geometry.header.bottom)).toBeLessThanOrEqual(1)
   expect(Math.abs(left.top - center.top)).toBeLessThanOrEqual(2)
   expect(Math.abs(right.top - center.top)).toBeLessThanOrEqual(2)
-  expect(geometry.divider.width).toBeCloseTo(1, 1)
-  expect(geometry.divider.height).toBeCloseTo(12, 1)
-  expect(Math.abs(geometry.divider.x + geometry.divider.width / 2 - (left.right + center.left) / 2)).toBeLessThanOrEqual(2)
+  expect(Math.abs(geometry.toggle.right - (left.right + center.left) / 2)).toBeLessThanOrEqual(2)
   expect(geometry.status.height).toBeCloseTo(28, 1)
 }
 

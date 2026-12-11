@@ -43,19 +43,21 @@ export async function prepareDesktopStartupProfile(deps: {
   explicitProfile: string | null
   isLocalConnection: (id: string) => boolean
   isRemote: (profile: string | null) => boolean
-  resolve: (profile: string | null, explicit: boolean) => Promise<{ profile: string; recovered: boolean }>
+  resolve: (profile: string | null, explicit: boolean) => Promise<{ profile: string; recovered: boolean } | null>
   remember: (profile: string) => void
   setDefault: (route: DesktopProfileRoute) => void
   log: (message: string) => void
-}): Promise<void> {
+}): Promise<'deferred' | 'prepared' | 'remote'> {
   const route = deps.preference.defaultRoute
   const selected = deps.explicitProfile || route?.profile || deps.preference.profile
 
-  if (route?.connectionId && !deps.isLocalConnection(route.connectionId)) { return }
+  if (route?.connectionId && !deps.isLocalConnection(route.connectionId)) { return 'remote' }
 
-  if (deps.isRemote(selected)) { return }
+  if (deps.isRemote(selected)) { return 'remote' }
 
   const resolved = await deps.resolve(selected, Boolean(deps.explicitProfile))
+
+  if (!resolved) { return 'deferred' }
 
   deps.remember(resolved.profile)
 
@@ -66,4 +68,6 @@ export async function prepareDesktopStartupProfile(deps: {
   if (resolved.recovered) {
     deps.log(`[startup-profile] resolved ordinary local startup to ${resolved.profile}`)
   }
+
+  return 'prepared'
 }

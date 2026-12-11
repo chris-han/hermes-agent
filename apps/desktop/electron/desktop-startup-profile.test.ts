@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import os from 'node:os'
 import path from 'node:path'
 
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 
 import { createDesktopProfilePreferences } from './desktop-profile'
 import { prepareDesktopStartupProfile, resolveDesktopStartupProfile } from './desktop-startup-profile'
@@ -42,6 +42,25 @@ test('startup commits resolved local scope before returning, but preserves saved
     }
   })
   assert.deepEqual(events, [])
+})
+
+test('unavailable runtime defers profile ownership without changing preferences', async () => {
+  const remember = vi.fn()
+  const setDefault = vi.fn()
+  const result = await prepareDesktopStartupProfile({
+    preference: { profile: null, defaultRoute: null },
+    explicitProfile: null,
+    isLocalConnection: () => true,
+    isRemote: () => false,
+    resolve: async () => null,
+    remember,
+    setDefault,
+    log: () => {}
+  })
+
+  assert.equal(result, 'deferred')
+  assert.equal(remember.mock.calls.length, 0)
+  assert.equal(setDefault.mock.calls.length, 0)
 })
 
 test('startup refuses unreadable preferences instead of overwriting them with a fallback', () => {

@@ -8,7 +8,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-// Native adapter of desktop DESIGN.md and src/themes/presets.ts (semantier).
+// Native adapter of Runtime docs/operational/design.md and src/themes/presets.ts (semantier).
 // No WebView, online fonts, or additional runtime dependency.
 static class InstallerText {
     static string language = Resolve(CultureInfo.CurrentUICulture.Name);

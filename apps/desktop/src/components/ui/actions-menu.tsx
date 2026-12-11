@@ -120,7 +120,7 @@ function ActionItems({ items, kit }: { items: ActionsMenuProps['items']; kit: Me
 /**
  * A kebab dropdown menu. Pair it with `ActionsContextMenu` using the same
  * `items` render function so the two menus stay identical. No tip on the
- * trigger — `aria-label` on the button is enough (see DESIGN.md).
+ * trigger — `aria-label` on the button is enough (see Runtime docs/operational/design.md).
  */
 export function ActionsMenu({
   align = 'end',

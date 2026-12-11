@@ -61,8 +61,8 @@ interface CreatedWebhook {
 }
 
 // One affordance for "value + CopyButton": flat, token-backed (no border, no
-// raw literals). DESIGN.md Principle 1 (flat, not boxed) + 4 (tokens, not
-// literals). Reused by the detail URL row and the create-result URL/secret so
+// raw literals), following Runtime docs/operational/design.md. Reused by
+// the detail URL row and the create-result URL/secret so
 // there is a single copyable-value chrome in this file.
 function CopyValueRow({ copyLabel, mono = true, value }: { copyLabel: string; mono?: boolean; value: string }) {
   return (

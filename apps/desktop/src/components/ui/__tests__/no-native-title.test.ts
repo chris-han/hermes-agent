@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 // Static-analysis guard: no <button> or <Button> element in the desktop renderer
 // may use the native HTML `title=` attribute. Native tooltips are unstyled,
 // delayed (~500ms OS default), and visually inconsistent with the themed `Tip`.
-// When a tip is warranted (see DESIGN.md — not every icon, never menu triggers),
+// When a tip is warranted (see Runtime docs/operational/design.md — not every icon, never menu triggers),
 // use `<Tip label={...}>` instead of `title=`; otherwise keep an `aria-label`.
 //
 // This is a source-text scan, not a behavior test — it's the same category as

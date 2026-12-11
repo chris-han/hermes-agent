@@ -372,8 +372,8 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
         } as CSSProperties}
       >
         {/* Keep the app controls at the default rail's card edge. The native
-            caption inset can change by route; the lane divider remains fixed
-            to the body track seam. */}
+            caption inset can change by route; the toggle ends at the
+            body track seam. */}
         <div
           className="flex h-full shrink-0 items-center justify-between"
           data-titlebar-left-slot=""
@@ -391,15 +391,6 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           <Slot area="titleBar.left" />
         </div>
         <span aria-hidden="true" className="h-3 w-px shrink-0" />
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute top-1/2 h-3 w-px -translate-y-1/2 bg-border"
-          data-titlebar-lane-divider=""
-          hidden={!leftEdge.open || narrowViewport}
-          style={{
-            left: 'calc(var(--workspace-left-seam, -100px) - 0.5px)'
-          }}
-        />
         {/* The flex allocation is drag chrome; only actual controls opt out. */}
         <div className="flex h-full min-w-0 flex-1 items-center gap-2">
           <div className={cn("w-[min(260px,19vw)] min-w-16 shrink", semantierUi && "max-[850px]:w-10 max-[850px]:min-w-0")}>
@@ -411,7 +402,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           </div>
         </div>
         <span aria-hidden="true" className="h-3 w-px shrink-0 bg-border" />
-        <div className="flex shrink-0 items-center">
+        <div className={cn('flex shrink-0 items-center', semantierUi && 'mr-1')}>
           <Slot area="titleBar.right" />
           {tools.filter(visibleTool).map(tool => (
             <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />

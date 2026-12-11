@@ -24,7 +24,7 @@ download/verification/permission/installation/completion/error states and
 recoverable technical details. The existing producer remains the installation
 owner; the form never downloads, trusts or installs on construction or preview.
 
-Adapt the existing desktop DESIGN.md and semantierTheme: embedded existing
+Adapt the existing Runtime docs/operational/design.md and semantierTheme: embedded existing
 assets/icon.png and icon.ico, flat neutral surface, yellow primary action, native
 Segoe UI with Chinese font fallback, DPI scaling, keyboard primary action and
 native progress. No web assets, online fonts or extra runtime dependency.

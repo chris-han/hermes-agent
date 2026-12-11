@@ -9,7 +9,7 @@
  * What it does own is behaviour, and a coachmark's is the opposite of a menu's
  * at every point: it never takes focus, clicking the app does not dismiss it,
  * and it does not own Esc. The composer already answers Esc, and a dismissable
- * layer in front of it would make one cancel gesture do two things (DESIGN.md).
+ * layer in front of it would make one cancel gesture do two things (Runtime docs/operational/design.md).
  * A tip blocks nothing and closes itself, so it never needs to compete.
  */
 

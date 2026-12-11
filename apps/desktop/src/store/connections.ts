@@ -316,7 +316,10 @@ export async function initializeConnectionsRegistry(): Promise<DesktopConnection
     return registry
   }
 
-  if (!preferredId) {
+  // Without a descriptor, the built-in local entry does not prove that
+  // Desktop is installed or that its first-run setup has been accepted.
+  // The primary startup path owns that choice and publishes the local ID.
+  if (!preferredId || (!live && preferred?.kind === 'local')) {
     return registry
   }
 

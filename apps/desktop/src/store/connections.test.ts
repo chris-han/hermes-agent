@@ -189,6 +189,18 @@ describe('connection registry cache', () => {
     }
   })
 
+  it('keeps the registered local source on an unconfigured installed startup', async () => {
+    const local = registry.connections.find(connection => connection.id === 'local')!
+    list.mockResolvedValueOnce({ ...registry, connections: [local], primary: 'local', launchMode: 'primary', lastUsed: 'local' })
+    $connection.set({ connectionId: 'local', mode: 'local', registryScoped: true })
+
+    await initializeConnectionsRegistry()
+
+    expect($activeConnectionId.get()).toBe('local')
+    expect(ensureGatewayAgent).not.toHaveBeenCalled()
+    expect(beforeConnectionSwitch).not.toHaveBeenCalled()
+  })
+
   it('restores the last-used source once when that launch mode is enabled', async () => {
     list.mockResolvedValueOnce({ ...registry, lastUsed: 'homelab', launchMode: 'last-used' })
     $connection.set({ connectionId: 'local', mode: 'local' })
@@ -940,6 +952,21 @@ describe('selectConnection', () => {
     expect(ensureGatewayAgent).not.toHaveBeenCalled()
     expect(setLastUsed).toHaveBeenCalledWith('homelab')
     expect($showAllProfiles.get()).toBe(true)
+  })
+
+  it('leaves first-run local setup to the primary startup after the descriptor deadline', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const restoring = initializeConnectionsRegistry()
+      await vi.advanceTimersByTimeAsync(BACKEND_BOOT_WAIT_TIMEOUT_MS + 15_000)
+      await restoring
+
+      expect(openGatewayAgent).not.toHaveBeenCalled()
+      expect(ensureGatewayAgent).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('boot restore proceeds after the descriptor wait deadline (bounded wait)', { timeout: 30_000 }, async () => {

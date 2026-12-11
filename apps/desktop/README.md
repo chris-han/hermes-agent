@@ -157,8 +157,8 @@ Before changing the app, read:
 
 - [`AGENTS.md`](./AGENTS.md): architecture, state ownership, resolver/fallback,
   transport, performance, and testing rules.
-- [`DESIGN.md`](./DESIGN.md): visual system, information architecture, motion,
-  direct manipulation, and keyboard behavior.
+- [Canonical Semantier design law](../../../docs/operational/design.md): visual system,
+  information architecture, motion and interaction. The local DESIGN.md is only a pointer.
 
 ### Connections, projects, and switching
 

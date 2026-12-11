@@ -12378,9 +12378,10 @@ async function startHermes(requestedProfile?: string) {
   // hermes:profile:remember landing mid-startup becomes the NEXT boot's
   // preference instead of splitting routing identity from the launch
   // argument. An explicit profile-scoped caller names both.
-  const { argvProfile: activeProfile, routingProfile: primaryProfile } = requestedProfile
+  const startupPreferenceProfile = readActiveDesktopProfile()
+  let { argvProfile: activeProfile, routingProfile: primaryProfile } = requestedProfile
     ? { argvProfile: requestedProfile, routingProfile: requestedProfile }
-    : resolveLaunchProfile(readActiveDesktopProfile)
+    : resolveLaunchProfile(() => startupPreferenceProfile)
 
   // Pin the routing table to the profile this primary actually boots as; a
   // later hermes:profile:remember must not retarget requests mid-life.
@@ -12508,12 +12509,41 @@ async function startHermes(requestedProfile?: string) {
       throw new Error('Unexpected attached backend outcome without a host attach step.')
     }
 
+    let localBackend = setup.backend
+
+    // A missing runtime must reach the first-run choice without installing.
+    // After explicit local setup, resolve profile ownership before spawning.
+    if (startupProfileDeferred) {
+      const originalProfile = readActiveDesktopProfile()
+      if (originalProfile !== startupPreferenceProfile) {
+        throw new Error('Startup profile changed while waiting for setup. Retry the selected profile.')
+      }
+
+      const prepared = await prepareStartupProfile(localBackend, () =>
+        backendConnectionState.assertCurrentAttempt(connectionAttempt), requestedProfile
+      )
+      backendConnectionState.assertCurrentAttempt(connectionAttempt)
+      if (prepared !== 'prepared') {
+        throw new Error('Local startup profile could not be resolved after setup.')
+      }
+      startupProfileDeferred = false
+      ;({ argvProfile: activeProfile, routingProfile: primaryProfile } = resolveLaunchProfile(readActiveDesktopProfile))
+      primaryProfilePin.pin(primaryProfile)
+      setActiveGatewayProfile(primaryProfile)
+      const args = ['gateway', 'ensure', '--json']
+      if (activeProfile) { args.unshift('--profile', activeProfile) }
+      if (JSON.stringify(localBackend.args.slice(-backendArgs.length)) !== JSON.stringify(backendArgs)) {
+        throw new Error('Local runtime did not retain its startup arguments.')
+      }
+      localBackend = { ...localBackend, args: [...localBackend.args.slice(0, -backendArgs.length), ...args] }
+    }
+
     // Local WSL backend — paths are bridgeable.
     setWslBridgeProfileState(primaryProfile, true)
 
     const connection = await ensureLocalGateway(
       () =>
-        runDesktopGatewayEnsure(setup.backend, primaryProfile),
+        runDesktopGatewayEnsure(localBackend, primaryProfile),
       undefined,
       restartStaleLocalGateway
     )
@@ -18716,6 +18746,46 @@ app.on('open-url', (event, url) => {
   handleDeepLink(url)
 })
 
+let startupProfileDeferred = false
+
+async function prepareStartupProfile(backend?: ResolvedHermesBackend, assertOwned: () => void = () => undefined, explicitProfile?: string | null) {
+  let expectedProfile = readActiveDesktopProfile()
+  const preference = desktopProfilePreferences.readStartup()
+  const expectedDefault = JSON.stringify(preference.defaultRoute)
+  const assertPreferenceUnchanged = () => {
+    assertOwned()
+    if (readActiveDesktopProfile() !== expectedProfile ||
+      JSON.stringify(desktopProfilePreferences.readStartup().defaultRoute) !== expectedDefault) {
+      throw new Error('Startup profile changed while local runtime was being prepared. Retry the selected profile.')
+    }
+  }
+
+  return prepareDesktopStartupProfile({
+    preference,
+    explicitProfile: explicitProfile ?? parseLaunchProfile(process.argv),
+    isLocalConnection: id =>
+      readDesktopConnectionsRegistry().connections.some(entry => entry.id === id && entry.kind === 'local'),
+    isRemote: profile => primaryBackendIsRemote() || Boolean(profile && profileHasRemoteOverride(profile)),
+    resolve: async (profile, explicit) => {
+      const selected = backend ?? await resolveHermesBackend([])
+      assertPreferenceUnchanged()
+      if (selected.bootstrap) { return null }
+
+      return resolveDesktopStartupProfile(selected, HERMES_HOME, profile, explicit)
+    },
+    remember: profile => {
+      assertPreferenceUnchanged()
+      writeActiveDesktopProfile(profile)
+      expectedProfile = profile
+    },
+    setDefault: route => {
+      assertPreferenceUnchanged()
+      desktopProfilePreferences.setDefault(route)
+    },
+    log: rememberLog
+  })
+}
+
 app.whenReady().then(async () => {
   void personalFileSync.restore().catch(() => { /* Settings exposes reconnection; never reset pair state. */ })
   journeyObservations = new JourneyObservations(app.getPath('userData'), process.env.SEMANTIER_CLOUD_PUBLIC_ORIGIN ?? '', () => semantierObservations.status().journeyEnabled, (input, init) => electronNet.fetch(input, init), app.getVersion())
@@ -18796,27 +18866,7 @@ app.whenReady().then(async () => {
   // Resolve and commit the owner scope before a window or device action can
   // capture it. A refused owner is a stable runtime recovery, never a plan fact.
   try {
-    await prepareDesktopStartupProfile({
-      preference: desktopProfilePreferences.readStartup(),
-      explicitProfile: parseLaunchProfile(process.argv),
-      isLocalConnection: id =>
-        readDesktopConnectionsRegistry().connections.some(entry => entry.id === id && entry.kind === 'local'),
-      isRemote: profile => primaryBackendIsRemote() || Boolean(profile && profileHasRemoteOverride(profile)),
-      resolve: async (profile, explicit) =>
-        resolveDesktopStartupProfile(
-          await ensureRuntime(await resolveHermesBackend([]), () => undefined),
-          HERMES_HOME,
-          profile,
-          explicit
-        ),
-      remember: profile => {
-        writeActiveDesktopProfile(profile)
-      },
-      setDefault: route => {
-        desktopProfilePreferences.setDefault(route)
-      },
-      log: rememberLog
-    })
+    startupProfileDeferred = await prepareStartupProfile() === 'deferred'
   } catch (error) {
     backendStartFailure = error instanceof Error ? error : new Error(String(error))
     updateBootProgress({

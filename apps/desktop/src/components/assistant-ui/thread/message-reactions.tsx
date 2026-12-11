@@ -37,7 +37,7 @@ const FullEmojiPicker: FC<{ onSelect: (emoji: string) => void }> = ({ onSelect }
     emojibaseUrl={EMOJIBASE_URL}
     onEmojiSelect={emoji => onSelect(emoji.emoji)}
   >
-    {/* Borderless, underline-on-focus — the app's SearchField idiom (DESIGN.md),
+    {/* Borderless, underline-on-focus — the app's SearchField idiom (Runtime docs/operational/design.md),
         not a boxed search bar. Search matches labels AND emojibase tags
         ("lol" → 😂), which frimousse handles natively. */}
     <EmojiPicker.Search
@@ -86,8 +86,8 @@ const FullEmojiPicker: FC<{ onSelect: (emoji: string) => void }> = ({ onSelect }
  * The reaction picker — six quick emoji, then "+" for the full set.
  *
  * Rides the shared Popover, so it inherits the app's menu/popover surface
- * treatment rather than inventing a floating pill (DESIGN.md: popovers get one
- * shared shadow + hairline; call sites don't reinvent elevation).
+ * treatment rather than inventing a floating pill (Runtime docs/operational/design.md: popovers inherit the shared
+ * theme-aware surface and hairline; call sites don't reinvent elevation).
  */
 export const ReactionPicker: FC<{
   align?: 'end' | 'start'
@@ -154,7 +154,7 @@ export const ReactionPicker: FC<{
 /**
  * The reactions a message carries.
  *
- * Flat by design (DESIGN.md: "Flat, not boxed") — no pill, no border, no fill.
+ * Flat by design (Runtime docs/operational/design.md: "Flat, not boxed") — no pill, no border, no fill.
  * It reads as quiet metadata in the same register as the message age and the
  * checkpoint row it sits beside. Your own reaction is clickable to retract;
  * the agent's is display-only.
