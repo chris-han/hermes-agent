@@ -247,6 +247,8 @@ test('source Electron fixture boots canonical default and produces useful failur
             } while (performance.now() - start < 260)
 
             await settled()
+            await new Promise(requestAnimationFrame)
+            frames.push({ side: track.getBoundingClientRect().width, center: center.getBoundingClientRect().width })
 
             return frames
           }
@@ -270,6 +272,35 @@ test('source Electron fixture boots canonical default and produces useful failur
 
         expect(closed.side).toBe(0)
         expect(motion.reopen.at(-1)!.side).toBeCloseTo(opened.side, 1)
+      }
+    })
+
+    await fixture.stage('desktop.reduced-motion', async () => {
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+
+      try {
+        for (const lane of ['left', 'right']) {
+          const trigger = page.locator('[data-asimov-global-header] button').filter({
+            has: page.locator(`[data-asimov-lane-indicator="${lane}"]`)
+          })
+          const selector = lane === 'left' ? '[data-tree-group="grp-sessions"]' : '[data-tree-group="grp-files"]'
+          const track = page.locator('[data-asimov-side-track]').filter({ has: page.locator(selector) })
+          const width = await track.evaluate(node => node.getBoundingClientRect().width)
+
+          for (const expected of [0, width]) {
+            await trigger.press('Enter')
+            const state = await track.evaluate(async node => {
+              await new Promise(requestAnimationFrame)
+
+              return { width: node.getBoundingClientRect().width, animations: node.getAnimations().length }
+            })
+
+            expect(state.animations).toBe(0)
+            expect(state.width).toBeCloseTo(expected, 1)
+          }
+        }
+      } finally {
+        await page.emulateMedia({ reducedMotion: null })
       }
     })
 
