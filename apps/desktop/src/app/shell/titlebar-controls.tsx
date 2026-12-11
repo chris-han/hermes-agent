@@ -368,7 +368,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           height: 'var(--asimov-global-header-height)',
           '--asimov-global-header-height': asimovTitlebarCssHeight(isWindowsPlatform()),
           '--asimov-global-header-control-size': 'min(28px, calc(var(--asimov-global-header-height) * 7 / 11))',
-          '--asimov-select-height': 'var(--asimov-global-header-control-size)'
+          '--asimov-select-height': 'min(24px, calc(var(--asimov-global-header-height) * 9 / 11))'
         } as CSSProperties}
       >
         {/* Keep the app controls at the default rail's card edge. The native
