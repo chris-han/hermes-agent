@@ -10,7 +10,16 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type CSSProperties, Fragment, type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from 'react'
+import {
+  type CSSProperties,
+  Fragment,
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useEffect,
+  useRef,
+  useState
+} from 'react'
 import type { ComponentType } from 'react'
 
 import { ShellMenuItems } from '@/app/context-menu/shell-menu-items'
@@ -259,10 +268,12 @@ function SessionsAccount({ collapsed, wingman }: { collapsed: boolean; wingman: 
   return items.map(item => {
     const { Account } = (item.data ?? {}) as { Account?: ComponentType<{ collapsed: boolean; wingman: boolean }> }
 
-    return Account && (
-      <ContribBoundary id={item.id} key={item.id} variant="chip">
-        <Account collapsed={collapsed} wingman={wingman} />
-      </ContribBoundary>
+    return (
+      Account && (
+        <ContribBoundary id={item.id} key={item.id} variant="chip">
+          <Account collapsed={collapsed} wingman={wingman} />
+        </ContribBoundary>
+      )
     )
   })
 }
@@ -439,22 +450,45 @@ export function TreeGroup({
   const verticalCollapse = Boolean(node.minimized) && parentAxis === 'row' && !isEmpty
 
   // A minimized group IS its header, so it shows one regardless.
-  const loneChat = asimov && !editMode && shown.length === 1 && shown[0] === 'workspace' &&
+  const loneChat =
+    asimov &&
+    !editMode &&
+    shown.length === 1 &&
+    shown[0] === 'workspace' &&
     effectiveTabStripMode(node.tabStrip) !== 'always'
 
-  const asimovSessionsHeader = asimov && !topEdge && sidebarGroup && node.panes.includes('sessions') &&
-    !node.minimized && shown.includes('sessions')
+  const asimovSessionsHeader =
+    asimov &&
+    !topEdge &&
+    sidebarGroup &&
+    node.panes.includes('sessions') &&
+    !node.minimized &&
+    shown.includes('sessions')
 
   const asimovRailHeader = !topEdge && (asimovSessionsHeader || asimovWorkStrip)
 
   const headerVisible =
-    !isEmpty && !verticalCollapse && (Boolean(node.minimized) || (!loneChat && stripVisible) || asimovWorkStrip || asimovSessionsHeader || Boolean(pageHeader))
+    !isEmpty &&
+    !verticalCollapse &&
+    (Boolean(node.minimized) ||
+      (!loneChat && stripVisible) ||
+      asimovWorkStrip ||
+      asimovSessionsHeader ||
+      Boolean(pageHeader))
 
   // Only suppress the ordinary titlebar control when the compact strip really
   // renders its replacement; hidden strips and page headers need the fallback.
   const integratedSessionsHeader =
-    isWindowsPlatform() && leftSideOpen && topEdge && railSide === 'left' && sidebarGroup && !narrow && !node.minimized &&
-    shown.includes('sessions') && headerVisible && !pageHeader
+    isWindowsPlatform() &&
+    leftSideOpen &&
+    topEdge &&
+    railSide === 'left' &&
+    sidebarGroup &&
+    !narrow &&
+    !node.minimized &&
+    shown.includes('sessions') &&
+    headerVisible &&
+    !pageHeader
 
   const tabsBelowControls = topEdge && !integratedSessionsHeader && (sidebarGroup || measuredBelowControls)
   const tabsInTitlebar = topEdge && !tabsBelowControls
@@ -540,18 +574,14 @@ export function TreeGroup({
       // handler reads the anchor.)
       onPointerDownCapture={() => noteActiveTreeGroup(node.id)}
     >
-      <PaneStripGlyph
-        icon={<Codicon name="add" size="0.8125rem" />}
-        label={newTab.label}
-        onSelect={newTab.onSelect}
-      />
+      <PaneStripGlyph icon={<Codicon name="add" size="0.8125rem" />} label={newTab.label} onSelect={newTab.onSelect} />
     </span>
   )
 
   return (
     <div
       className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--ui-editor-surface-background)"
-      data-asimov-rail-stack={asimov && activeId === 'review' && !asimovWorkStrip || undefined}
+      data-asimov-rail-stack={(asimov && activeId === 'review' && !asimovWorkStrip) || undefined}
       data-asimov-work-card={asimovWorkStrip || undefined}
       data-compact-sessions-header={integratedSessionsHeader || undefined}
       data-tree-group={node.id}
@@ -639,13 +669,14 @@ export function TreeGroup({
           style={topEdge ? { height: TITLEBAR_HEIGHT + (tabsBelowControls && headerVisible ? 28 : 0) } : undefined}
         >
           {topEdge && (
-            <div aria-hidden="true" className="shrink-0" style={{ width: integratedSessionsHeader ? 0 : 'var(--panel-titlebar-left, 100%)' }} />
+            <div
+              aria-hidden="true"
+              className="shrink-0"
+              style={{ width: integratedSessionsHeader ? 0 : 'var(--panel-titlebar-left, 100%)' }}
+            />
           )}
           {integratedSessionsHeader && (
-            <div
-              className="flex shrink-0 items-center px-2 [-webkit-app-region:drag]"
-              data-window-drag-handle=""
-            >
+            <div className="flex shrink-0 items-center px-2 [-webkit-app-region:drag]" data-window-drag-handle="">
               {/* 34px titlebar with 4px clearance on each edge. */}
               <OrganizationBrand compact markClassName="size-6.5" markOnly />
             </div>
@@ -760,12 +791,19 @@ export function TreeGroup({
                       data-tree-tab={paneId}
                       key={paneId}
                       onClose={closeable ? () => closeTab(paneId) : undefined}
-                      onKeyDown={integratedSessionsHeader || asimovRailHeader ? event => {
-                        if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
-                          event.preventDefault()
-                          onTap()
-                        }
-                      } : undefined}
+                      onKeyDown={
+                        integratedSessionsHeader || asimovRailHeader
+                          ? event => {
+                              if (
+                                event.target === event.currentTarget &&
+                                (event.key === 'Enter' || event.key === ' ')
+                              ) {
+                                event.preventDefault()
+                                onTap()
+                              }
+                            }
+                          : undefined
+                      }
                       onPointerDown={e => {
                         // Chrome's tab-selection grammar, ahead of activate/drag:
                         // Shift-click ranges from the anchor, ⌥-click (Ctrl-click

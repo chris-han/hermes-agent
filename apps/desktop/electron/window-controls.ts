@@ -3,8 +3,7 @@
 export const ASIMOV_TITLEBAR_HEIGHT = 40
 
 // Windows keeps the native target at least 40 DIPs when the page is zoomed out.
-export const ASIMOV_TITLEBAR_CSS_HEIGHT =
-  `max(${ASIMOV_TITLEBAR_HEIGHT}px, env(titlebar-area-height, 0px))`
+export const ASIMOV_TITLEBAR_CSS_HEIGHT = `max(${ASIMOV_TITLEBAR_HEIGHT}px, env(titlebar-area-height, 0px))`
 
 export type WindowControlAction = 'close' | 'minimize' | 'toggle-maximize'
 

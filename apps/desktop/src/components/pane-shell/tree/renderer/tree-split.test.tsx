@@ -275,18 +275,29 @@ it('leaves a compact Asimov Browser in the right overlay and keeps the workspace
   }
 })
 
-
 it('releases the entire Sessions track on compact Asimov windows rather than allocating an icon rail', () => {
   const layout = split('row', [
     group(['sessions', 'fixture:sidebar'], { id: 'grp-sessions' }),
     group(['workspace'], { id: 'grp-main' })
   ])
+
   const previous = $layoutTree.get()
   const wasNarrow = $narrowViewport.get()
+
   const dispose = [
     ...registerPanes(),
-    registry.register({ id: 'sessions', area: 'panes', title: 'Sessions', data: { placement: 'left', collapsible: true, width: '250px' } }),
-    registry.register({ id: 'fixture:sidebar', area: 'panes', title: 'Wingman', data: { placement: 'left', collapsible: true, width: '250px' } })
+    registry.register({
+      id: 'sessions',
+      area: 'panes',
+      title: 'Sessions',
+      data: { placement: 'left', collapsible: true, width: '250px' }
+    }),
+    registry.register({
+      id: 'fixture:sidebar',
+      area: 'panes',
+      title: 'Wingman',
+      data: { placement: 'left', collapsible: true, width: '250px' }
+    })
   ]
 
   try {
@@ -298,6 +309,7 @@ it('releases the entire Sessions track on compact Asimov windows rather than all
         <TreeSplit node={layout} root rootRow />
       </AsimovIconContext.Provider>
     )
+
     const tracks = container.querySelector('[data-tree-split]')!.children
 
     expect((tracks[0] as HTMLElement).style.display).toBe('none')

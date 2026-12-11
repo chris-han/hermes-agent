@@ -1313,7 +1313,9 @@ export function ContribWiring({ children, globalHeader = false }: { children: Re
       {/* One host for every free-tier sign-in entry point (Settings › Billing,
           the statusbar chip, the first-launch intro). It owns the flow; the
           entry points only record the intent. */}
-      {!window.hermesDesktop?.semantierUi && !isAuxiliaryWindow() && <FreeTierSignInDialog onSelectModel={selectModel} />}
+      {!window.hermesDesktop?.semantierUi && !isAuxiliaryWindow() && (
+        <FreeTierSignInDialog onSelectModel={selectModel} />
+      )}
       <ModelPickerOverlay
         gateway={gateway || undefined}
         onSelect={selectModel}
