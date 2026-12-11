@@ -5,7 +5,7 @@ import { windowControlsRect } from './geometry'
 
 describe('native window controls geometry', () => {
   afterEach(() => {
-    delete (window as Window & { hermesDesktop?: unknown }).hermesDesktop
+    Reflect.deleteProperty(window, 'hermesDesktop')
   })
 
   it('uses the measured Window Controls Overlay height instead of a fixed band', () => {
