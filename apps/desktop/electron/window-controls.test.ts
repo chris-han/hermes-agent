@@ -95,8 +95,8 @@ test('custom window controls read WSL env vars without touching the filesystem',
   assert.equal(customWindowControlsEnabled({ env: { WSL_DISTRO_NAME: 'Ubuntu' }, platform: 'darwin' }), false)
 })
 
-test('Asimov shell tracks native overlay height with a 36px baseline fallback', () => {
-  assert.equal(asimovTitlebarCssHeight(true), 'env(titlebar-area-height, 36px)')
+test('Asimov shell tracks the 44px Windows caption overlay with its native fallback', () => {
+  assert.equal(asimovTitlebarCssHeight(true), 'env(titlebar-area-height, 44px)')
   assert.equal(asimovTitlebarCssHeight(false), 'max(36px, env(titlebar-area-height, 0px))')
 })
 
