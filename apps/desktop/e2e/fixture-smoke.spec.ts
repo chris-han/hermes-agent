@@ -258,20 +258,38 @@ test('source Electron fixture boots canonical default and produces useful failur
           const close = await toggle()
           const reopen = await toggle()
 
-          return { open, close, reopen }
+          const trigger = button as HTMLButtonElement
+
+          trigger.click()
+          const deadline = performance.now() + 200
+          const fullWidth = reopen.at(-1)!.side
+          let reversedAt = fullWidth
+
+          do {
+            await new Promise(requestAnimationFrame)
+            reversedAt = track.getBoundingClientRect().width
+          } while (performance.now() < deadline && !(reversedAt > 1 && reversedAt < fullWidth - 1))
+
+          const reversed = await toggle()
+
+          return { open, close, reopen, reversedAt, reversed }
         })
 
         await expect(target).toHaveAttribute('aria-pressed', 'true')
         const opened = motion.open.at(-1)!
         const closed = motion.close.at(-1)!
 
-        for (const frames of Object.values(motion)) {
+        for (const frames of [motion.open, motion.close, motion.reopen]) {
           expect(frames.some(frame => frame.side > 1 && frame.side < opened.side - 1 &&
             frame.center > opened.center + 1 && frame.center < closed.center - 1)).toBe(true)
         }
 
         expect(closed.side).toBe(0)
         expect(motion.reopen.at(-1)!.side).toBeCloseTo(opened.side, 1)
+        expect(motion.reversedAt).toBeGreaterThan(1)
+        expect(motion.reversedAt).toBeLessThan(opened.side - 1)
+        expect(motion.reversed.some(frame => frame.side > motion.reversedAt && frame.side < opened.side - 1)).toBe(true)
+        expect(motion.reversed.at(-1)!.side).toBeCloseTo(opened.side, 1)
       }
     })
 
