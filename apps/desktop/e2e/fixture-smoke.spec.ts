@@ -257,7 +257,20 @@ test('source Electron fixture boots canonical default and produces useful failur
           if (!track || !center) { throw new Error('Side and center tracks are required') }
 
           const settled = () => Promise.all(track.getAnimations().map(animation => animation.finished))
-          const toggle = async () => {
+          const transitionState = () => {
+            const style = getComputedStyle(track)
+
+            return {
+              basis: style.flexBasis, grow: style.flexGrow, shrink: style.flexShrink,
+              min: style.minWidth, max: style.maxWidth, visibility: style.visibility,
+              transitions: track.getAnimations().map(animation => ({
+                time: animation.currentTime,
+                duration: animation.effect?.getComputedTiming().duration,
+                keyframes: (animation.effect as KeyframeEffect | null)?.getKeyframes()
+              }))
+            }
+          }
+          const toggle = async (onFirstFrame?: () => void) => {
             const frames: { side: number; center: number }[] = []
             const trigger = button as HTMLButtonElement
 
@@ -267,6 +280,7 @@ test('source Electron fixture boots canonical default and produces useful failur
             do {
               await new Promise(requestAnimationFrame)
               frames.push({ side: track.getBoundingClientRect().width, center: center.getBoundingClientRect().width })
+              if (frames.length === 1) { onFirstFrame?.() }
             } while (performance.now() - start < 260)
 
             await settled()
@@ -293,9 +307,11 @@ test('source Electron fixture boots canonical default and produces useful failur
             reversedAt = track.getBoundingClientRect().width
           } while (performance.now() < deadline && reversedAt > fullWidth * 0.65)
 
-          const reversed = await toggle()
+          const beforeReversal = transitionState()
+          let afterReversal: ReturnType<typeof transitionState> | undefined
+          const reversed = await toggle(() => { afterReversal = transitionState() })
 
-          return { open, close, reopen, reversedAt, reversed }
+          return { open, close, reopen, reversedAt, reversed, beforeReversal, afterReversal }
         })
 
         await expect(target).toHaveAttribute('aria-pressed', 'true')
