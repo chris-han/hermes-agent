@@ -186,11 +186,11 @@ test('source Electron fixture boots canonical default and produces useful failur
       const header = page.locator('[data-asimov-global-header]')
       const nav = header.getByRole('navigation')
       const chat = nav.getByRole('button', { name: /^(Chat|对话|對話)$/ })
-      const work = nav.getByRole('button', { name: /^(Work|工作)$/ })
+      const job = nav.getByRole('button', { name: /^(Job|作业|作業)$/ })
 
       await chat.focus()
       await page.keyboard.press('Tab')
-      await expect(work).toBeFocused()
+      await expect(job).toBeFocused()
       await page.keyboard.press('Enter')
 
       const firstItem = page.getByRole('menu').getByRole('menuitem').first()
@@ -199,7 +199,7 @@ test('source Electron fixture boots canonical default and produces useful failur
       await page.keyboard.press('ArrowDown')
       await expect(page.getByRole('menu').getByRole('menuitem').nth(1)).toBeFocused()
       await page.keyboard.press('Escape')
-      await expect(work).toBeFocused()
+      await expect(job).toBeFocused()
       await expect(page.getByRole('menu')).toHaveCount(0)
 
       const draft = 'Unsent keyboard acceptance draft'
@@ -214,10 +214,10 @@ test('source Electron fixture boots canonical default and produces useful failur
       await expect(left).toHaveAttribute('aria-pressed', 'true')
       await expect(composer).toHaveText(draft)
 
-      await work.press('Enter')
+      await job.press('Enter')
       await page.getByRole('menuitem', { name: /Cron|Scheduled jobs|定时任务|定時任務/i }).press('Enter')
       await expect(page).toHaveURL(/\/cron(?:[?#]|$)/)
-      await expect(work).toHaveAttribute('aria-current', 'page')
+      await expect(job).toHaveAttribute('aria-current', 'page')
 
       const capabilities = nav.getByRole('button', { name: /^(Capabilities|能力)$/ })
 
