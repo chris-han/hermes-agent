@@ -114,19 +114,24 @@ finally:
 function Test-NativeReleasePreflight {
   if($RemoteRoot -cnotmatch '^/opt/[A-Za-z0-9_/-]+/releases$' -or $RemoteRoot.Contains('/../') -or
     $SshTarget -cnotmatch '^[A-Za-z0-9_.-]+@[A-Za-z0-9.-]+$' -or $PublicBase -cne 'https://cloud.semantier.cn') {throw 'Invalid native release destination'}
+  $publishWithoutInstall=$OssSetupQualification -and $NativePublishOnly -and $SkipLocalInstall
+  $package=@();$family=$null;$signature=$null;$localRecovery=$null
   if(!$ForwardOnly){
-    $package=@(if(!$FirstChannel1Head){Get-AppxPackage -Name $identity})
-    if(!$FirstChannel1Head -and ($package.Count -ne 1 -or $package[0].Version.ToString() -cne $NativeUpdateFrom -or
-      $package[0].Publisher -cne $publisher -or $package[0].Status.ToString() -cne 'Ok' -or
-      $package[0].Architecture.ToString() -ine 'X64')){throw 'Installed baseline identity/version/status mismatch'}
+    if(!$FirstChannel1Head -and !$publishWithoutInstall){
+      $package=@(Get-AppxPackage -Name $identity)
+      if($package.Count -ne 1 -or $package[0].Version.ToString() -cne $NativeUpdateFrom -or
+         $package[0].Publisher -cne $publisher -or $package[0].Status.ToString() -cne 'Ok' -or
+         $package[0].Architecture.ToString() -ine 'X64'){throw 'Installed baseline identity/version/status mismatch'}
+      $family=$package[0].PackageFamilyName
+    }
     $certificate=Get-Item ('Cert:/CurrentUser/My/'+$Thumbprint)
     if(!$certificate.HasPrivateKey -or $certificate.Subject -cne $publisher -or $certificate.NotAfter.ToUniversalTime() -le [DateTime]::UtcNow){throw 'Native release signer unavailable'}
     if(!$FirstChannel1Head){
-      $localRecovery=Get-NativeLocalRecovery $package[0]
+      $localRecovery=Get-NativeLocalRecovery $(if($package.Count){$package[0]})
       $signature=$localRecovery.signature
     }
   }
-  if($OssSetupQualification -and $NativePublishOnly -and $SkipLocalInstall){
+  if($publishWithoutInstall){
     # This path never starts a package deployment or touches the installed profile.
     $journalReadiness=@{result='NOT_RUN_PUBLISH_ONLY_NO_INSTALL'}
     $samples=@();$gateway=@{result='NOT_RUN_PUBLISH_ONLY_NO_INSTALL'};$window=$null;$profileManifests=$null
@@ -200,12 +205,12 @@ print(json.dumps({'pointerSha256':expected,'record':r,'manifest':manifest,'packa
   }
   $channelRecovery=Test-NativeChannelRecovery $remote $(if($ChannelRecoveryMsix){$ChannelRecoveryMsix}else{$RecoveryMsix})
   if((Get-ReleaseDirectoryVersion $Output) -and $channelRecovery.version -cne $NativeUpdateFrom){
-    throw 'Versioned release must use the active published predecessor as its installed baseline.'
+    throw 'Versioned release must use the active published predecessor as its channel baseline.'
   }
   $legacyBaseline=$remote.manifest.packages[0].native.schema -ne 2
   $public=Test-NativePublic $remote.manifest $channelRecovery.path -Active -LegacyBaseline:$legacyBaseline
   return @{result='PASS';stage=$(if($PreflightOnly){'READ_ONLY_PREFLIGHT'}else{'PREPUBLICATION_PREFLIGHT'});producedAt=[DateTime]::UtcNow.ToString('o');source=$script:SourceBinding;
-    journalReadiness=$journalReadiness;baseline=$NativeUpdateFrom;target=$ExpectedVersion;family=$package[0].PackageFamilyName;signature=$signature;
+    journalReadiness=$journalReadiness;baseline=$NativeUpdateFrom;target=$ExpectedVersion;family=$family;signature=$signature;
     localBaselineRecovery=$localRecovery.result;recoveryMsix=$localRecovery.path;recoverySha256=$localRecovery.sha256;channelRecovery=$channelRecovery;remote=$remote;gateway=$gateway;files=$samples;
     visibleWindow=$(if($window){'PRESENT'}else{'NOT_OBSERVED_NO_UI_ACCEPTANCE'});
     public=$public;profileManifests=$profileManifests;llmCalls=0}

@@ -25,5 +25,15 @@ try {
  Require ($result.result -ceq 'VERIFIED_LOCAL_RECOVERY' -and $result.sha256 -ceq (Hash $RecoveryMsix)) 'Legacy recovery verification changed'
  [IO.File]::WriteAllText((Join-Path $root 'AppxSignature.p7x'),'wrong signature')
  Reject {Get-NativeLocalRecovery $package}
+ $OssSetupQualification=$true
+ $ForwardOnly=$false;$FirstChannel1Head=$false
+ $RemoteRoot='/opt/fixture/releases';$SshTarget='fixture@fixture';$PublicBase='https://cloud.semantier.cn'
+ $Thumbprint='fixture';$publisher='CN=Test'
+ $SignTool=Join-Path $root 'missing-signtool';$BuildPython='';$Node=''
+ function Get-AppxPackage {throw 'Unexpected installed package query in OSS publish-only mode'}
+ function Get-Item {return @{HasPrivateKey=$true;Subject='CN=Test';NotAfter=[DateTime]::UtcNow.AddDays(1)}}
+ $failure=$null
+ try{Test-NativeReleasePreflight|Out-Null}catch{$failure=$_.Exception.Message}
+ Require ($failure -ceq 'Required native release tool unavailable') 'OSS preflight must reach tooling validation without reading the installed package'
  Write-Output 'PASS: explicit OSS no-install mode needs no installed recovery archive; other modes preserve signature/matching-recovery checks'
 }finally{Remove-Item $root -Recurse -Force}
