@@ -4871,19 +4871,17 @@ html[data-hud-window] [data-slot='popover-content'] {
   top: 50%;
 }
 [data-asimov-global-header] :is(button[data-slot='tooltip-trigger'], button[data-size^='icon']) {
-  height: min(28px, env(titlebar-area-height, 28px));
-  min-height: min(28px, env(titlebar-area-height, 28px));
-}
-[data-asimov-global-header] :is(button[data-slot='tooltip-trigger'], button[data-size^='icon']) {
-  width: min(28px, env(titlebar-area-height, 28px));
+  height: var(--asimov-global-header-control-size);
+  min-height: var(--asimov-global-header-control-size);
+  width: var(--asimov-global-header-control-size);
 }
 :root[data-hermes-design='asimov'] [data-slot='statusbar'] button {
   height: 24px;
   min-height: 24px;
 }
 [data-asimov-global-header] [data-organization-brand] img {
-  width: min(28px, env(titlebar-area-height, 28px));
-  height: min(28px, env(titlebar-area-height, 28px));
+  width: min(24px, calc(var(--asimov-global-header-height) * 2 / 3));
+  height: min(24px, calc(var(--asimov-global-header-height) * 2 / 3));
 }
 
 /* PaneTab owns the treatment for Sessions, work objects and collapsed rails.

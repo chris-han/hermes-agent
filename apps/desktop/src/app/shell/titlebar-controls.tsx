@@ -365,9 +365,10 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
         data-semantier-compact-header={semantierUi ? "" : undefined}
         style={{
           gap: ASIMOV_DEFAULT_RAIL_GEOMETRY.cardGap,
-          height: asimovTitlebarCssHeight(isWindowsPlatform()),
-          '--asimov-global-header-control-size': 'min(28px, env(titlebar-area-height, 28px))',
-          '--asimov-select-height': 'min(28px, env(titlebar-area-height, 28px))'
+          height: 'var(--asimov-global-header-height)',
+          '--asimov-global-header-height': asimovTitlebarCssHeight(isWindowsPlatform()),
+          '--asimov-global-header-control-size': 'min(28px, calc(var(--asimov-global-header-height) * 7 / 9))',
+          '--asimov-select-height': 'var(--asimov-global-header-control-size)'
         } as CSSProperties}
       >
         {/* Keep the app controls at the default rail's card edge. The native
