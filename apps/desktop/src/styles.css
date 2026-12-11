@@ -262,10 +262,10 @@ body:has([data-compact-sessions-header], [data-narrow-sessions-header]) [data-ti
 
     --theme-foreground: #17171a;
     --theme-primary: #e8c92d;
-    --theme-primary-text: #665300;
+    --theme-primary-text: #1a1b1e;
     --theme-secondary: color-mix(in srgb, #e8c92d 7%, #ffffff);
     --theme-accent-soft: color-mix(in srgb, #e8c92d 10%, #ffffff);
-    --theme-midground: #665300;
+    --theme-midground: #1a1b1e;
     --theme-warm: #cf806d;
     --theme-background-seed: #f8faff;
     --theme-sidebar-seed: #f3f7ff;
@@ -487,11 +487,11 @@ body:has([data-compact-sessions-header], [data-narrow-sessions-header]) [data-ti
     --dt-popover: color-mix(in srgb, var(--ui-bg-elevated) 96%, transparent);
     --dt-popover-foreground: var(--ui-text-primary);
     --dt-primary: var(--theme-primary);
-    --dt-primary-foreground: #1a2028;
+    --dt-primary-foreground: #1a1b1e;
     /* Desktop default boot paint uses yellow action fill with dark ink.
        themes/context.tsx supplies the selected skin’s contrast-safe pair. */
     --dt-primary-solid: var(--theme-primary);
-    --dt-primary-solid-foreground: #1a2028;
+    --dt-primary-solid-foreground: #1a1b1e;
     --dt-secondary: var(--theme-secondary);
     --dt-secondary-foreground: var(--ui-text-secondary);
     --dt-accent: var(--theme-accent-soft);
@@ -654,8 +654,8 @@ body:has([data-compact-sessions-header], [data-narrow-sessions-header]) [data-ti
   }
 
   :root.dark {
-    --theme-midground: #e8c92d;
-    --theme-primary-text: #e8c92d;
+    --theme-midground: #ffffff;
+    --theme-primary-text: #ffffff;
     /* Per-mode mix knobs — overridden inline by `applyTheme()` per skin. */
     --theme-mix-chrome: 74%;
     --theme-mix-card: 38%;
@@ -4060,18 +4060,50 @@ html[data-hud-window] [data-slot='popover-content'] {
   --ui-chat-bubble-opaque-background: var(--theme-bubble-seed);
   --ui-inline-code-background: var(--theme-secondary);
   --ui-inline-code-foreground: var(--ui-text-primary);
-  --ui-selection-background: color-mix(in srgb, var(--theme-primary) 32%, transparent);
+  --ui-selection-background: var(--dt-muted);
   --dt-popover: var(--ui-bg-elevated);
   --dt-input-border: 100%;
   --dt-input-bg: 100%;
   --dt-input-inset: none;
   --dt-scrollbar-thumb: var(--ui-text-tertiary);
-  --ui-intelligence: #9fe870;
-  --ui-intelligence-text: #2c6816;
-  --ui-intelligence-foreground: #163300;
-  --ui-warning: #7d5000;
-  --ui-info: #2b6c92;
-  --ui-red: var(--dt-destructive);
+  /* Asimov v2.1 r3: reserve corporate identity and keep cognition subordinate. */
+  --asimov-identity: #9fe870;
+  --asimov-identity-ink: #163300;
+  --ui-intelligence: #4c6445;
+  --ui-intelligence-text: var(--ui-intelligence);
+  --ui-intelligence-foreground: #ffffff;
+  --asimov-status-fg: var(--ui-text-secondary);
+  --asimov-success-fg: var(--asimov-status-fg);
+  --asimov-warning-fg: var(--asimov-status-fg);
+  --asimov-danger-fg: var(--asimov-status-fg);
+  --asimov-info-fg: var(--asimov-status-fg);
+  --asimov-unknown-fg: var(--asimov-status-fg);
+  --asimov-blocked-fg: var(--asimov-status-fg);
+  --asimov-pending-fg: var(--asimov-status-fg);
+  --ui-warning: var(--asimov-warning-fg);
+  --ui-info: var(--asimov-info-fg);
+  --ui-red: var(--asimov-danger-fg);
+  --asimov-divider: var(--ui-stroke-secondary);
+  --asimov-control-border: #72787e;
+  --asimov-control-border-hover: #72787e;
+  --asimov-control-border-focus: var(--ui-text-primary);
+  --asimov-attention-e0-glyph: var(--ui-text-tertiary);
+  --asimov-attention-glyph: var(--asimov-tab-indicator, var(--theme-primary));
+  --asimov-attention-glyph-fg: var(--dt-primary-solid-foreground);
+  --asimov-attention-e2-surface: var(--dt-muted);
+  --asimov-attention-e3-surface: #1a1b1e;
+  --asimov-attention-e3-fg: #ffffff;
+  --asimov-attention-e3-border: var(--asimov-control-border);
+  --asimov-selection-indicator: var(--asimov-tab-indicator, var(--theme-primary));
+  --asimov-selection-indicator-backing: #1a1b1e;
+  --asimov-selection-indicator-backing-width: 1px;
+  --asimov-selection-indicator-paint: linear-gradient(to bottom, var(--asimov-selection-indicator) 0 calc(100% - var(--asimov-selection-indicator-backing-width)), var(--asimov-selection-indicator-backing) calc(100% - var(--asimov-selection-indicator-backing-width)) 100%);
+  --asimov-selected-surface: var(--dt-muted);
+  --asimov-selection-outline: var(--ui-text-primary);
+  --asimov-link-fg: var(--ui-text-primary);
+  --asimov-link-decoration: underline;
+  --asimov-disabled-surface: var(--dt-muted);
+  --asimov-disabled-fg: #72787e;
   --ui-green: var(--ui-success);
   --ui-yellow: var(--ui-warning);
   --ui-blue: var(--ui-info);
@@ -4093,11 +4125,16 @@ html[data-hud-window] [data-slot='popover-content'] {
 }
 
 :root.dark[data-hermes-design='asimov'] {
-  --ui-chat-surface-background: #000000;
-  --ui-intelligence-text: var(--ui-intelligence);
+  --ui-chat-surface-background: #111214;
+  --ui-intelligence: #a2bc9d;
+  --ui-intelligence-foreground: #1a1b1e;
   --ui-text-tertiary: #a3a9b0;
-  --ui-warning: #e8a020;
-  --ui-info: #6fb5e0;
+  --asimov-control-border-hover: #a3a9b0;
+  --asimov-attention-e3-surface: var(--dt-muted);
+  --asimov-selection-indicator-backing: transparent;
+  --asimov-selection-indicator-backing-width: 0px;
+  --asimov-selection-indicator-paint: var(--asimov-selection-indicator);
+  --asimov-disabled-fg: #8a9096;
 }
 
 :root.dark[data-hermes-theme='semantier'][data-hermes-design='asimov'] {
@@ -4778,7 +4815,7 @@ html[data-hud-window] [data-slot='popover-content'] {
   position: absolute;
   inset: auto 0 0;
   height: var(--asimov-line-tab-indicator-size);
-  background: var(--asimov-tab-indicator);
+  background: var(--asimov-selection-indicator-paint);
   pointer-events: none;
   content: '';
 }
@@ -4792,8 +4829,8 @@ html[data-hud-window] [data-slot='popover-content'] {
 }
 [data-asimov-global-header] .asimov-functional-tab-active > [data-slot='line-tab-label']::after {
   inset: calc(100% + 2px) 0 auto;
-  height: 2px;
-  background: var(--theme-primary);
+  height: var(--asimov-line-tab-indicator-size);
+  background: var(--asimov-selection-indicator-paint);
 }
 
 /* PaneTab owns the treatment for Sessions, work objects and collapsed rails.
