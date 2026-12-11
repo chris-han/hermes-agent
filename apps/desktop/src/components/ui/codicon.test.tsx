@@ -8,7 +8,7 @@ import { Codicon } from './codicon'
 
 afterEach(cleanup)
 
-it.each(['add', 'account', 'empty-window', 'chevron-right', 'check', 'settings-gear', 'layout-sidebar-left', 'globe'])(
+it.each(['add', 'account', 'empty-window', 'chevron-right', 'check', 'settings-gear', 'layout-sidebar-left', 'globe', 'list-unordered'])(
   'renders the shared %s utility glyph through the Semantier Thin boundary',
   name => {
     const { container } = render(

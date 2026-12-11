@@ -4508,26 +4508,14 @@ html[data-hud-window] [data-slot='popover-content'] {
 }
 
 :root[data-hermes-design='asimov'] :is([data-variant='utility'], [data-icon-face]) {
-  position: relative;
-  --asimov-icon-edge-size: 32px;
-  --asimov-icon-edge-color: var(--ui-stroke-secondary);
-}
-
-:root[data-hermes-design='asimov'] :is([data-icon-face='compact'], [data-variant='utility'][data-size='icon-xs']) {
-  --asimov-icon-edge-size: 24px;
+  border-radius: 4px;
 }
 
 :root[data-hermes-design='asimov'] [data-icon-face='avatar'] {
+  position: relative;
   --asimov-icon-edge-size: 24px;
   --asimov-icon-edge-color: var(--ui-text-secondary);
-}
-
-:root[data-hermes-design='asimov'] [data-variant='utility'][data-size='icon-titlebar'] {
-  --asimov-icon-edge-size: var(--titlebar-control-size);
-}
-
-:root[data-hermes-design='asimov'] [data-slot='statusbar'] :is([data-variant='utility'], [data-icon-face]) {
-  --asimov-icon-edge-size: 24px;
+  border-radius: 50%;
 }
 
 :root[data-hermes-design='asimov'] [data-slot='statusbar'] button[aria-haspopup='menu']:not([data-icon-face]) {
@@ -4588,7 +4576,7 @@ html[data-hud-window] [data-slot='popover-content'] {
   transform: rotate(180deg);
 }
 
-:root[data-hermes-design='asimov'] :is([data-variant='utility'], [data-icon-face])::after {
+:root[data-hermes-design='asimov'] [data-icon-face='avatar']::after {
   content: '';
   position: absolute;
   inset: 50% auto auto 50%;
@@ -4602,12 +4590,12 @@ html[data-hud-window] [data-slot='popover-content'] {
 }
 
 @media (hover: hover) {
-  :root[data-hermes-design='asimov'] :is([data-variant='utility'], [data-icon-face]):not(:disabled, [aria-disabled='true']):hover {
-    background-color: transparent;
+  :root[data-hermes-design='asimov'] :is([data-variant='utility'], [data-icon-face]):not([data-icon-face='avatar']):not(:disabled, [aria-disabled='true']):hover {
+    background-color: var(--ui-control-hover-background);
     color: var(--ui-text-primary);
   }
 
-  :root[data-hermes-design='asimov'] :is([data-variant='utility'], [data-icon-face]):not(:disabled, [aria-disabled='true']):hover::after {
+  :root[data-hermes-design='asimov'] [data-icon-face='avatar']:not(:disabled, [aria-disabled='true']):hover::after {
     border-color: var(--asimov-icon-edge-color);
   }
 
@@ -4616,11 +4604,11 @@ html[data-hud-window] [data-slot='popover-content'] {
   }
 }
 
-:root[data-hermes-design='asimov'] :is([data-variant='utility'], [data-icon-face]):not(:disabled, [aria-disabled='true']):is(:active, [data-state='open']) {
-  background-color: transparent;
+:root[data-hermes-design='asimov'] :is([data-variant='utility'], [data-icon-face]):not([data-icon-face='avatar']):not(:disabled, [aria-disabled='true']):is(:active, [data-state='open']) {
+  background-color: var(--ui-control-active-background);
 }
 
-:root[data-hermes-design='asimov'] :is([data-variant='utility'], [data-icon-face]):not(:disabled, [aria-disabled='true']):is(:active, [data-state='open'])::after {
+:root[data-hermes-design='asimov'] [data-icon-face='avatar']:not(:disabled, [aria-disabled='true']):is(:active, [data-state='open'])::after {
   border-color: var(--asimov-icon-edge-color);
 }
 
@@ -4628,7 +4616,7 @@ html[data-hud-window] [data-slot='popover-content'] {
   clip-path: circle(10px at center);
 }
 
-:root[data-hermes-design='asimov']:not([data-input-modality='pointer']) :is([data-variant='utility'], [data-icon-face]):focus-visible::after {
+:root[data-hermes-design='asimov']:not([data-input-modality='pointer']) [data-icon-face='avatar']:focus-visible::after {
   border-color: transparent;
 }
 
@@ -4636,33 +4624,33 @@ html[data-hud-window] [data-slot='popover-content'] {
   clip-path: none;
 }
 
-:root[data-hermes-design='asimov'][data-input-modality='pointer'] :is([data-variant='utility'], [data-icon-face]):focus-visible {
+:root[data-hermes-design='asimov'][data-input-modality='pointer'] :is([data-variant='utility'], [data-icon-face]):not([data-icon-face='avatar']):focus-visible {
   box-shadow: none;
 }
 
 /* Global header icon cells share one flat hover surface. Keyboard focus uses
    the independent Asimov focus-visible outline. */
 :root[data-hermes-design='asimov'] [data-asimov-global-header]
-  :is([data-size^='icon'], [data-icon-face], .asimov-header-icon-utility) {
+  :is([data-size^='icon'], [data-icon-face], .asimov-header-icon-utility):not([data-icon-face='avatar']) {
   background-color: transparent;
-  border-radius: 0;
+  border-radius: 4px;
   box-shadow: none;
   transition: none;
 }
 
 :root[data-hermes-design='asimov'] [data-asimov-global-header]
-  :is([data-size^='icon'], [data-icon-face], .asimov-header-icon-utility)::after {
+  :is([data-size^='icon'], [data-icon-face], .asimov-header-icon-utility):not([data-icon-face='avatar'])::after {
   content: none;
 }
 
 :root[data-hermes-design='asimov'] [data-asimov-global-header]
-  :is([data-size^='icon'], [data-icon-face], .asimov-header-icon-utility):not(:disabled, [aria-disabled='true'], [data-disabled]):is(:active, [data-state='open']) {
+  :is([data-size^='icon'], [data-icon-face], .asimov-header-icon-utility):not([data-icon-face='avatar'], :disabled, [aria-disabled='true'], [data-disabled]):is(:active, [data-state='open']) {
   background-color: var(--ui-control-active-background);
 }
 
 @media (hover: hover) {
   :root[data-hermes-design='asimov'] [data-asimov-global-header]
-    :is([data-size^='icon'], [data-icon-face], .asimov-header-icon-utility):not(:disabled, [aria-disabled='true'], [data-disabled]):hover:not(:active, [data-state='open']) {
+    :is([data-size^='icon'], [data-icon-face], .asimov-header-icon-utility):not([data-icon-face='avatar'], :disabled, [aria-disabled='true'], [data-disabled]):hover:not(:active, [data-state='open']) {
     background-color: var(--ui-control-hover-background);
     color: var(--ui-text-primary);
   }
