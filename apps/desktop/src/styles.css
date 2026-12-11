@@ -4106,7 +4106,11 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 /* Recovery is one surface: type and neutral rules organize the cause and actions. */
 [data-slot='boot-recovery-icon'] {
-  color: var(--theme-primary-text, var(--dt-primary));
+  /* Actionable recovery, not success or a destructive error. Use the solid action pair. */
+  --recovery-warning-fill: var(--dt-primary-solid, var(--theme-primary));
+  --recovery-warning-foreground: var(--dt-primary-solid-foreground, var(--dt-primary-foreground));
+  fill: var(--recovery-warning-fill);
+  color: var(--recovery-warning-foreground);
 }
 
 [data-slot='boot-recovery-cause'] {
