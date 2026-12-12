@@ -1,3 +1,7 @@
+import { spawn } from 'node:child_process'
+
+import { hiddenWindowsChildOptions } from './windows-child-options'
+
 /** Drive the managed worker's existing bootstrap, controls and terminal receipt. */
 
 const MAX_FRAME_BYTES = 4 * 1024 * 1024
@@ -118,4 +122,74 @@ export async function driveCloudWorkerTurn({ stdout, write, verifyWorker, turn, 
   }
 
   throw new Error('Managed worker stopped before its terminal receipt.')
+}
+
+interface CloudWorkerLaunch extends Pick<CloudWorkerTurn, 'turn' | 'worker' | 'onEvent'> {
+  /** Trusted local runtime resolver supplies the exact Python interpreter and its environment. */
+  python: string
+  cwd: string
+  env: NodeJS.ProcessEnv
+  signal?: AbortSignal
+}
+
+export async function launchCloudWorkerTurn({ python, cwd, env, signal, ...turn }: CloudWorkerLaunch) {
+  signal?.throwIfAborted()
+
+  const child = spawn(python, ['-P', '-u', '-m', 'agent.managed_worker'], hiddenWindowsChildOptions({
+    cwd, env, shell: false, stdio: ['pipe', 'pipe', 'ignore']
+  }))
+
+  const stdin = child.stdin!
+  const stdout = child.stdout!
+  let closed = false
+  let stopTimer: ReturnType<typeof setTimeout> | undefined
+
+  const exited = new Promise<void>(resolve => {
+    child.once('close', () => {
+      closed = true
+      resolve()
+    })
+  })
+
+  function write(frame: Frame) {
+    const line = JSON.stringify(frame) + '\n'
+
+    if (Buffer.byteLength(line) > MAX_FRAME_BYTES) {
+      return Promise.reject(new Error('Managed worker control frame exceeded its limit.'))
+    }
+
+    return new Promise<void>((resolve, reject) => {
+      stdin.write(line, error => error ? reject(error) : resolve())
+    })
+  }
+
+  function stop() {
+    if (closed || stopTimer) {return}
+
+    stopTimer = setTimeout(() => child.kill('SIGKILL'), 5_000)
+    void write({ type: 'stop' }).catch(() => child.kill())
+  }
+
+  // The child may exit while the owner is waiting for an HTTPS receipt.
+  // Write callbacks and the stdout iterator carry the failures to the turn.
+  stdin.on('error', () => {})
+  child.on('error', () => {})
+  signal?.addEventListener('abort', stop, { once: true })
+
+  try {
+    return await driveCloudWorkerTurn({
+      ...turn, stdout, write, verifyWorker: async hello => {
+        signal?.throwIfAborted()
+
+        return hello.pid === child.pid
+      }
+    })
+  } finally {
+    signal?.removeEventListener('abort', stop)
+    clearTimeout(stopTimer)
+    stdin.end()
+
+    if (!closed) {child.kill('SIGKILL')}
+    await exited
+  }
 }

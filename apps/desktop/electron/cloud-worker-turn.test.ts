@@ -1,9 +1,12 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { expect, it, vi } from 'vitest'
 
-import { driveCloudWorkerTurn } from './cloud-worker-turn'
+import { driveCloudWorkerTurn, launchCloudWorkerTurn } from './cloud-worker-turn'
 
 it('drives the private process pipe through the terminal Cloud receipt', async () => {
   const child = spawn(process.execPath, ['-e', `
@@ -68,4 +71,39 @@ it('refuses completion without a committed terminal receipt', async () => {
     stdout: stdout(), write: async () => {}, verifyWorker: async () => true, turn: {},
     worker: { bootstrap: () => ({}), relay: async () => ({}) }, onEvent: async () => {}
   })).rejects.toThrow('Unexpected managed worker frame')
+})
+
+it.skipIf(!process.env.PYTHON)('launches the managed worker module with private pipes', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'cloud-worker-owner-'))
+
+  try {
+    await mkdir(join(cwd, 'agent'))
+    await writeFile(join(cwd, 'agent', '__init__.py'), '')
+    await writeFile(join(cwd, 'agent', 'managed_worker.py'), `
+import json, os, sys
+def send(**frame):
+    print(json.dumps(frame), flush=True)
+send(type="hello", pid=os.getpid())
+bootstrap = json.loads(sys.stdin.readline())
+assert bootstrap["scope"]["pid"] == os.getpid()
+assert bootstrap["sessiondb_transport"] == "cloud-owner"
+send(type="ready", pid=os.getpid())
+send(type="result", result={"final_response": "local process"})
+assert json.loads(sys.stdin.readline()) == {"type": "finish"}
+send(type="sessiondb.persist", operation="execution.finish")
+assert json.loads(sys.stdin.readline())["result"]["status"] == "terminal"
+send(type="finished")
+`)
+
+    await expect(launchCloudWorkerTurn({
+      python: process.env.PYTHON!, cwd, env: { ...process.env, PYTHONPATH: cwd }, turn: { version: 1 },
+      worker: {
+        bootstrap: pid => ({ sessiondb_transport: 'cloud-owner', scope: { pid } }),
+        relay: async () => ({ type: 'sessiondb.receipt', result: { status: 'terminal' } })
+      },
+      onEvent: async () => {}
+    })).resolves.toEqual({ final_response: 'local process' })
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
 })
