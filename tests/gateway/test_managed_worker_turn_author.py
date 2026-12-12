@@ -28,6 +28,13 @@ def test_bootstrap_frame_carries_the_admitted_author(tmp_path, monkeypatch):
     assert frame['turn_author'] == author
     wire = json.loads(json.dumps(frame))
     assert validate_bootstrap(wire) is wire
+    cloud = {**wire, 'sessiondb_transport': 'cloud-owner', 'scope': {
+        'session_id': 'workspace:session', 'execution_id': 'cloud:' + 'a' * 32,
+        'generation': 0, 'epoch': 1, 'pid': os.getpid(),
+    }}
+    assert validate_bootstrap(cloud) is cloud
+    with pytest.raises(ValueError):
+        validate_bootstrap({**cloud, 'scope': {**cloud['scope'], 'secret': 'not-for-worker'}})
     plain = smw._bootstrap(authority, ref, {'payload': {'text': 'hi'}}, _policy(tmp_path), scope)
     assert plain['turn_author'] is None
     assert validate_bootstrap(json.loads(json.dumps(plain)))['turn_author'] is None
@@ -46,3 +53,30 @@ def test_worker_turn_passes_the_author_to_run_conversation():
     run_worker_turns(agent, {'policy': {'kanban_json': None}, 'text': 'again', 'turn_author': None}, [])
     assert seen == [('hello', {'conversation_history': [], 'turn_author': author}),
                     ('again', {'conversation_history': []})]
+
+
+def test_cloud_worker_uses_control_pipe_for_terminal_receipt(monkeypatch):
+    from queue import Queue
+    from agent import managed_worker
+
+    incoming = Queue()
+    sent = []
+    monkeypatch.setattr(managed_worker, 'read_frame', lambda stream: incoming.get(timeout=2))
+
+    def send(kind, **frame):
+        sent.append((kind, frame))
+        incoming.put({'type': 'sessiondb.receipt', 'id': 'stale', 'result': {'status': 'wrong'}})
+        incoming.put({'type': 'sessiondb.receipt', 'id': frame['id'], 'result': {'status': 'terminal'}})
+
+    controls = managed_worker.WorkerControls(SimpleNamespace(send=send), 'route', cloud_sessiondb=True)
+    incoming.put({'type': 'finish'})
+    assert controls.finish.wait(2)
+    result = controls.persist('worker.persist', session_id='workspace:session', execution_id='cloud:' + 'a' * 32,
+                              epoch=1, generation=0, sequence=3, operation='execution.finish', payload={})
+    assert result == {'status': 'terminal'}
+    assert sent[0][0] == 'sessiondb.persist'
+    assert set(sent[0][1]) == {'id', 'session_id', 'execution_id', 'epoch', 'generation', 'sequence',
+                               'operation', 'payload'}
+    incoming.put({'type': 'invalid'})
+    controls.reader.join(2)
+    assert not controls.reader.is_alive()

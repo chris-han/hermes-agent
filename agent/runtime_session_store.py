@@ -15,6 +15,12 @@ import threading
 _worker_process = False
 
 
+def bind_worker_process():
+    """Mark the bootstrapped interpreter as a worker for all constructor guards."""
+    global _worker_process
+    _worker_process = True
+
+
 def is_worker_process():
     """A successful self-registration makes this interpreter compute-only.
 
@@ -91,8 +97,7 @@ class WorkerRPC:
                 if 'error' in response:
                     raise WorkerPersistenceError(response['error'].get('message', 'persistence_failed'))
                 if method in ('worker.register', 'worker.adopt') and params.get('pid') == os.getpid():
-                    global _worker_process
-                    _worker_process = True
+                    bind_worker_process()
                 return response['result']
 
 
@@ -109,7 +114,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
     adoption. Local queue acceptance is never returned as canonical commit.
     Pending journals live outside age-pruned cache trees.
     """
-    def __init__(self, rpc, scope, outbox_dir, adopted=None, *, max_bytes=4 * 1024 * 1024):
+    def __init__(self, rpc, scope, outbox_dir, adopted=None, *, max_bytes=4 * 1024 * 1024,
+                 bind_delegation=True):
         self.rpc = rpc
         self.scope = dict(scope)
         self.max_bytes = max_bytes
@@ -147,7 +153,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                 # Replay must land the journal exactly on the adopted assignment (a pending
                 # publication moves it to the child); anything else is not this successor's outbox.
                 raise WorkerPersistenceError('outbox_scope_mismatch')
-            if is_worker_process():
+            if bind_delegation and is_worker_process():
                 from tools.async_delegation_worker import bind_worker_delegation_store
                 bind_worker_delegation_store(self)
         except Exception:

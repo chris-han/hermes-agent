@@ -409,13 +409,43 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       }
 
       const { execution_id, owner_epoch: epoch, generation } = assignment
+      async function persist(target: string, sequence: number, operation: string, payload: Record<string, unknown>) {
+        const result = await request('/api/sessions/' + encodeURIComponent(target) + '/worker-receipts',
+          { execution_id, epoch, generation, sequence, operation, payload }, 'POST', undefined, expected,
+          undefined, { claim })
+
+        return result.json()
+      }
+
       return {
         sessionId: canonicalId,
-        async persist(sequence: number, operation: string, payload: Record<string, unknown>) {
-          const result = await request(path + '/worker-receipts',
-            { execution_id, epoch, generation, sequence, operation, payload }, 'POST', undefined, expected,
-            undefined, { claim })
-          return result.json()
+        persist: (sequence: number, operation: string, payload: Record<string, unknown>) =>
+          persist(canonicalId, sequence, operation, payload),
+        bootstrap(pid: number) {
+          return {
+            sessiondb_transport: 'cloud-owner',
+            scope: { session_id: canonicalId, execution_id, epoch, generation, pid }
+          }
+        },
+        async relay(frame: Record<string, unknown>) {
+          const { id, session_id, sequence, operation, payload } = frame
+
+          if (frame.type !== 'sessiondb.persist' || typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id) ||
+              frame.execution_id !== execution_id || frame.epoch !== epoch || frame.generation !== generation ||
+              typeof session_id !== 'string' || !session_id.startsWith(expected.workspaceId + ':') ||
+              !/^[A-Za-z0-9_.:-]+$/.test(session_id) || typeof sequence !== 'number' ||
+              !Number.isSafeInteger(sequence) || sequence < 1 || typeof operation !== 'string' ||
+              !payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            throw new Error('Invalid Cloud worker receipt request.')
+          }
+
+          try {
+            const result = await persist(session_id, sequence, operation, payload as Record<string, unknown>)
+
+            return { type: 'sessiondb.receipt', id, result }
+          } catch {
+            return { type: 'sessiondb.receipt', id, error: 'cloud_worker_receipt_unavailable' }
+          }
         }
       }
     },

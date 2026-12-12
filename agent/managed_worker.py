@@ -84,18 +84,31 @@ def encode_frame(frame):
 
 
 def validate_bootstrap(frame):
-    if set(frame) - {'attachments_v1'} != BOOTSTRAP_FIELDS or frame['version'] != 1:
+    if set(frame) - {'attachments_v1', 'sessiondb_transport'} != BOOTSTRAP_FIELDS or frame['version'] != 1:
         raise ValueError('invalid_managed_worker_bootstrap')
     scope = frame['scope']
-    fields = {'profile_id', 'session_id', 'execution_id', 'generation', 'pid', 'birth', 'secret', 'epoch'}
+    fields = {'session_id', 'execution_id', 'generation', 'pid', 'epoch'}
+    transport = frame.get('sessiondb_transport', 'local')
+    if transport == 'local':
+        fields |= {'profile_id', 'birth', 'secret'}
+    elif transport != 'cloud-owner':
+        raise ValueError('invalid_managed_worker_bootstrap')
     if (not isinstance(scope, dict) or set(scope) != fields or scope['pid'] != os.getpid()
-            or scope['profile_id'] != frame['home'] or not Path(frame['home']).is_absolute()
+            or (transport == 'local' and scope['profile_id'] != frame['home'])
+            or not Path(frame['home']).is_absolute()
             or not isinstance(frame['policy'], dict)
             or any(not isinstance(frame[k], str) for k in ('text', 'route', 'user_id', 'chat_id'))
             or type(frame['safe_mode']) is not bool or type(frame['ignore_user_config']) is not bool
             or (frame['safe_mode'] and not frame['ignore_user_config'])
             or (frame['api_key'] is not None and not isinstance(frame['api_key'], str))):
         raise ValueError('invalid_managed_worker_bootstrap')
+    if transport == 'cloud-owner' and (
+        not isinstance(scope['session_id'], str) or not re.fullmatch(r'[A-Za-z0-9_.:-]+', scope['session_id'])
+        or not isinstance(scope['execution_id'], str) or not re.fullmatch(r'cloud:[a-f0-9]{32}', scope['execution_id'])
+        or type(scope['epoch']) is not int or scope['epoch'] < 1
+        or type(scope['generation']) is not int or scope['generation'] < 0
+    ):
+        raise ValueError('invalid_cloud_worker_scope')
     from agent.turn_author import parse_turn_author
     if frame['turn_author'] is not None and (not isinstance(frame['turn_author'], dict)
                                             or parse_turn_author(frame['turn_author']) is None):
@@ -152,8 +165,11 @@ def _die_with_owner():
 
 
 class WorkerControls:
-    def __init__(self, channel, route):
+    def __init__(self, channel, route, *, cloud_sessiondb=False):
         self.channel, self.route = channel, route
+        self.cloud_sessiondb = cloud_sessiondb
+        self.receipt_waiters = {}
+        self.pipe_closed = False
         self.agent = None
         self.stopped = threading.Event()
         self.finish = threading.Event()
@@ -182,7 +198,19 @@ class WorkerControls:
                     continue
                 if frame == {'type': 'finish'}:
                     self.finish.set()
-                    return
+                    if not self.cloud_sessiondb:
+                        return
+                    continue
+                if self.cloud_sessiondb and frame.get('type') == 'sessiondb.receipt':
+                    keys = set(frame)
+                    if keys not in ({'type', 'id', 'result'}, {'type', 'id', 'error'}) or not isinstance(frame['id'], str):
+                        raise ValueError('invalid_cloud_worker_receipt')
+                    with self.lock:
+                        pending = self.receipt_waiters.get(frame['id'])
+                        if pending is not None and 'receipt' not in pending:
+                            pending['receipt'] = frame
+                            pending['event'].set()
+                    continue
                 if (set(frame) != {'type', 'prompt_id', 'value'} or frame['type'] not in {'approval', 'clarify'}
                         or not isinstance(frame['prompt_id'], str) or not isinstance(frame['value'], str)
                         or len(frame['value']) > 16384):
@@ -198,10 +226,39 @@ class WorkerControls:
                             state['answer'] = frame['value']
                             state['event'].set()
         except (EOFError, OSError, ValueError) as exc:
+            with self.lock:
+                self.pipe_closed = True
+                for pending in self.receipt_waiters.values():
+                    pending['event'].set()
             self.stop()
             self.finish.set()
             if not isinstance(exc, ValueError):
                 _die_with_owner()
+
+    def persist(self, method, *, session_id, execution_id, epoch, generation, sequence, operation, payload):
+        from uuid import uuid4
+        from agent.runtime_session_store import WorkerPersistenceError
+
+        if not self.cloud_sessiondb or method != 'worker.persist':
+            raise WorkerPersistenceError('unsupported_operation')
+        request_id = uuid4().hex
+        pending = {'event': threading.Event()}
+        with self.lock:
+            if self.pipe_closed:
+                raise WorkerPersistenceError('cloud_worker_receipt_unavailable')
+            self.receipt_waiters[request_id] = pending
+        try:
+            self.channel.send('sessiondb.persist', id=request_id, session_id=session_id,
+                              execution_id=execution_id, epoch=epoch, generation=generation,
+                              sequence=sequence, operation=operation, payload=payload)
+            pending['event'].wait(30)
+            receipt = pending.get('receipt', {})
+            if not isinstance(receipt.get('result'), dict):
+                raise WorkerPersistenceError('cloud_worker_receipt_unavailable')
+            return receipt['result']
+        finally:
+            with self.lock:
+                self.receipt_waiters.pop(request_id, None)
 
     def approval(self, data):
         from tools.approval import ack_gateway_approval
@@ -310,11 +367,21 @@ def execute(frame, channel):
     bind_worker_policy(frame)
     from agent.runtime_session_store import RuntimeSessionStore, WorkerRPC
     scope = dict(frame['scope'])
-    rpc = WorkerRPC(frame['home'])
-    adopted = rpc('worker.adopt', **{k: v for k, v in scope.items() if k != 'epoch'})
-    if adopted['owner_epoch'] != scope['epoch']:
-        raise RuntimeError('stale_epoch')
-    store = RuntimeSessionStore(rpc, scope, outbox_dir(frame['home'], scope['execution_id']), adopted)
+    controls = None
+    cloud_sessiondb = frame.get('sessiondb_transport') == 'cloud-owner'
+    if cloud_sessiondb:
+        scope.pop('pid')  # The bootstrap authenticates the process, not the durable journal scope.
+        from agent.runtime_session_store import bind_worker_process
+        bind_worker_process()
+        controls = WorkerControls(channel, frame['route'], cloud_sessiondb=True)
+        store = RuntimeSessionStore(controls.persist, scope, outbox_dir(frame['home'], scope['execution_id']),
+                                    bind_delegation=False)
+    else:
+        rpc = WorkerRPC(frame['home'])
+        adopted = rpc('worker.adopt', **{k: v for k, v in scope.items() if k != 'epoch'})
+        if adopted['owner_epoch'] != scope['epoch']:
+            raise RuntimeError('stale_epoch')
+        store = RuntimeSessionStore(rpc, scope, outbox_dir(frame['home'], scope['execution_id']), adopted)
     from gateway.session_kanban import bind_worker_context
     bind_worker_context(frame)
     # Background processes a previous admission of this session started outlive that worker
@@ -333,7 +400,7 @@ def execute(frame, channel):
     os.environ['HERMES_GATEWAY_SESSION'] = '1'
     from gateway.session_worker_construct import checkpoint_agent_kwargs, construct_kwargs, routing_agent_kwargs
     construct = {'ephemeral_system_prompt': policy.skills_prompt, **construct_kwargs(frame)}
-    controls = WorkerControls(channel, frame['route'])
+    controls = controls or WorkerControls(channel, frame['route'])
     register_gateway_notify(frame['route'], controls.approval)
     agent = None
     try:

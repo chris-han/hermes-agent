@@ -467,7 +467,19 @@ it('keeps Cloud worker credentials and the signed workspace in the owned fetch t
   const worker = await client.openCloudWorker('session', scope, executionRef, claim)
   scope.workspaceId = 'changed'
 
-  await expect(worker.persist(1, 'session.context', {})).rejects.toThrow('Connection lost')
+  const bootstrap = worker.bootstrap(4321)
+
+  expect(bootstrap).toEqual({
+    sessiondb_transport: 'cloud-owner',
+    scope: { session_id: 'workspace:session', execution_id: 'cloud:' + executionRef, epoch: 3, generation: 2, pid: 4321 }
+  })
+  const frame = { ...bootstrap.scope, type: 'sessiondb.persist', id: '1'.repeat(32),
+    sequence: 1, operation: 'session.context', payload: {} }
+
+  await expect(worker.relay({ ...frame, generation: 99 })).rejects.toThrow('Invalid Cloud worker receipt')
+  await expect(worker.relay(frame)).resolves.toEqual({
+    type: 'sessiondb.receipt', id: frame.id, error: 'cloud_worker_receipt_unavailable'
+  })
   expect(transport).toHaveBeenCalledTimes(2)
   const [[assignmentUrl, assignmentRequest], [receiptUrl, receiptRequest]] = transport.mock.calls
   expect(assignmentUrl).toBe('https://cloud.example/api/sessions/workspace%3Asession/worker-assignment')
