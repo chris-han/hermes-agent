@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -148,4 +148,40 @@ it('drains the terminal receipt after an unhandled approval stops the turn', asy
   expect(write.mock.calls.map(call => call[0])).toEqual([
     { version: 1 }, { type: 'stop' }, { type: 'finish' }, { result: { status: 'terminal' } }
   ])
+})
+
+it.skipIf(!process.env.PYTHON)('retires Cloud admission if Stop arrives before worker bootstrap', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'cloud-worker-before-hello-'))
+
+  try {
+    await mkdir(join(cwd, 'agent'))
+    await writeFile(join(cwd, 'agent', '__init__.py'), '')
+    await writeFile(join(cwd, 'agent', 'managed_worker.py'), `
+from pathlib import Path
+import json, os, time
+Path("started").touch()
+time.sleep(0.5)
+print(json.dumps({"type": "hello", "pid": os.getpid()}), flush=True)
+`)
+
+    const controller = new AbortController()
+    const retireUnstarted = vi.fn().mockResolvedValue(undefined)
+    const bootstrap = vi.fn()
+    const relay = vi.fn()
+    const stopped = expect(launchCloudWorkerTurn({
+      python: process.env.PYTHON!, cwd, env: { ...process.env, PYTHONPATH: cwd },
+      signal: controller.signal, turn: { version: 1 },
+      worker: { bootstrap, relay, retireUnstarted },
+      onEvent: async () => {}
+    })).rejects.toThrow()
+
+    await vi.waitFor(() => access(join(cwd, 'started')))
+    controller.abort()
+    await stopped
+    expect(retireUnstarted).toHaveBeenCalledTimes(1)
+    expect(bootstrap).not.toHaveBeenCalled()
+    expect(relay).not.toHaveBeenCalled()
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
 })

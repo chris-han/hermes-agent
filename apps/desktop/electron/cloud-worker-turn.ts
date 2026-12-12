@@ -166,6 +166,7 @@ export async function launchCloudWorkerTurn({ python, cwd, env, signal, ...turn 
   const stdin = child.stdin!
   const stdout = child.stdout!
   let closed = false
+  let bootstrapAttempted = false
   let stopTimer: ReturnType<typeof setTimeout> | undefined
 
   const exited = new Promise<void>(resolve => {
@@ -191,6 +192,11 @@ export async function launchCloudWorkerTurn({ python, cwd, env, signal, ...turn 
     if (closed || stopTimer) {return}
 
     stopTimer = setTimeout(() => child.kill('SIGKILL'), 30_000)
+    if (!bootstrapAttempted) {
+      child.kill()
+      return
+    }
+
     void write({ type: 'stop' }).catch(() => child.kill())
   }
 
@@ -202,12 +208,19 @@ export async function launchCloudWorkerTurn({ python, cwd, env, signal, ...turn 
 
   try {
     return await driveCloudWorkerTurn({
-      ...turn, stdout, write, requestStop: stop, verifyWorker: async hello => {
+      ...turn, stdout, write: frame => {
+        if (!bootstrapAttempted) {signal?.throwIfAborted()}
+        bootstrapAttempted = true
+        return write(frame)
+      }, requestStop: stop, verifyWorker: async hello => {
         signal?.throwIfAborted()
 
         return hello.pid === child.pid
       }
     })
+  } catch (error) {
+    if (!bootstrapAttempted) {await turn.worker.retireUnstarted?.()}
+    throw error
   } finally {
     signal?.removeEventListener('abort', stop)
     clearTimeout(stopTimer)

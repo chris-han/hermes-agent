@@ -683,16 +683,21 @@ return personal}
         const worker = await client.openCloudWorker(sessionId, scope, executionRef,
           randomBytes(32).toString('base64url'), runtime.workDir, requestIdentity)
 
-        if (stream.controller.signal.aborted) {
+        const retireUnstarted = async () => {
+          admissionUnconfirmed = true
           await worker.retireUnstarted()
           admissionUnconfirmed = false
+        }
+
+        if (stream.controller.signal.aborted) {
+          await retireUnstarted()
           stream.controller.signal.throwIfAborted()
         }
 
         admissionUnconfirmed = false
         const completed = await launchCloudWorkerTurn({
           python: runtime.python, cwd: runtime.cwd, env: runtime.env,
-          signal: stream.controller.signal, worker,
+          signal: stream.controller.signal, worker: { ...worker, retireUnstarted },
           turn: {
             version: 1, home: runtime.home, api_key: null, text: message, route: 'cloud:' + executionRef,
             user_id: scope.userId, chat_id: worker.sessionId, turn_author: null,
