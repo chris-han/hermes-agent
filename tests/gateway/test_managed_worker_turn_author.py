@@ -137,7 +137,7 @@ def test_cloud_model_refusal_happens_before_store_open(monkeypatch):
                         lambda *args, **kwargs: pytest.fail('opened store before launch'))
     def deny(frame):
         raise PermissionError('profile mismatch')
-    monkeypatch.setattr('gateway.cloud_worker_launch.resolve_cloud_worker_launch', deny)
+    monkeypatch.setattr('gateway.cloud_worker_launch.prepare_cloud_worker_launch', deny)
 
     with pytest.raises(managed_worker.CloudWorkerNotStarted):
         managed_worker.execute({'sessiondb_transport': 'cloud-owner'}, None)

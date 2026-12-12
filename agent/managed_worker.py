@@ -385,10 +385,10 @@ def execute(frame, channel):
     cloud_sessiondb = frame.get('sessiondb_transport') == 'cloud-owner'
     if cloud_sessiondb:
         from agent.runtime_session_store import bind_worker_process
-        from gateway.cloud_worker_launch import resolve_cloud_worker_launch
+        from gateway.cloud_worker_launch import prepare_cloud_worker_launch
         bind_worker_process()
         try:
-            frame = resolve_cloud_worker_launch(frame)
+            frame = prepare_cloud_worker_launch(frame)
             bind_worker_policy(frame)
         except Exception as exc:
             raise CloudWorkerNotStarted from exc

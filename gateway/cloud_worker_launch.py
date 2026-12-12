@@ -39,3 +39,43 @@ def resolve_cloud_worker_launch(frame):
         **frame, 'policy': asdict(replace(policy, config_json=json.dumps(frozen))),
         'api_key': settings.api_key, 'cloud_revision': selected['revision'],
     }
+
+
+
+def prepare_cloud_worker_launch(frame):
+    """Resolve profile policy before the fresh worker imports any live config."""
+    import subprocess
+    import sys
+
+    from agent.managed_worker import encode_frame
+
+    request = {name: frame[name] for name in ("home", "policy", "safe_mode", "ignore_user_config")}
+    result = subprocess.run(
+        [sys.executable, "-P", "-u", "-m", "gateway.cloud_worker_launch"],
+        input=encode_frame(request), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=25,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False,
+    )
+    if result.returncode:
+        raise PermissionError("cloud_worker_profile_unavailable")
+    prepared = json.loads(result.stdout)
+    if set(prepared) != {"policy", "api_key", "cloud_revision"}:
+        raise ValueError("invalid_cloud_worker_launch")
+    return {**frame, **prepared}
+
+
+def _main():
+    from contextlib import redirect_stdout
+    import sys
+
+    from agent.managed_worker import encode_frame, read_frame
+
+    request = read_frame(sys.stdin.buffer)
+    with redirect_stdout(sys.stderr):
+        prepared = resolve_cloud_worker_launch(request)
+    sys.stdout.buffer.write(encode_frame({
+        name: prepared[name] for name in ("policy", "api_key", "cloud_revision")
+    }))
+
+
+if __name__ == "__main__":
+    _main()
