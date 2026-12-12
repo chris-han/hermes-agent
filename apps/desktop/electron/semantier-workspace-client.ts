@@ -417,8 +417,16 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
       const path = '/api/sessions/' + encodeURIComponent(canonicalId)
 
-      const assignment = await (await request(path + '/worker-assignment', {}, 'POST', undefined, expected,
+      const admit = async () => (await request(path + '/worker-assignment', {}, 'POST', undefined, expected,
         undefined, { claim, executionRef, localTurn: true })).json()
+
+      const assignment = await admit().catch((error: { statusCode?: number } | null) => {
+        if (error?.statusCode !== undefined) {throw error}
+
+        // Admission is idempotent only for the original execution and private claim.
+        // Recover an ambiguous transport/read failure once using that same pair.
+        return admit()
+      })
 
       if (assignment.session_id !== canonicalId || assignment.execution_id !== 'cloud:' + executionRef ||
         !Number.isSafeInteger(assignment.owner_epoch) || assignment.owner_epoch < 1 ||

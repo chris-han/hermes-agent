@@ -500,3 +500,38 @@ it('keeps Cloud worker credentials and the signed workspace in the owned fetch t
     sequence: 1, operation: 'session.context', payload: {}
   })
 })
+
+it('recovers a lost Cloud admission response with the exact same claim and execution', async () => {
+  const executionRef = 'e'.repeat(32)
+  const claim = 'f'.repeat(43)
+  const scope = { userId: 'owner', workspaceId: 'workspace', organizationId: 'org' }
+  const transport = vi.fn<typeof fetch>()
+    .mockRejectedValueOnce(new TypeError('Connection lost after admission'))
+    .mockResolvedValueOnce(Response.json({
+      session_id: 'workspace:session', execution_id: 'cloud:' + executionRef, owner_epoch: 3, generation: 2,
+      launch: { model: 'pinned-model', account_id: 'payer', revision: 'pinned-revision' }
+    }))
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+  const worker = await client.openCloudWorker('session', scope, executionRef, claim, '/owned/local', 'submission-1')
+
+  expect(transport).toHaveBeenCalledTimes(2)
+  const [[firstUrl, first], [retryUrl, retry]] = transport.mock.calls
+
+  expect(retryUrl).toBe(firstUrl)
+  expect(retry?.headers).toEqual(first?.headers)
+  expect(retry?.body).toBe(first?.body)
+  expect(retry?.headers).toMatchObject({
+    'X-Semantier-Worker-Claim': claim, 'X-Semantier-Worker-Execution': executionRef,
+    'X-Semantier-Workspace-Id': scope.workspaceId
+  })
+  expect(worker.bootstrap(4321).scope).toMatchObject({ execution_id: 'cloud:' + executionRef, epoch: 3 })
+})
+
+it('does not retry a rejected Cloud assignment', async () => {
+  const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(null, { status: 409 }))
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+
+  await expect(client.openCloudWorker('session', { userId: 'owner', workspaceId: 'workspace', organizationId: 'org' },
+    'e'.repeat(32), 'f'.repeat(43), '/owned/local', 'submission-1')).rejects.toMatchObject({ statusCode: 409 })
+  expect(transport).toHaveBeenCalledTimes(1)
+})
