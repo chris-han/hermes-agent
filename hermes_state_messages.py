@@ -512,9 +512,11 @@ class SessionMessagesMixin(SessionMessageCleanupMixin):
             messages, patience_s=self._TRANSCRIPT_WRITE_PATIENCE_S)
 
     def _append_messages_in_transaction(self, conn, session_id, messages, *,
-            compression_lock_holder=None, turn_lease_holder=None, turn_lease_ttl_seconds=300.0):
+            compression_lock_holder=None, turn_lease_holder=None, turn_lease_ttl_seconds=300.0,
+            reject_active_turn_lease=False):
         self._check_transcript_write_guards(conn, session_id, compression_lock_holder,
-            turn_lease_holder=turn_lease_holder, turn_lease_ttl_seconds=turn_lease_ttl_seconds)
+            turn_lease_holder=turn_lease_holder, turn_lease_ttl_seconds=turn_lease_ttl_seconds,
+            reject_active_turn_lease=reject_active_turn_lease)
         from agent.transcript_repair import resolve_and_repair_transcript_batch
         inserted_rows = resolve_and_repair_transcript_batch(
             conn,

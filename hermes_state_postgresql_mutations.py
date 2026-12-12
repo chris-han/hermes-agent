@@ -103,9 +103,11 @@ class PostgreSQLMutationsMixin:
             raise CompressionSessionClosedError(session_id)
 
     def _append_messages_in_transaction(self,conn,session_id,messages,*,compression_lock_holder=None,
-            turn_lease_holder=None,turn_lease_ttl_seconds=300.0):
+            turn_lease_holder=None,turn_lease_ttl_seconds=300.0,
+            reject_active_turn_lease=False):
         self._check_transcript_write_guards(conn,session_id,compression_lock_holder,
-            turn_lease_holder=turn_lease_holder,turn_lease_ttl_seconds=turn_lease_ttl_seconds)
+            turn_lease_holder=turn_lease_holder,turn_lease_ttl_seconds=turn_lease_ttl_seconds,
+            reject_active_turn_lease=reject_active_turn_lease)
         return len(self._append_on_conn(conn,session_id,messages))
 
     def _prune_pg_shadowed_checkpoints(self,conn,session_id,messages):

@@ -510,7 +510,7 @@ def register_worker_execution(db, *, epoch: int, execution_id: str, session_id: 
 
 
 def _register_worker_on_connection(conn, *, epoch, execution_id, session_id, generation,
-                                   kind, digest, require_idle):
+                                   kind, digest, require_idle, authorize_new=None):
     _epoch(conn, epoch)
     session = _session(conn, session_id)
     if type(generation) is not int or session['runtime_generation'] != generation:
@@ -528,6 +528,8 @@ def _register_worker_on_connection(conn, *, epoch, execution_id, session_id, gen
         raise RuntimeStoreError('stale_generation')
     if any(conn.execute(_storage_statement(sqlite="SELECT 1 FROM session_admissions WHERE target_session_id=? AND status='unknown'", postgresql="SELECT 1 FROM session_admissions WHERE target_session_id=%s AND status='unknown'", connection=conn), (sid,)).fetchone() for sid in targets):
         raise RuntimeStoreError('unknown_execution')
+    if authorize_new is not None:
+        authorize_new(conn)
     conn.execute(_storage_statement(sqlite="""INSERT INTO worker_executions(execution_id,session_id,kind,owner_epoch,generation,status,adoption_digest)
         VALUES(?,?,?,?,?,'registered',?)""", postgresql="INSERT INTO worker_executions(execution_id,session_id,kind,owner_epoch,generation,status,adoption_digest)\n            VALUES(%s,%s,%s,%s,%s,'registered',%s)", connection=conn), (execution_id, session_id, kind, epoch, generation, digest))
     return _worker_public(_worker_assignment(conn, execution_id, session_id, generation))
@@ -544,6 +546,13 @@ def admit_cloud_worker_execution(db, *, execution_id: str, session_id: str, adop
         _text(value)
     digest = _secret_digest(adoption_secret)
 
+    def require_idle_turn(conn):
+        from hermes_state_errors import SessionActiveWriteGuardError, SessionTurnLeaseLostError
+        try:
+            db._guard_on_conn(conn, session_id)
+        except (SessionActiveWriteGuardError, SessionTurnLeaseLostError) as exc:
+            raise RuntimeStoreError('session_busy') from exc
+
     def write(conn):
         if not is_postgres(conn):
             raise RuntimeStoreError('cloud_sessiondb_required')
@@ -555,6 +564,7 @@ def admit_cloud_worker_execution(db, *, execution_id: str, session_id: str, adop
         return _register_worker_on_connection(
             conn, epoch=epoch, execution_id=execution_id, session_id=session_id,
             generation=generation, kind='compute', digest=digest, require_idle=True,
+            authorize_new=require_idle_turn,
         )
 
     return db._execute_write(write)
@@ -638,7 +648,9 @@ def _worker_append(db, conn, session_id, payload):
     holder = payload.get('turn_lease_holder')
     if holder is not None:
         _text(holder)
-    count = db._append_messages_in_transaction(conn, session_id, messages, turn_lease_holder=holder)
+    count = db._append_messages_in_transaction(
+        conn, session_id, messages, turn_lease_holder=holder, reject_active_turn_lease=True,
+    )
     return {'count': count, 'annotations': row_annotations(messages)}
 
 
