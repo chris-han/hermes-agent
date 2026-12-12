@@ -29,10 +29,11 @@ def resolve_cloud_worker_launch(frame):
         raise PermissionError('cloud_worker_model_selection_changed')
 
     config = {key: value for key, value in config.items() if key not in {'fallback_model', 'fallback_providers'}}
+    # The worker receives the admitted device key separately from its frozen policy.
     policy = build_policy({
         'source': 'gui', 'model': selected['model'], 'provider': 'custom', 'base_url': base,
         'cwd': selected['cwd'], 'safe_mode': frame['safe_mode'], 'ignore_user_config': frame['ignore_user_config'],
-    }, config)
+    }, config, private_secrets={})
     frozen = policy.config(secrets=False)
     frozen['model']['api_mode'] = 'chat_completions'
     return {

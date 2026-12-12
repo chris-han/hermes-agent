@@ -101,6 +101,7 @@ def test_cloud_worker_resolves_only_the_profile_owned_model(tmp_path, monkeypatc
     monkeypatch.setattr('hermes_cli.config.load_config_readonly', lambda: {
         'providers': {'semantier-cloud': {'credential_ref': 'device', 'base_url': settings.base_url}},
         'fallback_model': {'provider': 'other', 'model': 'other'},
+        'terminal': {'docker_env': {'UNRELATED_SECRET': 'unrelated-profile-secret'}},
     })
     monkeypatch.setattr('agent.semantier_gateway.gateway_settings', lambda **_: settings)
     monkeypatch.setattr('agent.semantier_gateway.cloud_model_profile', lambda model, *, settings: {
@@ -119,6 +120,7 @@ def test_cloud_worker_resolves_only_the_profile_owned_model(tmp_path, monkeypatc
     assert config['model']['api_mode'] == 'chat_completions'
     assert 'fallback_model' not in config
     assert 'fixture-device-key' not in hydrated['policy']['config_json']
+    assert 'unrelated-profile-secret' not in json.dumps(hydrated['policy'])
 
     for change in ({'origin': 'https://other.example'}, {'account_id': 'foreign'}, {'revision': 'stale'}):
         with pytest.raises(PermissionError):
