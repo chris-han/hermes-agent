@@ -503,27 +503,60 @@ def register_worker_execution(db, *, epoch: int, execution_id: str, session_id: 
     if kind not in ('cron', 'child', 'compute', 'kanban'):
         raise RuntimeStoreError('invalid_params')
     digest = _secret_digest(adoption_secret)
+    return db._execute_write(lambda conn: _register_worker_on_connection(
+        conn, epoch=epoch, execution_id=execution_id, session_id=session_id,
+        generation=generation, kind=kind, digest=digest, require_idle=require_idle,
+    ))
+
+
+def _register_worker_on_connection(conn, *, epoch, execution_id, session_id, generation,
+                                   kind, digest, require_idle):
+    _epoch(conn, epoch)
+    session = _session(conn, session_id)
+    if type(generation) is not int or session['runtime_generation'] != generation:
+        raise RuntimeStoreError('stale_generation')
+    old = conn.execute(_storage_statement(sqlite='SELECT * FROM worker_executions WHERE execution_id=?', postgresql='SELECT * FROM worker_executions WHERE execution_id=%s', connection=conn), (execution_id,)).fetchone()
+    if old is not None:
+        if (old['session_id'], old['generation'], old['kind'], old['owner_epoch'], old['adoption_digest']) != (session_id, generation, kind, epoch, digest):
+            raise RuntimeStoreError('admission_conflict')
+        return _worker_public(old)
+    from hermes_state_runtime_workers import runtime_lineage, worker_states
+    targets = runtime_lineage(conn, session_id)
+    if require_idle and any(conn.execute(_storage_statement(sqlite="SELECT 1 FROM session_admissions WHERE target_session_id=? AND status IN ('queued','started','unknown')", postgresql="SELECT 1 FROM session_admissions WHERE target_session_id=%s AND status IN ('queued','started','unknown')", connection=conn), (sid,)).fetchone() for sid in targets):
+        raise RuntimeStoreError('stale_generation')
+    if worker_states(conn, session_id):
+        raise RuntimeStoreError('stale_generation')
+    if any(conn.execute(_storage_statement(sqlite="SELECT 1 FROM session_admissions WHERE target_session_id=? AND status='unknown'", postgresql="SELECT 1 FROM session_admissions WHERE target_session_id=%s AND status='unknown'", connection=conn), (sid,)).fetchone() for sid in targets):
+        raise RuntimeStoreError('unknown_execution')
+    conn.execute(_storage_statement(sqlite="""INSERT INTO worker_executions(execution_id,session_id,kind,owner_epoch,generation,status,adoption_digest)
+        VALUES(?,?,?,?,?,'registered',?)""", postgresql="INSERT INTO worker_executions(execution_id,session_id,kind,owner_epoch,generation,status,adoption_digest)\n            VALUES(%s,%s,%s,%s,%s,'registered',%s)", connection=conn), (execution_id, session_id, kind, epoch, generation, digest))
+    return _worker_public(_worker_assignment(conn, execution_id, session_id, generation))
+
+
+def admit_cloud_worker_execution(db, *, execution_id: str, session_id: str, adoption_secret: str) -> dict:
+    """Issue an assignment for an authorized Cloud caller in the current store epoch.
+
+    The persistence service authorizes the caller and resolves the canonical session
+    before calling this function. Retrying the same execution ID and claim reuses
+    the assignment. It does not advance the epoch of existing workers.
+    """
+    for value in (execution_id, session_id):
+        _text(value)
+    digest = _secret_digest(adoption_secret)
+
     def write(conn):
-        _epoch(conn, epoch)
-        session = _session(conn, session_id)
-        if type(generation) is not int or session['runtime_generation'] != generation:
-            raise RuntimeStoreError('stale_generation')
-        old = conn.execute(_storage_statement(sqlite='SELECT * FROM worker_executions WHERE execution_id=?', postgresql='SELECT * FROM worker_executions WHERE execution_id=%s', connection=conn), (execution_id,)).fetchone()
-        if old is not None:
-            if (old['session_id'], old['generation'], old['kind'], old['owner_epoch'], old['adoption_digest']) != (session_id, generation, kind, epoch, digest):
-                raise RuntimeStoreError('admission_conflict')
-            return _worker_public(old)
-        from hermes_state_runtime_workers import runtime_lineage, worker_states
-        targets = runtime_lineage(conn, session_id)
-        if require_idle and any(conn.execute(_storage_statement(sqlite="SELECT 1 FROM session_admissions WHERE target_session_id=? AND status IN ('queued','started','unknown')", postgresql="SELECT 1 FROM session_admissions WHERE target_session_id=%s AND status IN ('queued','started','unknown')", connection=conn), (sid,)).fetchone() for sid in targets):
-            raise RuntimeStoreError('stale_generation')
-        if worker_states(conn, session_id):
-            raise RuntimeStoreError('stale_generation')
-        if any(conn.execute(_storage_statement(sqlite="SELECT 1 FROM session_admissions WHERE target_session_id=? AND status='unknown'", postgresql="SELECT 1 FROM session_admissions WHERE target_session_id=%s AND status='unknown'", connection=conn), (sid,)).fetchone() for sid in targets):
-            raise RuntimeStoreError('unknown_execution')
-        conn.execute(_storage_statement(sqlite="""INSERT INTO worker_executions(execution_id,session_id,kind,owner_epoch,generation,status,adoption_digest)
-            VALUES(?,?,?,?,?,'registered',?)""", postgresql="INSERT INTO worker_executions(execution_id,session_id,kind,owner_epoch,generation,status,adoption_digest)\n            VALUES(%s,%s,%s,%s,%s,'registered',%s)", connection=conn), (execution_id, session_id, kind, epoch, generation, digest))
-        return _worker_public(_worker_assignment(conn, execution_id, session_id, generation))
+        if not is_postgres(conn):
+            raise RuntimeStoreError('cloud_sessiondb_required')
+        db._lock_conversation(conn, session_id)
+        conn.execute("""INSERT INTO runtime_epoch(singleton,epoch,instance_id)
+            VALUES(1,1,'cloud-sessiondb') ON CONFLICT ON CONSTRAINT runtime_epoch_pkey DO NOTHING""")
+        epoch = conn.execute('SELECT epoch FROM runtime_epoch WHERE singleton=1').fetchone()[0]
+        generation = _session(conn, session_id)['runtime_generation']
+        return _register_worker_on_connection(
+            conn, epoch=epoch, execution_id=execution_id, session_id=session_id,
+            generation=generation, kind='compute', digest=digest, require_idle=True,
+        )
+
     return db._execute_write(write)
 
 
