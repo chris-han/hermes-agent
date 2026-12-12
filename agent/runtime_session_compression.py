@@ -1,6 +1,10 @@
 """Concrete worker compression APIs; scope and receipts stay in RuntimeSessionStore."""
 
 
+from contextlib import contextmanager
+from copy import deepcopy
+
+
 def _handoff_rows(messages):
     """Project live compaction dicts onto the owner's closed handoff fields.
 
@@ -25,13 +29,30 @@ class RuntimeSessionCompressionMixin:
         apply_row_annotations(messages, result['annotations'])
         return result['count']
 
+    @contextmanager
+    def compression_binding_snapshot(self):
+        """Share one row across compressor hydration reads on this worker thread."""
+        with self.lock:
+            previous = self._compression_binding_row
+            self._compression_binding_row = {}
+            try:
+                yield
+            finally:
+                self._compression_binding_row = previous
+
     def get_session(self, session_id):
-        if session_id != self.scope['session_id']:
-            from agent.runtime_session_store import WorkerPersistenceError
-            ids = self._apply('compression.lineage', {'target': self.scope['session_id']})['readable_ids']
-            if session_id not in ids:
-                raise WorkerPersistenceError('permission_denied')
-        return self._apply('compression.context', {'target': session_id})['session']
+        with self.lock:
+            if session_id != self.scope['session_id']:
+                from agent.runtime_session_store import WorkerPersistenceError
+                ids = self._apply('compression.lineage', {'target': self.scope['session_id']})['readable_ids']
+                if session_id not in ids:
+                    raise WorkerPersistenceError('permission_denied')
+            elif self._compression_binding_row is not None:
+                snapshot = self._compression_binding_row
+                if session_id not in snapshot:
+                    snapshot[session_id] = self._apply('compression.context', {'target': session_id})['session']
+                return deepcopy(snapshot[session_id])
+            return self._apply('compression.context', {'target': session_id})['session']
 
     def get_compression_lineage(self, session_id):
         return self._apply('compression.lineage', {'target': session_id})['lineage']

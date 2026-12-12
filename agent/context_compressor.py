@@ -2266,13 +2266,15 @@ class ContextCompressor(
         self._ineffective_compression_count = self._prellm_skip_count = 0
         self._anti_thrash_recovery_deadline = self._structural_no_op_backoff_until = self._fallback_probe_at = 0.0
         self._reset_proactive_prune_rearm()
-        self.get_active_compression_failure_cooldown()
-        self._load_fallback_compression_streak()
-        self._load_ineffective_compression_count()
-        self._load_anti_thrash_recovery_deadline()
-        self._load_fallback_probe_at()
-        self._load_consecutive_overload_aborts()
-        self._load_proactive_prune_rearm_tokens()
+        snapshot = getattr(type(session_db), "compression_binding_snapshot", None)
+        with snapshot(session_db) if snapshot else contextlib.nullcontext():
+            self.get_active_compression_failure_cooldown()
+            self._load_fallback_compression_streak()
+            self._load_ineffective_compression_count()
+            self._load_anti_thrash_recovery_deadline()
+            self._load_fallback_probe_at()
+            self._load_consecutive_overload_aborts()
+            self._load_proactive_prune_rearm_tokens()
 
     def on_session_start(self, session_id: str, **kwargs) -> None:
         """Bind session-scoped compression state for a new or resumed session."""

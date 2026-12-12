@@ -120,6 +120,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         self.scope = dict(scope)
         self.max_bytes = max_bytes
         self.lock = threading.RLock()
+        self._compression_binding_row = None
         self.failure = None
         self.path = Path(outbox_dir) / 'pending.json'
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

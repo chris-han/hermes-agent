@@ -98,3 +98,33 @@ def test_terminal_worker_keeps_no_full_history_receipt(tmp_path):
                                        payload={}) == {'status': 'terminal'}
     finally:
         db.close()
+
+
+def test_compressor_binding_reads_one_snapshot_and_later_reads_stay_fresh(tmp_path):
+    from agent.context_compressor import ContextCompressor
+
+    with SessionDB(tmp_path / 'state.db') as db:
+        db.create_session('owned', 'cli')
+        db.set_compression_fallback_streak('owned', 2)
+        db.set_compression_ineffective_count('owned', 3)
+        epoch = begin_runtime_epoch(db, instance_id='fixture')
+        scope = dict(epoch=epoch, execution_id='worker', session_id='owned', generation=0)
+        register_worker_execution(db, **scope, kind='compute', adoption_secret='secret')
+        calls = []
+
+        def receipt(method, **params):
+            calls.append(params['operation'])
+            return mutate_worker_execution(db, **params)
+
+        store = RuntimeSessionStore(receipt, scope, tmp_path / 'outbox')
+        try:
+            compressor = ContextCompressor(model='test-model', quiet_mode=True)
+            compressor.bind_session_state(store, 'owned')
+            assert compressor._fallback_compression_streak == 2
+            assert compressor._ineffective_compression_count == 3
+            assert calls == ['compression.context']
+            db.set_compression_fallback_streak('owned', 5)
+            assert store.get_compression_fallback_streak('owned') == 5
+            assert calls == ['compression.context', 'compression.context']
+        finally:
+            store.close()
