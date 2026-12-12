@@ -331,7 +331,8 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
   const base = new URL(normalizeSemantierWorkspaceOrigin(origin))
 
   async function request(path: string, body?: Record<string, unknown>, method = 'POST', signal?: AbortSignal, scope?: WorkspaceScope,
-                         workbenchSession?: string) {
+                         workbenchSession?: string,
+                         worker?: { claim: string; executionRef?: string }) {
     const timeoutMs = body ? 120_000
       : path.startsWith('/auth/weixin/login/status?') ? 25_000
       : workbenchSession ? 60_000
@@ -350,6 +351,8 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       headers: {
         ...(body ? { 'Content-Type': 'application/json', Origin:base.origin, 'X-Semantier-CSRF':'1' } : {}),
         ...(workbenchSession ? { 'X-Workbench-Session-Ref': workbenchSession } : {}),
+        ...(worker ? { 'X-Semantier-Worker-Claim': worker.claim } : {}),
+        ...(worker?.executionRef ? { 'X-Semantier-Worker-Execution': worker.executionRef } : {}),
         ...(scope ? { 'X-Semantier-User-Id': scope.userId, 'X-Semantier-Workspace-Id': scope.workspaceId,
           'X-Semantier-Organization-Id': scope.organizationId } : {})
       },
@@ -385,6 +388,37 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
   }
 
   return {
+    async openCloudWorker(sessionId: string, scope: WorkspaceScope, executionRef: string, claim: string) {
+      const expected = { ...scope }
+      const canonicalId = sessionId.startsWith(expected.workspaceId + ':')
+        ? sessionId : expected.workspaceId + ':' + sessionId
+
+      if (!/^[A-Za-z0-9_.:-]+$/.test(sessionId) || !/^[a-f0-9]{32}$/.test(executionRef) ||
+        !/^[A-Za-z0-9_-]{43}$/.test(claim) || !expected.userId || !expected.workspaceId || !expected.organizationId) {
+        throw new Error('Invalid Cloud worker assignment request.')
+      }
+
+      const path = '/api/sessions/' + encodeURIComponent(canonicalId)
+      const assignment = await (await request(path + '/worker-assignment', {}, 'POST', undefined, expected,
+        undefined, { claim, executionRef })).json()
+
+      if (assignment.session_id !== canonicalId || assignment.execution_id !== 'cloud:' + executionRef ||
+        !Number.isSafeInteger(assignment.owner_epoch) || assignment.owner_epoch < 1 ||
+        !Number.isSafeInteger(assignment.generation) || assignment.generation < 0) {
+        throw new Error('Invalid Cloud worker assignment response.')
+      }
+
+      const { execution_id, owner_epoch: epoch, generation } = assignment
+      return {
+        sessionId: canonicalId,
+        async persist(sequence: number, operation: string, payload: Record<string, unknown>) {
+          const result = await request(path + '/worker-receipts',
+            { execution_id, epoch, generation, sequence, operation, payload }, 'POST', undefined, expected,
+            undefined, { claim })
+          return result.json()
+        }
+      }
+    },
     async tender(path: string, scope: WorkspaceScope, workbenchSession?: string, body?: Record<string, unknown>) {
       const url = new URL(path, base)
 

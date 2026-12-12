@@ -452,3 +452,33 @@ it('posts the retained FileX path and digest to the file approval route', async 
   expect(url).toBe('https://cloud.example/api/conversations/conversation/turns/turn/weixin-file-approval')
   expect(JSON.parse(String(options?.body))).toEqual(draft)
 })
+
+
+it('keeps Cloud worker credentials and the signed workspace in the owned fetch transport', async () => {
+  const executionRef = 'a'.repeat(32)
+  const claim = 'b'.repeat(43)
+  const scope = { userId: 'owner', workspaceId: 'workspace', organizationId: 'org' }
+  const transport = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({
+      session_id: 'workspace:session', execution_id: 'cloud:' + executionRef, owner_epoch: 3, generation: 2
+    }))
+    .mockRejectedValueOnce(new TypeError('Connection lost'))
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+  const worker = await client.openCloudWorker('session', scope, executionRef, claim)
+  scope.workspaceId = 'changed'
+
+  await expect(worker.persist(1, 'session.context', {})).rejects.toThrow('Connection lost')
+  expect(transport).toHaveBeenCalledTimes(2)
+  const [[assignmentUrl, assignmentRequest], [receiptUrl, receiptRequest]] = transport.mock.calls
+  expect(assignmentUrl).toBe('https://cloud.example/api/sessions/workspace%3Asession/worker-assignment')
+  expect(assignmentRequest?.headers).toMatchObject({ 'X-Semantier-Worker-Execution': executionRef })
+  expect(receiptUrl).toBe('https://cloud.example/api/sessions/workspace%3Asession/worker-receipts')
+  expect(receiptRequest).toMatchObject({
+    credentials: 'include', redirect: 'error', method: 'POST',
+    headers: { 'X-Semantier-Workspace-Id': 'workspace', 'X-Semantier-Worker-Claim': claim }
+  })
+  expect(JSON.parse(String(receiptRequest?.body))).toEqual({
+    epoch: 3, generation: 2, execution_id: 'cloud:' + executionRef,
+    sequence: 1, operation: 'session.context', payload: {}
+  })
+})
