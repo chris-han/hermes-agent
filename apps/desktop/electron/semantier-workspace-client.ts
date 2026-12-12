@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 
 export const WORKSPACE_USER_STOP_ERROR = 'semantier.workspace.user_stop.v1'
 
@@ -506,15 +505,16 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
         encodeURIComponent(source.sourceIdentityRef) + '/content?representation=original'
       const response = await request(path, undefined, 'GET', signal, scope, session)
       const mediaType = response.headers.get('content-type')?.split(';')[0].trim()
-      const bytes = Buffer.from(await response.arrayBuffer())
-      const hash = 'sha256:' + createHash('sha256').update(bytes).digest('hex')
+      const bytes = await response.arrayBuffer()
+      const digest = await crypto.subtle.digest('SHA-256', bytes)
+      const hash = 'sha256:' + Buffer.from(digest).toString('hex')
 
       if (hash !== source.sourceHash || mediaType !== source.mediaType) {
         throw new Error('The prepared source bytes do not match the document revision.')
       }
 
       signal?.throwIfAborted()
-      return bytes
+      return Buffer.from(bytes)
     },
     async tender(path: string, scope: WorkspaceScope, workbenchSession?: string, body?: Record<string, unknown>) {
       const url = new URL(path, base)
