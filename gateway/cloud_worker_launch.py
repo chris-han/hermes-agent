@@ -41,7 +41,6 @@ def resolve_cloud_worker_launch(frame):
     }
 
 
-
 def prepare_cloud_worker_launch(frame):
     """Resolve profile policy before the fresh worker imports any live config."""
     import subprocess

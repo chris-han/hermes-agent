@@ -431,6 +431,9 @@ def execute(frame, channel):
     agent = None
     try:
         with policy_scope(policy):
+            # A Cloud execution route names the worker, not the stored conversation.
+            session_key = (store.get_session(scope['session_id'])['session_key']
+                           if cloud_sessiondb else frame['route'])
             agent = _construct_agent(frame, AIAgent, model=policy.model, provider=policy.provider, base_url=policy.base_url,
                 api_key=frame['api_key'], session_db=store, session_id=scope['session_id'],
                 enabled_toolsets=list(policy.toolsets), max_iterations=policy.max_turns,
@@ -440,7 +443,7 @@ def execute(frame, channel):
                 reasoning_config=policy.reasoning_config,
                 # ``tool`` / ``oneshot`` are storage labels for a CLI-surface agent (session_policy.SURFACES).
                 platform=policy.platform if policy.source in ('tool', 'oneshot') else policy.source,
-                gateway_session_key=frame['route'], user_id=frame['user_id'], chat_id=frame['chat_id'],
+                gateway_session_key=session_key, user_id=frame['user_id'], chat_id=frame['chat_id'],
                 skip_context_files=policy.ignore_rules, load_soul_identity=not policy.ignore_rules,
                 skip_memory=policy.ignore_rules, skip_background_review=True, quiet_mode=True,
                 pass_session_id=policy.pass_session_id,
