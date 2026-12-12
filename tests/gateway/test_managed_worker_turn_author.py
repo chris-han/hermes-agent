@@ -28,7 +28,10 @@ def test_bootstrap_frame_carries_the_admitted_author(tmp_path, monkeypatch):
     assert frame['turn_author'] == author
     wire = json.loads(json.dumps(frame))
     assert validate_bootstrap(wire) is wire
-    cloud = {**wire, 'sessiondb_transport': 'cloud-owner', 'scope': {
+    cloud = {**wire, 'sessiondb_transport': 'cloud-owner', 'policy': {
+        'origin': 'https://cloud.example', 'model': 'selected', 'revision': 'revision',
+        'account_id': 'payer', 'cwd': str(tmp_path),
+    }, 'scope': {
         'session_id': 'workspace:session', 'execution_id': 'cloud:' + 'a' * 32,
         'generation': 0, 'epoch': 1, 'pid': os.getpid(),
     }}
@@ -80,3 +83,36 @@ def test_cloud_worker_uses_control_pipe_for_terminal_receipt(monkeypatch):
     incoming.put({'type': 'invalid'})
     controls.reader.join(2)
     assert not controls.reader.is_alive()
+
+
+def test_cloud_worker_resolves_only_the_profile_owned_model(tmp_path, monkeypatch):
+    from agent.semantier_gateway import GatewaySettings
+    from gateway.cloud_worker_launch import resolve_cloud_worker_launch
+
+    settings = GatewaySettings('https://cloud.example/v1', 'fixture-device-key')
+    monkeypatch.setattr('hermes_constants.get_hermes_home', lambda: tmp_path)
+    monkeypatch.setattr('hermes_cli.config.load_config_readonly', lambda: {
+        'providers': {'semantier-cloud': {'credential_ref': 'device', 'base_url': settings.base_url}},
+        'fallback_model': {'provider': 'other', 'model': 'other'},
+    })
+    monkeypatch.setattr('agent.semantier_gateway.gateway_settings', lambda **_: settings)
+    monkeypatch.setattr('agent.semantier_gateway.cloud_model_profile', lambda model, *, settings: {
+        'account_id': 'signed-payer', 'revision': 'pinned-revision', 'protocol': 'chat_completions',
+    })
+    selected = {'model': 'approved-model', 'origin': 'https://cloud.example', 'cwd': str(tmp_path),
+                'account_id': 'signed-payer', 'revision': 'pinned-revision'}
+    frame = {'home': str(tmp_path), 'policy': selected, 'safe_mode': False, 'ignore_user_config': False}
+
+    hydrated = resolve_cloud_worker_launch(frame)
+    assert hydrated['api_key'] == 'fixture-device-key'
+    assert hydrated['cloud_revision'] == 'pinned-revision'
+    assert hydrated['policy']['model'] == 'approved-model'
+    config = json.loads(hydrated['policy']['config_json'])
+    assert config['model']['base_url'] == settings.base_url
+    assert config['model']['api_mode'] == 'chat_completions'
+    assert 'fallback_model' not in config
+    assert 'fixture-device-key' not in hydrated['policy']['config_json']
+
+    for change in ({'origin': 'https://other.example'}, {'account_id': 'foreign'}, {'revision': 'stale'}):
+        with pytest.raises(PermissionError):
+            resolve_cloud_worker_launch({**frame, 'policy': {**selected, **change}})

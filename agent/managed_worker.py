@@ -109,6 +109,18 @@ def validate_bootstrap(frame):
         or type(scope['generation']) is not int or scope['generation'] < 0
     ):
         raise ValueError('invalid_cloud_worker_scope')
+    if transport == 'cloud-owner':
+        from urllib.parse import urlsplit
+        selected = frame['policy']
+        if (set(selected) != {'model', 'account_id', 'revision', 'origin', 'cwd'}
+                or any(not isinstance(value, str) or not value for value in selected.values())
+                or frame['api_key'] is not None or not Path(selected['cwd']).is_absolute()
+                or frame.get('attachments_v1') is not None):
+            raise ValueError('invalid_cloud_worker_policy')
+        origin = urlsplit(selected['origin'])
+        if (origin.scheme != 'https' or not origin.hostname or origin.username or origin.password
+                or origin.path or origin.query or origin.fragment):
+            raise ValueError('invalid_cloud_worker_policy')
     from agent.turn_author import parse_turn_author
     if frame['turn_author'] is not None and (not isinstance(frame['turn_author'], dict)
                                             or parse_turn_author(frame['turn_author']) is None):
@@ -364,15 +376,18 @@ def tool_frame(call_id, name, args, *result):
 def execute(frame, channel):
     # The owner RPC below imports gateway/config modules (hermes_cli.config, providers,
     # hermes_cli.plugins) transitively; the policy must already be frozen when they load.
+    cloud_sessiondb = frame.get('sessiondb_transport') == 'cloud-owner'
+    if cloud_sessiondb:
+        from agent.runtime_session_store import bind_worker_process
+        from gateway.cloud_worker_launch import resolve_cloud_worker_launch
+        bind_worker_process()
+        frame = resolve_cloud_worker_launch(frame)
     bind_worker_policy(frame)
     from agent.runtime_session_store import RuntimeSessionStore, WorkerRPC
     scope = dict(frame['scope'])
     controls = None
-    cloud_sessiondb = frame.get('sessiondb_transport') == 'cloud-owner'
     if cloud_sessiondb:
         scope.pop('pid')  # The bootstrap authenticates the process, not the durable journal scope.
-        from agent.runtime_session_store import bind_worker_process
-        bind_worker_process()
         controls = WorkerControls(channel, frame['route'], cloud_sessiondb=True)
         store = RuntimeSessionStore(controls.persist, scope, outbox_dir(frame['home'], scope['execution_id']),
                                     bind_delegation=False)
@@ -425,6 +440,8 @@ def execute(frame, channel):
                 tool_start_callback=lambda call_id, name, args: channel.send('tool.start', **tool_frame(call_id, name, args)),
                 tool_complete_callback=lambda call_id, name, args, result: channel.send('tool.complete',
                                                                                          **tool_frame(call_id, name, args, result)))
+            if cloud_sessiondb:
+                agent._semantier_cloud_revision = frame['cloud_revision']
             controls.agent = agent
             if controls.stopped.is_set():
                 from agent.interrupt_compat import request_hard_interrupt
