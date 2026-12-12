@@ -461,29 +461,30 @@ export function BootFailureOverlay() {
     // bundled install is not fixed by reinstalling.
     const damagedPayload = bundledInstallMissing
 
-    const fixAction: RecoveryAction | null = damagedPayload && !window.hermesDesktop?.semantierUi
-      ? {
-          key: 'reinstall',
-          label: copy.reinstallApp,
-          onClick: () => openExternalLink(DESKTOP_DOCS_URL),
-          icon: <ExternalLink />,
-          variant: 'secondary'
-        }
-      : bundled
-        ? null
-        : {
-            key: 'repair',
-            label: copy.repairInstall,
-            onClick: () => void repair(),
-            icon: <Wrench />,
-            variant: 'secondary',
-            busy: 'repair'
+    const fixAction: RecoveryAction | null =
+      damagedPayload && !window.hermesDesktop?.semantierUi
+        ? {
+            key: 'reinstall',
+            label: copy.reinstallApp,
+            onClick: () => openExternalLink(DESKTOP_DOCS_URL),
+            icon: <ExternalLink />,
+            variant: 'secondary'
           }
+        : bundled
+          ? null
+          : {
+              key: 'repair',
+              label: copy.repairInstall,
+              onClick: () => void repair(),
+              icon: <Wrench />,
+              variant: 'secondary',
+              busy: 'repair'
+            }
 
     const repairMissing = fixAction?.key === 'repair' && localCause === 'installMissing'
     actions = [
       repairMissing ? { ...retryAction, variant: 'secondary' } : retryAction,
-      ...(fixAction ? [{ ...fixAction, variant: repairMissing ? 'default' as const : fixAction.variant }] : []),
+      ...(fixAction ? [{ ...fixAction, variant: repairMissing ? ('default' as const) : fixAction.variant }] : []),
       { ...settingsAction, variant: 'ghost' }
     ]
     hint = bundled ? '' : copy.repairHint
@@ -523,10 +524,17 @@ export function BootFailureOverlay() {
         <DialogCloseButton />
         <div className="grid gap-3 px-5 pt-5">
           <div className="flex items-center gap-3 pr-8">
-            <svg aria-hidden="true" className="shrink-0" data-slot="boot-recovery-icon" width="1.25rem" height="1.25rem" viewBox="0 0 24 24">
+            <svg
+              aria-hidden="true"
+              className="shrink-0"
+              data-slot="boot-recovery-icon"
+              height="1.25rem"
+              viewBox="0 0 24 24"
+              width="1.25rem"
+            >
               <circle cx="12" cy="12" r="10" />
-              <path d="M12 6.5v6.75" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-              <circle cx="12" cy="17" r="0.9" fill="currentColor" />
+              <path d="M12 6.5v6.75" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.5" />
+              <circle cx="12" cy="17" fill="currentColor" r="0.9" />
             </svg>
             <DialogPrimitive.Title asChild>
               <h2 className="text-[0.9375rem] font-semibold tracking-tight">

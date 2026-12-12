@@ -2,114 +2,163 @@ import { expect, it, vi } from 'vitest'
 
 import { tenderPluginPath, tenderWorkspaceOperation } from './semantier-tender-review'
 
-const scope = {userId: 'oa-test', workspaceId: 'workspace-owned', organizationId: 'organization-owned'}
+const scope = { userId: 'oa-test', workspaceId: 'workspace-owned', organizationId: 'organization-owned' }
 const suffix = '?session_ref=session_owned'
 
 const artifact = {
-  artifact_kind: 'ontology_release_bundle', artifact_ref: 'ontology-release:published', artifact_hash: 'sha256:' + 'a'.repeat(64)
+  artifact_kind: 'ontology_release_bundle',
+  artifact_ref: 'ontology-release:published',
+  artifact_hash: 'sha256:' + 'a'.repeat(64)
 }
 
 const occurrence = 'evidence:' + 'b'.repeat(64)
 
-it.each([null, 'evidence', 'justification'])('checks complete rule evidence in signed Workspace scope (difference: %s)', async (difference) => {
-  const target = { target_artifact_pin: { artifact_ref: 'target' }, preparation_pin: { artifact_ref: 'prepared' } }
-  const outcomes = [{ rule_id: 'rule:exact', outcome: 'UNKNOWN' }]
-  const evaluations = [{ ...outcomes[0], predicate_results: [{ evidence_refs: [occurrence] }] }]
+it.each([null, 'evidence', 'justification'])(
+  'checks complete rule evidence in signed Workspace scope (difference: %s)',
+  async difference => {
+    const target = { target_artifact_pin: { artifact_ref: 'target' }, preparation_pin: { artifact_ref: 'prepared' } }
+    const outcomes = [{ rule_id: 'rule:exact', outcome: 'UNKNOWN' }]
+    const evaluations = [{ ...outcomes[0], predicate_results: [{ evidence_refs: [occurrence] }] }]
 
-  const hostedEvaluations = difference === 'evidence'
-    ? [{ ...evaluations[0], predicate_results: [{ evidence_refs: ['evidence:' + 'c'.repeat(64)] }] }]
-    : evaluations
+    const hostedEvaluations =
+      difference === 'evidence'
+        ? [{ ...evaluations[0], predicate_results: [{ evidence_refs: ['evidence:' + 'c'.repeat(64)] }] }]
+        : evaluations
 
-  const justifications = [{
-    schema_version: 'runtime_justification.v1', result: 'UNKNOWN', reason_code: 'missing_inputs',
-    rule_refs: ['rule:exact'], ir_node_refs: [], competency_refs: [], source_evidence_refs: [occurrence]
-  }]
-  const hostedJustifications = difference === 'justification'
-    ? [{ ...justifications[0], reason_code: 'different_reason' }]
-    : justifications
+    const justifications = [
+      {
+        schema_version: 'runtime_justification.v1',
+        result: 'UNKNOWN',
+        reason_code: 'missing_inputs',
+        rule_refs: ['rule:exact'],
+        ir_node_refs: [],
+        competency_refs: [],
+        source_evidence_refs: [occurrence]
+      }
+    ]
 
-  const executionEpoch = {
-    artifact_kind: 'runtime_execution_epoch', artifact_ref: 'runtime-execution-epoch:test',
-    artifact_hash: 'sha256:' + 'd'.repeat(64)
-  }
+    const hostedJustifications =
+      difference === 'justification' ? [{ ...justifications[0], reason_code: 'different_reason' }] : justifications
 
-  const factsProjection = {
-    artifact_kind: 'tender_observed_facts_projection_receipt', artifact_ref: 'projection:test',
-    artifact_hash: 'sha256:' + 'e'.repeat(64)
-  }
-
-  const admission = { verified: true }
-  const authorize = vi.fn(async () => {})
-
-  const native = vi.fn(async () => ({
-    rule_outcomes: outcomes, rule_evaluations: evaluations, justifications, execution_epoch_pin: executionEpoch,
-    facts_projection_pin: factsProjection
-  }))
-
-  const cloud = vi.fn(async (path: string, session?: string, body?: unknown) => {
-    if (path === '/api/sessions?limit=500') {
-      return Response.json({sessions: [{id: 'session_owned', title: 'Tender review'}]})
+    const executionEpoch = {
+      artifact_kind: 'runtime_execution_epoch',
+      artifact_ref: 'runtime-execution-epoch:test',
+      artifact_hash: 'sha256:' + 'd'.repeat(64)
     }
 
-    expect(session).toBe('session_owned')
-
-    if (path.endsWith('/published-packs/import')) { return Response.json(admission) }
-
-    if (path.endsWith('/context')) {
-      return Response.json({ ...target, session_ref: 'workspace-owned:session_owned', material_context_revision: 6 })
+    const factsProjection = {
+      artifact_kind: 'tender_observed_facts_projection_receipt',
+      artifact_ref: 'projection:test',
+      artifact_hash: 'sha256:' + 'e'.repeat(64)
     }
 
-    expect(path).toBe('/api/tender-review/reports')
-    expect(body).toMatchObject({ ...target, expected_material_context_revision: 6,
-      admitted_advisory: {
-        release_pin: artifact, target_evidence_ref: occurrence, execution_epoch_pin: executionEpoch,
-        facts_projection_pin: factsProjection
-      } })
+    const admission = { verified: true }
+    const authorize = vi.fn(async () => {})
 
-    return Response.json({ organization_id: scope.organizationId, workspace_id: scope.workspaceId,
-      session_ref: 'workspace-owned:session_owned',
-      admitted_advisory: {
-        rule_evaluations: hostedEvaluations, justifications: hostedJustifications, execution_epoch_pin: executionEpoch
-      } })
-  })
+    const native = vi.fn(async () => ({
+      rule_outcomes: outcomes,
+      rule_evaluations: evaluations,
+      justifications,
+      execution_epoch_pin: executionEpoch,
+      facts_projection_pin: factsProjection
+    }))
 
-  const owners = { scope, authorize, cloud, native }
-  const managed = await tenderWorkspaceOperation(tenderPluginPath + '/managed-session', 'GET', undefined, owners)
-  expect(managed).toMatchObject({sessions: [{key: 'session_owned'}]})
+    const cloud = vi.fn(async (path: string, session?: string, body?: unknown) => {
+      if (path === '/api/sessions?limit=500') {
+        return Response.json({ sessions: [{ id: 'session_owned', title: 'Tender review' }] })
+      }
 
-  const execution = tenderWorkspaceOperation(tenderPluginPath + '/execute-published-pack' + suffix, 'POST',
-    { package: { package_hash: 'digest' }, release_pin: artifact, target_evidence_ref: occurrence }, owners)
+      expect(session).toBe('session_owned')
 
-  if (difference) {
-    await expect(execution).rejects.toThrow('NATIVE_TENDER_EXECUTION_PARITY_FAILED')
-  } else {
-    await expect(execution).resolves.toMatchObject({ native_execution: { parity: 'MATCH', rule_outcomes: outcomes } })
+      if (path.endsWith('/published-packs/import')) {
+        return Response.json(admission)
+      }
+
+      if (path.endsWith('/context')) {
+        return Response.json({ ...target, session_ref: 'workspace-owned:session_owned', material_context_revision: 6 })
+      }
+
+      expect(path).toBe('/api/tender-review/reports')
+      expect(body).toMatchObject({
+        ...target,
+        expected_material_context_revision: 6,
+        admitted_advisory: {
+          release_pin: artifact,
+          target_evidence_ref: occurrence,
+          execution_epoch_pin: executionEpoch,
+          facts_projection_pin: factsProjection
+        }
+      })
+
+      return Response.json({
+        organization_id: scope.organizationId,
+        workspace_id: scope.workspaceId,
+        session_ref: 'workspace-owned:session_owned',
+        admitted_advisory: {
+          rule_evaluations: hostedEvaluations,
+          justifications: hostedJustifications,
+          execution_epoch_pin: executionEpoch
+        }
+      })
+    })
+
+    const owners = { scope, authorize, cloud, native }
+    const managed = await tenderWorkspaceOperation(tenderPluginPath + '/managed-session', 'GET', undefined, owners)
+    expect(managed).toMatchObject({ sessions: [{ key: 'session_owned' }] })
+
+    const execution = tenderWorkspaceOperation(
+      tenderPluginPath + '/execute-published-pack' + suffix,
+      'POST',
+      { package: { package_hash: 'digest' }, release_pin: artifact, target_evidence_ref: occurrence },
+      owners
+    )
+
+    if (difference) {
+      await expect(execution).rejects.toThrow('NATIVE_TENDER_EXECUTION_PARITY_FAILED')
+    } else {
+      await expect(execution).resolves.toMatchObject({ native_execution: { parity: 'MATCH', rule_outcomes: outcomes } })
+    }
+
+    expect(native).toHaveBeenCalledExactlyOnceWith('native-pack-evaluate', {
+      admission,
+      package: { package_hash: 'digest' },
+      release_pin: artifact,
+      target_evidence_ref: occurrence,
+      scope: { workspace_id: scope.workspaceId, organization_id: scope.organizationId }
+    })
   }
-  expect(native).toHaveBeenCalledExactlyOnceWith('native-pack-evaluate', {
-    admission, package: { package_hash: 'digest' }, release_pin: artifact, target_evidence_ref: occurrence,
-    scope: { workspace_id: scope.workspaceId, organization_id: scope.organizationId }
-  })
-})
+)
 
 it('requires the signed account before forwarding a protected Tender request', async () => {
-  const owners = { scope,
-    authorize: vi.fn(async () => { throw new Error('Workspace changed') }),
-    cloud: vi.fn(), native: vi.fn()
+  const owners = {
+    scope,
+    authorize: vi.fn(async () => {
+      throw new Error('Workspace changed')
+    }),
+    cloud: vi.fn(),
+    native: vi.fn()
   }
 
-  await expect(tenderWorkspaceOperation(tenderPluginPath + '/export' + suffix, 'POST', artifact, owners))
-    .rejects.toThrow('Workspace changed')
+  await expect(
+    tenderWorkspaceOperation(tenderPluginPath + '/export' + suffix, 'POST', artifact, owners)
+  ).rejects.toThrow('Workspace changed')
   expect(owners.cloud).not.toHaveBeenCalled()
   expect(owners.native).not.toHaveBeenCalled()
 })
 
 it('reads Tender’s included Law Pack in signed scope without a review session', async () => {
   const dependency = { release_pin: artifact, version: '2.0.0', status: 'AVAILABLE' }
-  const owners = { scope, authorize: vi.fn(async () => {}),
-    cloud: vi.fn(async () => Response.json(dependency)), native: vi.fn() }
 
-  await expect(tenderWorkspaceOperation(tenderPluginPath + '/default-law-pack', 'GET', undefined, owners))
-    .resolves.toEqual(dependency)
+  const owners = {
+    scope,
+    authorize: vi.fn(async () => {}),
+    cloud: vi.fn(async () => Response.json(dependency)),
+    native: vi.fn()
+  }
+
+  await expect(
+    tenderWorkspaceOperation(tenderPluginPath + '/default-law-pack', 'GET', undefined, owners)
+  ).resolves.toEqual(dependency)
   expect(owners.cloud).toHaveBeenCalledExactlyOnceWith('/api/tender-review/default-law-pack')
   expect(owners.authorize).toHaveBeenCalledTimes(2)
   expect(owners.native).not.toHaveBeenCalled()
@@ -149,9 +198,14 @@ it('compares saved alternatives only through the signed DEVELOPMENT owner', asyn
 })
 
 it('saves and reopens a comparison through the scoped Workspace owner', async () => {
-  const exact = { ...artifact, artifact_kind: 'tender_scenario_comparison', artifact_ref: 'tender-scenario-comparison:exact' }
+  const exact = {
+    ...artifact,
+    artifact_kind: 'tender_scenario_comparison',
+    artifact_ref: 'tender-scenario-comparison:exact'
+  }
   const cloud = vi.fn(async () => Response.json({ comparison_hash: exact.artifact_hash }))
   const owners = { scope, authorize: vi.fn(async () => 'DEVELOPMENT'), cloud, native: vi.fn() }
+
   const invoke = (action: string, method: string, body?: unknown) =>
     tenderWorkspaceOperation(tenderPluginPath + action + suffix, method, body, owners)
 
@@ -162,24 +216,46 @@ it('saves and reopens a comparison through the scoped Workspace owner', async ()
   expect(cloud.mock.calls).toEqual([
     ['/api/tender-review/dev-scenario-comparison/save', 'session_owned', { selected: exact }],
     ['/api/tender-review/dev-scenario-comparison', 'session_owned', undefined],
-    ['/api/tender-review/dev-scenario-comparison?comparison_ref=tender-scenario-comparison%3Aexact&hash=' + encodeURIComponent(exact.artifact_hash), 'session_owned', undefined],
+    [
+      '/api/tender-review/dev-scenario-comparison?comparison_ref=tender-scenario-comparison%3Aexact&hash=' +
+        encodeURIComponent(exact.artifact_hash),
+      'session_owned',
+      undefined
+    ]
   ])
   expect(owners.native).not.toHaveBeenCalled()
 })
 
 it('reads and reopens exact scenarios only in the signed DEVELOPMENT workspace', async () => {
   const preview = {
-    organization_id: scope.organizationId, workspace_id: scope.workspaceId,
-    session_ref: 'workspace-owned:session_owned', preview_ref: 'tender-dev-preview:scenario',
-    preview_hash: 'sha256:' + 'c'.repeat(64),
+    organization_id: scope.organizationId,
+    workspace_id: scope.workspaceId,
+    session_ref: 'workspace-owned:session_owned',
+    preview_ref: 'tender-dev-preview:scenario',
+    preview_hash: 'sha256:' + 'c'.repeat(64)
   }
-  const scenario = { artifact_kind: 'tender_dev_preview', artifact_ref: preview.preview_ref, artifact_hash: preview.preview_hash }
+
+  const scenario = {
+    artifact_kind: 'tender_dev_preview',
+    artifact_ref: preview.preview_ref,
+    artifact_hash: preview.preview_hash
+  }
+
   const cloud = vi.fn(async (path: string) => {
-    if (path === '/api/tender-review/context') { return Response.json({ session_ref: preview.session_ref }) }
-    if (path === '/api/tender-review/dev-previews') { return Response.json([preview]) }
-    expect(path).toBe('/api/tender-review/dev-previews?preview_ref=tender-dev-preview%3Ascenario&hash=sha256%3A' + 'c'.repeat(64))
+    if (path === '/api/tender-review/context') {
+      return Response.json({ session_ref: preview.session_ref })
+    }
+
+    if (path === '/api/tender-review/dev-previews') {
+      return Response.json([preview])
+    }
+    expect(path).toBe(
+      '/api/tender-review/dev-previews?preview_ref=tender-dev-preview%3Ascenario&hash=sha256%3A' + 'c'.repeat(64)
+    )
+
     return Response.json(preview)
   })
+
   const owners = { scope, authorize: vi.fn(async () => 'DEVELOPMENT'), cloud, native: vi.fn() }
   const read = () => tenderWorkspaceOperation(tenderPluginPath + '/scenario-history' + suffix, 'GET', undefined, owners)
   const reopen = () => tenderWorkspaceOperation(tenderPluginPath + '/reopen' + suffix, 'POST', scenario, owners)
@@ -195,20 +271,39 @@ it('reads and reopens exact scenarios only in the signed DEVELOPMENT workspace',
 
 it('reads catalog observations through the signed managed Workspace without a Tender session', async () => {
   const observation = {
-    catalog_key: 'catalog', source_mode: 'LIVE', attempted_at: '2026-12-10T00:00:00Z',
-    organization_id: scope.organizationId, workspace_id: scope.workspaceId,
+    catalog_key: 'catalog',
+    source_mode: 'LIVE',
+    attempted_at: '2026-12-10T00:00:00Z',
+    organization_id: scope.organizationId,
+    workspace_id: scope.workspaceId,
     observation_pin: artifact
   }
-  const newer = {...observation, attempted_at: '2026-12-10T00:01:00Z'}
-  const review = {work_id: 'revision:exact', observation_pin: artifact}
-  const series = () => Response.json({ items: [{ occurrences: [
-    {result: { schema_version: 'china_law_catalog_result.v1', catalogs: [newer] }},
-    {result: { schema_version: 'china_law_catalog_result.v1', catalogs: [observation], revision_work: [review] }}
-  ] }] })
+
+  const newer = { ...observation, attempted_at: '2026-12-10T00:01:00Z' }
+  const review = { work_id: 'revision:exact', observation_pin: artifact }
+
+  const series = () =>
+    Response.json({
+      items: [
+        {
+          occurrences: [
+            { result: { schema_version: 'china_law_catalog_result.v1', catalogs: [newer] } },
+            {
+              result: {
+                schema_version: 'china_law_catalog_result.v1',
+                catalogs: [observation],
+                revision_work: [review]
+              }
+            }
+          ]
+        }
+      ]
+    })
+
   const owners = { scope, authorize: vi.fn(async () => {}), cloud: vi.fn(async () => series()), native: vi.fn() }
   const read = () => tenderWorkspaceOperation(tenderPluginPath + '/catalog-coverage', 'GET', undefined, owners)
 
-  await expect(read()).resolves.toEqual({catalogs: [newer], revision_work: [review]})
+  await expect(read()).resolves.toEqual({ catalogs: [newer], revision_work: [review] })
   expect(owners.cloud).toHaveBeenCalledExactlyOnceWith('/api/scheduled-work')
   expect(owners.authorize).toHaveBeenCalledTimes(2)
   expect(owners.native).not.toHaveBeenCalled()
@@ -222,17 +317,34 @@ it('submits an exact-source documentary proposal through the signed review owner
   const preparation = { ...artifact, artifact_kind: 'workspace_artifact_preparation' }
   const head = { ...artifact, artifact_kind: 'tender_review_record' }
   const subject = { kind: 'SOURCE_OCCURRENCE', evidence_ref: occurrence }
+
   const response = {
-    organization_id: scope.organizationId, workspace_id: scope.workspaceId, session_ref: 'workspace-owned:session_owned',
+    organization_id: scope.organizationId,
+    workspace_id: scope.workspaceId,
+    session_ref: 'workspace-owned:session_owned'
   }
-  const owners = { scope, authorize: vi.fn(async () => 'DEVELOPMENT'),
-    cloud: vi.fn(async () => Response.json(response)), native: vi.fn() }
+
+  const owners = {
+    scope,
+    authorize: vi.fn(async () => 'DEVELOPMENT'),
+    cloud: vi.fn(async () => Response.json(response)),
+    native: vi.fn()
+  }
+
   const input = {
-    subject, request_id: 'request:test', cursor_ref: 'cursor:test', expected_material_context_revision: 4,
-    target_artifact_pin: target, preparation_pin: preparation, expected_head_pin: head,
-    proposed_replacement: 'Make the reference explicit.', user_note: '', action: 'NO_CONCERN_RAISED_IN_SCOPE',
-    professional_assessment_pin: artifact,
+    subject,
+    request_id: 'request:test',
+    cursor_ref: 'cursor:test',
+    expected_material_context_revision: 4,
+    target_artifact_pin: target,
+    preparation_pin: preparation,
+    expected_head_pin: head,
+    proposed_replacement: 'Make the reference explicit.',
+    user_note: '',
+    action: 'NO_CONCERN_RAISED_IN_SCOPE',
+    professional_assessment_pin: artifact
   }
+
   const submit = (value: unknown) =>
     tenderWorkspaceOperation(tenderPluginPath + '/propose-documentary-change' + suffix, 'POST', value, owners)
 
@@ -240,10 +352,19 @@ it('submits an exact-source documentary proposal through the signed review owner
   expect(owners.cloud).not.toHaveBeenCalled()
   await expect(submit(input)).resolves.toEqual(response)
   expect(owners.cloud).toHaveBeenCalledExactlyOnceWith('/api/tender-review/records', 'session_owned', {
-    subject, request_id: 'request:test', idempotency_key: 'request:test', cursor_ref: 'cursor:test',
-    expected_material_context_revision: 4, target_artifact_pin: target, preparation_pin: preparation,
-    expected_head_pin: head, proposed_replacement: 'Make the reference explicit.', user_note: '',
-    action: 'PROPOSE_CHANGE', status: 'RECORDED', requested_material: '',
+    subject,
+    request_id: 'request:test',
+    idempotency_key: 'request:test',
+    cursor_ref: 'cursor:test',
+    expected_material_context_revision: 4,
+    target_artifact_pin: target,
+    preparation_pin: preparation,
+    expected_head_pin: head,
+    proposed_replacement: 'Make the reference explicit.',
+    user_note: '',
+    action: 'PROPOSE_CHANGE',
+    status: 'RECORDED',
+    requested_material: ''
   })
   expect(owners.native).not.toHaveBeenCalled()
 })
