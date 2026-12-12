@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ackComposerInsert } from '@/app/chat/composer/focus'
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { host } from '@/sdk'
+import { host, OfficeDocumentRendererSlot } from '@/sdk'
 import { $selectedStoredSessionId, setActiveSessionId, setAwaitingResponse, setBusy } from '@/store/session'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 
@@ -20,6 +20,14 @@ vi.mock('@/store/gateway', async importOriginal => ({
   openGatewayForAgent: warmMocks.openGatewayForAgent,
   openGatewayForProfile: warmMocks.openGatewayForProfile
 }))
+
+it('exposes the shared Office viewer only in the Semantier composition', () => {
+  if (process.env.SEMANTIER_DESKTOP_WORKSPACE_OFFICE === '1') {
+    expect(typeof OfficeDocumentRendererSlot).toBe('function')
+  } else {
+    expect(OfficeDocumentRendererSlot).toBeNull()
+  }
+})
 
 describe('host.warmProfile routing contract', () => {
   beforeEach(() => {

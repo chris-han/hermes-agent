@@ -428,6 +428,42 @@ it('waits for the Workspace proxy to read the signed schedule projection', async
   }
 })
 
+it('reads prepared source bytes through the signed scoped route and verifies the revision', async () => {
+  const scope = { userId: 'user', workspaceId: 'workspace', organizationId: 'org' }
+  const source = {
+    sourceIdentityRef: 'governed-source:prepared_123',
+    sourceHash: 'sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+    mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  }
+  const transport = vi.fn<typeof fetch>().mockImplementation(async () =>
+    new Response('abc', { headers: { 'Content-Type': source.mediaType } })
+  )
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+
+  await expect(client.readPreparedSourceDocument(scope, 'session_123', source)).resolves.toEqual(Buffer.from('abc'))
+  expect(transport).toHaveBeenCalledWith(
+    'https://cloud.example/api/semantier-proxy/api/contextgraph/source-documents/governed-source%3Aprepared_123/content?representation=original',
+    expect.objectContaining({
+      method: 'GET',
+      credentials: 'include',
+      redirect: 'error',
+      headers: expect.objectContaining({
+        'X-Workbench-Session-Ref': 'session_123',
+        'X-Semantier-User-Id': 'user',
+        'X-Semantier-Workspace-Id': 'workspace',
+        'X-Semantier-Organization-Id': 'org'
+      })
+    })
+  )
+  await expect(client.readPreparedSourceDocument(scope, 'session_123', {
+    ...source, sourceHash: 'sha256:' + '0'.repeat(64)
+  })).rejects.toThrow('do not match')
+  await expect(client.readPreparedSourceDocument(scope, 'session_123', {
+    ...source, sourceIdentityRef: '../../unmanaged.docx'
+  })).rejects.toThrow('pinned prepared source')
+  expect(transport).toHaveBeenCalledTimes(2)
+})
+
 it('posts the retained FileX path and digest to the file approval route', async () => {
   const scope = {userId: 'user', workspaceId: 'workspace', organizationId: 'org'}
   const draft = {round: 1, peer_name: 'Fixture peer', path: 'published/agenda.docx', sha256: 'a'.repeat(64)}

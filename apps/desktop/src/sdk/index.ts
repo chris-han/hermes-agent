@@ -2063,3 +2063,6 @@ export { atom, computed } from 'nanostores'
 /** Markdown renderer (same pipeline core chat surfaces use) so plugins render
  *  message text as a preview instead of raw Markdown source. */
 export { Streamdown } from 'streamdown'
+
+// Optional viewer supplied by the Semantier build composition.
+export { OfficeDocumentRendererSlot } from 'virtual:semantier-office-renderer'

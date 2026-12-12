@@ -23,6 +23,7 @@ import { looksBinary, previewFileMetadata } from './main_file_preview'
 import {ManagedDeviceEnrollment} from './managed-device-enrollment'
 import {runManagedDeviceKey} from './managed-device-key-process'
 import { PersonalCapabilitySync } from './personal-capability-sync'
+import { readTenderPreparedSource } from './semantier-tender-prepared-source'
 import { tenderPluginPath, tenderWorkspaceOperation } from './semantier-tender-review'
 import { assertWorkspaceScope, isUnsupportedWorkspaceStartupRequest, readPendingWorkspaceIdentity, readScopedWorkspaceDesktop, registerSemantierWorkspaceIpc, workspace as semantierWorkspace } from './semantier-workspace-ipc'
 import { registerSemantierFeedbackIpc } from './updater/semantier-feedback-ipc'
@@ -16797,7 +16798,7 @@ async function dispatchRegistryApiRequest(
       const { client } = semantierWorkspace(connection.baseUrl)
       const scope = request.workspaceScope
 
-      return tenderWorkspaceOperation(request.path, method, request.body, {
+      const tender = (address: string, verb: string, body?: unknown) => tenderWorkspaceOperation(address, verb, body, {
         scope,
         authorize: async () => {
           const identity = await client.identity()
@@ -16810,6 +16811,12 @@ async function dispatchRegistryApiRequest(
           path: tenderPluginPath + '/' + operation, body
         })
       })
+
+      if (path === tenderPluginPath + '/prepared-source' && method === 'POST') {
+        return readTenderPreparedSource(request.path, request.body, tender, client, scope)
+      }
+
+      return tender(request.path, method, request.body)
     }
 
     if (method !== 'GET' && !(method === 'POST' && path === '/api/model/set' && connection.profile === 'default')) {
