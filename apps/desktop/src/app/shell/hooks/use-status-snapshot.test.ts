@@ -164,6 +164,7 @@ describe('useStatusSnapshot', () => {
     const status = deferred<{ version: string }>()
 
     vi.mocked(getStatus).mockImplementation(() => status.promise as never)
+
     const requestGateway = vi.fn(
       async (method: string) =>
         (method === 'setup.runtime_check' ? { ok: true } : { provider_configured: true }) as never
@@ -320,10 +321,11 @@ describe('useStatusSnapshot', () => {
   })
 
   it('checks readiness for the restored connection-scoped provider', async () => {
-    const requestGateway = vi.fn(async (method: string) =>
-      (method === 'setup.runtime_check'
-        ? { ok: true, provider: 'custom', source: 'custom' }
-        : { provider_configured: true }) as never
+    const requestGateway = vi.fn(
+      async (method: string) =>
+        (method === 'setup.runtime_check'
+          ? { ok: true, provider: 'custom', source: 'custom' }
+          : { provider_configured: true }) as never
     ) as unknown as GatewayRequester
 
     renderHook(() => useStatusSnapshot('open', requestGateway, 'local\0default', 'custom'))

@@ -25,7 +25,11 @@ function NavigateProbe() {
   return null
 }
 
-function renderControls(pathname: string, props?: { asimov?: boolean; leftTools?: TitlebarTool[]; tools?: TitlebarTool[] }, locale = 'en') {
+function renderControls(
+  pathname: string,
+  props?: { asimov?: boolean; leftTools?: TitlebarTool[]; tools?: TitlebarTool[] },
+  locale = 'en'
+) {
   return render(
     <MemoryRouter initialEntries={[pathname]}>
       <I18nProvider configClient={null} initialLocale={locale}>
@@ -81,7 +85,9 @@ describe('TitlebarControls fixed clusters', () => {
     const slot = globalThis.document.querySelector<HTMLElement>('[data-titlebar-left-slot]')
 
     expect(slot).not.toBeNull()
-    expect(slot?.style.width).toBe('calc(var(--workspace-left-seam, calc(var(--titlebar-controls-left) + 225px)) - var(--titlebar-controls-left))')
+    expect(slot?.style.width).toBe(
+      'calc(var(--workspace-left-seam, calc(var(--titlebar-controls-left) + 225px)) - var(--titlebar-controls-left))'
+    )
     const leftToggle = within(slot!).getByLabelText('Hide sidebar')
     expect(leftToggle.getAttribute('aria-pressed')).toBe('true')
     expect(leftToggle.querySelector('[data-asimov-lane-fill="left"]')?.getAttribute('data-open')).toBe('true')
@@ -90,7 +96,9 @@ describe('TitlebarControls fixed clusters', () => {
 
     const rightIndicator = document.querySelector<HTMLElement>('[data-asimov-lane-indicator="right"]')
     expect(rightIndicator?.parentElement?.getAttribute('aria-pressed')).toBe(rightIndicator?.dataset.open)
-    expect(rightIndicator?.querySelector('[data-asimov-lane-fill="right"]')?.getAttribute('data-open')).toBe(rightIndicator?.dataset.open)
+    expect(rightIndicator?.querySelector('[data-asimov-lane-fill="right"]')?.getAttribute('data-open')).toBe(
+      rightIndicator?.dataset.open
+    )
   })
 
   it('moves supported capability destinations into the Semantier Capabilities menu in canonical order', async () => {
@@ -102,7 +110,9 @@ describe('TitlebarControls fixed clusters', () => {
       fireEvent.pointerDown(screen.getByRole('button', { name: 'Capabilities' }), { button: 0, pointerType: 'mouse' })
 
       const menu = await screen.findByRole('menu')
-      const items = within(menu).getAllByRole('menuitem').map(item => item.textContent)
+      const items = within(menu)
+        .getAllByRole('menuitem')
+        .map(item => item.textContent)
       expect(items).toEqual(['Skills', 'Tools', 'Plugins', 'Connectors', 'Skill Marketplace'])
       expect(within(menu).getByRole('menuitem', { name: 'Tools' }).getAttribute('aria-current')).toBe('page')
 
@@ -118,6 +128,7 @@ describe('TitlebarControls fixed clusters', () => {
   it('keeps Knowledge and Applications distinct with contributed routes', async () => {
     const originalBridge = window.hermesDesktop
     window.hermesDesktop = { ...originalBridge, semantierUi: true }
+
     const disposeNav = registry.registerMany([
       { area: SIDEBAR_NAV_AREA, id: 'asset-nav', data: { path: '/knowledge-assets', label: 'My Assets' } },
       { area: SIDEBAR_NAV_AREA, id: 'tender-nav', data: { path: '/tender-law-review', label: 'Tender Review' } }
@@ -145,17 +156,13 @@ describe('TitlebarControls fixed clusters', () => {
   it('labels the project-scope selector with its actual project meaning', () => {
     renderControls('/', { asimov: true })
 
-    expect(screen.getByRole('combobox', { name: 'Projects' }).textContent).toBe(
-      'All projects',
-    )
+    expect(screen.getByRole('combobox', { name: 'Projects' }).textContent).toBe('All projects')
   })
 
   it('localizes the project-scope selector for Chinese', () => {
     renderControls('/', { asimov: true }, 'zh')
 
-    expect(screen.getByRole('combobox', { name: '项目' }).textContent).toBe(
-      '所有项目',
-    )
+    expect(screen.getByRole('combobox', { name: '项目' }).textContent).toBe('所有项目')
   })
 
   it('marks the current functional navigation domain from the active route', () => {
@@ -205,7 +212,9 @@ describe('TitlebarControls fixed clusters', () => {
       renderControls('/', { asimov: true })
       const header = document.querySelector('[data-asimov-global-header]')
       expect(header).not.toBeNull()
-      expect(within(header as HTMLElement).queryByRole('button', { name: /HUD mode|Layout editor|Switch to|Language/ })).toBeNull()
+      expect(
+        within(header as HTMLElement).queryByRole('button', { name: /HUD mode|Layout editor|Switch to|Language/ })
+      ).toBeNull()
       expect(within(header as HTMLElement).getByRole('button', { name: /Inspector|Browser|right/i })).toBeTruthy()
     } finally {
       window.hermesDesktop = originalBridge

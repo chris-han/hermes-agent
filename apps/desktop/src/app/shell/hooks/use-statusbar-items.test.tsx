@@ -229,7 +229,9 @@ it('places Settings and Agent configuration under the account popup and removes 
   })
 
   try {
-    const items = renderStatusbarItems(undefined, true, [{ id: 'hermes-bots:main-agent-profile', render: () => <span>Agent profile</span> }]).leftStatusbarItems
+    const items = renderStatusbarItems(undefined, true, [
+      { id: 'hermes-bots:main-agent-profile', render: () => <span>Agent profile</span> }
+    ]).leftStatusbarItems
     const account = items.find(item => item.id === 'account-menu')
     const settings = items.find(item => item.id === 'settings')
 
@@ -544,11 +546,17 @@ it('derives the environment treatment from connection and inference separately',
     rerender({ gatewayState: 'open', inferenceStatus: null })
     expect(environment().environmentTone).toBe('neutral')
     expect(environment().readiness).toBe('Connected · Checking inference')
-    rerender({ gatewayState: 'open', inferenceStatus: { ready: false, reason: 'Provider unavailable', source: 'runtime_check', checksDisagree: true } })
+    rerender({
+      gatewayState: 'open',
+      inferenceStatus: { ready: false, reason: 'Provider unavailable', source: 'runtime_check', checksDisagree: true }
+    })
     expect(environment().environmentTone).toBe('warning')
     rerender({ gatewayState: 'disconnected', inferenceStatus: null })
     expect(environment().environmentTone).toBe('error')
-    rerender({ gatewayState: 'open', inferenceStatus: { ready: true, reason: null, source: 'runtime_check', checksDisagree: false } })
+    rerender({
+      gatewayState: 'open',
+      inferenceStatus: { ready: true, reason: null, source: 'runtime_check', checksDisagree: false }
+    })
     expect(environment().environmentTone).toBe('neutral')
   } finally {
     unmount()
