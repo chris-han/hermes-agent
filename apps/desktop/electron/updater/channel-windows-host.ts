@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, rm } from 'node:fs/promises'
+import { rm } from 'node:fs/promises'
 import path from 'node:path'
 
 import type { App } from 'electron'
@@ -179,6 +179,79 @@ if($info -and $info.Uri){@{supported=$false;reason='appinstaller-association-mig
   return { supported: value.supported, reason: value.reason }
 }
 
+interface NativeDirectoryRequest {
+  backendHome: string
+  activeProfile: string
+  userDataDirectory: string
+  credentialScope: string
+  journalDirectory: string
+}
+
+interface NativeRepairPlan {
+  id: string
+  original: string
+  proposed: string
+  directory: string
+}
+
+async function preflightNativeDirectories(
+  resourcesPath: string,
+  request: NativeDirectoryRequest,
+  repairableRoots: string[] = [],
+  confirmRepair?: (reason: string) => Promise<boolean>,
+  log?: (message: string) => void
+): Promise<void> {
+  const inspect = async (approved?: NativeRepairPlan) => {
+    const result = await runChannelPowerShell(String.raw`
+$ErrorActionPreference='Stop'
+[Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+$p=[Console]::In.ReadToEnd()|ConvertFrom-Json
+. (Join-Path $p.resources 'native-package-update.ps1')
+$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$receipt=$null
+if($p.approved){
+ if($p.approved.directory -inotin $p.roots){throw 'Native repair root is no longer application-owned'}
+ $receipt=Repair-NativeOwnedDirectory $p.approved.directory $sid $p.approved
+}
+try {
+ $null=Assert-NativeUpdateContinuity $p.request $sid
+ $updates=Split-Path -Parent $p.request.journalDirectory
+ if(!(Test-Path -LiteralPath $updates)){New-NativeOwnedDirectory $updates $sid}
+ $null=Assert-NativeContinuityDirectory $updates $sid 'update journals'
+ @{ok=$true;receipt=$receipt}|ConvertTo-Json -Compress
+} catch {
+ $reason=$_.Exception.Message
+ $plan=$null
+ if($reason -like 'Native continuity directory has a foreign writer*' -and !$p.approved){
+  $root=if($reason -like '*(Hermes home;*'){$p.request.backendHome}elseif($reason -like '*(Desktop data;*'){$p.request.userDataDirectory}
+  if($root -and $root -iin $p.roots){
+   $proposal=Get-NativeDirectoryRepairPlan $root $sid
+   if($proposal){
+    $held=Open-NativeRepairDirectory $root
+    try{$plan=@{id=$held.id;directory=$root;original=$proposal.original;proposed=$proposal.proposed}}finally{$held.handle.Dispose()}
+   }
+  }
+ }
+ if($reason -cnotmatch '^Native continuity [a-zA-Z0-9 (),;_-]+$'){
+  $reason='Native continuity directory unavailable'
+ }
+ @{ok=$false;reason=$reason;plan=$plan;receipt=$receipt}|ConvertTo-Json -Compress
+}
+`, JSON.stringify({ resources: resourcesPath, request, roots: repairableRoots, approved }))
+    return JSON.parse(result.stdout) as { ok: boolean; reason?: string; plan?: NativeRepairPlan; receipt?: string }
+  }
+
+  let outcome = await inspect()
+  if (!outcome.ok && outcome.plan && confirmRepair && await confirmRepair(outcome.reason ?? 'Windows directory permissions')) {
+    outcome = await inspect(outcome.plan)
+    if (outcome.receipt) { log?.(`Original update directory DACL saved to ${outcome.receipt}`) }
+  }
+  if (outcome.ok !== true) {
+    throw new Error(`${outcome.reason ?? 'Native continuity directory unavailable'}. Review the directory permissions before retrying the update.`)
+  }
+}
+
 /** Reuse the packaged handoff while the external waiter owns native deployment. */
 export function createNativeUriAppInstallerStrategy(
   deps: AppInstallerStrategyDeps,
@@ -192,6 +265,9 @@ export function createNativeUriAppInstallerStrategy(
     inspect?: typeof inspectRunningChannelApp
     eligibility?: typeof inspectNativePackageUriEligibility
     startWaiter?: typeof startUpdateRelaunchWaiter
+    preflight?: typeof preflightNativeDirectories
+    repairableRoots?: string[]
+    confirmRepair?: (reason: string) => Promise<boolean>
   }
 ): AppInstallerStrategy {
   return new AppInstallerStrategy({
@@ -231,7 +307,16 @@ export function createNativeUriAppInstallerStrategy(
           ? continuity.backendHome
           : path.join(continuity.backendHome, 'profiles', continuity.activeProfile)
 
-      await mkdir(updates, { recursive: true })
+      const request = {
+        userDataDirectory: context.app.getPath('userData'),
+        ...continuity,
+        credentialScope,
+        journalDirectory: path.join(updates, `native-${target.manifestSha256}-${randomUUID().replaceAll('-', '')}`)
+      }
+
+      await (context.preflight ?? preflightNativeDirectories)(
+        context.resourcesPath, request, context.repairableRoots, context.confirmRepair, context.log
+      )
 
       return registerUpdateRelaunch(context.app, fromVersion, {
         relaunch: () =>
@@ -257,13 +342,7 @@ export function createNativeUriAppInstallerStrategy(
               familyName: installed.packageFamilyName!,
               applicationId: installed.applicationId!,
               executable: installed.executable,
-              userDataDirectory: context.app.getPath('userData'),
-              ...continuity,
-              credentialScope,
-              journalDirectory: path.join(
-                updates,
-                `native-${target.manifestSha256}-${randomUUID().replaceAll('-', '')}`
-              )
+              ...request
             }
           )
       })

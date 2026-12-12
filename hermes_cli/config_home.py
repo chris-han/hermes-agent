@@ -24,6 +24,46 @@ def _operator_owned_links(links: list[Path], home: Path) -> list[Path]:
     return [link for link in links if link == home or home in link.parents]
 
 
+def create_desktop_owned_directory(path: Path) -> None:
+    """Create a private Windows directory, using its DACL in the create call."""
+    import pywintypes
+    import win32api
+    import win32con
+    import win32file
+    import win32security
+
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+    try:
+        user = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+    finally:
+        token.Close()
+    sid = win32security.ConvertSidToStringSid(user)
+    attributes = win32security.SECURITY_ATTRIBUTES()
+    attributes.SECURITY_DESCRIPTOR = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+        f"O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", 1
+    )
+    try:
+        win32file.CreateDirectory(str(path), attributes)
+    except pywintypes.error as exc:
+        if exc.winerror != 183 or not path.is_dir():
+            raise OSError(f"Cannot create private Desktop directory {path}: {exc.strerror}") from exc
+
+
+def uses_desktop_owned_directories() -> bool:
+    return os.name == "nt" and os.environ.get("SEMANTIER_MANAGED_RUNTIME") == "1"
+
+
+def _create_home_directory(path: Path, home: Path, links: list[Path]) -> None:
+    if uses_desktop_owned_directories() and path == home and not links and not path.exists():
+        from hermes_constants import _get_platform_default_hermes_home
+
+        default = _get_platform_default_hermes_home()
+        if path == default and path.parent.is_dir():
+            create_desktop_owned_directory(path)
+            return
+    path.mkdir(parents=True, exist_ok=True)
+
+
 def _ensure_directory(path: Path, *, create: bool, secure: bool, home: Path) -> None:
     from hermes_cli.config import _secure_dir
 
@@ -36,7 +76,7 @@ def _ensure_directory(path: Path, *, create: bool, secure: bool, home: Path) -> 
             if not link.is_dir():
                 raise FileNotFoundError(f"Directory link is unavailable: {link}")
         if create:
-            path.mkdir(parents=True, exist_ok=True)
+            _create_home_directory(path, home, links)
         elif not path.is_dir():
             raise FileNotFoundError(f"Required directory does not exist: {path}")
         # The operator owns permissions beyond a link, including logs/curator.

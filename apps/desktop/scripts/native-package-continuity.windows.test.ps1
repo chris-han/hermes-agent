@@ -28,6 +28,47 @@ try{
  Remove-Item -LiteralPath $root -Recurse -Force
 }
 
+# Reproduce the inherited Modify refusal and exercise the same ACL owner as preflight.
+$root=Join-Path ([IO.Path]::GetTempPath()) ('native-acl-'+[guid]::NewGuid().ToString('N'))
+New-NativeOwnedDirectory $root $sid
+try{
+ $foreign=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+ $acl=[IO.Directory]::GetAccessControl($root)
+ $grant=[Security.AccessControl.FileSystemAccessRule]::new($foreign,'Modify','ContainerInherit,ObjectInherit','None','Allow')
+ $acl.AddAccessRule($grant)
+ [IO.Directory]::SetAccessControl($root,$acl)
+ $parent=(Get-Acl -LiteralPath $root).Sddl
+ $fresh=Join-Path $root 'fresh'
+ New-NativeOwnedDirectory $fresh $sid
+ $null=Assert-NativeContinuityDirectory $fresh $sid
+ if(Get-NativeDirectoryRepairPlan $fresh $sid){throw 'Compliant ACL proposed for repair'}
+ $existing=Join-Path $root 'existing'
+ $null=[IO.Directory]::CreateDirectory($existing)
+ $file=Join-Path $existing 'payload'
+ [IO.File]::WriteAllText($file,'preserve')
+ Refuse {Assert-NativeContinuityDirectory $existing $sid}
+ $plan=Get-NativeDirectoryRepairPlan $existing $sid
+ $held=Open-NativeRepairDirectory $existing
+ try{$plan|Add-Member -NotePropertyName id -NotePropertyValue $held.id}finally{$held.handle.Dispose()}
+ if((Get-Acl -LiteralPath $existing).GetSecurityDescriptorSddlForm('Access') -cne $plan.original){throw 'Planning mutated existing ACL'}
+ $wrong=$plan.PSObject.Copy();$wrong.id='changed'
+ Refuse {Repair-NativeOwnedDirectory $existing $sid $wrong $root}
+ $receipt=Repair-NativeOwnedDirectory $existing $sid $plan $root
+ $null=Assert-NativeContinuityDirectory $existing $sid
+ $read=([IO.Directory]::GetAccessControl($existing)).GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) |
+  Where-Object {$_.IdentityReference -eq $foreign -and ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::ReadData)}
+ if(!$read -or (Get-Acl -LiteralPath $root).Sddl -cne $parent -or [IO.File]::ReadAllText($file) -cne 'preserve'){throw 'Repair changed unrelated access or data'}
+ Restore-NativeOwnedDirectoryDacl $receipt
+ Refuse {Assert-NativeContinuityDirectory $existing $sid}
+ $explicit=[IO.Directory]::GetAccessControl($existing)
+ $explicit.AddAccessRule($grant)
+ [IO.Directory]::SetAccessControl($existing,$explicit)
+ if(Get-NativeDirectoryRepairPlan $existing $sid){throw 'Explicit grant proposed for repair'}
+ @{status='PASS';scope='NATIVE_ACL_CREATE_DIAGNOSE_REPAIR_RESTORE';installation=$false}|ConvertTo-Json -Compress
+}finally{
+ Remove-Item -LiteralPath $root -Recurse -Force
+}
+
 # Reproduce the shipped request (no backendHome/profile), environment and
 # successor launch. Only OS package/process discovery is substituted; graph,
 # journal, physical file identity, NTFS owner and home resolution are real.

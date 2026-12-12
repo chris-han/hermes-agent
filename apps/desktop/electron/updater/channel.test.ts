@@ -974,6 +974,7 @@ test('native graph resolution reads only metadata and preserves the legacy head 
   f.objects.set(`/releases/channels/${f.record.name}.json`, JSON.stringify(f.record))
   const directory = await mkdtemp(path.join(os.tmpdir(), 'native-channel-handoff-'))
   const calls: string[] = []
+  let rejectDirectory = true
 
   const unavailable = async (): Promise<never> => {
     throw new Error('Legacy package preparation must not run')
@@ -1026,6 +1027,11 @@ test('native graph resolution reads only metadata and preserves the legacy head 
               removalRoots: []
             }),
             eligibility: async () => ({ supported: true, reason: 'native-uri-unassociated-package' }),
+            preflight: async (_resources, request) => {
+              expect(request.credentialScope).toBe(path.join(directory, 'original-home', 'profiles', 'work'))
+              if (rejectDirectory) { throw new Error('Inherited directory writer') }
+              calls.push('directory-preflight')
+            },
             startWaiter: async (identity, _resources, _log, timeout, handoff) => {
               expect(identity).toBe(target.package.identity)
               expect(timeout).toBe(1860)
@@ -1050,8 +1056,11 @@ test('native graph resolution reads only metadata and preserves the legacy head 
     })
 
     expect((await strategy.check()).updateAvailable).toBe(true)
+    await expect(strategy.apply()).rejects.toThrow('Inherited directory writer')
+    expect(calls).toEqual([])
+    rejectDirectory = false
     expect((await strategy.apply()).handedOff).toBe(true)
-    expect(calls).toEqual(['native-owner-ready', 'teardown', 'quit'])
+    expect(calls).toEqual(['directory-preflight', 'native-owner-ready', 'teardown', 'quit'])
   } finally {
     await rm(directory, { recursive: true, force: true })
   }

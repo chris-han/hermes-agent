@@ -1266,10 +1266,10 @@ def _copytree_keep_junctions(src: Path, dst: Path, ignore, dirs_exist_ok: bool =
             logger.warning("clone: skipped junction %s -> %s (%s)", link, target, exc)
 
 
-def _clone_all_into(source_dir: Path, profile_dir: Path, canon: str) -> None:
+def _clone_all_into(source_dir: Path, profile_dir: Path, canon: str, *, staged: bool = False) -> None:
     """--clone-all: full copytree minus infrastructure/history, then strip runtime files
     and cloned single-use OAuth grants."""
-    _copytree_keep_junctions(source_dir, profile_dir, _clone_all_copytree_ignore(source_dir))
+    _copytree_keep_junctions(source_dir, profile_dir, _clone_all_copytree_ignore(source_dir), dirs_exist_ok=staged)
     materialized = _materialize_symlinked_files(profile_dir)
     if materialized:
         logger.info("profile %s: materialized symlinked %s so the clone never writes through to %s",
@@ -1517,8 +1517,13 @@ def create_profile(
     # below has not removed yet.
     staging = _clone_staging_dir(profile_dir)
     try:
+        from hermes_cli.config_home import create_desktop_owned_directory, uses_desktop_owned_directories
+
+        private_staging = uses_desktop_owned_directories()
+        if private_staging:
+            create_desktop_owned_directory(staging)
         if clone_all and source_dir:
-            _clone_all_into(source_dir, staging, canon)
+            _clone_all_into(source_dir, staging, canon, staged=private_staging)
         else:
             _bootstrap_profile_dir(staging, source_dir, sync_imports=sync_imports)
         if source_dir is not None and not clone_channels:
@@ -2371,7 +2376,19 @@ def import_profile(archive_path: str, name: Optional[str] = None) -> Path:
                     shutil.rmtree(child)
                 else:
                     child.unlink()
-        shutil.move(str(final_source), str(profile_dir))
+        from hermes_cli.config_home import create_desktop_owned_directory, uses_desktop_owned_directories
+
+        if uses_desktop_owned_directories():
+            staging = _clone_staging_dir(profile_dir)
+            create_desktop_owned_directory(staging)
+            try:
+                shutil.copytree(final_source, staging, symlinks=True, dirs_exist_ok=True)
+                staging.rename(profile_dir)
+            finally:
+                if staging.exists():
+                    shutil.rmtree(staging)
+        else:
+            shutil.move(str(final_source), str(profile_dir))
     return profile_dir
 
 

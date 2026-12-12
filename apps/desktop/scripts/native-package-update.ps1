@@ -48,21 +48,36 @@ public static class SemantierNativeWaiterProcess {
 '@}
  return [SemantierNativeWaiterProcess]::Run($Script,$Arguments)
 }
-function New-NativeUpdateJournalDirectory([string]$directory,[string]$sid) {
- if(Test-Path -LiteralPath $directory){throw 'Native transaction already exists; reconcile before retry'}
- $null=[IO.Directory]::CreateDirectory($directory)
- # The creator already owns the directory. Setting that owner again requires WRITE_OWNER,
- # which ordinary Modify access does not grant; ownership itself permits the private DACL.
- if([IO.Directory]::GetAccessControl($directory,[Security.AccessControl.AccessControlSections]::Owner).GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $sid){throw 'Native journal creator ownership mismatch'}
- $acl=[Security.AccessControl.DirectorySecurity]::new();$acl.SetAccessRuleProtection($true,$false)
- foreach($principal in @($sid,'S-1-5-18','S-1-5-32-544')){$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($principal),'FullControl','ContainerInherit,ObjectInherit','None','Allow'))}
- [IO.Directory]::SetAccessControl($directory,$acl)
+function New-NativeOwnedDirectory([string]$Directory,[string]$Sid) {
+ if(Test-Path -LiteralPath $Directory){throw 'Native owned directory already exists'}
+ $cursor=Get-Item -LiteralPath ([IO.Path]::GetDirectoryName($Directory)) -Force -ErrorAction Stop
+ if(!$cursor.PSIsContainer){throw 'Native owned directory requires an existing parent'}
+ while($cursor){
+  if($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Native owned directory parent reparse path refused'}
+  $cursor=$cursor.Parent
+ }
+ # Supply the protected DACL at creation, before inherited writers can access the directory.
+ $acl=[Security.AccessControl.DirectorySecurity]::new()
+ $acl.SetOwner([Security.Principal.SecurityIdentifier]::new($Sid))
+ $acl.SetAccessRuleProtection($true,$false)
+ foreach($principal in @($Sid,'S-1-5-18','S-1-5-32-544')){
+  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($principal),'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
+ }
+ $null=[IO.Directory]::CreateDirectory($Directory,$acl)
+ $null=Assert-NativeContinuityDirectory $Directory $Sid
+}
+
+function New-NativeUpdateJournalDirectory([string]$Directory,[string]$Sid) {
+ if(Test-Path -LiteralPath $Directory){throw 'Native transaction already exists; reconcile before retry'}
+ New-NativeOwnedDirectory $Directory $Sid
 }
 function Initialize-NativeUpdateFacts {
  if(-not ('SemantierNativeUpdateFacts' -as [type])){Add-Type -TypeDefinition @'
 using System;using System.Runtime.InteropServices;using Microsoft.Win32.SafeHandles;
 public static class SemantierNativeUpdateFacts {
  [StructLayout(LayoutKind.Sequential)] public struct Info {public uint attr;public System.Runtime.InteropServices.ComTypes.FILETIME created,accessed,written;public uint volume,high,low,links,indexHigh,indexLow;}
+ [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+ public static extern SafeFileHandle CreateFileW(string path,uint access,uint share,IntPtr security,uint disposition,uint flags,IntPtr template);
  [DllImport("kernel32.dll",SetLastError=true)] public static extern bool GetFileInformationByHandle(SafeFileHandle h,out Info i);
  [DllImport("wtsapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)] public static extern bool WTSQuerySessionInformation(IntPtr s,int id,int info,out IntPtr b,out int n);
  [DllImport("wtsapi32.dll")] public static extern void WTSFreeMemory(IntPtr p);
@@ -70,18 +85,116 @@ public static class SemantierNativeUpdateFacts {
 '@}
 }
 
-function Assert-NativeContinuityDirectory([string]$Directory,[string]$Sid) {
- if(!$Directory -or ![IO.Path]::IsPathRooted($Directory) -or $Directory -match '["\x00\r\n]' -or $Directory.StartsWith('\\')){throw 'Native continuity requires an absolute local directory'}
+function Assert-NativeContinuityDirectory([string]$Directory,[string]$Sid,[string]$Role='directory') {
+ if(!$Directory -or ![IO.Path]::IsPathRooted($Directory) -or $Directory -match '["\x00\r\n]' -or $Directory.StartsWith('\\')){throw "Native continuity requires an absolute local directory ($Role)"}
  $item=Get-Item -LiteralPath $Directory -Force -ErrorAction Stop
- if(!$item.PSIsContainer -or $item.FullName.TrimEnd('\') -ine $Directory.TrimEnd('\')){throw 'Native continuity directory is not canonical'}
- if((Get-Acl -LiteralPath $item.FullName).GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $Sid){throw 'Native continuity directory owner mismatch'}
- $allowed=@($Sid,'S-1-5-18','S-1-5-32-544')
- foreach($rule in (Get-Acl -LiteralPath $item.FullName).GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
-  if($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -cnotin $allowed -and ($rule.FileSystemRights -band 0xD0156)){throw 'Native continuity directory has a foreign writer'}
- }
+ if(!$item.PSIsContainer -or $item.FullName.TrimEnd('\') -ine $Directory.TrimEnd('\')){throw "Native continuity directory is not canonical ($Role)"}
  $cursor=$item
- while($cursor){if($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Native continuity reparse path refused'};$cursor=$cursor.Parent}
+ while($cursor){if($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint){throw "Native continuity reparse path refused ($Role)"};$cursor=$cursor.Parent}
+ $acl=Get-Acl -LiteralPath $item.FullName
+ if($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $Sid){throw "Native continuity directory owner mismatch ($Role)"}
+ $allowed=@($Sid,'S-1-5-18','S-1-5-32-544')
+ foreach($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
+  if($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -cnotin $allowed -and ($rule.FileSystemRights -band 0xD0156)){
+   $source=if($rule.IsInherited){'inherited from an ancestor'}else{'explicitly granted'}
+   throw "Native continuity directory has a foreign writer ($Role; SID $($rule.IdentityReference.Value); $($rule.FileSystemRights); $source)"
+  }
+ }
  return $item.FullName
+}
+
+# Repair accepts only ordinary inherited Modify/write entries for standard
+# Windows user groups. Named operators and explicit grants require review.
+function Get-NativeDirectoryRepairPlan([string]$Directory,[string]$Sid) {
+ $item=Get-Item -LiteralPath $Directory -Force -ErrorAction Stop
+ if(!$item.PSIsContainer -or $item.FullName -ine $Directory){return}
+ $cursor=$item
+ while($cursor){
+  if($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint){return}
+  $cursor=$cursor.Parent
+ }
+ $acl=[IO.Directory]::GetAccessControl($Directory)
+ if($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $Sid -or !$acl.AreAccessRulesCanonical){return}
+ $descriptor=[Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(),0)
+ if(!$descriptor.DiscretionaryAcl){return}
+ $recognized=@('S-1-1-0','S-1-5-11','S-1-5-32-545')
+ $trusted=@($Sid,'S-1-5-18','S-1-5-32-544')
+ $found=$false
+ foreach($ace in $descriptor.DiscretionaryAcl){
+  if($ace -isnot [Security.AccessControl.CommonAce] -or $ace.IsCallback){return}
+  if($ace.AceQualifier -eq 'AccessAllowed' -and $ace.SecurityIdentifier.Value -cnotin $trusted -and ($ace.AccessMask -band 0xD0156)){
+   if(!$ace.IsInherited -or $ace.SecurityIdentifier.Value -cnotin $recognized){return}
+   $ace.AccessMask=$ace.AccessMask -band (-bnot 0xD0156)
+   $found=$true
+  }
+ }
+ if(!$found){return}
+ # Convert current inherited entries into explicit entries, preserving access
+ # and descendant inheritance flags. Canonical sorting is required after conversion.
+ $aces=@($descriptor.DiscretionaryAcl)
+ $replacement=[Security.AccessControl.RawAcl]::new($descriptor.DiscretionaryAcl.Revision,$aces.Length)
+ $ordered=@($aces|Where-Object{$_.AceQualifier -eq 'AccessDenied'})+@($aces|Where-Object{$_.AceQualifier -eq 'AccessAllowed'})
+ # An explicit allow can override a later inherited deny in a canonical DACL.
+ # Moving that deny forward could change effective access. Require review.
+ $seenAllow=$false
+ foreach($ace in $aces){
+  if($ace.AceQualifier -eq 'AccessAllowed'){$seenAllow=$true}
+  elseif($ace.AceQualifier -ne 'AccessDenied' -or $seenAllow){return}
+ }
+ foreach($ace in $ordered){
+  $ace.AceFlags=[Security.AccessControl.AceFlags]([int]$ace.AceFlags -band (-bnot [int][Security.AccessControl.AceFlags]::Inherited))
+  if($ace.AccessMask){$replacement.InsertAce($replacement.Count,$ace)}
+ }
+ $descriptor.DiscretionaryAcl=$replacement
+ $descriptor.SetFlags($descriptor.ControlFlags -bor [Security.AccessControl.ControlFlags]::DiscretionaryAclProtected)
+ return [pscustomobject]@{
+  original=$acl.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access)
+  proposed=$descriptor.GetSddlForm([Security.AccessControl.AccessControlSections]::Access)
+ }
+}
+
+function Open-NativeRepairDirectory([string]$Directory) {
+ Initialize-NativeUpdateFacts
+ # FILE_READ_ATTRIBUTES, share read/write and hold against deletion/rename.
+ $handle=[SemantierNativeUpdateFacts]::CreateFileW($Directory,0x80,3,[IntPtr]::Zero,3,0x02200000,[IntPtr]::Zero)
+ if($handle.IsInvalid){$handle.Dispose();throw 'Native repair directory cannot be held'}
+ $info=New-Object SemantierNativeUpdateFacts+Info
+ if(![SemantierNativeUpdateFacts]::GetFileInformationByHandle($handle,[ref]$info) -or ($info.attr -band 0x410) -ne 0x10){
+  $handle.Dispose();throw 'Native repair directory identity unavailable'
+ }
+ return @{handle=$handle;id=('{0}:{1}:{2}' -f $info.volume,$info.indexHigh,$info.indexLow)}
+}
+
+function Set-NativeDirectoryDacl([string]$Directory,[string]$Dacl) {
+ $acl=[Security.AccessControl.DirectorySecurity]::new()
+ $acl.SetSecurityDescriptorSddlForm($Dacl,[Security.AccessControl.AccessControlSections]::Access)
+ [IO.Directory]::SetAccessControl($Directory,$acl)
+}
+
+function Repair-NativeOwnedDirectory([string]$Directory,[string]$Sid,$Approved,[string]$RecoveryRoot=([IO.Path]::GetTempPath())) {
+ $held=Open-NativeRepairDirectory $Directory
+ try{
+  $current=Get-NativeDirectoryRepairPlan $Directory $Sid
+  if(!$current -or $held.id -cne $Approved.id -or $current.original -cne $Approved.original -or $current.proposed -cne $Approved.proposed){
+   throw 'Native repair directory or permissions changed; inspect again'
+  }
+  $recovery=Join-Path $RecoveryRoot ('SemantierAclRecovery-'+[guid]::NewGuid().ToString('N'))
+  New-NativeOwnedDirectory $recovery $Sid
+  $receipt=Join-Path $recovery 'directory-dacl.json'
+  [IO.File]::WriteAllText($receipt,(@{directory=$Directory;sid=$Sid;id=$held.id;original=$current.original;proposed=$current.proposed}|ConvertTo-Json -Compress))
+  try{
+   Set-NativeDirectoryDacl $Directory $current.proposed
+   $null=Assert-NativeContinuityDirectory $Directory $Sid
+   $actual=([IO.Directory]::GetAccessControl($Directory)).GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access)
+   if($actual -cne $current.proposed){throw 'Native repair DACL readback mismatch'}
+  }catch{
+   Set-NativeDirectoryDacl $Directory $current.original
+   $restored=([IO.Directory]::GetAccessControl($Directory)).GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access)
+   if($restored -cne $current.original){throw "Native repair rollback needs attention. Original DACL saved at $receipt"}
+   throw
+  }
+  return $receipt
+ }finally{$held.handle.Dispose()}
 }
 
 function Read-NativeContinuityJson([string]$File,[string]$Sid) {
@@ -92,23 +205,40 @@ function Read-NativeContinuityJson([string]$File,[string]$Sid) {
 }
 
 function Assert-NativeUpdateContinuity($Request,[string]$Sid) {
- $backendRoot=Assert-NativeContinuityDirectory $Request.backendHome $Sid
- $data=Assert-NativeContinuityDirectory $Request.userDataDirectory $Sid
+ $backendRoot=Assert-NativeContinuityDirectory $Request.backendHome $Sid 'Hermes home'
+ $data=Assert-NativeContinuityDirectory $Request.userDataDirectory $Sid 'Desktop data'
  if($Request.activeProfile -cnotmatch '^[a-z0-9][a-z0-9_-]{0,63}$'){throw 'Native continuity profile invalid'}
  $scope=if($Request.activeProfile -ceq 'default'){$backendRoot}else{Join-Path $backendRoot ('profiles\'+$Request.activeProfile)}
  if($Request.credentialScope -ine $scope){throw 'Native continuity credential scope mismatch'}
- $null=Assert-NativeContinuityDirectory $scope $Sid
+ $null=Assert-NativeContinuityDirectory $scope $Sid 'active profile'
  if([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Request.journalDirectory)) -ine (Join-Path $data 'updates')){throw 'Native continuity journal/userData mismatch'}
  return $backendRoot
+}
+
+# Manual owner recovery for the protected receipt emitted by Repair-NativeOwnedDirectory.
+function Restore-NativeOwnedDirectoryDacl([string]$Receipt) {
+ $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+ $null=Assert-NativeContinuityDirectory ([IO.Path]::GetDirectoryName($Receipt)) $sid 'repair receipt'
+ $record=Read-NativeContinuityJson $Receipt $sid
+ if($record.sid -cne $sid){throw 'Native repair receipt owner mismatch'}
+ $directory=Assert-NativeContinuityDirectory $record.directory $sid 'repair target'
+ $held=Open-NativeRepairDirectory $directory
+ try{
+  $current=([IO.Directory]::GetAccessControl($directory)).GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access)
+  if($held.id -cne $record.id -or $current -cne $record.proposed){throw 'Native repair target changed; review recovery receipt'}
+  Set-NativeDirectoryDacl $directory $record.original
+  $restored=([IO.Directory]::GetAccessControl($directory)).GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access)
+  if($restored -cne $record.original){throw 'Native repair restore DACL readback mismatch'}
+ }finally{$held.handle.Dispose()}
 }
 
 # Read-only target-side compatibility for the already-shipped waiter. Never run
 # a historical script, infer another user's home, or touch credential contents.
 function Get-NativeLegacyRelaunchHome([string]$UserData,$Build,[int]$ProcessId,[string]$RegistryHome) {
  $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
- $data=Assert-NativeContinuityDirectory $UserData $sid
- $updates=Join-Path $data 'updates'
+ $updates=Join-Path $UserData 'updates'
  if(!(Test-Path -LiteralPath $updates)){return $null}
+ $data=Assert-NativeContinuityDirectory $UserData $sid
  $null=Assert-NativeContinuityDirectory $updates $sid
  $matches=@()
  $journals=@(Get-ChildItem -LiteralPath $updates -Directory -Filter 'native-*')
@@ -214,6 +344,7 @@ function Initialize-NativeUpdate($RequestPath, [int]$ParentId, [long]$ParentBirt
  $directory=[IO.Path]::GetFullPath($request.journalDirectory)
  if($request.targetBuildId -cnotmatch '^(?:[a-f0-9]{32}|(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){3})$' -or $request.targetCommit -cnotmatch '^[a-f0-9]{40}$' -or @($rows|Where-Object{($_.key -split '/')[2] -cne $request.targetBuildId}).Count){throw 'Native target source/build binding mismatch'}
  if([IO.Path]::GetFileName($directory) -cnotmatch ('^native-'+$request.manifestSha256+'-[a-f0-9]{32}$')){throw 'Native journal binding mismatch'}
+ $null=Assert-NativeContinuityDirectory (Split-Path -Parent $directory) $sid 'update journals'
  $cursor=Get-Item -LiteralPath (Split-Path -Parent $directory) -Force
  while($cursor){if($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Native journal reparse path refused'};$cursor=$cursor.Parent}
  foreach($other in Get-ChildItem -LiteralPath (Split-Path -Parent $directory) -Directory -Filter 'native-*'){

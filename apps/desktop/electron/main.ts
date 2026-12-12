@@ -251,7 +251,7 @@ import type { RosterProfileMetadata } from './connection-registry'
 import { liveWindowState, overlayWindowState } from './connection-window-state'
 import { describeCrashReason, installCrashForensics } from './crash-forensics'
 import { adoptServedDashboardToken } from './dashboard-token'
-import { resolveDesktopHermesHome, resolveDesktopUserData } from './data-paths'
+import { platformDefaultHermesHome, resolveDesktopHermesHome, resolveDesktopUserData } from './data-paths'
 import { registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
 import { installDesktopBranding } from './desktop-branding-ipc'
 import { SEMANTIER_UI } from './desktop-experience'
@@ -477,7 +477,7 @@ import {
 } from './primary-backend-startup'
 import { rehomePrimaryConnection } from './primary-connection-rehome'
 import { PrimaryProfilePin, resolveLaunchProfile } from './primary-profile-pin'
-import { applyDesktopIdentity, PRODUCT_IDENTITY } from './product-identity'
+import { applyDesktopIdentity, ensureDesktopOwnedDirectory, PRODUCT_IDENTITY } from './product-identity'
 import {
   assertLocalProfileCanStart,
   decideProfileDeleteAction,
@@ -753,12 +753,15 @@ if (SEMANTIER_MANAGED_RUNTIME) {
   process.env.SEMANTIER_MANAGED_RUNTIME = '1'
 }
 
-const IDENTITY_APP_NAME: string | null = applyDesktopIdentity(app)
+const NATIVE_DIRECTORY_RESOURCES = app.isPackaged && SEMANTIER_MANAGED_RUNTIME
+  ? process.resourcesPath
+  : undefined
+const IDENTITY_APP_NAME: string | null = applyDesktopIdentity(app, PRODUCT_IDENTITY, process.env, NATIVE_DIRECTORY_RESOURCES)
 const USER_DATA_OVERRIDE: string | undefined = process.env.HERMES_DESKTOP_USER_DATA_DIR
 
 if (USER_DATA_OVERRIDE || process.env.HERMES_DATA_DIR_SUFFIX) {
   const resolvedUserData: string = resolveDesktopUserData(app.getPath('userData'))
-  fs.mkdirSync(resolvedUserData, { recursive: true })
+  ensureDesktopOwnedDirectory(resolvedUserData, USER_DATA_OVERRIDE ? undefined : NATIVE_DIRECTORY_RESOURCES)
   app.setPath('userData', resolvedUserData)
 }
 
@@ -1333,6 +1336,14 @@ const HERMES_HOME: string = resolveDesktopHermesHome({
     return nativeUpdateHome
   }
 })
+
+const NATIVE_OWNED_HOME = process.platform === 'win32' && NATIVE_DIRECTORY_RESOURCES &&
+  !process.env.HERMES_HOME && !USER_DATA_OVERRIDE &&
+  /^(?:-[a-z0-9][a-z0-9_-]{0,63})?$/i.test(process.env.HERMES_DATA_DIR_SUFFIX ?? '') &&
+  HERMES_HOME === platformDefaultHermesHome(app.getPath('home'))
+if (NATIVE_OWNED_HOME) {
+  ensureDesktopOwnedDirectory(HERMES_HOME, NATIVE_DIRECTORY_RESOURCES)
+}
 
 // Bind the proved legacy home for PM PATH composition and every child, too.
 if (nativeUpdateHome) {
@@ -3729,7 +3740,25 @@ function createNativePackagedStrategy(
         app,
         resourcesPath: process.resourcesPath,
         log: rememberLog,
-        continuity: () => ({ backendHome: HERMES_HOME, activeProfile: primaryProfileKey() || 'default' })
+        continuity: () => ({ backendHome: HERMES_HOME, activeProfile: primaryProfileKey() || 'default' }),
+        repairableRoots: [
+          ...(!USER_DATA_OVERRIDE ? [app.getPath('userData')] : []),
+          ...(NATIVE_OWNED_HOME ? [HERMES_HOME] : [])
+        ],
+        confirmRepair: async reason => {
+          const zh = app.getLocale().toLowerCase().startsWith('zh')
+          const { response } = await dialog.showMessageBox({
+            type: 'warning',
+            message: zh ? '修复应用更新目录权限？' : 'Repair application directory permissions?',
+            detail: zh
+              ? `Windows 检测到继承的写入权限。修复将保留读取权限，并保存原始权限以供恢复。\n\n${reason}`
+              : `Windows found inherited write access. Repair keeps read access and saves the original permissions for recovery.\n\n${reason}`,
+            buttons: zh ? ['取消更新', '修复并继续'] : ['Cancel update', 'Repair and continue'],
+            defaultId: 0,
+            cancelId: 0
+          })
+          return response === 1
+        }
       })
     }
 
