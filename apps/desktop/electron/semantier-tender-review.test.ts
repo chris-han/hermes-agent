@@ -329,3 +329,46 @@ it('creates a documentary review report through the existing scoped report owner
   expect(cloud).toHaveBeenCalledTimes(3)
   expect(owners.native).not.toHaveBeenCalled()
 })
+
+it('saves a manual successor report without running the native evaluator', async () => {
+  const target = { ...artifact, artifact_kind: 'workspace_artifact' }
+  const preparation = { ...artifact, artifact_kind: 'workspace_artifact_preparation' }
+  const documentRevision = {
+    schema_version: 'tender_document_revision_link.v1',
+    predecessor_report_pin: { ...artifact, artifact_kind: 'tender_review_report' },
+    proposal_record_pin: { ...artifact, artifact_kind: 'tender_review_record' }
+  }
+  const current = { session_ref: 'workspace-owned:session_owned', material_context_revision: 8,
+    target_artifact_pin: target, preparation_pin: preparation }
+  const status = 'UNAVAILABLE_NO_ELIGIBLE_LAW_PACK'
+  const report = { schema_version: 'tender_review_report.v3', organization_id: scope.organizationId,
+    workspace_id: scope.workspaceId, session_ref: current.session_ref,
+    target_artifact_pin: target, preparation_pin: preparation, review_record_pins: [],
+    document_revision: documentRevision, legal_verification_status: status,
+    admitted_advisory: null, episode_pin: null }
+  let response = report
+  const cloud = vi.fn(async (path: string, session?: string, body?: unknown) => {
+    expect(session).toBe('session_owned')
+    if (path === '/api/tender-review/context') {
+      return Response.json(current)
+    }
+    expect(path).toBe('/api/tender-review/reports')
+    expect(body).toMatchObject({ target_artifact_pin: target, preparation_pin: preparation,
+      review_record_pins: [], expected_material_context_revision: 8, episode_pin: null,
+      document_revision: documentRevision, legal_verification_status: status })
+    return Response.json(response)
+  })
+  const owners = { scope, authorize: vi.fn(async () => 'DEVELOPMENT'), cloud, native: vi.fn() }
+  const path = tenderPluginPath + '/save-revision-report' + suffix
+  const command = { document_revision: documentRevision, legal_verification_status: status }
+
+  await expect(tenderWorkspaceOperation(path, 'POST', {
+    ...command, legal_verification_status: 'EVALUATED',
+  }, owners)).rejects.toThrow('non-evaluated legal status')
+  expect(cloud).not.toHaveBeenCalled()
+  await expect(tenderWorkspaceOperation(path, 'POST', command, owners)).resolves.toEqual(report)
+  response = { ...report, legal_verification_status: 'EVALUATED' }
+  await expect(tenderWorkspaceOperation(path, 'POST', command, owners))
+    .rejects.toThrow('does not match the requested manual revision')
+  expect(owners.native).not.toHaveBeenCalled()
+})

@@ -409,30 +409,56 @@ export async function tenderWorkspaceOperation(
     return recorded
   }
 
-  if (action === '/report' && method === 'POST') {
-    const recordPin = pin(body, ['tender_review_record'])
-    const record = await reopen<ScopedArtifact & {
+  if ((action === '/report' || action === '/save-revision-report') && method === 'POST') {
+    const revisionReport = action === '/save-revision-report'
+    const input = object(body)
+    const revision = revisionReport ? object(input.document_revision) : undefined
+    const legalStatus = input.legal_verification_status
+    if (revisionReport && (revision?.schema_version !== 'tender_document_revision_link.v1' ||
+        !['UNAVAILABLE_NO_ELIGIBLE_LAW_PACK', 'UNSUPPORTED', 'NOT_RUN'].some(status => status === legalStatus))) {
+      throw new Error('A revision link and non-evaluated legal status are required.')
+    }
+    const documentRevision = revision ? {
+      schema_version: 'tender_document_revision_link.v1',
+      predecessor_report_pin: pin(revision.predecessor_report_pin, ['tender_review_report']),
+      proposal_record_pin: pin(revision.proposal_record_pin, ['tender_review_record'])
+    } : undefined
+    const recordPin = revisionReport && input.record_pin == null
+      ? undefined : pin(revisionReport ? input.record_pin : body, ['tender_review_record'])
+    const record = recordPin ? await reopen<ScopedArtifact & {
       target_artifact_pin: ArtifactPin; preparation_pin: ArtifactPin
-    }>(recordPin, ['tender_review_record'])
+    }>(recordPin, ['tender_review_record']) : undefined
     const current = await context()
-    if (!isDeepStrictEqual(record.target_artifact_pin, current.target_artifact_pin) ||
-        !isDeepStrictEqual(record.preparation_pin, current.preparation_pin)) {
+    if (record && (!isDeepStrictEqual(record.target_artifact_pin, current.target_artifact_pin) ||
+        !isDeepStrictEqual(record.preparation_pin, current.preparation_pin))) {
       throw new Error('This review record belongs to a different or stale Tender document.')
     }
-    const operation = 'native-report:' + randomUUID()
+    const operation = (revisionReport ? 'native-revision-report:' : 'native-report:') + randomUUID()
+    const target = pin(current.target_artifact_pin, ['workspace_artifact'])
+    const preparation = pin(current.preparation_pin, ['workspace_artifact_preparation'])
+    const records = recordPin ? [recordPin] : []
     const report = await read<ScopedArtifact & {
       target_artifact_pin: ArtifactPin; preparation_pin: ArtifactPin; review_record_pins: ArtifactPin[]
+      schema_version?: unknown; document_revision?: unknown; legal_verification_status?: unknown
+      admitted_advisory?: unknown; episode_pin?: unknown
     }>('/reports', {
       request_id: operation, idempotency_key: operation,
-      target_artifact_pin: record.target_artifact_pin, preparation_pin: record.preparation_pin,
-      review_record_pins: [recordPin], episode_pin: null,
-      expected_material_context_revision: current.material_context_revision, predecessor_report_pin: null
+      target_artifact_pin: target, preparation_pin: preparation,
+      review_record_pins: records, episode_pin: null,
+      expected_material_context_revision: current.material_context_revision, predecessor_report_pin: null,
+      ...(documentRevision && { document_revision: documentRevision, legal_verification_status: legalStatus })
     })
     verifyScope(report)
-    if (!isDeepStrictEqual(report.target_artifact_pin, record.target_artifact_pin) ||
-        !isDeepStrictEqual(report.preparation_pin, record.preparation_pin) ||
-        !isDeepStrictEqual(report.review_record_pins, [recordPin])) {
+    if (!isDeepStrictEqual(report.target_artifact_pin, target) ||
+        !isDeepStrictEqual(report.preparation_pin, preparation) ||
+        !isDeepStrictEqual(report.review_record_pins, records)) {
       throw new Error('The saved Tender report does not match the selected review record.')
+    }
+    if (documentRevision && (report.schema_version !== 'tender_review_report.v3' ||
+        !isDeepStrictEqual(report.document_revision, documentRevision) ||
+        report.legal_verification_status !== legalStatus || report.admitted_advisory != null ||
+        report.episode_pin != null)) {
+      throw new Error('The saved Tender report does not match the requested manual revision.')
     }
     await authorize()
     return report
