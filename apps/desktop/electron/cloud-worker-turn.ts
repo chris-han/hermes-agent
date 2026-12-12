@@ -1,0 +1,121 @@
+/** Drive the managed worker's existing bootstrap, controls and terminal receipt. */
+
+const MAX_FRAME_BYTES = 4 * 1024 * 1024
+type Frame = Record<string, unknown>
+
+async function* frames(chunks: AsyncIterable<Buffer>): AsyncGenerator<Frame> {
+  let parts: Buffer[] = []
+  let pendingBytes = 0
+
+  for await (const chunk of chunks) {
+    let start = 0
+
+    while (start < chunk.length) {
+      const newline = chunk.indexOf(10, start)
+      const end = newline < 0 ? chunk.length : newline + 1
+
+      pendingBytes += end - start
+
+      if (pendingBytes > MAX_FRAME_BYTES) {
+        throw new Error('Managed worker frame exceeded its limit.')
+      }
+
+      parts.push(chunk.subarray(start, end))
+      start = end
+
+      if (newline < 0) {continue}
+
+      const data: unknown = JSON.parse(Buffer.concat(parts, pendingBytes).toString('utf8'))
+
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        throw new Error('Invalid managed worker frame.')
+      }
+
+      parts = []
+      pendingBytes = 0
+      yield data as Frame
+    }
+  }
+
+  if (pendingBytes) {throw new Error('Incomplete managed worker frame.')}
+}
+
+interface CloudWorkerTurn {
+  stdout: AsyncIterable<Buffer>
+  write: (frame: Frame) => Promise<void>
+  verifyWorker: (hello: Frame) => Promise<boolean>
+  turn: Frame
+  worker: {
+    bootstrap: (pid: number) => Frame
+    relay: (frame: Frame) => Promise<Frame>
+  }
+  onEvent: (frame: Frame) => Promise<void>
+}
+
+export async function driveCloudWorkerTurn({ stdout, write, verifyWorker, turn, worker, onEvent }: CloudWorkerTurn) {
+  let pid: number | undefined
+  let ready = false
+  let result: Frame | undefined
+  let terminalReceipt = false
+
+  for await (const frame of frames(stdout)) {
+    if (pid === undefined) {
+      if (frame.type !== 'hello' || typeof frame.pid !== 'number' || !Number.isSafeInteger(frame.pid) ||
+          frame.pid < 1 || !await verifyWorker(frame)) {
+        throw new Error('Managed worker process identity refused.')
+      }
+
+      pid = frame.pid
+      await write({ ...turn, ...worker.bootstrap(pid) })
+
+      continue
+    }
+
+    if (frame.type === 'sessiondb.persist') {
+      if (frame.operation === 'execution.finish' && !result) {
+        throw new Error('Managed worker requested completion before publishing its result.')
+      }
+
+      const receipt = await worker.relay(frame)
+
+      if (frame.operation === 'execution.finish' && (receipt.result as Frame | undefined)?.status === 'terminal') {
+        terminalReceipt = true
+      }
+
+      await write(receipt)
+
+      continue
+    }
+
+    if (frame.type === 'ready' && frame.pid === pid && !ready) {
+      ready = true
+
+      continue
+    }
+
+    if (ready && !result && frame.type === 'result') {
+      const response = frame.result as Frame | null
+
+      if (!response || typeof response.final_response !== 'string') {
+        throw new Error('Invalid managed worker result.')
+      }
+
+      result = response
+      await write({ type: 'finish' })
+
+      continue
+    }
+
+    if (result && terminalReceipt && frame.type === 'finished') {return result}
+
+    if (ready && !result && ['delta', 'tool.start', 'tool.complete', 'approval', 'clarify', 'prompt_settled'].includes(String(frame.type))) {
+      await onEvent(frame)
+
+      continue
+    }
+
+    throw new Error('Unexpected managed worker frame.')
+  }
+
+  throw new Error('Managed worker stopped before its terminal receipt.')
+}
