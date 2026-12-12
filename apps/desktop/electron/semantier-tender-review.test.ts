@@ -15,16 +15,28 @@ it.each([false, true])('checks complete rule evidence in signed Workspace scope 
   const target = { target_artifact_pin: { artifact_ref: 'target' }, preparation_pin: { artifact_ref: 'prepared' } }
   const outcomes = [{ rule_id: 'rule:exact', outcome: 'UNKNOWN' }]
   const evaluations = [{ ...outcomes[0], predicate_results: [{ evidence_refs: [occurrence] }] }]
+
   const hostedEvaluations = changedEvidence
     ? [{ ...evaluations[0], predicate_results: [{ evidence_refs: ['evidence:' + 'c'.repeat(64)] }] }]
     : evaluations
+
   const executionEpoch = {
     artifact_kind: 'runtime_execution_epoch', artifact_ref: 'runtime-execution-epoch:test',
     artifact_hash: 'sha256:' + 'd'.repeat(64)
   }
+
+  const factsProjection = {
+    artifact_kind: 'tender_observed_facts_projection_receipt', artifact_ref: 'projection:test',
+    artifact_hash: 'sha256:' + 'e'.repeat(64)
+  }
+
   const admission = { verified: true }
   const authorize = vi.fn(async () => {})
-  const native = vi.fn(async () => ({ rule_outcomes: outcomes, rule_evaluations: evaluations, execution_epoch_pin: executionEpoch }))
+
+  const native = vi.fn(async () => ({
+    rule_outcomes: outcomes, rule_evaluations: evaluations, execution_epoch_pin: executionEpoch,
+    facts_projection_pin: factsProjection
+  }))
 
   const cloud = vi.fn(async (path: string, session?: string, body?: unknown) => {
     if (path === '/api/sessions?limit=500') {
@@ -41,7 +53,10 @@ it.each([false, true])('checks complete rule evidence in signed Workspace scope 
 
     expect(path).toBe('/api/tender-review/reports')
     expect(body).toMatchObject({ ...target, expected_material_context_revision: 6,
-      admitted_advisory: {release_pin: artifact, target_evidence_ref: occurrence, execution_epoch_pin: executionEpoch} })
+      admitted_advisory: {
+        release_pin: artifact, target_evidence_ref: occurrence, execution_epoch_pin: executionEpoch,
+        facts_projection_pin: factsProjection
+      } })
 
     return Response.json({ organization_id: scope.organizationId, workspace_id: scope.workspaceId,
       session_ref: 'workspace-owned:session_owned',

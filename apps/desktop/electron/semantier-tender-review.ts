@@ -1,16 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 
+import {
+  buildTenderAdvisoryReportCommand, tenderObject as object,
+  tenderArtifactPin as pin, readTenderPackExecution
+} from '../../shared/src/tender-advisory'
+import type {
+  TenderArtifactPin as ArtifactPin, JsonObject, TenderPreparationContext
+} from '../../shared/src/tender-advisory'
+
 import type { WorkspaceScope } from './semantier-workspace-client'
 
-type JsonObject = Record<string, unknown>
-type ArtifactPin = { artifact_kind: string; artifact_ref: string; artifact_hash: string }
-type TenderContext = {
-  session_ref: string
-  target_artifact_pin: ArtifactPin | null
-  preparation_pin: ArtifactPin | null
-  material_context_revision: number
-}
+type TenderContext = TenderPreparationContext & { session_ref: string }
 type ScopedArtifact = { organization_id: string; workspace_id: string; session_ref: string }
 type ScopedScenario = ScopedArtifact & { preview_ref: string; preview_hash: string }
 
@@ -66,24 +67,6 @@ function currentCatalogCoverage(items: CatalogSeries[], scope: WorkspaceScope) {
 
 const review = '/api/tender-review'
 export const tenderPluginPath = '/api/plugins/tender_journey'
-
-function object(value: unknown): JsonObject {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) { throw new Error('Invalid Tender operation.') }
-
-  return value as JsonObject
-}
-
-function pin(value: unknown, kinds: string[]): ArtifactPin {
-  const { artifact_kind, artifact_ref, artifact_hash } = object(value)
-
-  if (typeof artifact_kind !== 'string' || !kinds.includes(artifact_kind) ||
-      typeof artifact_ref !== 'string' || !/^[A-Za-z0-9:_-]{1,500}$/.test(artifact_ref) ||
-      typeof artifact_hash !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(artifact_hash)) {
-    throw new Error('Select an exact Tender artifact.')
-  }
-
-  return { artifact_kind, artifact_ref, artifact_hash }
-}
 
 interface TenderOperations {
   scope: WorkspaceScope
@@ -245,15 +228,7 @@ export async function tenderWorkspaceOperation(
   }
 
   if (action === '/execute-published-pack') {
-    const input = object(body)
-    const release_pin = pin(input.release_pin, ['ontology_release_bundle'])
-    const packageData = object(input.package)
-    const target_evidence_ref = input.target_evidence_ref
-
-    if (typeof target_evidence_ref !== 'string' || !/^evidence:[0-9a-f]{64}$/.test(target_evidence_ref)) {
-      throw new Error('Select an exact Tender source occurrence.')
-    }
-
+    const { release_pin, package: packageData, target_evidence_ref } = readTenderPackExecution(body)
     const admission = await read<JsonObject>('/published-packs/import', packageData)
 
     const evaluation = await native('native-pack-evaluate', {
@@ -267,21 +242,20 @@ export async function tenderWorkspaceOperation(
 
     const execution_epoch_pin = pin(evaluation.execution_epoch_pin, ['runtime_execution_epoch'])
     const current = await context()
-
-    if (!current.target_artifact_pin || !current.preparation_pin) { throw new Error('Choose a prepared Tender document.') }
     const operation = 'native-published-tender:' + randomUUID()
+
+    const command = buildTenderAdvisoryReportCommand(current, operation, {
+      release_pin, target_evidence_ref, execution_epoch_pin,
+      ...(evaluation.facts_projection_pin
+        ? { facts_projection_pin: pin(evaluation.facts_projection_pin, ['tender_observed_facts_projection_receipt']) }
+        : {})
+    })
+
     await authorize()
 
     const report = await read<ScopedArtifact & {
       admitted_advisory: {rule_evaluations: JsonObject[]; execution_epoch_pin: ArtifactPin}
-    }>('/reports', {
-      request_id: operation, idempotency_key: operation,
-      target_artifact_pin: current.target_artifact_pin, preparation_pin: current.preparation_pin,
-      review_record_pins: [], episode_pin: null, predecessor_report_pin: null,
-      expected_material_context_revision: current.material_context_revision,
-      admitted_advisory: {release_pin, target_evidence_ref, execution_epoch_pin,
-        ...(evaluation.facts_projection_pin ? {facts_projection_pin: evaluation.facts_projection_pin} : {})}
-    })
+    }>('/reports', command)
 
     verifyScope(report)
 
