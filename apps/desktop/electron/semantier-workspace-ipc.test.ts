@@ -529,3 +529,59 @@ it('stops the local Cloud worker before changing the FileX account', async () =>
   await turn
   expect(order).toEqual(['worker stopped', 'FileX account change', 'logout'])
 })
+
+it('retires an admitted but unstarted Cloud worker before sign-out', async () => {
+  const requestId = 'stop-in-admission'
+  const executionRef = createHash('sha256')
+    .update(JSON.stringify([scope.userId, scope.workspaceId, scope.organizationId, 'original', requestId]))
+    .digest('hex').slice(0, 32)
+  const order: string[] = []
+  let reachedAdmission!: () => void
+  let finishAdmission!: () => void
+  const started = new Promise<void>(resolve => { reachedAdmission = resolve })
+  const pending = new Promise<void>(resolve => { finishAdmission = resolve })
+
+  const fetch = vi.fn(async (url: string, init: RequestInit) => {
+    if (url.endsWith('/auth/context')) { return Response.json(identity) }
+    if (url.includes('/worker-completion/')) { return new Response(null, { status: 404 }) }
+    if (url.endsWith('/worker-assignment')) {
+      reachedAdmission()
+      await pending
+
+      return Response.json({ session_id: 'workspace-a:original', execution_id: 'cloud:' + executionRef,
+        owner_epoch: 1, generation: 0, launch: { model: 'model', account_id: 'payer', revision: 'pinned' } })
+    }
+    if (url.endsWith('/worker-receipts')) {
+      expect(JSON.parse(String(init.body))).toMatchObject({ sequence: 1, operation: 'execution.finish', payload: {} })
+      order.push('retired')
+
+      return Response.json({ status: 'terminal' })
+    }
+    if (url.endsWith('/auth/logout')) {
+      order.push('logout')
+
+      return Response.json({})
+    }
+    throw new Error('Unexpected request: ' + url)
+  })
+
+  vi.mocked(session.fromPartition).mockReturnValue({
+    fetch, clearStorageData: vi.fn().mockResolvedValue(undefined), clearCache: vi.fn().mockResolvedValue(undefined)
+  } as never)
+  vi.mocked(ipcMain.handle).mockClear()
+  vi.mocked(launchCloudWorkerTurn).mockClear()
+  registerSemantierWorkspaceIpc(undefined, async () => { order.push('FileX account change') }, undefined, undefined,
+    async () => ({ python: 'python', cwd: '/source', home: '/profile', workDir: '/workspace', env: {} }))
+  const handler = (name: string) => vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === 'hermes:workspace:' + name)![1]
+  const event = { sender: { id: 102 } } as never
+  const turn = expect(handler('send')(event, 'https://cloud.example', scope, 'original', 'hello', requestId))
+    .rejects.toThrow(requestId)
+
+  await started
+  const logout = handler('logout')(event, 'https://cloud.example')
+
+  finishAdmission()
+  await Promise.all([turn, logout])
+  expect(launchCloudWorkerTurn).not.toHaveBeenCalled()
+  expect(order).toEqual(['retired', 'FileX account change', 'logout'])
+})

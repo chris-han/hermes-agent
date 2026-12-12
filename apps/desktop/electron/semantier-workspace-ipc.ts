@@ -231,14 +231,14 @@ return personal}
   // Ephemeral ownership of this renderer's pending HTTP stream, never task state.
   const streams = new Map<string, {
     controller: AbortController; requestId: string; origin: string
-    local: boolean; running: boolean; done: Promise<void>
+    local: boolean; ownsWorkerAdmission: boolean; done: Promise<void>
   }>()
 
   async function changeAccount(origin: string) {
     const active = [...streams.values()].filter(stream => stream.origin === origin && stream.local)
 
     for (const stream of active) {stream.controller.abort()}
-    await Promise.all(active.filter(stream => stream.running).map(stream => stream.done))
+    await Promise.all(active.filter(stream => stream.ownsWorkerAdmission).map(stream => stream.done))
     await beforeAccountChange?.(origin)
   }
   const nativeStreams = new Map<string, { controller: AbortController; requestId: string; admission?: Promise<WorkspaceNativeSubmission> }>()
@@ -632,7 +632,9 @@ return personal}
     let settled!: () => void
     const done = new Promise<void>(resolve => {settled = resolve})
     const stream = { controller: new AbortController(), requestId: requestIdentity, origin: new URL(origin).origin,
-      local: Boolean(resolveCloudLocalRuntime && !/^\/followup(?:\s|$)/.test(message)), running: false, done }
+      local: Boolean(resolveCloudLocalRuntime && !/^\/followup(?:\s|$)/.test(message)), ownsWorkerAdmission: false, done }
+
+    let admissionUnconfirmed = false
 
     streams.set(key, stream)
 
@@ -675,11 +677,19 @@ return personal}
         const runtime = await resolveCloudLocalRuntime(origin, scope)
 
         stream.controller.signal.throwIfAborted()
+        stream.ownsWorkerAdmission = true
+        admissionUnconfirmed = true
+
         const worker = await client.openCloudWorker(sessionId, scope, executionRef,
           randomBytes(32).toString('base64url'), runtime.workDir, requestIdentity)
 
-        stream.controller.signal.throwIfAborted()
-        stream.running = true
+        if (stream.controller.signal.aborted) {
+          await worker.retireUnstarted()
+          admissionUnconfirmed = false
+          stream.controller.signal.throwIfAborted()
+        }
+
+        admissionUnconfirmed = false
         const completed = await launchCloudWorkerTurn({
           python: runtime.python, cwd: runtime.cwd, env: runtime.env,
           signal: stream.controller.signal, worker,
@@ -733,7 +743,9 @@ return personal}
 
       return result
     } catch (error) {
-      if (stream.controller.signal.aborted) {throw new Error(`${WORKSPACE_USER_STOP_ERROR}:${requestIdentity}`)}
+      if (stream.controller.signal.aborted && !admissionUnconfirmed) {
+        throw new Error(`${WORKSPACE_USER_STOP_ERROR}:${requestIdentity}`)
+      }
       throw error
     } finally {
       settled()
