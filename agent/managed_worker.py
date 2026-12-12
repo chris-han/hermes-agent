@@ -84,7 +84,7 @@ def encode_frame(frame):
 
 
 def validate_bootstrap(frame):
-    if set(frame) - {'attachments_v1', 'sessiondb_transport'} != BOOTSTRAP_FIELDS or frame['version'] != 1:
+    if set(frame) - {'attachments_v1', 'sessiondb_transport', 'request_identity'} != BOOTSTRAP_FIELDS or frame['version'] != 1:
         raise ValueError('invalid_managed_worker_bootstrap')
     scope = frame['scope']
     fields = {'session_id', 'execution_id', 'generation', 'pid', 'epoch'}
@@ -115,7 +115,9 @@ def validate_bootstrap(frame):
         if (set(selected) != {'model', 'account_id', 'revision', 'origin', 'cwd'}
                 or any(not isinstance(value, str) or not value for value in selected.values())
                 or frame['api_key'] is not None or not Path(selected['cwd']).is_absolute()
-                or frame.get('attachments_v1') is not None):
+                or frame.get('attachments_v1') is not None
+                or not isinstance(frame.get('request_identity'), str)
+                or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', frame['request_identity'])):
             raise ValueError('invalid_cloud_worker_policy')
         origin = urlsplit(selected['origin'])
         if (origin.scheme != 'https' or not origin.hostname or origin.username or origin.password
@@ -441,7 +443,12 @@ def execute(frame, channel):
                 tool_complete_callback=lambda call_id, name, args, result: channel.send('tool.complete',
                                                                                          **tool_frame(call_id, name, args, result)))
             if cloud_sessiondb:
+                import hashlib
                 agent._semantier_cloud_revision = frame['cloud_revision']
+                agent._semantier_cloud_turn_request = {
+                    'durable_request_id': frame['request_identity'],
+                    'durable_request_hash': hashlib.sha256(frame['text'].encode('utf-8')).hexdigest(),
+                }
             controls.agent = agent
             if controls.stopped.is_set():
                 from agent.interrupt_compat import request_hard_interrupt

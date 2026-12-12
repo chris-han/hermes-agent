@@ -332,7 +332,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
   async function request(path: string, body?: Record<string, unknown>, method = 'POST', signal?: AbortSignal, scope?: WorkspaceScope,
                          workbenchSession?: string,
-                         worker?: { claim: string; executionRef?: string }) {
+                         worker?: { claim: string; executionRef?: string; localTurn?: boolean }) {
     const timeoutMs = body ? 120_000
       : path.startsWith('/auth/weixin/login/status?') ? 25_000
       : workbenchSession ? 60_000
@@ -353,6 +353,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
         ...(workbenchSession ? { 'X-Workbench-Session-Ref': workbenchSession } : {}),
         ...(worker ? { 'X-Semantier-Worker-Claim': worker.claim } : {}),
         ...(worker?.executionRef ? { 'X-Semantier-Worker-Execution': worker.executionRef } : {}),
+        ...(worker?.localTurn ? { 'X-Semantier-Worker-Local-Turn': '1' } : {}),
         ...(scope ? { 'X-Semantier-User-Id': scope.userId, 'X-Semantier-Workspace-Id': scope.workspaceId,
           'X-Semantier-Organization-Id': scope.organizationId } : {})
       },
@@ -388,19 +389,23 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
   }
 
   return {
-    async openCloudWorker(sessionId: string, scope: WorkspaceScope, executionRef: string, claim: string) {
+    async openCloudWorker(sessionId: string, scope: WorkspaceScope, executionRef: string, claim: string,
+                          cwd: string, requestIdentity: string) {
       const expected = { ...scope }
+
       const canonicalId = sessionId.startsWith(expected.workspaceId + ':')
         ? sessionId : expected.workspaceId + ':' + sessionId
 
       if (!/^[A-Za-z0-9_.:-]+$/.test(sessionId) || !/^[a-f0-9]{32}$/.test(executionRef) ||
-        !/^[A-Za-z0-9_-]{43}$/.test(claim) || !expected.userId || !expected.workspaceId || !expected.organizationId) {
+        !/^[A-Za-z0-9_-]{43}$/.test(claim) || !expected.userId || !expected.workspaceId || !expected.organizationId ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(requestIdentity)) {
         throw new Error('Invalid Cloud worker assignment request.')
       }
 
       const path = '/api/sessions/' + encodeURIComponent(canonicalId)
+
       const assignment = await (await request(path + '/worker-assignment', {}, 'POST', undefined, expected,
-        undefined, { claim, executionRef })).json()
+        undefined, { claim, executionRef, localTurn: true })).json()
 
       if (assignment.session_id !== canonicalId || assignment.execution_id !== 'cloud:' + executionRef ||
         !Number.isSafeInteger(assignment.owner_epoch) || assignment.owner_epoch < 1 ||
@@ -408,7 +413,13 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
         throw new Error('Invalid Cloud worker assignment response.')
       }
 
-      const { execution_id, owner_epoch: epoch, generation } = assignment
+      const { launch, execution_id, owner_epoch: epoch, generation } = assignment
+
+      if (!launch || [launch.model, launch.account_id, launch.revision].some(value => typeof value !== 'string' || !value)) {
+        throw new Error('Cloud worker requires the confirmed session model.')
+      }
+
+
       async function persist(target: string, sequence: number, operation: string, payload: Record<string, unknown>) {
         const result = await request('/api/sessions/' + encodeURIComponent(target) + '/worker-receipts',
           { execution_id, epoch, generation, sequence, operation, payload }, 'POST', undefined, expected,
@@ -423,7 +434,8 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
           persist(canonicalId, sequence, operation, payload),
         bootstrap(pid: number) {
           return {
-            sessiondb_transport: 'cloud-owner',
+            sessiondb_transport: 'cloud-owner', request_identity: requestIdentity,
+            policy: { model: launch.model, account_id: launch.account_id, revision: launch.revision, origin: base.origin, cwd },
             scope: { session_id: canonicalId, execution_id, epoch, generation, pid }
           }
         },

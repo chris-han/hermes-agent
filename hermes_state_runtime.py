@@ -535,7 +535,8 @@ def _register_worker_on_connection(conn, *, epoch, execution_id, session_id, gen
     return _worker_public(_worker_assignment(conn, execution_id, session_id, generation))
 
 
-def admit_cloud_worker_execution(db, *, execution_id: str, session_id: str, adoption_secret: str, user_id: str) -> dict:
+def admit_cloud_worker_execution(db, *, execution_id: str, session_id: str, adoption_secret: str,
+                                 user_id: str, project_launch=None) -> dict:
     """Issue an assignment for an authorized Cloud caller in the current store epoch.
 
     The persistence service authorizes the caller and resolves the canonical session
@@ -563,12 +564,16 @@ def admit_cloud_worker_execution(db, *, execution_id: str, session_id: str, adop
         session = _session(conn, session_id)
         if session['user_id'] != user_id or session['source'] != 'api_server' or session['profile_name']:
             raise RuntimeStoreError('permission_denied')
+        launch = project_launch(dict(session)) if project_launch is not None else None
         generation = session['runtime_generation']
-        return _register_worker_on_connection(
+        assignment = _register_worker_on_connection(
             conn, epoch=epoch, execution_id=execution_id, session_id=session_id,
             generation=generation, kind='compute', digest=digest, require_idle=True,
             authorize_new=require_idle_turn,
         )
+        if launch is not None:
+            assignment['launch'] = launch
+        return assignment
 
     return db._execute_write(write)
 

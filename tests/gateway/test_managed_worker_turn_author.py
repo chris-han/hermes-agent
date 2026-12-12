@@ -28,7 +28,7 @@ def test_bootstrap_frame_carries_the_admitted_author(tmp_path, monkeypatch):
     assert frame['turn_author'] == author
     wire = json.loads(json.dumps(frame))
     assert validate_bootstrap(wire) is wire
-    cloud = {**wire, 'sessiondb_transport': 'cloud-owner', 'policy': {
+    cloud = {**wire, 'sessiondb_transport': 'cloud-owner', 'request_identity': 'test-local-turn', 'policy': {
         'origin': 'https://cloud.example', 'model': 'selected', 'revision': 'revision',
         'account_id': 'payer', 'cwd': str(tmp_path),
     }, 'scope': {
@@ -116,3 +116,14 @@ def test_cloud_worker_resolves_only_the_profile_owned_model(tmp_path, monkeypatc
     for change in ({'origin': 'https://other.example'}, {'account_id': 'foreign'}, {'revision': 'stale'}):
         with pytest.raises(PermissionError):
             resolve_cloud_worker_launch({**frame, 'policy': {**selected, **change}})
+
+
+def test_cloud_worker_correlation_marks_only_the_current_user_row():
+    from agent.session_persistence import _db_flush_row
+
+    metadata = {'durable_request_id': 'turn', 'durable_request_hash': 'hash'}
+    agent = SimpleNamespace(_semantier_cloud_turn_request=metadata)
+    user = {'role': 'user', 'content': 'next'}
+    assert _db_flush_row(agent, user, True)['display_metadata'] == metadata
+    assert _db_flush_row(agent, user, False)['display_metadata'] is None
+    assert _db_flush_row(agent, {'role': 'assistant', 'content': 'result'}, True)['display_metadata'] is None

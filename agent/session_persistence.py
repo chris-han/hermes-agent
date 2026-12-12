@@ -237,12 +237,13 @@ def _db_flush_row(agent, msg: dict, is_current_turn_user: bool) -> dict[str, Any
     if is_current_turn_user and role == "user":
         from gateway.execution_boundary import current_execution_boundary
         boundary = current_execution_boundary()
+        correlation = getattr(agent, "_semantier_cloud_turn_request", None)
         if boundary is not None and boundary.audit_metadata.get("authority_source") == "semantier_authenticated_context":
             correlation = {key: boundary.audit_metadata[key] for key in
                            ("durable_request_id", "durable_request_hash", "durable_request_text")
                            if key in boundary.audit_metadata}
-            if correlation:
-                row["display_metadata"] = {**(row.get("display_metadata") or {}), **correlation}
+        if correlation:
+            row["display_metadata"] = {**(row.get("display_metadata") or {}), **correlation}
     if isinstance(msg.get("_row_id"), int):
         row["_row_id"] = msg["_row_id"]
     # The merge witness rides on the survivor's row (an owned column: a row-addressed rewrite of the

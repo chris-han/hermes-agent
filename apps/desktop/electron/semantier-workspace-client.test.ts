@@ -458,21 +458,27 @@ it('keeps Cloud worker credentials and the signed workspace in the owned fetch t
   const executionRef = 'a'.repeat(32)
   const claim = 'b'.repeat(43)
   const scope = { userId: 'owner', workspaceId: 'workspace', organizationId: 'org' }
+
   const transport = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(Response.json({
-      session_id: 'workspace:session', execution_id: 'cloud:' + executionRef, owner_epoch: 3, generation: 2
+      session_id: 'workspace:session', execution_id: 'cloud:' + executionRef, owner_epoch: 3, generation: 2,
+      launch: { model: 'pinned-model', account_id: 'payer', revision: 'pinned-revision' }
     }))
     .mockRejectedValueOnce(new TypeError('Connection lost'))
+
   const client = createSemantierWorkspaceClient('https://cloud.example', transport)
-  const worker = await client.openCloudWorker('session', scope, executionRef, claim)
+  const worker = await client.openCloudWorker('session', scope, executionRef, claim, '/owned/local', 'submission-1')
   scope.workspaceId = 'changed'
 
   const bootstrap = worker.bootstrap(4321)
 
   expect(bootstrap).toEqual({
-    sessiondb_transport: 'cloud-owner',
+    sessiondb_transport: 'cloud-owner', request_identity: 'submission-1',
+    policy: { model: 'pinned-model', account_id: 'payer', revision: 'pinned-revision',
+      origin: 'https://cloud.example', cwd: '/owned/local' },
     scope: { session_id: 'workspace:session', execution_id: 'cloud:' + executionRef, epoch: 3, generation: 2, pid: 4321 }
   })
+
   const frame = { ...bootstrap.scope, type: 'sessiondb.persist', id: '1'.repeat(32),
     sequence: 1, operation: 'session.context', payload: {} }
 
@@ -483,7 +489,7 @@ it('keeps Cloud worker credentials and the signed workspace in the owned fetch t
   expect(transport).toHaveBeenCalledTimes(2)
   const [[assignmentUrl, assignmentRequest], [receiptUrl, receiptRequest]] = transport.mock.calls
   expect(assignmentUrl).toBe('https://cloud.example/api/sessions/workspace%3Asession/worker-assignment')
-  expect(assignmentRequest?.headers).toMatchObject({ 'X-Semantier-Worker-Execution': executionRef })
+  expect(assignmentRequest?.headers).toMatchObject({ 'X-Semantier-Worker-Execution': executionRef, 'X-Semantier-Worker-Local-Turn': '1' })
   expect(receiptUrl).toBe('https://cloud.example/api/sessions/workspace%3Asession/worker-receipts')
   expect(receiptRequest).toMatchObject({
     credentials: 'include', redirect: 'error', method: 'POST',
