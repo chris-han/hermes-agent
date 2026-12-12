@@ -23,19 +23,24 @@ def verify_worker_identity(process, hello):
     birth in a ``hello`` frame; the OWNER proves that pid is alive, carries that birth,
     and descends from (or is) the reserved handle. The worker never decides equality.
     """
-    import psutil
     if not isinstance(process, subprocess.Popen) or process.poll() is not None:
         raise RuntimeStoreError('worker_not_live')
+    return verify_worker_process(os.getpid(), process.pid, hello)
+
+
+def verify_worker_process(owner_pid, launcher_pid, hello):
+    """Verify a live interpreter with the PIDs supplied by its spawning owner."""
+    import psutil
     if (not isinstance(hello, dict) or hello.get('type') != 'hello' or type(hello.get('pid')) is not int
             or type(hello.get('birth')) not in (int, float) or not isinstance(hello.get('ancestors'), list)
             or any(type(p) is not int for p in hello['ancestors'])):
         raise RuntimeStoreError('invalid_worker_frame')
     pid = hello['pid']
-    if pid <= 0 or pid == os.getpid():
+    if pid <= 0 or pid == owner_pid:
         raise RuntimeStoreError('permission_denied')
     try:
-        handle = psutil.Process(process.pid)
-        if handle.ppid() != os.getpid() or handle.status() == psutil.STATUS_ZOMBIE:
+        handle = psutil.Process(launcher_pid)
+        if handle.ppid() != owner_pid or not handle.is_running() or handle.status() == psutil.STATUS_ZOMBIE:
             raise RuntimeStoreError('permission_denied')
         worker = psutil.Process(pid)
         birth = worker.create_time()
@@ -45,7 +50,7 @@ def verify_worker_identity(process, hello):
         chain = [p.pid for p in worker.parents()[:MAX_LAUNCHER_HOPS]]
     except psutil.Error as exc:
         raise RuntimeStoreError('worker_not_live') from exc
-    if pid != process.pid and process.pid not in chain:
+    if pid != launcher_pid and launcher_pid not in chain:
         raise RuntimeStoreError('permission_denied')
     return pid, birth
 

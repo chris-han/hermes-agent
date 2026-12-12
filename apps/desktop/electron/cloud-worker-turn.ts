@@ -1,10 +1,17 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
+import { promisify } from 'node:util'
 
 import { hiddenWindowsChildOptions } from './windows-child-options'
 
 /** Drive the managed worker's existing bootstrap, controls and terminal receipt. */
 
 const MAX_FRAME_BYTES = 4 * 1024 * 1024
+const verifyWrappedWorker = promisify(execFile)
+const VERIFY_WORKER_SCRIPT = `
+import json, sys
+from gateway.session_worker_reservation import verify_worker_process
+verify_worker_process(int(sys.argv[1]), int(sys.argv[2]), json.loads(sys.argv[3]))
+`
 type Frame = Record<string, unknown>
 
 export function cloudWorkerEnvironment(runtime: NodeJS.ProcessEnv = {},
@@ -233,8 +240,23 @@ export async function launchCloudWorkerTurn({ python, cwd, env, signal, ...turn 
         return write(frame)
       }, requestStop: stop, verifyWorker: async hello => {
         signal?.throwIfAborted()
+        if (!child.pid || child.exitCode !== null || child.signalCode !== null) {return false}
+        if (hello.pid === child.pid) {return true}
 
-        return hello.pid === child.pid
+        const { type, pid, birth, ancestors } = hello
+        if (!Array.isArray(ancestors) || ancestors.length > 3 || !ancestors.every(Number.isSafeInteger) ||
+            typeof birth !== 'number' || !Number.isFinite(birth)) {return false}
+
+        try {
+          await verifyWrappedWorker(python, [
+            '-P', '-c', VERIFY_WORKER_SCRIPT, String(process.pid), String(child.pid),
+            JSON.stringify({ type, pid, birth, ancestors })
+          ], hiddenWindowsChildOptions({ cwd, env, signal, timeout: 5000, maxBuffer: 16384 }))
+        } catch {
+          return false
+        }
+
+        return child.exitCode === null && child.signalCode === null
       }
     })
   } catch (error) {

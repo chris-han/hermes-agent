@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { access, chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -199,7 +199,8 @@ print(json.dumps({"type": "hello", "pid": os.getpid()}), flush=True)
   }
 })
 
-it.skipIf(!process.env.PYTHON)('retires the production worker when its local profile cannot launch the assigned model', async () => {
+it.skipIf(!process.env.PYTHON).each(['direct', 'via launcher'])('retires the production worker after a profile refusal (%s)', async mode => {
+  if (mode === 'via launcher' && process.platform === 'win32') {return}
   const cwd = await mkdtemp(join(tmpdir(), 'cloud-worker-empty-profile-'))
   const source = fileURLToPath(new URL('../../../', import.meta.url))
   const executionId = 'cloud:' + 'a'.repeat(32)
@@ -208,8 +209,15 @@ it.skipIf(!process.env.PYTHON)('retires the production worker when its local pro
   const relay = vi.fn()
 
   try {
+    let python = process.env.PYTHON!
+    if (mode === 'via launcher') {
+      python = join(cwd, 'python-launcher')
+      await writeFile(python, '#!/bin/sh\n"$FIXTURE_PYTHON" "$@"\n')
+      await chmod(python, 0o700)
+    }
+
     await expect(launchCloudWorkerTurn({
-      python: process.env.PYTHON!, cwd, env: { PATH: process.env.PATH, PYTHONPATH: source, HERMES_HOME: cwd },
+      python, cwd, env: { PATH: process.env.PATH, PYTHONPATH: source, HERMES_HOME: cwd, FIXTURE_PYTHON: process.env.PYTHON },
       turn: {
         version: 1, home: cwd, api_key: null, text: 'hello', route: executionId,
         user_id: 'account', chat_id: sessionId, turn_author: null,
