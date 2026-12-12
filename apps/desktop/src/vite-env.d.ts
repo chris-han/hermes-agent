@@ -25,3 +25,10 @@ declare module '@novnc/novnc' {
     clipboardPasteFrom(text: string): void
   }
 }
+
+declare module 'virtual:semantier-office-renderer' {
+  import type { ComponentType } from 'react'
+
+  // The standalone Desktop composition does not include the Semantier viewer.
+  export const OfficeDocumentRendererSlot: ComponentType<Record<string, unknown>> | null
+}

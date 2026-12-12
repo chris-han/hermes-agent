@@ -62,7 +62,6 @@ import {
   retireLocalProfileGateways
 } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
-import { requestRoute } from '@/store/recovery-requests'
 import {
   $activeGatewayProfile,
   $gatewaySwapTarget,
@@ -79,6 +78,7 @@ import {
   setActiveProfile,
   setShowAllProfiles
 } from '@/store/profile'
+import { requestRoute } from '@/store/recovery-requests'
 import {
   $activeSessionId,
   $connection,
@@ -1069,8 +1069,10 @@ export const host = {
           const navigate = (to: string, opts?: { replace?: boolean }) => {
             if (liveConnection?.transport === 'semantier-workspace-http' && window.hermesDesktop === undefined) {
               requestRoute(to.replace(/^#/, ''), opts?.replace)
+
               return
             }
+
             const target = to.startsWith('#') ? to : `#${to}`
 
             if (opts?.replace) {
@@ -2068,3 +2070,6 @@ export { atom, computed } from 'nanostores'
 /** Markdown renderer (same pipeline core chat surfaces use) so plugins render
  *  message text as a preview instead of raw Markdown source. */
 export { Streamdown } from 'streamdown'
+
+// Optional viewer supplied by the Semantier build composition.
+export { OfficeDocumentRendererSlot } from 'virtual:semantier-office-renderer'

@@ -29,7 +29,7 @@ async function cachedCompilerPass(command: string) {
 import fs from 'fs'
 import { createRequire } from 'module'
 import path from 'path'
-import { fileURLToPath } from 'url'
+import { fileURLToPath, pathToFileURL } from 'url'
 
 import tailwindcss from '@tailwindcss/vite'
 
@@ -132,9 +132,40 @@ const emojibaseAssets = () => ({
   }
 })
 
-export default defineConfig(({ command }) => ({
+const workspaceRoot = path.resolve(__dirname, '../../../hermes-workspace')
+const workspaceOfficeRoot = path.join(workspaceRoot, 'src/screens/source-evidence')
+const composeWorkspaceOffice = process.env.SEMANTIER_DESKTOP_WORKSPACE_OFFICE === '1'
+const workspaceOfficeId = 'virtual:semantier-office-renderer'
+const workspaceOfficeRenderer = () => ({
+  name: 'semantier:workspace-office-renderer',
+  resolveId(id: string) {
+    return id === workspaceOfficeId ? '\0' + workspaceOfficeId : null
+  },
+  load(id: string) {
+    if (id !== '\0' + workspaceOfficeId) { return null }
+    if (!composeWorkspaceOffice) { return 'export const OfficeDocumentRendererSlot = null' }
+    const source = path.join(workspaceOfficeRoot, 'office-document-renderer-slot.tsx')
+    return 'export { OfficeDocumentRendererSlot } from ' + JSON.stringify(source.replaceAll('\\', '/'))
+  }
+})
+
+async function workspacePdfAssets() {
+  if (!composeWorkspaceOffice) { return [] }
+  const assetModule = pathToFileURL(path.join(workspaceRoot, 'scripts/pdf-renderer-assets.mjs'))
+  const { pdfRendererAssetsPlugin } = await import(assetModule.href)
+  return [pdfRendererAssetsPlugin(workspaceRoot)]
+}
+
+export default defineConfig(async ({ command }) => ({
   base: './',
-  plugins: [react(), cachedCompilerPass(command), tailwindcss(), emojibaseAssets()],
+  plugins: [
+    react(),
+    cachedCompilerPass(command),
+    tailwindcss(),
+    emojibaseAssets(),
+    workspaceOfficeRenderer(),
+    ...(await workspacePdfAssets())
+  ],
   css: {
     // Pin an explicit (empty) PostCSS config. Tailwind is handled entirely by
     // `@tailwindcss/vite`, so the renderer needs no PostCSS plugins — and
@@ -264,7 +295,9 @@ export default defineConfig(({ command }) => ({
     port: 5174,
     strictPort: true,
     fs: {
-      allow: fsAllow
+      allow: composeWorkspaceOffice
+        ? [...fsAllow, workspaceOfficeRoot, path.join(workspaceRoot, 'node_modules')]
+        : fsAllow
     }
   },
   preview: {
