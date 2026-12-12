@@ -60,3 +60,56 @@ export function workspaceTranscript(history: WorkspaceHistory) {
     }
   })
 }
+
+/** Signed Main reads shared by hosts that provide their own HTTP requester. */
+export function createWorkspaceSessionReads(request: (path: string) => Promise<Response>) {
+  return {
+    async identity(): Promise<WorkspaceIdentity> {
+      try {
+        return await (await request('/auth/context')).json()
+      } catch (error) {
+        if ((error as { statusCode?: number }).statusCode === 401) {
+          return { authenticated: false }
+        }
+
+        throw error
+      }
+    },
+    async sessions(): Promise<{ sessions: Array<{ id?: string; key?: string; title?: string }> }> {
+      return (await request('/api/sessions')).json()
+    },
+    async history(sessionKey: string, afterId?: string): Promise<WorkspaceHistory> {
+      if (afterId !== undefined && !/^\d+$/.test(afterId)) { throw new Error('Invalid message cursor.') }
+      const query = new URLSearchParams({ sessionKey })
+
+      if (afterId !== undefined) { query.set('afterId', afterId) }
+      let result: WorkspaceHistory
+
+      try {
+        result = await (await request(`/api/history?${query}`)).json()
+      } catch (error) {
+        if ((error as { statusCode?: number }).statusCode !== 404) { throw error }
+        const nativeQuery = afterId === undefined ? '' : '?after_id=' + encodeURIComponent(afterId)
+
+        const snapshot = await (await request(
+          '/api/sessions/' + encodeURIComponent(sessionKey) + '/messages' + nativeQuery
+        )).json()
+
+        result = {
+          sessionId: snapshot.session_id, hasMore: snapshot.pagination?.has_more,
+          nextCursor: snapshot.pagination?.next_cursor,
+          messages: snapshot.messages.map((row: { id: number; role: string; content: unknown; metadata?: Record<string, unknown> }) =>
+            ({ messageId: String(row.id), role: row.role, content: row.content, metadata: row.metadata }))
+        }
+      }
+
+      // A foreign/missing Workspace history may deliberately be an empty 200.
+      // Never adopt its "new" placeholder as the requested durable session.
+      if (result.sessionId !== sessionKey) {
+        throw Object.assign(new Error('This conversation is unavailable in the current workspace.'), { statusCode: 404 })
+      }
+
+      return result
+    }
+  }
+}

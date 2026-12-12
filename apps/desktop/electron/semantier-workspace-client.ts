@@ -1,5 +1,5 @@
-import { workspaceTranscript } from '../../shared/src/workspace-session'
-import type { WorkspaceHistory, WorkspaceIdentity, WorkspaceScope } from '../../shared/src/workspace-session'
+import { createWorkspaceSessionReads, workspaceTranscript } from '../../shared/src/workspace-session'
+import type { WorkspaceScope } from '../../shared/src/workspace-session'
 
 export { assertWorkspaceScope, WORKSPACE_USER_STOP_ERROR, workspaceTranscript } from '../../shared/src/workspace-session'
 export type { WorkspaceHistory, WorkspaceIdentity, WorkspaceMessage, WorkspaceScope } from '../../shared/src/workspace-session'
@@ -350,6 +350,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
   }
 
   return {
+    ...createWorkspaceSessionReads(request),
     async cloudWorkerCompletion(sessionId: string, scope: WorkspaceScope, executionRef: string) {
       const path = '/api/sessions/' + encodeURIComponent(sessionId) + '/worker-completion/' + executionRef
 
@@ -727,17 +728,6 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     async resolveWeixin(resolution: string, action: 'switch_existing' | 'create_new_and_rebind') {
       await request('/auth/weixin/login/resolve', { resolution, action })
     },
-    async identity(): Promise<WorkspaceIdentity> {
-      try {
-        return await (await request('/auth/context')).json()
-      } catch (error) {
-        if ((error as { statusCode?: number }).statusCode === 401) {
-          return { authenticated: false }
-        }
-
-        throw error
-      }
-    },
     async wingman(): Promise<WorkspaceWingmanProfile> {
       const result = await (await request('/api/winman')).json()
 
@@ -758,9 +748,6 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       }
 
       return result
-    },
-    async sessions(): Promise<{ sessions: Array<{ id?: string; key?: string; title?: string }> }> {
-      return (await request('/api/sessions')).json()
     },
     async nativeContext(sessionId: string): Promise<WorkspaceMainContext | null> {
       return (await request(`/api/winman/context/${encodeURIComponent(sessionId)}`)).json()
@@ -905,39 +892,6 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       if (!response.ok || response.session_id !== sessionKey) {
         throw new Error('Persistent work action did not complete in the original Main conversation.')
       }
-    },
-    async history(sessionKey: string, afterId?: string): Promise<WorkspaceHistory> {
-      if (afterId !== undefined && !/^\d+$/.test(afterId)) { throw new Error('Invalid message cursor.') }
-      const query = new URLSearchParams({ sessionKey })
-
-      if (afterId !== undefined) { query.set('afterId', afterId) }
-      let result: WorkspaceHistory
-
-      try {
-        result = await (await request(`/api/history?${query}`)).json()
-      } catch (error) {
-        if ((error as { statusCode?: number }).statusCode !== 404) { throw error }
-        const nativeQuery = afterId === undefined ? '' : '?after_id=' + encodeURIComponent(afterId)
-
-        const snapshot = await (await request(
-          '/api/sessions/' + encodeURIComponent(sessionKey) + '/messages' + nativeQuery
-        )).json()
-
-        result = {
-          sessionId: snapshot.session_id, hasMore: snapshot.pagination?.has_more,
-          nextCursor: snapshot.pagination?.next_cursor,
-          messages: snapshot.messages.map((row: { id: number; role: string; content: unknown; metadata?: Record<string, unknown> }) =>
-            ({ messageId: String(row.id), role: row.role, content: row.content, metadata: row.metadata }))
-        }
-      }
-
-      // A foreign/missing Workspace history may deliberately be an empty 200.
-      // Never adopt its "new" placeholder as the requested durable session.
-      if (result.sessionId !== sessionKey) {
-        throw Object.assign(new Error('This conversation is unavailable in the current workspace.'), { statusCode: 404 })
-      }
-
-      return result
     },
     async coreActivity(sessionKey: string, turnId: string): Promise<unknown> {
       if (!/^conversation_[A-Za-z0-9_-]{1,87}$/.test(sessionKey) || !/^[A-Za-z0-9_-]{1,100}$/.test(turnId)) {return}
