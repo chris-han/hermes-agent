@@ -11,8 +11,8 @@ import { map, type MapStore } from 'nanostores'
 
 import type { HermesApiRequest } from '@/global'
 
-import { assertWorkspaceScope, WORKSPACE_USER_STOP_ERROR, type WorkspaceMainContext, workspaceTranscript, type WorkspaceWeixinApproval } from '../../electron/semantier-workspace-client'
-import type { WorkspaceScope } from '../../electron/semantier-workspace-ipc'
+import { assertWorkspaceScope, WORKSPACE_USER_STOP_ERROR, type WorkspaceScope, workspaceTranscript } from '../../../shared/src/workspace-session'
+import type { WorkspaceMainContext, WorkspaceWeixinApproval } from '../../electron/semantier-workspace-client'
 
 import { CANONICAL_GATEWAY_PROTOCOL, CanonicalDesktopProtocol, canonicalProfile, canonicalSessionKey, recordCanonicalOwner, splitRewindSubmit } from './canonical-protocol'
 
