@@ -138,6 +138,20 @@ const composeWorkspaceOffice = process.env.SEMANTIER_DESKTOP_WORKSPACE_OFFICE ==
 const workspaceOfficeId = 'virtual:semantier-office-renderer'
 const workspaceOfficeRenderer = () => ({
   name: 'semantier:workspace-office-renderer',
+  enforce: 'pre' as const,
+  transform(code: string, id: string) {
+    if (!composeWorkspaceOffice || path.normalize(id) !== path.join(__dirname, 'src/styles.css')) {
+      return null
+    }
+
+    const stylesRoot = path.join(__dirname, 'src')
+    const sources = ['office-document-renderer-slot.tsx', 'evidence-highlight-overlay.tsx']
+    const directives = sources.map(file => {
+      const source = path.relative(stylesRoot, path.join(workspaceOfficeRoot, file)).replaceAll('\\', '/')
+      return '@source ' + JSON.stringify(source) + ';'
+    })
+    return code + '\n' + directives.join('\n')
+  },
   resolveId(id: string) {
     return id === workspaceOfficeId ? '\0' + workspaceOfficeId : null
   },
