@@ -11,7 +11,13 @@ import type {
 
 import type { WorkspaceScope } from './semantier-workspace-client'
 
-type TenderContext = TenderPreparationContext & { session_ref: string }
+type TenderContext = TenderPreparationContext & {
+  session_ref: string
+  cursor_ref: string
+  source_items?: unknown[]
+  record_head_pins?: unknown[]
+  records?: unknown[]
+}
 type ScopedArtifact = { organization_id: string; workspace_id: string; session_ref: string }
 type ScopedScenario = ScopedArtifact & { preview_ref: string; preview_hash: string }
 
@@ -162,10 +168,12 @@ export async function tenderWorkspaceOperation(
     return value
   }
 
-  const reopen = async (input: unknown, kinds = ['tender_review_report', 'tender_review_record']) => {
+  const reopen = async <T extends ScopedArtifact = ScopedArtifact>(
+    input: unknown, kinds = ['tender_review_report', 'tender_review_record']
+  ): Promise<T> => {
     const artifact = pin(input, kinds)
     const collection = artifact.artifact_kind === 'tender_review_report' ? '/reports/' : '/records/'
-    const value = await read<ScopedArtifact>(collection + encodeURIComponent(artifact.artifact_ref) + '?hash=' + artifact.artifact_hash)
+    const value = await read<T>(collection + encodeURIComponent(artifact.artifact_ref) + '?hash=' + artifact.artifact_hash)
 
     verifyScope(value)
 
@@ -245,16 +253,29 @@ export async function tenderWorkspaceOperation(
     const current = await context()
     const operation = 'native-published-tender:' + randomUUID()
 
-    const command = buildTenderAdvisoryReportCommand(current, operation, {
+    const revisionInput = object(body).document_revision
+    const documentRevision = revisionInput === undefined || revisionInput === null ? undefined : (() => {
+      const revision = object(revisionInput)
+      return {
+        schema_version: 'tender_document_revision_link.v1',
+        predecessor_report_pin: pin(revision.predecessor_report_pin, ['tender_review_report']),
+        proposal_record_pin: pin(revision.proposal_record_pin, ['tender_review_record'])
+      }
+    })()
+    const command = {
+      ...buildTenderAdvisoryReportCommand(current, operation, {
       release_pin, target_evidence_ref, execution_epoch_pin,
       ...(evaluation.facts_projection_pin
         ? { facts_projection_pin: pin(evaluation.facts_projection_pin, ['tender_observed_facts_projection_receipt']) }
         : {})
-    })
+      }),
+      ...(documentRevision ? { document_revision: documentRevision } : {})
+    }
 
     await authorize()
 
     const report = await read<ScopedArtifact & {
+      document_revision?: unknown
       admitted_advisory: {
         rule_evaluations: JsonObject[]
         justifications: JsonObject[]
@@ -263,6 +284,10 @@ export async function tenderWorkspaceOperation(
     }>('/reports', command)
 
     verifyScope(report)
+
+    if (documentRevision && !isDeepStrictEqual(report.document_revision, documentRevision)) {
+      throw new Error('NATIVE_TENDER_DOCUMENT_REVISION_PARITY_FAILED')
+    }
 
     if (!isDeepStrictEqual(execution_epoch_pin, report.admitted_advisory?.execution_epoch_pin) ||
         !isDeepStrictEqual(evaluation.rule_evaluations, report.admitted_advisory?.rule_evaluations) ||
@@ -298,6 +323,119 @@ export async function tenderWorkspaceOperation(
     await authorize()
 
     return recorded
+  }
+
+  if (action === '/save-review-record' && method === 'POST') {
+    const input = object(body)
+    const allowedActions = new Set([
+      'RECORD_CONCERN', 'PROPOSE_CHANGE', 'REQUEST_MATERIAL',
+      'LEAVE_UNRESOLVED', 'NO_CONCERN_RAISED_IN_SCOPE'
+    ])
+    const reviewAction = input.action
+    const user_note = input.user_note ?? ''
+    const proposed_replacement = input.proposed_replacement ?? ''
+    const requested_material = input.requested_material ?? ''
+    const request_id = input.request_id
+
+    if (typeof reviewAction !== 'string' || !allowedActions.has(reviewAction)) {
+      throw new Error('unsupported review action')
+    }
+    if (typeof request_id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,499}$/.test(request_id)) {
+      throw new Error('A review request id is required.')
+    }
+    if (typeof user_note !== 'string' || user_note.length > 20_000 ||
+        typeof proposed_replacement !== 'string' || proposed_replacement.length > 20_000 ||
+        typeof requested_material !== 'string' || requested_material.length > 2_000) {
+      throw new Error('Review text exceeds its supported size.')
+    }
+    if (reviewAction === 'PROPOSE_CHANGE' && !proposed_replacement.trim()) {
+      throw new Error('A proposed change needs replacement text.')
+    }
+    if (reviewAction === 'REQUEST_MATERIAL' && !requested_material.trim()) {
+      throw new Error('A material request needs a named item.')
+    }
+
+    const subject = object(input.subject)
+    const current = await context()
+    if (!Array.isArray(current.source_items) || !current.source_items.some(row =>
+      isDeepStrictEqual(object(row).subject, subject))) {
+      throw new Error('The selected source occurrence is no longer in the current document.')
+    }
+    const heads = current.record_head_pins ?? []
+    const previous = (current.records ?? []).map(object).find(row =>
+      isDeepStrictEqual(row.subject, subject) && heads.some(value => {
+        const head = object(value)
+        return head.artifact_ref === row.record_ref && head.artifact_hash === row.record_hash
+      }))
+    const expectedHead = previous ? {
+      artifact_kind: 'tender_review_record', artifact_ref: previous.record_ref, artifact_hash: previous.record_hash
+    } : null
+    const providedHead = input.expected_head_pin === null || input.expected_head_pin === undefined
+      ? null : pin(input.expected_head_pin, ['tender_review_record'])
+    if (!isDeepStrictEqual(providedHead, expectedHead)) {
+      throw new Error('This review changed since it was opened. Reload the current record.')
+    }
+
+    const command: JsonObject = {
+      request_id, idempotency_key: request_id, cursor_ref: current.cursor_ref,
+      expected_material_context_revision: current.material_context_revision,
+      target_artifact_pin: pin(current.target_artifact_pin, ['workspace_artifact']),
+      preparation_pin: pin(current.preparation_pin, ['workspace_artifact_preparation']),
+      subject, expected_head_pin: expectedHead, status: 'RECORDED', action: reviewAction,
+      user_note, proposed_replacement, requested_material
+    }
+    if (Array.isArray(input.supporting_citations) && input.supporting_citations.length <= 100) {
+      command.supporting_citations = input.supporting_citations
+    } else if (input.supporting_citations !== undefined && input.supporting_citations !== null) {
+      throw new Error('Review citations are invalid.')
+    }
+    if (input.professional_assessment_pin !== undefined && input.professional_assessment_pin !== null) {
+      command.professional_assessment_pin = pin(input.professional_assessment_pin, ['tender_professional_response'])
+    }
+    if (input.dev_preview_pin !== undefined && input.dev_preview_pin !== null) {
+      command.dev_preview_pin = pin(input.dev_preview_pin, ['tender_dev_preview'])
+    }
+
+    await authorize()
+    const recorded = await read<ScopedArtifact & { subject: unknown; target_artifact_pin: ArtifactPin }>(
+      '/records', command
+    )
+    verifyScope(recorded)
+    if (!isDeepStrictEqual(recorded.subject, subject) ||
+        !isDeepStrictEqual(recorded.target_artifact_pin, command.target_artifact_pin)) {
+      throw new Error('The saved review does not match the selected source occurrence.')
+    }
+    await authorize()
+    return recorded
+  }
+
+  if (action === '/report' && method === 'POST') {
+    const recordPin = pin(body, ['tender_review_record'])
+    const record = await reopen<ScopedArtifact & {
+      target_artifact_pin: ArtifactPin; preparation_pin: ArtifactPin
+    }>(recordPin, ['tender_review_record'])
+    const current = await context()
+    if (!isDeepStrictEqual(record.target_artifact_pin, current.target_artifact_pin) ||
+        !isDeepStrictEqual(record.preparation_pin, current.preparation_pin)) {
+      throw new Error('This review record belongs to a different or stale Tender document.')
+    }
+    const operation = 'native-report:' + randomUUID()
+    const report = await read<ScopedArtifact & {
+      target_artifact_pin: ArtifactPin; preparation_pin: ArtifactPin; review_record_pins: ArtifactPin[]
+    }>('/reports', {
+      request_id: operation, idempotency_key: operation,
+      target_artifact_pin: record.target_artifact_pin, preparation_pin: record.preparation_pin,
+      review_record_pins: [recordPin], episode_pin: null,
+      expected_material_context_revision: current.material_context_revision, predecessor_report_pin: null
+    })
+    verifyScope(report)
+    if (!isDeepStrictEqual(report.target_artifact_pin, record.target_artifact_pin) ||
+        !isDeepStrictEqual(report.preparation_pin, record.preparation_pin) ||
+        !isDeepStrictEqual(report.review_record_pins, [recordPin])) {
+      throw new Error('The saved Tender report does not match the selected review record.')
+    }
+    await authorize()
+    return report
   }
 
   if (action === '/reopen') {
