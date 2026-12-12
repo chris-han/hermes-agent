@@ -436,9 +436,10 @@ it('launches a local Cloud turn through Chat and returns its committed Workspace
   vi.mocked(session.fromPartition).mockReturnValue({ fetch } as never)
   vi.mocked(ipcMain.handle).mockClear()
   vi.mocked(launchCloudWorkerTurn).mockResolvedValue({ final_response: 'Local reply' })
-  registerSemantierWorkspaceIpc(undefined, undefined, undefined, undefined, async () => ({
+  const resolveLocal = vi.fn(async () => ({
     python: 'python', cwd: '/source', home: '/profile', workDir: '/workspace', env: {}
   }))
+  registerSemantierWorkspaceIpc(undefined, undefined, undefined, undefined, resolveLocal)
   const handler = vi.mocked(ipcMain.handle).mock.calls.find(([name]) => name === 'hermes:workspace:send')![1]
 
   await expect(handler({ sender: { id: 99 } } as never, 'https://cloud.example', scope,
@@ -449,6 +450,7 @@ it('launches a local Cloud turn through Chat and returns its committed Workspace
   expect(launch.worker.bootstrap(71)).toMatchObject({
     request_identity: requestIdentity, scope: { execution_id: 'cloud:' + executionRef, pid: 71 }
   })
+  expect(resolveLocal).toHaveBeenCalledWith('https://cloud.example', scope)
   expect(fetch.mock.calls.every(([url]) => !url.endsWith('/api/send-stream'))).toBe(true)
 })
 
@@ -483,4 +485,47 @@ it('recovers a completed Cloud turn without launching another worker', async () 
   await expect(handler(event, 'https://cloud.example', scope, 'original', 'Changed', requestIdentity))
     .rejects.toThrow('does not match')
   expect(resolveLocal).not.toHaveBeenCalled()
+})
+
+it('stops the local Cloud worker before changing the FileX account', async () => {
+  const executionRef = createHash('sha256')
+    .update(JSON.stringify([scope.userId, scope.workspaceId, scope.organizationId, 'original', 'request-stop']))
+    .digest('hex').slice(0, 32)
+  const order: string[] = []
+  const fetch = vi.fn(async (url: string) => {
+    if (url.endsWith('/auth/context')) {return Response.json(identity)}
+    if (url.includes('/worker-completion/')) {return new Response(null, { status: 404 })}
+    if (url.endsWith('/worker-assignment')) {
+      return Response.json({ session_id: 'workspace-a:original', execution_id: 'cloud:' + executionRef,
+        owner_epoch: 1, generation: 0, launch: { model: 'model', account_id: 'payer', revision: 'pinned' } })
+    }
+    if (url.endsWith('/auth/logout')) {
+      order.push('logout')
+      return Response.json({})
+    }
+    throw new Error('Unexpected request: ' + url)
+  })
+  vi.mocked(session.fromPartition).mockReturnValue({ fetch,
+    clearStorageData: vi.fn().mockResolvedValue(undefined), clearCache: vi.fn().mockResolvedValue(undefined) } as never)
+  vi.mocked(ipcMain.handle).mockClear()
+  let ready!: () => void
+  const started = new Promise<void>(resolve => {ready = resolve})
+  vi.mocked(launchCloudWorkerTurn).mockImplementationOnce(({ signal }) => new Promise((_resolve, reject) => {
+    signal?.addEventListener('abort', () => {
+      order.push('worker stopped')
+      reject(new Error('stopped'))
+    }, { once: true })
+    ready()
+  }))
+  registerSemantierWorkspaceIpc(undefined, async () => {order.push('FileX account change')}, undefined, undefined,
+    async () => ({ python: 'python', cwd: '/source', home: '/profile', workDir: '/workspace', env: {} }))
+  const handler = (name: string) => vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === 'hermes:workspace:' + name)![1]
+  const event = { sender: { id: 101 } } as never
+  const turn = expect(handler('send')(event, 'https://cloud.example', scope, 'original', 'hello', 'request-stop'))
+    .rejects.toThrow('request-stop')
+
+  await started
+  await handler('logout')(event, 'https://cloud.example')
+  await turn
+  expect(order).toEqual(['worker stopped', 'FileX account change', 'logout'])
 })

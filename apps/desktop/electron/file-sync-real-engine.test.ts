@@ -75,7 +75,10 @@ it.skipIf(!fixture)(
 
     try {
       await supervisor.enable(origin, folder)
-      await fs.writeFile(path.join(folder, name), 'Portable supervisor upload\n')
+      const activeFolder = await supervisor.activeWorkspaceFolder(origin, await options.identity())
+
+      expect(activeFolder).toBe(await fs.realpath(folder))
+      await fs.writeFile(path.join(activeFolder!, name), 'Portable supervisor upload\n')
       await expect.poll(() => supervisor.status().state, { timeout: 20000 }).toBe('Synced')
       const bytes = await request('/api/file-sync/files?download=true&path=' + name)
       expect(bytes.status).toBe(206)

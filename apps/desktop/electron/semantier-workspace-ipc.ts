@@ -216,7 +216,7 @@ interface CloudLocalRuntime {
 }
 
 export function registerSemantierWorkspaceIpc(onAccountChanged?: (origin: string, authenticated: boolean) => void, beforeAccountChange?: (origin:string)=>Promise<void>, enrollment?:ManagedDeviceEnrollment, personal?:PersonalCapabilitySync,
-                                                resolveCloudLocalRuntime?: () => Promise<CloudLocalRuntime>): void {
+                                                resolveCloudLocalRuntime?: (origin: string, scope: WorkspaceScope) => Promise<CloudLocalRuntime>): void {
 
   const personalOwner=()=>{if(!personal){throw new Error('Personal sync is unavailable')}
 
@@ -229,7 +229,18 @@ return personal}
   ipcMain.handle('hermes:workspace:personal-admit',(_event,origin:string,scope:WorkspaceScope,receipt:PersonalPin,candidate:PersonalPin)=>personalOwner().admit(origin,scope,receipt,candidate))
   ipcMain.handle('hermes:workspace:personal-install',(_event,origin:string,scope:WorkspaceScope,receipt:PersonalPin,candidate:PersonalPin,replaceExisting?:boolean)=>personalOwner().install(origin,scope,receipt,candidate,replaceExisting))
   // Ephemeral ownership of this renderer's pending HTTP stream, never task state.
-  const streams = new Map<string, { controller: AbortController; requestId: string }>()
+  const streams = new Map<string, {
+    controller: AbortController; requestId: string; origin: string
+    local: boolean; running: boolean; done: Promise<void>
+  }>()
+
+  async function changeAccount(origin: string) {
+    const active = [...streams.values()].filter(stream => stream.origin === origin && stream.local)
+
+    for (const stream of active) {stream.controller.abort()}
+    await Promise.all(active.filter(stream => stream.running).map(stream => stream.done))
+    await beforeAccountChange?.(origin)
+  }
   const nativeStreams = new Map<string, { controller: AbortController; requestId: string; admission?: Promise<WorkspaceNativeSubmission> }>()
 
   const streamKey = (senderId: number, origin: string, scope: WorkspaceScope, sessionId: string) =>
@@ -330,7 +341,7 @@ return personal}
   })
   ipcMain.handle('hermes:workspace:identity', (_event, origin: string) => readPendingWorkspaceIdentity(workspace(origin)))
   ipcMain.handle('hermes:workspace:logout', async (_event, origin: string) => {
-    await beforeAccountChange?.(new URL(origin).origin)
+    await changeAccount(new URL(origin).origin)
     const { owned, client } = workspace(origin)
 
     try {
@@ -355,7 +366,7 @@ return personal}
 
   ipcMain.handle('hermes:workspace:password-login', async (_event, origin: string, login: string, password: string) => {
     const target = workspace(origin)
-    await beforeAccountChange?.(target.origin)
+    await changeAccount(target.origin)
     await target.client.passwordLogin(login, password)
 
     return signedIdentity(target)
@@ -367,7 +378,7 @@ return personal}
       throw new Error('Unsupported Weixin QR action')
     }
     const target = workspace(origin)
-    if (purpose === 'login') {await beforeAccountChange?.(target.origin)}
+    if (purpose === 'login') {await changeAccount(target.origin)}
 
     const result = await target.client.startWeixin(provider, purpose)
     if (result.status === 'linked') {await signedIdentity(target)}
@@ -407,7 +418,7 @@ return personal}
     return target.partition
   })
   ipcMain.handle('hermes:workspace:login', async (_event, origin: string) => {
-    await beforeAccountChange?.(new URL(origin).origin)
+    await changeAccount(new URL(origin).origin)
     const target = workspace(origin)
 
     const win = new BrowserWindow({
@@ -618,7 +629,11 @@ return personal}
     const key = streamKey(event.sender.id, origin, scope, sessionId)
 
     if (streams.has(key)) {throw new Error('A Main stream is already pending in this renderer.')}
-    const stream = { controller: new AbortController(), requestId: requestIdentity }
+    let settled!: () => void
+    const done = new Promise<void>(resolve => {settled = resolve})
+    const stream = { controller: new AbortController(), requestId: requestIdentity, origin: new URL(origin).origin,
+      local: Boolean(resolveCloudLocalRuntime && !/^\/followup(?:\s|$)/.test(message)), running: false, done }
+
     streams.set(key, stream)
 
     try {
@@ -657,12 +672,14 @@ return personal}
           return history
         }
 
-        const runtime = await resolveCloudLocalRuntime()
+        const runtime = await resolveCloudLocalRuntime(origin, scope)
 
         stream.controller.signal.throwIfAborted()
         const worker = await client.openCloudWorker(sessionId, scope, executionRef,
           randomBytes(32).toString('base64url'), runtime.workDir, requestIdentity)
 
+        stream.controller.signal.throwIfAborted()
+        stream.running = true
         const completed = await launchCloudWorkerTurn({
           python: runtime.python, cwd: runtime.cwd, env: runtime.env,
           signal: stream.controller.signal, worker,
@@ -719,6 +736,7 @@ return personal}
       if (stream.controller.signal.aborted) {throw new Error(`${WORKSPACE_USER_STOP_ERROR}:${requestIdentity}`)}
       throw error
     } finally {
+      settled()
       if (streams.get(key) === stream) {streams.delete(key)}
     }
   })

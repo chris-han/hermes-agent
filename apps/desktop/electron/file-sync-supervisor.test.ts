@@ -11,7 +11,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) {await fs.rm(root, { recursive: true, force: true })}
 })
 
-async function setup() {
+async function setup(keepWatching = false) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'semantier-pair-'))
   roots.push(root)
   const folder = path.join(root, 'documents')
@@ -33,7 +33,11 @@ async function setup() {
     }),
     seal: () => 'encrypted',
     verifyBinary: async () => {},
-    run: async args => {
+    run: async (args, _env, _onEvent, signal) => {
+      if (keepWatching && args.includes('--watch')) {
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+      }
+
       if (args[1] === 'list') {return { code: 0, stdout: JSON.stringify(pairs) }}
 
       if (args[1] === 'add') {pairs = [{ local: args[2], remote: args[3], account: args[5] }]}
@@ -217,4 +221,22 @@ it('rejects residual files with no local owner before obtaining credentials or r
   expect(engineCalls).toBe(0)
   expect(await supervisor.owners()).toEqual([])
   expect(await fs.readFile(path.join(folder, 'notes.md'), 'utf8')).toBe('Account A residual bytes')
+})
+
+it('selects the active paired folder only for its signed workspace', async () => {
+  const { folder, supervisor } = await setup(true)
+  const origin = 'https://cloud.example'
+  const owner = { userId: 'a', workspaceId: 'wa' }
+
+  await supervisor.enable(origin, folder)
+  try {
+    expect(await supervisor.activeWorkspaceFolder(origin, owner)).toBe(await fs.realpath(folder))
+    expect(await supervisor.activeWorkspaceFolder(origin, { userId: 'b', workspaceId: 'wb' })).toBeUndefined()
+    expect(await supervisor.activeWorkspaceFolder('https://other.example', owner)).toBeUndefined()
+    expect(supervisor.status().state).toBe('Syncing')
+  } finally {
+    await supervisor.pause()
+  }
+
+  expect(await supervisor.activeWorkspaceFolder(origin, owner)).toBeUndefined()
 })

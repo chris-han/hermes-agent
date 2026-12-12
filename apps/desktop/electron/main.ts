@@ -17043,7 +17043,7 @@ registerSemantierWorkspaceIpc((origin, authenticated) => {
     broadcastConnectionsChanged({ connectionId: source.id, reason: 'account-changed', authenticated })
   }
 }, origin => personalFileSync.accountChanging(origin), managedDeviceEnrollment, personalCapabilitySync,
-!IS_PACKAGED && process.env.SEMANTIER_DESKTOP_CLOUD_LOCAL_EXECUTION === '1' ? async () => {
+!IS_PACKAGED && process.env.SEMANTIER_DESKTOP_CLOUD_LOCAL_EXECUTION === '1' ? async (origin, scope) => {
   const backend = await ensureRuntime(await resolveHermesBackend([]), () => undefined)
   const runtime = await ticketRuntimeFor(backend)
   const env: NodeJS.ProcessEnv = {}
@@ -17057,7 +17057,7 @@ registerSemantierWorkspaceIpc((origin, authenticated) => {
 
   return {
     python: runtime.command, cwd: backend.root || SOURCE_REPO_ROOT,
-    home: HERMES_HOME, workDir: resolveHermesCwd(),
+    home: HERMES_HOME, workDir: await personalFileSync.activeWorkspaceFolder(origin, scope) ?? resolveHermesCwd(),
     env: { ...env, HERMES_HOME, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
   }
 } : undefined)

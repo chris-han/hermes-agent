@@ -224,6 +224,21 @@ export class FileSyncSupervisor {
 
     return { ...(this.current?.id === record.id || (status.state === 'Error' && status.folder === record.canonicalLocalFolder) ? status : { state: 'Paused' as const }), folder: record.canonicalLocalFolder }
   }
+  async activeWorkspaceFolder(origin: string, identity: Identity): Promise<string | undefined> {
+    const generation = this.generation
+    const status = await this.statusFor(normalizeSemantierWorkspaceOrigin(origin), identity)
+
+    if (generation !== this.generation) {throw new Error('The account changed. Reconnect File Sync.')}
+    if (!status.folder || !['Syncing', 'Synced'].includes(status.state)) {return}
+
+    const folder = await this.localFolder(status.folder)
+
+    if (generation !== this.generation || folder !== status.folder) {
+      throw new Error('The File Sync folder changed. Reconnect File Sync.')
+    }
+
+    return folder
+  }
   async resumeFor(origin: string, identity: Identity) {
     const generation = this.generation
     const record = await this.selectedBinding(origin, identity)
