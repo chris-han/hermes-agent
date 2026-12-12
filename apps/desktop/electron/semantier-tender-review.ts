@@ -236,7 +236,8 @@ export async function tenderWorkspaceOperation(
       scope: {organization_id: scope.organizationId, workspace_id: scope.workspaceId}
     })
 
-    if (!Array.isArray(evaluation.rule_evaluations) || evaluation.rule_evaluations.length === 0) {
+    if (!Array.isArray(evaluation.rule_evaluations) || evaluation.rule_evaluations.length === 0 ||
+        !Array.isArray(evaluation.justifications) || evaluation.justifications.length !== evaluation.rule_evaluations.length) {
       throw new Error('NATIVE_TENDER_EXECUTION_PARITY_FAILED')
     }
 
@@ -254,13 +255,18 @@ export async function tenderWorkspaceOperation(
     await authorize()
 
     const report = await read<ScopedArtifact & {
-      admitted_advisory: {rule_evaluations: JsonObject[]; execution_epoch_pin: ArtifactPin}
+      admitted_advisory: {
+        rule_evaluations: JsonObject[]
+        justifications: JsonObject[]
+        execution_epoch_pin: ArtifactPin
+      }
     }>('/reports', command)
 
     verifyScope(report)
 
     if (!isDeepStrictEqual(execution_epoch_pin, report.admitted_advisory?.execution_epoch_pin) ||
-        !isDeepStrictEqual(evaluation.rule_evaluations, report.admitted_advisory?.rule_evaluations)) {
+        !isDeepStrictEqual(evaluation.rule_evaluations, report.admitted_advisory?.rule_evaluations) ||
+        !isDeepStrictEqual(evaluation.justifications, report.admitted_advisory?.justifications)) {
       throw new Error('NATIVE_TENDER_EXECUTION_PARITY_FAILED')
     }
 

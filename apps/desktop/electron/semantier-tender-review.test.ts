@@ -11,14 +11,22 @@ const artifact = {
 
 const occurrence = 'evidence:' + 'b'.repeat(64)
 
-it.each([false, true])('checks complete rule evidence in signed Workspace scope (changed evidence: %s)', async (changedEvidence) => {
+it.each([null, 'evidence', 'justification'])('checks complete rule evidence in signed Workspace scope (difference: %s)', async (difference) => {
   const target = { target_artifact_pin: { artifact_ref: 'target' }, preparation_pin: { artifact_ref: 'prepared' } }
   const outcomes = [{ rule_id: 'rule:exact', outcome: 'UNKNOWN' }]
   const evaluations = [{ ...outcomes[0], predicate_results: [{ evidence_refs: [occurrence] }] }]
 
-  const hostedEvaluations = changedEvidence
+  const hostedEvaluations = difference === 'evidence'
     ? [{ ...evaluations[0], predicate_results: [{ evidence_refs: ['evidence:' + 'c'.repeat(64)] }] }]
     : evaluations
+
+  const justifications = [{
+    schema_version: 'runtime_justification.v1', result: 'UNKNOWN', reason_code: 'missing_inputs',
+    rule_refs: ['rule:exact'], ir_node_refs: [], competency_refs: [], source_evidence_refs: [occurrence]
+  }]
+  const hostedJustifications = difference === 'justification'
+    ? [{ ...justifications[0], reason_code: 'different_reason' }]
+    : justifications
 
   const executionEpoch = {
     artifact_kind: 'runtime_execution_epoch', artifact_ref: 'runtime-execution-epoch:test',
@@ -34,7 +42,7 @@ it.each([false, true])('checks complete rule evidence in signed Workspace scope 
   const authorize = vi.fn(async () => {})
 
   const native = vi.fn(async () => ({
-    rule_outcomes: outcomes, rule_evaluations: evaluations, execution_epoch_pin: executionEpoch,
+    rule_outcomes: outcomes, rule_evaluations: evaluations, justifications, execution_epoch_pin: executionEpoch,
     facts_projection_pin: factsProjection
   }))
 
@@ -60,7 +68,9 @@ it.each([false, true])('checks complete rule evidence in signed Workspace scope 
 
     return Response.json({ organization_id: scope.organizationId, workspace_id: scope.workspaceId,
       session_ref: 'workspace-owned:session_owned',
-      admitted_advisory: { rule_evaluations: hostedEvaluations, execution_epoch_pin: executionEpoch } })
+      admitted_advisory: {
+        rule_evaluations: hostedEvaluations, justifications: hostedJustifications, execution_epoch_pin: executionEpoch
+      } })
   })
 
   const owners = { scope, authorize, cloud, native }
@@ -70,7 +80,7 @@ it.each([false, true])('checks complete rule evidence in signed Workspace scope 
   const execution = tenderWorkspaceOperation(tenderPluginPath + '/execute-published-pack' + suffix, 'POST',
     { package: { package_hash: 'digest' }, release_pin: artifact, target_evidence_ref: occurrence }, owners)
 
-  if (changedEvidence) {
+  if (difference) {
     await expect(execution).rejects.toThrow('NATIVE_TENDER_EXECUTION_PARITY_FAILED')
   } else {
     await expect(execution).resolves.toMatchObject({ native_execution: { parity: 'MATCH', rule_outcomes: outcomes } })
