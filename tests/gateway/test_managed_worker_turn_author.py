@@ -36,6 +36,13 @@ def test_bootstrap_frame_carries_the_admitted_author(tmp_path, monkeypatch):
         'generation': 0, 'epoch': 1, 'pid': os.getpid(),
     }}
     assert validate_bootstrap(cloud) is cloud
+    for origin in ('http://127.0.0.1:8901', 'http://[::1]:8901', 'http://localhost:8901'):
+        local_cloud = {**cloud, 'policy': {**cloud['policy'], 'origin': origin}}
+        assert validate_bootstrap(local_cloud) is local_cloud
+    for origin in ('http://cloud.example', 'http://127.0.0.1.evil.example',
+                   'http://localhost:65536', 'http://user@localhost', 'http://localhost/v1'):
+        with pytest.raises(ValueError, match='invalid_cloud_worker_policy'):
+            validate_bootstrap({**cloud, 'policy': {**cloud['policy'], 'origin': origin}})
     with pytest.raises(ValueError):
         validate_bootstrap({**cloud, 'scope': {**cloud['scope'], 'secret': 'not-for-worker'}})
     plain = smw._bootstrap(authority, ref, {'payload': {'text': 'hi'}}, _policy(tmp_path), scope)

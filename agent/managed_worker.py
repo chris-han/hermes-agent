@@ -119,9 +119,15 @@ def validate_bootstrap(frame):
                 or not isinstance(frame.get('request_identity'), str)
                 or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', frame['request_identity'])):
             raise ValueError('invalid_cloud_worker_policy')
-        origin = urlsplit(selected['origin'])
-        if (origin.scheme != 'https' or not origin.hostname or origin.username or origin.password
-                or origin.path or origin.query or origin.fragment):
+        try:
+            origin = urlsplit(selected['origin'])
+            port = origin.port
+        except ValueError:
+            raise ValueError('invalid_cloud_worker_policy') from None
+        loopback = origin.hostname in {'localhost', '127.0.0.1', '::1'}
+        if ((origin.scheme != 'https' and not (origin.scheme == 'http' and loopback))
+                or not origin.hostname or origin.username is not None or origin.password is not None
+                or origin.path or origin.query or origin.fragment or port == 0):
             raise ValueError('invalid_cloud_worker_policy')
     from agent.turn_author import parse_turn_author
     if frame['turn_author'] is not None and (not isinstance(frame['turn_author'], dict)
