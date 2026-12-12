@@ -224,6 +224,9 @@ class WorkerControls:
                         if pending is not None and 'receipt' not in pending:
                             pending['receipt'] = frame
                             pending['event'].set()
+                            result = frame.get('result')
+                            if pending['finishing'] and isinstance(result, dict) and result.get('status') == 'terminal':
+                                return
                     continue
                 if (set(frame) != {'type', 'prompt_id', 'value'} or frame['type'] not in {'approval', 'clarify'}
                         or not isinstance(frame['prompt_id'], str) or not isinstance(frame['value'], str)
@@ -256,7 +259,7 @@ class WorkerControls:
         if not self.cloud_sessiondb or method != 'worker.persist':
             raise WorkerPersistenceError('unsupported_operation')
         request_id = uuid4().hex
-        pending = {'event': threading.Event()}
+        pending = {'event': threading.Event(), 'finishing': operation == 'execution.finish'}
         with self.lock:
             if self.pipe_closed:
                 raise WorkerPersistenceError('cloud_worker_receipt_unavailable')
