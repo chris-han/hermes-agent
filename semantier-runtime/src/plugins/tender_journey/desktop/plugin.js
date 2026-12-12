@@ -1246,8 +1246,10 @@ function TenderPage({ request, view: initialView = 'review' }) {
   const hasRevisionBasis = revisionBasis?.session === session
   const isRevision = hasRevisionBasis && revisionBasis.sourceHash !== context?.source_hash
   const currentRevisionReview = Boolean(item && record?.status === 'RECORDED'
+    && record.target_artifact_pin?.artifact_kind === context?.target_artifact_pin?.artifact_kind
     && record.target_artifact_pin?.artifact_ref === context?.target_artifact_pin?.artifact_ref
     && record.target_artifact_pin?.artifact_hash === context?.target_artifact_pin?.artifact_hash
+    && record.preparation_pin?.artifact_kind === context?.preparation_pin?.artifact_kind
     && record.preparation_pin?.artifact_ref === context?.preparation_pin?.artifact_ref
     && record.preparation_pin?.artifact_hash === context?.preparation_pin?.artifact_hash
     && sameSubject(record.subject, item.subject))
