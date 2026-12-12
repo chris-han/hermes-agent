@@ -1,9 +1,14 @@
+import { createHash } from 'node:crypto'
+
 import { expect, it, vi } from 'vitest'
+
+vi.mock('./cloud-worker-turn', () => ({ launchCloudWorkerTurn: vi.fn() }))
 
 vi.mock('electron', () => ({ BrowserWindow: vi.fn(), ipcMain: { handle: vi.fn() }, session: { fromPartition: vi.fn() } }))
 
 import { ipcMain, session } from 'electron'
 
+import { launchCloudWorkerTurn } from './cloud-worker-turn'
 import { assertWorkspaceScope, registerSemantierWorkspaceIpc } from './semantier-workspace-ipc'
 
 const scope = { userId: 'user-a', workspaceId: 'workspace-a', organizationId: 'org-a' }
@@ -404,4 +409,44 @@ it('shares overlapping registry Bot roster reads without retaining completed res
   expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/auth/context', '/api/winman', '/auth/context'])
   await read()
   expect(fetch).toHaveBeenCalledTimes(6)
+})
+
+it('launches a local Cloud turn through Chat and returns its committed Workspace history', async () => {
+  const message = 'Continue locally'
+  const requestIdentity = 'retained-local-request'
+  const executionRef = createHash('sha256')
+    .update(JSON.stringify([scope.userId, scope.workspaceId, scope.organizationId, 'original', requestIdentity]))
+    .digest('hex').slice(0, 32)
+  const history = { sessionId: 'original', messages: [
+    { messageId: '1', role: 'user', text: message, metadata: {
+      durable_request_id: requestIdentity, durable_request_hash: createHash('sha256').update(message).digest('hex')
+    } },
+    { messageId: '2', role: 'assistant', text: 'Local reply' }
+  ] }
+  const fetch = vi.fn(async (url: string) => {
+    if (url.endsWith('/auth/context')) {return Response.json(identity)}
+    if (url.endsWith('/worker-assignment')) {
+      return Response.json({ session_id: 'workspace-a:original', execution_id: 'cloud:' + executionRef,
+        owner_epoch: 1, generation: 0, launch: { model: 'model', account_id: 'payer', revision: 'pinned' } })
+    }
+    if (url.includes('/api/history?')) {return Response.json(history)}
+    throw new Error('Unexpected request: ' + url)
+  })
+  vi.mocked(session.fromPartition).mockReturnValue({ fetch } as never)
+  vi.mocked(ipcMain.handle).mockClear()
+  vi.mocked(launchCloudWorkerTurn).mockResolvedValue({ final_response: 'Local reply' })
+  registerSemantierWorkspaceIpc(undefined, undefined, undefined, undefined, async () => ({
+    python: 'python', cwd: '/source', home: '/profile', workDir: '/workspace', env: {}
+  }))
+  const handler = vi.mocked(ipcMain.handle).mock.calls.find(([name]) => name === 'hermes:workspace:send')![1]
+
+  await expect(handler({ sender: { id: 99 } } as never, 'https://cloud.example', scope,
+    'original', message, requestIdentity)).resolves.toEqual(history)
+  const launch = vi.mocked(launchCloudWorkerTurn).mock.calls.at(-1)![0]
+
+  expect(launch.turn).toMatchObject({ text: message, api_key: null, user_id: scope.userId })
+  expect(launch.worker.bootstrap(71)).toMatchObject({
+    request_identity: requestIdentity, scope: { execution_id: 'cloud:' + executionRef, pid: 71 }
+  })
+  expect(fetch.mock.calls.every(([url]) => !url.endsWith('/api/send-stream'))).toBe(true)
 })

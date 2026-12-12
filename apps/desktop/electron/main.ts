@@ -17042,7 +17042,25 @@ registerSemantierWorkspaceIpc((origin, authenticated) => {
 
     broadcastConnectionsChanged({ connectionId: source.id, reason: 'account-changed', authenticated })
   }
-}, origin => personalFileSync.accountChanging(origin), managedDeviceEnrollment, personalCapabilitySync)
+}, origin => personalFileSync.accountChanging(origin), managedDeviceEnrollment, personalCapabilitySync,
+!IS_PACKAGED && process.env.SEMANTIER_DESKTOP_CLOUD_LOCAL_EXECUTION === '1' ? async () => {
+  const backend = await ensureRuntime(await resolveHermesBackend([]), () => undefined)
+  const runtime = await ticketRuntimeFor(backend)
+  const env: NodeJS.ProcessEnv = {}
+
+  for (const key of ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'TEMP', 'TMP', 'TMPDIR',
+    'APPDATA', 'LOCALAPPDATA', 'LANG', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'PYTHONPATH']) {
+    const value = runtime.env?.[key] ?? process.env[key]
+
+    if (value !== undefined) {env[key] = value}
+  }
+
+  return {
+    python: runtime.command, cwd: backend.root || SOURCE_REPO_ROOT,
+    home: HERMES_HOME, workDir: resolveHermesCwd(),
+    env: { ...env, HERMES_HOME, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
+  }
+} : undefined)
 
 ipcMain.handle('hermes:api', async (event, request) => {
   const ownRoute = windowConnectionRoutes.get(event.sender.id)

@@ -1,7 +1,8 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 
 import { BrowserWindow, ipcMain, session } from 'electron'
 
+import { launchCloudWorkerTurn } from './cloud-worker-turn'
 import type {ManagedDeviceEnrollment} from './managed-device-enrollment'
 import type {PersonalCapabilitySync,PersonalPin,PersonalSnapshot} from './personal-capability-sync'
 import type { TutorProgress } from './semantier-workspace-client'
@@ -206,7 +207,16 @@ export async function readScopedWorkspaceDesktop(
   return operation
 }
 
-export function registerSemantierWorkspaceIpc(onAccountChanged?: (origin: string, authenticated: boolean) => void, beforeAccountChange?: (origin:string)=>Promise<void>, enrollment?:ManagedDeviceEnrollment, personal?:PersonalCapabilitySync): void {
+interface CloudLocalRuntime {
+  python: string
+  home: string
+  cwd: string
+  workDir: string
+  env: NodeJS.ProcessEnv
+}
+
+export function registerSemantierWorkspaceIpc(onAccountChanged?: (origin: string, authenticated: boolean) => void, beforeAccountChange?: (origin:string)=>Promise<void>, enrollment?:ManagedDeviceEnrollment, personal?:PersonalCapabilitySync,
+                                                resolveCloudLocalRuntime?: () => Promise<CloudLocalRuntime>): void {
 
   const personalOwner=()=>{if(!personal){throw new Error('Personal sync is unavailable')}
 
@@ -615,7 +625,40 @@ return personal}
       assertWorkspaceScope(await client.identity(), scope)
       stream.controller.signal.throwIfAborted()
 
-      if (/^\/followup(?:\s|$)/.test(message)) {
+      const localCloudTurn = resolveCloudLocalRuntime && !/^\/followup(?:\s|$)/.test(message)
+      let cloudAnswer: string | undefined
+
+      if (localCloudTurn) {
+        const runtime = await resolveCloudLocalRuntime()
+        const executionRef = createHash('sha256')
+          .update(JSON.stringify([scope.userId, scope.workspaceId, scope.organizationId, sessionId, requestIdentity]))
+          .digest('hex').slice(0, 32)
+
+        stream.controller.signal.throwIfAborted()
+        const worker = await client.openCloudWorker(sessionId, scope, executionRef,
+          randomBytes(32).toString('base64url'), runtime.workDir, requestIdentity)
+
+        const completed = await launchCloudWorkerTurn({
+          python: runtime.python, cwd: runtime.cwd, env: runtime.env,
+          signal: stream.controller.signal, worker,
+          turn: {
+            version: 1, home: runtime.home, api_key: null, text: message, route: 'cloud:' + executionRef,
+            user_id: scope.userId, chat_id: worker.sessionId, turn_author: null,
+            safe_mode: false, ignore_user_config: false
+          },
+          onEvent: async frame => {
+            if (frame.type === 'approval' || frame.type === 'clarify') {
+              throw new Error('Cloud local turn requires an interactive response.')
+            }
+          }
+        })
+        if (completed.failed || completed.interrupted || completed.error ||
+            typeof completed.final_response !== 'string' || !completed.final_response.trim()) {
+          throw new Error('The local Cloud turn did not complete. Recover the original conversation.')
+        }
+
+        cloudAnswer = completed.final_response
+      } else if (/^\/followup(?:\s|$)/.test(message)) {
         await client.explicitWork(sessionId, message, requestIdentity, scope, stream.controller.signal)
       } else {
         const response = await client.send(sessionId, message, requestIdentity, stream.controller.signal)
@@ -626,6 +669,25 @@ return personal}
       assertWorkspaceScope(await client.identity(), scope)
       const result = await client.history(sessionId)
       assertWorkspaceScope(await client.identity(), scope)
+
+      if (cloudAnswer !== undefined) {
+        const requestHash = createHash('sha256').update(message).digest('hex')
+        const matches = result.messages.flatMap((row, index) =>
+          row.role === 'user' && row.metadata?.durable_request_id === requestIdentity ? [index] : [])
+        const start = matches[0]
+
+        if (matches.length !== 1 || result.messages[start].metadata?.durable_request_hash !== requestHash) {
+          throw new Error('The local Cloud turn receipt is uncertain. Recover the original conversation.')
+        }
+
+        const tail = result.messages.slice(start + 1)
+        const nextUser = tail.findIndex(row => row.role === 'user')
+        const replies = nextUser < 0 ? tail : tail.slice(0, nextUser)
+
+        if (!replies.some(row => row.role === 'assistant' && (row.text ?? row.content) === cloudAnswer)) {
+          throw new Error('The local Cloud answer is not in the authoritative history.')
+        }
+      }
 
       return result
     } catch (error) {
