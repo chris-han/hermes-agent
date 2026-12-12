@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { expect, it, vi } from 'vitest'
 
@@ -181,6 +182,40 @@ print(json.dumps({"type": "hello", "pid": os.getpid()}), flush=True)
     expect(retireUnstarted).toHaveBeenCalledTimes(1)
     expect(bootstrap).not.toHaveBeenCalled()
     expect(relay).not.toHaveBeenCalled()
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+it.skipIf(!process.env.PYTHON)('retires the production worker when its local profile cannot launch the assigned model', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'cloud-worker-empty-profile-'))
+  const source = fileURLToPath(new URL('../../../', import.meta.url))
+  const executionId = 'cloud:' + 'a'.repeat(32)
+  const sessionId = 'workspace:session'
+  const retireUnstarted = vi.fn().mockResolvedValue(undefined)
+  const relay = vi.fn()
+
+  try {
+    await expect(launchCloudWorkerTurn({
+      python: process.env.PYTHON!, cwd, env: { PATH: process.env.PATH, PYTHONPATH: source, HERMES_HOME: cwd },
+      turn: {
+        version: 1, home: cwd, api_key: null, text: 'hello', route: executionId,
+        user_id: 'account', chat_id: sessionId, turn_author: null,
+        safe_mode: false, ignore_user_config: false
+      },
+      worker: {
+        bootstrap: pid => ({
+          sessiondb_transport: 'cloud-owner', request_identity: 'request',
+          scope: { session_id: sessionId, execution_id: executionId, epoch: 1, generation: 0, pid },
+          policy: { origin: 'https://cloud.example', model: 'model', account_id: 'payer', revision: 'revision', cwd }
+        }),
+        relay, retireUnstarted
+      },
+      onEvent: async () => {}
+    })).rejects.toThrow('The native profile could not start this Cloud turn.')
+    expect(relay).not.toHaveBeenCalled()
+    expect(retireUnstarted).toHaveBeenCalledTimes(1)
+    await expect(access(join(cwd, 'state.db'))).rejects.toMatchObject({ code: 'ENOENT' })
   } finally {
     await rm(cwd, { recursive: true, force: true })
   }
