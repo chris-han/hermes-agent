@@ -127,3 +127,17 @@ def test_cloud_worker_correlation_marks_only_the_current_user_row():
     assert _db_flush_row(agent, user, True)['display_metadata'] == metadata
     assert _db_flush_row(agent, user, False)['display_metadata'] is None
     assert _db_flush_row(agent, {'role': 'assistant', 'content': 'result'}, True)['display_metadata'] is None
+
+
+def test_cloud_model_refusal_happens_before_store_open(monkeypatch):
+    from agent import managed_worker
+
+    monkeypatch.setattr('agent.runtime_session_store.bind_worker_process', lambda: None)
+    monkeypatch.setattr('agent.runtime_session_store.RuntimeSessionStore',
+                        lambda *args, **kwargs: pytest.fail('opened store before launch'))
+    def deny(frame):
+        raise PermissionError('profile mismatch')
+    monkeypatch.setattr('gateway.cloud_worker_launch.resolve_cloud_worker_launch', deny)
+
+    with pytest.raises(managed_worker.CloudWorkerNotStarted):
+        managed_worker.execute({'sessiondb_transport': 'cloud-owner'}, None)

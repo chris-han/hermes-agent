@@ -107,3 +107,45 @@ send(type="finished")
     await rm(cwd, { recursive: true, force: true })
   }
 })
+
+it('retires only a proven unstarted assignment', async () => {
+  async function* stdout(withReceipt: boolean) {
+    const frames = [{ type: 'hello', pid: 123 }, ...(withReceipt ? [{ type: 'sessiondb.persist' }] : []),
+      { type: 'error', reason: 'cloud_worker_not_started' }]
+
+    yield Buffer.from(frames.map(frame => JSON.stringify(frame) + '\n').join(''))
+  }
+
+  const retireUnstarted = vi.fn().mockResolvedValue(undefined)
+
+  const options = {
+    write: async () => {}, verifyWorker: async () => true, turn: {},
+    worker: { bootstrap: () => ({}), relay: async () => ({}), retireUnstarted }, onEvent: async () => {}
+  }
+
+  await expect(driveCloudWorkerTurn({ stdout: stdout(false), ...options })).rejects.toThrow('could not start')
+  expect(retireUnstarted).toHaveBeenCalledTimes(1)
+  await expect(driveCloudWorkerTurn({ stdout: stdout(true), ...options })).rejects.toThrow('Unexpected managed worker frame')
+  expect(retireUnstarted).toHaveBeenCalledTimes(1)
+})
+
+it('drains the terminal receipt after an unhandled approval stops the turn', async () => {
+  async function* stdout() {
+    yield Buffer.from([
+      { type: 'hello', pid: 123 }, { type: 'ready', pid: 123 }, { type: 'approval' },
+      { type: 'result', result: { final_response: '', interrupted: true } },
+      { type: 'sessiondb.persist', operation: 'execution.finish' }, { type: 'finished' }
+    ].map(frame => JSON.stringify(frame) + '\n').join(''))
+  }
+
+  const write = vi.fn().mockResolvedValue(undefined)
+
+  await expect(driveCloudWorkerTurn({
+    stdout: stdout(), write, verifyWorker: async () => true, turn: {},
+    worker: { bootstrap: () => ({ version: 1 }), relay: async () => ({ result: { status: 'terminal' } }) },
+    onEvent: async () => {throw new Error('Interactive response needed.')}
+  })).rejects.toThrow('Interactive response needed.')
+  expect(write.mock.calls.map(call => call[0])).toEqual([
+    { version: 1 }, { type: 'stop' }, { type: 'finish' }, { result: { status: 'terminal' } }
+  ])
+})

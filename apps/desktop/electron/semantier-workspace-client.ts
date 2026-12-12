@@ -432,6 +432,13 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
         sessionId: canonicalId,
         persist: (sequence: number, operation: string, payload: Record<string, unknown>) =>
           persist(canonicalId, sequence, operation, payload),
+        async retireUnstarted() {
+          const result = await persist(canonicalId, 1, 'execution.finish', {})
+
+          if (result?.status !== 'terminal') {
+            throw new Error('Cloud worker retirement is uncertain.')
+          }
+        },
         bootstrap(pid: number) {
           return {
             sessiondb_transport: 'cloud-owner', request_identity: requestIdentity,

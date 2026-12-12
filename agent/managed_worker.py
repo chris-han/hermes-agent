@@ -375,6 +375,10 @@ def tool_frame(call_id, name, args, *result):
     return json.loads(json.dumps(frame, default=str))
 
 
+class CloudWorkerNotStarted(RuntimeError):
+    """The profile could not launch this assignment before the worker opened its store."""
+
+
 def execute(frame, channel):
     # The owner RPC below imports gateway/config modules (hermes_cli.config, providers,
     # hermes_cli.plugins) transitively; the policy must already be frozen when they load.
@@ -383,8 +387,13 @@ def execute(frame, channel):
         from agent.runtime_session_store import bind_worker_process
         from gateway.cloud_worker_launch import resolve_cloud_worker_launch
         bind_worker_process()
-        frame = resolve_cloud_worker_launch(frame)
-    bind_worker_policy(frame)
+        try:
+            frame = resolve_cloud_worker_launch(frame)
+            bind_worker_policy(frame)
+        except Exception as exc:
+            raise CloudWorkerNotStarted from exc
+    else:
+        bind_worker_policy(frame)
     from agent.runtime_session_store import RuntimeSessionStore, WorkerRPC
     scope = dict(frame['scope'])
     controls = None
@@ -523,6 +532,10 @@ def main():
         channel.send('hello', **hello())
         frame = validate_bootstrap(read_frame(sys.stdin.buffer))
         execute(frame, channel)
+    except CloudWorkerNotStarted:
+        # The owner can retire this unstarted assignment at sequence one.
+        channel.send('error', reason='cloud_worker_not_started')
+        return 1
     except Exception:
         # Runtime exceptions can contain credentials; the owner gets no raw traceback.
         logger.exception('managed worker failed')

@@ -52,15 +52,20 @@ interface CloudWorkerTurn {
   worker: {
     bootstrap: (pid: number) => Frame
     relay: (frame: Frame) => Promise<Frame>
+    retireUnstarted?: () => Promise<void>
   }
   onEvent: (frame: Frame) => Promise<void>
+  requestStop?: () => void
 }
 
-export async function driveCloudWorkerTurn({ stdout, write, verifyWorker, turn, worker, onEvent }: CloudWorkerTurn) {
+export async function driveCloudWorkerTurn({ stdout, write, verifyWorker, turn, worker, onEvent,
+  requestStop }: CloudWorkerTurn) {
   let pid: number | undefined
   let ready = false
   let result: Frame | undefined
   let terminalReceipt = false
+  let requestedReceipt = false
+  let eventFailure: { error: unknown } | undefined
 
   for await (const frame of frames(stdout)) {
     if (pid === undefined) {
@@ -75,7 +80,14 @@ export async function driveCloudWorkerTurn({ stdout, write, verifyWorker, turn, 
       continue
     }
 
+    if (frame.type === 'error' && frame.reason === 'cloud_worker_not_started' && !ready && !requestedReceipt) {
+      await worker.retireUnstarted?.()
+      throw new Error('The native profile could not start this Cloud turn.')
+    }
+
     if (frame.type === 'sessiondb.persist') {
+      requestedReceipt = true
+
       if (frame.operation === 'execution.finish' && !result) {
         throw new Error('Managed worker requested completion before publishing its result.')
       }
@@ -110,10 +122,22 @@ export async function driveCloudWorkerTurn({ stdout, write, verifyWorker, turn, 
       continue
     }
 
-    if (result && terminalReceipt && frame.type === 'finished') {return result}
+    if (result && terminalReceipt && frame.type === 'finished') {
+      if (eventFailure) {throw eventFailure.error}
+
+      return result
+    }
 
     if (ready && !result && ['delta', 'tool.start', 'tool.complete', 'approval', 'clarify', 'prompt_settled'].includes(String(frame.type))) {
-      await onEvent(frame)
+      if (!eventFailure) {
+        try {
+          await onEvent(frame)
+        } catch (error) {
+          eventFailure = { error }
+
+          if (requestStop) {requestStop()} else {await write({ type: 'stop' })}
+        }
+      }
 
       continue
     }
@@ -166,7 +190,7 @@ export async function launchCloudWorkerTurn({ python, cwd, env, signal, ...turn 
   function stop() {
     if (closed || stopTimer) {return}
 
-    stopTimer = setTimeout(() => child.kill('SIGKILL'), 5_000)
+    stopTimer = setTimeout(() => child.kill('SIGKILL'), 30_000)
     void write({ type: 'stop' }).catch(() => child.kill())
   }
 
@@ -178,7 +202,7 @@ export async function launchCloudWorkerTurn({ python, cwd, env, signal, ...turn 
 
   try {
     return await driveCloudWorkerTurn({
-      ...turn, stdout, write, verifyWorker: async hello => {
+      ...turn, stdout, write, requestStop: stop, verifyWorker: async hello => {
         signal?.throwIfAborted()
 
         return hello.pid === child.pid
