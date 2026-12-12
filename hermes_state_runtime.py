@@ -535,7 +535,7 @@ def _register_worker_on_connection(conn, *, epoch, execution_id, session_id, gen
     return _worker_public(_worker_assignment(conn, execution_id, session_id, generation))
 
 
-def admit_cloud_worker_execution(db, *, execution_id: str, session_id: str, adoption_secret: str) -> dict:
+def admit_cloud_worker_execution(db, *, execution_id: str, session_id: str, adoption_secret: str, user_id: str) -> dict:
     """Issue an assignment for an authorized Cloud caller in the current store epoch.
 
     The persistence service authorizes the caller and resolves the canonical session
@@ -560,7 +560,10 @@ def admit_cloud_worker_execution(db, *, execution_id: str, session_id: str, adop
         conn.execute("""INSERT INTO runtime_epoch(singleton,epoch,instance_id)
             VALUES(1,1,'cloud-sessiondb') ON CONFLICT ON CONSTRAINT runtime_epoch_pkey DO NOTHING""")
         epoch = conn.execute('SELECT epoch FROM runtime_epoch WHERE singleton=1').fetchone()[0]
-        generation = _session(conn, session_id)['runtime_generation']
+        session = _session(conn, session_id)
+        if session['user_id'] != user_id or session['source'] != 'api_server' or session['profile_name']:
+            raise RuntimeStoreError('permission_denied')
+        generation = session['runtime_generation']
         return _register_worker_on_connection(
             conn, epoch=epoch, execution_id=execution_id, session_id=session_id,
             generation=generation, kind='compute', digest=digest, require_idle=True,
