@@ -425,6 +425,7 @@ it('launches a local Cloud turn through Chat and returns its committed Workspace
   ] }
   const fetch = vi.fn(async (url: string) => {
     if (url.endsWith('/auth/context')) {return Response.json(identity)}
+    if (url.includes('/worker-completion/')) {return new Response(null, { status: 404 })}
     if (url.endsWith('/worker-assignment')) {
       return Response.json({ session_id: 'workspace-a:original', execution_id: 'cloud:' + executionRef,
         owner_epoch: 1, generation: 0, launch: { model: 'model', account_id: 'payer', revision: 'pinned' } })
@@ -449,4 +450,37 @@ it('launches a local Cloud turn through Chat and returns its committed Workspace
     request_identity: requestIdentity, scope: { execution_id: 'cloud:' + executionRef, pid: 71 }
   })
   expect(fetch.mock.calls.every(([url]) => !url.endsWith('/api/send-stream'))).toBe(true)
+})
+
+
+it('recovers a completed Cloud turn without launching another worker', async () => {
+  const requestIdentity = 'recover-turn'
+  const message = 'Continue'
+  const requestHash = createHash('sha256').update(message).digest('hex')
+  const answer = 'Already completed'
+  const receipt = { request_id: requestIdentity, request_hash: requestHash,
+    answer_hash: createHash('sha256').update(answer).digest('hex'), user_message_id: '1', assistant_message_id: '2' }
+  const history = { sessionId: 'original', messages: [
+    { messageId: '1', role: 'user', text: message, metadata: {
+      durable_request_id: requestIdentity, durable_request_hash: requestHash
+    } },
+    { messageId: '2', role: 'assistant', text: answer }
+  ] }
+  const fetch = vi.fn(async (url: string) => {
+    if (url.endsWith('/auth/context')) {return Response.json(identity)}
+    if (url.includes('/worker-completion/')) {return Response.json(receipt)}
+    if (url.includes('/api/history?')) {return Response.json(history)}
+    throw new Error('Unexpected request: ' + url)
+  })
+  vi.mocked(session.fromPartition).mockReturnValue({ fetch } as never)
+  vi.mocked(ipcMain.handle).mockClear()
+  const resolveLocal = vi.fn()
+  registerSemantierWorkspaceIpc(undefined, undefined, undefined, undefined, resolveLocal)
+  const handler = vi.mocked(ipcMain.handle).mock.calls.find(([name]) => name === 'hermes:workspace:send')![1]
+  const event = { sender: { id: 100 } } as never
+
+  await expect(handler(event, 'https://cloud.example', scope, 'original', message, requestIdentity)).resolves.toEqual(history)
+  await expect(handler(event, 'https://cloud.example', scope, 'original', 'Changed', requestIdentity))
+    .rejects.toThrow('does not match')
+  expect(resolveLocal).not.toHaveBeenCalled()
 })

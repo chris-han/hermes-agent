@@ -389,6 +389,19 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
   }
 
   return {
+    async cloudWorkerCompletion(sessionId: string, scope: WorkspaceScope, executionRef: string) {
+      const path = '/api/sessions/' + encodeURIComponent(sessionId) + '/worker-completion/' + executionRef
+
+      try {
+        return await (await request(path, undefined, 'GET', undefined, scope)).json() as {
+          request_id: string; request_hash: string; answer_hash: string
+          user_message_id: string; assistant_message_id: string
+        }
+      } catch (error) {
+        if ((error as { statusCode?: number }).statusCode === 404) {return null}
+        throw error
+      }
+    },
     async openCloudWorker(sessionId: string, scope: WorkspaceScope, executionRef: string, claim: string,
                           cwd: string, requestIdentity: string) {
       const expected = { ...scope }

@@ -378,8 +378,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         self._session(session_id)
         self._apply('session.tools', {'tool_names': pin})
 
-    def finish(self):
-        return self._apply('execution.finish', {})
+    def finish(self, completion=None):
+        return self._apply('execution.finish', completion or {})
 
     def close(self):
         with self.lock:

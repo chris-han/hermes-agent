@@ -717,10 +717,75 @@ def _worker_usage(db, conn, session_id, payload, *, auxiliary=False):
     return {'value': None}
 
 
-def _worker_finish(db, conn, session_id, payload):
-    if payload:
+def _worker_finish(db, conn, session_id, payload, *, execution_id):
+    if not payload:
+        return {'status': 'terminal'}
+    if not is_postgres(conn) or not execution_id.startswith('cloud:'):
         raise RuntimeStoreError('invalid_params')
-    return {'status': 'terminal'}
+    import hashlib
+    import re
+
+    if (set(payload) != {'request_id', 'request_hash', 'answer_hash'}
+            or not isinstance(payload['request_id'], str)
+            or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', payload['request_id'])
+            or any(not isinstance(payload[key], str) or not re.fullmatch(r'[a-f0-9]{64}', payload[key])
+                   for key in ('request_hash', 'answer_hash'))):
+        raise RuntimeStoreError('invalid_params')
+
+    # Bind completion only to rows acknowledged by this assignment. Older
+    # transcript rows and another execution's append cannot supply the proof.
+    rows = conn.execute("""
+        SELECT m.* FROM messages m
+        WHERE m.session_id=%s AND m.active=1 AND m.id IN (
+            SELECT (annotation->>'_row_id')::bigint
+            FROM worker_receipts r
+            CROSS JOIN LATERAL jsonb_array_elements(
+                COALESCE(r.result_json::jsonb->'annotations', '[]'::jsonb)
+            ) AS annotation
+            WHERE r.execution_id=%s
+        ) ORDER BY m.id
+    """, (session_id, execution_id)).fetchall()
+    messages = [db._decode_message(row) for row in rows]
+    user_rows = [row for row in messages if row['role'] == 'user'
+                 and (row.get('display_metadata') or {}).get('durable_request_id') == payload['request_id']]
+    if (len(user_rows) != 1
+            or user_rows[0]['display_metadata'].get('durable_request_hash') != payload['request_hash']):
+        raise RuntimeStoreError('cloud_turn_request_unproven')
+    user_row = user_rows[0]
+    answer = None
+    for row in messages:
+        if row['id'] <= user_row['id']:
+            continue
+        if row['role'] == 'user':
+            break
+        if (row['role'] == 'assistant' and not row.get('tool_calls')
+                and isinstance(row.get('content'), str)
+                and hashlib.sha256(row['content'].encode('utf-8')).hexdigest() == payload['answer_hash']):
+            answer = row
+    if answer is None:
+        raise RuntimeStoreError('cloud_turn_answer_unproven')
+    return {'status': 'terminal', 'completion': {
+        **payload, 'user_message_id': str(user_row['id']), 'assistant_message_id': str(answer['id']),
+    }}
+
+
+def read_cloud_worker_completion(db, *, execution_id: str, session_id: str, user_id: str) -> dict | None:
+    """Read only the compact terminal result for the current session owner."""
+    with db._read_ctx() as conn:
+        session = _session(conn, session_id)
+        if session['user_id'] != user_id:
+            raise RuntimeStoreError('permission_denied')
+        row = conn.execute("""
+            SELECT e.status,r.result_json FROM worker_executions e
+            LEFT JOIN worker_receipts r ON r.execution_id=e.execution_id AND r.sequence=e.last_sequence
+            WHERE e.execution_id=%s AND e.session_id=%s
+        """, (execution_id, session_id)).fetchone()
+        if row is None:
+            return None
+        receipt = json.loads(row['result_json']) if row['status'] == 'terminal' and row['result_json'] else {}
+        if not isinstance(receipt.get('completion'), dict):
+            raise RuntimeStoreError('cloud_turn_not_recoverable')
+        return receipt['completion']
 
 
 def mutate_worker_execution(db, *, epoch, execution_id, session_id, generation,
@@ -744,7 +809,7 @@ def mutate_worker_execution(db, *, epoch, execution_id, session_id, generation,
         'session.tail_role': worker_tail_role,
         'session.row_role': worker_row_role,
         'transcript.append': _worker_append,
-        'execution.finish': _worker_finish,
+        'execution.finish': lambda db, conn, sid, p: _worker_finish(db, conn, sid, p, execution_id=execution_id),
         'usage.main': _worker_usage,
         'usage.auxiliary': lambda db, conn, sid, p: _worker_usage(db, conn, sid, p, auxiliary=True),
         **{name: (lambda db, conn, sid, p, op=name: _worker_turn(db, conn, sid, p, op))

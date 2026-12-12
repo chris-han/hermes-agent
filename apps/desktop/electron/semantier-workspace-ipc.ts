@@ -629,10 +629,35 @@ return personal}
       let cloudAnswer: string | undefined
 
       if (localCloudTurn) {
-        const runtime = await resolveCloudLocalRuntime()
         const executionRef = createHash('sha256')
           .update(JSON.stringify([scope.userId, scope.workspaceId, scope.organizationId, sessionId, requestIdentity]))
           .digest('hex').slice(0, 32)
+
+        const previous = await client.cloudWorkerCompletion(sessionId, scope, executionRef)
+
+        if (previous) {
+          const requestHash = createHash('sha256').update(message).digest('hex')
+
+          if (previous.request_id !== requestIdentity || previous.request_hash !== requestHash) {
+            throw new Error('The Cloud turn request does not match the committed receipt.')
+          }
+
+          const history = await client.history(sessionId)
+          assertWorkspaceScope(await client.identity(), scope)
+          const user = history.messages.find(row => row.messageId === previous.user_message_id)
+          const reply = history.messages.find(row => row.messageId === previous.assistant_message_id)
+          const answer = reply?.text ?? reply?.content
+
+          if (user?.role !== 'user' || user.metadata?.durable_request_id !== requestIdentity ||
+              user.metadata?.durable_request_hash !== requestHash || reply?.role !== 'assistant' ||
+              typeof answer !== 'string' || createHash('sha256').update(answer).digest('hex') !== previous.answer_hash) {
+            throw new Error('The committed Cloud turn is unavailable in the current history.')
+          }
+
+          return history
+        }
+
+        const runtime = await resolveCloudLocalRuntime()
 
         stream.controller.signal.throwIfAborted()
         const worker = await client.openCloudWorker(sessionId, scope, executionRef,

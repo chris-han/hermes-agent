@@ -490,7 +490,15 @@ def execute(frame, channel):
             channel.send('result', result=result_frame(result))
             if not controls.finish.wait(30):
                 raise ValueError('managed_finish_timeout')
-            store.finish()
+            if (cloud_sessiondb and not any(result.get(key) for key in ('failed', 'interrupted', 'error'))
+                    and isinstance(result.get('final_response'), str) and result['final_response'].strip()):
+                store.finish({
+                    'request_id': frame['request_identity'],
+                    'request_hash': hashlib.sha256(frame['text'].encode('utf-8')).hexdigest(),
+                    'answer_hash': hashlib.sha256(result['final_response'].encode('utf-8')).hexdigest(),
+                })
+            else:
+                store.finish()
             channel.send('finished')
     finally:
         unregister_gateway_notify(frame['route'])
