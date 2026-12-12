@@ -7,6 +7,25 @@ import { hiddenWindowsChildOptions } from './windows-child-options'
 const MAX_FRAME_BYTES = 4 * 1024 * 1024
 type Frame = Record<string, unknown>
 
+export function cloudWorkerEnvironment(runtime: NodeJS.ProcessEnv = {},
+  parent: NodeJS.ProcessEnv = process.env, platform = process.platform): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+
+  const keys = ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'TEMP', 'TMP', 'TMPDIR',
+    'APPDATA', 'LOCALAPPDATA', 'LANG', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'PYTHONPATH']
+
+  // secret-tool resolves the existing protected device credential over the desktop session bus.
+  if (platform === 'linux') {keys.push('DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR')}
+
+  for (const key of keys) {
+    const value = runtime[key] ?? parent[key]
+
+    if (value !== undefined) {env[key] = value}
+  }
+
+  return env
+}
+
 async function* frames(chunks: AsyncIterable<Buffer>): AsyncGenerator<Frame> {
   let parts: Buffer[] = []
   let pendingBytes = 0

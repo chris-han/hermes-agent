@@ -1,6 +1,7 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
 import { formatApiRequestFailure } from './api-request-failure'
+import { cloudWorkerEnvironment } from './cloud-worker-turn'
 import { createFileSyncIpc } from './file-sync-ipc'
 import type { GatewayEndpoint } from './local-gateway'
 import {
@@ -17046,14 +17047,7 @@ registerSemantierWorkspaceIpc((origin, authenticated) => {
 !IS_PACKAGED && process.env.SEMANTIER_DESKTOP_CLOUD_LOCAL_EXECUTION === '1' ? async (origin, scope) => {
   const backend = await ensureRuntime(await resolveHermesBackend([]), () => undefined)
   const runtime = await ticketRuntimeFor(backend)
-  const env: NodeJS.ProcessEnv = {}
-
-  for (const key of ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'TEMP', 'TMP', 'TMPDIR',
-    'APPDATA', 'LOCALAPPDATA', 'LANG', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'PYTHONPATH']) {
-    const value = runtime.env?.[key] ?? process.env[key]
-
-    if (value !== undefined) {env[key] = value}
-  }
+  const env = cloudWorkerEnvironment(runtime.env)
 
   return {
     python: runtime.command, cwd: backend.root || SOURCE_REPO_ROOT,

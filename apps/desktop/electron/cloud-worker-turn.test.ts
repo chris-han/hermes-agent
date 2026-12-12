@@ -7,7 +7,19 @@ import { fileURLToPath } from 'node:url'
 
 import { expect, it, vi } from 'vitest'
 
-import { driveCloudWorkerTurn, launchCloudWorkerTurn } from './cloud-worker-turn'
+import { cloudWorkerEnvironment, driveCloudWorkerTurn, launchCloudWorkerTurn } from './cloud-worker-turn'
+
+it('keeps the Linux keyring session available without inheriting Cloud or database credentials', () => {
+  const parent = {
+    PATH: '/usr/bin', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/session/bus', XDG_RUNTIME_DIR: '/session',
+    HERMES_DATABASE_URL: 'fixture-database', SEMANTIER_CLOUD_API_KEY: 'fixture-secret'
+  }
+
+  expect(cloudWorkerEnvironment({ PATH: '/runtime/bin' }, parent, 'linux')).toEqual({
+    PATH: '/runtime/bin', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/session/bus', XDG_RUNTIME_DIR: '/session'
+  })
+  expect(cloudWorkerEnvironment({}, parent, 'win32')).toEqual({ PATH: '/usr/bin' })
+})
 
 it('drives the private process pipe through the terminal Cloud receipt', async () => {
   const child = spawn(process.execPath, ['-e', `
