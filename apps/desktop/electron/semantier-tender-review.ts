@@ -265,6 +265,7 @@ export async function tenderWorkspaceOperation(
       throw new Error('NATIVE_TENDER_EXECUTION_PARITY_FAILED')
     }
 
+    const execution_epoch_pin = pin(evaluation.execution_epoch_pin, ['runtime_execution_epoch'])
     const current = await context()
 
     if (!current.target_artifact_pin || !current.preparation_pin) { throw new Error('Choose a prepared Tender document.') }
@@ -272,19 +273,20 @@ export async function tenderWorkspaceOperation(
     await authorize()
 
     const report = await read<ScopedArtifact & {
-      admitted_advisory: {rule_evaluations: JsonObject[]}
+      admitted_advisory: {rule_evaluations: JsonObject[]; execution_epoch_pin: ArtifactPin}
     }>('/reports', {
       request_id: operation, idempotency_key: operation,
       target_artifact_pin: current.target_artifact_pin, preparation_pin: current.preparation_pin,
       review_record_pins: [], episode_pin: null, predecessor_report_pin: null,
       expected_material_context_revision: current.material_context_revision,
-      admitted_advisory: {release_pin, target_evidence_ref,
+      admitted_advisory: {release_pin, target_evidence_ref, execution_epoch_pin,
         ...(evaluation.facts_projection_pin ? {facts_projection_pin: evaluation.facts_projection_pin} : {})}
     })
 
     verifyScope(report)
 
-    if (!isDeepStrictEqual(evaluation.rule_evaluations, report.admitted_advisory?.rule_evaluations)) {
+    if (!isDeepStrictEqual(execution_epoch_pin, report.admitted_advisory?.execution_epoch_pin) ||
+        !isDeepStrictEqual(evaluation.rule_evaluations, report.admitted_advisory?.rule_evaluations)) {
       throw new Error('NATIVE_TENDER_EXECUTION_PARITY_FAILED')
     }
 

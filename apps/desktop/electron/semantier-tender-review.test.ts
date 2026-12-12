@@ -18,9 +18,13 @@ it.each([false, true])('checks complete rule evidence in signed Workspace scope 
   const hostedEvaluations = changedEvidence
     ? [{ ...evaluations[0], predicate_results: [{ evidence_refs: ['evidence:' + 'c'.repeat(64)] }] }]
     : evaluations
+  const executionEpoch = {
+    artifact_kind: 'runtime_execution_epoch', artifact_ref: 'runtime-execution-epoch:test',
+    artifact_hash: 'sha256:' + 'd'.repeat(64)
+  }
   const admission = { verified: true }
   const authorize = vi.fn(async () => {})
-  const native = vi.fn(async () => ({ rule_outcomes: outcomes, rule_evaluations: evaluations }))
+  const native = vi.fn(async () => ({ rule_outcomes: outcomes, rule_evaluations: evaluations, execution_epoch_pin: executionEpoch }))
 
   const cloud = vi.fn(async (path: string, session?: string, body?: unknown) => {
     if (path === '/api/sessions?limit=500') {
@@ -37,11 +41,11 @@ it.each([false, true])('checks complete rule evidence in signed Workspace scope 
 
     expect(path).toBe('/api/tender-review/reports')
     expect(body).toMatchObject({ ...target, expected_material_context_revision: 6,
-      admitted_advisory: {release_pin: artifact, target_evidence_ref: occurrence} })
+      admitted_advisory: {release_pin: artifact, target_evidence_ref: occurrence, execution_epoch_pin: executionEpoch} })
 
     return Response.json({ organization_id: scope.organizationId, workspace_id: scope.workspaceId,
       session_ref: 'workspace-owned:session_owned',
-      admitted_advisory: { rule_evaluations: hostedEvaluations } })
+      admitted_advisory: { rule_evaluations: hostedEvaluations, execution_epoch_pin: executionEpoch } })
   })
 
   const owners = { scope, authorize, cloud, native }
