@@ -3,6 +3,7 @@
 No execution, transport, or authority objects live here. Every mutation uses the
 SessionDB transaction owner, including its inode guard and SQLite retry policy.
 """
+import hmac
 import json
 from hermes_state_sql import statement as _storage_statement, is_postgres, execute_many
 from hermes_state_sql import compression_step as _postgres_compression_step
@@ -670,8 +671,12 @@ def _worker_finish(db, conn, session_id, payload):
 
 
 def mutate_worker_execution(db, *, epoch, execution_id, session_id, generation,
-                            sequence, operation, payload):
-    """One closed durable mutation and receipt; never call a self-committing API here."""
+                            sequence, operation, payload, adoption_secret=None):
+    """Commit one operation and its receipt, optionally authenticating the producer claim.
+
+    Transports that accept a producer credential pass their verified claim here.
+    Trusted in-process callers already own the assignment.
+    """
     from hermes_state_worker_context import (worker_context, worker_prompt, worker_row_role, worker_sidecars,
                                              worker_tail_role, worker_tool_names)
     from hermes_state_worker_compression import WORKER_COMPRESSION_HANDLERS
@@ -694,11 +699,11 @@ def mutate_worker_execution(db, *, epoch, execution_id, session_id, generation,
     }
     return apply_worker_receipt(db, epoch=epoch, execution_id=execution_id, session_id=session_id,
                                 generation=generation, sequence=sequence, operation=operation,
-                                payload=payload, handlers=handlers)
+                                payload=payload, handlers=handlers, adoption_secret=adoption_secret)
 
 
 def apply_worker_receipt(db, *, epoch, execution_id, session_id, generation, sequence,
-                         operation, payload, handlers):
+                         operation, payload, handlers, adoption_secret=None):
     """The one worker receipt transaction every ``worker.persist`` family shares.
 
     An exact (execution, sequence, digest) retry returns the stored result; otherwise the
@@ -714,9 +719,13 @@ def apply_worker_receipt(db, *, epoch, execution_id, session_id, generation, seq
         raise RuntimeStoreError('invalid_params')
     digest = admission_fingerprint(canonical_target=session_id,
                                   payload={'operation': operation, 'payload': json.loads(encoded)})
+    claim_digest = _secret_digest(adoption_secret) if adoption_secret is not None else None
+
     def write(conn):
         _epoch(conn, epoch)
         row = worker_receipt_assignment(conn, execution_id, session_id, generation, sequence, digest)
+        if claim_digest is not None and not hmac.compare_digest(row['adoption_digest'], claim_digest):
+            raise RuntimeStoreError('permission_denied')
         if row['owner_epoch'] != epoch:
             raise RuntimeStoreError('stale_epoch')
         old = conn.execute(_storage_statement(sqlite='SELECT * FROM worker_receipts WHERE execution_id=? AND sequence=?', postgresql='SELECT * FROM worker_receipts WHERE execution_id=%s AND sequence=%s', connection=conn),

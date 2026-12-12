@@ -27,6 +27,23 @@ def finish(db, *, epoch, execution_id, session_id, generation, sequence):
         generation=generation, sequence=sequence, operation='execution.finish', payload={})
 
 
+def test_worker_claim_required_for_authenticated_append_and_replay(tmp_path):
+    db, epoch, assignment = setup_worker(tmp_path)
+    with db:
+        args = dict(epoch=epoch, **assignment, sequence=1, operation='transcript.append',
+                    payload={'messages': [{'role': 'assistant', 'content': 'committed once'}]})
+        with pytest.raises(rt.RuntimeStoreError, match='permission_denied'):
+            rt.mutate_worker_execution(db, **args, adoption_secret='wrong')
+        assert db.get_messages('s') == []
+
+        receipt = rt.mutate_worker_execution(db, **args, adoption_secret='private-fixture')
+        assert receipt['annotations'][0]['_row_id'] == db.get_messages('s')[0]['id']
+        with pytest.raises(rt.RuntimeStoreError, match='permission_denied'):
+            rt.mutate_worker_execution(db, **args, adoption_secret='wrong')
+        assert rt.mutate_worker_execution(db, **args, adoption_secret='private-fixture') == receipt
+        assert len(db.get_messages('s')) == 1
+
+
 def test_worker_receipts_require_exact_sequence_assignment_and_adoption(tmp_path):
     db, epoch, assignment = setup_worker(tmp_path)
     try:
