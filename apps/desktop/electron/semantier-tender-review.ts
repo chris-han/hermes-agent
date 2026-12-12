@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 
 import type { WorkspaceScope } from './semantier-workspace-client'
 
@@ -260,6 +261,10 @@ export async function tenderWorkspaceOperation(
       scope: {organization_id: scope.organizationId, workspace_id: scope.workspaceId}
     })
 
+    if (!Array.isArray(evaluation.rule_evaluations) || evaluation.rule_evaluations.length === 0) {
+      throw new Error('NATIVE_TENDER_EXECUTION_PARITY_FAILED')
+    }
+
     const current = await context()
 
     if (!current.target_artifact_pin || !current.preparation_pin) { throw new Error('Choose a prepared Tender document.') }
@@ -267,7 +272,7 @@ export async function tenderWorkspaceOperation(
     await authorize()
 
     const report = await read<ScopedArtifact & {
-      admitted_advisory: {rule_evaluations: Array<{ rule_id: string; outcome: string }>}
+      admitted_advisory: {rule_evaluations: JsonObject[]}
     }>('/reports', {
       request_id: operation, idempotency_key: operation,
       target_artifact_pin: current.target_artifact_pin, preparation_pin: current.preparation_pin,
@@ -279,10 +284,7 @@ export async function tenderWorkspaceOperation(
 
     verifyScope(report)
 
-    const outcomes = (rows: Array<{rule_id: string; outcome: string}>) => rows.map(row => [row.rule_id, row.outcome])
-
-    if (!Array.isArray(evaluation.rule_outcomes) ||
-        JSON.stringify(outcomes(evaluation.rule_outcomes)) !== JSON.stringify(outcomes(report.admitted_advisory.rule_evaluations))) {
+    if (!isDeepStrictEqual(evaluation.rule_evaluations, report.admitted_advisory?.rule_evaluations)) {
       throw new Error('NATIVE_TENDER_EXECUTION_PARITY_FAILED')
     }
 

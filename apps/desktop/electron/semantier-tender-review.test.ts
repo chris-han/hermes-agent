@@ -11,12 +11,16 @@ const artifact = {
 
 const occurrence = 'evidence:' + 'b'.repeat(64)
 
-it('adopts the signed Workspace scope and keeps credentials out of native evaluation', async () => {
+it.each([false, true])('checks complete rule evidence in signed Workspace scope (changed evidence: %s)', async (changedEvidence) => {
   const target = { target_artifact_pin: { artifact_ref: 'target' }, preparation_pin: { artifact_ref: 'prepared' } }
   const outcomes = [{ rule_id: 'rule:exact', outcome: 'UNKNOWN' }]
+  const evaluations = [{ ...outcomes[0], predicate_results: [{ evidence_refs: [occurrence] }] }]
+  const hostedEvaluations = changedEvidence
+    ? [{ ...evaluations[0], predicate_results: [{ evidence_refs: ['evidence:' + 'c'.repeat(64)] }] }]
+    : evaluations
   const admission = { verified: true }
   const authorize = vi.fn(async () => {})
-  const native = vi.fn(async () => ({rule_outcomes: outcomes}))
+  const native = vi.fn(async () => ({ rule_outcomes: outcomes, rule_evaluations: evaluations }))
 
   const cloud = vi.fn(async (path: string, session?: string, body?: unknown) => {
     if (path === '/api/sessions?limit=500') {
@@ -37,17 +41,21 @@ it('adopts the signed Workspace scope and keeps credentials out of native evalua
 
     return Response.json({ organization_id: scope.organizationId, workspace_id: scope.workspaceId,
       session_ref: 'workspace-owned:session_owned',
-      admitted_advisory: { rule_evaluations: outcomes } })
+      admitted_advisory: { rule_evaluations: hostedEvaluations } })
   })
 
   const owners = { scope, authorize, cloud, native }
   const managed = await tenderWorkspaceOperation(tenderPluginPath + '/managed-session', 'GET', undefined, owners)
   expect(managed).toMatchObject({sessions: [{key: 'session_owned'}]})
 
-  const execution = await tenderWorkspaceOperation(tenderPluginPath + '/execute-published-pack' + suffix, 'POST',
+  const execution = tenderWorkspaceOperation(tenderPluginPath + '/execute-published-pack' + suffix, 'POST',
     { package: { package_hash: 'digest' }, release_pin: artifact, target_evidence_ref: occurrence }, owners)
 
-  expect(execution).toMatchObject({ native_execution: { parity: 'MATCH', rule_outcomes: outcomes } })
+  if (changedEvidence) {
+    await expect(execution).rejects.toThrow('NATIVE_TENDER_EXECUTION_PARITY_FAILED')
+  } else {
+    await expect(execution).resolves.toMatchObject({ native_execution: { parity: 'MATCH', rule_outcomes: outcomes } })
+  }
   expect(native).toHaveBeenCalledExactlyOnceWith('native-pack-evaluate', {
     admission, package: { package_hash: 'digest' }, release_pin: artifact, target_evidence_ref: occurrence,
     scope: { workspace_id: scope.workspaceId, organization_id: scope.organizationId }
