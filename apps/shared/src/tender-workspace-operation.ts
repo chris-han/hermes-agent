@@ -76,7 +76,7 @@ export interface TenderOperations {
   scope: WorkspaceScope
   authorize: () => Promise<string | null | void>
   cloud: (path: string, sessionRef?: string, body?: JsonObject) => Promise<Response>
-  native: (operation: 'native-pack-verify' | 'native-pack-evaluate', body: JsonObject) => Promise<JsonObject>
+  native?: (operation: 'native-pack-verify' | 'native-pack-evaluate', body: JsonObject) => Promise<JsonObject>
 }
 
 /** Platform operations that preserve the wire representation on each host. */
@@ -239,7 +239,12 @@ export async function tenderWorkspaceOperation(
       '/published-packs/' + encodeURIComponent(release_pin.artifact_ref) + '/download?hash=' + release_pin.artifact_hash
     )
 
-    await native('native-pack-verify', { release_pin, package: packageData })
+    if (native) {
+      await native('native-pack-verify', { release_pin, package: packageData })
+    } else if (!platform.equal(pin(packageData.release_pin, ['ontology_release_bundle']), release_pin)) {
+      throw new Error('The downloaded Tender package does not match the selected release.')
+    }
+
     await authorize()
 
     return { release_pin, package: packageData }
@@ -247,21 +252,26 @@ export async function tenderWorkspaceOperation(
 
   if (action === '/execute-published-pack') {
     const { release_pin, package: packageData, target_evidence_ref } = readTenderPackExecution(body)
-    const admission = await read<JsonObject>('/published-packs/import', packageData)
+    let evaluation: JsonObject | undefined
 
-    const evaluation = await native('native-pack-evaluate', {
-      admission, package: packageData, release_pin, target_evidence_ref,
-      scope: {organization_id: scope.organizationId, workspace_id: scope.workspaceId}
-    })
+    if (native) {
+      const admission = await read<JsonObject>('/published-packs/import', packageData)
+      evaluation = await native('native-pack-evaluate', {
+        admission, package: packageData, release_pin, target_evidence_ref,
+        scope: {organization_id: scope.organizationId, workspace_id: scope.workspaceId}
+      })
 
-    if (!Array.isArray(evaluation.rule_evaluations) || evaluation.rule_evaluations.length === 0 ||
-        !Array.isArray(evaluation.justifications) || evaluation.justifications.length !== evaluation.rule_evaluations.length) {
-      throw new Error('NATIVE_TENDER_EXECUTION_PARITY_FAILED')
+      if (!Array.isArray(evaluation.rule_evaluations) || evaluation.rule_evaluations.length === 0 ||
+          !Array.isArray(evaluation.justifications) || evaluation.justifications.length !== evaluation.rule_evaluations.length) {
+        throw new Error('NATIVE_TENDER_EXECUTION_PARITY_FAILED')
+      }
+    } else if (!platform.equal(pin(packageData.release_pin, ['ontology_release_bundle']), release_pin)) {
+      throw new Error('The selected Tender package does not match the requested release.')
     }
 
-    const execution_epoch_pin = pin(evaluation.execution_epoch_pin, ['runtime_execution_epoch'])
+    const execution_epoch_pin = evaluation && pin(evaluation.execution_epoch_pin, ['runtime_execution_epoch'])
     const current = await context()
-    const operation = 'native-published-tender:' + platform.newRequestId()
+    const operation = (native ? 'native-published-tender:' : 'hosted-published-tender:') + platform.newRequestId()
 
     const revisionInput = object(body).document_revision
 
@@ -277,8 +287,9 @@ export async function tenderWorkspaceOperation(
 
     const command = {
       ...buildTenderAdvisoryReportCommand(current, operation, {
-      release_pin, target_evidence_ref, execution_epoch_pin,
-      ...(evaluation.facts_projection_pin
+      release_pin, target_evidence_ref,
+      ...(execution_epoch_pin ? { execution_epoch_pin } : {}),
+      ...(evaluation?.facts_projection_pin
         ? { facts_projection_pin: pin(evaluation.facts_projection_pin, ['tender_observed_facts_projection_receipt']) }
         : {})
       }),
@@ -290,6 +301,8 @@ export async function tenderWorkspaceOperation(
     const report = await read<ScopedArtifact & {
       document_revision?: unknown
       admitted_advisory: {
+        release_pin?: ArtifactPin
+        target_evidence?: { subject?: { evidence_ref?: string } }
         rule_evaluations: JsonObject[]
         justifications: JsonObject[]
         execution_epoch_pin: ArtifactPin
@@ -299,7 +312,23 @@ export async function tenderWorkspaceOperation(
     verifyScope(report)
 
     if (documentRevision && !platform.equal(report.document_revision, documentRevision)) {
-      throw new Error('NATIVE_TENDER_DOCUMENT_REVISION_PARITY_FAILED')
+      throw new Error(native ? 'NATIVE_TENDER_DOCUMENT_REVISION_PARITY_FAILED' : 'HOSTED_TENDER_DOCUMENT_REVISION_MISMATCH')
+    }
+
+    if (!evaluation) {
+      const advisory = report.admitted_advisory
+
+      if (!platform.equal(advisory?.release_pin, release_pin) ||
+          advisory?.target_evidence?.subject?.evidence_ref !== target_evidence_ref ||
+          !Array.isArray(advisory?.rule_evaluations) || advisory.rule_evaluations.length === 0 ||
+          !Array.isArray(advisory.justifications) || advisory.justifications.length !== advisory.rule_evaluations.length) {
+        throw new Error('HOSTED_TENDER_EXECUTION_MISMATCH')
+      }
+
+      pin(advisory.execution_epoch_pin, ['runtime_execution_epoch'])
+      await authorize()
+
+      return { report, execution_locus: 'hosted' }
     }
 
     if (!platform.equal(execution_epoch_pin, report.admitted_advisory?.execution_epoch_pin) ||

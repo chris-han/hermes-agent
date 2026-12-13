@@ -11,6 +11,64 @@ const artifact = {
 
 const occurrence = 'evidence:' + 'b'.repeat(64)
 
+it.each([occurrence, 'evidence:' + 'c'.repeat(64)])(
+  'binds hosted execution to the signed source occurrence (%s)',
+  async returnedOccurrence => {
+    const context = {
+      session_ref: scope.workspaceId + ':session_owned',
+      target_artifact_pin: { artifact_ref: 'target' },
+      preparation_pin: { artifact_ref: 'prepared' },
+      material_context_revision: 3
+    }
+
+    const report = {
+      session_ref: context.session_ref,
+      organization_id: scope.organizationId,
+      workspace_id: scope.workspaceId,
+      admitted_advisory: {
+        release_pin: artifact,
+        target_evidence: { subject: { evidence_ref: returnedOccurrence } },
+        execution_epoch_pin: {
+          artifact_kind: 'runtime_execution_epoch',
+          artifact_ref: 'runtime-execution-epoch:hosted',
+          artifact_hash: 'sha256:' + 'd'.repeat(64)
+        },
+        rule_evaluations: [{ rule_id: 'rule:exact', outcome: 'UNKNOWN' }],
+        justifications: [{ reason_code: 'missing_inputs' }]
+      }
+    }
+
+    const cloud = vi.fn(async (path: string, session?: string, body?: unknown) => {
+      expect(session).toBe('session_owned')
+
+      if (path === '/api/tender-review/context') {return Response.json(context)}
+
+      expect(path).toBe('/api/tender-review/reports')
+      expect(body).toMatchObject({
+        admitted_advisory: { release_pin: artifact, target_evidence_ref: occurrence },
+        expected_material_context_revision: 3
+      })
+      expect(body).not.toHaveProperty('admitted_advisory.execution_epoch_pin')
+
+      return Response.json(report)
+    })
+
+    const result = tenderWorkspaceOperation(tenderPluginPath + '/execute-published-pack' + suffix, 'POST', {
+      release_pin: artifact,
+      target_evidence_ref: occurrence,
+      package: { release_pin: artifact }
+    }, { scope, cloud, authorize: async () => {} })
+
+    if (returnedOccurrence === occurrence) {
+      await expect(result).resolves.toEqual({ report, execution_locus: 'hosted' })
+    } else {
+      await expect(result).rejects.toThrow('HOSTED_TENDER_EXECUTION_MISMATCH')
+    }
+
+    expect(cloud).toHaveBeenCalledTimes(2)
+  }
+)
+
 it.each([null, 'evidence', 'justification'])('checks complete rule evidence in signed Workspace scope (difference: %s)', async (difference) => {
   const target = { target_artifact_pin: { artifact_ref: 'target' }, preparation_pin: { artifact_ref: 'prepared' } }
   const outcomes = [{ rule_id: 'rule:exact', outcome: 'UNKNOWN' }]
