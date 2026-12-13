@@ -1,5 +1,6 @@
 import './styles.css'
 
+import type { ComponentType } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, useLocation, useNavigate } from 'react-router'
 
@@ -11,26 +12,39 @@ import { registry } from './contrib/registry'
 import { installRendererHost, type WorkspaceViews } from './renderer-host'
 import { DesktopRendererProviders } from './renderer-root'
 
-/** Mount the canonical Desktop renderer inside the ordinary authenticated Workspace browser route. */
-export function mountBrowserRenderer(target: HTMLElement, views: WorkspaceViews = {}): () => void {
-  const uninstallHost = installRendererHost({ ...createBrowserWorkspaceHost(), ...views })
-  const ContextGraph = views.contextGraphView
-  const contextGraphPath = '/ontology-workbench2'
+export interface BrowserWorkspaceRouteProps {
+  search: string
+  onSearchChange: (search: string, replace: boolean) => void
+}
 
-  const removeContextGraph = ContextGraph && registry.registerMany([
+interface BrowserWorkspaceRoute {
+  path: string
+  label: string
+  codicon: string
+  View: ComponentType<BrowserWorkspaceRouteProps>
+}
+
+/** Mount the canonical Desktop renderer inside the ordinary authenticated Workspace browser route. */
+export function mountBrowserRenderer(
+  target: HTMLElement,
+  { routes = [], ...views }: WorkspaceViews & { routes?: readonly BrowserWorkspaceRoute[] } = {}
+): () => void {
+  const uninstallHost = installRendererHost({ ...createBrowserWorkspaceHost(), ...views })
+
+  const removeRoutes = registry.registerMany(routes.flatMap(({ path, label, codicon, View }) => [
     {
       area: ROUTES_AREA,
-      id: 'workspace-contextgraph-page',
-      title: 'ContextGraph',
-      data: { path: contextGraphPath },
-      render: () => <ContextGraphRoute View={ContextGraph} />
+      id: `workspace-host-page:${path}`,
+      title: label,
+      data: { path },
+      render: () => <WorkspaceRoute View={View} />
     },
     {
       area: SIDEBAR_NAV_AREA,
-      id: 'workspace-contextgraph-nav',
-      data: { codicon: 'type-hierarchy', path: contextGraphPath, label: 'ContextGraph' }
+      id: `workspace-host-nav:${path}`,
+      data: { codicon, path, label }
     }
-  ])
+  ]))
 
   const root = createRoot(target)
 
@@ -46,12 +60,12 @@ export function mountBrowserRenderer(target: HTMLElement, views: WorkspaceViews 
 
   return () => {
     root.unmount()
-    removeContextGraph?.()
+    removeRoutes()
     uninstallHost()
   }
 }
 
-function ContextGraphRoute({ View }: { View: NonNullable<WorkspaceViews['contextGraphView']> }) {
+function WorkspaceRoute({ View }: { View: ComponentType<BrowserWorkspaceRouteProps> }) {
   const { pathname, search } = useLocation()
   const navigate = useNavigate()
 
