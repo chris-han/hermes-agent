@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, renderHook, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
+
+import { createBrowserWorkspaceHost } from '@/browser-workspace-host'
+import { installRendererHost } from '@/renderer-host'
 
 import { useWeixinWork, weixinInstruction } from './weixin-work-status'
 
@@ -16,6 +19,32 @@ it('routes only an explicit Wingman WeChat instruction', () => {
     .toBe('Ask Bowen via WeChat to confirm the time')
   expect(weixinInstruction('@wingman summarize the WeChat announcement')).toBeNull()
   expect(weixinInstruction(tender)).toBeNull()
+})
+
+it('keeps unsupported browser WeChat assignments out of task recovery and Main', async () => {
+  const dispose = installRendererHost(createBrowserWorkspaceHost())
+  const key = 'wingman-weixin:' + JSON.stringify(['scope', 'default', 'native-session'])
+  const previous = JSON.stringify({ conversation_id: 'retained', turn_id: 'turn' })
+  localStorage.setItem(key, previous)
+  const requestOwner = vi.fn().mockRejectedValue(new Error('Workspace WeChat task assignment is unavailable.'))
+  const hook = renderHook(() => useWeixinWork({
+    gateway: null, requestOwner, sessionId: 'native-session', ownerConnectionId: 'scope'
+  }))
+
+  try {
+    expect(hook.result.current.submit('ordinary chat')).toBeNull()
+    await act(async () => {
+      expect(await hook.result.current.submit('@wingman WeChat: Check the reply')).toBe(false)
+    })
+    render(hook.result.current.status)
+    expect(screen.getByText('WeChat task assignment is unavailable in this Workspace browser.')).toBeTruthy()
+    expect(requestOwner).not.toHaveBeenCalled()
+    expect(localStorage.getItem(key)).toBe(previous)
+  } finally {
+    hook.unmount()
+    localStorage.removeItem(key)
+    dispose()
+  }
 })
 
 it('uses one task identity and recovers only that task QR after reopening', async () => {

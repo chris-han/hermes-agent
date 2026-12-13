@@ -4,6 +4,7 @@ import type { HermesGateway } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { WingmanIcon } from '@/components/ui/wingman-icon'
 import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin } from '@/lib/semantier-workspace-connection'
+import { getRendererHost } from '@/renderer-host'
 
 import type { WorkspaceWeixinDraft, WorkspaceWeixinWork } from '../../../electron/semantier-workspace-client'
 
@@ -50,7 +51,9 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
   ownerConnectionId?: string | null
   profile?: string | null
 }) {
-  const key = ownerConnectionId && sessionId ? `wingman-weixin:${JSON.stringify([ownerConnectionId, profile || "default", sessionId])}` : ''
+  const host = getRendererHost()
+  const assignmentUnavailable = host?.nativeRuntimeControl === false && !host.workspace?.createWeixinWork
+  const key = !assignmentUnavailable && ownerConnectionId && sessionId ? `wingman-weixin:${JSON.stringify([ownerConnectionId, profile || "default", sessionId])}` : ''
   const [tracked, setTracked] = useState<{key: string; ref: WorkRef} | null>(null)
   const [current, setCurrent] = useState<{key: string; work: WorkspaceWeixinWork; qr: string | null} | null>(null)
   const [notice, setNotice] = useState<{key: string; text: string} | null>(null)
@@ -323,7 +326,15 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
     submit(text: string, options?: {submission_id?: string; attachments?: unknown[]}) {
       const instruction = weixinInstruction(text)
 
-      return instruction === null ? null : start(instruction, options)
+      if (instruction === null) { return null }
+
+      if (assignmentUnavailable) {
+        setNotice({key, text: 'WeChat task assignment is unavailable in this Workspace browser.'})
+
+        return Promise.resolve(false)
+      }
+
+      return start(instruction, options)
     },
   }
 }
