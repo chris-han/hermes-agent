@@ -120,3 +120,38 @@ it('invalidates an in-flight import as soon as account change starts', async () 
   await expect(authorizeRegistration()).resolves.toBe(false)
   expect(unload).toHaveBeenCalledWith(tender.id)
 })
+
+it('reuses the active publication and fences it when the signed inventory changes digest', async () => {
+  vi.stubGlobal('hermesDesktop', undefined)
+  identity.mockResolvedValue(signed)
+  let publication = tender
+  const inventory = vi.fn(async () => Response.json({ plugins: [publication] }))
+  vi.stubGlobal('fetch', inventory)
+  load.mockResolvedValue(tender.id)
+
+  const { rerender } = renderHook(({ pathname }) => useBrowserPublishedPlugins(pathname), {
+    initialProps: { pathname: '/tender-law-review' }
+  })
+
+  await vi.waitFor(() => expect(load).toHaveBeenCalledOnce())
+  const old = load.mock.calls[0][2]
+
+  rerender({ pathname: '/chat' })
+  await vi.waitFor(() => expect(inventory).toHaveBeenCalledTimes(2))
+  rerender({ pathname: '/tender-law-review' })
+  await vi.waitFor(() => expect(inventory).toHaveBeenCalledTimes(3))
+  await expect(old.authorizeRegistration()).resolves.toBe(true)
+  expect(load).toHaveBeenCalledOnce()
+
+  const replacement = 'b'.repeat(64)
+  publication = { ...tender, rendererModule: { ...tender.rendererModule, sha256: replacement } }
+  act(() => window.dispatchEvent(new Event('focus')))
+
+  await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2))
+  const next = load.mock.calls[1][2]
+
+  expect(unload).toHaveBeenCalledWith(tender.id)
+  expect(next.moduleUrl).toBe(`/api/semantier-proxy/system/plugins/${tender.id}/ui-module/${replacement}`)
+  await expect(old.authorizeRegistration()).resolves.toBe(false)
+  await expect(next.authorizeRegistration()).resolves.toBe(true)
+})
