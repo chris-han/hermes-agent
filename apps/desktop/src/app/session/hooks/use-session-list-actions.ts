@@ -8,6 +8,7 @@ import {
   MESSAGING_SESSION_SOURCE_IDS,
   normalizeSessionSource
 } from '@/lib/session-source'
+import { supportsNativeRuntimeControl } from '@/renderer-host'
 import { gatewayActivationEpoch } from '@/store/gateway'
 import {
   $pinnedSessionIds,
@@ -308,6 +309,10 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
   /** Refresh cron jobs only while the profile that requested them remains active. */
   const refreshCronJobs = useCallback(async () => {
+    if (!supportsNativeRuntimeControl()) {
+      return
+    }
+
     const sessionProfile = sidebarProfileForScope(profileScope)
 
     if (sidebarProfileForScope(profileScopeRef.current) !== sessionProfile) {

@@ -3,6 +3,7 @@ import { Suspense } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SessionInfo, SidebarSessionsResponse } from '@/hermes'
+import * as rendererHost from '@/renderer-host'
 import { $cronJobs, setCronJobs } from '@/store/cron'
 import {
   beginGatewaySwitch,
@@ -182,6 +183,21 @@ describe('workspace-only sidebar refresh', () => {
 })
 
 // #67600: a cold-start read that fails must not render as "No sessions yet".
+it('keeps Workspace sidebar refresh independent of native cron jobs', async () => {
+  const nativeControl = vi.spyOn(rendererHost, 'supportsNativeRuntimeControl').mockReturnValue(false)
+  listSidebarSessions.mockResolvedValue(sidebar({ sessions: [row('workspace-session')] }))
+
+  try {
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+    await act(async () => result.current.refreshSessions())
+    await result.current.refreshCronJobs()
+    expect($sessions.get()).toMatchObject([{ id: 'workspace-session' }])
+    expect(getCronJobs).not.toHaveBeenCalled()
+  } finally {
+    nativeControl.mockRestore()
+  }
+})
+
 describe('refreshSessions cold-start load error', () => {
   const failedScan = (storage?: Record<string, 'corrupt'>): SidebarSessionsResponse => ({
     ...sidebar({ sessions: [] }),
