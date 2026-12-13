@@ -143,6 +143,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
   const host = getRendererHost()
   const OrganizationSettings = host?.organizationSettingsView
   const WorkspaceProviders = host?.providerSettingsView
+  const WorkspaceAccount = host?.accountSettingsView ?? CloudAccountSettings
   const [activeView] = useRouteEnumParam('tab', OrganizationSettings ? WORKSPACE_SETTINGS_VIEWS : SETTINGS_VIEWS, 'config:model' as SettingsViewId)
 
   useEffect(() => recordFeatureUse(settingsArea(activeView)), [activeView])
@@ -598,7 +599,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
     />
   ) : activeView === 'vault' ? (
     subpage === 'cloud-account'
-      ? <CloudAccountSettings />
+      ? <WorkspaceAccount />
       : <VaultSettings key={vaultOwnerKey(activeConnectionId, scopeProfile)} subpage={subpage} />
   ) : (
     <SessionsSettings subpage={subpage} />

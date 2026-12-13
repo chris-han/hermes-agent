@@ -9,6 +9,7 @@ export type WorkspaceCapabilityTab = 'skills' | 'toolsets' | 'plugins' | 'market
 export interface WorkspaceViews {
   scheduledWorkView?: ComponentType
   organizationSettingsView?: ComponentType
+  accountSettingsView?: ComponentType
   providerSettingsView?: ComponentType<{ advanced: boolean }>
   personalWeixinView?: ComponentType<{ onClose: () => void; onConnected: () => void }>
   capabilitiesView?: ComponentType<{
