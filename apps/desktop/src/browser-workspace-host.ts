@@ -158,6 +158,7 @@ export function createBrowserWorkspaceHost(): RendererHost {
   }
 
   return {
+    semantierUi: true,
     workspace,
     getConnection,
     getConnectionFor: getConnection,
