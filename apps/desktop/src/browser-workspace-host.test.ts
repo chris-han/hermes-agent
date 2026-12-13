@@ -176,3 +176,54 @@ it('creates and sends through the signed Workspace owners, then reads the author
     .resolves.toEqual({ sessionId, messages })
   expect(fetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(2)
 })
+
+it('uses the signed Workspace owner for Wingman WeChat tasks when the composition enables it', async () => {
+  vi.stubEnv('VITE_TASK_RUNTIME', '1')
+  vi.stubEnv('VITE_WINMAN', '1')
+  let signedIdentity = identity
+  const fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const { pathname } = new URL(String(input))
+
+    if (pathname === '/auth/context') {return Response.json(signedIdentity)}
+    if (pathname === '/api/conversations') {return Response.json({ id: 'conversation' })}
+    if (pathname === '/api/conversations/conversation/turns') {
+      return Response.json({
+        id: 'conversation',
+        turns: [{ id: 'turn', connector: 'weixin_pc', work_id: 'work', state: 'running' }]
+      })
+    }
+
+    throw new Error(`Unexpected request ${pathname}`)
+  })
+  vi.stubGlobal('fetch', fetch)
+
+  const host = createBrowserWorkspaceHost()
+  const connection = await host.getConnection()
+  const scope = connection.workspaceScope!
+  const workspace = host.workspace!
+  const start = () => workspace.createWeixinWork!(
+    window.location.origin, scope, 'conversation', 'turn', 'WeChat task', 'Prepare a draft',
+    { sessionId: 'wingman', bindingId: 'binding' }
+  )
+
+  await expect(start()).resolves.toMatchObject({ workId: 'work', turnId: 'turn' })
+  expect(fetch).toHaveBeenCalledWith(
+    window.location.origin + '/api/conversations/conversation/turns',
+    expect.objectContaining({
+      method: 'POST', credentials: 'same-origin',
+      headers: new Headers({ 'content-type': 'application/json', 'x-semantier-csrf': '1' }),
+      body: JSON.stringify({
+        request_id: 'turn', content: 'Prepare a draft', connector: 'weixin_pc',
+        native_wingman: { session_id: 'wingman', binding_id: 'binding' }
+      })
+    })
+  )
+
+  fetch.mockClear()
+  signedIdentity = { ...identity, organization_id: 'org-b' }
+  await expect(start()).rejects.toThrow()
+  expect(fetch.mock.calls.map(([input]) => new URL(String(input)).pathname)).toEqual(['/auth/context'])
+
+  vi.stubEnv('VITE_WINMAN', '0')
+  expect(createBrowserWorkspaceHost().workspace?.createWeixinWork).toBeUndefined()
+})

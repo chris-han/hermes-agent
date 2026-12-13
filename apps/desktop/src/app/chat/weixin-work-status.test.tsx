@@ -22,6 +22,8 @@ it('routes only an explicit Wingman WeChat instruction', () => {
 })
 
 it('keeps unsupported browser WeChat assignments out of task recovery and Main', async () => {
+  vi.stubEnv('VITE_TASK_RUNTIME', '1')
+  vi.stubEnv('VITE_WINMAN', '0')
   const dispose = installRendererHost(createBrowserWorkspaceHost())
   const key = 'wingman-weixin:' + JSON.stringify(['scope', 'default', 'native-session'])
   const previous = JSON.stringify({ conversation_id: 'retained', turn_id: 'turn' })
@@ -44,6 +46,7 @@ it('keeps unsupported browser WeChat assignments out of task recovery and Main',
     hook.unmount()
     localStorage.removeItem(key)
     dispose()
+    vi.unstubAllEnvs()
   }
 })
 

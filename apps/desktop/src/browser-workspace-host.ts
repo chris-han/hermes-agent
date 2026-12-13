@@ -8,6 +8,7 @@ import {
   type WorkspaceScope,
   workspaceSidebarSessions
 } from '../../shared/src/workspace-session'
+import { createWorkspaceWeixinTasks } from '../../shared/src/workspace-weixin'
 
 import type { HermesApiRequest, HermesConnection } from './global'
 import type { RendererHost, RendererWorkspacePort } from './renderer-host'
@@ -84,7 +85,7 @@ async function successfulWorkspaceRequest(path: string, init?: RequestInit): Pro
   return response
 }
 
-function createWorkspacePort(): RendererWorkspacePort {
+function createWorkspacePort(wingmanEnabled: boolean): RendererWorkspacePort {
   const reads = createWorkspaceSessionReads(path => successfulWorkspaceRequest(
     path.startsWith('/api/sessions/') ? workspaceApiPath(path) : path
   ))
@@ -110,7 +111,55 @@ function createWorkspacePort(): RendererWorkspacePort {
     return result
   }
 
+  function wingmanPort(): Pick<RendererWorkspacePort, 'ensureWingmanChat' | 'nativeContext' |
+    'bindNativeContext' | 'createWeixinWork' | 'weixinWork' | 'weixinWorkQr' | 'updateWeixinWork' | 'approveWeixin'> {
+    function scopedRequest(origin: string) {
+      return async (path: string, body: Record<string, unknown> | undefined, scope: WorkspaceScope) => {
+        await assertSignedScope(origin, scope)
+
+        const response = await successfulWorkspaceRequest(path, body === undefined
+          ? undefined : { method: 'POST', body: JSON.stringify(body) })
+
+        try {
+          await assertSignedScope(origin, scope)
+        } catch (error) {
+          await response.body?.cancel()
+          throw error
+        }
+
+        return response
+      }
+    }
+
+    return {
+      async ensureWingmanChat(origin, scope) {
+        const result: Awaited<ReturnType<NonNullable<RendererWorkspacePort['ensureWingmanChat']>>> =
+          await (await scopedRequest(origin)('/api/winman', {}, scope)).json()
+
+        if (!result?.bot_id || !result.native_profile_id || !result.profile?.name ||
+            result.profile.path !== result.native_profile_id || !result.profile.canonical_session?.id) {
+          throw new Error('The server-owned canonical Bot Chat is unavailable.')
+        }
+
+        return result
+      },
+      async nativeContext(origin, scope, sessionId) {
+        return (await scopedRequest(origin)(`/api/winman/context/${encodeURIComponent(sessionId)}`, undefined, scope)).json()
+      },
+      async bindNativeContext(origin, scope, sessionId, originalSessionKey) {
+        return (await scopedRequest(origin)(`/api/winman/context/${encodeURIComponent(sessionId)}`,
+          { original_session_key: originalSessionKey }, scope)).json()
+      },
+      createWeixinWork: (origin, ...args) => createWorkspaceWeixinTasks(scopedRequest(origin)).createWeixinWork(...args),
+      weixinWork: (origin, ...args) => createWorkspaceWeixinTasks(scopedRequest(origin)).weixinWork(...args),
+      weixinWorkQr: (origin, ...args) => createWorkspaceWeixinTasks(scopedRequest(origin)).weixinWorkQr(...args),
+      updateWeixinWork: (origin, ...args) => createWorkspaceWeixinTasks(scopedRequest(origin)).updateWeixinWork(...args),
+      approveWeixin: (origin, ...args) => createWorkspaceWeixinTasks(scopedRequest(origin)).approveWeixin(...args)
+    }
+  }
+
   return {
+    ...(wingmanEnabled ? wingmanPort() : {}),
     async identity(origin) {
       if (new URL(origin).origin !== window.location.origin)
         {throw new Error('Workspace identity must use the current origin.')}
@@ -178,7 +227,7 @@ function createWorkspacePort(): RendererWorkspacePort {
 export function createBrowserWorkspaceHost(): RendererHost {
   const taskRuntime = import.meta.env.VITE_TASK_RUNTIME === '1'
   const sessionInventoryPath = taskRuntime ? '/api/sessions' : workspaceApiPath('/api/sessions')
-  const workspace = createWorkspacePort()
+  const workspace = createWorkspacePort(!taskRuntime || import.meta.env.VITE_WINMAN === '1')
   let connection: HermesConnection | null = null
 
   const getConnection = async (): Promise<HermesConnection> => {
