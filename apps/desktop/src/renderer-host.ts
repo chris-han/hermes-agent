@@ -8,6 +8,7 @@ export type WorkspaceCapabilityTab = 'skills' | 'toolsets' | 'plugins' | 'market
 
 export interface WorkspaceViews {
   scheduledWorkView?: ComponentType
+  organizationSettingsView?: ComponentType
   capabilitiesView?: ComponentType<{
     tab: WorkspaceCapabilityTab
     onTabChange: (tab: WorkspaceCapabilityTab) => void

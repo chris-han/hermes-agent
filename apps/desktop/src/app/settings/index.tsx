@@ -30,7 +30,7 @@ import {
 import { isEditableTarget } from '@/lib/keybinds/combo'
 import { typeToFocusChar } from '@/lib/keybinds/composer-focus-keys'
 import { cn } from '@/lib/utils'
-import { supportsNativeRuntimeControl } from '@/renderer-host'
+import { getRendererHost, supportsNativeRuntimeControl } from '@/renderer-host'
 import { $commandPaletteOpen, openCommandPalettePage } from '@/store/command-palette'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
@@ -91,8 +91,10 @@ const SETTINGS_VIEWS: readonly SettingsViewId[] = [
   'about'
 ]
 
+const WORKSPACE_SETTINGS_VIEWS = [...SETTINGS_VIEWS, 'organization'] as const
+
 const SETTINGS_NAV_ORDER = [
-  'vault', 'providers', 'config:model', 'billing',
+  'vault', 'organization', 'providers', 'config:model', 'billing',
   'agent-configuration', 'config:workspace', 'file-sync', 'sessions', 'config:chat', 'config:memory', 'config:voice',
   'config:appearance', 'notifications', 'keybinds',
   'config:safety', 'config:browser', 'gateway', 'keys', 'config:advanced', 'plugins'
@@ -138,7 +140,8 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
     }
   }, [navigate, search])
 
-  const [activeView] = useRouteEnumParam('tab', SETTINGS_VIEWS, 'config:model' as SettingsViewId)
+  const OrganizationSettings = getRendererHost()?.organizationSettingsView
+  const [activeView] = useRouteEnumParam('tab', OrganizationSettings ? WORKSPACE_SETTINGS_VIEWS : SETTINGS_VIEWS, 'config:model' as SettingsViewId)
 
   useEffect(() => recordFeatureUse(settingsArea(activeView)), [activeView])
   const params = new URLSearchParams(search)
@@ -292,6 +295,13 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
             label: t.settings.nav.notifications,
             onSelect: () => setActiveView('notifications')
           },
+          ...(OrganizationSettings ? [{
+            active: activeView === 'organization',
+            icon: Settings2,
+            id: 'organization',
+            label: semantierWorkspaceCopy(locale).organizationSettings,
+            onSelect: () => setActiveView('organization')
+          }] : []),
           {
             active: activeView === 'billing',
             children: [
@@ -442,6 +452,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
       locale,
       navigate,
       activeView,
+      OrganizationSettings,
       serviceCopy.advancedRuntime,
       serviceCopy.title,
       billingView,
@@ -568,6 +579,8 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
     />
   ) : activeView === 'keys' ? (
     <KeysSettings view={keysView} />
+  ) : activeView === 'organization' && OrganizationSettings ? (
+    <OrganizationSettings />
   ) : activeView === 'billing' ? (
     <BillingSettings onPortalOpen={onClose} />
   ) : activeView === 'plugins' ? (
