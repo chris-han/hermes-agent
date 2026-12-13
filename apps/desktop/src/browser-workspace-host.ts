@@ -161,6 +161,7 @@ export function createBrowserWorkspaceHost(): RendererHost {
 
   return {
     semantierUi: true,
+    nativeRuntimeControl: false,
     workspace,
     getConnection,
     getConnectionFor: getConnection,

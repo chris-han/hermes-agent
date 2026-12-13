@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { getStatus } from '@/hermes'
 import { type I18nContextValue, useI18n } from '@/i18n'
 import { evaluateRuntimeReadiness, type RuntimeReadinessResult } from '@/lib/runtime-readiness'
+import { supportsNativeRuntimeControl } from '@/renderer-host'
 import { $freeTierStatus, refreshFreeTierStatus, setFreeTierRoute } from '@/store/free-tier'
 import { $setupReadyTick } from '@/store/live-sync'
 import { dismissNotification, notify } from '@/store/notifications'
@@ -32,6 +33,13 @@ export function useStatusSnapshot(
   const [inferenceStatus, setInferenceStatus] = useState<RuntimeReadinessResult | null>(null)
 
   useEffect(() => {
+    if (!supportsNativeRuntimeControl()) {
+      setStatusSnapshot(null)
+      setInferenceStatus(null)
+
+      return
+    }
+
     let cancelled = false
     let timer: number | undefined
     let sharedProfileWarning: boolean = false

@@ -15,6 +15,10 @@ const activeGatewayConnectionId = vi.fn((): null | string => null)
 const $gateway = atom<unknown>({ id: 'live-socket', connectionState: 'open' })
 const resetStarmapGraph = vi.fn()
 
+const { supportsNativeRuntimeControl } = vi.hoisted(() => ({
+  supportsNativeRuntimeControl: vi.fn(() => true)
+}))
+
 vi.mock('@/store/gateway', () => ({
   $gateway,
   activeGateway: () => null,
@@ -33,6 +37,7 @@ vi.mock('@/hermes', () => ({
 }))
 vi.mock('@/lib/query-client', () => ({ invalidateProfileScopedQueries: vi.fn() }))
 vi.mock('@/store/starmap', () => ({ resetStarmapGraph }))
+vi.mock('@/renderer-host', () => ({ supportsNativeRuntimeControl }))
 
 const {
   $activeGatewayProfile,
@@ -43,6 +48,7 @@ const {
   prewarmProfileBackend,
   prewarmProfilePick,
   refreshProfiles,
+  refreshActiveProfile,
   selectProfile
 } = await import('./profile')
 
@@ -74,6 +80,7 @@ const localConn = (over: Partial<HermesConnection> = {}): HermesConnection =>
 const getConnection = vi.fn<(profile?: string | null) => Promise<HermesConnection>>()
 
 beforeEach(() => {
+  supportsNativeRuntimeControl.mockReturnValue(true)
   getConnection.mockReset()
   ensureGatewayForProfile.mockClear()
   openGatewayForProfile.mockClear()
@@ -246,6 +253,18 @@ describe('refreshProfiles shared rail list (#49289)', () => {
   afterEach(() => {
     vi.clearAllTimers()
     vi.useRealTimers()
+  })
+
+  it('skips native profile REST reads and clears profile state in the Workspace browser host', async () => {
+    supportsNativeRuntimeControl.mockReturnValue(false)
+    $profiles.set([profile('other-profile')])
+    vi.mocked(getProfiles).mockClear()
+
+    await refreshActiveProfile()
+    await expect(refreshProfiles()).resolves.toEqual([])
+
+    expect(getProfiles).not.toHaveBeenCalled()
+    expect($profiles.get()).toEqual([])
   })
 
   it('removes a deleted profile from the shared $profiles cache after Manage Profiles refreshes', async () => {

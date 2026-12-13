@@ -28,6 +28,8 @@ export type RendererHost = Pick<
   'api' | 'getConnection' | 'getBootProgress' | 'onBootProgress' | 'onBackendExit'
 > &
   Partial<Omit<DesktopApi, 'workspace'>> & {
+    /** False when Workspace Main replaces the native multi-profile/runtime REST surface. */
+    nativeRuntimeControl?: boolean
     workspace?: RendererWorkspacePort
   }
 
@@ -50,4 +52,9 @@ export function getRendererHost(): RendererHost | undefined {
   if (typeof window !== 'undefined' && window.hermesDesktop) {return window.hermesDesktop}
 
   return undefined
+}
+
+/** Whether the current host provides native Desktop profile/status/config REST routes. */
+export function supportsNativeRuntimeControl(): boolean {
+  return getRendererHost()?.nativeRuntimeControl !== false
 }
