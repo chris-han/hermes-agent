@@ -1,9 +1,10 @@
 import {
   assertWorkspaceScope,
+  createWorkspaceSessionReads,
+  requireWorkspaceCompletion,
+  WORKSPACE_USER_STOP_ERROR,
   workspaceDesktopSessions,
-  type WorkspaceHistory,
   type WorkspaceIdentity,
-  type WorkspaceMessage,
   type WorkspaceScope,
   workspaceSidebarSessions
 } from '../../shared/src/workspace-session'
@@ -75,57 +76,101 @@ function workspaceApiPath(path: string): string {
   return `/api/semantier-proxy${url.pathname}${url.search}`
 }
 
-function toWorkspaceHistory(
-  sessionId: string,
-  value: {
-    session_id?: string
-    messages?: Array<Record<string, unknown>>
-    pagination?: { has_more?: boolean; next_cursor?: string }
-  }
-): WorkspaceHistory {
-  if (value.session_id !== sessionId || !Array.isArray(value.messages)) {
-    throw Object.assign(new Error('This conversation is unavailable in the current workspace.'), { statusCode: 404 })
-  }
+async function successfulWorkspaceRequest(path: string, init?: RequestInit): Promise<Response> {
+  const response = await signedRequest(path, init)
 
-  const messages: WorkspaceMessage[] = value.messages.map(row => ({
-    messageId: String(row.id ?? row.row_id ?? ''),
-    role: typeof row.role === 'string' ? row.role : 'unknown',
-    content: row.content,
-    ...(typeof row.content === 'string' ? { text: row.content } : {}),
-    ...(row.metadata && typeof row.metadata === 'object' ? { metadata: row.metadata as Record<string, unknown> } : {}),
-    ...(typeof row.timestamp === 'number' ? { timestamp: row.timestamp * 1000 } : {})
-  }))
+  if (!response.ok) {throw apiError(response, await response.json().catch(() => null))}
 
-  return {
-    sessionId,
-    messages,
-    ...(typeof value.pagination?.has_more === 'boolean' ? { hasMore: value.pagination.has_more } : {}),
-    ...(typeof value.pagination?.next_cursor === 'string' ? { nextCursor: value.pagination.next_cursor } : {})
-  }
+  return response
 }
 
 function createWorkspacePort(): RendererWorkspacePort {
+  const reads = createWorkspaceSessionReads(path => successfulWorkspaceRequest(
+    path.startsWith('/api/sessions/') ? workspaceApiPath(path) : path
+  ))
+
+  const streams = new Map<string, { requestId: string; controller: AbortController }>()
+
+  const streamKey = (scope: WorkspaceScope, sessionId: string) =>
+    JSON.stringify([scope.userId, scope.workspaceId, scope.organizationId, sessionId])
+
+  async function assertSignedScope(origin: string, scope: WorkspaceScope) {
+    if (new URL(origin).origin !== window.location.origin) {
+      throw new Error('Workspace requests must use the current origin.')
+    }
+
+    assertWorkspaceScope(await reads.identity(), scope)
+  }
+
+  async function history(origin: string, scope: WorkspaceScope, sessionId: string, afterId?: string) {
+    await assertSignedScope(origin, scope)
+    const result = await reads.history(sessionId, afterId)
+    await assertSignedScope(origin, scope)
+
+    return result
+  }
+
   return {
     async identity(origin) {
       if (new URL(origin).origin !== window.location.origin)
         {throw new Error('Workspace identity must use the current origin.')}
 
-      return readIdentity()
+      return reads.identity()
     },
-    async history(origin, scope, sessionId, afterId) {
-      if (new URL(origin).origin !== window.location.origin)
-        {throw new Error('Session history must use the current origin.')}
+    history,
+    async createSession(origin, scope, label, requestIdentity) {
+      if (!/^[A-Za-z0-9_-]{1,96}$/.test(requestIdentity)) {throw new Error('Invalid Main creation request identity.')}
+      await assertSignedScope(origin, scope)
 
-      assertWorkspaceScope(await readIdentity(), scope)
-      const suffix = afterId ? `?after_id=${encodeURIComponent(afterId)}` : ''
+      const result = await json<{ ok?: boolean; sessionKey?: string; entry?: { key?: string } }>('/api/sessions', {
+        method: 'POST', body: JSON.stringify({ label, requestIdentity })
+      })
 
-      const value = await json<Parameters<typeof toWorkspaceHistory>[1]>(
-        `/api/semantier-proxy/api/sessions/${encodeURIComponent(sessionId)}/messages${suffix}`
-      )
+      if (result?.ok !== true || typeof result.sessionKey !== 'string' || !result.sessionKey ||
+          result.sessionKey !== result.entry?.key) {
+        throw new Error('Main creation did not return its server-owned conversation.')
+      }
 
-      assertWorkspaceScope(await readIdentity(), scope)
+      return history(origin, scope, result.sessionKey)
+    },
+    async send(origin, scope, sessionId, message, requestIdentity) {
+      if (!requestIdentity.trim()) {throw new Error('A message request identity is required.')}
+      const key = streamKey(scope, sessionId)
 
-      return toWorkspaceHistory(sessionId, value)
+      if (streams.has(key)) {throw new Error('A Main stream is already pending in this renderer.')}
+      const stream = { requestId: requestIdentity, controller: new AbortController() }
+      streams.set(key, stream)
+
+      try {
+        await assertSignedScope(origin, scope)
+
+        const response = await successfulWorkspaceRequest('/api/send-stream', {
+          method: 'POST',
+          body: JSON.stringify({
+            sessionKey: sessionId, friendlyId: sessionId, message, history: [],
+            requestIdentity, idempotencyKey: requestIdentity, locale: 'en'
+          }),
+          signal: stream.controller.signal
+        })
+
+        await requireWorkspaceCompletion(response)
+
+        return await history(origin, scope, sessionId)
+      } catch (error) {
+        if (stream.controller.signal.aborted) {throw new Error(`${WORKSPACE_USER_STOP_ERROR}:${requestIdentity}`)}
+        throw error
+      } finally {
+        streams.delete(key)
+      }
+    },
+    async interrupt(origin, scope, sessionId, requestId) {
+      await assertSignedScope(origin, scope)
+      const stream = streams.get(streamKey(scope, sessionId))
+
+      if (!stream || stream.requestId !== requestId) {return { cancel_requested: false }}
+      stream.controller.abort()
+
+      return { cancel_requested: true, request_id: requestId }
     }
   }
 }

@@ -102,3 +102,53 @@ it('projects signed Workspace Main sessions into the shared sidebar contract', a
   })
   expect(fetch.mock.calls.some(([input]) => new URL(String(input)).pathname === '/api/semantier-proxy/api/profiles/sessions/sidebar')).toBe(false)
 })
+
+it('creates and sends through the signed Workspace owners, then reads the authoritative session', async () => {
+  const sessionId = 'session-owned-by-workspace'
+  const scope = { userId: 'user-a', organizationId: 'org-a', workspaceId: 'workspace-a' }
+
+  const messages = [
+    { role: 'user', messageId: '1', text: 'Hello', metadata: { durable_request_id: 'turn-a' } },
+    { role: 'assistant', messageId: '2', text: 'Hi' }
+  ]
+
+  let sent = false
+
+  const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input))
+
+    if (url.pathname === '/auth/context') {return Response.json(identity)}
+
+    if (url.pathname === '/api/history') {
+      expect(url.searchParams.get('sessionKey')).toBe(sessionId)
+
+      return Response.json({ sessionId, messages: sent ? messages : [] })
+    }
+
+    expect(init?.method).toBe('POST')
+    expect(new Headers(init?.headers).get('x-semantier-csrf')).toBe('1')
+
+    if (url.pathname === '/api/sessions') {
+      expect(JSON.parse(String(init?.body))).toEqual({ label: 'New chat', requestIdentity: 'create-a' })
+
+      return Response.json({ ok: true, sessionKey: sessionId, entry: { key: sessionId } })
+    }
+
+    expect(url.pathname).toBe('/api/send-stream')
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      sessionKey: sessionId, message: 'Hello', requestIdentity: 'turn-a', idempotencyKey: 'turn-a'
+    })
+    sent = true
+
+    return new Response('event: done\ndata: {"state":"complete"}\n\n')
+  })
+
+  vi.stubGlobal('fetch', fetch)
+  const port = createBrowserWorkspaceHost().workspace
+
+  await expect(port?.createSession?.(window.location.origin, scope, 'New chat', 'create-a'))
+    .resolves.toEqual({ sessionId, messages: [] })
+  await expect(port?.send?.(window.location.origin, scope, sessionId, 'Hello', 'turn-a'))
+    .resolves.toEqual({ sessionId, messages })
+  expect(fetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(2)
+})

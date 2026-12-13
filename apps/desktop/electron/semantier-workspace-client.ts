@@ -8,6 +8,7 @@ import type { WorkspaceScope } from '../../shared/src/workspace-session'
 
 export {
   assertWorkspaceScope,
+  requireWorkspaceCompletion,
   WORKSPACE_USER_STOP_ERROR,
   workspaceSidebarSessions,
   workspaceTranscript
@@ -1074,26 +1075,6 @@ export async function workspaceDesktopRead(
   }
 
   throw missing()
-}
-
-/** A lost or error terminal event is not a successful send, and never authorizes retry. */
-export async function requireWorkspaceCompletion(response: Response): Promise<void> {
-  const stream = (await response.text()).replace(/\r\n/g, '\n')
-  let completed = false
-
-  for (const frame of stream.split('\n\n')) {
-    const lines = frame.split('\n')
-
-    if (!lines.some(line => line.trim() === 'event: done')) { continue }
-    const data = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')
-    const terminal = JSON.parse(data)
-
-    if (terminal.state === 'error') { throw new Error('The Cloud turn failed. Recover its history before trying again.') }
-
-    if (terminal.state === 'complete') { completed = true }
-  }
-
-  if (!completed) { throw new Error('The Cloud send outcome is uncertain. Recover its history before trying again.') }
 }
 
 /** Finite receipt reads after one explicit submit; an uncertain outcome never resubmits. */
