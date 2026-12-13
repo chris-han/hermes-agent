@@ -28,6 +28,8 @@ import { dispatchPluginNativeNotification, type PluginNativeNotificationInput } 
 import { $petActive } from '@/store/pet'
 import { clearPetMessages, type PetSayOptions, sayPetMessage } from '@/store/pet-plugin-messages'
 
+import type { WorkspaceScope } from '../../../shared/src/workspace-session'
+
 import { type GatewayEventListener, onGatewayEvent } from './events'
 import { $pluginRecords } from './plugins-store'
 import { registry } from './registry'
@@ -345,7 +347,11 @@ function createPluginLifetime(track: (dispose: () => void) => () => void) {
 
 /** Build the scoped context handed to a plugin's `register`. `onDispose`
  *  receives every registration's disposer (the loader's unload/reload hook). */
-export function createPluginContext(pluginId: string, onDispose?: (dispose: () => void) => void): PluginContext {
+export function createPluginContext(
+  pluginId: string,
+  onDispose?: (dispose: () => void) => void,
+  transport?: { scope: WorkspaceScope; authorize: () => Promise<boolean> }
+): PluginContext {
   const source = `plugin:${pluginId}`
   const scope = (c: PluginContribution): Contribution => ({ ...c, id: `${pluginId}:${c.id}`, source })
 
@@ -363,7 +369,14 @@ export function createPluginContext(pluginId: string, onDispose?: (dispose: () =
     onDispose: fn => void track(fn),
     onEvent: (type, listener) => track(onGatewayEvent(type, listener)),
     ...createPluginLifetime(track),
-    rest: <T>(path: string, opts?: PluginRestOptions) => pluginRest<T>(pluginId, path, opts),
+    rest: async <T>(path: string, opts?: PluginRestOptions) => {
+      if (transport && !(await transport.authorize())) {throw new Error('This plugin scope has ended.')}
+      const result = await pluginRest<T>(pluginId, path, opts, transport?.scope)
+
+      if (transport && !(await transport.authorize())) {throw new Error('This plugin scope has ended.')}
+
+      return result
+    },
     socket: (path, onMessage) => track(pluginSocket(pluginId, path, onMessage)),
     os: createPluginOs(pluginId),
     pet: createPluginPet(pluginId, track),

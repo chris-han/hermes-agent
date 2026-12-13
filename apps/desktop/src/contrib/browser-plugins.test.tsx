@@ -1,0 +1,122 @@
+import { act, renderHook } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+
+import { routeSessionId, SIDEBAR_NAV_AREA } from '@/app/routes'
+
+import { useBrowserPublishedPlugins } from './browser-plugins'
+import { registry } from './registry'
+
+const { identity, load, unload } = vi.hoisted(() => ({
+  identity: vi.fn(),
+  load: vi.fn(),
+  unload: vi.fn()
+}))
+
+vi.mock('@/renderer-host', () => {
+  const host = { workspace: { identity } }
+
+  return { getRendererHost: () => host }
+})
+vi.mock('./runtime-loader', () => ({ loadRuntimePlugin: load, unloadRuntimePlugin: unload }))
+
+const digest = 'a'.repeat(64)
+
+const tender = {
+  id: 'tender_journey',
+  label: 'Tender Law Review',
+  sourceTier: 'application',
+  enabled: true,
+  rendererModule: { sdkContract: 'hermes.plugin-sdk.v1', sha256: digest, routes: ['/tender-law-review'] }
+}
+
+const signed = {
+  authenticated: true,
+  user: { user_id: 'signed-user' },
+  workspace: { id: 'signed-workspace' },
+  organization_id: 'signed-org'
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.resetAllMocks()
+})
+
+it('discovers metadata before navigation and retires a disabled publication', async () => {
+  vi.stubGlobal('hermesDesktop', undefined)
+  identity.mockResolvedValue(signed)
+  load.mockResolvedValue(tender.id)
+  let plugins = [tender]
+  const fetchInventory = vi.fn(async () => Response.json({ plugins }))
+  vi.stubGlobal('fetch', fetchInventory)
+
+  const { rerender } = renderHook(({ pathname }) => useBrowserPublishedPlugins(pathname), {
+    initialProps: { pathname: '/chat' }
+  })
+
+  const navigation = () => registry.getArea(SIDEBAR_NAV_AREA).find(item => item.id === `browser-inventory:${tender.id}`)
+  await vi.waitFor(() => expect(navigation()?.data).toEqual({
+    label: tender.label, path: '/tender-law-review'
+  }))
+  expect(load).not.toHaveBeenCalled()
+  expect(routeSessionId('/tender-law-review')).toBeNull()
+
+  rerender({ pathname: '/tender-law-review' })
+  await vi.waitFor(() => expect(load).toHaveBeenCalledOnce())
+  expect(load).toHaveBeenCalledWith(
+    '',
+    tender.id,
+    expect.objectContaining({
+      expectedPluginId: tender.id,
+      workspaceScope: { userId: 'signed-user', workspaceId: 'signed-workspace', organizationId: 'signed-org' },
+      moduleUrl: `/api/semantier-proxy/system/plugins/${tender.id}/ui-module/${digest}`,
+      moduleSha256: digest
+    })
+  )
+
+  plugins = [{ ...tender, enabled: false }]
+  act(() => window.dispatchEvent(new Event('focus')))
+  await vi.waitFor(() => expect(unload).toHaveBeenCalledWith(tender.id))
+  expect(navigation()).toBeUndefined()
+})
+
+it('holds deep-link routing until the signed inventory can reserve the plugin path', async () => {
+  vi.stubGlobal('hermesDesktop', undefined)
+  identity.mockResolvedValue(signed)
+
+  let publish = () => {}
+
+  const inventory = new Promise<Response>(resolve => {
+    publish = () => resolve(Response.json({ plugins: [tender] }))
+  })
+
+  vi.stubGlobal('fetch', vi.fn(() => inventory))
+  load.mockResolvedValue(tender.id)
+
+  const { result } = renderHook(() => useBrowserPublishedPlugins('/tender-law-review'))
+  expect(result.current).toBe(true)
+  expect(load).not.toHaveBeenCalled()
+
+  act(publish)
+  await vi.waitFor(() => expect(result.current).toBe(false))
+  expect(routeSessionId('/tender-law-review')).toBeNull()
+  expect(load).toHaveBeenCalledOnce()
+})
+
+it('invalidates an in-flight import as soon as account change starts', async () => {
+  vi.stubGlobal('hermesDesktop', undefined)
+  identity.mockResolvedValue(signed)
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json({ plugins: [tender] }))
+  )
+  load.mockImplementation(() => new Promise(() => {}))
+  renderHook(() => useBrowserPublishedPlugins('/tender-law-review'))
+
+  await vi.waitFor(() => expect(load).toHaveBeenCalledOnce())
+  const { isCurrentGeneration, authorizeRegistration } = load.mock.calls[0][2]
+  expect(isCurrentGeneration()).toBe(true)
+  act(() => window.dispatchEvent(new Event('semantier-auth-changing')))
+  expect(isCurrentGeneration()).toBe(false)
+  await expect(authorizeRegistration()).resolves.toBe(false)
+  expect(unload).toHaveBeenCalledWith(tender.id)
+})

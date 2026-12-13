@@ -41,6 +41,8 @@ import { generationQualifiedModuleUrl, installModuleIntegrity } from '@/sdk/impo
 import { installPluginSdk, sdkImportMap } from '@/sdk/runtime'
 import { notifyError } from '@/store/notifications'
 
+import type { WorkspaceScope } from '../../../shared/src/workspace-session'
+
 import { trackGatewayEventDisposers } from './events'
 import { createPluginContext, type HermesPlugin } from './plugin'
 import { $pluginRecords, dropPlugin, pluginActive, type PluginKind, publishPlugin } from './plugins-store'
@@ -63,6 +65,11 @@ interface LoadOptions {
   moduleUrl?: string
   /** Release-owned SHA-256 hex digest paired with moduleUrl. */
   moduleSha256?: string
+  /** Published package id must agree with the evaluated module's SDK id. */
+  expectedPluginId?: string
+  /** Confirm signed browser authority after the asynchronous import. */
+  authorizeRegistration?: () => Promise<boolean>
+  workspaceScope?: WorkspaceScope
   /** Opaque per-authenticated-host-generation nonce; prevents a prior denied
    *  module result in the browser's document cache from crossing a scope. */
   moduleGeneration?: string
@@ -445,6 +452,10 @@ export async function loadRuntimePlugin(
       }
     }
 
+    if (options.authorizeRegistration && !(await options.authorizeRegistration())) {
+      return null
+    }
+
     if (options.isCurrentGeneration && !options.isCurrentGeneration()) {
       return null
     }
@@ -453,6 +464,10 @@ export async function loadRuntimePlugin(
 
     if (!plugin?.id || typeof plugin.register !== 'function') {
       throw new Error(`${origin} has no valid default HermesPlugin export`)
+    }
+
+    if (options.expectedPluginId && plugin.id !== options.expectedPluginId) {
+      throw new Error(`${origin} declared a different plugin id`)
     }
 
     // A disk/runtime copy of a plugin that now ships BUNDLED (e.g. a
@@ -525,10 +540,19 @@ export async function loadRuntimePlugin(
 
       let result: unknown
 
+      const authorize = async () => {
+        if (loaded.get(plugin.id) !== disposers) {return false}
+        const allowed = await options.authorizeRegistration?.()
+
+        return allowed === true && loaded.get(plugin.id) === disposers
+      }
+
+      const transport = options.workspaceScope && { scope: options.workspaceScope, authorize }
+
       try {
         result = trackGatewayEventDisposers(
           dispose => disposers.push(dispose),
-          () => plugin.register(createPluginContext(plugin.id, dispose => disposers.push(dispose)))
+          () => plugin.register(createPluginContext(plugin.id, dispose => disposers.push(dispose), transport))
         )
       } catch (error) {
         failRegistration(error)
