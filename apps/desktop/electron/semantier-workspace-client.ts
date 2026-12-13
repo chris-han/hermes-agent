@@ -1,7 +1,17 @@
-import { createWorkspaceSessionReads, workspaceTranscript } from '../../shared/src/workspace-session'
+import {
+  createWorkspaceSessionReads,
+  workspaceDesktopSessions,
+  workspaceSidebarSessions,
+  workspaceTranscript
+} from '../../shared/src/workspace-session'
 import type { WorkspaceScope } from '../../shared/src/workspace-session'
 
-export { assertWorkspaceScope, WORKSPACE_USER_STOP_ERROR, workspaceTranscript } from '../../shared/src/workspace-session'
+export {
+  assertWorkspaceScope,
+  WORKSPACE_USER_STOP_ERROR,
+  workspaceSidebarSessions,
+  workspaceTranscript
+} from '../../shared/src/workspace-session'
 export type { WorkspaceHistory, WorkspaceIdentity, WorkspaceMessage, WorkspaceScope } from '../../shared/src/workspace-session'
 
 export interface WingmanCapability {
@@ -464,6 +474,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
       const path = '/api/semantier-proxy/api/contextgraph/source-documents/' +
         encodeURIComponent(source.sourceIdentityRef) + '/content?representation=original'
+
       const response = await request(path, undefined, 'GET', signal, scope, session)
       const mediaType = response.headers.get('content-type')?.split(';')[0].trim()
       const bytes = await response.arrayBuffer()
@@ -475,6 +486,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       }
 
       signal?.throwIfAborted()
+
       return Buffer.from(bytes)
     },
     async tender(path: string, scope: WorkspaceScope, workbenchSession?: string, body?: Record<string, unknown>) {
@@ -932,14 +944,6 @@ async function optionalNativeProfiles(client: ReturnType<typeof createSemantierW
   }
 }
 
-export function workspaceSidebarSessions(sessions: unknown[]) {
-  return {
-    recents: { sessions },
-    cron: { sessions: [], unavailable: true },
-    messaging: { sessions: [], unavailable: true }
-  }
-}
-
 /** Read projection for the existing Desktop Sessions surface, not another store. */
 export async function workspaceDesktopRead(
   client: ReturnType<typeof createSemantierWorkspaceClient>,
@@ -1010,20 +1014,7 @@ export async function workspaceDesktopRead(
   const list = async () => {
     const { sessions } = await client.sessions()
 
-    return sessions.map(item => {
-      const row = item as typeof item & {
-        createdAt?: number; updatedAt?: number; status?: string; model?: string; platform?: string
-        session_key?: string; started_at?: number; last_active?: number; is_active?: boolean; source?: string
-      }
-
-      return {
-        ...row, id: row.key || row.session_key || row.id, profile: 'default',
-        started_at: row.createdAt === undefined ? row.started_at : row.createdAt / 1000,
-        last_active: row.updatedAt === undefined ? row.last_active : row.updatedAt / 1000,
-        is_active: row.status === undefined ? row.is_active : row.status === 'running',
-        source: row.source || row.platform
-      }
-    })
+    return workspaceDesktopSessions(sessions)
   }
 
   if (pathname === '/api/profiles') {

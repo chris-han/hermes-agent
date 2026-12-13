@@ -1,9 +1,11 @@
 import {
   assertWorkspaceScope,
+  workspaceDesktopSessions,
   type WorkspaceHistory,
   type WorkspaceIdentity,
   type WorkspaceMessage,
-  type WorkspaceScope
+  type WorkspaceScope,
+  workspaceSidebarSessions
 } from '../../shared/src/workspace-session'
 
 import type { HermesApiRequest, HermesConnection } from './global'
@@ -179,6 +181,30 @@ export function createBrowserWorkspaceHost(): RendererHost {
       if (scope) {assertWorkspaceScope(await readIdentity(), scope)}
       const path = workspaceApiPath(request.path)
       const method = request.method || (request.body || request.upload ? 'POST' : 'GET')
+      const requested = new URL(request.path, window.location.origin)
+
+      if (requested.pathname === '/api/profiles/sessions/sidebar') {
+        const profile = requested.searchParams.get('profile') ?? requested.searchParams.get('recents_profile')
+
+        if (method !== 'GET' || request.body !== undefined || request.upload) {
+          throw Object.assign(new Error('Workspace Main session inventory is read-only.'), { statusCode: 405 })
+        }
+
+        if (profile && profile !== 'default') {
+          throw Object.assign(new Error('This Workspace session list is outside the active Workspace profile.'), { statusCode: 404 })
+        }
+
+        const inventory = await json<{ sessions?: unknown[] }>(workspaceApiPath('/api/sessions'))
+
+        if (!Array.isArray(inventory.sessions)) {throw new Error('Workspace Main returned an invalid session inventory.')}
+
+        const sidebar = workspaceSidebarSessions(workspaceDesktopSessions(inventory.sessions))
+
+        if (scope) {assertWorkspaceScope(await readIdentity(), scope)}
+
+        return sidebar as T
+      }
+
       const headers = new Headers()
       let body: BodyInit | undefined
 

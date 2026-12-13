@@ -70,3 +70,35 @@ it('discards a BFF response when the signed Workspace identity changes in flight
     'account or workspace changed'
   )
 })
+
+it('projects signed Workspace Main sessions into the shared sidebar contract', async () => {
+  const fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input))
+
+    if (url.pathname === '/auth/context') {return Response.json(identity)}
+
+    if (url.pathname === '/api/semantier-proxy/api/sessions') {
+      return Response.json({ sessions: [{ key: 'session-a', title: 'Current work', status: 'idle' }] })
+    }
+
+    throw new Error(`Unexpected request ${url.pathname}`)
+  })
+
+  vi.stubGlobal('fetch', fetch)
+
+  const host = createBrowserWorkspaceHost()
+  const connection = await host.getConnection()
+
+  const sidebar = await host.api<{
+    recents: { sessions: Array<{ id: string; profile: string; title: string }> }
+    cron: { sessions: unknown[]; unavailable: boolean }
+    messaging: { sessions: unknown[]; unavailable: boolean }
+  }>({ path: '/api/profiles/sessions/sidebar?recents_profile=default', workspaceScope: connection.workspaceScope })
+
+  expect(sidebar).toMatchObject({
+    recents: { sessions: [{ id: 'session-a', profile: 'default', title: 'Current work' }] },
+    cron: { sessions: [], unavailable: true },
+    messaging: { sessions: [], unavailable: true }
+  })
+  expect(fetch.mock.calls.some(([input]) => new URL(String(input)).pathname === '/api/semantier-proxy/api/profiles/sessions/sidebar')).toBe(false)
+})

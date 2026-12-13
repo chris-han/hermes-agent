@@ -43,6 +43,44 @@ export interface WorkspaceHistory {
   messages: WorkspaceMessage[]
 }
 
+/** Project the signed Workspace Main session inventory into the existing Desktop sidebar shape. */
+export function workspaceDesktopSessions(sessions: unknown[]) {
+  return sessions.map(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error('Workspace Main returned an invalid session row.')
+    }
+
+    const row = item as {
+      key?: string; id?: string; session_key?: string; title?: string
+      createdAt?: number; updatedAt?: number; status?: string; model?: string; platform?: string
+      started_at?: number; last_active?: number; is_active?: boolean; source?: string
+    }
+
+    const id = row.key || row.session_key || row.id
+
+    if (typeof id !== 'string' || !id) { throw new Error('Workspace Main session row has no stable identity.') }
+
+    return {
+      ...row,
+      id,
+      profile: 'default',
+      started_at: row.createdAt === undefined ? row.started_at : row.createdAt / 1000,
+      last_active: row.updatedAt === undefined ? row.last_active : row.updatedAt / 1000,
+      is_active: row.status === undefined ? row.is_active : row.status === 'running',
+      source: row.source || row.platform
+    }
+  })
+}
+
+/** Cron and messaging slices are owned by their native services, not Workspace Main. */
+export function workspaceSidebarSessions(sessions: unknown[]) {
+  return {
+    recents: { sessions },
+    cron: { sessions: [], unavailable: true },
+    messaging: { sessions: [], unavailable: true }
+  }
+}
+
 /** Present existing server IDs in Desktop's transcript shape; never mint replacements. */
 export function workspaceTranscript(history: WorkspaceHistory) {
   return history.messages.map(message => {
