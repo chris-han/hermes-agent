@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { forgetWorkspaceReadScope, hermesApi, HermesGateway, setApiRequestConnection } from './client'
+import { WeixinAssignmentPreparationError } from './weixin-assignment-error'
 
 const scope = { userId: 'a', workspaceId: 'wa', organizationId: 'org' }
 const identity = { authenticated: true, user: { user_id: 'a', workspace_id: 'wa' }, workspace: { id: 'wa' }, organization_id: 'org' }
@@ -507,6 +508,17 @@ it('assigns explicit WeChat work from Main through the server-owned Wingman bind
     expect(bindNativeContext).toHaveBeenCalledWith('https://cloud.example', scope, 'wingman-active', 'main')
     expect(createWeixinWork).toHaveBeenCalledWith('https://cloud.example', scope, 'conversation', 'turn',
       'WeChat task', 'Check WeChat', {sessionId: 'wingman-active', bindingId: 'bound'})
+    createWeixinWork.mockClear()
+    ensureWingmanChat.mockRejectedValueOnce(new Error('Native Wingman is unavailable'))
+    const params = {session_id: 'main', conversation_id: 'conversation', turn_id: 'turn', text: 'Check WeChat'}
+
+    await expect(gateway.request('weixin.work.create', params)).rejects.toBeInstanceOf(WeixinAssignmentPreparationError)
+    expect(createWeixinWork).not.toHaveBeenCalled()
+
+    const uncertain = new Error('Interrupted while submitting')
+
+    createWeixinWork.mockRejectedValueOnce(uncertain)
+    await expect(gateway.request('weixin.work.create', params)).rejects.toBe(uncertain)
     expect(ordinary).not.toHaveBeenCalled()
   } finally {
     gateway.close()

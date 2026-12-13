@@ -2,6 +2,7 @@
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 
+import { WeixinAssignmentPreparationError } from '@/api/weixin-assignment-error'
 import { createBrowserWorkspaceHost } from '@/browser-workspace-host'
 import { installRendererHost } from '@/renderer-host'
 
@@ -29,6 +30,7 @@ it('keeps unsupported browser WeChat assignments out of task recovery and Main',
   const previous = JSON.stringify({ conversation_id: 'retained', turn_id: 'turn' })
   localStorage.setItem(key, previous)
   const requestOwner = vi.fn().mockRejectedValue(new Error('Workspace WeChat task assignment is unavailable.'))
+
   const hook = renderHook(() => useWeixinWork({
     gateway: null, requestOwner, sessionId: 'native-session', ownerConnectionId: 'scope'
   }))
@@ -219,6 +221,7 @@ it('opens the Workspace account linker for a failed browser task without resubmi
   localStorage.setItem(key, JSON.stringify(ref))
   const host = createBrowserWorkspaceHost()
   const identity = vi.fn().mockResolvedValue({ authenticated: true, protected_weixin_pc_qr: true })
+
   const dispose = installRendererHost({
     ...host,
     workspace: { ...host.workspace!, identity },
@@ -226,6 +229,7 @@ it('opens the Workspace account linker for a failed browser task without resubmi
       <button onClick={onConnected}>Finish account link</button>
     )
   })
+
   const requestOwner = vi.fn().mockResolvedValue({
     conversationId: 'conversation', turnId: 'turn', workId: 'work', state: 'failed', awaitingScan: false
   })
@@ -247,4 +251,24 @@ it('opens the Workspace account linker for a failed browser task without resubmi
     dispose()
     localStorage.removeItem(key)
   }
+})
+
+it('keeps a preparation denial out of task recovery and retains the unsent draft', async () => {
+  const key = 'wingman-weixin:' + JSON.stringify(['scope', 'default', 'native-session'])
+  localStorage.removeItem(key)
+
+  const requestOwner = vi.fn().mockRejectedValue(new WeixinAssignmentPreparationError('Wingman unavailable'))
+
+  const hook = renderHook(() => useWeixinWork({
+    gateway: null, requestOwner, sessionId: 'native-session', ownerConnectionId: 'scope'
+  }))
+
+  await act(async () => {
+    expect(await hook.result.current.submit('@wingman WeChat: Draft the reply')).toBe(false)
+  })
+  render(hook.result.current.status)
+  expect(screen.getByText('Wingman is unavailable for this conversation.')).toBeTruthy()
+  expect(localStorage.getItem(key)).toBeNull()
+  expect(requestOwner.mock.calls.map(([method]) => method)).toEqual(['weixin.work.create'])
+  hook.unmount()
 })

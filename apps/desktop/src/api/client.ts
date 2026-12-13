@@ -16,6 +16,7 @@ import { assertWorkspaceScope, WORKSPACE_USER_STOP_ERROR, type WorkspaceScope, w
 import type { WorkspaceMainContext, WorkspaceWeixinApproval } from '../../electron/semantier-workspace-client'
 
 import { CANONICAL_GATEWAY_PROTOCOL, CanonicalDesktopProtocol, canonicalProfile, canonicalSessionKey, recordCanonicalOwner, splitRewindSubmit } from './canonical-protocol'
+import { WeixinAssignmentPreparationError } from './weixin-assignment-error'
 
 /** A local user withdrew its retry intent; this is not a server completion receipt. */
 export class WorkspaceRequestStopped extends Error {
@@ -305,34 +306,38 @@ export class HermesGateway extends JsonRpcGatewayClient {
       if (method === 'weixin.work.create') {
         if (!bridge.nativeContext || !bridge.createWeixinWork || !sessionId ||
             ((params.profile || connection.profile || 'default') === 'default' && (!bridge.ensureWingmanChat || !bridge.bindNativeContext))) {
-          throw new Error('WeChat task assignment requires the current Cloud Wingman conversation.')
+          throw new WeixinAssignmentPreparationError('WeChat task assignment requires the current Cloud Wingman conversation.')
         }
 
         let wingmanSessionId = sessionId
         let context: WorkspaceMainContext | null
 
-        if ((params.profile || connection.profile || 'default') === 'default') {
-          const ensureWingmanChat = bridge.ensureWingmanChat
-          const bindNativeContext = bridge.bindNativeContext
+        try {
+          if ((params.profile || connection.profile || 'default') === 'default') {
+            const ensureWingmanChat = bridge.ensureWingmanChat
+            const bindNativeContext = bridge.bindNativeContext
 
-          if (!ensureWingmanChat || !bindNativeContext) { throw new Error('Cloud Wingman task assignment is unavailable.') }
-          const wingman = await ensureWingmanChat(connection.origin, connection.scope)
+            if (!ensureWingmanChat || !bindNativeContext) { throw new Error('Cloud Wingman task assignment is unavailable.') }
+            const wingman = await ensureWingmanChat(connection.origin, connection.scope)
+            this.requireConnectionGeneration(generation)
+            signal?.throwIfAborted()
+            const canonical = wingman.profile.canonical_session
+
+            if (!canonical?.id) { throw new Error('The canonical Wingman conversation is unavailable.') }
+            wingmanSessionId = canonical.resolved_id || canonical.id
+            context = await bindNativeContext(connection.origin, connection.scope, wingmanSessionId, sessionId)
+          } else {
+            context = await bridge.nativeContext(connection.origin, connection.scope, sessionId)
+          }
+
           this.requireConnectionGeneration(generation)
           signal?.throwIfAborted()
-          const canonical = wingman.profile.canonical_session
 
-          if (!canonical?.id) { throw new Error('The canonical Wingman conversation is unavailable.') }
-          wingmanSessionId = canonical.resolved_id || canonical.id
-          context = await bindNativeContext(connection.origin, connection.scope, wingmanSessionId, sessionId)
-        } else {
-          context = await bridge.nativeContext(connection.origin, connection.scope, sessionId)
+          if (!context) { throw new Error('Open Wingman from the original Main conversation first.') }
+          this.rememberWorkspaceOriginal(wingmanSessionId, context)
+        } catch (cause) {
+          throw new WeixinAssignmentPreparationError('The Cloud Wingman conversation is unavailable.', { cause })
         }
-
-        this.requireConnectionGeneration(generation)
-        signal?.throwIfAborted()
-
-        if (!context) { throw new Error('Open Wingman from the original Main conversation first.') }
-        this.rememberWorkspaceOriginal(wingmanSessionId, context)
 
         const result = await bridge.createWeixinWork(connection.origin, connection.scope, conversationId, turnId,
           'WeChat task', String(params.text || ''), {sessionId: wingmanSessionId, bindingId: context.binding_id})

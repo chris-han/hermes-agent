@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import type { HermesGateway } from '@/api/client'
+import { WeixinAssignmentPreparationError } from '@/api/weixin-assignment-error'
 import { Button } from '@/components/ui/button'
 import { WingmanIcon } from '@/components/ui/wingman-icon'
 import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin } from '@/lib/semantier-workspace-connection'
@@ -136,7 +137,10 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
     const ref = retry?.ref ?? {conversation_id: crypto.randomUUID(), turn_id: options?.submission_id || crypto.randomUUID()}
     const submission = {key, instruction, ref}
 
+    let previousRef: string | null
+
     try {
+      previousRef = localStorage.getItem(key)
       localStorage.setItem(key, JSON.stringify(ref))
     } catch {
       setNotice({key, text: 'The WeChat task could not be saved for recovery.'})
@@ -145,22 +149,36 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
     }
 
     pending.current = submission
-    setTracked({key, ref})
-    setCurrent(null)
     setNotice({key, text: 'Wingman is starting the WeChat task.'})
 
     try {
       const work = await request<WorkspaceWeixinWork>('weixin.work.create', {...ref, session_id: sessionId, profile, text: instruction})
 
       if (activeKey.current === key) {
+        setTracked({key, ref})
         setCurrent({key, work, qr: null})
         setNotice(null)
         retryable.current = null
       }
 
       return true
-    } catch {
-      if (activeKey.current === key) {
+    } catch (error) {
+      if (!retry && error instanceof WeixinAssignmentPreparationError) {
+        try {
+          if (localStorage.getItem(key) === JSON.stringify(ref)) {
+            if (previousRef === null) { localStorage.removeItem(key) }
+            else { localStorage.setItem(key, previousRef) }
+          }
+        } catch {
+          // The task was never dispatched even if local storage became unavailable.
+        }
+
+        if (activeKey.current === key) {
+          setNotice({key, text: 'Wingman is unavailable for this conversation.'})
+        }
+      } else if (activeKey.current === key) {
+        setTracked({key, ref})
+        setCurrent(null)
         retryable.current = submission
         setNotice({key, text: 'Checking whether Wingman received the WeChat task.'})
       }
@@ -221,6 +239,7 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
       const identity = await recoveryApi.identity(PersonalWeixinView ? window.location.origin : origin)
 
       if (activeKey.current !== key) { return }
+
       if (!identity.authenticated || !identity.protected_weixin_pc_qr) {
         setNotice({key, text: 'Personal Weixin connection is unavailable for this Cloud account.'})
       } else if (identity.user?.weixin_pc_connection === 'online') {
