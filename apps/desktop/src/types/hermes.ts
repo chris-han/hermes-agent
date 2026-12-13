@@ -777,6 +777,8 @@ export interface SessionMessagesResponse {
 }
 
 export interface SessionResumeResult {
+  /** Signed Workspace Main history ends in a committed assistant reply and no local request is pending. */
+  workspace_turn_settled?: boolean
   /** Present when the backend found a fresh crash-interrupted turn and
    *  scheduled its automatic continuation; the turn arrives as a normal
    *  message.start stream right after this resume. */

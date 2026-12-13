@@ -550,8 +550,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
       signal?.throwIfAborted()
       this.rememberWorkspaceSnapshot(sessionId, 'default', history.messages, history.nextCursor)
 
+      const running = workspacePendingRequests.has(pendingKey)
+
       return { resumed: history.sessionId, session_id: history.sessionId, session_key: history.sessionId,
-        message_count: history.messages.length, messages: workspaceTranscript(history) } as T
+        message_count: history.messages.length, messages: workspaceTranscript(history), running,
+        workspace_turn_settled: !running && history.messages.at(-1)?.role === 'assistant' } as T
     }
 
     if (method === 'prompt.cancel' && (params.profile || connection.profile || 'default') !== 'default') {

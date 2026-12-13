@@ -1631,8 +1631,11 @@ export function useSessionActions({
                   (latestCachedState.turnLive && !activateBaselineState.turnLive))
               )
 
+              const workspaceTurnSettled =
+                activated.workspace_turn_settled && activated.running === false && !busyChangedWhileActivating
+
               const running =
-                (pendingClarifyState.cleared || staleClarifyAtActivateStart) &&
+                (pendingClarifyState.cleared || staleClarifyAtActivateStart || workspaceTurnSettled) &&
                 activated.running === false &&
                 !busyChangedWhileActivating
                   ? false
@@ -1677,7 +1680,7 @@ export function useSessionActions({
                   awaitingResponse: running && !pendingClarify,
                   // Resumed onto an already-running turn — that IS backend
                   // proof the turn is live (no message.start will replay).
-                  turnLive: state.turnLive || running,
+                  turnLive: !workspaceTurnSettled && (state.turnLive || running),
                   needsInput:
                     pendingApproval ||
                     Boolean(pendingClarify) ||
@@ -1686,7 +1689,8 @@ export function useSessionActions({
                   // Adopting someone else's turn: we'll stream its reply
                   // without ever having received its prompt, so the settle
                   // path must not take the "I saw it all" shortcut.
-                  adoptedRunningTurn: state.adoptedRunningTurn || running,
+                  adoptedRunningTurn: !workspaceTurnSettled && (state.adoptedRunningTurn || running),
+                  ...(workspaceTurnSettled ? { streamId: null, sawAssistantPayload: false } : {}),
                   turnStartedAt: running ? (activatedTurnStartedAt ?? state.turnStartedAt ?? Date.now()) : null,
                   ...(earlyClarifyProjection
                     ? {
@@ -2218,10 +2222,12 @@ export function useSessionActions({
         // started while the resume RPC was in flight has already marked the
         // rebound runtime busy via gateway events; the snapshot must not
         // rewind it to idle just because the user opened the chat.
-        resumedRunning = resolveResumedBusy(
-          (resumed as { running?: boolean }).running,
-          Boolean(sessionStateByRuntimeIdRef.current.get(resumed.session_id)?.busy)
-        )
+        const latestRuntimeState = sessionStateByRuntimeIdRef.current.get(resumed.session_id)
+        const busySinceResume = (latestRuntimeState?.turnStartedAt ?? 0) >= resumeStartedAt * 1000
+        const workspaceTurnSettled = resumed.workspace_turn_settled && resumed.running === false && !busySinceResume
+        resumedRunning = workspaceTurnSettled
+          ? false
+          : resolveResumedBusy(resumed.running, Boolean(latestRuntimeState?.busy))
 
         restoreSessionTodosFromSnapshot(resumed.session_id, resumed.todo_state, resumedRunning)
 
@@ -2368,13 +2374,14 @@ export function useSessionActions({
             busy: resumedRunning,
             awaitingResponse: resumedRunning && !recoveredInFlightTail,
             // Backend reported this turn running at resume time — live proof.
-            turnLive: state.turnLive || resumedRunning,
+            turnLive: !workspaceTurnSettled && (state.turnLive || resumedRunning),
             needsInput:
               pendingApproval ||
               Boolean(pendingClarify) ||
               Boolean(pendingConnection) ||
               (clarifyAuthoritativelyAbsent ? false : state.needsInput),
-            adoptedRunningTurn: state.adoptedRunningTurn || resumedRunning,
+            adoptedRunningTurn: !workspaceTurnSettled && (state.adoptedRunningTurn || resumedRunning),
+            ...(workspaceTurnSettled ? { streamId: null, sawAssistantPayload: false } : {}),
             ...(inFlightRecovery.applied
               ? {
                   sawAssistantPayload: true,

@@ -19,7 +19,8 @@ it('opens HTTP with real identity checks and resumes exact server IDs without a 
   await gateway.connectWorkspace('https://cloud.example', scope)
   expect(gateway.connectionState).toBe('open')
   const result = await gateway.request('session.resume', { session_id: 'original' })
-  expect(result).toMatchObject({ session_id: 'original', messages: [{ messageId: '204', row_id: 204 }] })
+  expect(result).toMatchObject({ session_id: 'original', running: false, workspace_turn_settled: true,
+    messages: [{ messageId: '204', row_id: 204 }] })
   expect(socket).not.toHaveBeenCalled()
   expect(ready).not.toHaveBeenCalled()
   expect(send).not.toHaveBeenCalled()
