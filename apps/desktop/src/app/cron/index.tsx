@@ -50,6 +50,7 @@ import { openExternalLink } from '@/lib/external-link'
 import { AlertTriangle } from '@/lib/icons'
 import { requestModelOptions } from '@/lib/model-options'
 import { asText } from '@/lib/text'
+import { getRendererHost } from '@/renderer-host'
 import { $cronFocusJobId, $cronJobs, invalidateCronJobsRequests, setCronFocusJobId } from '@/store/cron'
 import { $changeEventsAvailable, $cronChangeTick } from '@/store/live-sync'
 import { notify, notifyError } from '@/store/notifications'
@@ -313,6 +314,12 @@ interface CronViewProps extends React.ComponentProps<'section'> {
 export function CronView(props: CronViewProps) {
   const connection = useStore($connection)
   const { locale, t } = useI18n()
+
+  const ScheduledWorkView = getRendererHost()?.scheduledWorkView
+
+  if (ScheduledWorkView) {
+    return <ScheduledWorkView />
+  }
 
   if (connection?.transport !== 'semantier-workspace-http') {
     return <NativeCronView {...props} />

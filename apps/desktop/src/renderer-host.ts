@@ -1,3 +1,5 @@
+import type { ComponentType } from 'react'
+
 import type { DesktopWorkspaceApi } from '../electron/semantier-workspace-ipc'
 
 type DesktopApi = Window['hermesDesktop']
@@ -31,6 +33,7 @@ export type RendererHost = Pick<
     /** False when Workspace Main replaces the native multi-profile/runtime REST surface. */
     nativeRuntimeControl?: boolean
     workspace?: RendererWorkspacePort
+    scheduledWorkView?: ComponentType
   }
 
 let installedHost: RendererHost | null = null
