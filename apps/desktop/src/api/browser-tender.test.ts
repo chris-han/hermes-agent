@@ -1,6 +1,6 @@
 import { createHash, webcrypto } from 'node:crypto'
 
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { browserTenderOperation } from './browser-tender'
 
@@ -13,7 +13,31 @@ const identity = {
   organization_id: scope.organizationId
 }
 
+beforeEach(() => vi.stubGlobal('window', { location: { origin: 'https://workspace.test' } }))
 afterEach(() => vi.unstubAllGlobals())
+
+it('lists managed sessions through the signed Workspace route', async () => {
+  const requests = vi.fn(async (path: string, init: RequestInit) => {
+    expect(path).toBe('/api/semantier-proxy/api/sessions?limit=500')
+    expect(init.method).toBe('GET')
+    expect(init.credentials).toBe('same-origin')
+    expect(new Headers(init.headers).get('X-Semantier-User-Id')).toBe(scope.userId)
+    expect(new Headers(init.headers).get('X-Semantier-Workspace-Id')).toBe(scope.workspaceId)
+    expect(new Headers(init.headers).get('X-Semantier-Organization-Id')).toBe(scope.organizationId)
+
+    return Response.json({ sessions: [{ id: 'session-1', title: 'Tender QA' }] })
+  })
+
+  vi.stubGlobal('fetch', requests)
+
+  await expect(browserTenderOperation(
+    '/api/plugins/tender_journey/managed-session', {}, scope, async () => identity
+  )).resolves.toEqual({
+    scope: { user_id: scope.userId, organization_id: scope.organizationId, workspace_id: scope.workspaceId },
+    sessions: [{ key: 'session-1', title: 'Tender QA' }]
+  })
+  expect(requests).toHaveBeenCalledOnce()
+})
 
 it.each([true, false])('verifies prepared bytes inside the selected signed session (matching bytes: %s)', async matches => {
   vi.stubGlobal('crypto', webcrypto)
