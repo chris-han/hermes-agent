@@ -11,6 +11,7 @@ import { RootErrorBoundary } from './components/error-boundary'
 import { registry } from './contrib/registry'
 import { installRendererHost, type WorkspaceViews } from './renderer-host'
 import { DesktopRendererProviders } from './renderer-root'
+import { wipeSessionListsForGatewaySwitch } from './store/gateway-switch'
 
 export interface BrowserWorkspaceRouteProps {
   search: string
@@ -65,6 +66,8 @@ export function mountBrowserRenderer(
 
   return () => {
     root.unmount()
+    // The next signed Workspace mounts here in the same document.
+    wipeSessionListsForGatewaySwitch()
     removeRoutes()
     uninstallHost()
   }
