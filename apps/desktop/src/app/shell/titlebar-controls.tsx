@@ -545,7 +545,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const pathOf = (item: (typeof destinations)[number]) => routePathname(item.value)
   const workPaths = new Set([CRON_ROUTE, ARTIFACTS_ROUTE, '/kanban'])
   const capabilityPaths = new Set([CAPABILITIES_ROUTE, WEBHOOKS_ROUTE])
-  const knowledgePaths = new Set(['/knowledge-assets', '/knowledge-documents', '/knowledge-law-packs'])
+  const knowledgePaths = new Set(['/knowledge-assets', '/knowledge-documents', '/knowledge-law-packs', '/ontology-workbench2'])
 
   const capabilityDestinations = semantierUi
     ? [
