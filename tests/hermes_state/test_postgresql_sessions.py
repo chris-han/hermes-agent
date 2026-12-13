@@ -12,6 +12,35 @@ class PrivateDSN(str):
         return '<private test DSN>'
 
 
+def test_explicit_postgres_home_mapping_preserves_pooled_placement(tmp_path, monkeypatch):
+    from hermes_state_backend import resolve_postgres_scope
+
+    home = tmp_path / 'workspace'
+    mapping = {str(home): {
+        'tenant_id': 'tenant',
+        'workspace_id': 'workspace',
+        'source_store_id': 'workspace-native-workspace',
+        'pooled': True,
+    }}
+    monkeypatch.setenv('HERMES_STATE_SCOPE_MAP', json.dumps(mapping))
+
+    scope = resolve_postgres_scope(home)
+
+    assert scope.pooled
+    assert scope.storage_schema == 'hermes_pooled'
+
+
+def test_explicit_postgres_home_mapping_rejects_non_boolean_placement(tmp_path, monkeypatch):
+    from hermes_state_backend import resolve_postgres_scope
+
+    monkeypatch.setenv('HERMES_STATE_SCOPE_MAP', json.dumps({str(tmp_path): {
+        'tenant_id': 'tenant', 'workspace_id': 'workspace',
+        'source_store_id': 'source', 'pooled': 'true',
+    }}))
+    with pytest.raises(ValueError, match='Invalid governed PostgreSQL session home mapping'):
+        resolve_postgres_scope(tmp_path)
+
+
 @pytest.fixture
 def pg_settings():
     fixture = Path(os.environ.get('HERMES_PG_TEST_FIXTURE',

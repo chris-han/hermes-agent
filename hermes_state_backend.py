@@ -53,7 +53,12 @@ def resolve_postgres_scope(home):
     key=str(Path(home).expanduser().resolve())
     if key in mappings:
         item=mappings[key]
-        if not isinstance(item,dict) or set(item)!= {'tenant_id','workspace_id','source_store_id'}:
+        if (not isinstance(item,dict)
+                or set(item) not in (
+                    {'tenant_id','workspace_id','source_store_id'},
+                    {'tenant_id','workspace_id','source_store_id','pooled'},
+                )
+                or ('pooled' in item and not isinstance(item['pooled'], bool))):
             raise ValueError('Invalid governed PostgreSQL session home mapping')
         return SessionScope(**item)
     dsn=os.environ.get('HERMES_DATABASE_URL')
