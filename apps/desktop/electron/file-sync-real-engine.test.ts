@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { createCipheriv, randomBytes, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -38,8 +38,17 @@ it.skipIf(!fixture)(
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'semantier-filex-real-'))
     const folder = path.join(root, 'documents')
     await fs.mkdir(folder)
-    const key = randomBytes(32)
     const name = 'portable-supervisor-' + randomUUID() + '.md'
+    let hadBinding = false
+    let credential: { userId: string; workspaceId: string; remoteRoot: string; token: string; enginePath: string; version: string } | null = null
+    let bindingCalls = 0
+    const priorFiles = await request('/api/file-sync/files')
+
+    expect([200, 404]).toContain(priorFiles.status)
+    if (priorFiles.status === 200) {
+      hadBinding = true
+      expect((await priorFiles.json()).files).toEqual([])
+    }
 
     const options = {
       stateDir: path.join(root, 'private'),
@@ -53,6 +62,7 @@ it.skipIf(!fixture)(
         return { userId: value.user.user_id, workspaceId: value.workspace.id }
       },
       binding: async () => {
+        bindingCalls++
         const response = await request('/api/file-sync/binding', {
           method: 'POST',
           headers: { Origin: origin, 'x-semantier-csrf': '1' }
@@ -60,39 +70,44 @@ it.skipIf(!fixture)(
 
         expect(response.status).toBe(200)
 
-        return response.json()
-      },
-      // Test boundary only: production uses Electron safeStorage, qualified on Windows.
-      seal: (value: string) => {
-        const iv = randomBytes(12)
-        const cipher = createCipheriv('aes-256-gcm', key, iv)
+        credential = await response.json()
 
-        return Buffer.concat([iv, cipher.update(value), cipher.final(), cipher.getAuthTag()]).toString('base64')
-      }
+        return credential
+      },
     }
 
     let supervisor = new FileSyncSupervisor(options)
 
     try {
       await supervisor.enable(origin, folder)
+      const persisted = await fs.readFile(supervisor.registryPath, 'utf8')
+
+      expect(persisted).not.toContain('sealedToken')
+      expect(persisted).not.toContain('"token"')
+      expect(credential).not.toBeNull()
       const activeFolder = await supervisor.activeWorkspaceFolder(origin, await options.identity())
 
       expect(activeFolder).toBe(await fs.realpath(folder))
       await fs.writeFile(path.join(activeFolder!, name), 'Portable supervisor upload\n')
       await expect.poll(() => supervisor.status().state, { timeout: 20000 }).toBe('Synced')
+      const activeOwner = (await supervisor.owners())[0]
+      const currentCredential = credential!
+      const cliConfig = await fs.readFile(path.join(options.stateDir, activeOwner.id, 'cli.yaml'), 'utf8')
+
+      expect(cliConfig).not.toContain(currentCredential.token)
+      expect(persisted).not.toContain(currentCredential.token)
       const bytes = await request('/api/file-sync/files?download=true&path=' + name)
       expect(bytes.status).toBe(206)
       expect(await bytes.text()).toBe('Portable supervisor upload\n')
-      const activeOwner = (await supervisor.owners())[0]
-      const credential = await options.binding()
+      const lockCredential = await options.binding()
       let lockCode = 0
 
       try {
         await promisify(execFile)(options.binary, ['sync', 'run', '--json', '--account', activeOwner.id], {
           env: {
             ...process.env,
-            FILEX_URL: origin + credential.enginePath,
-            FILEX_TOKEN: credential.token,
+            FILEX_URL: origin + lockCredential.enginePath,
+            FILEX_TOKEN: lockCredential.token,
             FILEX_SYNC_DIR: path.join(options.stateDir, activeOwner.id),
             FILEX_CLI_CONFIG: path.join(options.stateDir, activeOwner.id, 'cli.yaml'),
             FILEX_LANG: 'en'
@@ -107,8 +122,11 @@ it.skipIf(!fixture)(
       await supervisor.pause()
       const oldOwners = await supervisor.owners()
       const baseline = await fs.readFile(path.join(options.stateDir, oldOwners[0].id, 'baseline', 'pair-1.json'))
+      const bindingsBeforeRestart = bindingCalls
+
       supervisor = new FileSyncSupervisor(options)
       await supervisor.enable(origin, folder)
+      expect(bindingCalls).toBe(bindingsBeforeRestart + 1)
       await expect.poll(() => supervisor.status().state, { timeout: 20000 }).toBe('Synced')
       expect((await supervisor.owners())[0].id).toBe(oldOwners[0].id)
       expect(await fs.readFile(path.join(options.stateDir, oldOwners[0].id, 'baseline', 'pair-1.json'))).toEqual(
@@ -127,6 +145,29 @@ it.skipIf(!fixture)(
         .toBe('Web returned portable supervisor bytes\n')
     } finally {
       await supervisor.shutdown()
+
+      if (credential) {
+        const removed = await request(credential.enginePath + '/api/files/manager?action=delete', {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer ' + credential.token,
+            'content-type': 'application/json'
+          },
+          body: JSON.stringify({ path: credential.remoteRoot, items: [{ path: credential.remoteRoot + name }] })
+        })
+
+        expect(removed.ok).toBe(true)
+
+        if (!hadBinding) {
+          const revoked = await request('/api/file-sync/binding', {
+            method: 'DELETE',
+            headers: { Origin: origin, 'x-semantier-csrf': '1' }
+          })
+
+          expect(revoked.status).toBe(204)
+        }
+      }
+
       await fs.rm(root, { recursive: true, force: true })
     }
   },

@@ -31,7 +31,6 @@ async function setup(keepWatching = false) {
       enginePath: '/api/file-sync/engine',
       version: '0.61.1'
     }),
-    seal: () => 'encrypted',
     verifyBinary: async () => {},
     run: async (args, _env, _onEvent, signal) => {
       if (keepWatching && args.includes('--watch')) {
@@ -77,6 +76,51 @@ it('keeps a durable A folder owner across pause, restart and fresh B pairing', a
   await supervisor.enable('https://cloud.example', folder)
   await supervisor.pause()
 })
+
+it('restores the owner from the current signed account binding without persisting a FileX token', async () => {
+  const { folder, supervisor } = await setup()
+  let bindings = 0
+  const binding = supervisor.options.binding
+  supervisor.options.binding = async origin => {
+    bindings++
+
+    return binding(origin)
+  }
+
+  await supervisor.enable('https://cloud.example', folder)
+  await supervisor.pause()
+  const saved = JSON.parse(await fs.readFile(supervisor.registryPath, 'utf8'))
+
+  expect(saved.bindings[0]).not.toHaveProperty('sealedToken')
+  expect(JSON.stringify(saved)).not.toContain('scoped-secret')
+  expect(bindings).toBe(1)
+
+  const restarted = new FileSyncSupervisor(supervisor.options)
+  await restarted.resumeFor('https://cloud.example', { userId: 'a', workspaceId: 'wa' })
+
+  expect(bindings).toBe(2)
+  expect((await restarted.owners())[0]).not.toHaveProperty('sealedToken')
+  await restarted.pause()
+})
+
+it('accepts and drops an inert v1 sealedToken field from an older File Sync registry', async () => {
+  const { folder, supervisor } = await setup()
+  await supervisor.enable('https://cloud.example', folder)
+  await supervisor.pause()
+  const legacy = JSON.parse(await fs.readFile(supervisor.registryPath, 'utf8'))
+  legacy.bindings[0].sealedToken = 'old-encrypted-token'
+  await fs.writeFile(supervisor.registryPath, JSON.stringify(legacy))
+
+  const restarted = new FileSyncSupervisor(supervisor.options)
+  await restarted.resumeFor('https://cloud.example', { userId: 'a', workspaceId: 'wa' })
+
+  const saved = JSON.parse(await fs.readFile(supervisor.registryPath, 'utf8'))
+
+  expect(saved.bindings[0]).not.toHaveProperty('sealedToken')
+  expect(JSON.stringify(saved)).not.toContain('scoped-secret')
+  await restarted.pause()
+})
+
 it('refuses overlapping and symlink aliases for a foreign account', async () => {
   const { root, folder, supervisor, switchTo } = await setup()
   await supervisor.enable('https://cloud.example', folder)

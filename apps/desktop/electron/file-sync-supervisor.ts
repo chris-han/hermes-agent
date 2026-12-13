@@ -20,10 +20,10 @@ type Binding = Identity & {
   serverOrigin: string
   canonicalLocalFolder: string
   remoteRoot: string
-  sealedToken: string
   enabled: boolean
   paired: boolean
 }
+type LegacyBinding = Binding & { sealedToken?: string }
 type EngineEvent = { event?: string; code?: string; params?: { conflicts?: number; failed?: number; held?: number } }
 type Run = (
   args: string[],
@@ -37,7 +37,6 @@ type Options = {
   helper: string
   identity: (origin: string) => Promise<Identity>
   binding: (origin: string) => Promise<Credential>
-  seal: (value: string) => string
   verifyBinary?: () => Promise<void>
   run?: Run
   forbiddenRoots?: string[]
@@ -75,15 +74,19 @@ export class FileSyncSupervisor {
     try {
       const registry = JSON.parse(await fs.readFile(this.registryPath, 'utf8'))
 
-      if (registry.version !== 1 || !Array.isArray(registry.bindings) || registry.bindings.some((record: Binding) =>
-        !record || ['id', 'serverOrigin', 'userId', 'workspaceId', 'canonicalLocalFolder', 'remoteRoot', 'sealedToken'].some(
+      if (registry.version !== 1 || !Array.isArray(registry.bindings) || registry.bindings.some((record: LegacyBinding) =>
+        !record || ['id', 'serverOrigin', 'userId', 'workspaceId', 'canonicalLocalFolder', 'remoteRoot'].some(
           key => typeof record[key as keyof Binding] !== 'string' || !record[key as keyof Binding]
         ) || typeof record.enabled !== 'boolean' || typeof record.paired !== 'boolean' || !path.isAbsolute(record.canonicalLocalFolder)
       )) {
         throw new Error('Invalid File Sync ownership registry. Preserve it for recovery.')
       }
 
-      return registry.bindings
+      return registry.bindings.map(({ sealedToken: _sealedToken, ...record }: LegacyBinding) => {
+        void _sealedToken
+
+        return record
+      })
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         return []
@@ -310,7 +313,6 @@ export class FileSyncSupervisor {
         serverOrigin: origin,
         canonicalLocalFolder: canonical,
         remoteRoot: credential.remoteRoot,
-        sealedToken: this.options.seal(credential.token),
         enabled: true,
         paired: match?.paired || false
       }

@@ -8,8 +8,7 @@ const mock = vi.hoisted(() => ({ handlers: new Map<string, (...args: any[]) => a
 vi.mock('electron', () => ({
   app: { isPackaged: false, getAppPath: () => mock.root, getPath: () => mock.root },
   ipcMain: { handle: (name: string, handler: any) => mock.handlers.set(name, handler) },
-  dialog: { showOpenDialog: vi.fn() },
-  safeStorage: { isEncryptionAvailable: () => true, getSelectedStorageBackend: () => 'secret_service', encryptString: () => Buffer.from('sealed') }
+  dialog: { showOpenDialog: vi.fn() }
 }))
 vi.mock('./semantier-workspace-ipc', () => ({ workspace: () => ({ client: {
   identity: async () => ({ authenticated: true, user: { user_id: mock.user, workspace_id: 'w' + mock.user }, workspace: { id: 'w' + mock.user } }),

@@ -54,7 +54,6 @@ it('does not treat a post-spawn IPC/kill error as proof that the engine stopped'
       enginePath: '/api/file-sync/engine',
       version: '0.61.1'
     }),
-    seal: () => 'encrypted',
     verifyBinary: async () => {}
   })
 

@@ -1,6 +1,6 @@
 import path from 'node:path'
 
-import { app, dialog, ipcMain, safeStorage } from 'electron'
+import { app, dialog, ipcMain } from 'electron'
 
 import { FileSyncSupervisor } from './file-sync-supervisor'
 import { workspace } from './semantier-workspace-ipc'
@@ -30,15 +30,6 @@ export function createFileSyncIpc(sourceForSender: (senderId: number) => string 
     helper: path.join(assets, 'filex-child.mjs'),
     identity,
     binding: origin => workspace(origin).client.fileSyncBinding(),
-    seal: token => {
-      if (
-        !safeStorage.isEncryptionAvailable() ||
-        (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')
-      )
-        {throw new Error('OS credential protection is unavailable. Unlock your keychain and retry.')}
-
-      return safeStorage.encryptString(token).toString('base64')
-    },
     forbiddenRoots: [app.getPath('userData'), process.env.HERMES_HOME || path.join(app.getPath('home'), '.hermes')]
   })
 
