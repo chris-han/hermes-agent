@@ -41,7 +41,7 @@ export function discoverBundledPlugins(): void {
   }
 
   // Browser discovery obtains Tender from the signed Runtime publication.
-  const nativeBundledReady = window.hermesDesktop?.api
+  const nativeBundledReady = typeof window.hermesDesktop !== 'undefined'
     ? Promise.all(
         Object.entries(nativeTender).map(([path, load]) =>
           load().then(
