@@ -4,6 +4,16 @@ import type { DesktopWorkspaceApi } from '../electron/semantier-workspace-ipc'
 
 type DesktopApi = Window['hermesDesktop']
 
+export type WorkspaceCapabilityTab = 'skills' | 'toolsets' | 'plugins' | 'marketplace'
+
+export interface WorkspaceViews {
+  scheduledWorkView?: ComponentType
+  capabilitiesView?: ComponentType<{
+    tab: WorkspaceCapabilityTab
+    onTabChange: (tab: WorkspaceCapabilityTab) => void
+  }>
+}
+
 /** The signed Workspace reads used by the Desktop Cloud transport. */
 export interface RendererWorkspacePort {
   identity: DesktopWorkspaceApi['identity']
@@ -33,8 +43,7 @@ export type RendererHost = Pick<
     /** False when Workspace Main replaces the native multi-profile/runtime REST surface. */
     nativeRuntimeControl?: boolean
     workspace?: RendererWorkspacePort
-    scheduledWorkView?: ComponentType
-  }
+  } & WorkspaceViews
 
 let installedHost: RendererHost | null = null
 

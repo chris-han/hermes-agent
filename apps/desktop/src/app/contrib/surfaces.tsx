@@ -9,10 +9,11 @@
 
 import { useStore } from '@nanostores/react'
 import { type ComponentProps, lazy, memo, type ReactNode, Suspense, useMemo } from 'react'
-import { Navigate, Route, Routes, useParams } from 'react-router'
+import { Navigate, Route, Routes, useParams, useSearchParams } from 'react-router'
 
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
+import { getRendererHost } from '@/renderer-host'
 import { $activeConnectionId } from '@/store/connections'
 import { $gateway } from '@/store/gateway'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
@@ -40,6 +41,28 @@ const ArtifactsView = lazy(async () => ({ default: (await import('../artifacts')
 const MessagingView = lazy(async () => ({ default: (await import('../messaging')).MessagingView }))
 const CronView = lazy(async () => ({ default: (await import('../cron')).CronView }))
 const CapabilitiesView = lazy(async () => ({ default: (await import('../capabilities')).CapabilitiesView }))
+
+function CapabilitiesRoute() {
+  const [search, setSearch] = useSearchParams()
+  const View = getRendererHost()?.capabilitiesView
+  const tab = search.get('tab') ?? 'skills'
+
+  if (View && (tab === 'skills' || tab === 'toolsets' || tab === 'plugins' || tab === 'marketplace')) {
+    return (
+      <View
+        onTabChange={next => setSearch(previous => {
+          const updated = new URLSearchParams(previous)
+          updated.set('tab', next)
+
+          return updated
+        })}
+        tab={tab}
+      />
+    )
+  }
+
+  return <CapabilitiesView setStatusbarItemGroup={setStatusbarItemGroup} />
+}
 
 export function LegacySessionRedirect() {
   const { sessionId } = useParams()
@@ -195,7 +218,7 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
     <Routes>
       <Route element={chatView} index />
       <Route element={chatView} path=":sessionId" />
-      <Route element={page(<CapabilitiesView setStatusbarItemGroup={setStatusbarItemGroup} />)} path="capabilities" />
+      <Route element={page(<CapabilitiesRoute />)} path="capabilities" />
       <Route element={page(<MessagingView setStatusbarItemGroup={setStatusbarItemGroup} />)} path="messaging" />
       <Route element={page(<ArtifactsView setStatusbarItemGroup={setStatusbarItemGroup} />)} path="artifacts" />
       <Route element={null} path="agents" />
