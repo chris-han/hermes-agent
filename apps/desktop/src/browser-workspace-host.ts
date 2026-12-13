@@ -238,7 +238,7 @@ export function createBrowserWorkspaceHost(): RendererHost {
       transport: 'semantier-workspace-http',
       workspaceScope: scope,
       baseUrl: window.location.origin,
-      connectionId: `workspace:${scope.workspaceId}`,
+      connectionId: `workspace:${JSON.stringify([scope.userId, scope.workspaceId, scope.organizationId])}`,
       mode: 'remote',
       remoteKind: 'cloud',
       profile: 'default',

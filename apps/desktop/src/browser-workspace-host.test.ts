@@ -227,3 +227,20 @@ it('uses the signed Workspace owner for Wingman WeChat tasks when the compositio
   vi.stubEnv('VITE_WINMAN', '0')
   expect(createBrowserWorkspaceHost().workspace?.createWeixinWork).toBeUndefined()
 })
+
+it('keeps the renderer connection owner distinct for signed users in the same workspace', async () => {
+  let signedIdentity = identity
+
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(signedIdentity)))
+
+  const host = createBrowserWorkspaceHost()
+  const first = await host.getConnection()
+
+  expect((await host.getConnection()).connectionId).toBe(first.connectionId)
+  signedIdentity = { ...identity, user: { ...identity.user, user_id: 'user-b' } }
+
+  const second = await host.getConnection()
+
+  expect(second.workspaceScope?.workspaceId).toBe(first.workspaceScope?.workspaceId)
+  expect(second.connectionId).not.toBe(first.connectionId)
+})
