@@ -389,15 +389,18 @@ def scope_pooled_table(conn, name):
     """).format(table=table, policy=policy))
 
 
-def install_pooled_native_schema(conn, *, schema_sql=None):
-    """Install the native shared schema once in the migration owner's transaction."""
+def install_pooled_native_schema(conn, *, schema_sql=None, auxiliary_sql=None):
+    """Install or upgrade the pooled schema from its frozen owner assets."""
     import re
 
     from psycopg import sql
     from hermes_state_postgresql import postgres_scope_schema_sql
 
     conn.execute("SELECT pg_advisory_xact_lock(hashtext('hermes_pooled:native-migration'))")
-    if conn.execute("SELECT to_regnamespace('hermes_pooled')").fetchone()[0] is not None:
+    existing_schema = conn.execute(
+        "SELECT to_regnamespace('hermes_pooled')"
+    ).fetchone()[0] is not None
+    if existing_schema:
         version = conn.execute("SELECT version FROM hermes_pooled.schema_version").fetchall()
         if version == [(2,)]:
             conn.execute("ALTER TABLE hermes_pooled.scope_binding ADD COLUMN IF NOT EXISTS corework_role OID UNIQUE")
@@ -416,17 +419,54 @@ def install_pooled_native_schema(conn, *, schema_sql=None):
             """)
             conn.execute("UPDATE hermes_pooled.schema_version SET version = 3")
             version = [(3,)]
+        if version == [(4,)]:
+            return
         if version != [(3,)]:
             raise ValueError("Unsupported pooled native schema version")
-        return
+        if auxiliary_sql is None:
+            return
 
-    conn.execute(POOLED_SCOPE_SQL)
-    conn.execute("SET LOCAL search_path TO hermes_pooled, pg_catalog")
-    conn.execute(postgres_scope_schema_sql(pooled=True) if schema_sql is None else schema_sql)
-    tables = {row[0] for row in conn.execute("""
-        SELECT relname FROM pg_class
-        WHERE relnamespace = 'hermes_pooled'::regnamespace AND relkind = 'r'
-    """)} - POOLED_GLOBAL_TABLES
+        conn.execute("SET LOCAL search_path TO hermes_pooled, pg_catalog")
+        tables = set(re.findall(
+            r"CREATE TABLE IF NOT EXISTS\s+(\w+)", auxiliary_sql, re.IGNORECASE
+        )) - POOLED_GLOBAL_TABLES
+        prior_tables = {row[0] for row in conn.execute("""
+            SELECT relname FROM pg_class
+            WHERE relnamespace = 'hermes_pooled'::regnamespace AND relkind = 'r'
+        """)}
+        existing_auxiliary = tables & prior_tables
+        if existing_auxiliary:
+            rows = conn.execute("""
+                SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity,
+                       bool_or(a.attname = 'source_store_id' AND a.attnotnull)
+                FROM pg_class c
+                LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+                WHERE c.relnamespace = 'hermes_pooled'::regnamespace
+                  AND c.relname = ANY(%s) AND c.relkind = 'r'
+                GROUP BY c.relname, c.relrowsecurity, c.relforcerowsecurity
+            """, (sorted(existing_auxiliary),)).fetchall()
+            ready = {row[0] for row in rows if row[1] and row[2] and row[3]}
+            if ready != existing_auxiliary:
+                raise ValueError("Existing pooled auxiliary relations lack canonical scope policies")
+        conn.execute(auxiliary_sql)
+        tables -= prior_tables
+        all_scope_tables = {row[0] for row in conn.execute("""
+            SELECT relname FROM pg_class
+            WHERE relnamespace = 'hermes_pooled'::regnamespace AND relkind = 'r'
+        """)} - POOLED_GLOBAL_TABLES
+        if not tables:
+            conn.execute("UPDATE hermes_pooled.schema_version SET version = 4")
+            return
+
+    else:
+        conn.execute(POOLED_SCOPE_SQL)
+        conn.execute("SET LOCAL search_path TO hermes_pooled, pg_catalog")
+        conn.execute(postgres_scope_schema_sql(pooled=True) if schema_sql is None else schema_sql)
+        tables = {row[0] for row in conn.execute("""
+            SELECT relname FROM pg_class
+            WHERE relnamespace = 'hermes_pooled'::regnamespace AND relkind = 'r'
+        """)} - POOLED_GLOBAL_TABLES
+        all_scope_tables = tables
 
     constraints = conn.execute("""
         SELECT t.relname, c.conname, c.contype, pg_get_constraintdef(c.oid), target.relname
@@ -453,7 +493,7 @@ def install_pooled_native_schema(conn, *, schema_sql=None):
         scope_pooled_table(conn, table)
     for table, name, kind, definition, referenced in reversed(constraints):
         if kind == "f":
-            if referenced not in tables:
+            if referenced not in all_scope_tables:
                 raise ValueError(f"Unexpected native foreign key to {referenced}")
             definition, matches = re.subn(
                 r"(FOREIGN KEY \(| REFERENCES [a-z_][a-z_0-9]*\()",
@@ -472,11 +512,21 @@ def install_pooled_native_schema(conn, *, schema_sql=None):
             raise ValueError(f"Unsupported pooled native index {name}")
         conn.execute(sql.SQL("DROP INDEX {}").format(sql.Identifier(name)))
         conn.execute(definition.replace(" USING btree (", " USING btree (source_store_id, ", 1))
-    conn.execute("INSERT INTO hermes_pooled.schema_version VALUES (3)")
+    if existing_schema:
+        conn.execute("UPDATE hermes_pooled.schema_version SET version = 4")
+    else:
+        conn.execute(
+            "INSERT INTO hermes_pooled.schema_version VALUES (%s)",
+            (4 if auxiliary_sql is not None else 3,),
+        )
 
 
-def bind_pooled_native_scope(conn, scope, *, writer_role, outbox_role=None):
+def bind_pooled_native_scope(
+    conn, scope, *, writer_role, outbox_role=None, additional_tables=()
+):
     """Bind precreated effective logins to an authenticated provisioning scope."""
+    import re
+
     from psycopg import sql
     from hermes_state_postgresql import postgres_owned_tables
 
@@ -526,16 +576,31 @@ def bind_pooled_native_scope(conn, scope, *, writer_role, outbox_role=None):
         conn.execute(sql.SQL("GRANT USAGE ON SCHEMA hermes_pooled TO {}").format(role))
         conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION hermes_pooled.session_scope() TO {}").format(role))
         conn.execute(sql.SQL("GRANT SELECT ON hermes_pooled.scope_binding TO {}").format(role))
+    additional_tables = set(additional_tables) - POOLED_GLOBAL_TABLES
+    if any(not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", name)
+           for name in additional_tables):
+        raise ValueError("Canonical pooled workspace table names required")
+    if additional_tables:
+        require_pooled_scope_policies(conn, additional_tables)
     writer = sql.Identifier(writer_role)
     tables = sql.SQL(", ").join(
-        sql.Identifier("hermes_pooled", name) for name in postgres_owned_tables() if name not in POOLED_GLOBAL_TABLES
+        sql.Identifier("hermes_pooled", name)
+        for name in set(postgres_owned_tables()) | additional_tables
+        if name not in POOLED_GLOBAL_TABLES
     )
+    conn.execute(sql.SQL(
+        "REVOKE ALL PRIVILEGES ON hermes_pooled.semantier_effect_outbox FROM {}"
+    ).format(writer))
     conn.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON {} TO {}").format(tables, writer))
     conn.execute(sql.SQL("GRANT USAGE ON ALL SEQUENCES IN SCHEMA hermes_pooled TO {}").format(writer))
+    if outbox_role is not None:
+        conn.execute(sql.SQL(
+            "GRANT SELECT, INSERT, UPDATE ON hermes_pooled.semantier_effect_outbox TO {}"
+        ).format(sql.Identifier(outbox_role)))
 
 
-def require_pooled_corework_policies(conn, tables):
-    """Verify the native tenant policy before granting or using CoreWork access."""
+def require_pooled_scope_policies(conn, tables):
+    """Verify the source_store_id policy on exact pooled relations."""
     predicate = (
         "((CURRENT_USER=SESSION_USER)AND"
         "(source_store_id=(SELECTsession_scope()ASsession_scope)))"
@@ -564,7 +629,7 @@ def require_pooled_corework_policies(conn, tables):
           AND c.relname = ANY(%s) AND c.relkind IN ('r','p')
     """, (len(tables), predicate, predicate, list(tables))).fetchone()
     if not (valid["valid"] if isinstance(valid, dict) else valid[0]):
-        raise PermissionError("Pooled CoreWork tables must enforce the native source_store_id policy")
+        raise PermissionError("Pooled tables must enforce the native source_store_id policy")
 
 
 def bind_pooled_corework(conn, scope, *, role_name, tables, restore=False):
@@ -632,7 +697,7 @@ def bind_pooled_corework(conn, scope, *, role_name, tables, restore=False):
     """, scope.identity).fetchall()
     if len(bindings) != 1 or values(bindings[0])[3] is not None:
         raise PermissionError("Current pooled Workspace binding required")
-    require_pooled_corework_policies(conn, tables)
+    require_pooled_scope_policies(conn, tables)
     bound = conn.execute("""
         UPDATE hermes_pooled.scope_binding AS b SET corework_role=%s
         WHERE b.tenant_id=%s AND b.workspace_id=%s AND b.source_store_id=%s AND b.revoked_at IS NULL
