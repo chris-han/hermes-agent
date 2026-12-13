@@ -34,6 +34,7 @@ const LOCALES = {
     ruleOutcome: outcome => `Recorded rule outcome: ${outcome}`,
     packIdentity: (pack, release) => `Package ${pack} · release ${release}`,
     executionParity: (parity, count) => `Native execution and saved report agree (${parity}). Unknown rules: ${count}.`,
+    hostedExecution: count => `Hosted execution saved the advisory report. Unknown rules: ${count}.`,
     "conditionsSatisfied": "Recorded rule conditions are satisfied",
     "qualificationMissing": "Mandatory qualification evidence is not established",
     "inputMissing": "A material input remains unresolved",
@@ -106,6 +107,7 @@ const LOCALES = {
     "sourceVersion": "Source version: ",
     "docxImported": "Original DOCX imported through governed upload and preparation.",
     "packDownloaded": "Exact published Knowledge Pack downloaded and its immutable package hash verified.",
+    "hostedPackDownloaded": "The selected Knowledge Pack was retrieved from Workspace publication.",
     "reportReopened": "Exact immutable saved report reopened; its original pins and derivative remain unchanged.",
     "passageCount": n => `${n} retained source passages`,
     "tenderLawReview": "Tender Law Review",
@@ -292,6 +294,7 @@ const LOCALES = {
     ruleOutcome: outcome => `记录的规则结果：${outcome}`,
     packIdentity: (pack, release) => `知识包 ${pack} · 发布版本 ${release}`,
     executionParity: (parity, count) => `本机执行与已保存报告一致（${parity}）。结果未知的规则：${count} 项。`,
+    hostedExecution: count => `已通过托管执行保存审阅报告。结果未知的规则：${count} 项。`,
     "conditionsSatisfied": "记录中的规则条件已满足",
     "qualificationMissing": "尚未确立必备资格的证据",
     "inputMissing": "一项关键输入仍未确定",
@@ -364,6 +367,7 @@ const LOCALES = {
     "sourceVersion": "来源版本：",
     "docxImported": "原始 DOCX 已通过受治理的上传和准备流程导入。",
     "packDownloaded": "已下载指定的已发布知识包并验证其不可变哈希。",
+    "hostedPackDownloaded": "已从工作空间发布版本获取所选知识包。",
     "reportReopened": "已重新打开指定的不可变报告。原有版本引用和衍生文档保持不变。",
     "passageCount": n => `${n} 处保留的来源段落`,
     "tenderLawReview": "招标法律审阅",
@@ -1266,10 +1270,15 @@ function TenderPage({ request, view: initialView = 'review' }) {
       ...(isRevision ? { document_revision: revisionBasis.link } : {}),
     } })
     if (live()) {
-      setNativeExecution(value.native_execution)
+      setNativeExecution(value.native_execution ?? null)
       setReport(value.report)
-      setStatus(['executionParity', value.native_execution.parity,
-        value.native_execution.rule_outcomes.filter(row => row.outcome === 'UNKNOWN').length])
+      if (value.execution_locus === 'hosted') {
+        const unknown = value.report.admitted_advisory.rule_evaluations.filter(row => row.outcome === 'UNKNOWN').length
+        setStatus(['hostedExecution', unknown])
+      } else {
+        setStatus(['executionParity', value.native_execution.parity,
+          value.native_execution.rule_outcomes.filter(row => row.outcome === 'UNKNOWN').length])
+      }
     }
   }
   async function saveManualRevisionReport(live) {
@@ -1499,7 +1508,11 @@ function TenderPage({ request, view: initialView = 'review' }) {
         action(t('downloadPack'), () => perform(async live => {
           if (!selectedRelease) throw Error(t('selectAdmittedPack'))
           const value = await api('/download-published-pack', { method: 'POST', body: { release_pin: selectedRelease.pin } })
-          if (live()) { setPublishedPack(value.package); setNativeExecution(null); setStatus(['packDownloaded']) }
+          if (live()) {
+            setPublishedPack(value.package)
+            setNativeExecution(null)
+            setStatus([value.execution_locus === 'hosted' ? 'hostedPackDownloaded' : 'packDownloaded'])
+          }
         }), !selectedRelease),
         verifiedPackage && h('div', { style: mono }, t('packIdentity', verifiedPackage.package_hash, verifiedPackage.release_pin.artifact_hash)),
         action(t(isRevision ? 'recheckRevision' : 'runPublishedPackAndSaveAdvisory'),

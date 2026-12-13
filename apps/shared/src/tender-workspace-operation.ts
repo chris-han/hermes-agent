@@ -247,7 +247,7 @@ export async function tenderWorkspaceOperation(
 
     await authorize()
 
-    return { release_pin, package: packageData }
+    return { release_pin, package: packageData, ...(!native ? { execution_locus: 'hosted' } : {}) }
   }
 
   if (action === '/execute-published-pack') {
