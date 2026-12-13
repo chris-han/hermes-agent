@@ -561,6 +561,10 @@ export async function loadRuntimePlugin(
 
     return plugin.id
   } catch (error) {
+    if (options.isCurrentGeneration && !options.isCurrentGeneration()) {
+      return null
+    }
+
     console.error(`[plugins] runtime load failed (${origin})`, error)
     notifyError(error, `Plugin "${origin}" failed to load`)
     publishPlugin({

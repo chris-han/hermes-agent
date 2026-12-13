@@ -1057,6 +1057,37 @@ describe('loader hardening: hangs, leaks, duplicate ids, stale incarnations', ()
     }
   })
 
+  it('does not overwrite the current plugin record when an older import fails', async () => {
+    const restore = withBlobReroute()
+    let current = true
+    const id = 'generation-import-failure'
+    let releaseImport = () => {}
+    vi.stubGlobal(
+      '__previousPluginImport',
+      new Promise<void>(resolve => {
+        releaseImport = resolve
+      })
+    )
+
+    try {
+      const stale = loadRuntimePlugin(
+        `await globalThis.__previousPluginImport
+         throw new Error('Previous session denied the module')`,
+        id,
+        { isCurrentGeneration: () => current }
+      )
+      current = false
+      await expect(loadRuntimePlugin(`export default { id: '${id}', register() {} }`, id)).resolves.toBe(id)
+      releaseImport()
+      await expect(stale).resolves.toBeNull()
+      expect($pluginRecords.get()[id]).toMatchObject({ status: 'loaded' })
+    } finally {
+      releaseImport()
+      unloadRuntimePlugin(id)
+      restore()
+    }
+  })
+
   it('ctx.setInterval / ctx.addEventListener registrations die with the plugin on unload', async () => {
     const restore = withBlobReroute()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
