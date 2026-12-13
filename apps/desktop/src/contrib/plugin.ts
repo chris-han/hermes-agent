@@ -14,6 +14,7 @@
 
 import type { ReadableAtom } from 'nanostores'
 
+import { routePathname, ROUTES_AREA, SIDEBAR_NAV_AREA } from '@/app/routes'
 import { pluginRest, type PluginRestOptions, pluginSocket } from '@/hermes'
 import { createPluginI18n, type PluginI18n } from '@/i18n'
 import {
@@ -350,10 +351,17 @@ function createPluginLifetime(track: (dispose: () => void) => () => void) {
 export function createPluginContext(
   pluginId: string,
   onDispose?: (dispose: () => void) => void,
-  transport?: { scope: WorkspaceScope; authorize: () => Promise<boolean> }
+  transport?: { scope: WorkspaceScope; authorize: () => Promise<boolean>; workspaceRoutePaths?: ReadonlySet<string> }
 ): PluginContext {
   const source = `plugin:${pluginId}`
   const scope = (c: PluginContribution): Contribution => ({ ...c, id: `${pluginId}:${c.id}`, source })
+
+  const canRegister = (c: PluginContribution) => {
+    if (!transport?.workspaceRoutePaths || (c.area !== ROUTES_AREA && c.area !== SIDEBAR_NAV_AREA)) {return true}
+    const { path } = (c.data ?? {}) as { path?: unknown }
+
+    return typeof path !== 'string' || !transport.workspaceRoutePaths.has(routePathname(path))
+  }
 
   const track = (dispose: () => void) => {
     onDispose?.(dispose)
@@ -363,8 +371,8 @@ export function createPluginContext(
 
   return {
     source,
-    register: c => track(registry.register(scope(c))),
-    registerMany: cs => track(registry.registerMany(cs.map(scope))),
+    register: c => canRegister(c) ? track(registry.register(scope(c))) : () => {},
+    registerMany: cs => track(registry.registerMany(cs.filter(canRegister).map(scope))),
     registerSettingsPage: page => track(registry.register(scope(settingsPageContribution(page)))),
     onDispose: fn => void track(fn),
     onEvent: (type, listener) => track(onGatewayEvent(type, listener)),

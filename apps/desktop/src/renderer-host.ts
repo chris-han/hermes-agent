@@ -42,6 +42,7 @@ export type RendererHost = Pick<
   Partial<Omit<DesktopApi, 'workspace'>> & {
     /** False when Workspace Main replaces the native multi-profile/runtime REST surface. */
     nativeRuntimeControl?: boolean
+    workspaceRoutePaths?: ReadonlySet<string>
     workspace?: RendererWorkspacePort
   } & WorkspaceViews
 

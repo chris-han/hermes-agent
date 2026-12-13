@@ -348,7 +348,7 @@ export function watchPreviewTiles(): void {
   let browserCheckQueued = false
 
   const ensureBrowser = () => {
-    if (browserCheckQueued) {
+    if (!supportsNativeRuntimeControl() || browserCheckQueued) {
       return
     }
 
@@ -398,11 +398,9 @@ export function watchPreviewTiles(): void {
     })
   }
 
-  if (supportsNativeRuntimeControl()) {
-    $dockedVisiblePreviewTabs.listen(ensureBrowser)
-    $layoutTree.listen(ensureBrowser)
-    ensureBrowser()
-  }
+  $dockedVisiblePreviewTabs.listen(ensureBrowser)
+  $layoutTree.listen(ensureBrowser)
+  ensureBrowser()
 
   $layoutTree.listen(follow)
   $activeTreeGroup.listen(follow)

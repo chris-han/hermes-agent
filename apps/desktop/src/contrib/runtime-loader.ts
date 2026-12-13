@@ -70,6 +70,7 @@ interface LoadOptions {
   /** Confirm signed browser authority after the asynchronous import. */
   authorizeRegistration?: () => Promise<boolean>
   workspaceScope?: WorkspaceScope
+  workspaceRoutePaths?: ReadonlySet<string>
   /** Opaque per-authenticated-host-generation nonce; prevents a prior denied
    *  module result in the browser's document cache from crossing a scope. */
   moduleGeneration?: string
@@ -547,7 +548,11 @@ export async function loadRuntimePlugin(
         return allowed === true && loaded.get(plugin.id) === disposers
       }
 
-      const transport = options.workspaceScope && { scope: options.workspaceScope, authorize }
+      const transport = options.workspaceScope && {
+        scope: options.workspaceScope,
+        authorize,
+        workspaceRoutePaths: options.workspaceRoutePaths
+      }
 
       try {
         result = trackGatewayEventDisposers(

@@ -6,14 +6,15 @@ import { routeSessionId, SIDEBAR_NAV_AREA } from '@/app/routes'
 import { useBrowserPublishedPlugins } from './browser-plugins'
 import { registry } from './registry'
 
-const { identity, load, unload } = vi.hoisted(() => ({
+const { identity, load, unload, workspaceRoutePaths } = vi.hoisted(() => ({
   identity: vi.fn(),
   load: vi.fn(),
-  unload: vi.fn()
+  unload: vi.fn(),
+  workspaceRoutePaths: new Set<string>()
 }))
 
 vi.mock('@/renderer-host', () => {
-  const host = { workspace: { identity } }
+  const host = { workspace: { identity }, workspaceRoutePaths }
 
   return { getRendererHost: () => host }
 })
@@ -39,6 +40,7 @@ const signed = {
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.resetAllMocks()
+  workspaceRoutePaths.clear()
 })
 
 it('discovers metadata before navigation and retires a disabled publication', async () => {
@@ -154,4 +156,31 @@ it('reuses the active publication and fences it when the signed inventory change
   expect(next.moduleUrl).toBe(`/api/semantier-proxy/system/plugins/${tender.id}/ui-module/${replacement}`)
   await expect(old.authorizeRegistration()).resolves.toBe(false)
   await expect(next.authorizeRegistration()).resolves.toBe(true)
+})
+
+
+it('leaves host-owned destinations available without loading a colliding plugin', async () => {
+  vi.stubGlobal('hermesDesktop', undefined)
+  identity.mockResolvedValue(signed)
+  workspaceRoutePaths.add('/knowledge-assets')
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    plugins: [{ ...tender, rendererModule: {
+      ...tender.rendererModule, routes: ['/knowledge-assets', '/tender-law-review']
+    } }]
+  })))
+  load.mockResolvedValue(tender.id)
+
+  const { result, rerender } = renderHook(({ pathname }) => useBrowserPublishedPlugins(pathname), {
+    initialProps: { pathname: '/knowledge-assets' }
+  })
+
+  expect(result.current).toBe(false)
+  await vi.waitFor(() => expect(registry.getArea(SIDEBAR_NAV_AREA)
+    .find(item => item.id === `browser-inventory:${tender.id}`)?.data).toMatchObject({ path: '/tender-law-review' }))
+  expect(load).not.toHaveBeenCalled()
+
+  rerender({ pathname: '/tender-law-review' })
+  await vi.waitFor(() => expect(load).toHaveBeenCalledWith('', tender.id, expect.objectContaining({
+    workspaceRoutePaths: new Set(['/knowledge-assets'])
+  })))
 })

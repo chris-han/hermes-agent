@@ -41,7 +41,10 @@ function publishedPlugins(value: unknown): PublishedPlugin[] {
   })
 }
 
-function createBrowserPluginDiscovery(identity: NonNullable<ReturnType<typeof getRendererHost>>['workspace']) {
+function createBrowserPluginDiscovery(
+  identity: NonNullable<ReturnType<typeof getRendererHost>>['workspace'],
+  workspaceRoutePaths?: ReadonlySet<string>
+) {
   let scope: string | null = null
   let generation = ''
   let sequence = 0
@@ -109,7 +112,11 @@ function createBrowserPluginDiscovery(identity: NonNullable<ReturnType<typeof ge
 
       if (!response.ok) {throw new Error('Workspace plugin inventory unavailable')}
 
-      const inventory = publishedPlugins(await response.json())
+      const inventory = publishedPlugins(await response.json()).map(plugin => ({
+        ...plugin,
+        routes: plugin.routes.filter(route => !workspaceRoutePaths?.has(route))
+      }))
+
       const currentScope = JSON.stringify(await readScope())
 
       if (request !== sequence) {return false}
@@ -176,6 +183,7 @@ function createBrowserPluginDiscovery(identity: NonNullable<ReturnType<typeof ge
         moduleSha256: plugin.digest,
         moduleGeneration: generation,
         workspaceScope,
+        workspaceRoutePaths,
         isCurrentGeneration,
         authorizeRegistration: async () => {
           if (!isCurrentGeneration()) {return false}
@@ -219,8 +227,15 @@ function createBrowserPluginDiscovery(identity: NonNullable<ReturnType<typeof ge
 /** Native discovery uses the Electron preload. A Workspace renderer only
  * evaluates a published module on a declared navigation target. */
 export function useBrowserPublishedPlugins(pathname: string): boolean {
-  const workspace = typeof window.hermesDesktop === 'undefined' ? getRendererHost()?.workspace : undefined
-  const discovery = useMemo(() => workspace && createBrowserPluginDiscovery(workspace), [workspace])
+  const host = typeof window.hermesDesktop === 'undefined' ? getRendererHost() : undefined
+  const workspace = host?.workspace
+  const workspaceRoutePaths = host?.workspaceRoutePaths
+
+  const discovery = useMemo(
+    () => workspace && createBrowserPluginDiscovery(workspace, workspaceRoutePaths),
+    [workspace, workspaceRoutePaths]
+  )
+
   const [ready, setReady] = useState<typeof discovery>(undefined)
 
   const refreshCurrentRoute = useEffectEvent(async () => {
@@ -261,5 +276,5 @@ export function useBrowserPublishedPlugins(pathname: string): boolean {
     return () => { current = false }
   }, [discovery, pathname])
 
-  return Boolean(discovery && ready !== discovery)
+  return Boolean(discovery && ready !== discovery && !workspaceRoutePaths?.has(pathname))
 }

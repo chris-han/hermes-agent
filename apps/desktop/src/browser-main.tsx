@@ -14,6 +14,7 @@ import { DesktopRendererProviders } from './renderer-root'
 
 export interface BrowserWorkspaceRouteProps {
   search: string
+  navigate: (to: string, replace?: boolean) => void
   onSearchChange: (search: string, replace: boolean) => void
 }
 
@@ -29,7 +30,11 @@ export function mountBrowserRenderer(
   target: HTMLElement,
   { routes = [], ...views }: WorkspaceViews & { routes?: readonly BrowserWorkspaceRoute[] } = {}
 ): () => void {
-  const uninstallHost = installRendererHost({ ...createBrowserWorkspaceHost(), ...views })
+  const uninstallHost = installRendererHost({
+    ...createBrowserWorkspaceHost(),
+    ...views,
+    workspaceRoutePaths: new Set(routes.map(route => route.path))
+  })
 
   const removeRoutes = registry.registerMany(routes.flatMap(({ path, label, codicon, View }) => [
     {
@@ -69,5 +74,11 @@ function WorkspaceRoute({ View }: { View: ComponentType<BrowserWorkspaceRoutePro
   const { pathname, search } = useLocation()
   const navigate = useNavigate()
 
-  return <View onSearchChange={(next, replace) => navigate({ pathname, search: next }, { replace })} search={search} />
+  return (
+    <View
+      navigate={(to, replace) => navigate(to, { replace })}
+      onSearchChange={(next, replace) => navigate({ pathname, search: next }, { replace })}
+      search={search}
+    />
+  )
 }

@@ -64,6 +64,7 @@ import { normalize } from '@/lib/text'
 import { rollbackSentence } from '@/lib/update-copy'
 import { cn } from '@/lib/utils'
 import { resolveVersionStatus } from '@/lib/version-status'
+import { supportsNativeRuntimeControl } from '@/renderer-host'
 import { $repoWorktrees } from '@/store/coding-status'
 import {
   $commandPaletteOpen,
@@ -1001,14 +1002,14 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             label: cc.reloadWindow,
             run: () => window.location.reload()
           },
-          {
-            action: 'view.showBrowser',
+          ...(supportsNativeRuntimeControl() ? [{
+            action: 'view.showBrowser' as const,
             icon: codiconIcon('globe'),
             id: 'cc-open-browser',
             keywords: ['browser', 'web', 'url', 'address', 'open', 'toggle', 'close', 'navigate', 'internet', 'site'],
             label: cc.toggleBrowser,
             run: () => toggleBrowserTab()
-          }
+          }] : [])
         ]
       },
       {
