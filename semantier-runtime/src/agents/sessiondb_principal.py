@@ -260,11 +260,11 @@ def verify_pooled_session_principal(conn, scope, *, expected_role, outbox=False,
     if binding is None or _values(binding) != scope.identity:
         raise PermissionError("pooled session binding mismatch")
     if scheduler:
-        from hermes_state_postgresql_schema import require_pooled_corework_policies
+        from hermes_state_postgresql_schema import require_pooled_scope_policies
 
         if not scope.pooled or not isinstance(tables, dict) or not tables:
             raise PermissionError("pooled CoreWork table scope required")
-        require_pooled_corework_policies(conn, tables)
+        require_pooled_scope_policies(conn, tables)
         observed = conn.execute("""
             SELECT c.relname,
                    has_table_privilege(current_user,c.oid,'SELECT') AS can_select,
