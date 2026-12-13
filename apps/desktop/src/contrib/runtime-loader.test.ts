@@ -1018,6 +1018,45 @@ describe('loader hardening: hangs, leaks, duplicate ids, stale incarnations', ()
     }
   })
 
+  it('does not register or reactivate a module after its host generation is invalidated', async () => {
+    const restore = withBlobReroute()
+    counters.__lateGenerationRegister = 0
+    let current = true
+
+    try {
+      const pending = loadRuntimePlugin(
+        `await new Promise(resolve => setTimeout(resolve, 20))
+         export default { id: 'late-generation', register() { globalThis.__lateGenerationRegister++ } }`,
+        'late-generation',
+        { isCurrentGeneration: () => current }
+      )
+
+      current = false
+      await expect(pending).resolves.toBeNull()
+      expect($pluginRecords.get()['late-generation']).toBeUndefined()
+      expect(counters.__lateGenerationRegister).toBe(0)
+
+      current = true
+
+      const id = await loadRuntimePlugin(
+        `export default { id: 'late-generation-toggle', defaultEnabled: false, register() { globalThis.__lateGenerationRegister++ } }`,
+        'late-generation-toggle',
+        { isCurrentGeneration: () => current }
+      )
+
+      expect(id).toBe('late-generation-toggle')
+      current = false
+      await setPluginEnabled('late-generation-toggle', true)
+      expect(counters.__lateGenerationRegister).toBe(0)
+      expect($pluginRecords.get()['late-generation-toggle']).toMatchObject({ status: 'disabled' })
+    } finally {
+      unloadRuntimePlugin('late-generation')
+      unloadRuntimePlugin('late-generation-toggle')
+      delete counters.__lateGenerationRegister
+      restore()
+    }
+  })
+
   it('ctx.setInterval / ctx.addEventListener registrations die with the plugin on unload', async () => {
     const restore = withBlobReroute()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })

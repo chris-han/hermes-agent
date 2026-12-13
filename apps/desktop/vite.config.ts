@@ -1,6 +1,6 @@
 import babel from '@rolldown/plugin-babel'
 import react, { reactCompilerPreset } from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 
 /** React Compiler preset scoped to modules that can actually contain
  *  components/hooks (JSX syntax or a react-ish import). The preset's default
@@ -72,6 +72,65 @@ const fsAllow = [
 const requireFromApp = createRequire(path.join(__dirname, 'vite.config.ts'))
 const reactDir = path.dirname(requireFromApp.resolve('react/package.json'))
 const reactDomDir = path.dirname(requireFromApp.resolve('react-dom/package.json'))
+
+const runtimePluginEntries = {
+  '@hermes/plugin-sdk': 'src/sdk/plugin-sdk-entry.ts',
+  react: 'src/sdk/react-entry.ts',
+  'react/jsx-runtime': 'src/sdk/react-jsx-runtime-entry.ts',
+  'react/jsx-dev-runtime': 'src/sdk/react-jsx-dev-runtime-entry.ts'
+} as const
+
+function runtimePluginImportMap(): Plugin {
+  const marker = '<!-- runtime-plugin-import-map -->'
+
+  const developmentMap = {
+    imports: Object.fromEntries(
+      Object.entries(runtimePluginEntries).map(([name, entry]) => [name, `/${entry}`])
+    )
+  }
+
+  return {
+    name: 'runtime-plugin-import-map',
+    transformIndexHtml: {
+      order: 'post',
+      handler(html, context) {
+        if (context.server) {
+          return html.replace(marker, `<script type="importmap">${JSON.stringify(developmentMap)}</script>`)
+        }
+
+        const bundle = context.bundle
+
+        if (!bundle) {
+          return html
+        }
+
+        const entries = new Map<string, string>()
+
+        for (const output of Object.values(bundle)) {
+          if (output.type !== 'chunk' || !output.isEntry || !output.facadeModuleId) {
+            continue
+          }
+
+          entries.set(path.resolve(output.facadeModuleId), output.fileName)
+        }
+
+        const imports: Record<string, string> = {}
+
+        for (const [name, source] of Object.entries(runtimePluginEntries)) {
+          const fileName = entries.get(path.resolve(__dirname, source))
+
+          if (!fileName) {
+            this.error(`Missing emitted runtime plugin entry: ${source}`)
+          }
+
+          imports[name] = `./${fileName}`
+        }
+
+        return html.replace(marker, `<script type="importmap">${JSON.stringify({ imports })}</script>`)
+      }
+    }
+  }
+}
 
 // The dev-only render/state churn counters (src/debug) must be imported
 // STATICALLY above react-dom — react-dom captures the devtools hook at module
@@ -173,6 +232,7 @@ async function workspacePdfAssets() {
 export default defineConfig(async ({ command }) => ({
   base: './',
   plugins: [
+    runtimePluginImportMap(),
     react(),
     cachedCompilerPass(command),
     tailwindcss(),
@@ -210,6 +270,14 @@ export default defineConfig(async ({ command }) => ({
     // imports stay lazy, and the file count stays in the tens.
     chunkSizeWarningLimit: 25000,
     rolldownOptions: {
+      input: {
+        app: path.resolve(__dirname, 'index.html'),
+        'plugin-sdk': path.resolve(__dirname, runtimePluginEntries['@hermes/plugin-sdk']),
+        'react-runtime': path.resolve(__dirname, runtimePluginEntries.react),
+        'react-jsx-runtime': path.resolve(__dirname, runtimePluginEntries['react/jsx-runtime']),
+        'react-jsx-dev-runtime': path.resolve(__dirname, runtimePluginEntries['react/jsx-dev-runtime'])
+      },
+      preserveEntrySignatures: 'strict',
       output: {
         advancedChunks: {
           groups: [
