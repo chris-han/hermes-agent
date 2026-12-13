@@ -1,6 +1,6 @@
 import React from 'react'
 
-export {
+export const {
   act,
   cache,
   captureOwnerStack,
@@ -40,6 +40,6 @@ export {
   useSyncExternalStore,
   useTransition,
   version
-} from 'react'
+} = React
 
 export default React

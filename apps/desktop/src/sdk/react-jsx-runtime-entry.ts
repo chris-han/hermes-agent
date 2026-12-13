@@ -1,4 +1,4 @@
-import * as runtime from 'react/jsx-runtime'
+import runtime from 'react/jsx-runtime'
 
-export { Fragment, jsx, jsxs } from 'react/jsx-runtime'
+export const { Fragment, jsx, jsxs } = runtime
 export default runtime
