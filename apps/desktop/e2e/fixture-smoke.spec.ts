@@ -12,8 +12,10 @@ async function expectReadyDefaultProfile(page: Page) {
 
   const active = await page.evaluate(() => {
     const desktop = (window as Window & {
-      hermesDesktop: { profile: { get: () => Promise<{ profile: string }> } }
+      hermesDesktop?: { profile: { get: () => Promise<{ profile: string }> } }
     }).hermesDesktop
+
+    if (!desktop) { throw new Error('Desktop profile preload is unavailable.') }
 
     return desktop.profile.get()
   })
