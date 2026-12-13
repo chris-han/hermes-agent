@@ -20,23 +20,17 @@ import './store/keep-awake'
 // counters nor bippy reach a shipped renderer.
 import '@/debug/dev-only'
 
-import { QueryClientProvider } from '@tanstack/react-query'
-import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { HashRouter } from 'react-router'
 
 import App from './app'
 import { RootErrorBoundary } from './components/error-boundary'
-import { HapticsProvider } from './components/haptics-provider'
 import { SemantierFeedbackHost } from './components/semantier-feedback'
-import { RootTooltipProvider } from './components/ui/tooltip'
 import { WindowCloseChoiceHost } from './components/window-close-choice'
-import { ProfileI18nProvider as I18nProvider } from './i18n/profile-provider'
 import { installClipboardShim } from './lib/clipboard'
-import { queryClient } from './lib/query-client'
 import { installRendererAnimationPauseState } from './lib/renderer-loop-pause'
 import { installSelectionCopyColorGuard } from './lib/selection-copy-colors'
-import { ThemeProvider } from './themes/context'
+import { DesktopRendererProviders } from './renderer-root'
 
 installClipboardShim()
 // Chromium serializes selection copies (Cmd+C, right-click Copy) with the
@@ -92,38 +86,23 @@ if (winParam === 'overlay') {
   installRendererAnimationPauseState()
 
   createRoot(document.getElementById('root')!).render(
-    <StrictMode>
-      <QueryClientProvider client={queryClient}>
-        <I18nProvider>
-          <ThemeProvider>
-            <HapticsProvider>
-              {/* ONE tooltip provider for the whole app. Every `Tip` used to
-                  carry its own, and with ~107 call sites those subtrees
-                  dominated unrelated interactions (52,784 TooltipProvider
-                  renders in a single sash drag). Radix's provider holds only
-                  refs and stable callbacks, so hoisting is what it's for. */}
-              <RootTooltipProvider>
-                {/* useTransitions={false}: react-router v7's HashRouter wraps every
-                  route state update in React.startTransition() by default. In
-                  React 19's concurrent renderer, transitions are non-urgent — React
-                  can yield mid-render and resume later. When the app is under load
-                  (streaming token deltas, gateway events, store updates), those
-                  higher-priority updates keep interrupting the transition, starving
-                  the route change commit. The session sidebar highlight + main pane
-                  both freeze for seconds despite the main thread being free.
-                  Disabling transitions makes navigate() commit at default priority. */}
-                <HashRouter useTransitions={false}>
-                  <WindowCloseChoiceHost />
-                  <SemantierFeedbackHost />
-                  <RootErrorBoundary>
-                    <App />
-                  </RootErrorBoundary>
-                </HashRouter>
-              </RootTooltipProvider>
-            </HapticsProvider>
-          </ThemeProvider>
-        </I18nProvider>
-      </QueryClientProvider>
-    </StrictMode>
+    <DesktopRendererProviders>
+      {/* useTransitions={false}: react-router v7's HashRouter wraps every
+          route state update in React.startTransition() by default. In
+          React 19's concurrent renderer, transitions are non-urgent — React
+          can yield mid-render and resume later. When the app is under load
+          (streaming token deltas, gateway events, store updates), those
+          higher-priority updates keep interrupting the transition, starving
+          the route change commit. The session sidebar highlight + main pane
+          both freeze for seconds despite the main thread being free.
+          Disabling transitions makes navigate() commit at default priority. */}
+      <HashRouter useTransitions={false}>
+        <WindowCloseChoiceHost />
+        <SemantierFeedbackHost />
+        <RootErrorBoundary>
+          <App />
+        </RootErrorBoundary>
+      </HashRouter>
+    </DesktopRendererProviders>
   )
 }
