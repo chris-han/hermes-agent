@@ -5154,6 +5154,25 @@ function writeDefaultProjectDir(dir) {
 const installedRuntimeGate = createInstalledRuntimeGate(process.env, rememberLog)
 
 async function resolveHermesBackend(backendArgs: string[]): Promise<ResolvedHermesBackend> {
+  // Honor an explicit source pin before the install stamp. The Electron
+  // executable used for an unpackaged dev run can itself carry a bundled
+  // stamp; resolving it first sends profile helpers to that payload's Python
+  // instead of the selected checkout interpreter.
+  const overrideRoot: string | undefined =
+    process.env.HERMES_DESKTOP_HERMES_ROOT && path.resolve(process.env.HERMES_DESKTOP_HERMES_ROOT)
+
+  if (overrideRoot && isHermesSourceRoot(overrideRoot)) {
+    const backend: SourceBackend | null = createSourcePythonBackend(
+      overrideRoot,
+      await findPythonForRoot(overrideRoot),
+      backendArgs
+    )
+
+    if (backend) {
+      return backend
+    }
+  }
+
   const payload = bundledPayload(process.resourcesPath)
 
   if (payload) {
@@ -5179,24 +5198,7 @@ async function resolveHermesBackend(backendArgs: string[]): Promise<ResolvedHerm
     }
   }
 
-  // 1. Explicit override -- HERMES_DESKTOP_HERMES_ROOT points at a developer
-  //    checkout. Honour it as-is (no bootstrap; the user is driving).
-  const overrideRoot: string | undefined =
-    process.env.HERMES_DESKTOP_HERMES_ROOT && path.resolve(process.env.HERMES_DESKTOP_HERMES_ROOT)
-
-  if (overrideRoot && isHermesSourceRoot(overrideRoot)) {
-    const backend: SourceBackend | null = createSourcePythonBackend(
-      overrideRoot,
-      await findPythonForRoot(overrideRoot),
-      backendArgs
-    )
-
-    if (backend) {
-      return backend
-    }
-  }
-
-  // 2. Development source -- when running `npm run dev` from a checkout, the
+  // 1. Development source -- when running `npm run dev` from a checkout, the
   //    cloned repo at SOURCE_REPO_ROOT takes precedence over ACTIVE and any
   //    installed `hermes` on PATH so local Python edits are actually exercised.
   //    (In dev with no checkout, SOURCE_REPO_ROOT won't pass isHermesSourceRoot.)
@@ -5212,7 +5214,7 @@ async function resolveHermesBackend(backendArgs: string[]): Promise<ResolvedHerm
     }
   }
 
-  // 3. HERMES_DESKTOP_HERMES — an explicit deployment override (used by the
+  // 2. HERMES_DESKTOP_HERMES — an explicit deployment override (used by the
   //    Nix wrapper), not a discovered PATH candidate. The pinned backend is
   //    the only valid runtime there. Resolve it before any mutable install,
   //    which may belong to an older release or a different Python environment.
@@ -5267,7 +5269,7 @@ async function resolveHermesBackend(backendArgs: string[]): Promise<ResolvedHerm
     }
   }
 
-  // 4. ACTIVE_HERMES_ROOT — the canonical install at
+  // 3. ACTIVE_HERMES_ROOT — the canonical install at
   //    %LOCALAPPDATA%\\hermes\\hermes-agent (Windows) or ~/.hermes/hermes-agent.
   //    A valid bootstrap marker proves Desktop finished the first-run install
   //    flow, but marker provenance is NOT the same thing as runtime usability:
@@ -5295,7 +5297,7 @@ async function resolveHermesBackend(backendArgs: string[]): Promise<ResolvedHerm
   if (bootstrapRepairRequested) {
     rememberLog('[bootstrap] repair requested; bypassing the usable active runtime to re-run the installer')
   } else {
-    // 5. A source install outside ACTIVE_HERMES_ROOT (install.sh --dir, a
+    // 4. A source install outside ACTIVE_HERMES_ROOT (install.sh --dir, a
     //    setup-hermes.sh clone), found through the launcher it published at a
     //    fixed user-bin location: a Finder/Dock launch inherits a PATH without
     //    ~/.local/bin. The reported root is then resolved and probed like any
