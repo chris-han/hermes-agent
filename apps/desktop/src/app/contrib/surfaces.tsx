@@ -13,7 +13,9 @@ import { Navigate, Route, Routes, useParams, useSearchParams } from 'react-route
 
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
-import { getRendererHost } from '@/renderer-host'
+import { useI18n } from '@/i18n'
+import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
+import { getRendererHost, supportsNativeRuntimeControl } from '@/renderer-host'
 import { $activeConnectionId } from '@/store/connections'
 import { $gateway } from '@/store/gateway'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
@@ -43,9 +45,19 @@ const CronView = lazy(async () => ({ default: (await import('../cron')).CronView
 const CapabilitiesView = lazy(async () => ({ default: (await import('../capabilities')).CapabilitiesView }))
 
 function CapabilitiesRoute() {
+  const { t, locale } = useI18n()
   const [search, setSearch] = useSearchParams()
   const View = getRendererHost()?.capabilitiesView
   const tab = search.get('tab') ?? 'skills'
+
+  if (tab === 'connectors' && !supportsNativeRuntimeControl()) {
+    return (
+      <section className="flex h-full flex-col gap-2 overflow-auto p-5">
+        <h1 className="text-lg font-semibold">{t.connectorsPage.title}</h1>
+        <p className="text-sm text-muted-foreground" role="status">{semantierWorkspaceCopy(locale).connectorsUnavailable}</p>
+      </section>
+    )
+  }
 
   if (View && (tab === 'skills' || tab === 'toolsets' || tab === 'plugins' || tab === 'marketplace')) {
     return (
@@ -111,12 +123,14 @@ export const StatusbarSurface = memo(function StatusbarSurface({
   const demoLayout = useStore($chatOnboardingSolo)
   const freshDraftReady = useStore($freshDraftReady)
   const gatewayScope = `${activeConnectionId ?? ''}\0${activeGatewayProfile}`
+
   const { inferenceStatus, statusSnapshot } = useStatusSnapshot(
     gatewayState,
     actions.requestGateway,
     gatewayScope,
     currentProvider
   )
+
   const extraLeftItems = useStatusbarContributions('left')
   const extraRightItems = useStatusbarContributions('right')
 
