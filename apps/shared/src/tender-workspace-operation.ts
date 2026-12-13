@@ -12,6 +12,7 @@ type TenderContext = TenderPreparationContext & {
   cursor_ref: string
   source_items?: unknown[]
   record_head_pins?: unknown[]
+  documentary_report_head_pins?: unknown[]
   records?: unknown[]
 }
 type ScopedArtifact = { organization_id: string; workspace_id: string; session_ref: string }
@@ -506,7 +507,15 @@ export async function tenderWorkspaceOperation(
     const operation = (revisionReport ? 'native-revision-report:' : 'native-report:') + platform.newRequestId()
     const target = pin(current.target_artifact_pin, ['workspace_artifact'])
     const preparation = pin(current.preparation_pin, ['workspace_artifact_preparation'])
-    const records = recordPin ? [recordPin] : []
+    if (!Array.isArray(current.documentary_report_head_pins)) {
+      throw new Error('The current Tender report manifest is unavailable.')
+    }
+
+    const records = current.documentary_report_head_pins.map(value => pin(value, ['tender_review_record']))
+
+    if (recordPin && !records.some(head => platform.equal(head, recordPin))) {
+      throw new Error('The selected Tender review is no longer current. Reopen the review.')
+    }
 
     const report = await read<ScopedArtifact & {
       target_artifact_pin: ArtifactPin; preparation_pin: ArtifactPin; review_record_pins: ArtifactPin[]

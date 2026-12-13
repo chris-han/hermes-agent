@@ -358,15 +358,16 @@ it('creates a documentary review report through the existing scoped report owner
   const target = { ...artifact, artifact_kind: 'workspace_artifact' }
   const preparation = { ...artifact, artifact_kind: 'workspace_artifact_preparation' }
   const recordPin = { ...artifact, artifact_kind: 'tender_review_record', artifact_ref: 'record:exact' }
+  const secondPin = { ...recordPin, artifact_ref: 'record:second' }
   const subject = { kind: 'SOURCE_OCCURRENCE', source_block_ref: 'block:one', evidence_ref: occurrence,
     selector_hash: 'sha256:' + 'b'.repeat(64) }
   const current = { session_ref: 'workspace-owned:session_owned', material_context_revision: 7,
-    target_artifact_pin: target, preparation_pin: preparation }
+    target_artifact_pin: target, preparation_pin: preparation, documentary_report_head_pins: [recordPin, secondPin] }
   const record = { organization_id: scope.organizationId, workspace_id: scope.workspaceId,
     session_ref: current.session_ref, target_artifact_pin: target, preparation_pin: preparation, subject }
   const report = { organization_id: scope.organizationId, workspace_id: scope.workspaceId,
     session_ref: current.session_ref, target_artifact_pin: target, preparation_pin: preparation,
-    review_record_pins: [recordPin] }
+    review_record_pins: [recordPin, secondPin] }
   const cloud = vi.fn(async (path: string, session?: string, body?: unknown) => {
     expect(session).toBe('session_owned')
     if (path === '/api/tender-review/records/record%3Aexact?hash=' + recordPin.artifact_hash) {
@@ -377,7 +378,7 @@ it('creates a documentary review report through the existing scoped report owner
     }
     expect(path).toBe('/api/tender-review/reports')
     expect(body).toMatchObject({ target_artifact_pin: target, preparation_pin: preparation,
-      review_record_pins: [recordPin], expected_material_context_revision: 7, episode_pin: null })
+      review_record_pins: [recordPin, secondPin], expected_material_context_revision: 7, episode_pin: null })
     return Response.json(report)
   })
   const owners = { scope, authorize: vi.fn(async () => 'DEVELOPMENT'), cloud, native: vi.fn() }
@@ -397,7 +398,7 @@ it('saves a manual successor report without running the native evaluator', async
     proposal_record_pin: { ...artifact, artifact_kind: 'tender_review_record' }
   }
   const current = { session_ref: 'workspace-owned:session_owned', material_context_revision: 8,
-    target_artifact_pin: target, preparation_pin: preparation }
+    target_artifact_pin: target, preparation_pin: preparation, documentary_report_head_pins: [] }
   const status = 'UNAVAILABLE_NO_ELIGIBLE_LAW_PACK'
   const report = { schema_version: 'tender_review_report.v3', organization_id: scope.organizationId,
     workspace_id: scope.workspaceId, session_ref: current.session_ref,
