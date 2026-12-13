@@ -203,14 +203,22 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
   const [updating, setUpdating] = useState(false)
   const [visibleQr, setVisibleQr] = useState<string | null>(null)
   const [recoveryKey, setRecoveryKey] = useState<string | null>(null)
+  const PersonalWeixinView = host?.personalWeixinView
   const workspaceApi = window.hermesDesktop?.workspace
+  const recoveryApi = PersonalWeixinView ? host?.workspace : workspaceApi
+
+  function onPersonalWeixinConnected() {
+    if (activeKey.current !== key) { return }
+    setRecoveryKey(null)
+    setNotice({key, text: 'Personal Weixin is connected.'})
+  }
 
   async function recoverConnection() {
-    if (!workspaceApi || !key || updating) { return }
+    if (!recoveryApi || !key || updating) { return }
     setUpdating(true)
 
     try {
-      const identity = await workspaceApi.identity(origin)
+      const identity = await recoveryApi.identity(PersonalWeixinView ? window.location.origin : origin)
 
       if (activeKey.current !== key) { return }
       if (!identity.authenticated || !identity.protected_weixin_pc_qr) {
@@ -259,13 +267,14 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
           Reconnect to WeChat task
         </Button>
       )}
-      {workspaceApi && (work?.state === 'uncertain' || work?.state === 'failed') && (
+      {recoveryApi && (work?.state === 'uncertain' || work?.state === 'failed') && (
         <Button disabled={updating} onClick={() => { void recoverConnection() }} size="sm" type="button" variant="outline">
           Reconnect personal Weixin
         </Button>
       )}
-      {workspaceApi && key && recoveryKey === key &&
-        <CloudAccountDialog api={workspaceApi} linkProvider="weixin_pc" onClose={() => setRecoveryKey(null)} />}
+      {key && recoveryKey === key && (PersonalWeixinView
+        ? <PersonalWeixinView onClose={() => setRecoveryKey(null)} onConnected={onPersonalWeixinConnected} />
+        : workspaceApi && <CloudAccountDialog api={workspaceApi} linkProvider="weixin_pc" onClose={() => setRecoveryKey(null)} />)}
       {work && !terminal.has(work.state) && (
         <Button disabled={updating} onClick={() => { void updateWork('cancel') }} size="sm" type="button" variant="outline">
           Cancel WeChat task

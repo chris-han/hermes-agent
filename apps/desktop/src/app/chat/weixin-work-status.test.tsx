@@ -212,3 +212,39 @@ it('shows the agreed slot only after the meeting owner returns a commitment', as
   }})
   screen.unmount()
 })
+
+it('opens the Workspace account linker for a failed browser task without resubmitting it', async () => {
+  const ref = { conversation_id: 'conversation', turn_id: 'turn' }
+  const key = 'wingman-weixin:' + JSON.stringify(['scope', 'default', 'native-session'])
+  localStorage.setItem(key, JSON.stringify(ref))
+  const host = createBrowserWorkspaceHost()
+  const identity = vi.fn().mockResolvedValue({ authenticated: true, protected_weixin_pc_qr: true })
+  const dispose = installRendererHost({
+    ...host,
+    workspace: { ...host.workspace!, identity },
+    personalWeixinView: ({ onConnected }) => (
+      <button onClick={onConnected}>Finish account link</button>
+    )
+  })
+  const requestOwner = vi.fn().mockResolvedValue({
+    conversationId: 'conversation', turnId: 'turn', workId: 'work', state: 'failed', awaitingScan: false
+  })
+
+  function Chat() {
+    return useWeixinWork({ gateway: null, requestOwner, sessionId: 'native-session', ownerConnectionId: 'scope' }).status
+  }
+
+  const ui = render(<Chat />)
+
+  try {
+    fireEvent.click(await ui.findByRole('button', { name: 'Reconnect personal Weixin' }))
+    fireEvent.click(await ui.findByRole('button', { name: 'Finish account link' }))
+    expect(await ui.findByText('Personal Weixin is connected.')).toBeTruthy()
+    expect(identity).toHaveBeenCalledWith(window.location.origin)
+    expect(requestOwner.mock.calls.map(([method]) => method)).toEqual(['weixin.work.read'])
+  } finally {
+    ui.unmount()
+    dispose()
+    localStorage.removeItem(key)
+  }
+})
