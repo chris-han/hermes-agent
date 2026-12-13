@@ -11,6 +11,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useI18n } from '@/i18n'
 import { BarChart3, CreditCard, ExternalLink, Package, Wrench } from '@/lib/icons'
 import { cn } from '@/lib/utils'
+import { getRendererHost, supportsNativeRuntimeControl } from '@/renderer-host'
 
 import { useRouteEnumParam } from '../../hooks/use-route-enum-param'
 import {
@@ -491,7 +492,7 @@ function BillingSettingsContent({
   // BillingApiProvider in the DEV wrapper) backs these fetches — so there is no
   // fixture short-circuit here.
   const billingState = useBillingState()
-  const subscriptionState = useSubscriptionState()
+  const subscriptionState = useSubscriptionState(supportsNativeRuntimeControl())
 
   // First load keeps the page's shape via a skeleton instead of flashing "—"
   // summary cards (background refetches leave `isPending` false, so no flicker).
@@ -518,7 +519,7 @@ function BillingSettingsContent({
 
   const billing = billingResult?.ok && !isSemantierBilling(billingResult.data) ? billingResult.data : undefined
 
-  if (window.hermesDesktop?.semantierUi && (!billing?.logged_in || billing.free_tier_account)) {
+  if (getRendererHost()?.semantierUi && (!billing?.logged_in || billing.free_tier_account)) {
     return (
       <SettingsContent>
         <BillingHeader fixtureName={fixtureName} onFixtureChange={onFixtureChange} />

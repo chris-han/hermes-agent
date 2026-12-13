@@ -40,6 +40,7 @@ import { AsimovIconContext } from '@/lib/icons'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { isWindowsPlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
+import { supportsNativeRuntimeControl } from '@/renderer-host'
 import { $leftSideOpen, setSidebarOpen, toggleAsimovRightLane, toggleLeftSide } from '@/store/layout'
 import { newBrowserTab } from '@/store/preview'
 import { closeAllOpenSessionTiles, setZoneParkedTiles } from '@/store/session-states'
@@ -363,7 +364,7 @@ export function TreeGroup({
       ? { label: t.zones.newSessionTab, onSelect: newSessionTabAction }
       : null) ??
     shown.map(ownNewTab).find(Boolean) ??
-    (asimovWorkStrip ? { label: t.zones.newTab, onSelect: () => newBrowserTab() } : null)
+    (asimovWorkStrip && supportsNativeRuntimeControl() ? { label: t.zones.newTab, onSelect: () => newBrowserTab() } : null)
 
   useEffect(() => {
     if (activeId) {

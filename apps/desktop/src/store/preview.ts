@@ -17,6 +17,7 @@ import {
 } from '@/lib/preview-annotate/handoff'
 import { readJson, writeKey } from '@/lib/storage'
 import { normalize } from '@/lib/text'
+import { supportsNativeRuntimeControl } from '@/renderer-host'
 
 import { recordFeatureUse } from './desktop-metrics'
 import { $rightRailActiveTabId, revealAsimovPaneOnNarrow, type RightRailTabId, selectRightRailTab } from './layout'
@@ -813,9 +814,11 @@ export function markBrowserTabPopped(tabId: string, popped: boolean) {
 /** The FOCUSED session's tabs that still belong in the docked layout tree —
  *  the layout-tree mirror renders only these (#73890): switching sessions
  *  swaps the drawer, and a popped-out Browser pane stays out. */
-export const $dockedVisiblePreviewTabs = computed([$visiblePreviewTabs, $poppedBrowserTabIds], (tabs, popped) =>
-  popped.size === 0 ? tabs : tabs.filter(tab => !popped.has(tab.id))
-)
+export const $dockedVisiblePreviewTabs = computed([$visiblePreviewTabs, $poppedBrowserTabIds], (tabs, popped) => {
+  const native = supportsNativeRuntimeControl()
+
+  return native && popped.size === 0 ? tabs : tabs.filter(tab => !popped.has(tab.id) && (native || tab.target.kind !== 'url'))
+})
 
 export const $previewReloadRequest = atom(0)
 export const $previewServerRestart = atom<PreviewServerRestart | null>(null)
@@ -948,6 +951,8 @@ export function openPreview(
   requestedTabId?: string,
   browserReuse: 'any' | 'matching-url' = 'any'
 ) {
+  if (target.kind === 'url' && !supportsNativeRuntimeControl()) {return undefined}
+
   // Stamp the tip, not an alias: the alias map is memory-only, so a tab
   // stamped with a rotated-away id would be orphaned by the next relaunch.
   const owner = currentSessionId(requestedOwner)
@@ -1143,6 +1148,8 @@ export function switchBrowserInspector() {
 
 /** Another Browser, always — the strip's "+". */
 export function newBrowserTab({ background = false }: { background?: boolean } = {}) {
+  if (!supportsNativeRuntimeControl()) {return}
+
   const id = mintBrowserTabId()
 
   if (!background) {

@@ -21,6 +21,7 @@ import { useI18n } from '@/i18n'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
 import { triggerHaptic } from '@/lib/haptics'
 import { cn } from '@/lib/utils'
+import { supportsNativeRuntimeControl } from '@/renderer-host'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { $paneStates } from '@/store/panes'
 import { newBrowserTab } from '@/store/preview'
@@ -360,7 +361,7 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
                   </PaneTab>
                 )
               })}
-              {asimovWorkStrip && (
+              {asimovWorkStrip && supportsNativeRuntimeControl() && (
                 <PaneStripGlyph icon={<Codicon name="add" size="0.8125rem" />} label={t.zones.newTab} onSelect={() => newBrowserTab()} />
               )}
             </PaneTabStrip>

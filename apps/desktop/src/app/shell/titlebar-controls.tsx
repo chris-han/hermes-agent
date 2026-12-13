@@ -28,7 +28,7 @@ import { AsimovIconContext, Moon, Sun, Translate } from '@/lib/icons'
 import { formatModifierToken } from '@/lib/keybinds/combo'
 import { isWindowsPlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
-import { getRendererHost } from '@/renderer-host'
+import { getRendererHost, supportsNativeRuntimeControl } from '@/renderer-host'
 import { recordAction } from '@/store/desktop-metrics'
 import { toggleHud } from '@/store/hud'
 import { $interfaceMode, setInterfaceMode, shownInMode, type Tiered } from '@/store/interface-mode'
@@ -350,7 +350,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   }
 
   const browserTool: TitlebarTool = {
-    hidden: view !== 'chat',
+    hidden: view !== 'chat' || !supportsNativeRuntimeControl(),
     icon: <TitlebarIcon name="globe" />,
     id: 'browser',
     label: t.titlebar.openBrowserPane,

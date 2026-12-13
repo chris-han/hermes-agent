@@ -33,6 +33,7 @@ import { admitPreviewExternalUrl, PREVIEW_EXTERNAL_CHANNEL } from '@/lib/preview
 import { reachablePreviewUrl } from '@/lib/preview-reach'
 import { rafCoalesce } from '@/lib/raf-coalesce'
 import { cn } from '@/lib/utils'
+import { supportsNativeRuntimeControl } from '@/renderer-host'
 import { notify, notifyError } from '@/store/notifications'
 import {
   $browserPages,
@@ -363,7 +364,9 @@ export function PreviewPane({
   const annotateConversationRef = useRef(selectedStoredSessionId)
   annotateRef.current = annotate
 
-  const renderMode = target.renderMode
+  const nativeBrowser = supportsNativeRuntimeControl()
+  const canRenderFile = nativeBrowser || Boolean(target.kind === 'file' && target.dataUrl)
+  const renderMode = canRenderFile ? target.renderMode : 'source'
 
   // Artifacts have no URL to load — they render from the registry, never in a
   // webview.
@@ -392,6 +395,7 @@ export function PreviewPane({
   // transient target; it has no rendered path to offer.
   const canRenderHtmlFile =
     Boolean(tabId) &&
+    canRenderFile &&
     target.kind === 'file' &&
     target.previewKind === 'html' &&
     (!target.transient || Boolean(target.dataUrl))
@@ -1199,7 +1203,7 @@ export function PreviewPane({
     consoleState.reset()
     setLoading(true)
 
-    if (!isWebPreview || isRemoteHtml) {
+    if (!nativeBrowser || !isWebPreview || isRemoteHtml) {
       setLoading(false)
 
       return
@@ -1507,7 +1511,7 @@ export function PreviewPane({
       webview.remove()
       setAnnotate(session => (session.mode ? { ...endAnnotateMode(session), stack: emptyAnnotateStack() } : session))
     }
-  }, [appendConsoleEntry, consoleState, copy, isRemoteHtml, isWebPreview, noteGuestReady, tabId, target.kind, target.workspaceOrigin, target.workspacePartition])
+  }, [appendConsoleEntry, consoleState, copy, isRemoteHtml, isWebPreview, nativeBrowser, noteGuestReady, tabId, target.kind, target.workspaceOrigin, target.workspacePartition])
 
   // Steers the LIVE guest when the session opens a new URL (#120265): loadURL
   // keeps the webview instance (JS state, cookies, form data, scroll, refs,

@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { createBrowserWorkspaceHost } from '@/browser-workspace-host'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { installRendererHost } from '@/renderer-host'
 import type { SessionInfo } from '@/types/hermes'
 
 import { $rightRailActiveTabId, selectRightRailTab } from './layout'
@@ -70,6 +72,19 @@ describe('preview store', () => {
     $selectedStoredSessionId.set(null)
     closeRightRail()
     window.localStorage.clear()
+  })
+
+  it('keeps browser guest tabs native while allowing artifact previews in Workspace', () => {
+    const uninstall = installRendererHost(createBrowserWorkspaceHost())
+
+    try {
+      newBrowserTab({ background: true })
+      expect(openPreview(urlTarget('https://example.com/'))).toBeUndefined()
+      openPreview(artifactTarget('report-a'))
+      expect($previewTabs.get().map(tab => tab.target.kind)).toEqual(['artifact'])
+    } finally {
+      uninstall()
+    }
   })
 
   it('does not notify status subscribers for restart progress text', () => {
