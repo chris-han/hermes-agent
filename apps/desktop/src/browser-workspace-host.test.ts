@@ -9,7 +9,10 @@ const identity = {
   organization_id: 'org-a'
 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
+})
 
 it('resolves the Browser Cloud connection from signed Workspace identity and keeps API calls on the BFF', async () => {
   const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -69,6 +72,27 @@ it('discards a BFF response when the signed Workspace identity changes in flight
   await expect(host.api({ path: '/api/sessions', workspaceScope: connection.workspaceScope })).rejects.toThrow(
     'account or workspace changed'
   )
+})
+
+it('reads Task Runtime sidebar inventory through the signed Workspace owner', async () => {
+  vi.stubEnv('VITE_TASK_RUNTIME', '1')
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const { pathname } = new URL(String(input))
+    if (pathname === '/auth/context') {return Response.json(identity)}
+    if (pathname === '/api/sessions') {
+      return Response.json({ sessions: [{ key: 'work-a', title: 'Task Runtime conversation' }] })
+    }
+    throw new Error(`Unexpected request ${pathname}`)
+  }))
+
+  const host = createBrowserWorkspaceHost()
+  const connection = await host.getConnection()
+  await expect(host.api({
+    path: '/api/profiles/sessions/sidebar?recents_profile=default',
+    workspaceScope: connection.workspaceScope
+  })).resolves.toMatchObject({
+    recents: { sessions: [{ id: 'work-a', title: 'Task Runtime conversation' }] }
+  })
 })
 
 it('projects signed Workspace Main sessions into the shared sidebar contract', async () => {
