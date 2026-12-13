@@ -486,7 +486,7 @@ def bind_pooled_native_scope(conn, scope, *, writer_role, outbox_role=None):
     if outbox_role is not None:
         role_names.append(outbox_role)
     conn.execute("SELECT pg_advisory_xact_lock(hashtext('hermes_pooled:bind-principals'))")
-    role_oids = dict(conn.execute("""
+    role_rows = conn.execute("""
         SELECT rolname, oid FROM pg_roles AS r
         WHERE rolname = ANY(%s) AND rolcanlogin
           AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
@@ -494,7 +494,11 @@ def bind_pooled_native_scope(conn, scope, *, writer_role, outbox_role=None):
           AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE r.oid IN (roleid, member))
           AND NOT EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspowner = r.oid
               OR has_schema_privilege(r.oid, n.oid, 'CREATE'))
-    """, (role_names,)).fetchall())
+    """, (role_names,)).fetchall()
+    role_oids = {}
+    for row in role_rows:
+        role_name, oid = (row["rolname"], row["oid"]) if hasattr(row, "keys") else row
+        role_oids[role_name] = oid
     if set(role_oids) != set(role_names):
         raise PermissionError("Unprivileged pooled session logins required")
     if conn.execute("""
