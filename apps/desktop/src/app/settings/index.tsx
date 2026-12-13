@@ -140,7 +140,9 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
     }
   }, [navigate, search])
 
-  const OrganizationSettings = getRendererHost()?.organizationSettingsView
+  const host = getRendererHost()
+  const OrganizationSettings = host?.organizationSettingsView
+  const WorkspaceProviders = host?.providerSettingsView
   const [activeView] = useRouteEnumParam('tab', OrganizationSettings ? WORKSPACE_SETTINGS_VIEWS : SETTINGS_VIEWS, 'config:model' as SettingsViewId)
 
   useEffect(() => recordFeatureUse(settingsArea(activeView)), [activeView])
@@ -331,7 +333,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
           },
           {
             active: activeView === 'providers',
-            children: [
+            children: WorkspaceProviders ? undefined : [
               {
                 active: activeView === 'providers' && providerView === 'accounts',
                 icon: codiconIcon('account'),
@@ -453,6 +455,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
       navigate,
       activeView,
       OrganizationSettings,
+      WorkspaceProviders,
       serviceCopy.advancedRuntime,
       serviceCopy.title,
       billingView,
@@ -568,6 +571,8 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
       onMainModelChanged={onMainModelChanged}
       subpage={subpage}
     />
+  ) : activeView === 'providers' && WorkspaceProviders ? (
+    <WorkspaceProviders advanced={providerView !== 'accounts'} key={providerView} />
   ) : activeView === 'providers' ? (
     <ProvidersSettings
       key={scopeProfile}
