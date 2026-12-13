@@ -6,6 +6,7 @@ import type * as HermesModule from '@/hermes'
 import { emitGatewayEvent } from './events'
 import { $pluginRecords, publishPlugin, setPluginEnabled } from './plugins-store'
 import {
+  $diskPluginsScanPending,
   discoverRuntimePlugins,
   loadRuntimePlugin,
   uninstallDiskPlugin,
@@ -219,9 +220,18 @@ describe('watchRuntimePlugins dir watch (#66899)', () => {
     readDir.mockResolvedValue({ entries: [] })
     watchDirectory.mockResolvedValue({ id: 'watch-1' })
 
-    watchRuntimePlugins()
+    let finishBundledLoad = () => {}
+    const bundledReady = new Promise<void>(resolve => {
+      finishBundledLoad = resolve
+    })
+
+    watchRuntimePlugins(bundledReady)
+    expect($diskPluginsScanPending.get()).toBe(true)
+    expect(desktopPluginsRoot).not.toHaveBeenCalled()
+    finishBundledLoad()
     // Drain the async scan + startDirWatches chains.
     await vi.waitFor(() => expect(watchDirectory).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect($diskPluginsScanPending.get()).toBe(false))
 
     expect(watchDirectory).toHaveBeenCalledWith('/local/.hermes/desktop-plugins')
     expect(watchDirectory).not.toHaveBeenCalledWith('/remote/box/.hermes/desktop-plugins')

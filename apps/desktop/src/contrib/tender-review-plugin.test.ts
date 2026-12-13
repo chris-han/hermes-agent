@@ -1,16 +1,32 @@
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
 import { contributedRoutes, ROUTES_AREA } from '@/app/routes'
 
-import { discoverBundledPlugins } from './plugins'
-import { $pluginDecisions, $pluginRecords, setPluginEnabled } from './plugins-store'
-import { registry } from './registry'
-
 vi.mock('./runtime-loader', () => ({ watchRuntimePlugins: vi.fn() }))
 
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.resetModules()
+})
+
+it('reserves browser Tender discovery for signed Runtime publication', async () => {
+  vi.stubGlobal('hermesDesktop', undefined)
+  const { $pluginDecisions, $pluginRecords } = await import('./plugins-store')
+  $pluginDecisions.set({ kanban: false, 'hermes-bots': false })
+  const { discoverBundledPlugins } = await import('./plugins')
+  discoverBundledPlugins()
+  await vi.dynamicImportSettled()
+  expect($pluginRecords.get().tender_journey).toBeUndefined()
+})
+
 it('loads Tender Review from the embedded product through the bundled plugin lifecycle', async () => {
+  vi.stubGlobal('hermesDesktop', { api: vi.fn() })
+  const { $pluginDecisions, $pluginRecords, setPluginEnabled } = await import('./plugins-store')
+  const { registry } = await import('./registry')
+  const { discoverBundledPlugins } = await import('./plugins')
   $pluginDecisions.set({ kanban: false, 'hermes-bots': false })
   discoverBundledPlugins()
+  await vi.dynamicImportSettled()
 
   const tenderRoutes = () => registry.getArea(ROUTES_AREA).filter(entry => entry.source === 'plugin:tender_journey')
   expect($pluginRecords.get().tender_journey).toMatchObject({ kind: 'bundled', status: 'loaded' })

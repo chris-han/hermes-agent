@@ -1061,7 +1061,7 @@ export const $diskPluginsScanPending = atom(false)
 
 /** Start the self-maintaining disk door: initial scan, per-file hot reload,
  *  fs-watched folder reconciliation (poll fallback on older shells). Idempotent. */
-export function watchRuntimePlugins(): void {
+export function watchRuntimePlugins(nativeBundledReady: Promise<unknown> = Promise.resolve()): void {
   const desktop = window.hermesDesktop
 
   if (watching || !desktop) {
@@ -1133,8 +1133,10 @@ export function watchRuntimePlugins(): void {
     return all
   }
 
-  void scanDiskPlugins().then(() => $diskPluginsScanPending.set(false))
-  void startDirWatches().then(watched => {
+  // Keep bundled contributions ahead of any disk shadow and keep route
+  // restoration waiting until both native discovery steps settle.
+  void nativeBundledReady.then(() => scanDiskPlugins()).finally(() => $diskPluginsScanPending.set(false))
+  void nativeBundledReady.then(startDirWatches).then(watched => {
     if (watched) {
       return
     }
