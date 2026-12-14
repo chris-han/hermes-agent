@@ -62,6 +62,7 @@ import {
   retireLocalProfileGateways
 } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
+import { requestRoute } from '@/store/recovery-requests'
 import {
   $activeGatewayProfile,
   $gatewaySwapTarget,
@@ -1066,6 +1067,10 @@ export const host = {
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
           const navigate = (to: string, opts?: { replace?: boolean }) => {
+            if (liveConnection?.transport === 'semantier-workspace-http' && window.hermesDesktop === undefined) {
+              requestRoute(to.replace(/^#/, ''), opts?.replace)
+              return
+            }
             const target = to.startsWith('#') ? to : `#${to}`
 
             if (opts?.replace) {
