@@ -266,26 +266,55 @@ export async function tenderWorkspaceOperation(
     return { scope: signedScope, session_ref: child, anchor }
   }
 
+  const readClauseBases = async (key: unknown, current: TenderContext) => {
+    if (typeof key !== 'string' || !/^session_[a-zA-Z0-9_-]{1,96}$/.test(key) || key === session) {
+      throw new Error('Select an independent clause conversation.')
+    }
+    const child = object(await (await cloud(review + '/context', key)).json())
+    if (child.session_ref !== scope.workspaceId + ':' + key ||
+        !platform.equal(child.preparation_pin, current.preparation_pin)) {
+      throw new Error('The clause conversation belongs to a different document preparation.')
+    }
+    return Array.isArray(child.clause_decision_bases) ? child.clause_decision_bases.map(object) : []
+  }
+
+  if (action === '/clause-decision-bases' && method === 'POST') {
+    const current = await context()
+    return { bases: await readClauseBases(object(body).session_key, current) }
+  }
+
   if (action === '/combine-clause-conversations' && method === 'POST') {
     const selection = object(body)
     const current = await context()
     if (selection.material_context_revision !== current.material_context_revision) {
       throw new Error('The document review changed. Reload it before combining conversations.')
     }
-    const reportPin = pin(selection.report, ['tender_review_report'])
-    const report = object(await reopen(reportPin))
-    if (!platform.equal(report.preparation_pin, current.preparation_pin)) {
-      throw new Error('The saved contributions belong to a different document preparation.')
-    }
-    const links = object(object(current).document_decision_contributions)[reportPin.artifact_ref]
-    if (!Array.isArray(links) || !Array.isArray(selection.parent_bases)) {
-      throw new Error('Select contributions from the exact saved proposal.')
+    if (!Array.isArray(selection.parent_bases) || selection.parent_bases.length !== 2) {
+      throw new Error('Select two independent clause conversations.')
     }
     const parents = selection.parent_bases.map(value => pin(value, ['semantic_continuation_basis']))
-    const selected = parents.map(parent => links.map(object).find(link => platform.equal(link.basis, parent)))
-    if (parents.length !== 2 || selected.some(link => !link) ||
-        new Set(selected.map(link => link?.session_key)).size !== parents.length) {
-      throw new Error('Select two independent clause conversations.')
+    if (selection.report) {
+      const reportPin = pin(selection.report, ['tender_review_report'])
+      const report = object(await reopen(reportPin))
+      const links = object(object(current).document_decision_contributions)[reportPin.artifact_ref]
+      if (!platform.equal(report.preparation_pin, current.preparation_pin) || !Array.isArray(links)) {
+        throw new Error('The saved contributions belong to a different document preparation.')
+      }
+      const selected = parents.map(parent => links.map(object).find(link => platform.equal(link.basis, parent)))
+      if (selected.some(link => !link) || new Set(selected.map(link => link?.session_key)).size !== parents.length) {
+        throw new Error('Select two independent clause conversations.')
+      }
+    } else {
+      const keys = selection.session_keys
+      if (!Array.isArray(keys) || keys.length !== 2 || new Set(keys).size !== 2) {
+        throw new Error('Select two independent clause conversations.')
+      }
+      for (const [index, key] of keys.entries()) {
+        const bases = await readClauseBases(key, current)
+        if (!bases.some(entry => platform.equal(entry.basis, parents[index]))) {
+          throw new Error('The selected clause result is no longer available.')
+        }
+      }
     }
     const message = typeof selection.message === 'string' ? selection.message.trim() : ''
     const requestIdentity = selection.request_id
@@ -326,7 +355,7 @@ export async function tenderWorkspaceOperation(
       preparation_pin: pin(current.preparation_pin, ['workspace_artifact_preparation']),
       review_record_pins: (current.record_head_pins ?? []).map(value => pin(value, ['tender_review_record'])),
       episode_pin: null,
-      predecessor_report_pin: pin(selection.predecessor, ['tender_review_report']),
+      predecessor_report_pin: selection.predecessor ? pin(selection.predecessor, ['tender_review_report']) : null,
       document_decision: {
         continuation_basis: pin(selection.continuation_basis, ['semantic_continuation_basis']),
         formation: pin(selection.formation, ['continuation_working_context_formation'])

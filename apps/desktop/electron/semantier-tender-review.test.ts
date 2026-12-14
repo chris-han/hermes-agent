@@ -509,3 +509,34 @@ it('sends only selected independent retained clauses through protected Chat', as
   expect(cloud).toHaveBeenCalledTimes(2)
   await expect(run(parents)).resolves.toEqual({ message: 'Provisional.', continuation_basis: parents[0], formation })
 })
+
+it('selects first-review bases from exact signed clause conversations without requiring a report', async () => {
+  const preparation = { ...artifact, artifact_kind: 'workspace_artifact_preparation' }
+  const parents = ['one', 'two'].map(id => ({
+    ...artifact, artifact_kind: 'semantic_continuation_basis', artifact_ref: 'basis:' + id
+  }))
+  const keys = ['session_clause_a', 'session_clause_b']
+  const cloud = vi.fn(async (path: string, session?: string, body?: unknown) => {
+    if (path === '/api/tender-review/context') {
+      const index = keys.indexOf(session ?? '')
+      return Response.json({
+        session_ref: scope.workspaceId + ':' + session,
+        preparation_pin: preparation, material_context_revision: 3,
+        clause_decision_bases: index < 0 ? [] : [{ basis: parents[index], message_id: index + 1 }]
+      })
+    }
+    expect(path).toBe('/api/sessions/session_owned/chat')
+    expect(body).toMatchObject({ decision_context: { parent_bases: parents } })
+    return Response.json({ session_id: 'session_owned', message: 'Proposed review.',
+      continuation_basis: parents[0],
+      decision_context_formation: { ...artifact, artifact_kind: 'continuation_working_context_formation' } })
+  })
+  const run = (parent_bases: typeof parents) => tenderWorkspaceOperation(
+    tenderPluginPath + '/combine-clause-conversations' + suffix, 'POST',
+    { session_keys: keys, parent_bases, material_context_revision: 3, message: 'Compare the clauses',
+      request_id: '7b53fe5b-fbd9-44cf-bec2-180310b66c55' }, { scope, authorize: async () => 'DEVELOPMENT', cloud }
+  )
+  await expect(run([...parents].reverse())).rejects.toThrow('no longer available')
+  expect(cloud.mock.calls.every(([path]) => path === '/api/tender-review/context')).toBe(true)
+  await expect(run(parents)).resolves.toMatchObject({ message: 'Proposed review.' })
+})
