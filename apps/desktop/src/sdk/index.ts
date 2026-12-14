@@ -78,6 +78,7 @@ import {
   setActiveProfile,
   setShowAllProfiles
 } from '@/store/profile'
+import { requestRoute } from '@/store/recovery-requests'
 import {
   $activeSessionId,
   $connection,
@@ -1066,6 +1067,12 @@ export const host = {
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
           const navigate = (to: string, opts?: { replace?: boolean }) => {
+            if (liveConnection?.transport === 'semantier-workspace-http' && window.hermesDesktop === undefined) {
+              requestRoute(to.replace(/^#/, ''), opts?.replace)
+
+              return
+            }
+
             const target = to.startsWith('#') ? to : `#${to}`
 
             if (opts?.replace) {
