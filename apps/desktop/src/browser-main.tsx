@@ -15,6 +15,8 @@ import { DesktopRendererProviders } from './renderer-root'
 import { wipeSessionListsForGatewaySwitch } from './store/gateway-switch'
 import { $connection } from './store/session'
 
+export { useContributions } from './contrib/react/use-contributions'
+
 export interface BrowserWorkspaceRouteProps {
   search: string
   navigate: (to: string, replace?: boolean) => void
