@@ -2,12 +2,13 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
 import { FileSyncSupervisor } from './file-sync-supervisor'
 
 const roots: string[] = []
 afterEach(async () => {
+  vi.unstubAllEnvs()
   for (const root of roots.splice(0)) {await fs.rm(root, { recursive: true, force: true })}
 })
 
@@ -54,6 +55,28 @@ async function setup(keepWatching = false) {
     }
   }
 }
+
+it('passes FileX the configured TLS trust without forwarding unrelated secrets', async () => {
+  vi.stubEnv('SSL_CERT_FILE', '/private/filex-ca.crt')
+  vi.stubEnv('SSL_CERT_DIR', '/private/filex-ca.d')
+  vi.stubEnv('UNRELATED_TEST_SECRET', 'must-not-be-inherited')
+  const { folder, supervisor } = await setup()
+  const run = supervisor.options.run!
+  const seen: Record<string, string | undefined>[] = []
+  supervisor.options.run = async (args, env, onEvent, signal) => {
+    seen.push(env)
+    return run(args, env, onEvent, signal)
+  }
+
+  await supervisor.enable('https://cloud.example', folder)
+  await supervisor.pause()
+  expect(seen.length).toBeGreaterThan(0)
+  for (const env of seen) {
+    expect(env.SSL_CERT_FILE).toBe('/private/filex-ca.crt')
+    expect(env.SSL_CERT_DIR).toBe('/private/filex-ca.d')
+    expect(env).not.toHaveProperty('UNRELATED_TEST_SECRET')
+  }
+})
 
 it('keeps a durable A folder owner across pause, restart and fresh B pairing', async () => {
   const { folder, supervisor, switchTo } = await setup()

@@ -460,7 +460,7 @@ export class FileSyncSupervisor {
       ELECTRON_RUN_AS_NODE: '1'
     }
 
-    for (const key of ['PATH', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'SystemRoot', 'LANG']) {
+    for (const key of ['PATH', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'SystemRoot', 'LANG', 'SSL_CERT_FILE', 'SSL_CERT_DIR']) {
       if (process.env[key]) {
         env[key] = process.env[key]
       }
