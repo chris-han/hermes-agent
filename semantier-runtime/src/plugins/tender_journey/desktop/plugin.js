@@ -34,6 +34,8 @@ const LOCALES = {
     "documentDecisionUnknowns": "Unresolved questions",
     "documentDecisionEvidence": "Source evidence",
     "documentDecisionContributions": "Clause conversations",
+    "scopedClauseSources": "Source clauses for this conversation",
+    sourceParagraph: position => `Paragraph ${position}`,
     "reportLawPackVersion": "Law Pack version used by this report",
     currentIncludedPackVersion: version => `Law Pack currently included in this workspace · v${version}`,
     "packVersionImpactUnknown": "This report remains pinned to its original version. The effect of using the included pack for this case has not been assessed.",
@@ -273,6 +275,8 @@ const LOCALES = {
     "documentDecisionUnknowns": "尚未解决的问题",
     "documentDecisionEvidence": "来源证据",
     "documentDecisionContributions": "条款对话",
+    "scopedClauseSources": "此对话的来源条款",
+    sourceParagraph: position => `第 ${position} 段`,
     "reportLawPackVersion": "此报告所用的法律知识包版本",
     currentIncludedPackVersion: version => `当前工作区随附的法律知识包 · v${version}`,
     "packVersionImpactUnknown": "此报告仍使用原版本。使用当前随附知识包对本案的影响尚未评估。",
@@ -1069,6 +1073,10 @@ function TenderPage({ request, view: initialView = 'review' }) {
     proposalRequest.current = null
   }
   const allItems = context?.source_items || []
+  const scopedClauseSources = (context?.scoped_reviews ?? []).filter(review =>
+    review.status === 'SOURCE_CONTEXT_READY' &&
+    review.preparation_pin.artifact_hash === context?.preparation_pin?.artifact_hash &&
+    review.preparation_pin.artifact_ref === context.preparation_pin.artifact_ref)
   const items = allItems.filter(i => !search || i.exact_quote.includes(search)).slice(0, 60)
   const activeScenarioHistory = scenarioHistory?.session === session ? scenarioHistory : null
   async function openManagedReviewSession(selected, live) {
@@ -1348,6 +1356,16 @@ function TenderPage({ request, view: initialView = 'review' }) {
       h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,300px),1fr))', gap: 24, alignItems: 'start' } },
         h('section', { id: 'knowledge-documents', style: stack },
           h('h2', { style: { margin: 0, fontSize: 16 } }, t('documentSource')),
+          scopedClauseSources.length > 0 && h('section', { style: stack, 'data-testid': 'tender-scoped-clause-sources' },
+            h('h3', null, t('scopedClauseSources')),
+            ...scopedClauseSources.map(review => h('div', { key: review.review_ref, style: stack },
+              ...review.positions.filter(position => position.occurrence).map(({ position, occurrence }) =>
+                h('details', { key: position },
+                  h('summary', null, t('sourceParagraph', position)),
+                  h('blockquote', { style: quoteStyle }, occurrence.exact_quote),
+                  h('details', null, h('summary', null, t('documentOccurrenceAndExactAnchor')),
+                    h('pre', { style: { ...mono, whiteSpace: 'pre-wrap' } },
+                      json({ evidence: occurrence.evidence, location: occurrence.location })))))))),
           field(t('findAClause'), h(Input, { 'aria-label': t('findTenderClause'), value: search, disabled: busy, onChange: e => setSearch(e.target.value) })),
           h('div', { 'data-testid': 'native-tender-sources', style: { ...stack, maxHeight: 240, overflow: 'auto', gap: 4 } },
             ...items.map(i => h(Button, { key: i.subject.evidence_ref, type: 'button', variant: 'ghost', disabled: busy,
