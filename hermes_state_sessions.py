@@ -30,6 +30,11 @@ from hermes_state_compression import _CHAIN_CAP
 logger = logging.getLogger("hermes_state")
 
 
+def is_main_session_profile(profile_name: str | None) -> bool:
+    """The native store can stamp Main rows with its explicit default profile."""
+    return profile_name in (None, '', 'default')
+
+
 def workspace_key(row: dict[str, Any]) -> Optional[str]:
     """Workspace grouping key: git repo root, else cwd, else None (branch excluded: a checkout must not
     fragment history)."""
