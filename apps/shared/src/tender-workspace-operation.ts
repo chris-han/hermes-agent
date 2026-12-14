@@ -323,19 +323,15 @@ export async function tenderWorkspaceOperation(
     if (!anchored) { throw new Error('The review range must include the saved clause anchor.') }
     const message = typeof selection.message === 'string' ? selection.message.trim() : ''
     const requestIdentity = selection.request_id
-    const graphRequest = selection.graph_request_id
-    const worldTime = selection.world_time
     if (!message || message.startsWith('/') || message.length > 2000 ||
-        typeof requestIdentity !== 'string' || !/^[a-f0-9-]{36}$/.test(requestIdentity) ||
-        typeof graphRequest !== 'string' || !/^[a-f0-9-]{36}$/.test(graphRequest) ||
-        typeof worldTime !== 'string' || !Number.isFinite(Date.parse(worldTime))) {
+        typeof requestIdentity !== 'string' || !/^[a-f0-9-]{36}$/.test(requestIdentity)) {
       throw new Error('Enter a bounded question and a valid document review range.')
     }
     const graph = object(await read('/professional-reviews', {
       schema_version: 'tender_document_decision_context_command.v1', mode: 'DOCUMENT_DECISION_CONTEXT',
-      request_id: graphRequest, cursor_ref: current.cursor_ref,
+      cursor_ref: current.cursor_ref,
       expected_material_context_revision: current.material_context_revision,
-      target_artifact_pin: target, preparation_pin: preparation, world_time: worldTime,
+      target_artifact_pin: target, preparation_pin: preparation,
       source_identity_ref: document.source_identity_ref, source_hash: document.source_hash,
       source_version: document.source_version, canonical_source_ir_pin: document.canonical_source_ir_pin,
       intent: 'Review exact prepared document occurrences',

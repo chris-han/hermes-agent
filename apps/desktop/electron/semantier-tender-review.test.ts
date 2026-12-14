@@ -574,8 +574,9 @@ it('uses the same prepared-document graph request for independent bounded clause
     tenderWorkspaceOperation(tenderPluginPath + '/review-clause-conversation' + suffix, 'POST', {
       session_key, review_start, review_end, material_context_revision: 2,
       document_scope: { start: 4, end: 9 }, message: 'Review these clauses',
-      request_id: '7b53fe5b-fbd9-44cf-bec2-180310b66c55', graph_request_id: '7b53fe5b-fbd9-44cf-bec2-180310b66c56',
-      world_time: '2026-12-14T00:00:00Z'
+      request_id: session_key === 'session_clause_a'
+        ? '7b53fe5b-fbd9-44cf-bec2-180310b66c55'
+        : '7b53fe5b-fbd9-44cf-bec2-180310b66c56'
     }, { scope, authorize: async () => 'DEVELOPMENT', cloud })
   await expect(run('session_clause_a', 5, 9)).rejects.toThrow('saved clause anchor')
   expect(bodies).toHaveLength(0)
