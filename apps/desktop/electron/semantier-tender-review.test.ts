@@ -540,3 +540,47 @@ it('selects first-review bases from exact signed clause conversations without re
   expect(cloud.mock.calls.every(([path]) => path === '/api/tender-review/context')).toBe(true)
   await expect(run(parents)).resolves.toMatchObject({ message: 'Proposed review.' })
 })
+
+it('uses the same prepared-document graph request for independent bounded clause reviews', async () => {
+  const target = { ...artifact, artifact_kind: 'workspace_artifact' }
+  const prep = { ...artifact, artifact_kind: 'workspace_artifact_preparation' }
+  const basis = { ...artifact, artifact_kind: 'semantic_continuation_basis' }
+  const graph = { ...artifact, artifact_ref: 'context_graph:joint' }
+  const parentKey = 'session_owned'
+  const anchors: Record<string, number> = { session_clause_a: 4, session_clause_b: 6 }
+  const bodies: unknown[] = []
+  const cloud = vi.fn(async (path: string, key?: string, body?: unknown) => {
+    if (path === '/api/tender-review/context') {
+      const anchor = anchors[key ?? '']
+      return Response.json({ session_ref: scope.workspaceId + ':' + key, target_artifact_pin: target,
+        preparation_pin: prep, material_context_revision: 2, cursor_ref: 'cursor:parent',
+        scoped_reviews: anchor ? [{ scope: { kind: 'DOCX_BODY_PARAGRAPH_RANGE', start: anchor, end: anchor },
+          preparation_pin: prep }] : [] })
+    }
+    if (path === '/api/tender-review/professional-reviews') {
+      expect(key).toBe(parentKey)
+      bodies.push(body)
+      return Response.json({ ...graph, state: 'ADMITTED', world: { source_graph: prep },
+        assertions: [4, 6, 8].map(position => ({ assertion_id: 'paragraph:' + position })) })
+    }
+    expect(path).toBe('/api/sessions/' + key + '/chat')
+    expect(body).toMatchObject({ decision_context: {
+      context_graph: { artifact_kind: 'context_graph', artifact_ref: graph.artifact_ref, artifact_hash: graph.artifact_hash },
+      assertion_ids: key === 'session_clause_a' ? ['paragraph:4'] : ['paragraph:6', 'paragraph:8']
+    } })
+    return Response.json({ session_id: key, message: 'Advisory review.', continuation_basis: basis })
+  })
+  const run = (session_key: string, review_start: number, review_end: number) =>
+    tenderWorkspaceOperation(tenderPluginPath + '/review-clause-conversation' + suffix, 'POST', {
+      session_key, review_start, review_end, material_context_revision: 2,
+      document_scope: { start: 4, end: 9 }, message: 'Review these clauses',
+      request_id: '7b53fe5b-fbd9-44cf-bec2-180310b66c55', graph_request_id: '7b53fe5b-fbd9-44cf-bec2-180310b66c56',
+      world_time: '2026-12-14T00:00:00Z'
+    }, { scope, authorize: async () => 'DEVELOPMENT', cloud })
+  await expect(run('session_clause_a', 5, 9)).rejects.toThrow('saved clause anchor')
+  expect(bodies).toHaveLength(0)
+  await expect(run('session_clause_a', 4, 4)).resolves.toMatchObject({ basis })
+  await expect(run('session_clause_b', 6, 8)).resolves.toMatchObject({ basis })
+  expect(bodies).toHaveLength(2)
+  expect(bodies[0]).toEqual(bodies[1])
+})

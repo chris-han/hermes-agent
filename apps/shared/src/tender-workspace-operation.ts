@@ -70,6 +70,10 @@ function currentCatalogCoverage(items: CatalogSeries[], scope: WorkspaceScope) {
   return { catalogs: [...latest.values()], revision_work: [...revisions.values()] }
 }
 
+const documentDecisionBounds = {
+  max_candidates: 2, max_items: 128, max_payload_bytes: 16384, max_context_tokens: 16384,
+  max_event_steps: 64, max_closure_bytes: 65536, max_retrieval_latency_ms: 5000
+}
 const review = '/api/tender-review'
 export const tenderPluginPath = '/api/plugins/tender_journey'
 
@@ -266,7 +270,7 @@ export async function tenderWorkspaceOperation(
     return { scope: signedScope, session_ref: child, anchor }
   }
 
-  const readClauseBases = async (key: unknown, current: TenderContext) => {
+  const readClauseContext = async (key: unknown, current: TenderContext) => {
     if (typeof key !== 'string' || !/^session_[a-zA-Z0-9_-]{1,96}$/.test(key) || key === session) {
       throw new Error('Select an independent clause conversation.')
     }
@@ -275,12 +279,89 @@ export async function tenderWorkspaceOperation(
         !platform.equal(child.preparation_pin, current.preparation_pin)) {
       throw new Error('The clause conversation belongs to a different document preparation.')
     }
+    return child
+  }
+  const readClauseBases = async (key: unknown, current: TenderContext) => {
+    const child = await readClauseContext(key, current)
     return Array.isArray(child.clause_decision_bases) ? child.clause_decision_bases.map(object) : []
   }
 
   if (action === '/clause-decision-bases' && method === 'POST') {
     const current = await context()
     return { bases: await readClauseBases(object(body).session_key, current) }
+  }
+
+  if (action === '/review-clause-conversation' && method === 'POST') {
+    const selection = object(body)
+    const current = await context()
+    if (selection.material_context_revision !== current.material_context_revision) {
+      throw new Error('The document review changed. Reload it before reviewing clauses.')
+    }
+    const child = await readClauseContext(selection.session_key, current)
+    const document = object(current)
+    const preparation = pin(current.preparation_pin, ['workspace_artifact_preparation'])
+    const target = pin(current.target_artifact_pin, ['workspace_artifact'])
+    const requested = object(selection.document_scope)
+    const start = requested.start
+    const end = requested.end
+    const reviewStart = selection.review_start
+    const reviewEnd = selection.review_end
+    if (typeof start !== 'number' || typeof end !== 'number' || !Number.isInteger(start) ||
+        !Number.isInteger(end) || start < 1 || end < start || end - start >= 32 ||
+        typeof reviewStart !== 'number' || typeof reviewEnd !== 'number' ||
+        !Number.isInteger(reviewStart) || !Number.isInteger(reviewEnd) ||
+        reviewStart < start || reviewEnd > end || reviewStart > reviewEnd) {
+      throw new Error('Select a clause range inside the bounded document range.')
+    }
+    const anchored = Array.isArray(child.scoped_reviews) && child.scoped_reviews.map(object).some(anchor => {
+      const range = object(anchor.scope)
+      return platform.equal(anchor.preparation_pin, preparation) &&
+        range.kind === 'DOCX_BODY_PARAGRAPH_RANGE' &&
+        typeof range.start === 'number' && typeof range.end === 'number' &&
+        range.start >= reviewStart && range.end <= reviewEnd
+    })
+    if (!anchored) { throw new Error('The review range must include the saved clause anchor.') }
+    const message = typeof selection.message === 'string' ? selection.message.trim() : ''
+    const requestIdentity = selection.request_id
+    const graphRequest = selection.graph_request_id
+    const worldTime = selection.world_time
+    if (!message || message.startsWith('/') || message.length > 2000 ||
+        typeof requestIdentity !== 'string' || !/^[a-f0-9-]{36}$/.test(requestIdentity) ||
+        typeof graphRequest !== 'string' || !/^[a-f0-9-]{36}$/.test(graphRequest) ||
+        typeof worldTime !== 'string' || !Number.isFinite(Date.parse(worldTime))) {
+      throw new Error('Enter a bounded question and a valid document review range.')
+    }
+    const graph = object(await read('/professional-reviews', {
+      schema_version: 'tender_document_decision_context_command.v1', mode: 'DOCUMENT_DECISION_CONTEXT',
+      request_id: graphRequest, cursor_ref: current.cursor_ref,
+      expected_material_context_revision: current.material_context_revision,
+      target_artifact_pin: target, preparation_pin: preparation, world_time: worldTime,
+      source_identity_ref: document.source_identity_ref, source_hash: document.source_hash,
+      source_version: document.source_version, canonical_source_ir_pin: document.canonical_source_ir_pin,
+      intent: 'Review exact prepared document occurrences',
+      scope: { kind: 'DOCX_BODY_PARAGRAPH_RANGE', start, end }
+    }))
+    if (graph.state !== 'ADMITTED' || !platform.equal(object(graph.world).source_graph, preparation) ||
+        !Array.isArray(graph.assertions)) {
+      throw new Error('The shared prepared-document graph could not be verified.')
+    }
+    const contextGraph = pin({ artifact_kind: 'context_graph', artifact_ref: graph.artifact_ref,
+      artifact_hash: graph.artifact_hash }, ['context_graph'])
+    const selectedIds = new Set(Array.from({ length: reviewEnd - reviewStart + 1 },
+      (_, index) => 'paragraph:' + (reviewStart + index)))
+    const assertions = graph.assertions.map(object).map(assertion => assertion.assertion_id)
+      .filter(id => typeof id === 'string' && selectedIds.has(id))
+    if (!assertions.length) { throw new Error('No admitted occurrences match the clause range.') }
+    const childKey = selection.session_key as string
+    const result = object(await (await cloud('/api/sessions/' + childKey + '/chat', childKey, {
+      message, requestIdentity,
+      decision_context: { context_graph: contextGraph, assertion_ids: assertions, bounds: documentDecisionBounds }
+    })).json())
+    if (result.session_id !== childKey || typeof result.message !== 'string') {
+      throw new Error('The result belongs to a different clause conversation.')
+    }
+    await authorize()
+    return { message: result.message, basis: pin(result.continuation_basis, ['semantic_continuation_basis']) }
   }
 
   if (action === '/combine-clause-conversations' && method === 'POST') {
@@ -324,10 +405,7 @@ export async function tenderWorkspaceOperation(
     }
     const result = object(await (await cloud('/api/sessions/' + session + '/chat', session, {
       message, requestIdentity,
-      decision_context: { parent_bases: parents, bounds: {
-        max_candidates: 2, max_items: 128, max_payload_bytes: 16384, max_context_tokens: 16384,
-        max_event_steps: 64, max_closure_bytes: 65536, max_retrieval_latency_ms: 5000
-      } }
+      decision_context: { parent_bases: parents, bounds: documentDecisionBounds }
     })).json())
     if (result.session_id !== session || typeof result.message !== 'string') {
       throw new Error('The combined review belongs to a different conversation.')
