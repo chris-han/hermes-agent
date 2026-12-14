@@ -4,6 +4,7 @@ import type { ComponentType } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, useLocation, useNavigate } from 'react-router'
 
+import { forgetWorkspaceReadScope } from './api/client'
 import App from './app'
 import { ROUTES_AREA, SIDEBAR_NAV_AREA } from './app/routes'
 import { createBrowserWorkspaceHost } from './browser-workspace-host'
@@ -12,6 +13,7 @@ import { registry } from './contrib/registry'
 import { installRendererHost, type WorkspaceViews } from './renderer-host'
 import { DesktopRendererProviders } from './renderer-root'
 import { wipeSessionListsForGatewaySwitch } from './store/gateway-switch'
+import { $connection } from './store/session'
 
 export interface BrowserWorkspaceRouteProps {
   search: string
@@ -67,6 +69,11 @@ export function mountBrowserRenderer(
   return () => {
     root.unmount()
     // The next signed Workspace mounts here in the same document.
+    const connectionId = $connection.get()?.connectionId
+
+    if (connectionId) { forgetWorkspaceReadScope(connectionId) }
+
+    $connection.set(null)
     wipeSessionListsForGatewaySwitch()
     removeRoutes()
     uninstallHost()
