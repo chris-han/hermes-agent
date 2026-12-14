@@ -153,3 +153,27 @@ def test_worker_append_preserves_compression_write_guards(tmp_path, closed):
         assert append(db, **args) == receipt
     finally:
         db.close()
+
+
+@pytest.mark.parametrize('profile, allowed', [(None, True), ('default', True), ('knowledge-formation', False)])
+def test_cloud_worker_admission_preserves_default_and_named_profile_boundary(monkeypatch, profile, allowed):
+    from types import SimpleNamespace
+
+    class Connection:
+        def execute(self, statement, params=()):
+            return SimpleNamespace(fetchone=lambda: (1,))
+
+    monkeypatch.setattr(rt, 'is_postgres', lambda conn: True)
+    monkeypatch.setattr(rt, '_session', lambda conn, session: {
+        'user_id': 'owner', 'source': 'api_server', 'profile_name': profile, 'runtime_generation': 0,
+    })
+    monkeypatch.setattr(rt, '_register_worker_on_connection',
+                        lambda conn, **args: {'execution_id': args['execution_id']})
+    db = SimpleNamespace(_lock_conversation=lambda conn, session: None,
+                         _execute_write=lambda write: write(Connection()))
+    args = dict(execution_id='cloud:fixture', session_id='session', adoption_secret='fixture-claim', user_id='owner')
+    if allowed:
+        assert rt.admit_cloud_worker_execution(db, **args) == {'execution_id': 'cloud:fixture'}
+    else:
+        with pytest.raises(rt.RuntimeStoreError, match='permission_denied'):
+            rt.admit_cloud_worker_execution(db, **args)
