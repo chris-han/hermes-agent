@@ -431,3 +431,51 @@ it('saves a manual successor report without running the native evaluator', async
     .rejects.toThrow('does not match the requested manual revision')
   expect(owners.native).not.toHaveBeenCalled()
 })
+
+it('starts a clause conversation using only an exact source and a session-only target', async () => {
+  const child = 'session_1234567890ab'
+  const childRef = scope.workspaceId + ':' + child
+  const workspaceScope = { organization_id: scope.organizationId, workspace_id: scope.workspaceId }
+  const target = { ...artifact, artifact_kind: 'workspace_artifact' }
+  const preparation = { ...artifact, artifact_kind: 'workspace_artifact_preparation' }
+  const subject = { kind: 'SOURCE_OCCURRENCE', evidence_ref: occurrence }
+  const nativeScope = { kind: 'DOCX_BODY_PARAGRAPH_RANGE', start: 4, end: 4 }
+  const parent = {
+    session_ref: scope.workspaceId + ':session_owned', material_context_revision: 7,
+    target_artifact_pin: target, preparation_pin: preparation,
+    source_items: [{ subject, native_scope: nativeScope }]
+  }
+  const head = { binding_set_ref: 'binding-set:shared', binding_set_hash: artifact.artifact_hash, revision: 6,
+    entries: [{ artifact_pin: { ...target, artifact_ref: 'artifact:incumbent' }, preparation_pin: preparation }] }
+  const childContext = { session_ref: childRef, cursor_ref: 'cursor:child', material_context_revision: 2, target_artifact_pin: target, preparation_pin: preparation }
+  const requestId = '7b53fe5b-fbd9-44cf-bec2-180310b66c55'
+  const cloud = vi.fn(async (path: string, session?: string, body?: unknown, method?: string) => {
+    if (path === '/api/tender-review/context') { return Response.json(session === child ? childContext : parent) }
+    if (path === '/api/sessions') {
+      expect(body).toEqual({ friendlyId: 'session_desktop_' + requestId, label: 'Review paragraph 4' })
+      return Response.json({ sessionKey: child })
+    }
+    expect(session).toBe(child)
+    if (path === '/api/workbench/artifacts') {
+      return Response.json({ ...workspaceScope, cursor_ref: 'cursor:child', material_context_revision: 1,
+        material_projection_hash: artifact.artifact_hash, collection_revision: 3, runtime_target: head, workspace_runtime_target_head: head })
+    }
+    if (path === '/api/workbench/artifact-bindings/RUNTIME/TARGET') {
+      expect(method).toBe('PUT')
+      expect(body).toMatchObject({ binding_scope: 'SESSION', cursor_ref: 'cursor:child',
+        expected_binding_set_revision: 6, artifact_pin: target, preparation_pin: preparation })
+      return Response.json({})
+    }
+    expect(path).toBe('/api/tender-review/professional-reviews')
+    expect(body).toMatchObject({ mode: 'SOURCE_CONTEXT_ONLY', scope: nativeScope, request_id: requestId })
+    return Response.json({ ...workspaceScope, session_ref: childRef, preparation_pin: preparation })
+  })
+  const owners = { scope, authorize: vi.fn(async () => 'DEVELOPMENT'), cloud }
+  const start = (material_context_revision: number) => tenderWorkspaceOperation(
+    tenderPluginPath + '/start-clause-conversation' + suffix, 'POST',
+    { subject, material_context_revision, request_id: requestId }, owners
+  )
+  await expect(start(6)).rejects.toThrow('document review changed')
+  expect(cloud).toHaveBeenCalledTimes(1)
+  await expect(start(7)).resolves.toMatchObject({ session_ref: child })
+})

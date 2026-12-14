@@ -16807,7 +16807,7 @@ async function dispatchRegistryApiRequest(
           assertWorkspaceScope(identity, scope)
           return identity.dataset_type
         },
-        cloud: (endpoint, session, body) => client.tender(endpoint, scope, session, body),
+        cloud: (endpoint, session, body, method) => client.tender(endpoint, scope, session, body, method),
         native: (operation, body) => handleHermesApiRequest({
           connectionId: LOCAL_CONNECTION_ID, profile: 'default', method: 'POST',
           path: tenderPluginPath + '/' + operation, body

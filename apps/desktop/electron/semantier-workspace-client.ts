@@ -392,14 +392,21 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
       return Buffer.from(bytes)
     },
-    async tender(path: string, scope: WorkspaceScope, workbenchSession?: string, body?: Record<string, unknown>) {
+    async tender(path: string, scope: WorkspaceScope, workbenchSession?: string, body?: Record<string, unknown>, method?: 'PUT') {
       const url = new URL(path, base)
 
       if (path === '/api/scheduled-work' && !workbenchSession && body === undefined) {
         return request(path, undefined, 'GET', undefined, scope)
       }
 
-      if (url.origin !== base.origin || (url.pathname !== '/api/sessions' && !url.pathname.startsWith('/api/tender-review/'))) {
+      if (workbenchSession && (
+        (path === '/api/workbench/artifacts' && body === undefined && !method) ||
+        (path === '/api/workbench/artifact-bindings/RUNTIME/TARGET' && body?.binding_scope === 'SESSION' && method === 'PUT')
+      )) {
+        return request('/api/semantier-proxy' + path, body, method, undefined, scope, workbenchSession)
+      }
+
+      if (method || url.origin !== base.origin || (url.pathname !== '/api/sessions' && !url.pathname.startsWith('/api/tender-review/'))) {
         throw new Error('Unsupported Tender Workspace request.')
       }
 
