@@ -3684,11 +3684,11 @@
     },
     {
       "path": "src/plugins/tender_journey/desktop/plugin.js",
-      "sha256": "ea2fd2df1a322c20a5dad4a7ec7581ee361459efd774946dccc6307326b33cd4"
+      "sha256": "9f11c6ade1e18a4720c5d66dae4430dfcc7d991f21a364591ab4fdab7300adb6"
     },
     {
       "path": "src/plugins/tender_journey/plugin.yaml",
-      "sha256": "7817d8e2d0f4e9933f1a956856e434b06c71a75ae2d799ec0f5ba6b08770f9a2"
+      "sha256": "1b271838dd88b644c17343c30cc6428bc42835be9a3015806b66afe5ed22b5d6"
     },
     {
       "path": "src/plugins/tender_journey/schemas.json",

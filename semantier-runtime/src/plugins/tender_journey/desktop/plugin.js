@@ -2007,6 +2007,12 @@ export default {
       { id: 'page', area: ROUTES_AREA, data: { path: '/tender-law-review' }, render: () => h(TenderPage, { request: ctx.rest }) }
     ])
     const registerLabels = () => ctx.registerMany([
+      {
+        id: 'workbench-documents',
+        area: 'interactionWorkbenchView',
+        title: t('documents'),
+        render: () => h(TenderPage, { request: ctx.rest, view: 'documents' }),
+      },
       { id: 'assets-nav', area: SIDEBAR_NAV_AREA, data: { icon: 'law', label: t('assets'), path: '/knowledge-assets' } },
       { id: 'documents-nav', area: SIDEBAR_NAV_AREA, data: { icon: 'file', label: t('documents'), path: '/knowledge-documents' } },
       { id: 'law-packs-nav', area: SIDEBAR_NAV_AREA, data: { icon: 'law', label: t('packs'), path: '/knowledge-law-packs' } },
