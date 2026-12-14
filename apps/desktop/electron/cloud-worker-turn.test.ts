@@ -122,9 +122,9 @@ send(type="finished")
 })
 
 it('retires only a proven unstarted assignment', async () => {
-  async function* stdout(withReceipt: boolean) {
+  async function* stdout(withReceipt: boolean, stage?: string) {
     const frames = [{ type: 'hello', pid: 123 }, ...(withReceipt ? [{ type: 'sessiondb.persist' }] : []),
-      { type: 'error', reason: 'cloud_worker_not_started' }]
+      { type: 'error', reason: 'cloud_worker_not_started', stage }]
 
     yield Buffer.from(frames.map(frame => JSON.stringify(frame) + '\n').join(''))
   }
@@ -136,7 +136,7 @@ it('retires only a proven unstarted assignment', async () => {
     worker: { bootstrap: () => ({}), relay: async () => ({}), retireUnstarted }, onEvent: async () => {}
   }
 
-  await expect(driveCloudWorkerTurn({ stdout: stdout(false), ...options })).rejects.toThrow('could not start')
+  await expect(driveCloudWorkerTurn({ stdout: stdout(false, 'bind_policy'), ...options })).rejects.toThrow('could not bind the resolved policy')
   expect(retireUnstarted).toHaveBeenCalledTimes(1)
   await expect(driveCloudWorkerTurn({ stdout: stdout(true), ...options })).rejects.toThrow('Unexpected managed worker frame')
   expect(retireUnstarted).toHaveBeenCalledTimes(1)

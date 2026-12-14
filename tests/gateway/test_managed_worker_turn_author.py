@@ -148,5 +148,21 @@ def test_cloud_model_refusal_happens_before_store_open(monkeypatch):
         raise PermissionError('profile mismatch')
     monkeypatch.setattr('gateway.cloud_worker_launch.prepare_cloud_worker_launch', deny)
 
-    with pytest.raises(managed_worker.CloudWorkerNotStarted):
+    with pytest.raises(managed_worker.CloudWorkerNotStarted, match="^resolve_profile$"):
+        managed_worker.execute({'sessiondb_transport': 'cloud-owner'}, None)
+
+
+def test_cloud_policy_bind_refusal_happens_before_store_open(monkeypatch):
+    from agent import managed_worker
+
+    monkeypatch.setattr('agent.runtime_session_store.bind_worker_process', lambda: None)
+    monkeypatch.setattr('agent.runtime_session_store.RuntimeSessionStore',
+                        lambda *args, **kwargs: pytest.fail('opened store before policy bind'))
+    monkeypatch.setattr('gateway.cloud_worker_launch.prepare_cloud_worker_launch', lambda frame: frame)
+
+    def deny(frame):
+        raise RuntimeError('private diagnostic')
+
+    monkeypatch.setattr(managed_worker, 'bind_worker_policy', deny)
+    with pytest.raises(managed_worker.CloudWorkerNotStarted, match="^bind_policy$"):
         managed_worker.execute({'sessiondb_transport': 'cloud-owner'}, None)

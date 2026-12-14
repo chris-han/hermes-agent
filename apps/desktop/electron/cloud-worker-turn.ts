@@ -108,7 +108,10 @@ export async function driveCloudWorkerTurn({ stdout, write, verifyWorker, turn, 
 
     if (frame.type === 'error' && frame.reason === 'cloud_worker_not_started' && !ready && !requestedReceipt) {
       await worker.retireUnstarted?.()
-      throw new Error('The native profile could not start this Cloud turn.')
+      const detail = frame.stage === 'resolve_profile' ? ' The profile could not be resolved.'
+        : frame.stage === 'bind_policy' ? ' The Worker could not bind the resolved policy.' : ''
+
+      throw new Error('The native profile could not start this Cloud turn.' + detail)
     }
 
     if (frame.type === 'sessiondb.persist') {
