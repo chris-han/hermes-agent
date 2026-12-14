@@ -18,6 +18,7 @@ vi.mock('@/components/pane-shell/tree/store', async () => {
     $collapsedTreeSides: atom(new Set()),
     $hiddenTreePanes: atom(new Set()),
     $layoutTree: atom(null),
+    $narrowPaneReveal: atom(null),
     $narrowViewport: atom(false)
   }
 })
