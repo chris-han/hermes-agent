@@ -30,6 +30,10 @@ const LOCALES = {
     "author": "Author: ",
     "savedReviewReopened": "Exact saved review reopened.",
     "reportSaved": "Immutable documentary report saved.",
+    "proposedDocumentDecision": "Proposed document review",
+    "documentDecisionUnknowns": "Unresolved questions",
+    "documentDecisionEvidence": "Source evidence",
+    "documentDecisionContributions": "Clause conversations",
     "reportLawPackVersion": "Law Pack version used by this report",
     currentIncludedPackVersion: version => `Law Pack currently included in this workspace · v${version}`,
     "packVersionImpactUnknown": "This report remains pinned to its original version. The effect of using the included pack for this case has not been assessed.",
@@ -265,6 +269,10 @@ const LOCALES = {
     "author": "作者：",
     "savedReviewReopened": "已重新打开指定的审阅。",
     "reportSaved": "已保存不可变文档报告。",
+    "proposedDocumentDecision": "文档审阅建议",
+    "documentDecisionUnknowns": "尚未解决的问题",
+    "documentDecisionEvidence": "来源证据",
+    "documentDecisionContributions": "条款对话",
     "reportLawPackVersion": "此报告所用的法律知识包版本",
     currentIncludedPackVersion: version => `当前工作区随附的法律知识包 · v${version}`,
     "packVersionImpactUnknown": "此报告仍使用原版本。使用当前随附知识包对本案的影响尚未评估。",
@@ -1063,33 +1071,36 @@ function TenderPage({ request, view: initialView = 'review' }) {
   const allItems = context?.source_items || []
   const items = allItems.filter(i => !search || i.exact_quote.includes(search)).slice(0, 60)
   const activeScenarioHistory = scenarioHistory?.session === session ? scenarioHistory : null
-  const addScenarioToChat = reference => perform(async live => {
-    const text = json(reference)
-    if (managed) {
-      const selectedScope = connection?.scope
-      const stillOwnsSession = async () => {
-        const { scope, sessions } = await request('/managed-session')
-        return scope?.user_id === selectedScope?.user_id
-          && scope?.organization_id === selectedScope?.organization_id
-          && scope?.workspace_id === selectedScope?.workspace_id
-          && sessions.some(row => row.key === session)
-      }
-      if (!selectedScope || !await stillOwnsSession() || !live()) {
-        if (live()) setStatus(['scenarioChatUnavailable'])
-        return
-      }
-      // Leaving Tender for the main Chat route unmounts this view. The signed
-      // inventory and focused session still have to agree before insertion.
-      await host.openSession(session, { intent: 'main', awaitHydration: true })
-      if (!await stillOwnsSession() || host.state.connectionId.get() !== connectionId
-          || host.state.profile.get() !== profile || host.state.focusedStoredSessionId.get() !== session) {
-        if (live()) setStatus(['scenarioChatUnavailable'])
-        return
-      }
+  async function openManagedReviewSession(selected, live) {
+    const selectedScope = connection?.scope
+    const stillOwnsSession = async () => {
+      const { scope, sessions } = await request('/managed-session')
+      return scope?.user_id === selectedScope?.user_id
+        && scope?.organization_id === selectedScope?.organization_id
+        && scope?.workspace_id === selectedScope?.workspace_id
+        && sessions.some(row => row.key === selected)
     }
-    const inserted = await host.composer.insertText(session, text, { mode: 'block' })
+    if (!selectedScope || !await stillOwnsSession() || !live()) return false
+    await host.openSession(selected, { intent: 'main', awaitHydration: true })
+    return await stillOwnsSession() && host.state.connectionId.get() === connectionId
+      && host.state.profile.get() === profile && host.state.focusedStoredSessionId.get() === selected
+  }
+  const openContribution = selected => perform(async live => {
+    if (!await openManagedReviewSession(selected, live) && live()) setStatus(['scenarioChatUnavailable'])
+  })
+  const addScenarioToChat = reference => perform(async live => {
+    if (managed && !await openManagedReviewSession(session, live)) {
+      if (live()) setStatus(['scenarioChatUnavailable'])
+      return
+    }
+    const inserted = await host.composer.insertText(session, json(reference), { mode: 'block' })
     if (live()) setStatus([inserted ? 'scenarioInChat' : 'scenarioChatUnavailable'])
   })
+  const reportContributions = managed && report
+    ? (context?.document_decision_contributions?.[report.report_ref] || []).flatMap(link => {
+      const parent = connection?.sessions.find(row => row.key === link.session_key)
+      return parent ? [{ key: parent.key, title: parent.title, basis: link.basis }] : []
+    }) : []
   const previews = managed ? (activeScenarioHistory?.previews || []) : (data?.previews || [])
   const savedScenario = scenarioBaseline && sameSubject(scenarioBaseline.subject, item?.subject)
     ? scenarioBaseline
@@ -1455,8 +1466,20 @@ function TenderPage({ request, view: initialView = 'review' }) {
           if (live()) { setReport(value); setStatus(['reportSaved']) }
         }))),
       report && h('section', { style: stack, 'data-testid': 'native-tender-report' },
-        h('h2', { style: { margin: 0, fontSize: 16 } }, t('annotatedDocx')),
+        h('h2', { style: { margin: 0, fontSize: 16 } }, t(report.document_decision ? 'proposedDocumentDecision' : 'annotatedDocx')),
         h('p', null, t('frozenReport')),
+        report.document_decision && h('section', { style: stack },
+          h('p', { style: { ...quoteStyle, whiteSpace: 'pre-wrap' } }, report.document_decision.answer),
+          report.document_decision.unresolved_questions.length > 0 && h('div', null,
+            h('h3', null, t('documentDecisionUnknowns')),
+            h('ul', null, ...report.document_decision.unresolved_questions.map(question => h('li', { key: question }, question)))),
+          h('details', null, h('summary', null, t('documentDecisionEvidence')),
+            h('ul', null, ...report.document_decision.evidence.map(source =>
+              h('li', { key: source.artifact_ref }, h('code', { style: quoteStyle }, source.artifact_ref)))))),
+        reportContributions.length > 0 && h('section', { style: stack },
+          h('h3', null, t('documentDecisionContributions')),
+          h('ul', null, ...reportContributions.map(parent =>
+            h('li', { key: parent.basis.artifact_ref }, action(parent.title, () => openContribution(parent.key)))))),
         reportRelease && h('dl', { style: stack, 'data-testid': 'native-tender-report-pack-version' },
           h('dt', null, t('reportLawPackVersion')),
           h('dd', { style: { margin: 0 } }, h('code', { style: quoteStyle }, reportRelease.artifact_hash)),
@@ -1476,7 +1499,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
             const value = await api('/reopen', { method: 'POST', body: pin('tender_review_report', report, 'report') })
             if (live()) { setReport(value); setStatus(['savedReportReopened']) }
           }), false, 'outline'),
-          action(t('exportAnnotatedDocx'), () => perform(async live => {
+          !report.document_decision && action(t('exportAnnotatedDocx'), () => perform(async live => {
             const value = await api('/export', { method: 'POST', body: pin('tender_review_report', report, 'report') })
             if (!live()) return
             const bytes = Uint8Array.from(atob(value.content_base64), c => c.charCodeAt(0))
@@ -1488,7 +1511,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
           })))),
       h('details', null, h('summary', null, t('reportHistory')),
         ...(context.reports || []).filter(r => r.coverage === 'MANUAL_RECORDED_SCOPE_AUTOMATION_NOT_RUN'
-          || r.records?.some(v => v.dev_preview_pin) || r.admitted_advisory).map(r => h('div', { key: r.report_ref, style: { marginBlock: 8 } },
+          || r.records?.some(v => v.dev_preview_pin) || r.admitted_advisory || r.document_decision).map(r => h('div', { key: r.report_ref, style: { marginBlock: 8 } },
           action(r.recorded_at + ' · ' + r.report_ref.slice(-12), () => perform(async live => {
             const value = await api('/reopen', { method: 'POST', body: pin('tender_review_report', r, 'report') })
             if (live()) { setReport(value); setStatus(['historicalReport']) }
