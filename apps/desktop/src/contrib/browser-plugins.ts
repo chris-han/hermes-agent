@@ -113,7 +113,7 @@ function createBrowserPluginDiscovery(
 
       if (!workspaceScope) {return true}
 
-      const response = await fetch('/api/plugins', {
+      const response = await fetch('/api/plugins?owner=renderer', {
         credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000)
       })
 
