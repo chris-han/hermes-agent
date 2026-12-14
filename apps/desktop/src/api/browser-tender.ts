@@ -64,11 +64,11 @@ export async function browserTenderOperation(
     return status.dataset_type
   }
 
-  const cloud = async (path: string, session?: string, body?: Record<string, unknown>) => {
+  const cloud = async (path: string, session?: string, body?: Record<string, unknown>, method?: 'PUT') => {
     await authorize()
 
     const response = await fetch('/api/semantier-proxy' + path, {
-      method: body === undefined ? 'GET' : 'POST',
+      method: method ?? (body === undefined ? 'GET' : 'POST'),
       credentials: 'same-origin',
       cache: 'no-store',
       redirect: 'error',

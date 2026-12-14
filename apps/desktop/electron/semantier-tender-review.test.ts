@@ -431,3 +431,161 @@ it('saves a manual successor report without running the native evaluator', async
     .rejects.toThrow('does not match the requested manual revision')
   expect(owners.native).not.toHaveBeenCalled()
 })
+
+it('starts a clause conversation using only an exact source and a session-only target', async () => {
+  const child = 'session_1234567890ab'
+  const childRef = scope.workspaceId + ':' + child
+  const workspaceScope = { organization_id: scope.organizationId, workspace_id: scope.workspaceId }
+  const target = { ...artifact, artifact_kind: 'workspace_artifact' }
+  const preparation = { ...artifact, artifact_kind: 'workspace_artifact_preparation' }
+  const subject = { kind: 'SOURCE_OCCURRENCE', evidence_ref: occurrence }
+  const nativeScope = { kind: 'DOCX_BODY_PARAGRAPH_RANGE', start: 4, end: 4 }
+  const parent = {
+    session_ref: scope.workspaceId + ':session_owned', material_context_revision: 7,
+    target_artifact_pin: target, preparation_pin: preparation,
+    source_items: [{ subject, native_scope: nativeScope }]
+  }
+  const head = { binding_set_ref: 'binding-set:shared', binding_set_hash: artifact.artifact_hash, revision: 6,
+    entries: [{ artifact_pin: { ...target, artifact_ref: 'artifact:incumbent' }, preparation_pin: preparation }] }
+  const childContext = { session_ref: childRef, cursor_ref: 'cursor:child', material_context_revision: 2, target_artifact_pin: target, preparation_pin: preparation }
+  const requestId = '7b53fe5b-fbd9-44cf-bec2-180310b66c55'
+  const cloud = vi.fn(async (path: string, session?: string, body?: unknown, method?: string) => {
+    if (path === '/api/tender-review/context') { return Response.json(session === child ? childContext : parent) }
+    if (path === '/api/sessions') {
+      expect(body).toEqual({ friendlyId: 'session_desktop_' + requestId, label: 'Review paragraph 4' })
+      return Response.json({ sessionKey: child })
+    }
+    expect(session).toBe(child)
+    if (path === '/api/workbench/artifacts') {
+      return Response.json({ ...workspaceScope, cursor_ref: 'cursor:child', material_context_revision: 1,
+        material_projection_hash: artifact.artifact_hash, collection_revision: 3, runtime_target: head, workspace_runtime_target_head: head })
+    }
+    if (path === '/api/workbench/artifact-bindings/RUNTIME/TARGET') {
+      expect(method).toBe('PUT')
+      expect(body).toMatchObject({ binding_scope: 'SESSION', cursor_ref: 'cursor:child',
+        expected_binding_set_revision: 6, artifact_pin: target, preparation_pin: preparation })
+      return Response.json({})
+    }
+    expect(path).toBe('/api/tender-review/professional-reviews')
+    expect(body).toMatchObject({ mode: 'SOURCE_CONTEXT_ONLY', scope: nativeScope, request_id: requestId })
+    return Response.json({ ...workspaceScope, session_ref: childRef, preparation_pin: preparation })
+  })
+  const owners = { scope, authorize: vi.fn(async () => 'DEVELOPMENT'), cloud }
+  const start = (material_context_revision: number) => tenderWorkspaceOperation(
+    tenderPluginPath + '/start-clause-conversation' + suffix, 'POST',
+    { subject, material_context_revision, request_id: requestId }, owners
+  )
+  await expect(start(6)).rejects.toThrow('document review changed')
+  expect(cloud).toHaveBeenCalledTimes(1)
+  await expect(start(7)).resolves.toMatchObject({ session_ref: child })
+})
+
+it('sends only selected independent retained clauses through protected Chat', async () => {
+  const report = { ...artifact, artifact_kind: 'tender_review_report', artifact_ref: 'report:one' }
+  const preparation = { ...artifact, artifact_kind: 'workspace_artifact_preparation' }
+  const parents = ['one', 'two'].map(id => ({
+    ...artifact, artifact_kind: 'semantic_continuation_basis', artifact_ref: 'basis:' + id
+  }))
+  const formation = { ...artifact, artifact_kind: 'continuation_working_context_formation' }
+  const signed = { organization_id: scope.organizationId, workspace_id: scope.workspaceId,
+    session_ref: scope.workspaceId + ':session_owned' }
+  const context = { ...signed, preparation_pin: preparation, material_context_revision: 3,
+    document_decision_contributions: { [report.artifact_ref]: parents.map((basis, index) => ({ basis, session_key: 'clause_' + index })) } }
+  const cloud = vi.fn(async (path: string, session?: string, body?: unknown) => {
+    expect(session).toBe('session_owned')
+    if (path === '/api/tender-review/context') {
+      return Response.json(context)
+    }
+    if (path.startsWith('/api/tender-review/reports/')) {
+      return Response.json({ ...signed, preparation_pin: preparation })
+    }
+    expect(path).toBe('/api/sessions/session_owned/chat')
+    expect(body).toMatchObject({ message: 'Compare the obligations', decision_context: { parent_bases: parents } })
+    return Response.json({ session_id: 'session_owned', message: 'Provisional.', continuation_basis: parents[0],
+      decision_context_formation: formation })
+  })
+  const run = (parent_bases: typeof parents) => tenderWorkspaceOperation(
+    tenderPluginPath + '/combine-clause-conversations' + suffix, 'POST',
+    { report, parent_bases, material_context_revision: 3, message: 'Compare the obligations',
+      request_id: '7b53fe5b-fbd9-44cf-bec2-180310b66c55' }, { scope, authorize: async () => 'DEVELOPMENT', cloud }
+  )
+  await expect(run([parents[0], parents[0]])).rejects.toThrow('independent')
+  expect(cloud).toHaveBeenCalledTimes(2)
+  await expect(run(parents)).resolves.toEqual({ message: 'Provisional.', continuation_basis: parents[0], formation })
+})
+
+it('selects first-review bases from exact signed clause conversations without requiring a report', async () => {
+  const preparation = { ...artifact, artifact_kind: 'workspace_artifact_preparation' }
+  const parents = ['one', 'two'].map(id => ({
+    ...artifact, artifact_kind: 'semantic_continuation_basis', artifact_ref: 'basis:' + id
+  }))
+  const keys = ['session_clause_a', 'session_clause_b']
+  const cloud = vi.fn(async (path: string, session?: string, body?: unknown) => {
+    if (path === '/api/tender-review/context') {
+      const index = keys.indexOf(session ?? '')
+      return Response.json({
+        session_ref: scope.workspaceId + ':' + session,
+        preparation_pin: preparation, material_context_revision: 3,
+        clause_decision_bases: index < 0 ? [] : [{ basis: parents[index], message_id: index + 1 }]
+      })
+    }
+    expect(path).toBe('/api/sessions/session_owned/chat')
+    expect(body).toMatchObject({ decision_context: { parent_bases: parents } })
+    return Response.json({ session_id: 'session_owned', message: 'Proposed review.',
+      continuation_basis: parents[0],
+      decision_context_formation: { ...artifact, artifact_kind: 'continuation_working_context_formation' } })
+  })
+  const run = (parent_bases: typeof parents) => tenderWorkspaceOperation(
+    tenderPluginPath + '/combine-clause-conversations' + suffix, 'POST',
+    { session_keys: keys, parent_bases, material_context_revision: 3, message: 'Compare the clauses',
+      request_id: '7b53fe5b-fbd9-44cf-bec2-180310b66c55' }, { scope, authorize: async () => 'DEVELOPMENT', cloud }
+  )
+  await expect(run([...parents].reverse())).rejects.toThrow('no longer available')
+  expect(cloud.mock.calls.every(([path]) => path === '/api/tender-review/context')).toBe(true)
+  await expect(run(parents)).resolves.toMatchObject({ message: 'Proposed review.' })
+})
+
+it('uses the same prepared-document graph request for independent bounded clause reviews', async () => {
+  const target = { ...artifact, artifact_kind: 'workspace_artifact' }
+  const prep = { ...artifact, artifact_kind: 'workspace_artifact_preparation' }
+  const basis = { ...artifact, artifact_kind: 'semantic_continuation_basis' }
+  const graph = { ...artifact, artifact_ref: 'context_graph:joint' }
+  const parentKey = 'session_owned'
+  const anchors: Record<string, number> = { session_clause_a: 4, session_clause_b: 6 }
+  const bodies: unknown[] = []
+  const cloud = vi.fn(async (path: string, key?: string, body?: unknown) => {
+    if (path === '/api/tender-review/context') {
+      const anchor = anchors[key ?? '']
+      return Response.json({ session_ref: scope.workspaceId + ':' + key, target_artifact_pin: target,
+        preparation_pin: prep, material_context_revision: 2, cursor_ref: 'cursor:parent',
+        scoped_reviews: anchor ? [{ scope: { kind: 'DOCX_BODY_PARAGRAPH_RANGE', start: anchor, end: anchor },
+          preparation_pin: prep }] : [] })
+    }
+    if (path === '/api/tender-review/professional-reviews') {
+      expect(key).toBe(parentKey)
+      bodies.push(body)
+      return Response.json({ ...graph, state: 'ADMITTED', world: { source_graph: prep },
+        assertions: [4, 6, 8].map(position => ({ assertion_id: 'paragraph:' + position })) })
+    }
+    expect(path).toBe('/api/sessions/' + key + '/chat')
+    expect(body).toMatchObject({ decision_context: {
+      context_graph: { artifact_kind: 'context_graph', artifact_ref: graph.artifact_ref, artifact_hash: graph.artifact_hash },
+      assertion_ids: key === 'session_clause_a' ? ['paragraph:4'] : ['paragraph:6', 'paragraph:8']
+    } })
+    return Response.json({ session_id: key, message: 'Advisory review.', continuation_basis: basis })
+  })
+  const run = (session_key: string, review_start: number, review_end: number) =>
+    tenderWorkspaceOperation(tenderPluginPath + '/review-clause-conversation' + suffix, 'POST', {
+      session_key, review_start, review_end, material_context_revision: 2,
+      document_scope: { start: 4, end: 9 }, message: 'Review these clauses',
+      request_id: session_key === 'session_clause_a'
+        ? '7b53fe5b-fbd9-44cf-bec2-180310b66c55'
+        : '7b53fe5b-fbd9-44cf-bec2-180310b66c56'
+    }, { scope, authorize: async () => 'DEVELOPMENT', cloud })
+  await expect(run('session_clause_a', 5, 9)).rejects.toThrow('saved clause anchor')
+  expect(bodies).toHaveLength(0)
+  await expect(run('session_clause_a', 4, 4)).resolves.toMatchObject({ basis })
+  await expect(run('session_clause_b', 6, 8)).resolves.toMatchObject({ basis })
+  expect(bodies).toHaveLength(2)
+  expect(bodies[0]).toEqual(bodies[1])
+})

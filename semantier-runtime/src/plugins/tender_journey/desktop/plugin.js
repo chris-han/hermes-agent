@@ -60,6 +60,19 @@ const LOCALES = {
     "documentDecisionEvidence": "Source evidence",
     "documentDecisionContributions": "Clause conversations",
     "scopedClauseSources": "Source clauses for this conversation",
+    "startClauseConversation": "Start clause conversation",
+    "combineClauseConversations": "Combine selected clause conversations",
+    "combinedReviewQuestion": "Question for both clauses",
+    "clauseConversation": "Clause conversation",
+    "clauseResult": "Committed clause result",
+    "reviewDocumentStart": "Shared document range start",
+    "reviewDocumentEnd": "Shared document range end",
+    "reviewClauseStart": "Clause range start",
+    "reviewClauseEnd": "Clause range end",
+    "clauseQuestion": "Question for this clause",
+    "reviewClause": "Review clause",
+    "noClauseResult": "No committed result for this document revision.",
+    "saveCombinedClauseReview": "Save proposed combined review",
     sourceParagraph: position => `Paragraph ${position}`,
     "reportLawPackVersion": "Law Pack version used by this report",
     currentIncludedPackVersion: version => `Law Pack currently included in this workspace · v${version}`,
@@ -326,6 +339,19 @@ const LOCALES = {
     "documentDecisionEvidence": "来源证据",
     "documentDecisionContributions": "条款对话",
     "scopedClauseSources": "此对话的来源条款",
+    "startClauseConversation": "开始条款对话",
+    "combineClauseConversations": "合并所选条款对话",
+    "combinedReviewQuestion": "关于两个条款的问题",
+    "clauseConversation": "条款对话",
+    "clauseResult": "已提交的条款结果",
+    "reviewDocumentStart": "共享文档范围起始段",
+    "reviewDocumentEnd": "共享文档范围结束段",
+    "reviewClauseStart": "条款范围起始段",
+    "reviewClauseEnd": "条款范围结束段",
+    "clauseQuestion": "关于此条款的问题",
+    "reviewClause": "审阅条款",
+    "noClauseResult": "此文档版本尚无已提交的结果。",
+    "saveCombinedClauseReview": "保存合并审阅建议",
     sourceParagraph: position => `第 ${position} 段`,
     "reportLawPackVersion": "此报告所用的法律知识包版本",
     currentIncludedPackVersion: version => `当前工作区随附的法律知识包 · v${version}`,
@@ -1099,6 +1125,14 @@ function TenderPage({ request, view: initialView = 'review' }) {
   const questionKey = item && contextQuestionKey(session, data?.context, item)
   const question = questionKey ? questions[questionKey] : null
   const proposalRequest = useRef(null)
+  const [combinedQuestion, setCombinedQuestion] = useState('')
+  const [selectedContributions, setSelectedContributions] = useState(null)
+  const [combinedAnswer, setCombinedAnswer] = useState(null)
+  const combineRequest = useRef(null)
+  const [firstReviewParents, setFirstReviewParents] = useState(null)
+  const [documentRange, setDocumentRange] = useState({ start: '', end: '' })
+  const clauseReviewRequests = useRef([])
+  const clauseRequest = useRef(null)
   const [report, setReport] = useState(null)
   const [publishedPack, setPublishedPack] = useState(null)
   const [includedReadback, setIncludedReadback] = useState(null)
@@ -1247,6 +1281,20 @@ function TenderPage({ request, view: initialView = 'review' }) {
     return await stillOwnsSession() && host.state.connectionId.get() === connectionId
       && host.state.profile.get() === profile && host.state.focusedStoredSessionId.get() === selected
   }
+  const startClauseConversation = () => perform(async live => {
+    const key = JSON.stringify([session, context.material_context_revision, item.subject])
+    if (clauseRequest.current?.key !== key) clauseRequest.current = { key, id: crypto.randomUUID() }
+    const value = await api('/start-clause-conversation', { method: 'POST', body: {
+      subject: item.subject, material_context_revision: context.material_context_revision,
+      request_id: clauseRequest.current.id
+    } })
+    if (!live()) return
+    if (await openManagedReviewSession(value.session_ref, live)) {
+      clauseRequest.current = null
+    } else if (live()) {
+      setStatus(['scenarioChatUnavailable'])
+    }
+  })
   const openContribution = selected => perform(async live => {
     if (!await openManagedReviewSession(selected, live) && live()) setStatus(['scenarioChatUnavailable'])
   })
@@ -1316,6 +1364,66 @@ function TenderPage({ request, view: initialView = 'review' }) {
       const parent = connection?.sessions.find(row => row.key === link.session_key)
       return parent ? [{ key: parent.key, title: parent.title, basis: link.basis }] : []
     }) : []
+  const checkedContributions = selectedContributions && selectedContributions.report === report?.report_ref
+    ? selectedContributions.keys : []
+  const firstParents = firstReviewParents?.session === session ? firstReviewParents.parents : []
+  const parentSessions = (connection?.sessions || []).filter(row => row.key !== session)
+  const setFirstParent = (index, value) => {
+    const next = firstParents.slice()
+    next[index] = value
+    setFirstReviewParents({ session, parents: next })
+  }
+  const loadClauseResults = (index, key) => perform(async live => {
+    const value = await api('/clause-decision-bases', { method: 'POST', body: { session_key: key } })
+    if (live()) setFirstParent(index, { key, bases: value.bases, selected: '' })
+  })
+  const reviewClauseConversation = index => perform(async live => {
+    const parent = firstParents[index]
+    const documentScope = { start: Number(documentRange.start), end: Number(documentRange.end) }
+    const body = { session_key: parent.key, material_context_revision: context.material_context_revision,
+      document_scope: documentScope, review_start: Number(parent.start), review_end: Number(parent.end),
+      message: parent.question.trim() }
+    const key = JSON.stringify(body)
+    if (clauseReviewRequests.current[index]?.key !== key) {
+      clauseReviewRequests.current[index] = { key, id: crypto.randomUUID() }
+    }
+    const result = await api('/review-clause-conversation', { method: 'POST', timeoutMs: 180000,
+      body: { ...body, request_id: clauseReviewRequests.current[index].id } })
+    if (!live()) return
+    const refreshed = await api('/clause-decision-bases', { method: 'POST', body: { session_key: parent.key } })
+    if (live()) setFirstParent(index, { ...parent, bases: refreshed.bases,
+      selected: refreshed.bases.some(entry => entry.basis.artifact_ref === result.basis.artifact_ref)
+        ? result.basis.artifact_ref : '', answer: result.message })
+  })
+  const paragraphNumber = (label, value, onChange) => field(t(label), h(Input, {
+    'aria-label': t(label), type: 'number', min: 1, step: 1, value: value || '', disabled: busy,
+    onChange: event => onChange(event.target.value)
+  }))
+  const combineClauseConversations = () => perform(async live => {
+    const linked = report ? {
+      report: pin('tender_review_report', report, 'report'),
+      parent_bases: reportContributions.filter(parent => checkedContributions.includes(parent.key)).map(parent => parent.basis)
+    } : {
+      session_keys: firstParents.map(parent => parent.key),
+      parent_bases: firstParents.map(parent => parent.bases.find(entry => entry.basis.artifact_ref === parent.selected).basis)
+    }
+    const body = { ...linked, material_context_revision: context.material_context_revision, message: combinedQuestion.trim() }
+    const key = JSON.stringify(body)
+    if (combineRequest.current?.key !== key) combineRequest.current = { key, id: crypto.randomUUID() }
+    const value = await api('/combine-clause-conversations', { method: 'POST', timeoutMs: 180000,
+      body: { ...body, request_id: combineRequest.current.id } })
+    if (live()) setCombinedAnswer({ session, report: report?.report_ref, value, saveId: crypto.randomUUID() })
+  })
+  const saveCombinedClauseReview = () => perform(async live => {
+    const value = await api('/save-combined-clause-review', { method: 'POST', body: {
+      request_id: combinedAnswer.saveId, material_context_revision: context.material_context_revision,
+      predecessor: report ? pin('tender_review_report', report, 'report') : null,
+      continuation_basis: combinedAnswer.value.continuation_basis, formation: combinedAnswer.value.formation
+    } })
+    if (live()) {
+      setReport(value); setCombinedAnswer(null); setStatus(['reportSaved'])
+    }
+  })
   const previews = managed ? (activeScenarioHistory?.previews || []) : (data?.previews || [])
   const savedScenario = scenarioBaseline && sameSubject(scenarioBaseline.subject, item?.subject)
     ? scenarioBaseline
@@ -1547,6 +1655,42 @@ function TenderPage({ request, view: initialView = 'review' }) {
         nativeExecution && h('details', { open: true }, h('summary', null, t('nativeExecutionReceipt')),
           h('pre', { style: { ...mono, whiteSpace: 'pre-wrap' } }, json(nativeExecution)))),
       h('div', { style: mono }, t('document') + json(context.target_artifact_pin)),
+      managed && data.document_clause_start && !report && parentSessions.length > 1 &&
+        h('section', { style: stack },
+          h('h3', null, t('documentDecisionContributions')),
+          paragraphNumber('reviewDocumentStart', documentRange.start, start => setDocumentRange({ ...documentRange, start })),
+          paragraphNumber('reviewDocumentEnd', documentRange.end, end => setDocumentRange({ ...documentRange, end })),
+          ...[0, 1].map(index => {
+            const parent = firstParents[index]
+            const other = firstParents[1 - index]?.key
+            return h('div', { key: index, style: stack },
+              select(t('clauseConversation'), parent?.key || '',
+                parentSessions.filter(row => row.key !== other).map(row => [row.key, row.title]),
+                key => loadClauseResults(index, key), busy),
+              parent && h('div', { style: stack },
+                paragraphNumber('reviewClauseStart', parent.start, start => setFirstParent(index, { ...parent, start })),
+                paragraphNumber('reviewClauseEnd', parent.end, end => setFirstParent(index, { ...parent, end })),
+                field(t('clauseQuestion'), h(Textarea, { 'aria-label': t('clauseQuestion'), maxLength: 2000,
+                  value: parent.question || '', disabled: busy,
+                  onChange: event => setFirstParent(index, { ...parent, question: event.target.value }) })),
+                action(t('reviewClause'), () => reviewClauseConversation(index),
+                  !documentRange.start || !documentRange.end || !parent.start || !parent.end || !parent.question?.trim()),
+                parent.answer && h('p', { style: { ...quoteStyle, whiteSpace: 'pre-wrap' } }, parent.answer)),
+              parent && (parent.bases.length
+                ? select(t('clauseResult'), parent.selected,
+                  parent.bases.map(entry => [entry.basis.artifact_ref, String(entry.message_id)]),
+                  selected => setFirstParent(index, { ...parent, selected }), busy)
+                : h('p', { role: 'status' }, t('noClauseResult'))))
+          }),
+          field(t('combinedReviewQuestion'), h(Textarea, { 'aria-label': t('combinedReviewQuestion'),
+            maxLength: 2000, value: combinedQuestion, disabled: busy,
+            onChange: event => setCombinedQuestion(event.target.value) })),
+          action(t('combineClauseConversations'), combineClauseConversations,
+            !firstParents[0]?.selected || !firstParents[1]?.selected || !combinedQuestion.trim()),
+          combinedAnswer?.session === session && !combinedAnswer.report &&
+            h('section', null, h('h3', null, t('proposedDocumentDecision')),
+              h('p', { style: { ...quoteStyle, whiteSpace: 'pre-wrap' } }, combinedAnswer.value.message),
+              action(t('saveCombinedClauseReview'), saveCombinedClauseReview))),
       savedReports.length > 0 && h('details', null,
         h('summary', null, t('savedDevelopmentReviewReports')),
         ...savedReports.map(saved => action(t('openSavedReport') + saved.recorded_at, () => perform(async live => {
@@ -1618,6 +1762,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
               h('dl', { style: stack },
                 h('dt', null, t('originalWording')), h('dd', { style: quoteStyle }, revisionBasis.quote),
                 h('dt', null, t('revisedWording')), h('dd', { style: quoteStyle }, item.exact_quote))),
+            managed && data.document_clause_start && item.native_scope && action(t('startClauseConversation'), startClauseConversation),
             h('details', null, h('summary', null, t('documentOccurrenceAndExactAnchor')),
               h('pre', { style: { ...mono, whiteSpace: 'pre-wrap' } }, json({ subject: item.subject, location: item.resolved_location }))))),
         view === 'review' && item?.subject.kind === 'SOURCE_OCCURRENCE' && context.preparation_pin &&
@@ -1776,7 +1921,24 @@ function TenderPage({ request, view: initialView = 'review' }) {
         reportContributions.length > 0 && h('section', { style: stack },
           h('h3', null, t('documentDecisionContributions')),
           h('ul', null, ...reportContributions.map(parent =>
-            h('li', { key: parent.basis.artifact_ref }, action(parent.title, () => openContribution(parent.key)))))),
+            h('li', { key: parent.basis.artifact_ref },
+              data.document_clause_start && h('label', null,
+                h('input', { type: 'checkbox', checked: checkedContributions.includes(parent.key),
+                  disabled: busy, onChange: event => setSelectedContributions({ report: report.report_ref,
+                    keys: event.target.checked ? [...checkedContributions, parent.key]
+                      : checkedContributions.filter(key => key !== parent.key) }) }), parent.title),
+              action(parent.title, () => openContribution(parent.key))))),
+          data.document_clause_start && h('div', { style: stack },
+            field(t('combinedReviewQuestion'), h(Textarea, {
+              'aria-label': t('combinedReviewQuestion'), maxLength: 2000, value: combinedQuestion,
+              disabled: busy, onChange: event => setCombinedQuestion(event.target.value)
+            })),
+            action(t('combineClauseConversations'), combineClauseConversations,
+              checkedContributions.length !== 2 || !combinedQuestion.trim()),
+            combinedAnswer?.session === session && combinedAnswer.report === report.report_ref &&
+              h('section', null, h('h3', null, t('proposedDocumentDecision')),
+                h('p', { style: { ...quoteStyle, whiteSpace: 'pre-wrap' } }, combinedAnswer.value.message),
+                action(t('saveCombinedClauseReview'), saveCombinedClauseReview)))),
         reportRelease && h('dl', { style: stack, 'data-testid': 'native-tender-report-pack-version' },
           h('dt', null, t('reportLawPackVersion')),
           h('dd', { style: { margin: 0 } }, h('code', { style: quoteStyle }, reportRelease.artifact_hash)),

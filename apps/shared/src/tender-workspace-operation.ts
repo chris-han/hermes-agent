@@ -70,13 +70,17 @@ function currentCatalogCoverage(items: CatalogSeries[], scope: WorkspaceScope) {
   return { catalogs: [...latest.values()], revision_work: [...revisions.values()] }
 }
 
+const documentDecisionBounds = {
+  max_candidates: 2, max_items: 128, max_payload_bytes: 16384, max_context_tokens: 16384,
+  max_event_steps: 64, max_closure_bytes: 65536, max_retrieval_latency_ms: 5000
+}
 const review = '/api/tender-review'
 export const tenderPluginPath = '/api/plugins/tender_journey'
 
 export interface TenderOperations {
   scope: WorkspaceScope
   authorize: () => Promise<string | null | void>
-  cloud: (path: string, sessionRef?: string, body?: JsonObject) => Promise<Response>
+  cloud: (path: string, sessionRef?: string, body?: JsonObject, method?: 'PUT') => Promise<Response>
   native?: (operation: 'native-pack-verify' | 'native-pack-evaluate', body: JsonObject) => Promise<JsonObject>
 }
 
@@ -188,11 +192,259 @@ export async function tenderWorkspaceOperation(
     return value
   }
 
+  if (action === '/start-clause-conversation' && method === 'POST') {
+    const selection = object(body)
+    const parent = await context()
+    if (selection.material_context_revision !== parent.material_context_revision) {
+      throw new Error('The document review changed. Reload it before starting a conversation.')
+    }
+    const clause = parent.source_items?.map(object).find(item =>
+      platform.equal(item.subject, selection.subject) && item.native_scope)
+    if (!clause) { throw new Error('Select an exact prepared DOCX paragraph.') }
+
+    const document = object(parent)
+    const nativeScope = object(clause.native_scope)
+    const target = pin(parent.target_artifact_pin, ['workspace_artifact'])
+    const preparation = pin(parent.preparation_pin, ['workspace_artifact_preparation'])
+    const requestId = selection.request_id
+    if (typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(requestId)) {
+      throw new Error('Invalid clause conversation request identity.')
+    }
+    const label = 'Review paragraph ' + nativeScope.start
+    const created = object(await (await cloud('/api/sessions', undefined, {
+      friendlyId: 'session_desktop_' + requestId, label
+    })).json())
+    const child = created.sessionKey
+    if (typeof child !== 'string' || !/^session_[a-f0-9]{12}$/.test(child) || child === session) {
+      throw new Error('The independent conversation could not be identified.')
+    }
+
+    const inventory = object(await (await cloud('/api/workbench/artifacts', child)).json())
+    const binding = object(inventory.runtime_target)
+    if (inventory.organization_id !== scope.organizationId || inventory.workspace_id !== scope.workspaceId) {
+      throw new Error('The new conversation belongs to a different Workspace.')
+    }
+    if (!Array.isArray(binding.entries)) { throw new Error('The new conversation target is unavailable.') }
+    const prior = binding.entries[0]
+    const published = object(inventory.workspace_runtime_target_head)
+    const inherited = binding.binding_set_ref === published.binding_set_ref &&
+      binding.binding_set_hash === published.binding_set_hash
+    if (!inherited && prior && (!platform.equal(prior.artifact_pin, target) || !platform.equal(prior.preparation_pin, preparation))) {
+      throw new Error('The new conversation already has a different document target.')
+    }
+    if (inherited || !prior) {
+      await cloud('/api/workbench/artifact-bindings/RUNTIME/TARGET', child, {
+        schema_version: 'bind_lifecycle_artifact_command.v1',
+        request_id: requestId, idempotency_key: requestId, ingress: 'DIRECT',
+        lifecycle: 'RUNTIME', role: 'TARGET', binding_scope: 'SESSION',
+        artifact_pin: target, preparation_pin: preparation,
+        expected_collection_revision: inventory.collection_revision,
+        expected_binding_set_pin: { artifact_kind: 'lifecycle_artifact_binding_set',
+          artifact_ref: binding.binding_set_ref, artifact_hash: binding.binding_set_hash },
+        expected_binding_set_revision: binding.revision,
+        cursor_ref: inventory.cursor_ref, expected_projection_hash: inventory.material_projection_hash,
+        expected_material_context_revision: inventory.material_context_revision,
+        insert_at: null, select_after_bind: false, expected_selection_pin: null, expected_selection_revision: null
+      }, 'PUT')
+    }
+
+    const bound = object(await (await cloud(review + '/context', child)).json())
+    const childRef = scope.workspaceId + ':' + child
+    if (bound.session_ref !== childRef || !platform.equal(bound.target_artifact_pin, target) ||
+        !platform.equal(bound.preparation_pin, preparation)) {
+      throw new Error('The exact document preparation is unavailable in the new conversation.')
+    }
+    const anchor = object(await (await cloud(review + '/professional-reviews', child, {
+      schema_version: 'tender_scoped_review_command.v1', mode: 'SOURCE_CONTEXT_ONLY',
+      request_id: requestId, cursor_ref: bound.cursor_ref,
+      expected_material_context_revision: bound.material_context_revision,
+      target_artifact_pin: target, preparation_pin: preparation, intent: label, scope: nativeScope,
+      source_identity_ref: document.source_identity_ref, source_hash: document.source_hash,
+      source_version: document.source_version, canonical_source_ir_pin: document.canonical_source_ir_pin
+    })).json())
+    if (anchor.session_ref !== childRef || anchor.organization_id !== scope.organizationId ||
+        anchor.workspace_id !== scope.workspaceId || !platform.equal(anchor.preparation_pin, preparation)) {
+      throw new Error('The source anchor could not be verified.')
+    }
+    await authorize()
+    return { scope: signedScope, session_ref: child, anchor }
+  }
+
+  const readClauseContext = async (key: unknown, current: TenderContext) => {
+    if (typeof key !== 'string' || !/^session_[a-zA-Z0-9_-]{1,96}$/.test(key) || key === session) {
+      throw new Error('Select an independent clause conversation.')
+    }
+    const child = object(await (await cloud(review + '/context', key)).json())
+    if (child.session_ref !== scope.workspaceId + ':' + key ||
+        !platform.equal(child.preparation_pin, current.preparation_pin)) {
+      throw new Error('The clause conversation belongs to a different document preparation.')
+    }
+    return child
+  }
+  const readClauseBases = async (key: unknown, current: TenderContext) => {
+    const child = await readClauseContext(key, current)
+    return Array.isArray(child.clause_decision_bases) ? child.clause_decision_bases.map(object) : []
+  }
+
+  if (action === '/clause-decision-bases' && method === 'POST') {
+    const current = await context()
+    return { bases: await readClauseBases(object(body).session_key, current) }
+  }
+
+  if (action === '/review-clause-conversation' && method === 'POST') {
+    const selection = object(body)
+    const current = await context()
+    if (selection.material_context_revision !== current.material_context_revision) {
+      throw new Error('The document review changed. Reload it before reviewing clauses.')
+    }
+    const child = await readClauseContext(selection.session_key, current)
+    const document = object(current)
+    const preparation = pin(current.preparation_pin, ['workspace_artifact_preparation'])
+    const target = pin(current.target_artifact_pin, ['workspace_artifact'])
+    const requested = object(selection.document_scope)
+    const start = requested.start
+    const end = requested.end
+    const reviewStart = selection.review_start
+    const reviewEnd = selection.review_end
+    if (typeof start !== 'number' || typeof end !== 'number' || !Number.isInteger(start) ||
+        !Number.isInteger(end) || start < 1 || end < start || end - start >= 32 ||
+        typeof reviewStart !== 'number' || typeof reviewEnd !== 'number' ||
+        !Number.isInteger(reviewStart) || !Number.isInteger(reviewEnd) ||
+        reviewStart < start || reviewEnd > end || reviewStart > reviewEnd) {
+      throw new Error('Select a clause range inside the bounded document range.')
+    }
+    const anchored = Array.isArray(child.scoped_reviews) && child.scoped_reviews.map(object).some(anchor => {
+      const range = object(anchor.scope)
+      return platform.equal(anchor.preparation_pin, preparation) &&
+        range.kind === 'DOCX_BODY_PARAGRAPH_RANGE' &&
+        typeof range.start === 'number' && typeof range.end === 'number' &&
+        range.start >= reviewStart && range.end <= reviewEnd
+    })
+    if (!anchored) { throw new Error('The review range must include the saved clause anchor.') }
+    const message = typeof selection.message === 'string' ? selection.message.trim() : ''
+    const requestIdentity = selection.request_id
+    if (!message || message.startsWith('/') || message.length > 2000 ||
+        typeof requestIdentity !== 'string' || !/^[a-f0-9-]{36}$/.test(requestIdentity)) {
+      throw new Error('Enter a bounded question and a valid document review range.')
+    }
+    const graph = object(await read('/professional-reviews', {
+      schema_version: 'tender_document_decision_context_command.v1', mode: 'DOCUMENT_DECISION_CONTEXT',
+      cursor_ref: current.cursor_ref,
+      expected_material_context_revision: current.material_context_revision,
+      target_artifact_pin: target, preparation_pin: preparation,
+      source_identity_ref: document.source_identity_ref, source_hash: document.source_hash,
+      source_version: document.source_version, canonical_source_ir_pin: document.canonical_source_ir_pin,
+      intent: 'Review exact prepared document occurrences',
+      scope: { kind: 'DOCX_BODY_PARAGRAPH_RANGE', start, end }
+    }))
+    if (graph.state !== 'ADMITTED' || !platform.equal(object(graph.world).source_graph, preparation) ||
+        !Array.isArray(graph.assertions)) {
+      throw new Error('The shared prepared-document graph could not be verified.')
+    }
+    const contextGraph = pin({ artifact_kind: 'context_graph', artifact_ref: graph.artifact_ref,
+      artifact_hash: graph.artifact_hash }, ['context_graph'])
+    const selectedIds = new Set(Array.from({ length: reviewEnd - reviewStart + 1 },
+      (_, index) => 'paragraph:' + (reviewStart + index)))
+    const assertions = graph.assertions.map(object).map(assertion => assertion.assertion_id)
+      .filter(id => typeof id === 'string' && selectedIds.has(id))
+    if (!assertions.length) { throw new Error('No admitted occurrences match the clause range.') }
+    const childKey = selection.session_key as string
+    const result = object(await (await cloud('/api/sessions/' + childKey + '/chat', childKey, {
+      message, requestIdentity,
+      decision_context: { context_graph: contextGraph, assertion_ids: assertions, bounds: documentDecisionBounds }
+    })).json())
+    if (result.session_id !== childKey || typeof result.message !== 'string') {
+      throw new Error('The result belongs to a different clause conversation.')
+    }
+    await authorize()
+    return { message: result.message, basis: pin(result.continuation_basis, ['semantic_continuation_basis']) }
+  }
+
+  if (action === '/combine-clause-conversations' && method === 'POST') {
+    const selection = object(body)
+    const current = await context()
+    if (selection.material_context_revision !== current.material_context_revision) {
+      throw new Error('The document review changed. Reload it before combining conversations.')
+    }
+    if (!Array.isArray(selection.parent_bases) || selection.parent_bases.length !== 2) {
+      throw new Error('Select two independent clause conversations.')
+    }
+    const parents = selection.parent_bases.map(value => pin(value, ['semantic_continuation_basis']))
+    if (selection.report) {
+      const reportPin = pin(selection.report, ['tender_review_report'])
+      const report = object(await reopen(reportPin))
+      const links = object(object(current).document_decision_contributions)[reportPin.artifact_ref]
+      if (!platform.equal(report.preparation_pin, current.preparation_pin) || !Array.isArray(links)) {
+        throw new Error('The saved contributions belong to a different document preparation.')
+      }
+      const selected = parents.map(parent => links.map(object).find(link => platform.equal(link.basis, parent)))
+      if (selected.some(link => !link) || new Set(selected.map(link => link?.session_key)).size !== parents.length) {
+        throw new Error('Select two independent clause conversations.')
+      }
+    } else {
+      const keys = selection.session_keys
+      if (!Array.isArray(keys) || keys.length !== 2 || new Set(keys).size !== 2) {
+        throw new Error('Select two independent clause conversations.')
+      }
+      for (const [index, key] of keys.entries()) {
+        const bases = await readClauseBases(key, current)
+        if (!bases.some(entry => platform.equal(entry.basis, parents[index]))) {
+          throw new Error('The selected clause result is no longer available.')
+        }
+      }
+    }
+    const message = typeof selection.message === 'string' ? selection.message.trim() : ''
+    const requestIdentity = selection.request_id
+    if (!message || message.startsWith('/') || message.length > 2000 ||
+        typeof requestIdentity !== 'string' || !/^[a-f0-9-]{36}$/.test(requestIdentity)) {
+      throw new Error('Enter a bounded question for the selected clauses.')
+    }
+    const result = object(await (await cloud('/api/sessions/' + session + '/chat', session, {
+      message, requestIdentity,
+      decision_context: { parent_bases: parents, bounds: documentDecisionBounds }
+    })).json())
+    if (result.session_id !== session || typeof result.message !== 'string') {
+      throw new Error('The combined review belongs to a different conversation.')
+    }
+    const continuationBasis = pin(result.continuation_basis, ['semantic_continuation_basis'])
+    const formation = pin(result.decision_context_formation, ['continuation_working_context_formation'])
+    await authorize()
+    return { message: result.message, continuation_basis: continuationBasis, formation }
+  }
+
+  if (action === '/save-combined-clause-review' && method === 'POST') {
+    const selection = object(body)
+    const current = await context()
+    if (selection.material_context_revision !== current.material_context_revision) {
+      throw new Error('The document review changed. Reload it before saving the combined review.')
+    }
+    const requestId = selection.request_id
+    if (typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(requestId)) {
+      throw new Error('Invalid review save request identity.')
+    }
+    const report = await read<ScopedArtifact>('/reports', {
+      request_id: requestId, idempotency_key: requestId,
+      expected_material_context_revision: current.material_context_revision,
+      target_artifact_pin: pin(current.target_artifact_pin, ['workspace_artifact']),
+      preparation_pin: pin(current.preparation_pin, ['workspace_artifact_preparation']),
+      review_record_pins: (current.record_head_pins ?? []).map(value => pin(value, ['tender_review_record'])),
+      episode_pin: null,
+      predecessor_report_pin: selection.predecessor ? pin(selection.predecessor, ['tender_review_report']) : null,
+      document_decision: {
+        continuation_basis: pin(selection.continuation_basis, ['semantic_continuation_basis']),
+        formation: pin(selection.formation, ['continuation_working_context_formation'])
+      }
+    })
+    verifyScope(report)
+    await authorize()
+    return report
+  }
+
   if (action === '/context' && method === 'GET') {
     const value = await context()
     await authorize()
 
-    return { scope: signedScope, session_ref: session, context: value, models: [], previews: [] }
+    return { scope: signedScope, session_ref: session, context: value, models: [], previews: [], document_clause_start: true }
   }
 
   if ((action === '/saved-comparisons' && method === 'GET') ||

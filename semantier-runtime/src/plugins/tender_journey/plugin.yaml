@@ -1,6 +1,6 @@
 name: tender_journey
 display_name: Tender Review Journey
-version: "0.4.3"
+version: "0.4.4"
 description: Authenticated workflow continuity and production-owner Tender journey commands.
 author: Semantier
 kind: standalone
@@ -8,7 +8,7 @@ platforms: [linux, macos, windows]
 platform_compatibility: [cli, weixin, feishu, api_server, acp]
 renderer_module:
   path: desktop/plugin.js
-  sha256: ed7c413bdd88e404d55f16c4c3c75300e957cea3675207216c8ccac19ead6c7d
+  sha256: ea2fd2df1a322c20a5dad4a7ec7581ee361459efd774946dccc6307326b33cd4
   sdk_contract: hermes.plugin-sdk.v1
   routes:
     - /tender-law-review
