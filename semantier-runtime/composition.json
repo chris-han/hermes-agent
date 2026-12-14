@@ -1220,7 +1220,7 @@
     },
     {
       "path": "src/agents/webapi/session_routes.py",
-      "sha256": "17a9e374d415164426dd3903fc056795ea03c41c05e71d339ab3f09b608a6b86"
+      "sha256": "8d5b3d08122cadc4247e3cdd9ddeba1ec7a2b3025a7bb002e02656888be82dfd"
     },
     {
       "path": "src/agents/webapi/session_service.py",

@@ -77,6 +77,7 @@ from semantier.semantica_context_graph.bridge import TenderExpertRequest
 from semantier.semantica_context_graph.tender_mapper import MAPPER_VERSION
 from semantier.semantica_context_graph.workflow_context import (
     WorkflowContextRejected,
+    browser_source_anchor,
     resolve_untrusted_workbench_hint,
 )
 from storage.human_grounding_store import HumanGroundingStore
@@ -535,6 +536,68 @@ def _resolve_v4_workbench_selection(
     )
 
 
+def _resolve_accepted_release_workbench_context(
+    ctx: RequestContext,
+    selection: KnowledgeWorkbenchContextV4,
+    trusted: dict[str, Any],
+) -> str:
+    """Resolve the OW2 selection against the tenant's materialized release."""
+    from agents.webapi.knowledge_builder_routes import _eos_path
+
+    release_ref = selection.accepted_release_id
+    if (
+        not release_ref
+        or release_ref != selection.graph_ref
+        or release_ref != selection.graph_version
+        or release_ref != selection.accepted_release_version
+        or len(selection.selected_node_ids) != 1
+        or selection.selected_edge_ids
+    ):
+        raise HTTPException(status_code=409, detail="invalid accepted release selection")
+
+    store = HumanGroundingStore(_eos_path(), graph_backend=None)
+    try:
+        record = store.read_materialized_release_record(
+            release_ref,
+            organization_id=str(ctx.organization_id),
+            workspace_id=str(ctx.workspace_id),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="stale or invalid graph release") from exc
+    finally:
+        store._conn.close()
+
+    if (
+        record["retirement_state"] != "active"
+        or record["lifecycle_status"] != "materialized"
+        or record["lineage_contract"] != "exact_v4_v3"
+        or record["content_hash"] != selection.graph_hash
+    ):
+        raise HTTPException(status_code=409, detail="stale or invalid graph release")
+    node_id = selection.selected_node_ids[0]
+    node = next((node for node in record["release"]["nodes"] if node["node_id"] == node_id), None)
+    if node is None:
+        raise HTTPException(status_code=409, detail="node not found in graph release")
+
+    trusted.update({
+        "graphRef": release_ref,
+        "graphVersion": release_ref,
+        "graphHash": record["content_hash"],
+        "authorityState": "authoritative",
+        "acceptedReleaseId": release_ref,
+        "acceptedReleaseVersion": release_ref,
+        "selectedNodeIds": [node_id],
+        "sourceAnchors": [
+            browser_source_anchor(anchor)
+            for anchor in (node.get("properties") or {}).get("source_anchors", [])
+        ],
+        "governanceState": "approved",
+        "hasAcceptedRelease": True,
+    })
+    trusted["userIntent"] = _resolve_v4_user_intent(selection.user_intent, trusted)
+    return KnowledgeWorkbenchContextV4.model_validate(trusted).model_dump_json(by_alias=True)
+
+
 def _resolve_workbench_context_hint(ctx: RequestContext, raw: Any) -> str | None:
     """Re-resolve browser graph context before bounded specialist use."""
     if raw is None:
@@ -615,6 +678,10 @@ def _resolve_workbench_context_hint(ctx: RequestContext, raw: Any) -> str | None
         )
     if not organization_id or not artifact_id or not graph_version or not graph_hash:
         raise HTTPException(status_code=400, detail="graphRef, graphVersion, and graphHash are required")
+    if v4_context is not None and raw.get("acceptedReleaseId"):
+        return _resolve_accepted_release_workbench_context(
+            ctx, KnowledgeWorkbenchContextV4.model_validate(raw), v4_context
+        )
     repository = ContextGraphArtifactRepository(
         ctx.workspace_root,
         organization_id=organization_id,
