@@ -589,7 +589,7 @@ def _resolve_accepted_release_workbench_context(
         "selectedNodeIds": [node_id],
         "sourceAnchors": [
             browser_source_anchor(anchor)
-            for anchor in (node.get("properties") or {}).get("source_anchors", [])
+            for anchor in node.get("source_anchors", [])
         ],
         "governanceState": "approved",
         "hasAcceptedRelease": True,
