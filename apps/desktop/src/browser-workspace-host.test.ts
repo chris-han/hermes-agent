@@ -74,13 +74,13 @@ it('discards a BFF response when the signed Workspace identity changes in flight
   )
 })
 
-it('reads Task Runtime sidebar inventory through the signed Workspace owner', async () => {
+it('reads SessionDB sidebar inventory even when Task Runtime is enabled', async () => {
   vi.stubEnv('VITE_TASK_RUNTIME', '1')
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const { pathname } = new URL(String(input))
     if (pathname === '/auth/context') {return Response.json(identity)}
-    if (pathname === '/api/sessions') {
-      return Response.json({ sessions: [{ key: 'work-a', title: 'Task Runtime conversation' }] })
+    if (pathname === '/api/semantier-proxy/api/sessions') {
+      return Response.json({ sessions: [{ key: 'work-a', title: 'SessionDB conversation' }] })
     }
     throw new Error(`Unexpected request ${pathname}`)
   }))
@@ -91,7 +91,7 @@ it('reads Task Runtime sidebar inventory through the signed Workspace owner', as
     path: '/api/profiles/sessions/sidebar?recents_profile=default',
     workspaceScope: connection.workspaceScope
   })).resolves.toMatchObject({
-    recents: { sessions: [{ id: 'work-a', title: 'Task Runtime conversation' }] }
+    recents: { sessions: [{ id: 'work-a', title: 'SessionDB conversation' }] }
   })
 })
 
@@ -153,12 +153,14 @@ it('creates and sends through the signed Workspace owners, then reads the author
     expect(new Headers(init?.headers).get('x-semantier-csrf')).toBe('1')
 
     if (url.pathname === '/api/sessions') {
+      expect(url.searchParams.get('owner')).toBe('sessiondb')
       expect(JSON.parse(String(init?.body))).toEqual({ label: 'New chat', requestIdentity: 'create-a' })
 
       return Response.json({ ok: true, sessionKey: sessionId, entry: { key: sessionId } })
     }
 
     expect(url.pathname).toBe('/api/send-stream')
+    expect(url.searchParams.get('owner')).toBe('sessiondb')
     expect(JSON.parse(String(init?.body))).toMatchObject({
       sessionKey: sessionId, message: 'Hello', requestIdentity: 'turn-a', idempotencyKey: 'turn-a'
     })

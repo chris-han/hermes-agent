@@ -171,7 +171,7 @@ function createWorkspacePort(wingmanEnabled: boolean): RendererWorkspacePort {
       if (!/^[A-Za-z0-9_-]{1,96}$/.test(requestIdentity)) {throw new Error('Invalid Main creation request identity.')}
       await assertSignedScope(origin, scope)
 
-      const result = await json<{ ok?: boolean; sessionKey?: string; entry?: { key?: string } }>('/api/sessions', {
+      const result = await json<{ ok?: boolean; sessionKey?: string; entry?: { key?: string } }>('/api/sessions?owner=sessiondb', {
         method: 'POST', body: JSON.stringify({ label, requestIdentity })
       })
 
@@ -193,7 +193,7 @@ function createWorkspacePort(wingmanEnabled: boolean): RendererWorkspacePort {
       try {
         await assertSignedScope(origin, scope)
 
-        const response = await successfulWorkspaceRequest('/api/send-stream', {
+        const response = await successfulWorkspaceRequest('/api/send-stream?owner=sessiondb', {
           method: 'POST',
           body: JSON.stringify({
             sessionKey: sessionId, friendlyId: sessionId, message, history: [],
@@ -226,7 +226,6 @@ function createWorkspacePort(wingmanEnabled: boolean): RendererWorkspacePort {
 
 export function createBrowserWorkspaceHost(): RendererHost {
   const taskRuntime = import.meta.env.VITE_TASK_RUNTIME === '1'
-  const sessionInventoryPath = taskRuntime ? '/api/sessions' : workspaceApiPath('/api/sessions')
   const workspace = createWorkspacePort(!taskRuntime || import.meta.env.VITE_WINMAN === '1')
   let connection: HermesConnection | null = null
 
@@ -291,7 +290,7 @@ export function createBrowserWorkspaceHost(): RendererHost {
           throw Object.assign(new Error('This Workspace session list is outside the active Workspace profile.'), { statusCode: 404 })
         }
 
-        const inventory = await json<{ sessions?: unknown[] }>(sessionInventoryPath)
+        const inventory = await json<{ sessions?: unknown[] }>(workspaceApiPath('/api/sessions'))
 
         if (!Array.isArray(inventory.sessions)) {throw new Error('Workspace Main returned an invalid session inventory.')}
 
