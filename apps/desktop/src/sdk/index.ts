@@ -49,6 +49,7 @@ import { registry } from '@/contrib/registry'
 import type { WorkspaceMode } from '@/contrib/types'
 import { deleteProfile, getLogs, getStatus, hermesApi, type HermesGateway } from '@/hermes'
 import { traceIdentityChange } from '@/lib/identity-trace'
+import { getRendererHost } from '@/renderer-host'
 import { completeMcpDesktopOAuth } from '@/lib/mcp-dashboard-oauth'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import {
@@ -62,6 +63,7 @@ import {
   retireLocalProfileGateways
 } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
+import { requestRoute } from '@/store/recovery-requests'
 import {
   $activeGatewayProfile,
   $gatewaySwapTarget,
@@ -1066,6 +1068,10 @@ export const host = {
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
           const navigate = (to: string, opts?: { replace?: boolean }) => {
+            if (getRendererHost()?.nativeRuntimeControl === false) {
+              requestRoute(to.replace(/^#/, ''), opts?.replace)
+              return
+            }
             const target = to.startsWith('#') ? to : `#${to}`
 
             if (opts?.replace) {
