@@ -479,3 +479,33 @@ it('starts a clause conversation using only an exact source and a session-only t
   expect(cloud).toHaveBeenCalledTimes(1)
   await expect(start(7)).resolves.toMatchObject({ session_ref: child })
 })
+
+it('sends only selected independent retained clauses through protected Chat', async () => {
+  const report = { ...artifact, artifact_kind: 'tender_review_report', artifact_ref: 'report:one' }
+  const preparation = { ...artifact, artifact_kind: 'workspace_artifact_preparation' }
+  const parents = ['one', 'two'].map(id => ({
+    ...artifact, artifact_kind: 'semantic_continuation_basis', artifact_ref: 'basis:' + id
+  }))
+  const formation = { ...artifact, artifact_kind: 'continuation_working_context_formation' }
+  const signed = { organization_id: scope.organizationId, workspace_id: scope.workspaceId,
+    session_ref: scope.workspaceId + ':session_owned' }
+  const context = { ...signed, preparation_pin: preparation, material_context_revision: 3,
+    document_decision_contributions: { [report.artifact_ref]: parents.map((basis, index) => ({ basis, session_key: 'clause_' + index })) } }
+  const cloud = vi.fn(async (path: string, session?: string, body?: unknown) => {
+    expect(session).toBe('session_owned')
+    if (path === '/api/tender-review/context') return Response.json(context)
+    if (path.startsWith('/api/tender-review/reports/')) return Response.json({ ...signed, preparation_pin: preparation })
+    expect(path).toBe('/api/sessions/session_owned/chat')
+    expect(body).toMatchObject({ message: 'Compare the obligations', decision_context: { parent_bases: parents } })
+    return Response.json({ session_id: 'session_owned', message: 'Provisional.', continuation_basis: parents[0],
+      decision_context_formation: formation })
+  })
+  const run = (parent_bases: typeof parents) => tenderWorkspaceOperation(
+    tenderPluginPath + '/combine-clause-conversations' + suffix, 'POST',
+    { report, parent_bases, material_context_revision: 3, message: 'Compare the obligations',
+      request_id: '7b53fe5b-fbd9-44cf-bec2-180310b66c55' }, { scope, authorize: async () => 'DEVELOPMENT', cloud }
+  )
+  await expect(run([parents[0], parents[0]])).rejects.toThrow('independent')
+  expect(cloud).toHaveBeenCalledTimes(2)
+  await expect(run(parents)).resolves.toEqual({ message: 'Provisional.', continuation_basis: parents[0], formation })
+})

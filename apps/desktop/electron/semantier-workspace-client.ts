@@ -401,6 +401,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
       if (workbenchSession && (
         (path === '/api/workbench/artifacts' && body === undefined && !method) ||
+        (path === '/api/sessions/' + encodeURIComponent(workbenchSession) + '/chat' && body?.decision_context && !method) ||
         (path === '/api/workbench/artifact-bindings/RUNTIME/TARGET' && body?.binding_scope === 'SESSION' && method === 'PUT')
       )) {
         return request('/api/semantier-proxy' + path, body, method, undefined, scope, workbenchSession)

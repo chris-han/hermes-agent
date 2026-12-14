@@ -266,6 +266,77 @@ export async function tenderWorkspaceOperation(
     return { scope: signedScope, session_ref: child, anchor }
   }
 
+  if (action === '/combine-clause-conversations' && method === 'POST') {
+    const selection = object(body)
+    const current = await context()
+    if (selection.material_context_revision !== current.material_context_revision) {
+      throw new Error('The document review changed. Reload it before combining conversations.')
+    }
+    const reportPin = pin(selection.report, ['tender_review_report'])
+    const report = object(await reopen(reportPin))
+    if (!platform.equal(report.preparation_pin, current.preparation_pin)) {
+      throw new Error('The saved contributions belong to a different document preparation.')
+    }
+    const links = object(object(current).document_decision_contributions)[reportPin.artifact_ref]
+    if (!Array.isArray(links) || !Array.isArray(selection.parent_bases)) {
+      throw new Error('Select contributions from the exact saved proposal.')
+    }
+    const parents = selection.parent_bases.map(value => pin(value, ['semantic_continuation_basis']))
+    const selected = parents.map(parent => links.map(object).find(link => platform.equal(link.basis, parent)))
+    if (parents.length !== 2 || selected.some(link => !link) ||
+        new Set(selected.map(link => link?.session_key)).size !== parents.length) {
+      throw new Error('Select two independent clause conversations.')
+    }
+    const message = typeof selection.message === 'string' ? selection.message.trim() : ''
+    const requestIdentity = selection.request_id
+    if (!message || message.startsWith('/') || message.length > 2000 ||
+        typeof requestIdentity !== 'string' || !/^[a-f0-9-]{36}$/.test(requestIdentity)) {
+      throw new Error('Enter a bounded question for the selected clauses.')
+    }
+    const result = object(await (await cloud('/api/sessions/' + session + '/chat', session, {
+      message, requestIdentity,
+      decision_context: { parent_bases: parents, bounds: {
+        max_candidates: 2, max_items: 128, max_payload_bytes: 16384, max_context_tokens: 16384,
+        max_event_steps: 64, max_closure_bytes: 65536, max_retrieval_latency_ms: 5000
+      } }
+    })).json())
+    if (result.session_id !== session || typeof result.message !== 'string') {
+      throw new Error('The combined review belongs to a different conversation.')
+    }
+    const continuationBasis = pin(result.continuation_basis, ['semantic_continuation_basis'])
+    const formation = pin(result.decision_context_formation, ['continuation_working_context_formation'])
+    await authorize()
+    return { message: result.message, continuation_basis: continuationBasis, formation }
+  }
+
+  if (action === '/save-combined-clause-review' && method === 'POST') {
+    const selection = object(body)
+    const current = await context()
+    if (selection.material_context_revision !== current.material_context_revision) {
+      throw new Error('The document review changed. Reload it before saving the combined review.')
+    }
+    const requestId = selection.request_id
+    if (typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(requestId)) {
+      throw new Error('Invalid review save request identity.')
+    }
+    const report = await read<ScopedArtifact>('/reports', {
+      request_id: requestId, idempotency_key: requestId,
+      expected_material_context_revision: current.material_context_revision,
+      target_artifact_pin: pin(current.target_artifact_pin, ['workspace_artifact']),
+      preparation_pin: pin(current.preparation_pin, ['workspace_artifact_preparation']),
+      review_record_pins: (current.record_head_pins ?? []).map(value => pin(value, ['tender_review_record'])),
+      episode_pin: null,
+      predecessor_report_pin: pin(selection.predecessor, ['tender_review_report']),
+      document_decision: {
+        continuation_basis: pin(selection.continuation_basis, ['semantic_continuation_basis']),
+        formation: pin(selection.formation, ['continuation_working_context_formation'])
+      }
+    })
+    verifyScope(report)
+    await authorize()
+    return report
+  }
+
   if (action === '/context' && method === 'GET') {
     const value = await context()
     await authorize()
