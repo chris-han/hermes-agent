@@ -143,10 +143,13 @@ it('creates and sends through the signed Workspace owners, then reads the author
 
     if (url.pathname === '/auth/context') {return Response.json(identity)}
 
-    if (url.pathname === '/api/history') {
-      expect(url.searchParams.get('sessionKey')).toBe(sessionId)
-
-      return Response.json({ sessionId, messages: sent ? messages : [] })
+    if (url.pathname === '/api/semantier-proxy/api/sessions/' + sessionId + '/messages') {
+      return Response.json({
+        session_id: sessionId,
+        messages: sent ? messages.map(row => ({
+          id: Number(row.messageId), role: row.role, content: row.text, metadata: row.metadata
+        })) : []
+      })
     }
 
     expect(init?.method).toBe('POST')
@@ -175,7 +178,10 @@ it('creates and sends through the signed Workspace owners, then reads the author
   await expect(port?.createSession?.(window.location.origin, scope, 'New chat', 'create-a'))
     .resolves.toEqual({ sessionId, messages: [] })
   await expect(port?.send?.(window.location.origin, scope, sessionId, 'Hello', 'turn-a'))
-    .resolves.toEqual({ sessionId, messages })
+    .resolves.toMatchObject({
+      sessionId,
+      messages: messages.map(({ text, ...message }) => ({ ...message, content: text }))
+    })
   expect(fetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(2)
 })
 

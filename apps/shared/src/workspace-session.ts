@@ -100,7 +100,10 @@ export function workspaceTranscript(history: WorkspaceHistory) {
 }
 
 /** Signed Main reads shared by hosts that provide their own HTTP requester. */
-export function createWorkspaceSessionReads(request: (path: string) => Promise<Response>) {
+export function createWorkspaceSessionReads(
+  request: (path: string) => Promise<Response>,
+  { sessionDb = false } = {}
+) {
   return {
     async identity(): Promise<WorkspaceIdentity> {
       try {
@@ -118,26 +121,34 @@ export function createWorkspaceSessionReads(request: (path: string) => Promise<R
     },
     async history(sessionKey: string, afterId?: string): Promise<WorkspaceHistory> {
       if (afterId !== undefined && !/^\d+$/.test(afterId)) { throw new Error('Invalid message cursor.') }
-      const query = new URLSearchParams({ sessionKey })
-
-      if (afterId !== undefined) { query.set('afterId', afterId) }
-      let result: WorkspaceHistory
-
-      try {
-        result = await (await request(`/api/history?${query}`)).json()
-      } catch (error) {
-        if ((error as { statusCode?: number }).statusCode !== 404) { throw error }
+      const nativeHistory = async (): Promise<WorkspaceHistory> => {
         const nativeQuery = afterId === undefined ? '' : '?after_id=' + encodeURIComponent(afterId)
-
         const snapshot = await (await request(
           '/api/sessions/' + encodeURIComponent(sessionKey) + '/messages' + nativeQuery
         )).json()
 
-        result = {
+        return {
           sessionId: snapshot.session_id, hasMore: snapshot.pagination?.has_more,
           nextCursor: snapshot.pagination?.next_cursor,
           messages: snapshot.messages.map((row: { id: number; role: string; content: unknown; metadata?: Record<string, unknown> }) =>
             ({ messageId: String(row.id), role: row.role, content: row.content, metadata: row.metadata }))
+        }
+      }
+
+      let result: WorkspaceHistory
+
+      if (sessionDb) {
+        result = await nativeHistory()
+      } else {
+        const query = new URLSearchParams({ sessionKey })
+
+        if (afterId !== undefined) { query.set('afterId', afterId) }
+
+        try {
+          result = await (await request(`/api/history?${query}`)).json()
+        } catch (error) {
+          if ((error as { statusCode?: number }).statusCode !== 404) { throw error }
+          result = await nativeHistory()
         }
       }
 

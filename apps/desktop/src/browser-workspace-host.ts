@@ -86,9 +86,10 @@ async function successfulWorkspaceRequest(path: string, init?: RequestInit): Pro
 }
 
 function createWorkspacePort(wingmanEnabled: boolean): RendererWorkspacePort {
-  const reads = createWorkspaceSessionReads(path => successfulWorkspaceRequest(
-    path.startsWith('/api/sessions/') ? workspaceApiPath(path) : path
-  ))
+  const reads = createWorkspaceSessionReads(
+    path => successfulWorkspaceRequest(path.startsWith('/api/sessions/') ? workspaceApiPath(path) : path),
+    { sessionDb: true }
+  )
 
   const streams = new Map<string, { requestId: string; controller: AbortController }>()
 
