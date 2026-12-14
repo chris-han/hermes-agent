@@ -379,9 +379,10 @@ def tool_frame(call_id, name, args, *result):
 class CloudWorkerNotStarted(RuntimeError):
     """The profile could not launch this assignment before the worker opened its store."""
 
-    def __init__(self, stage):
+    def __init__(self, stage, category=None):
         super().__init__(stage)
         self.stage = stage
+        self.category = category
 
 
 def execute(frame, channel):
@@ -390,10 +391,12 @@ def execute(frame, channel):
     cloud_sessiondb = frame.get('sessiondb_transport') == 'cloud-owner'
     if cloud_sessiondb:
         from agent.runtime_session_store import bind_worker_process
-        from gateway.cloud_worker_launch import prepare_cloud_worker_launch
+        from gateway.cloud_worker_launch import CloudWorkerProfileRefusal, prepare_cloud_worker_launch
         bind_worker_process()
         try:
             frame = prepare_cloud_worker_launch(frame)
+        except CloudWorkerProfileRefusal as exc:
+            raise CloudWorkerNotStarted('resolve_profile', exc.category) from exc
         except Exception as exc:
             raise CloudWorkerNotStarted('resolve_profile') from exc
         try:
@@ -561,7 +564,7 @@ def main():
         execute(frame, channel)
     except CloudWorkerNotStarted as exc:
         # The owner can retire this unstarted assignment at sequence one.
-        channel.send('error', reason='cloud_worker_not_started', stage=exc.stage)
+        channel.send('error', reason='cloud_worker_not_started', stage=exc.stage, category=exc.category)
         return 1
     except Exception:
         # Runtime exceptions can contain credentials; the owner gets no raw traceback.

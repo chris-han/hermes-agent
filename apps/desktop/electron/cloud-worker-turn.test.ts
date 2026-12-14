@@ -122,9 +122,9 @@ send(type="finished")
 })
 
 it('retires only a proven unstarted assignment', async () => {
-  async function* stdout(withReceipt: boolean, stage?: string) {
+  async function* stdout(withReceipt: boolean, stage?: string, category?: string) {
     const frames = [{ type: 'hello', pid: 123 }, ...(withReceipt ? [{ type: 'sessiondb.persist' }] : []),
-      { type: 'error', reason: 'cloud_worker_not_started', stage }]
+      { type: 'error', reason: 'cloud_worker_not_started', stage, category }]
 
     yield Buffer.from(frames.map(frame => JSON.stringify(frame) + '\n').join(''))
   }
@@ -140,6 +140,9 @@ it('retires only a proven unstarted assignment', async () => {
   expect(retireUnstarted).toHaveBeenCalledTimes(1)
   await expect(driveCloudWorkerTurn({ stdout: stdout(true), ...options })).rejects.toThrow('Unexpected managed worker frame')
   expect(retireUnstarted).toHaveBeenCalledTimes(1)
+  await expect(driveCloudWorkerTurn({ stdout: stdout(false, 'resolve_profile', 'untrusted provider detail'), ...options }))
+    .rejects.toThrow(/^The native profile could not start this Cloud turn\. The profile could not be resolved\.$/)
+  expect(retireUnstarted).toHaveBeenCalledTimes(2)
 })
 
 it('drains the terminal receipt after an unhandled approval stops the turn', async () => {
@@ -232,7 +235,7 @@ it.skipIf(!process.env.PYTHON).each(['direct', 'via launcher'])('retires the pro
         relay, retireUnstarted
       },
       onEvent: async () => {}
-    })).rejects.toThrow('The native profile could not start this Cloud turn.')
+    })).rejects.toThrow('The configured Cloud device connection could not be verified.')
     expect(relay).not.toHaveBeenCalled()
     expect(retireUnstarted).toHaveBeenCalledTimes(1)
     await expect(access(join(cwd, 'state.db'))).rejects.toMatchObject({ code: 'ENOENT' })

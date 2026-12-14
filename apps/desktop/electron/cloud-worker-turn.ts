@@ -70,6 +70,20 @@ async function* frames(chunks: AsyncIterable<Buffer>): AsyncGenerator<Frame> {
   if (pendingBytes) {throw new Error('Incomplete managed worker frame.')}
 }
 
+function startupFailureDetail(frame: Frame): string {
+  if (frame.stage === 'bind_policy') {return ' The Worker could not bind the resolved policy.'}
+  if (frame.stage !== 'resolve_profile') {return ''}
+
+  switch (frame.category) {
+    case 'profile_changed': return ' The selected local profile changed before launch.'
+    case 'device_connection_required': return ' The configured Cloud device connection could not be verified.'
+    case 'model_selection_changed': return ' The selected model or account changed before launch.'
+    case 'catalog_unavailable': return ' The Cloud model catalog could not be read.'
+    case 'profile_timeout': return ' Profile resolution did not complete in time.'
+    default: return ' The profile could not be resolved.'
+  }
+}
+
 interface CloudWorkerTurn {
   stdout: AsyncIterable<Buffer>
   write: (frame: Frame) => Promise<void>
@@ -108,10 +122,7 @@ export async function driveCloudWorkerTurn({ stdout, write, verifyWorker, turn, 
 
     if (frame.type === 'error' && frame.reason === 'cloud_worker_not_started' && !ready && !requestedReceipt) {
       await worker.retireUnstarted?.()
-      const detail = frame.stage === 'resolve_profile' ? ' The profile could not be resolved.'
-        : frame.stage === 'bind_policy' ? ' The Worker could not bind the resolved policy.' : ''
-
-      throw new Error('The native profile could not start this Cloud turn.' + detail)
+      throw new Error('The native profile could not start this Cloud turn.' + startupFailureDetail(frame))
     }
 
     if (frame.type === 'sessiondb.persist') {
