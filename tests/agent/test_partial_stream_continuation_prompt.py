@@ -28,9 +28,12 @@ def test_transcript_projection_does_not_start_agent_process_bootstrap():
         [sys.executable, "-c", '''
 import sys
 from agent.context_compressor import split_user_originated_turn
+from agent.managed_worker import encode_frame, read_frame
 from agent.turn_recovery_messages import _LENGTH_CONTINUATION_NETWORK_STUB
 
 before = list(sys.path)
+from io import BytesIO
+assert read_frame(BytesIO(encode_frame({"event": "hello"}))) == {"event": "hello"}
 human = {"role": "user", "content": "Retained user question"}
 assert split_user_originated_turn(human) == (None, human)
 assert split_user_originated_turn(
