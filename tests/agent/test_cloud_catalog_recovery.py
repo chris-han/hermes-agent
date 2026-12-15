@@ -21,6 +21,21 @@ def catalog(monkeypatch):
     monkeypatch.setattr(requests,'Session',Session)
     return replies,gateway.GatewaySettings('https://fixture.invalid/v1','fixture-only')
 
+def test_catalog_uses_explicit_ca_without_inheriting_proxy_environment(catalog, monkeypatch):
+    replies, settings = catalog
+    replies.append((200, {'object': 'list', 'data': []}))
+    monkeypatch.setenv('SSL_CERT_FILE', '/approved/development-ca.pem')
+    get = requests.Session.get
+
+    def checked_get(self, *args, **kwargs):
+        assert self.trust_env is False
+        assert self.verify == '/approved/development-ca.pem'
+        return get(self, *args, **kwargs)
+
+    monkeypatch.setattr(requests.Session, 'get', checked_get)
+    assert gateway.cloud_catalog(settings=settings) == {'object': 'list', 'data': []}
+
+
 @pytest.mark.parametrize('status,code',[(401,'cloud_authorization_required'),(403,'cloud_authorization_denied'),(503,'cloud_server_error')])
 def test_http_failure_is_not_an_empty_catalog_and_retry_recovers(catalog,status,code):
     replies,settings=catalog
