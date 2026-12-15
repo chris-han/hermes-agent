@@ -285,6 +285,10 @@ const LOCALES = {
     "annotatedDocx": "Annotated DOCX",
     "reopenSavedReport": "Reopen saved report",
     "exportAnnotatedDocx": "Export annotated DOCX",
+    "sourceGroundedReport": "Source-grounded advisory report",
+    "sourceGroundedReportLimit": "Model-assisted opinion recorded. Independent legal validation and native determination remain unestablished.",
+    "downloadReportJson": "Download JSON report",
+    "reportJsonDownloaded": "JSON report downloaded",
     "signedInSelectTheRetainedTender": "Signed in. Select the retained Tender review session.",
     "retainedDocumentAndExactModelCatalog": "Retained document and exact model catalog loaded.",
     "exactRuleProofUnavailableMissingConditions": "Exact rule proof unavailable. Missing conditions are not inferred.",
@@ -569,6 +573,10 @@ const LOCALES = {
     "annotatedDocx": "带批注的 DOCX",
     "reopenSavedReport": "重新打开已保存的报告",
     "exportAnnotatedDocx": "导出带批注的 DOCX",
+    "sourceGroundedReport": "基于来源的咨询报告",
+    "sourceGroundedReportLimit": "模型辅助意见已记录；未经独立法律验证，未运行原生自动判定。",
+    "downloadReportJson": "下载 JSON 报告",
+    "reportJsonDownloaded": "已下载 JSON 报告",
     "signedInSelectTheRetainedTender": "已登录，请选择保留的招标审阅会话。",
     "retainedDocumentAndExactModelCatalog": "已加载保留的文档和对应模型目录。",
     "exactRuleProofUnavailableMissingConditions": "暂无法关联确切的规则执行依据。缺失条件不会被推断。",
@@ -1546,6 +1554,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
     && fact.weight_axis.unit === 'basis_points' && fact.weight_axis.allocation_ref === allocation)
   const scenarioSelection = kind === 'COUNTERFACTUAL' && priceWeight && secondAxes.some(fact => fact.fact_ref === secondWeight)
     ? { rule_id: scenarioRule, price_fact_ref: priceWeight, second_fact_ref: secondWeight } : null
+  const sourceGroundedReport = report?.coverage === 'SOURCE_GROUNDED_ADVICE_RECORDED_NATIVE_INSPECTION_NOT_RUN'
   const savedReports = (context?.reports || []).filter(r => r.schema_version === 'tender_review_report.v1' && (r.records?.some(record => record.dev_preview_snapshot) || r.admitted_advisory))
   useEffect(() => {
     if (!data || (view !== 'documents' && view !== 'law-packs')) return
@@ -2000,8 +2009,9 @@ function TenderPage({ request, view: initialView = 'review' }) {
           }
         }))),
       report && h('section', { style: stack, 'data-testid': 'native-tender-report' },
-        h('h2', { style: { margin: 0, fontSize: 16 } }, t(report.document_decision ? 'proposedDocumentDecision' : 'annotatedDocx')),
+        h('h2', { style: { margin: 0, fontSize: 16 } }, t(sourceGroundedReport ? 'sourceGroundedReport' : report.document_decision ? 'proposedDocumentDecision' : 'annotatedDocx')),
         h('p', null, t('frozenReport')),
+        sourceGroundedReport && h('p', null, t('sourceGroundedReportLimit')),
         report.document_revision && report.legal_verification_status === 'UNAVAILABLE_NO_ELIGIBLE_LAW_PACK'
           && h('p', { role: 'status' }, t('noEligibleLawPack')),
         report.document_decision && h('section', { style: stack },
@@ -2042,6 +2052,11 @@ function TenderPage({ request, view: initialView = 'review' }) {
         ...report.records.map(r => h('section', { key: r.record_ref, style: stack },
           h('blockquote', { style: quoteStyle }, r.exact_quote),
           r.user_note && h('p', { style: quoteStyle }, r.user_note),
+          sourceGroundedReport && (r.supporting_citations || []).map(citation => h('figure', {
+            key: citation.preparation_pin.artifact_hash + ':' + citation.subject.evidence_ref
+          },
+          h('figcaption', null, citation.source_identity.originalName, ' · ', citation.provision_label),
+          h('blockquote', { style: quoteStyle }, citation.exact_quote))),
           r.action === 'PROPOSE_CHANGE' && h('div', { 'data-testid': 'native-tender-correction' },
             h('h3', null, t('proposedCorrection')),
             r.proposed_replacement && h('p', { style: quoteStyle }, r.proposed_replacement),
@@ -2052,18 +2067,21 @@ function TenderPage({ request, view: initialView = 'review' }) {
             const value = await api('/reopen', { method: 'POST', body: pin('tender_review_report', report, 'report') })
             if (live()) { setReport(value); setStatus(['savedReportReopened']) }
           }), false, 'outline'),
-          !report.document_decision && action(t('exportAnnotatedDocx'), () => perform(async live => {
-            const value = await api('/export', { method: 'POST', body: pin('tender_review_report', report, 'report') })
+          !report.document_decision && (!sourceGroundedReport || managed) &&
+          action(t(sourceGroundedReport ? 'downloadReportJson' : 'exportAnnotatedDocx'), () => perform(async live => {
+            const route = sourceGroundedReport ? '/export-report-json' : '/export'
+            const value = await api(route, { method: 'POST', body: pin('tender_review_report', report, 'report') })
             if (!live()) return
             const bytes = Uint8Array.from(atob(value.content_base64), c => c.charCodeAt(0))
             const url = URL.createObjectURL(new Blob([bytes], { type: value.media_type }))
             const link = document.createElement('a'); link.href = url; link.download = value.filename
             document.body.appendChild(link); link.click(); link.remove()
             setTimeout(() => URL.revokeObjectURL(url), 60000)
-            setStatus(['docxDownload', value.content_hash])
+            setStatus([sourceGroundedReport ? 'reportJsonDownloaded' : 'docxDownload', value.content_hash])
           })))),
       h('details', null, h('summary', null, t('reportHistory')),
         ...(context.reports || []).filter(r => r.coverage === 'MANUAL_RECORDED_SCOPE_AUTOMATION_NOT_RUN'
+          || r.coverage === 'SOURCE_GROUNDED_ADVICE_RECORDED_NATIVE_INSPECTION_NOT_RUN'
           || r.records?.some(v => v.dev_preview_pin) || r.admitted_advisory || r.document_decision).map(r => h('div', { key: r.report_ref, style: { marginBlock: 8 } },
           action(r.recorded_at + ' · ' + r.report_ref.slice(-12), () => perform(async live => {
             const value = await api('/reopen', { method: 'POST', body: pin('tender_review_report', r, 'report') })

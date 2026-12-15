@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
 
 import { tenderPluginPath, tenderWorkspaceOperation } from './semantier-tender-review'
@@ -646,3 +647,43 @@ it('admits the exact selected paragraph in its original session without submitti
     '/api/tender-review/context', '/api/tender-review/professional-reviews'
   ])
 })
+
+it.each(['exact', 'wrong pin', 'wrong scope', 'native automation'])(
+  'preserves signed documentary report export bytes (%s)',
+  async variant => {
+    const reportPin = {
+      artifact_kind: 'tender_review_report',
+      artifact_ref: 'tender-review-report:retained',
+      artifact_hash: 'sha256:' + 'a'.repeat(64)
+    }
+    const wire = JSON.stringify({
+      schema_version: 'tender_review_report.v1',
+      report_ref: reportPin.artifact_ref,
+      report_hash: variant === 'wrong pin' ? 'sha256:' + 'b'.repeat(64) : reportPin.artifact_hash,
+      coverage: variant === 'native automation' ? 'ADMITTED_SOURCE_SCOPED_ADVISORY' : 'SOURCE_GROUNDED_ADVICE_RECORDED_NATIVE_INSPECTION_NOT_RUN',
+      workspace_id: variant === 'wrong scope' ? 'workspace-foreign' : scope.workspaceId,
+      organization_id: scope.organizationId,
+      session_ref: scope.workspaceId + ':session_owned',
+      records: []
+    }) + '\n'
+    const cloud = vi.fn(async () => new Response(wire, { headers: { 'Content-Type': 'application/json' } }))
+    const authorize = vi.fn(async () => 'DEVELOPMENT')
+    const result = tenderWorkspaceOperation(tenderPluginPath + '/export-report-json' + suffix,
+      'POST', reportPin, { scope, cloud, authorize })
+    if (variant === 'exact') {
+      await expect(result).resolves.toEqual({
+        content_base64: Buffer.from(wire).toString('base64'),
+        content_hash: 'sha256:' + createHash('sha256').update(wire).digest('hex'),
+        media_type: 'application/json',
+        filename: 'tender-review-' + 'a'.repeat(16) + '.json'
+      })
+      expect(authorize).toHaveBeenCalledTimes(2)
+    } else {
+      await expect(result).rejects.toThrow(/does not match|different Workspace/)
+    }
+    expect(cloud).toHaveBeenCalledExactlyOnceWith(
+      '/api/tender-review/reports/' + encodeURIComponent(reportPin.artifact_ref) + '/export?hash=' + reportPin.artifact_hash,
+      'session_owned'
+    )
+  }
+)
