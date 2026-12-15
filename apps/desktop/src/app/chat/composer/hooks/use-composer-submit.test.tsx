@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { WorkspaceRequestStopped } from '@/api/client'
 import * as sessionOwnerUtils from '@/app/session/hooks/use-session-actions/utils'
+import { composerHost } from '@/sdk/composer'
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { $clarifyRequests } from '@/store/clarify'
 import {
@@ -24,7 +25,7 @@ import {
   setSudoRequest
 } from '@/store/prompts'
 import { hasOpenServerRequest, rememberServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
-import { $connection } from '@/store/session'
+import { $connection, $selectedStoredSessionId } from '@/store/session'
 import { $setupBeatRequests, parkSetupBeat } from '@/store/setup-beat'
 
 import { type ComposerTarget, requestComposerSubmit } from '../focus'
@@ -252,6 +253,41 @@ describe('useComposerSubmit external request routing', () => {
     expect(getQueuedPrompts('stored-session')).toEqual([])
     expect(loadIntoComposer).not.toHaveBeenCalled()
     expect(stashAt).not.toHaveBeenCalled()
+  })
+
+  it('routes an explicit SDK decision send only to its visible idle Composer', () => {
+    const sessionId = 'session_tender'
+    const selection = {
+      context_graph: { artifact_kind: 'context_graph' as const, artifact_ref: 'context_graph:tender', artifact_hash: 'sha256:graph' },
+      assertion_ids: ['paragraph:4'],
+      bounds: {
+        max_candidates: 2, max_items: 128, max_payload_bytes: 16384, max_context_tokens: 16384,
+        max_event_steps: 64, max_closure_bytes: 65536, max_retrieval_latency_ms: 5000
+      }
+    }
+    const decisionContext = { sessionId, selection }
+    const previous = $selectedStoredSessionId.get()
+    $selectedStoredSessionId.set(sessionId)
+    try {
+      const busy = renderSubmitHook({ sessionKey: sessionId, busy: true })
+      expect(composerHost.submit(sessionId, 'Clarification', { decisionContext })).toBe(false)
+      expect(busy.onSubmit).not.toHaveBeenCalled()
+      expect(getQueuedPrompts(sessionId)).toEqual([])
+      busy.hook.unmount()
+
+      const visible = renderSubmitHook({ sessionKey: sessionId })
+      expect(composerHost.submit(null, 'Clarification', { decisionContext })).toBe(false)
+      expect(composerHost.submit(sessionId, 'Clarification', {
+        decisionContext: { sessionId: 'session_other', selection }
+      })).toBe(false)
+      expect(visible.onSubmit).not.toHaveBeenCalled()
+      expect(composerHost.submit(sessionId, 'Clarification', { decisionContext })).toBe(true)
+      expect(visible.onSubmit).toHaveBeenCalledExactlyOnceWith('Clarification', expect.objectContaining({
+        composerScope: sessionId, decisionContext
+      }))
+    } finally {
+      $selectedStoredSessionId.set(previous)
+    }
   })
 
   it('does not fan out a main ship across keep-alives or other projects', async () => {

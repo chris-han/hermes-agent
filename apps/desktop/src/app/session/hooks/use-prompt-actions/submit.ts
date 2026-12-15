@@ -1127,7 +1127,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           noteMessageSent($sessionTiles.get().find(tile => tile.runtimeId === sessionId)?.workspaceMode ?? 'sessions')
 
           const submitWithRecovery = () => withSessionNotFoundResume<SubmitReceipt>(
-            sessionId,
+            liveSessionId,
             recoverStoredSessionId,
             liveId =>
               withSessionBusyRetry(async () => {
