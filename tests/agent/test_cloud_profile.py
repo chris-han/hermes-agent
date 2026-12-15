@@ -38,6 +38,33 @@ def test_profile_keeps_only_declared_reasoning_controls():
     assert 'reasoning_effort' not in body
 
 
+@pytest.mark.parametrize('reasoning', [False, None, True])
+def test_cloud_budget_uses_only_supported_assistant_history(reasoning):
+    from agent.semantier_gateway import configure_cloud_model_request
+
+    assistant = {
+        'role': 'assistant', 'content': 'retained answer',
+        'reasoning': 'retained reasoning',
+        'reasoning_content': 'retained reasoning',
+        'reasoning_details': [{'text': 'retained reasoning'}],
+    }
+    profile = {
+        'revision': 'r1',
+        'context_window': 8000 if reasoning is True else 256,
+        'max_output_tokens': 64,
+        'capabilities': {'reasoning': reasoning, 'stream': False},
+        'request_parameters': {'output': 'max_tokens', 'reasoning_controls': []},
+    }
+    messages = [assistant]
+    result = configure_cloud_model_request({'messages': messages}, profile=profile)
+
+    assert result['max_tokens'] == 64
+    expected = assistant if reasoning is True else {'role': 'assistant', 'content': 'retained answer'}
+    assert result['messages'] == [expected]
+    assert messages == [assistant]
+    assert assistant['reasoning'] == assistant['reasoning_content'] == 'retained reasoning'
+
+
 def test_profile_scoped_catalog_and_actual_request_fields(tmp_path, monkeypatch):
     from hermes_cli.config import load_config_readonly
     from agent.semantier_gateway import cloud_catalog, configure_cloud_request
