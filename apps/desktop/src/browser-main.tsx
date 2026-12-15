@@ -1,6 +1,6 @@
 import './styles.css'
 
-import type { ComponentType } from 'react'
+import { type ComponentType, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, useLocation, useNavigate } from 'react-router'
 
@@ -14,6 +14,8 @@ import { installRendererHost, type WorkspaceViews } from './renderer-host'
 import { DesktopRendererProviders } from './renderer-root'
 import { wipeSessionListsForGatewaySwitch } from './store/gateway-switch'
 import { $connection } from './store/session'
+
+export { useContributions } from './contrib/react/use-contributions'
 
 export interface BrowserWorkspaceRouteProps {
   search: string
@@ -33,9 +35,12 @@ export function mountBrowserRenderer(
   target: HTMLElement,
   { routes = [], ...views }: WorkspaceViews & { routes?: readonly BrowserWorkspaceRoute[] } = {}
 ): () => void {
+  let navigateFromPlugin: ((to: string) => void) | undefined
+
   const uninstallHost = installRendererHost({
     ...createBrowserWorkspaceHost(),
     ...views,
+    navigate: to => navigateFromPlugin?.(to),
     workspaceRoutePaths: new Set(routes.map(route => route.path))
   })
 
@@ -60,7 +65,7 @@ export function mountBrowserRenderer(
     <DesktopRendererProviders>
       <BrowserRouter basename="/desktop">
         <RootErrorBoundary>
-          <App />
+          <BrowserApp bindNavigation={navigate => { navigateFromPlugin = navigate }} />
         </RootErrorBoundary>
       </BrowserRouter>
     </DesktopRendererProviders>
@@ -78,6 +83,18 @@ export function mountBrowserRenderer(
     removeRoutes()
     uninstallHost()
   }
+}
+
+function BrowserApp({ bindNavigation }: { bindNavigation: (navigate?: (to: string) => void) => void }) {
+  const navigate = useNavigate()
+
+  useLayoutEffect(() => {
+    bindNavigation(to => navigate(to))
+
+    return () => bindNavigation()
+  }, [bindNavigation, navigate])
+
+  return <App />
 }
 
 function WorkspaceRoute({ View }: { View: ComponentType<BrowserWorkspaceRouteProps> }) {
