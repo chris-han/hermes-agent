@@ -79,3 +79,33 @@ it('discovers Tender routes without loading the native bundle until first open',
   await setPluginEnabled('tender_journey', false)
   expect(tenderRoutes()).toHaveLength(0)
 })
+
+it('resumes a revision from the exact proposal inside an immutable report', async () => {
+  // @ts-expect-error The bundled plugin is executed as JavaScript.
+  const module = await import('../../../../semantier-runtime/src/plugins/tender_journey/desktop/plugin.js')
+  const { revisionBasisFromReport } = module as Record<string, (session: string, report: unknown, proposal: unknown) => unknown>
+  const proposal = {
+    record_ref: 'proposal', record_hash: 'sha256:proposal', status: 'RECORDED',
+    action: 'PROPOSE_CHANGE', proposed_replacement: 'Revised clause', exact_quote: 'Original clause'
+  }
+  const report = {
+    report_ref: 'report', report_hash: 'sha256:report', source_hash: 'sha256:original',
+    records: [proposal], review_record_pins: [
+      { artifact_kind: 'tender_review_record', artifact_ref: 'proposal', artifact_hash: 'sha256:proposal' }
+    ]
+  }
+
+  expect(revisionBasisFromReport('session_1', report, proposal)).toEqual({
+    session: 'session_1', sourceHash: 'sha256:original', quote: 'Original clause',
+    link: {
+      schema_version: 'tender_document_revision_link.v1',
+      predecessor_report_pin: {
+        artifact_kind: 'tender_review_report', artifact_ref: 'report', artifact_hash: 'sha256:report'
+      },
+      proposal_record_pin: report.review_record_pins[0]
+    }
+  })
+  expect(revisionBasisFromReport('session_1', { ...report, review_record_pins: [] }, proposal)).toBeNull()
+  expect(revisionBasisFromReport('session_1', report, { ...proposal, record_hash: 'sha256:other' })).toBeNull()
+  expect(revisionBasisFromReport('session_1', { ...report, episode_pin: {} }, proposal)).toBeNull()
+})

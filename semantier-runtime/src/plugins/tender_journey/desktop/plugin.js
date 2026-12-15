@@ -10,6 +10,7 @@ const LOCALES = {
     documentCanvasUnavailable: "The shared document viewer is unavailable in this host.",
     documentCanvasLanguage: "en",
     compareRevision: "Compare with the original clause",
+    resumeRevision: "Use this proposal as the original for comparison",
     originalWording: "Original wording",
     revisedWording: "Selected revised wording",
     importSuccessor: "Edit a copy externally, then import the revised DOCX and select the revised clause.",
@@ -298,6 +299,7 @@ const LOCALES = {
     documentCanvasUnavailable: "当前应用无法使用共享文档查看器。",
     documentCanvasLanguage: "zh",
     compareRevision: "与原条款对比",
+    resumeRevision: "使用此提案作为对比原文",
     originalWording: "原始文本",
     revisedWording: "所选修订文本",
     importSuccessor: "请在外部编辑副本，导入修订后的 DOCX，然后选择修订条款。",
@@ -592,6 +594,27 @@ const pin = (kind, value, prefix) => ({
   artifact_kind: kind, artifact_ref: value[prefix + '_ref'], artifact_hash: value[prefix + '_hash']
 })
 const sameSubject = (a, b) => a?.evidence_ref === b?.evidence_ref && a?.selector_hash === b?.selector_hash
+
+export function revisionBasisFromReport(session, report, selectedRecord) {
+  if (!session || !report?.source_hash || !report.report_ref || !report.report_hash ||
+      report.admitted_advisory || report.episode_pin || !selectedRecord?.record_ref || !selectedRecord.record_hash) return null
+  const ref = selectedRecord.record_ref
+  const hash = selectedRecord.record_hash
+  const proposal = report.records?.find(record => record.record_ref === ref && record.record_hash === hash)
+  if (proposal?.status !== 'RECORDED' || proposal.action !== 'PROPOSE_CHANGE' ||
+      !proposal.proposed_replacement?.trim() || !proposal.exact_quote ||
+      !report.review_record_pins?.some(value => value.artifact_kind === 'tender_review_record' &&
+        value.artifact_ref === ref && value.artifact_hash === hash)) return null
+
+  return {
+    session, sourceHash: report.source_hash, quote: proposal.exact_quote,
+    link: {
+      schema_version: 'tender_document_revision_link.v1',
+      predecessor_report_pin: pin('tender_review_report', report, 'report'),
+      proposal_record_pin: pin('tender_review_record', proposal, 'record'),
+    },
+  }
+}
 
 function selectTenderContinuation(context, item) {
   const nativeScope = item?.native_scope
@@ -1998,14 +2021,8 @@ function TenderPage({ request, view: initialView = 'review' }) {
           setStatus(['reportSaved'])
           if (managed && reviewRole === 'author' && record.action === 'PROPOSE_CHANGE' &&
               item && sameSubject(record.subject, item.subject)) {
-            setRevisionBasis({
-              session, sourceHash: context.source_hash, quote: item.exact_quote,
-              link: {
-                schema_version: 'tender_document_revision_link.v1',
-                predecessor_report_pin: pin('tender_review_report', value, 'report'),
-                proposal_record_pin: pin('tender_review_record', record, 'record'),
-              },
-            })
+            const basis = revisionBasisFromReport(session, value, record)
+            if (basis) setRevisionBasis(basis)
           }
         }))),
       report && h('section', { style: stack, 'data-testid': 'native-tender-report' },
@@ -2049,18 +2066,26 @@ function TenderPage({ request, view: initialView = 'review' }) {
           otherIncludedVersion && h('dt', null, t('currentIncludedPackVersion', otherIncludedVersion.version)),
           otherIncludedVersion && h('dd', { style: { margin: 0 } }, h('code', { style: quoteStyle }, otherIncludedVersion.release_pin.artifact_hash))),
         otherIncludedVersion && h('p', null, t('packVersionImpactUnknown')),
-        ...report.records.map(r => h('section', { key: r.record_ref, style: stack },
-          h('blockquote', { style: quoteStyle }, r.exact_quote),
-          r.user_note && h('p', { style: quoteStyle }, r.user_note),
-          sourceGroundedReport && (r.supporting_citations || []).map(citation => h('figure', {
-            key: citation.preparation_pin.artifact_hash + ':' + citation.subject.evidence_ref
-          },
-          h('figcaption', null, citation.source_identity.originalName, ' · ', citation.provision_label),
-          h('blockquote', { style: quoteStyle }, citation.exact_quote))),
-          r.action === 'PROPOSE_CHANGE' && h('div', { 'data-testid': 'native-tender-correction' },
-            h('h3', null, t('proposedCorrection')),
-            r.proposed_replacement && h('p', { style: quoteStyle }, r.proposed_replacement),
-            h('p', null, t('correctionImpactUnknown'))))),
+        ...report.records.map(r => {
+          const basis = managed && reviewRole === 'author' ? revisionBasisFromReport(session, report, r) : null
+          return h('section', { key: r.record_ref, style: stack },
+            h('blockquote', { style: quoteStyle }, r.exact_quote),
+            r.user_note && h('p', { style: quoteStyle }, r.user_note),
+            sourceGroundedReport && (r.supporting_citations || []).map(citation => h('figure', {
+              key: citation.preparation_pin.artifact_hash + ':' + citation.subject.evidence_ref
+            },
+            h('figcaption', null, citation.source_identity.originalName, ' · ', citation.provision_label),
+            h('blockquote', { style: quoteStyle }, citation.exact_quote))),
+            r.action === 'PROPOSE_CHANGE' && h('div', { 'data-testid': 'native-tender-correction' },
+              h('h3', null, t('proposedCorrection')),
+              r.proposed_replacement && h('p', { style: quoteStyle }, r.proposed_replacement),
+              h('p', null, t('correctionImpactUnknown')),
+              basis && action(t('resumeRevision'), () => {
+                setRevisionBasis(basis)
+                setReport(null)
+                setView('review')
+              })))
+        }),
         h('div', { style: mono }, report.report_ref + ' · ' + report.report_hash),
         h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
           action(t('reopenSavedReport'), () => perform(async live => {
