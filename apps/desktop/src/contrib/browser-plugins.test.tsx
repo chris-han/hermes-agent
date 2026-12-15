@@ -81,6 +81,30 @@ it('discovers metadata before navigation and retires a disabled publication', as
   expect(navigation()).toBeUndefined()
 })
 
+it('loads a signed contribution only when its host route opens', async () => {
+  vi.stubGlobal('hermesDesktop', undefined)
+  identity.mockResolvedValue(signed)
+  load.mockResolvedValue(tender.id)
+  const plugin = {
+    ...tender,
+    rendererModule: { ...tender.rendererModule, contributionRoutes: ['/interaction-workbench'] }
+  }
+  const fetchInventory = vi.fn(async () => Response.json({ plugins: [plugin] }))
+  vi.stubGlobal('fetch', fetchInventory)
+
+  const { rerender } = renderHook(({ pathname }) => useBrowserPublishedPlugins(pathname), {
+    initialProps: { pathname: '/chat' }
+  })
+  await vi.waitFor(() => expect(fetchInventory).toHaveBeenCalledWith(
+    '/api/plugins?owner=renderer', expect.objectContaining({ credentials: 'same-origin' })
+  ))
+  expect(load).not.toHaveBeenCalled()
+
+  rerender({ pathname: '/interaction-workbench' })
+  await vi.waitFor(() => expect(load).toHaveBeenCalledOnce())
+  expect(load).toHaveBeenCalledWith('', tender.id, expect.objectContaining({ moduleSha256: digest }))
+})
+
 it('holds deep-link routing until the signed inventory can reserve the plugin path', async () => {
   vi.stubGlobal('hermesDesktop', undefined)
   identity.mockResolvedValue(signed)

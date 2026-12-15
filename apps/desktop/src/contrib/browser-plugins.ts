@@ -12,6 +12,12 @@ interface PublishedPlugin {
   label: string
   digest: string
   routes: string[]
+  contributionRoutes: string[]
+}
+
+function isRouteList(routes: unknown): routes is string[] {
+  return Array.isArray(routes) &&
+    routes.every((route: unknown) => typeof route === 'string' && /^(?:\/[a-z0-9][a-z0-9_-]*)+$/.test(route))
 }
 
 function publishedPlugins(value: unknown): PublishedPlugin[] {
@@ -21,6 +27,7 @@ function publishedPlugins(value: unknown): PublishedPlugin[] {
 
   return value.plugins.flatMap(item => {
     const module = item?.rendererModule
+    const contributionRoutes = module?.contributionRoutes ?? []
 
     if (
       item?.sourceTier !== 'application' ||
@@ -30,14 +37,14 @@ function publishedPlugins(value: unknown): PublishedPlugin[] {
       module?.sdkContract !== 'hermes.plugin-sdk.v1' ||
       typeof module.sha256 !== 'string' ||
       !/^[a-f0-9]{64}$/.test(module.sha256) ||
-      !Array.isArray(module.routes) ||
-      !module.routes.every((route: unknown) => typeof route === 'string' && /^(?:\/[a-z0-9][a-z0-9_-]*)+$/.test(route))
+      !isRouteList(module.routes) ||
+      !isRouteList(contributionRoutes)
     )
       {return []}
 
     const label = typeof item.label === 'string' && item.label.trim() ? item.label : item.id
 
-    return [{ id: item.id, label, digest: module.sha256, routes: module.routes }]
+    return [{ id: item.id, label, digest: module.sha256, routes: module.routes, contributionRoutes }]
   })
 }
 
@@ -106,7 +113,7 @@ function createBrowserPluginDiscovery(
 
       if (!workspaceScope) {return true}
 
-      const response = await fetch('/api/plugins', {
+      const response = await fetch('/api/plugins?owner=renderer', {
         credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000)
       })
 
@@ -165,41 +172,42 @@ function createBrowserPluginDiscovery(
         }
       }
 
-      const candidates = inventory.filter(plugin => plugin.routes.includes(pathname))
+      const routeOwners = inventory.filter(plugin => plugin.routes.includes(pathname))
+      const contributors = inventory.filter(plugin => plugin.contributionRoutes.includes(pathname))
+      const candidates = new Set(routeOwners.length === 1 ? [...routeOwners, ...contributors] : contributors)
+      for (const plugin of candidates) {
+        if (request !== sequence) {return false}
+        if (active.has(plugin.id)) {continue}
+        active.set(plugin.id, plugin)
+        const isCurrentGeneration = () => scope === signedScope && active.get(plugin.id) === plugin
 
-      if (candidates.length !== 1) {return true}
+        const registered = await loadRuntimePlugin('', plugin.id, {
+          kind: 'runtime',
+          packageName: plugin.id,
+          expectedPluginId: plugin.id,
+          moduleUrl: `/api/semantier-proxy/system/plugins/${plugin.id}/ui-module/${plugin.digest}`,
+          moduleSha256: plugin.digest,
+          moduleGeneration: generation,
+          workspaceScope,
+          workspaceRoutePaths,
+          isCurrentGeneration,
+          authorizeRegistration: async () => {
+            if (!isCurrentGeneration()) {return false}
 
-      const plugin = candidates[0]
+            if (JSON.stringify(await readScope()) === signedScope) {return true}
 
-      if (active.has(plugin.id)) {return true}
-      active.set(plugin.id, plugin)
-      const isCurrentGeneration = () => scope === signedScope && active.get(plugin.id) === plugin
+            if (isCurrentGeneration()) {invalidate()}
 
-      const registered = await loadRuntimePlugin('', plugin.id, {
-        kind: 'runtime',
-        packageName: plugin.id,
-        expectedPluginId: plugin.id,
-        moduleUrl: `/api/semantier-proxy/system/plugins/${plugin.id}/ui-module/${plugin.digest}`,
-        moduleSha256: plugin.digest,
-        moduleGeneration: generation,
-        workspaceScope,
-        workspaceRoutePaths,
-        isCurrentGeneration,
-        authorizeRegistration: async () => {
-          if (!isCurrentGeneration()) {return false}
+            return false
+          }
+        })
 
-          if (JSON.stringify(await readScope()) === signedScope) {return true}
+        if (!registered && isCurrentGeneration()) {retire(plugin.id)}
 
-          if (isCurrentGeneration()) {invalidate()}
-
-          return false
+        if (registered && isCurrentGeneration() && hasPluginNavigation(plugin.id)) {
+          removeNavigation(plugin.id)
         }
-      })
 
-      if (!registered && isCurrentGeneration()) {retire(plugin.id)}
-
-      if (registered && isCurrentGeneration() && hasPluginNavigation(plugin.id)) {
-        removeNavigation(plugin.id)
       }
 
       return request === sequence
