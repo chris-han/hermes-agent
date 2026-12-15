@@ -683,6 +683,7 @@ export function usePromptActions({
       const attachments = options?.attachments ?? $composerAttachments.get()
 
       if (isSlashCommandText(visibleText)) {
+        if (options?.decisionContext) {return false}
         if (attachments.length) {
           notify({
             kind: 'warning',

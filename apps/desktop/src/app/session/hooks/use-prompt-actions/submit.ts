@@ -277,6 +277,17 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
       const guardSessionId = options?.sessionId ?? activeSessionIdRef.current
       const serverQueue = serverOwnsComposerQueue(options?.storedSessionId ?? guardSessionId)
+      const decisionContext = options?.decisionContext
+
+      if (decisionContext && (
+        !visibleText || attachments.length || options?.fromQueue || options?.displayKind || options?.surface ||
+        options?.composerScope !== decisionContext.sessionId ||
+        selectedStoredSessionIdRef.current !== decisionContext.sessionId ||
+        guardSessionId !== decisionContext.sessionId ||
+        isTargetSessionBusy($sessionStates.get(), guardSessionId, busyRef.current)
+      )) {
+        return false
+      }
 
       const queueAdmission =
         serverQueue &&
@@ -452,6 +463,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           : undefined
 
         retained = adopted?.entry
+        if (retained && JSON.stringify(retained.params.decision_context) !== JSON.stringify(decisionContext?.selection)) {
+          return false
+        }
         retainedKey = adopted?.key
 
         // A legacy send has no deduplication identity. After an ambiguous ACK
@@ -728,6 +742,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         if (knownMismatch || runtimeOwnedByOtherStored) {
           sessionId = null
         }
+      }
+
+      if (decisionContext && (sessionId !== decisionContext.sessionId || targetStoredSessionId !== decisionContext.sessionId)) {
+        return abortForSessionSwitch(null)
       }
 
       if (sessionId) {
@@ -1048,6 +1066,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           session_id: targetId,
           text,
           submission_id: submissionId,
+          ...(decisionContext && { decision_context: decisionContext.selection }),
           ...(imageAttachments.length && { attachments: imageAttachments }),
           ...(interrupted && { interrupted }),
           // Off-screen widget intent: the gateway types the persisted user
@@ -1107,7 +1126,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           // A bot's chat is a tile scoped to the `bots` workspace; the primary chat is Sessions mode.
           noteMessageSent($sessionTiles.get().find(tile => tile.runtimeId === sessionId)?.workspaceMode ?? 'sessions')
 
-          const { result, sessionId: receiptSessionId } = await withSessionNotFoundResume<SubmitReceipt>(
+          const submitWithRecovery = () => withSessionNotFoundResume<SubmitReceipt>(
             sessionId,
             recoverStoredSessionId,
             liveId =>
@@ -1174,6 +1193,14 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
             // instead of erroring out and losing the session binding.
             { alsoTimeout: true }
           )
+          const { result, sessionId: receiptSessionId } = decisionContext
+            ? {
+                result: await requestGateway<SubmitReceipt>(
+                  'prompt.submit', { ...prepared.params, session_id: liveSessionId }, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS
+                ),
+                sessionId: liveSessionId
+              }
+            : await submitWithRecovery()
 
           // Validate the admission receipt and bind it to the optimistic bubble.
           // Returns false when the receipt is not this send's admission.
