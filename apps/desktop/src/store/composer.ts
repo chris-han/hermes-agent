@@ -263,10 +263,24 @@ export const $freshDraftKey = atom<string>(storedString(FRESH_DRAFT_STORAGE_KEY)
 
 export const freshDraftScope = (): string => $freshDraftKey.get()
 
+let freshDraftStorageKey = FRESH_DRAFT_STORAGE_KEY
+
+/** Select the fresh draft cursor for the authenticated browser Workspace. */
+export function bindBrowserFreshDraftScope(signedScope: string): void {
+  freshDraftStorageKey = `${FRESH_DRAFT_STORAGE_KEY}:${signedScope}`
+  const saved = storedString(freshDraftStorageKey)
+
+  if (saved && isFreshDraftScope(saved) && saved !== NEW_SESSION_DRAFT_KEY) {
+    $freshDraftKey.set(saved)
+  } else {
+    rotateFreshDraftKey()
+  }
+}
+
 export const rotateFreshDraftKey = (): string => {
   const key = createFreshDraftKey()
   $freshDraftKey.set(key)
-  persistString(FRESH_DRAFT_STORAGE_KEY, key)
+  persistString(freshDraftStorageKey, key)
 
   return key
 }

@@ -461,10 +461,10 @@ export function resolveActiveSourceOwnerRoute(profile: string): AgentProfileRout
 // draft: a profile switch/create (below), or deleting the project that owns the
 // currently-open session (store/projects). The chat controller subscribes and
 // resets to the intro draft, so we never strand the user in an orphaned view.
-export const $freshSessionRequest = atom(0)
+export const $freshSessionRequest = atom<{ initialDraft?: string }>({})
 
-export function requestFreshSession(): void {
-  $freshSessionRequest.set($freshSessionRequest.get() + 1)
+export function requestFreshSession(initialDraft?: string): void {
+  $freshSessionRequest.set({ initialDraft })
 }
 
 // Route profile-scoped REST settings (config/env/skills/tools/model/…) to the

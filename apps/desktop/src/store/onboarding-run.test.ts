@@ -183,7 +183,8 @@ describe('onboarding run', () => {
     $activeGatewayProfile.set('default')
 
     expect($onboardingEnded.get()).toBe('skipped')
-    expect($freshSessionRequest.get()).toBe(fresh + 1)
+    expect($freshSessionRequest.get()).not.toBe(fresh)
+    expect($freshSessionRequest.get().initialDraft).toBeUndefined()
     expect($newChatProfile.get()).toBe('default')
   })
 
