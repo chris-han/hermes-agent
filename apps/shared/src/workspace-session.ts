@@ -43,7 +43,7 @@ export interface WorkspaceHistory {
   messages: WorkspaceMessage[]
 }
 
-export interface WorkspaceDecisionContext {
+type WorkspaceDecisionContextSelection = {
   context_graph: {
     artifact_kind: 'context_graph'
     artifact_ref: string
@@ -60,6 +60,20 @@ export interface WorkspaceDecisionContext {
     max_retrieval_latency_ms: number
   }
 }
+
+export type WorkspaceDecisionContext = WorkspaceDecisionContextSelection & (
+  | { mode?: never }
+  | {
+      mode: 'TENDER_SAME_SESSION_CONTINUATION'
+      continuation_basis_pin: {
+        artifact_kind: 'semantic_continuation_basis'
+        artifact_ref: string
+        artifact_hash: string
+      }
+      cursor_ref: string
+      expected_material_context_revision: number
+    }
+)
 
 /** Project the signed Workspace Main session inventory into the existing Desktop sidebar shape. */
 export function workspaceDesktopSessions(sessions: unknown[]) {
