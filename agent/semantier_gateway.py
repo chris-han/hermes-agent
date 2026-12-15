@@ -465,7 +465,17 @@ def configure_cloud_model_request(kwargs, *, profile, expected_revision=None):
     for field in ('reasoning_effort','enable_thinking'):
         if field not in reasoning_controls:
             result.pop(field,None)
-    messages = result.get('messages',[])
+    messages = result.get('messages', [])
+    if caps.get('reasoning') is not True and 'messages' in result:
+        # Stored assistant reasoning is durable history, but it is not input
+        # for a deployment that does not support reasoning.
+        reasoning_fields = {'reasoning', 'reasoning_content', 'reasoning_details'}
+        messages = [
+            {key: value for key, value in message.items() if key not in reasoning_fields}
+            if message.get('role') == 'assistant' else message
+            for message in messages
+        ]
+        result['messages'] = messages
     if caps.get('vision') is not True and any(isinstance(m.get('content'),list) and any(
             isinstance(c,dict) and c.get('type') in {'image_url','input_image'} for c in m['content']) for m in messages):
         raise ValueError('Selected Semantier Model Provider model has no approved vision capability.')
