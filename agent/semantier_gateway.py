@@ -4,6 +4,7 @@ The token supplies identity. These headers carry correlation only. Existing cust
 configuration owns model selection; this extension never substitutes routes or credentials.
 """
 import logging
+import os
 from dataclasses import dataclass
 from urllib.parse import urlencode, urlsplit
 from uuid import uuid4, uuid5, NAMESPACE_URL
@@ -318,6 +319,9 @@ def cloud_catalog(*, refresh=False, settings=None):
                           and endpoint.hostname not in {'localhost', '127.0.0.1', '::1'})
         with requests.Session(**options) as client:
             client.trust_env = False
+            # Desktop passes the trusted CA file without inheriting proxy settings.
+            if not options and (ca_file := os.environ.get('SSL_CERT_FILE')):
+                client.verify = ca_file
             response = client.get(settings.base_url[:-3]+'/api/cloud-provider/catalog',
                 headers={'Authorization':'Bearer '+settings.api_key},
                 timeout=12 if private_hosted else 5, allow_redirects=False)
