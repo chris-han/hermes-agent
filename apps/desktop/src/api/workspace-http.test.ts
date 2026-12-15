@@ -524,3 +524,49 @@ it('assigns explicit WeChat work from Main through the server-owned Wingman bind
     gateway.close()
   }
 })
+
+it('dispatches a decision-context prompt only through a capable signed Main transport', async () => {
+  const origin = 'https://cloud.example'
+  const decisionContext = {
+    context_graph: { artifact_kind: 'context_graph', artifact_ref: 'context_graph:source', artifact_hash: 'sha256:source' },
+    assertion_ids: ['paragraph:4'],
+    bounds: {
+      max_candidates: 2, max_items: 128, max_payload_bytes: 16384, max_context_tokens: 16384,
+      max_event_steps: 64, max_closure_bytes: 65536, max_retrieval_latency_ms: 5000
+    }
+  }
+  const send = vi.fn()
+  const sendNative = vi.fn()
+  const sendDecisionContext = vi.fn().mockResolvedValue({ sessionId: 'source-session', messages: [
+    { messageId: '35', role: 'user', metadata: { durable_request_id: 'focused-request' } }
+  ] })
+  const bridge = { identity: vi.fn().mockResolvedValue(identity), send, sendNative }
+  Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { workspace: bridge } })
+  const gateway = new HermesGateway()
+  const body = {
+    session_id: 'source-session', text: 'Clarification', submission_id: 'focused-request',
+    decision_context: decisionContext
+  }
+
+  try {
+    await expect(gateway.request('prompt.submit', body)).rejects.toThrow(/protected Workspace/)
+    await gateway.connectWorkspace(origin, scope)
+    await expect(gateway.request('prompt.submit', body)).rejects.toThrow(/focused decision/i)
+    expect(send).not.toHaveBeenCalled()
+
+    Object.assign(bridge, { sendDecisionContext })
+    await expect(gateway.request('prompt.submit', { ...body, profile: 'winman-a' })).rejects.toThrow(/focused decision/i)
+    expect(sendNative).not.toHaveBeenCalled()
+    expect(sendDecisionContext).not.toHaveBeenCalled()
+
+    await expect(gateway.request('prompt.submit', body)).resolves.toMatchObject({
+      session_id: 'source-session', submission_id: 'focused-request', user_row_id: 35
+    })
+    expect(sendDecisionContext).toHaveBeenCalledExactlyOnceWith(
+      origin, scope, 'source-session', 'Clarification', 'focused-request', decisionContext
+    )
+    expect(send).not.toHaveBeenCalled()
+  } finally {
+    gateway.close()
+  }
+})

@@ -43,6 +43,24 @@ export interface WorkspaceHistory {
   messages: WorkspaceMessage[]
 }
 
+export interface WorkspaceDecisionContext {
+  context_graph: {
+    artifact_kind: 'context_graph'
+    artifact_ref: string
+    artifact_hash: string
+  }
+  assertion_ids: readonly string[]
+  bounds: {
+    max_candidates: number
+    max_items: number
+    max_payload_bytes: number
+    max_context_tokens: number
+    max_event_steps: number
+    max_closure_bytes: number
+    max_retrieval_latency_ms: number
+  }
+}
+
 /** Project the signed Workspace Main session inventory into the existing Desktop sidebar shape. */
 export function workspaceDesktopSessions(sessions: unknown[]) {
   return sessions.map(item => {
