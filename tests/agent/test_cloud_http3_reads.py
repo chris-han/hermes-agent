@@ -24,7 +24,7 @@ def windows_transport(monkeypatch, tmp_path):
     fake = types.SimpleNamespace(Session=Session, RequestException=RequestException, exceptions=exceptions,
                                  get=lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('legacy HTTP client used')))
     monkeypatch.setitem(sys.modules, 'requests', fake)
-    monkeypatch.setitem(sys.modules, 'curl_cffi', types.SimpleNamespace(requests=fake, CurlOpt=types.SimpleNamespace(SSL_OPTIONS=1)))
+    monkeypatch.setitem(sys.modules, 'curl_cffi', types.SimpleNamespace(requests=fake, CurlOpt=types.SimpleNamespace(SSL_OPTIONS=1, PROXY=2)))
     monkeypatch.setattr(device.sys, 'platform', 'win32')
     monkeypatch.setattr(device, '_config', lambda: {'providers': {'semantier-cloud': {'base_url': 'https://cloud.example/v1'}}})
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
@@ -35,7 +35,7 @@ def test_windows_cloud_catalog_requires_http3(windows_transport):
     from agent import semantier_gateway as gateway
     gateway.clear_cloud_catalog()
     assert gateway.cloud_catalog(settings=gateway.GatewaySettings('https://cloud.example/v1', 'fixture')) == {'object': 'list', 'data': []}
-    assert windows_transport[0] == ('session', {'http_version': 'v3only', 'trust_env': False, 'curl_options': {1: 16}})
+    assert windows_transport[0] == ('session', {'http_version': 'v3only', 'trust_env': False, 'curl_options': {1: 16, 2: b''}})
     assert windows_transport[1][2]['headers'] == {'Authorization': 'Bearer fixture'}
     assert windows_transport[1][2]['allow_redirects'] is False
     gateway.clear_cloud_catalog()
@@ -43,9 +43,9 @@ def test_windows_cloud_catalog_requires_http3(windows_transport):
 
 def test_windows_cloud_billing_requires_http3(monkeypatch, windows_transport):
     from agent import semantier_gateway as gateway
-    monkeypatch.setattr(gateway, 'gateway_settings', lambda: gateway.GatewaySettings('https://cloud.example/v1', 'fixture'))
+    monkeypatch.setattr(gateway, 'gateway_settings', lambda *, allow_unselected: gateway.GatewaySettings('https://cloud.example/v1', 'fixture'))
     assert gateway.billing_request('state', schema_version=gateway.SCHEMA_VERSION)['error'] == 'unauthenticated'
-    assert windows_transport[0] == ('session', {'http_version': 'v3only', 'trust_env': False, 'curl_options': {1: 16}})
+    assert windows_transport[0] == ('session', {'http_version': 'v3only', 'trust_env': False, 'curl_options': {1: 16, 2: b''}})
     assert windows_transport[1][2]['headers'] == {'Authorization': 'Bearer fixture'}
     assert windows_transport[1][2]['allow_redirects'] is False
 
