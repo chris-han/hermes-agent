@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { contributedRoutes, ROUTES_AREA } from '@/app/routes'
+import { contributedRoutes, ROUTES_AREA, SIDEBAR_NAV_AREA } from '@/app/routes'
 
 vi.mock('./runtime-loader', () => ({ watchRuntimePlugins: vi.fn() }))
 
@@ -40,14 +40,32 @@ it('binds the embedded Tender renderer bytes to the approved package and composi
     .toEqual([{ path: manifestPath, sha256: sha256(manifest) }])
 })
 
-it('loads Tender Review from the embedded product through the bundled plugin lifecycle', async () => {
+it('discovers Tender routes without loading the native bundle until first open', async () => {
   vi.stubGlobal('hermesDesktop', { api: vi.fn() })
   const { $pluginDecisions, $pluginRecords, setPluginEnabled } = await import('./plugins-store')
   const { registry } = await import('./registry')
-  const { discoverBundledPlugins } = await import('./plugins')
+  const { discoverBundledPlugins, loadNativeTenderForRoute } = await import('./plugins')
   $pluginDecisions.set({ kanban: false, 'hermes-bots': false })
   discoverBundledPlugins()
   await vi.dynamicImportSettled()
+
+  expect($pluginRecords.get().tender_journey).toMatchObject({ kind: 'bundled', status: 'available' })
+  expect(registry.getArea(SIDEBAR_NAV_AREA)).toEqual(expect.arrayContaining([
+    expect.objectContaining({ data: expect.objectContaining({ path: '/tender-law-review' }) })
+  ]))
+  await loadNativeTenderForRoute('/new')
+  expect($pluginRecords.get().tender_journey.status).toBe('available')
+
+  const obsoleteOpen = loadNativeTenderForRoute('/tender-law-review')
+  await setPluginEnabled('tender_journey', false)
+  await obsoleteOpen
+  expect($pluginRecords.get().tender_journey.status).toBe('disabled')
+  expect(registry.getArea(ROUTES_AREA).some(entry =>
+    (entry.data as { path?: string })?.path === '/tender-law-review')).toBe(false)
+
+  await setPluginEnabled('tender_journey', true)
+  expect($pluginRecords.get().tender_journey.status).toBe('available')
+  await Promise.all([loadNativeTenderForRoute('/tender-law-review'), loadNativeTenderForRoute('/interaction-workbench')])
 
   const tenderRoutes = () => registry.getArea(ROUTES_AREA).filter(entry => entry.source === 'plugin:tender_journey')
   expect($pluginRecords.get().tender_journey).toMatchObject({ kind: 'bundled', status: 'loaded' })
