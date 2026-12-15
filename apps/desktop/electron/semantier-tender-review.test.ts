@@ -585,3 +585,64 @@ it('uses the same prepared-document graph request for independent bounded clause
   expect(bodies).toHaveLength(2)
   expect(bodies[0]).toEqual(bodies[1])
 })
+
+it('admits the exact selected paragraph in its original session without submitting Chat', async () => {
+  const target = { ...artifact, artifact_kind: 'workspace_artifact' }
+  const prep = { ...artifact, artifact_kind: 'workspace_artifact_preparation' }
+  const ir = { ...artifact, artifact_kind: 'canonical_source_ir' }
+  const paragraph = { kind: 'DOCX_BODY_PARAGRAPH_RANGE', start: 4, end: 4 }
+  const subject = { kind: 'SOURCE_OCCURRENCE', evidence_ref: occurrence, selector_hash: artifact.artifact_hash }
+  const context = {
+    session_ref: scope.workspaceId + ':session_owned',
+    cursor_ref: 'cursor:original', material_context_revision: 8,
+    target_artifact_pin: target, preparation_pin: prep, canonical_source_ir_pin: ir,
+    source_identity_ref: 'source:original', source_hash: 'd'.repeat(64), source_version: null,
+    source_items: [{ subject, native_scope: paragraph }]
+  }
+  const graphPin = { ...artifact, artifact_kind: 'context_graph', artifact_ref: 'context_graph:original' }
+  let returnedAssertion = 'paragraph:5'
+  const cloud = vi.fn(async (path: string, key?: string, body?: unknown) => {
+    expect(key).toBe('session_owned')
+    if (path === '/api/tender-review/context') {return Response.json(context)}
+
+    expect(path).toBe('/api/tender-review/professional-reviews')
+    expect(body).toMatchObject({
+      schema_version: 'tender_document_decision_context_command.v1', mode: 'DOCUMENT_DECISION_CONTEXT',
+      cursor_ref: context.cursor_ref, expected_material_context_revision: 8,
+      target_artifact_pin: target, preparation_pin: prep, canonical_source_ir_pin: ir,
+      source_identity_ref: context.source_identity_ref, source_hash: context.source_hash,
+      source_version: null, scope: paragraph
+    })
+    return Response.json({
+      ...graphPin, organization_id: scope.organizationId, workspace_id: scope.workspaceId,
+      state: 'ADMITTED', world: { source_graph: prep },
+      assertions: [{ assertion_id: returnedAssertion }]
+    })
+  })
+  const run = (selection = subject, revision = 8) => tenderWorkspaceOperation(
+    tenderPluginPath + '/admit-clause-context' + suffix, 'POST',
+    { subject: selection, material_context_revision: revision }, { scope, authorize: async () => {}, cloud }
+  )
+
+  await expect(run(subject, 7)).rejects.toThrow(/document review changed/i)
+  await expect(run({ ...subject, evidence_ref: 'evidence:other' })).rejects.toThrow(/exact prepared DOCX paragraph/i)
+  expect(cloud.mock.calls.map(([path]) => path)).toEqual(['/api/tender-review/context', '/api/tender-review/context'])
+  await expect(run()).rejects.toThrow(/selected paragraph/i)
+
+  cloud.mockClear()
+  returnedAssertion = 'paragraph:4'
+  await expect(run()).resolves.toEqual({
+    decisionContext: {
+      sessionId: 'session_owned', selection: {
+        context_graph: graphPin, assertion_ids: ['paragraph:4'],
+        bounds: {
+          max_candidates: 2, max_items: 128, max_payload_bytes: 16384, max_context_tokens: 16384,
+          max_event_steps: 64, max_closure_bytes: 65536, max_retrieval_latency_ms: 5000
+        }
+      }
+    }
+  })
+  expect(cloud.mock.calls.map(([path]) => path)).toEqual([
+    '/api/tender-review/context', '/api/tender-review/professional-reviews'
+  ])
+})
