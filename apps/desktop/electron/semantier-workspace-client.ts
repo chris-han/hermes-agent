@@ -261,8 +261,17 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     return response
   }
 
+  const workspaceMainReads = createWorkspaceSessionReads(path => {
+    if (path === '/api/sessions') { return request('/api/sessions?owner=sessiondb') }
+    if (path.startsWith('/api/history?')) {
+      const sessionKey = new URL(path, base.origin).searchParams.get('sessionKey')
+      if (sessionKey?.startsWith('session_')) { return request(path + '&owner=sessiondb') }
+    }
+    return request(path)
+  })
+
   return {
-    ...createWorkspaceSessionReads(request),
+    ...workspaceMainReads,
     ...createWorkspaceWeixinTasks((path, body, scope) => request(path, body, undefined, undefined, scope)),
     async cloudWorkerCompletion(sessionId: string, scope: WorkspaceScope, executionRef: string) {
       const path = '/api/sessions/' + encodeURIComponent(sessionId) + '/worker-completion/' + executionRef
@@ -503,7 +512,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     },
     async createSession(label: string, requestIdentity: string): Promise<{ sessionKey: string }> {
       if (!/^[A-Za-z0-9_-]{1,96}$/.test(requestIdentity)) { throw new Error('Invalid Main creation request identity.') }
-      const result = await (await request('/api/sessions', { label, requestIdentity })).json()
+      const result = await (await request('/api/sessions?owner=sessiondb', { label, requestIdentity })).json()
 
       if (result.ok !== true || typeof result.sessionKey !== 'string' || !result.sessionKey ||
         result.sessionKey !== result.entry?.key) { throw new Error('Main creation did not return its server-owned conversation.') }
@@ -735,7 +744,8 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       if (!requestIdentity.trim()) { throw new Error('A message request identity is required.') }
 
       // No automatic POST retry: a lost response is not permission to execute again.
-      return request('/api/send-stream', {
+      const path = sessionKey.startsWith('session_') ? '/api/send-stream?owner=sessiondb' : '/api/send-stream'
+      return request(path, {
         sessionKey, friendlyId: sessionKey, message, history: [],
         requestIdentity, idempotencyKey: requestIdentity, locale: 'en'
       }, 'POST', signal)

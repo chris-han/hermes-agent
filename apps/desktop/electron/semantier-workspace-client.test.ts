@@ -34,7 +34,7 @@ it('does not retry an uncertain send and retains its request identity', async ()
   await expect(client.send('session_original', 'Hello', 'request-001')).rejects.toThrow('Connection lost')
   expect(transport).toHaveBeenCalledTimes(1)
   const [url, options] = transport.mock.calls[0]
-  expect(url).toBe('https://cloud.example/api/send-stream')
+  expect(url).toBe('https://cloud.example/api/send-stream?owner=sessiondb')
   expect(options).toMatchObject({ credentials: 'include', redirect: 'error', method: 'POST' })
   expect(JSON.parse(String(options?.body))).toMatchObject({ sessionKey: 'session_original', requestIdentity: 'request-001', idempotencyKey: 'request-001' })
 })
@@ -116,6 +116,24 @@ it('keeps canonical Native history IDs and refuses another conversation', async 
   await expect(client.nativeHistory('canonical-a')).resolves.toEqual(snapshot)
   await expect(client.nativeHistory('foreign')).rejects.toThrow('canonical')
   expect(transport.mock.calls[0][0]).toBe('https://cloud.example/api/winman/history/canonical-a')
+})
+
+it('selects SessionDB for Main inventory and native history without changing typed Core history', async () => {
+  const sessionId = 'session_15e9ee6030e1'
+  const transport = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ sessions: [{ key: sessionId }] }))
+    .mockResolvedValueOnce(Response.json({ sessionId, messages: [] }))
+    .mockResolvedValueOnce(Response.json({ sessionId: 'conversation_job', messages: [] }))
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+
+  await expect(client.sessions()).resolves.toEqual({ sessions: [{ key: sessionId }] })
+  await expect(client.history(sessionId, '218')).resolves.toMatchObject({ sessionId })
+  await expect(client.history('conversation_job')).resolves.toMatchObject({ sessionId: 'conversation_job' })
+  expect(transport.mock.calls.map(([url]) => url)).toEqual([
+    'https://cloud.example/api/sessions?owner=sessiondb',
+    'https://cloud.example/api/history?sessionKey=session_15e9ee6030e1&afterId=218&owner=sessiondb',
+    'https://cloud.example/api/history?sessionKey=conversation_job',
+  ])
 })
 
 it('uses server-owned keyset cursors without changing conversation identity', async () => {
@@ -202,6 +220,7 @@ it('creates Main through the existing Workspace owner with a retained request id
   const client = createSemantierWorkspaceClient('https://cloud.example', transport)
   await expect(client.createSession('New Main', 'create-001')).resolves.toMatchObject({sessionKey:'session_desktop_create-001'})
   expect(transport).toHaveBeenCalledTimes(1)
+  expect(transport.mock.calls[0][0]).toBe('https://cloud.example/api/sessions?owner=sessiondb')
   expect(JSON.parse(String(transport.mock.calls[0][1]?.body))).toEqual({label:'New Main',requestIdentity:'create-001'})
 })
 
