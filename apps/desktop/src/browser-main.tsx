@@ -12,10 +12,13 @@ import { RootErrorBoundary } from './components/error-boundary'
 import { registry } from './contrib/registry'
 import { installRendererHost, type WorkspaceViews } from './renderer-host'
 import { DesktopRendererProviders } from './renderer-root'
+import { bindBrowserFreshDraftScope } from './store/composer'
 import { wipeSessionListsForGatewaySwitch } from './store/gateway-switch'
+import { requestFreshSession } from './store/profile'
 import { $connection } from './store/session'
 
 export interface BrowserWorkspaceRouteProps {
+  startChatDraft: (text: string) => void
   search: string
   navigate: (to: string, replace?: boolean) => void
   onSearchChange: (search: string, replace: boolean) => void
@@ -31,8 +34,12 @@ interface BrowserWorkspaceRoute {
 /** Mount the canonical Desktop renderer inside the ordinary authenticated Workspace browser route. */
 export function mountBrowserRenderer(
   target: HTMLElement,
-  { routes = [], ...views }: WorkspaceViews & { routes?: readonly BrowserWorkspaceRoute[] } = {}
+  { signedWorkspaceScope, routes = [], ...views }: WorkspaceViews & {
+    signedWorkspaceScope: string
+    routes?: readonly BrowserWorkspaceRoute[]
+  }
 ): () => void {
+  bindBrowserFreshDraftScope(signedWorkspaceScope)
   const uninstallHost = installRendererHost({
     ...createBrowserWorkspaceHost(),
     ...views,
@@ -89,6 +96,7 @@ function WorkspaceRoute({ View }: { View: ComponentType<BrowserWorkspaceRoutePro
       navigate={(to, replace) => navigate(to, { replace })}
       onSearchChange={(next, replace) => navigate({ pathname, search: next }, { replace })}
       search={search}
+      startChatDraft={requestFreshSession}
     />
   )
 }

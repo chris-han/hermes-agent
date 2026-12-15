@@ -7074,6 +7074,31 @@ describe('routed fresh chat keeps its exact owner across turns', () => {
     expect(getSessionOwnerHint(STORED)).toEqual(route)
   })
 
+  it('prefills a distinct fresh draft and awaits a deliberate submit', async () => {
+    let handle: HarnessHandle | null = null
+    const requestGateway = vi.fn(async () => ({}) as never)
+
+    render(<Harness onReady={h => (handle = h)} requestGateway={requestGateway} />)
+    await waitFor(() => expect(handle).not.toBeNull())
+    const priorKey = $freshDraftKey.get()
+    stashSessionDraft(priorKey, 'existing unsent text', [])
+    requestGateway.mockClear()
+
+    let nextKey = priorKey
+    try {
+      act(() => handle!.startFreshSessionDraft({ initialDraft: '/llm-wiki Explain the selected page' }))
+      nextKey = $freshDraftKey.get()
+
+      expect(nextKey).not.toBe(priorKey)
+      expect(takeSessionDraft(nextKey).text).toBe('/llm-wiki Explain the selected page')
+      expect(takeSessionDraft(priorKey).text).toBe('existing unsent text')
+      expect(requestGateway).not.toHaveBeenCalled()
+    } finally {
+      clearSessionDraft(priorKey)
+      clearSessionDraft(nextKey)
+    }
+  })
+
   it('can preserve the current fresh draft key when explicitly requested', async () => {
     let handle: HarnessHandle | null = null
     const requestGateway = vi.fn(async () => ({}) as never)

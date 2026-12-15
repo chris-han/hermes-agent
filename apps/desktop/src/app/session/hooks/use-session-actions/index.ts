@@ -35,7 +35,7 @@ import { purgeInFlightTurnJournals, recoverInFlightTurnJournal } from '@/lib/inf
 import { latestSessionTodoSnapshot } from '@/lib/todos'
 import { setSessionYolo } from '@/lib/yolo-session'
 import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
-import { announceGoneSessionDraft, announceNewSessionDraftKey, migrateSessionDraft } from '@/store/composer'
+import { announceGoneSessionDraft, announceNewSessionDraftKey, migrateSessionDraft, stashSessionDraft } from '@/store/composer'
 import { clearQueuedPrompts, migrateQueuedPrompts } from '@/store/composer-queue'
 import { resetSessionBackground } from '@/store/composer-status'
 import { $connectionRequests } from '@/store/connection-request'
@@ -294,6 +294,7 @@ function reconcileAuthoritativeMessages(
 }
 
 interface FreshSessionDraftOptions {
+  initialDraft?: string
   preserveRoute?: boolean
   replaceRoute?: boolean
   rotateFreshDraftKey?: boolean
@@ -570,8 +571,14 @@ export function useSessionActions({
         ? normalizeNewChatWorkspaceTarget(draftOptions.workspaceTarget)
         : undefined
 
-      if (draftOptions.rotateFreshDraftKey !== false) {
-        rotateFreshDraftKey()
+      const initialDraft = draftOptions.initialDraft
+
+      if (draftOptions.rotateFreshDraftKey !== false || initialDraft) {
+        const freshKey = rotateFreshDraftKey()
+
+        if (initialDraft) {
+          stashSessionDraft(freshKey, initialDraft, [])
+        }
       }
 
       resetViewSync()

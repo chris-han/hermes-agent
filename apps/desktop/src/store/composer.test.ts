@@ -7,12 +7,14 @@ import {
   addComposerAttachment,
   adoptGoneSessionDraft,
   announceGoneSessionDraft,
+  bindBrowserFreshDraftScope,
   clearComposerTerminalSelections,
   clearSessionDraft,
   type ComposerAttachment,
   createComposerAttachmentOccurrenceId,
   createComposerAttachmentScope,
   freezeComposerTransportPayload,
+  freshDraftScope,
   mainComposerScope,
   migrateSessionDraft,
   removeComposerAttachment,
@@ -26,6 +28,21 @@ import {
   undoRestoredDraft,
   updateComposerAttachment
 } from './composer'
+
+it('restores only the fresh draft for the exact signed browser Workspace', () => {
+  bindBrowserFreshDraftScope('["user-a","workspace-a","org-a"]')
+  const first = freshDraftScope()
+  stashSessionDraft(first, 'Reference to a private draft', [])
+
+  bindBrowserFreshDraftScope('["user-b","workspace-b","org-b"]')
+  expect(freshDraftScope()).not.toBe(first)
+  expect(takeSessionDraft(freshDraftScope()).text).toBe('')
+
+  bindBrowserFreshDraftScope('["user-a","workspace-a","org-a"]')
+  expect(freshDraftScope()).toBe(first)
+  expect(takeSessionDraft(first).text).toBe('Reference to a private draft')
+  clearSessionDraft(first)
+})
 
 describe('voice conversation start requests', () => {
   it('latches each request until the main composer consumes it once', () => {
