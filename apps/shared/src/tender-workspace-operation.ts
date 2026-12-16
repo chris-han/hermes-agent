@@ -291,6 +291,63 @@ export async function tenderWorkspaceOperation(
     return { bases: await readClauseBases(object(body).session_key, current) }
   }
 
+  const admitDocumentGraph = async (current: TenderContext, start: number, end: number) => {
+    const document = object(current)
+    const preparation = pin(current.preparation_pin, ['workspace_artifact_preparation'])
+    const target = pin(current.target_artifact_pin, ['workspace_artifact'])
+    const graph = object(await read('/professional-reviews', {
+      schema_version: 'tender_document_decision_context_command.v1', mode: 'DOCUMENT_DECISION_CONTEXT',
+      cursor_ref: current.cursor_ref,
+      expected_material_context_revision: current.material_context_revision,
+      target_artifact_pin: target, preparation_pin: preparation,
+      source_identity_ref: document.source_identity_ref, source_hash: document.source_hash,
+      source_version: document.source_version, canonical_source_ir_pin: document.canonical_source_ir_pin,
+      intent: 'Review exact prepared document occurrences',
+      scope: { kind: 'DOCX_BODY_PARAGRAPH_RANGE', start, end }
+    }))
+    if (graph.state !== 'ADMITTED' || !platform.equal(object(graph.world).source_graph, preparation) ||
+        !Array.isArray(graph.assertions)) {
+      throw new Error('The shared prepared-document graph could not be verified.')
+    }
+    const contextGraph = pin({ artifact_kind: 'context_graph', artifact_ref: graph.artifact_ref,
+      artifact_hash: graph.artifact_hash }, ['context_graph'])
+    return { graph, contextGraph, assertions: graph.assertions.map(object) }
+  }
+
+  if (action === '/admit-clause-context' && method === 'POST') {
+    const selection = object(body)
+    const subject = object(selection.subject)
+    const current = await context()
+    if (selection.material_context_revision !== current.material_context_revision) {
+      throw new Error('The document review changed. Reload it before sending.')
+    }
+
+    const matches = current.source_items?.map(object).filter(item =>
+      item.native_scope && platform.equal(item.subject, subject)
+    )
+    if (matches?.length !== 1) { throw new Error('Select an exact prepared DOCX paragraph.') }
+    const range = object(matches[0].native_scope)
+    const position = range.start
+    if (range.kind !== 'DOCX_BODY_PARAGRAPH_RANGE' || typeof position !== 'number' ||
+        !Number.isSafeInteger(position) || position < 1 || range.end !== position) {
+      throw new Error('Select an exact prepared DOCX paragraph.')
+    }
+
+    const { graph, contextGraph, assertions } = await admitDocumentGraph(current, position, position)
+    const assertionId = 'paragraph:' + position
+    if (graph.organization_id !== scope.organizationId || graph.workspace_id !== scope.workspaceId ||
+        assertions.length !== 1 || assertions[0].assertion_id !== assertionId) {
+      throw new Error('The admitted graph does not match the selected paragraph.')
+    }
+    await authorize()
+    return {
+      decisionContext: {
+        sessionId: session,
+        selection: { context_graph: contextGraph, assertion_ids: [assertionId], bounds: documentDecisionBounds }
+      }
+    }
+  }
+
   if (action === '/review-clause-conversation' && method === 'POST') {
     const selection = object(body)
     const current = await context()
@@ -298,9 +355,7 @@ export async function tenderWorkspaceOperation(
       throw new Error('The document review changed. Reload it before reviewing clauses.')
     }
     const child = await readClauseContext(selection.session_key, current)
-    const document = object(current)
     const preparation = pin(current.preparation_pin, ['workspace_artifact_preparation'])
-    const target = pin(current.target_artifact_pin, ['workspace_artifact'])
     const requested = object(selection.document_scope)
     const start = requested.start
     const end = requested.end
@@ -327,31 +382,16 @@ export async function tenderWorkspaceOperation(
         typeof requestIdentity !== 'string' || !/^[a-f0-9-]{36}$/.test(requestIdentity)) {
       throw new Error('Enter a bounded question and a valid document review range.')
     }
-    const graph = object(await read('/professional-reviews', {
-      schema_version: 'tender_document_decision_context_command.v1', mode: 'DOCUMENT_DECISION_CONTEXT',
-      cursor_ref: current.cursor_ref,
-      expected_material_context_revision: current.material_context_revision,
-      target_artifact_pin: target, preparation_pin: preparation,
-      source_identity_ref: document.source_identity_ref, source_hash: document.source_hash,
-      source_version: document.source_version, canonical_source_ir_pin: document.canonical_source_ir_pin,
-      intent: 'Review exact prepared document occurrences',
-      scope: { kind: 'DOCX_BODY_PARAGRAPH_RANGE', start, end }
-    }))
-    if (graph.state !== 'ADMITTED' || !platform.equal(object(graph.world).source_graph, preparation) ||
-        !Array.isArray(graph.assertions)) {
-      throw new Error('The shared prepared-document graph could not be verified.')
-    }
-    const contextGraph = pin({ artifact_kind: 'context_graph', artifact_ref: graph.artifact_ref,
-      artifact_hash: graph.artifact_hash }, ['context_graph'])
+    const { contextGraph, assertions } = await admitDocumentGraph(current, start, end)
     const selectedIds = new Set(Array.from({ length: reviewEnd - reviewStart + 1 },
       (_, index) => 'paragraph:' + (reviewStart + index)))
-    const assertions = graph.assertions.map(object).map(assertion => assertion.assertion_id)
+    const selectedAssertions = assertions.map(assertion => assertion.assertion_id)
       .filter(id => typeof id === 'string' && selectedIds.has(id))
-    if (!assertions.length) { throw new Error('No admitted occurrences match the clause range.') }
+    if (!selectedAssertions.length) { throw new Error('No admitted occurrences match the clause range.') }
     const childKey = selection.session_key as string
     const result = object(await (await cloud('/api/sessions/' + childKey + '/chat', childKey, {
       message, requestIdentity,
-      decision_context: { context_graph: contextGraph, assertion_ids: assertions, bounds: documentDecisionBounds }
+      decision_context: { context_graph: contextGraph, assertion_ids: selectedAssertions, bounds: documentDecisionBounds }
     })).json())
     if (result.session_id !== childKey || typeof result.message !== 'string') {
       throw new Error('The result belongs to a different clause conversation.')
