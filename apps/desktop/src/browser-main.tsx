@@ -36,9 +36,10 @@ interface BrowserWorkspaceRoute {
 /** Mount the canonical Desktop renderer inside the ordinary authenticated Workspace browser route. */
 export function mountBrowserRenderer(
   target: HTMLElement,
-  { signedWorkspaceScope, routes = [], ...views }: WorkspaceViews & {
+  { signedWorkspaceScope, routes = [], accountMenu: AccountMenu, ...views }: WorkspaceViews & {
     signedWorkspaceScope: string
     routes?: readonly BrowserWorkspaceRoute[]
+    accountMenu?: ComponentType
   }
 ): () => void {
   bindBrowserFreshDraftScope(signedWorkspaceScope)
@@ -65,6 +66,11 @@ export function mountBrowserRenderer(
       data: { codicon, path, label }
     }
   ]))
+  const removeAccountMenu = AccountMenu && registry.register({
+    area: 'statusBar.left',
+    id: 'workspace-host:account-menu',
+    render: () => <AccountMenu />
+  })
 
   const root = createRoot(target)
 
@@ -88,6 +94,7 @@ export function mountBrowserRenderer(
     $connection.set(null)
     wipeSessionListsForGatewaySwitch()
     removeRoutes()
+    removeAccountMenu?.()
     uninstallHost()
   }
 }
