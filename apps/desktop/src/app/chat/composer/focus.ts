@@ -10,6 +10,7 @@
  * steal focus from the composer effect.
  */
 
+import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import { isElementInHiddenPane, queryAllVisible, queryVisible } from '@/components/pane-shell/pane-visibility'
 import { $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import { subscribePreviewAnnotateHandoff } from '@/lib/preview-annotate/handoff'
@@ -89,6 +90,8 @@ interface SubmitDetail {
   /** `hidden` types the persisted user row so no bubble renders — the
    *  off-screen path for widget intents. Omit for normal visible sends. */
   displayKind?: 'hidden'
+  decisionContext?: SubmitTextOptions['decisionContext']
+  claimFocusedSend?: () => boolean
 }
 
 let activeTarget: ComposerTarget = 'main'
@@ -603,14 +606,20 @@ export const onComposerDraftRequests = (
 export const requestComposerSubmit = (
   text: string,
   {
+    decisionContext,
     displayKind,
     surfaceId: requestedSurfaceId,
     target = 'active'
-  }: { displayKind?: 'hidden'; surfaceId?: null | string; target?: ComposerTarget | 'active' } = {}
+  }: {
+    decisionContext?: SubmitTextOptions['decisionContext']
+    displayKind?: 'hidden'
+    surfaceId?: null | string
+    target?: ComposerTarget | 'active'
+  } = {}
 ): boolean => {
   const trimmed = text.trim()
 
-  if (!trimmed) {
+  if (!trimmed || (decisionContext && (target === 'active' || displayKind))) {
     return false
   }
 
@@ -624,14 +633,22 @@ export const requestComposerSubmit = (
     return false
   }
 
+  let focusedClaimed = false
+  const claimFocusedSend = () => {
+    if (focusedClaimed) {return false}
+    focusedClaimed = true
+    return true
+  }
+
   dispatchNow<SubmitDetail>(SUBMIT_EVENT, {
     surfaceId,
     target: resolvedTarget,
     text: trimmed,
-    ...(displayKind ? { displayKind } : {})
+    ...(displayKind ? { displayKind } : {}),
+    ...(decisionContext ? { decisionContext, claimFocusedSend } : {})
   })
 
-  return true
+  return decisionContext ? focusedClaimed : true
 }
 
 // A popped-out Browser is a separate renderer, so its Comment Mode cannot use

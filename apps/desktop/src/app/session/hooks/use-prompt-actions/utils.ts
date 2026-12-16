@@ -8,6 +8,8 @@ import { type CommandsCatalogLike, filterDesktopCommandsCatalog } from '@/lib/de
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import type { ComposerAttachment } from '@/store/composer'
 
+import type { WorkspaceDecisionContext } from '../../../../../../shared/src/workspace-session'
+
 import { registerRecoveredRuntime, singleFlightSessionResume, takeRecoveredRuntime } from './single-flight-resume'
 import type { SubmissionDestination } from './submission-destination'
 
@@ -724,6 +726,8 @@ export interface SubmitTextOptions {
   destination?: SubmissionDestination
   /** Stable caller-owned identity; retain across uncertain admission retries. */
   submission_id?: string
+  /** An explicit focused turn against this exact existing Workspace conversation. */
+  decisionContext?: { sessionId: string; selection: WorkspaceDecisionContext }
   attachments?: ComposerAttachment[]
   /** The composer scope key that was actually loaded when this text was
    *  submitted (see use-composer-draft's activeQueueSessionKeyRef). Compared

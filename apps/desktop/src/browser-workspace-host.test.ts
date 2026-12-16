@@ -252,3 +252,50 @@ it('keeps the renderer connection owner distinct for signed users in the same wo
   expect(second.workspaceScope?.workspaceId).toBe(first.workspaceScope?.workspaceId)
   expect(second.connectionId).not.toBe(first.connectionId)
 })
+
+it('sends an exact Tender decision context only through the signed SessionDB operation', async () => {
+  const decisionContext = {
+    context_graph: {
+      artifact_kind: 'context_graph' as const,
+      artifact_ref: 'context_graph:prepared-doc',
+      artifact_hash: 'sha256:graph'
+    },
+    assertion_ids: ['paragraph:4'],
+    bounds: {
+      max_candidates: 2, max_items: 128, max_payload_bytes: 16384, max_context_tokens: 16384,
+      max_event_steps: 64, max_closure_bytes: 65536, max_retrieval_latency_ms: 5000
+    }
+  }
+  const sent: unknown[] = []
+  const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input))
+
+    if (url.pathname === '/auth/context') {return Response.json(identity)}
+    if (url.pathname === '/api/send-stream') {
+      expect(url.search).toBe('?owner=sessiondb')
+      expect(init?.method).toBe('POST')
+      sent.push(JSON.parse(String(init?.body)))
+      return new Response('event: done\ndata: {"state":"complete"}\n\n')
+    }
+    if (url.pathname === '/api/semantier-proxy/api/sessions/session_tender/messages') {
+      return Response.json({ session_id: 'session_tender', messages: [] })
+    }
+    throw new Error(`Unexpected request ${url.pathname}`)
+  })
+  vi.stubGlobal('fetch', fetch)
+  const host = createBrowserWorkspaceHost()
+  const { workspaceScope } = await host.getConnection()
+  const send = host.workspace?.sendDecisionContext
+  expect(send).toBeTypeOf('function')
+
+  await expect(send!(window.location.origin, workspaceScope!, 'new', 'Clarification', 'scope-refused', decisionContext))
+    .rejects.toThrow(/existing conversation/i)
+  expect(sent).toEqual([])
+  await expect(send!(window.location.origin, workspaceScope!, 'session_tender', 'Clarification', 'exact-request', decisionContext))
+    .resolves.toMatchObject({ sessionId: 'session_tender' })
+  expect(sent).toEqual([expect.objectContaining({
+    sessionKey: 'session_tender',
+    requestIdentity: 'exact-request',
+    decision_context: decisionContext
+  })])
+})

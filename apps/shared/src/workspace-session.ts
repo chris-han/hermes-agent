@@ -43,6 +43,38 @@ export interface WorkspaceHistory {
   messages: WorkspaceMessage[]
 }
 
+type WorkspaceDecisionContextSelection = {
+  context_graph: {
+    artifact_kind: 'context_graph'
+    artifact_ref: string
+    artifact_hash: string
+  }
+  assertion_ids: readonly string[]
+  bounds: {
+    max_candidates: number
+    max_items: number
+    max_payload_bytes: number
+    max_context_tokens: number
+    max_event_steps: number
+    max_closure_bytes: number
+    max_retrieval_latency_ms: number
+  }
+}
+
+export type WorkspaceDecisionContext = WorkspaceDecisionContextSelection & (
+  | { mode?: never }
+  | {
+      mode: 'TENDER_SAME_SESSION_CONTINUATION'
+      continuation_basis_pin: {
+        artifact_kind: 'semantic_continuation_basis'
+        artifact_ref: string
+        artifact_hash: string
+      }
+      cursor_ref: string
+      expected_material_context_revision: number
+    }
+)
+
 /** Project the signed Workspace Main session inventory into the existing Desktop sidebar shape. */
 export function workspaceDesktopSessions(sessions: unknown[]) {
   return sessions.map(item => {

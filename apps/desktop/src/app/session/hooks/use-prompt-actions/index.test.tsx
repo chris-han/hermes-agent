@@ -2349,6 +2349,47 @@ describe('usePromptActions submit / queue drain semantics', () => {
     expect(requestGatewayForAgent).not.toHaveBeenCalled()
   })
 
+  it('submits the focused draft to its exact conversation without a legacy retry', async () => {
+    const sessionId = 'session_tender'
+    const selection = {
+      context_graph: { artifact_kind: 'context_graph' as const, artifact_ref: 'context_graph:tender', artifact_hash: 'sha256:graph' },
+      assertion_ids: ['paragraph:4'],
+      bounds: {
+        max_candidates: 2, max_items: 128, max_payload_bytes: 16384, max_context_tokens: 16384,
+        max_event_steps: 64, max_closure_bytes: 65536, max_retrieval_latency_ms: 5000
+      }
+    }
+    setSessions([sessionInfo({ id: sessionId, profile: 'default' })])
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'prompt.submit') {throw Object.assign(new Error('pre-admission refusal'), { code: 4094 })}
+      return {} as never
+    })
+    let handle: HarnessHandle | null = null
+    await actRender(
+      <Harness
+        activeSessionId={sessionId}
+        onReady={h => (handle = h)}
+        refreshSessions={async () => undefined}
+        requestGateway={requestGateway}
+        runtimeIdByStoredSessionIdRef={{ current: new Map([[sessionId, sessionId]]) }}
+        storedSessionId={sessionId}
+      />
+    )
+    const options = { attachments: [], composerScope: sessionId, submission_id: 'focused-request' }
+    await expect(handle!.submitText('Clarification', {
+      ...options, decisionContext: { sessionId: 'another-session', selection }
+    })).resolves.toBe(false)
+    expect(requestGateway.mock.calls.filter(([method]) => method === 'prompt.submit')).toEqual([])
+    await expect(handle!.submitText('Clarification', {
+      ...options, decisionContext: { sessionId, selection }
+    })).resolves.toBe(false)
+    expect(requestGateway.mock.calls.filter(([method]) => method === 'prompt.submit')).toEqual([[
+      'prompt.submit', expect.objectContaining({
+        session_id: sessionId, submission_id: 'focused-request', decision_context: selection
+      }), 1_800_000
+    ]])
+  })
+
   it('clears a leftover interrupted flag on a fresh submit (so the new turn streams)', async () => {
     const seeds: Record<string, unknown>[] = []
     const requestGateway = vi.fn(async () => ({}) as never)

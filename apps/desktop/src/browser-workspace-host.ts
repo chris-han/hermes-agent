@@ -3,6 +3,7 @@ import {
   createWorkspaceSessionReads,
   requireWorkspaceCompletion,
   WORKSPACE_USER_STOP_ERROR,
+  type WorkspaceDecisionContext,
   workspaceDesktopSessions,
   type WorkspaceIdentity,
   type WorkspaceScope,
@@ -91,7 +92,7 @@ function createWorkspacePort(wingmanEnabled: boolean): RendererWorkspacePort {
     { sessionDb: true }
   )
 
-  const streams = new Map<string, { requestId: string; controller: AbortController }>()
+  const streams = new Map<string, { requestId: string; controller: AbortController; interruptible: boolean }>()
 
   const streamKey = (scope: WorkspaceScope, sessionId: string) =>
     JSON.stringify([scope.userId, scope.workspaceId, scope.organizationId, sessionId])
@@ -110,6 +111,44 @@ function createWorkspacePort(wingmanEnabled: boolean): RendererWorkspacePort {
     await assertSignedScope(origin, scope)
 
     return result
+  }
+
+  async function sendWorkspaceMessage(
+    origin: string, scope: WorkspaceScope, sessionId: string, message: string,
+    requestIdentity: string, decisionContext?: WorkspaceDecisionContext
+  ) {
+    if (!requestIdentity.trim()) {throw new Error('A message request identity is required.')}
+    if (decisionContext && (!/^[A-Za-z0-9_-]+$/.test(sessionId) || sessionId === 'main' || sessionId === 'new')) {
+      throw new Error('A focused decision requires an existing conversation.')
+    }
+    const key = streamKey(scope, sessionId)
+
+    if (streams.has(key)) {throw new Error('A Main stream is already pending in this renderer.')}
+    const stream = { requestId: requestIdentity, controller: new AbortController(), interruptible: !decisionContext }
+    streams.set(key, stream)
+
+    try {
+      await assertSignedScope(origin, scope)
+
+      const response = await successfulWorkspaceRequest('/api/send-stream?owner=sessiondb', {
+        method: 'POST',
+        body: JSON.stringify({
+          sessionKey: sessionId, friendlyId: sessionId, message, history: [],
+          requestIdentity, idempotencyKey: requestIdentity, locale: 'en',
+          ...(decisionContext ? { decision_context: decisionContext } : {})
+        }),
+        signal: stream.controller.signal
+      })
+
+      await requireWorkspaceCompletion(response)
+
+      return await history(origin, scope, sessionId)
+    } catch (error) {
+      if (stream.controller.signal.aborted) {throw new Error(`${WORKSPACE_USER_STOP_ERROR}:${requestIdentity}`)}
+      throw error
+    } finally {
+      streams.delete(key)
+    }
   }
 
   function wingmanPort(): Pick<RendererWorkspacePort, 'ensureWingmanChat' | 'nativeContext' |
@@ -183,41 +222,16 @@ function createWorkspacePort(wingmanEnabled: boolean): RendererWorkspacePort {
 
       return history(origin, scope, result.sessionKey)
     },
-    async send(origin, scope, sessionId, message, requestIdentity) {
-      if (!requestIdentity.trim()) {throw new Error('A message request identity is required.')}
-      const key = streamKey(scope, sessionId)
-
-      if (streams.has(key)) {throw new Error('A Main stream is already pending in this renderer.')}
-      const stream = { requestId: requestIdentity, controller: new AbortController() }
-      streams.set(key, stream)
-
-      try {
-        await assertSignedScope(origin, scope)
-
-        const response = await successfulWorkspaceRequest('/api/send-stream?owner=sessiondb', {
-          method: 'POST',
-          body: JSON.stringify({
-            sessionKey: sessionId, friendlyId: sessionId, message, history: [],
-            requestIdentity, idempotencyKey: requestIdentity, locale: 'en'
-          }),
-          signal: stream.controller.signal
-        })
-
-        await requireWorkspaceCompletion(response)
-
-        return await history(origin, scope, sessionId)
-      } catch (error) {
-        if (stream.controller.signal.aborted) {throw new Error(`${WORKSPACE_USER_STOP_ERROR}:${requestIdentity}`)}
-        throw error
-      } finally {
-        streams.delete(key)
-      }
+    send: sendWorkspaceMessage,
+    async sendDecisionContext(origin, scope, sessionId, message, requestIdentity, decisionContext) {
+      if (!decisionContext) {throw new Error('A focused decision requires its context selection.')}
+      return sendWorkspaceMessage(origin, scope, sessionId, message, requestIdentity, decisionContext)
     },
     async interrupt(origin, scope, sessionId, requestId) {
       await assertSignedScope(origin, scope)
       const stream = streams.get(streamKey(scope, sessionId))
 
-      if (!stream || stream.requestId !== requestId) {return { cancel_requested: false }}
+      if (!stream?.interruptible || stream.requestId !== requestId) {return { cancel_requested: false }}
       stream.controller.abort()
 
       return { cancel_requested: true, request_id: requestId }

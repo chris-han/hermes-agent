@@ -7,6 +7,7 @@ import {
   requestComposerSetDraft,
   requestComposerSubmit
 } from '@/app/chat/composer/focus'
+import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import { freshDraftScope, takeSessionDraft } from '@/store/composer'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
@@ -119,11 +120,31 @@ export const composerHost = {
   /** Send `text` as if the user typed it + pressed Enter, and return
    *  whether a visible surface claimed it. Same fail-closed contract as
    *  the internal bus: no exact visible composer for the address → false,
-   *  never a broadcast into whichever pane happens to be mounted. */
-  submit: (sessionId: null | string, text: string): boolean => {
-    const { target } = resolveComposerAddress(sessionId)
+   *  never a broadcast into whichever pane happens to be mounted. A
+   *  focused send requires its exact existing conversation and an idle
+   *  Composer. Claiming the request does not confirm delivery. */
+  submit: (
+    sessionId: null | string, text: string, options?: { decisionContext?: SubmitTextOptions['decisionContext'] }
+  ): boolean => {
+    const { target, stored } = resolveComposerAddress(sessionId)
+    const decisionContext = options?.decisionContext
 
-    return target !== null && requestComposerSubmit(text, { target })
+    if (options && 'decisionContext' in options && (
+      !decisionContext || !stored || stored === 'main' || sessionId === 'new' || stored !== decisionContext.sessionId
+    )) {return false}
+
+    if (target === null) {return false}
+
+    let selection: typeof decisionContext
+    if (decisionContext) {
+      try {
+        selection = structuredClone(decisionContext)
+      } catch {
+        return false
+      }
+    }
+
+    return requestComposerSubmit(text, { target, decisionContext: selection })
   },
 
   /** Put the caret in a composer — the app's own focus bus, same address
