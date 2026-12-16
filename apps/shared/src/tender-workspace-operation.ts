@@ -824,6 +824,30 @@ export async function tenderWorkspaceOperation(
     return value
   }
 
+  if (action === '/export-report-json' && method === 'POST') {
+    const reportPin = pin(body, ['tender_review_report'])
+    const path = '/reports/' + encodeURIComponent(reportPin.artifact_ref)
+    const hashQuery = '?hash=' + reportPin.artifact_hash
+    const response = await cloud(review + path + '/export' + hashQuery, session)
+    if (!response.ok) { throw new Error('The Tender report export is unavailable.') }
+
+    const document = await response.clone().json() as ScopedArtifact & {
+      coverage?: string
+      report_ref?: string
+      report_hash?: string
+    }
+    verifyScope(document)
+    if (document.coverage !== 'SOURCE_GROUNDED_ADVICE_RECORDED_NATIVE_INSPECTION_NOT_RUN' ||
+        document.report_ref !== reportPin.artifact_ref || document.report_hash !== reportPin.artifact_hash) {
+      throw new Error('The exported Tender report does not match the selected advisory.')
+    }
+
+    const exported = await platform.readExport(response)
+    await authorize()
+    return { ...exported, media_type: 'application/json',
+      filename: 'tender-review-' + reportPin.artifact_hash.slice(7, 23) + '.json' }
+  }
+
   if (action === '/export') {
     const reportPin = pin(body, ['tender_review_report'])
     await reopen(reportPin, ['tender_review_report'])
