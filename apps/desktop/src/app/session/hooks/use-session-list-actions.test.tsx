@@ -206,11 +206,12 @@ describe('refreshSessions cold-start load error', () => {
   })
 
   it('flags a thrown first read and clears the flag once a retry lands rows', async () => {
-    listSidebarSessions.mockRejectedValueOnce(new Error('ECONNREFUSED'))
+    const error = new Error('ECONNREFUSED')
+    listSidebarSessions.mockRejectedValueOnce(error)
     const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
 
     await act(async () => {
-      await result.current.refreshSessions().catch(() => undefined)
+      await expect(result.current.refreshSessions()).rejects.toBe(error)
     })
 
     expect($sessionsLoadError.get()).toBe(true)
@@ -223,6 +224,23 @@ describe('refreshSessions cold-start load error', () => {
 
     expect($sessionsLoadError.get()).toBe(false)
     expect($sessions.get().map(s => s.id)).toEqual(['a'])
+  })
+
+  it('retires an in-flight sidebar read when the browser changes authentication', async () => {
+    const pending = deferred<SidebarSessionsResponse>()
+    listSidebarSessions.mockReturnValueOnce(pending.promise)
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+    const refresh = result.current.refreshSessions()
+
+    act(() => window.dispatchEvent(new Event('semantier-auth-changing')))
+    await act(async () => {
+      pending.reject(Object.assign(new Error('Authentication required'), { statusCode: 401 }))
+      await expect(refresh).resolves.toBeUndefined()
+    })
+
+    expect($sessionsLoading.get()).toBe(false)
+    expect($sessionsLoadError.get()).toBe(false)
+    expect($sessions.get()).toEqual([])
   })
 
   it('flags a reported scan failure that leaves the list empty', async () => {

@@ -179,6 +179,20 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
     profileScopeRef.current = profileScope
   }, [profileScope])
 
+  useLayoutEffect(() => {
+    const authChanging = () => {
+      // The browser signals the scope change before its signed requests can fail.
+      refreshSessionsRequestRef.current += 1
+      setSessionsLoading(false)
+    }
+
+    window.addEventListener('semantier-auth-changing', authChanging)
+    return () => {
+      window.removeEventListener('semantier-auth-changing', authChanging)
+      refreshSessionsRequestRef.current += 1
+    }
+  }, [])
+
   /** Refresh the active profile's messaging-platform sidebar slice. */
   const refreshMessagingSessions = useCallback(async () => {
     const sessionProfile = sidebarProfileForScope(profileScope)
@@ -503,7 +517,11 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           )
         }
       } catch (error) {
-        if (owns() && showLoading) {
+        if (!owns()) {
+          return
+        }
+
+        if (showLoading) {
           setSessionsLoadError(true)
         }
 
@@ -518,7 +536,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       }
 
       // Cron *jobs* are a distinct API (getCronJobs), not a session slice.
-      if (shouldPublish() && sidebarProfileForScope(profileScopeRef.current) === sessionProfile) {
+      if (owns()) {
         void refreshCronJobs()
       }
     },
