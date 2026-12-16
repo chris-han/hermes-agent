@@ -1,5 +1,6 @@
 import type { ComponentType } from 'react'
 
+import type { WorkspaceDecisionContext, WorkspaceHistory, WorkspaceScope } from '../../shared/src/workspace-session'
 import type { DesktopWorkspaceApi } from '../electron/semantier-workspace-ipc'
 
 type DesktopApi = Window['hermesDesktop']
@@ -36,6 +37,10 @@ export interface RendererWorkspacePort {
   interrupt?: DesktopWorkspaceApi['interrupt']
   sendNative?: DesktopWorkspaceApi['sendNative']
   send?: DesktopWorkspaceApi['send']
+  sendDecisionContext?: (
+    origin: string, scope: WorkspaceScope, sessionId: string, message: string,
+    requestIdentity: string, decisionContext: WorkspaceDecisionContext
+  ) => Promise<WorkspaceHistory>
 }
 
 /** Host services consumed by the shared renderer; native capabilities stay optional. */
@@ -46,6 +51,7 @@ export type RendererHost = Pick<
   Partial<Omit<DesktopApi, 'workspace'>> & {
     /** False when Workspace Main replaces the native multi-profile/runtime REST surface. */
     nativeRuntimeControl?: boolean
+    navigate?: (to: string) => void
     workspaceRoutePaths?: ReadonlySet<string>
     workspace?: RendererWorkspacePort
   } & WorkspaceViews

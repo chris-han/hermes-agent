@@ -11,7 +11,7 @@
 import { atom } from 'nanostores'
 
 export type PluginKind = 'bundled' | 'disk' | 'runtime'
-export type PluginStatus = 'disabled' | 'error' | 'loaded'
+export type PluginStatus = 'available' | 'disabled' | 'error' | 'loaded'
 
 export interface PluginRecord {
   id: string

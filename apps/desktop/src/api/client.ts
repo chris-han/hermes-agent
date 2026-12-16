@@ -12,7 +12,7 @@ import { map, type MapStore } from 'nanostores'
 import type { HermesApiRequest } from '@/global'
 import { getRendererHost } from '@/renderer-host'
 
-import { assertWorkspaceScope, WORKSPACE_USER_STOP_ERROR, type WorkspaceScope, workspaceTranscript } from '../../../shared/src/workspace-session'
+import { assertWorkspaceScope, WORKSPACE_USER_STOP_ERROR, type WorkspaceDecisionContext, type WorkspaceScope, workspaceTranscript } from '../../../shared/src/workspace-session'
 import type { WorkspaceMainContext, WorkspaceWeixinApproval } from '../../electron/semantier-workspace-client'
 
 import { CANONICAL_GATEWAY_PROTOCOL, CanonicalDesktopProtocol, canonicalProfile, canonicalSessionKey, recordCanonicalOwner, splitRewindSubmit } from './canonical-protocol'
@@ -584,6 +584,12 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     if (method === 'prompt.submit') {
       const requestId = String(params.submission_id || params.request_id || '')
+      const profile = params.profile || connection.profile || 'default'
+      const decisionContext = params.decision_context as WorkspaceDecisionContext | undefined
+
+      if ('decision_context' in params && (!decisionContext || profile !== 'default' || !bridge.sendDecisionContext)) {
+        throw new Error('A focused decision requires the protected Workspace Main transport.')
+      }
 
       if (!requestId) {throw new Error('A retained request identity is required to send a Cloud message.')}
 
@@ -592,7 +598,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       workspacePendingRequests.set(pendingKey, pending)
 
       try {
-        if ((params.profile || connection.profile || 'default') !== 'default') {
+        if (profile !== 'default') {
           if (!bridge.sendNative) { throw new Error('Native Bot Chat submission requires its Cloud owner adapter.') }
 
           if (!this.workspaceOriginalContexts.has(sessionId) && bridge.nativeContext) {
@@ -621,8 +627,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
         if (!identity) { throw new Error('A retained request identity is required to send a Cloud message.') }
 
-        if (!bridge.send) { throw new Error('Cloud Workspace message streaming is unavailable in this host.') }
-        const snapshot = await bridge.send(connection.origin, connection.scope, sessionId, String(params.text || ''), identity)
+        if (!decisionContext && !bridge.send) { throw new Error('Cloud Workspace message streaming is unavailable in this host.') }
+        const message = String(params.text || '')
+        const snapshot = decisionContext
+          ? await bridge.sendDecisionContext!(connection.origin, connection.scope, sessionId, message, identity, decisionContext)
+          : await bridge.send!(connection.origin, connection.scope, sessionId, message, identity)
         this.requireConnectionGeneration(generation)
         // IPC requires the completed server stream before returning real history.
         const rows = snapshot.messages.filter(message => message.role === 'user' && message.metadata?.durable_request_id === identity)
@@ -955,6 +964,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
   }
 
   override async request<T>(method: string, params: Record<string, unknown> = {}, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
+    if ('decision_context' in params && (method !== 'prompt.submit' || !this.workspaceConnection)) {
+      throw new Error('A focused decision requires the protected Workspace transport.')
+    }
     if (this.workspaceConnection) { return this.requestWorkspace<T>(method, params, signal) }
 
     if (!this.canonical) { return super.request<T>(method, legacyParams(method, params), timeoutMs, signal) }

@@ -190,7 +190,7 @@ export function useComposerSubmit({
 
   useLayoutEffect(
     () =>
-      onComposerSubmitRequest(({ surfaceId: requestedSurfaceId, target, text, displayKind }) => {
+      onComposerSubmitRequest(({ surfaceId: requestedSurfaceId, target, text, displayKind, decisionContext, claimFocusedSend }) => {
         if (
           target === scope.target &&
           surfaceId !== null &&
@@ -199,6 +199,13 @@ export function useComposerSubmit({
           !inputDisabled
         ) {
           const current = externalSubmitRef.current
+
+          if (decisionContext) {
+            if (!current.busy && draftScopeRef.current === decisionContext.sessionId && claimFocusedSend?.()) {
+              current.dispatchSubmit(text, [], undefined, { decisionContext })
+            }
+            return
+          }
 
           if (!current.busy) {
             current.dispatchSubmit(text, undefined, displayKind)
@@ -248,7 +255,7 @@ export function useComposerSubmit({
           }
         }
       }),
-    [activeQueueSessionKeyRef, inputDisabled, paneVisible, scope.target, sessionId, surfaceId]
+    [activeQueueSessionKeyRef, draftScopeRef, inputDisabled, paneVisible, scope.target, sessionId, surfaceId]
   )
 
   // Returns false when the submit was refused and must not refocus the input.

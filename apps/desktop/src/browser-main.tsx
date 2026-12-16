@@ -1,6 +1,6 @@
 import './styles.css'
 
-import type { ComponentType } from 'react'
+import { type ComponentType, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, useLocation, useNavigate } from 'react-router'
 
@@ -16,6 +16,8 @@ import { bindBrowserFreshDraftScope } from './store/composer'
 import { wipeSessionListsForGatewaySwitch } from './store/gateway-switch'
 import { requestFreshSession } from './store/profile'
 import { $connection } from './store/session'
+
+export { useContributions } from './contrib/react/use-contributions'
 
 export interface BrowserWorkspaceRouteProps {
   startChatDraft: (text: string) => void
@@ -34,15 +36,19 @@ interface BrowserWorkspaceRoute {
 /** Mount the canonical Desktop renderer inside the ordinary authenticated Workspace browser route. */
 export function mountBrowserRenderer(
   target: HTMLElement,
-  { signedWorkspaceScope, routes = [], ...views }: WorkspaceViews & {
+  { signedWorkspaceScope, routes = [], accountMenu: AccountMenu, ...views }: WorkspaceViews & {
     signedWorkspaceScope: string
     routes?: readonly BrowserWorkspaceRoute[]
+    accountMenu?: ComponentType
   }
 ): () => void {
   bindBrowserFreshDraftScope(signedWorkspaceScope)
+  let navigateFromPlugin: ((to: string) => void) | undefined
+
   const uninstallHost = installRendererHost({
     ...createBrowserWorkspaceHost(),
     ...views,
+    navigate: to => navigateFromPlugin?.(to),
     workspaceRoutePaths: new Set(routes.map(route => route.path))
   })
 
@@ -60,6 +66,11 @@ export function mountBrowserRenderer(
       data: { codicon, path, label }
     }
   ]))
+  const removeAccountMenu = AccountMenu && registry.register({
+    area: 'statusBar.left',
+    id: 'workspace-host:account-menu',
+    render: () => <AccountMenu />
+  })
 
   const root = createRoot(target)
 
@@ -67,7 +78,7 @@ export function mountBrowserRenderer(
     <DesktopRendererProviders>
       <BrowserRouter basename="/desktop">
         <RootErrorBoundary>
-          <App />
+          <BrowserApp bindNavigation={navigate => { navigateFromPlugin = navigate }} />
         </RootErrorBoundary>
       </BrowserRouter>
     </DesktopRendererProviders>
@@ -83,8 +94,21 @@ export function mountBrowserRenderer(
     $connection.set(null)
     wipeSessionListsForGatewaySwitch()
     removeRoutes()
+    removeAccountMenu?.()
     uninstallHost()
   }
+}
+
+function BrowserApp({ bindNavigation }: { bindNavigation: (navigate?: (to: string) => void) => void }) {
+  const navigate = useNavigate()
+
+  useLayoutEffect(() => {
+    bindNavigation(to => navigate(to))
+
+    return () => bindNavigation()
+  }, [bindNavigation, navigate])
+
+  return <App />
 }
 
 function WorkspaceRoute({ View }: { View: ComponentType<BrowserWorkspaceRouteProps> }) {

@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { atom, computed } from 'nanostores'
-import { type CSSProperties, type ReactElement, type PointerEvent as ReactPointerEvent, useContext } from 'react'
+import { type CSSProperties, type ReactElement, type PointerEvent as ReactPointerEvent, useContext, useEffect } from 'react'
 import { useLocation } from 'react-router'
 
 import { SessionDraftTitle } from '@/app/chat/session-draft-title'
@@ -37,7 +37,7 @@ import {
 import { $workspaceOwnerLabels, workspaceOwnerTitle } from '@/components/pane-shell/workspace-scope'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { useBrowserPublishedPlugins } from '@/contrib/browser-plugins'
-import { discoverBundledPlugins } from '@/contrib/plugins'
+import { discoverBundledPlugins, loadNativeTenderForRoute } from '@/contrib/plugins'
 import { Slot } from '@/contrib/react/slot'
 import { registry } from '@/contrib/registry'
 import { discoverRuntimePlugins } from '@/contrib/runtime-loader'
@@ -809,6 +809,10 @@ export function ContribController() {
   const asimov = useContext(AsimovIconContext)
   const { pathname } = useLocation()
   const discoveringBrowserRoutes = useBrowserPublishedPlugins(pathname)
+
+  useEffect(() => {
+    void loadNativeTenderForRoute(pathname)
+  }, [pathname])
   const globalHeader = asimov && !isOverlayView(appViewForPath(pathname))
   const sidebarOpen = useStore($sidebarOpen)
   const statusbarVisible = useStore($statusbarVisible)
