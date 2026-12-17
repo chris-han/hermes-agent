@@ -15,7 +15,7 @@ from typing import Callable
 
 # extra name -> module that proves it is installed
 ANCHORS: dict[str, str | tuple[str, ...]] = {
-    "semantier-windows": ("sherpa_onnx", "soundfile", "duckdb", "pyshacl", "pyoxigraph", "fitz", "polars"),
+    "semantier-windows": ("sherpa_onnx", "soundfile", "duckdb", "pyshacl", "fitz", "polars"),
     "anthropic": "anthropic",
     "bedrock": "boto3",
     "vertex": "google.auth",

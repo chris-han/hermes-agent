@@ -247,7 +247,6 @@ semantier-windows = [
   "pydantic>=2",
   "pymupdf4llm==1.28.2",
   "pymupdf==1.28.2",
-  "pyoxigraph==0.5.11",
   "pyshacl==0.40.1",
   "python-docx==1.2.0",
   "python-dotenv==1.2.2; python_version < '3.14'",
