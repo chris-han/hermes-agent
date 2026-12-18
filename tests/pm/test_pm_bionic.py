@@ -79,6 +79,18 @@ def test_uv_bionic_row_matches_supplier(lock):
     """The uv bionic row is an explicit pin of the termux-main pool .deb;
     the row and Uv.fetch_url(bionic arm) must agree."""
     _assert_pinned_bionic_row(lock, "uv", r"/u/uv/uv_(?P<ver>[0-9.]+)_aarch64\.deb$")
+
+
+def test_git_for_windows_is_not_pinned_for_bionic(lock):
+    from pm.registry import get_package
+
+    assert (
+        get_package("git").missing_reason("linux-arm64-bionic")
+        == "PortableGit is Windows-only"
+    )
+    assert "linux-arm64-bionic" not in lock["packages"]["git"]["artifacts"]
+
+
 @pytest.mark.parametrize("name,main,on_path", [
     ("python", None, True), ("uv", "bin/uv", False), ("node", "bin/node", True),
 ])

@@ -15,6 +15,7 @@ from contracts.tender_journey import (
     TenderJourneyPrepareAuthorityRequestV1,
     TenderJourneyProduceNormativeSchemaRequestV1,
     TenderJourneyProduceNormativeSemanticsRequestV1,
+    TenderJourneyProposeValidationCasesRequestV1,
     TenderJourneyReviewNormativeSemanticsRequestV1,
     TenderJourneyReviewCompetencyRequestV1,
     TenderJourneyReviewValidationCasesRequestV1,
@@ -88,7 +89,7 @@ _ACTION_MODELS = {
     "produce_normative_schema": TenderJourneyProduceNormativeSchemaRequestV1,
     "produce_normative_semantics": TenderJourneyProduceNormativeSemanticsRequestV1,
     "review_rejected_normative_semantics": TenderJourneyReviewNormativeSemanticsRequestV1,
-    "propose_validation_cases": TenderJourneyRuntimeCommandV1,
+    "propose_validation_cases": TenderJourneyProposeValidationCasesRequestV1,
     "review_validation_cases": TenderJourneyReviewValidationCasesRequestV1,
     "validate_source_semantics": TenderJourneyRuntimeCommandV1,
     "review_competency": TenderJourneyReviewCompetencyRequestV1,
@@ -192,7 +193,15 @@ class TenderJourneyToolAPI:
             if operation == "action" and request.action == "create":
                 head = service.create_for_session(**binding, command_id=body.command_id)
             else:
-                head, choices = service.resolve_for_session(**binding, journey_id=request.journey_id)
+                if (operation == "action" and request.action == "propose_validation_cases"
+                        and body.correction is not None):
+                    if request.journey_id is None:
+                        raise ValueError("JOURNEY_ID_REQUIRED_FOR_VALIDATION_CASE_CORRECTION")
+                    # Correction may not change what journey the signed session is bound to.
+                    head = service.read_for_session(**binding, journey_id=request.journey_id)
+                    choices = ()
+                else:
+                    head, choices = service.resolve_for_session(**binding, journey_id=request.journey_id)
                 if head is None:
                     return {
                         "status": "CHOICE_REQUIRED" if choices else "NO_JOURNEY",
@@ -281,8 +290,10 @@ class TenderJourneyToolAPI:
                             build_store=owners.build_store, authority_resolver=owners.authority_resolver)
                     elif action == "propose_validation_cases":
                         from agents.normative_schema_production_factory import build_source_validation_case_producer
+                        producer = None if body.correction is not None else build_source_validation_case_producer(
+                            request_context=ctx)
                         head = asyncio.run(service.propose_validation_cases(ctx=ctx, **common,
-                            producer=build_source_validation_case_producer(request_context=ctx), build_store=owners.build_store,
+                            producer=producer, session_ref=owners.session_ref, build_store=owners.build_store,
                             authority_resolver=owners.authority_resolver))
                     elif action == "inspect":
                         from agents.webapi.tender_document_review_routes import _runtime_semantic_inspection_service

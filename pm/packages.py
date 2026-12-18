@@ -707,6 +707,7 @@ class Git(BinaryPackage):
     binary_rel = {"win32": "cmd/git.exe"}
     flatten = False
     gaps = {
+        "linux-arm64-bionic": "PortableGit is Windows-only",
         "linux-x64": "POSIX uses system git by choice",
         "linux-arm64": "POSIX uses system git by choice",
         "linux-x64-musl": "POSIX uses system git by choice",
