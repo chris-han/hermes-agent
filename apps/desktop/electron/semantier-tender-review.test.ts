@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 
-import { tenderPluginPath, tenderWorkspaceOperation } from './semantier-tender-review'
+import { tenderPluginPath, tenderWorkspaceOperation, tenderWorkspaceRequest } from './semantier-tender-review'
 
 const scope = {userId: 'oa-test', workspaceId: 'workspace-owned', organizationId: 'organization-owned'}
 const suffix = '?session_ref=session_owned'
@@ -10,6 +10,40 @@ const artifact = {
 }
 
 const occurrence = 'evidence:' + 'b'.repeat(64)
+
+it('routes Tender through the registered Cloud identity while deriving and rechecking its Workspace scope', async () => {
+  const identity = { authenticated: true, organization_id: scope.organizationId,
+    user: { user_id: scope.userId, workspace_id: scope.workspaceId }, workspace: { id: scope.workspaceId }, dataset_type: 'DEVELOPMENT' }
+  const cloud = vi.fn(async (path: string, receivedScope: typeof scope) => {
+    expect(receivedScope).toEqual(scope)
+    expect(path).toBe('/api/sessions?limit=500')
+    return Response.json({ sessions: [{ id: 'session_owned', title: 'Tender review' }] })
+  })
+  const client = { identity: vi.fn(async () => identity), tender: cloud }
+  const result = await tenderWorkspaceRequest({
+    origin: 'https://cloud.semantier.cn/', path: tenderPluginPath + '/managed-session',
+    isRegisteredOrigin: origin => origin === 'https://cloud.semantier.cn',
+    client: vi.fn(() => client), native: vi.fn()
+  })
+
+  expect(result).toMatchObject({ scope: { user_id: scope.userId, workspace_id: scope.workspaceId,
+    organization_id: scope.organizationId }, sessions: [{ key: 'session_owned' }] })
+  expect(client.identity).toHaveBeenCalledTimes(4)
+  expect(cloud).toHaveBeenCalledExactlyOnceWith('/api/sessions?limit=500', scope, undefined, undefined)
+})
+
+it('refuses unregistered origins and signed-out Cloud sessions before Tender reads', async () => {
+  const client = vi.fn(() => ({
+    identity: vi.fn(async () => ({ authenticated: false })), tender: vi.fn()
+  }))
+  const request = (origin: string, isRegisteredOrigin: (value: string) => boolean) => tenderWorkspaceRequest({
+    origin, path: tenderPluginPath + '/managed-session', isRegisteredOrigin, client, native: vi.fn()
+  })
+
+  await expect(request('https://attacker.example', () => false)).rejects.toThrow('registered Semantier Cloud account')
+  expect(client).not.toHaveBeenCalled()
+  await expect(request('https://cloud.semantier.cn', () => true)).rejects.toMatchObject({ code: 'SEMANTIER_CLOUD_AUTH_REQUIRED' })
+})
 
 it.each([null, 'evidence', 'justification'])('checks complete rule evidence in signed Workspace scope (difference: %s)', async (difference) => {
   const target = { target_artifact_pin: { artifact_ref: 'target' }, preparation_pin: { artifact_ref: 'prepared' } }

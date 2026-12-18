@@ -23,7 +23,7 @@ import { looksBinary, previewFileMetadata } from './main_file_preview'
 import {ManagedDeviceEnrollment} from './managed-device-enrollment'
 import {runManagedDeviceKey} from './managed-device-key-process'
 import { PersonalCapabilitySync } from './personal-capability-sync'
-import { tenderPluginPath, tenderWorkspaceOperation } from './semantier-tender-review'
+import { tenderPluginPath, tenderWorkspaceRequest } from './semantier-tender-review'
 import { assertWorkspaceScope, isUnsupportedWorkspaceStartupRequest, readPendingWorkspaceIdentity, readScopedWorkspaceDesktop, registerSemantierWorkspaceIpc, workspace as semantierWorkspace } from './semantier-workspace-ipc'
 import { registerSemantierFeedbackIpc } from './updater/semantier-feedback-ipc'
 
@@ -16793,25 +16793,6 @@ async function dispatchRegistryApiRequest(
     const method = (request?.method || 'GET').toUpperCase()
     const path = new URL(request.path, 'https://desktop.invalid').pathname
 
-    if (SEMANTIER_UI && connection.profile === 'default' && path.startsWith(tenderPluginPath + '/')) {
-      const { client } = semantierWorkspace(connection.baseUrl)
-      const scope = request.workspaceScope
-
-      return tenderWorkspaceOperation(request.path, method, request.body, {
-        scope,
-        authorize: async () => {
-          const identity = await client.identity()
-          assertWorkspaceScope(identity, scope)
-          return identity.dataset_type
-        },
-        cloud: (endpoint, session, body) => client.tender(endpoint, scope, session, body),
-        native: (operation, body) => handleHermesApiRequest({
-          connectionId: LOCAL_CONNECTION_ID, profile: 'default', method: 'POST',
-          path: tenderPluginPath + '/' + operation, body
-        })
-      })
-    }
-
     if (method !== 'GET' && !(method === 'POST' && path === '/api/model/set' && connection.profile === 'default')) {
       throw new Error('This Semantier Workspace Desktop mutation is not implemented.')
     }
@@ -17120,6 +17101,22 @@ ipcMain.handle('hermes:api', async (event, request) => {
 
     throw error
   }
+})
+
+// Tender materials are Workspace-owned even while the user selects a Local
+// execution connection. Resolve only a saved Cloud origin and derive the
+// authorization scope from that origin's existing signed-in session.
+ipcMain.handle('hermes:workspace:tender-review', async (_event, origin: string, path: string, method = 'GET', body?: unknown) => {
+  return tenderWorkspaceRequest({
+    origin, path, method, body,
+    isRegisteredOrigin: candidate => readDesktopConnectionsRegistry().connections.some(source =>
+      source.transport === 'semantier-workspace-http' && new URL(source.url).origin === candidate),
+    client: candidate => semantierWorkspace(candidate).client,
+    native: (operation, payload) => handleHermesApiRequest({
+      connectionId: LOCAL_CONNECTION_ID, profile: 'default', method: 'POST',
+      path: tenderPluginPath + '/' + operation, body: payload
+    })
+  })
 })
 
 // Speech claims outlive instant cues so throttled peer windows cannot replay a reply.

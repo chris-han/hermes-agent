@@ -147,12 +147,8 @@ const LOCALES = {
     "runTheExactPublishedAdmittedKnowledge": "Run the exact published, admitted Knowledge Pack in the embedded Semantier Runtime. Missing facts remain UNKNOWN; this is not a legal finding.",
     "working": "Working…",
     "workspaceReviewSessions": "Workspace review sessions",
-    "managedSignIn": "Managed sign-in",
+    "managedSignIn": "Semantier Cloud account",
     "account": "Account",
-    "password": "Password",
-    "tenderAccount": "Tender account",
-    "tenderPassword": "Tender password",
-    "signInToTenderReview": "Sign in to Tender review",
     "tenderReviewSession": "Tender review session",
     "openReviewSession": "Open review session",
     "reloadSavedReview": "Reload saved review",
@@ -435,12 +431,8 @@ const LOCALES = {
     "runTheExactPublishedAdmittedKnowledge": "在内置 Semantier Runtime 中运行已发布且获准使用的确切知识包。缺失事实仍为未知，此结果不构成法律认定。",
     "working": "处理中…",
     "workspaceReviewSessions": "工作区审阅会话",
-    "managedSignIn": "登录审阅",
+    "managedSignIn": "Semantier Cloud 账号",
     "account": "账号",
-    "password": "密码",
-    "tenderAccount": "招标审阅账号",
-    "tenderPassword": "招标审阅密码",
-    "signInToTenderReview": "登录招标审阅",
     "tenderReviewSession": "招标审阅会话",
     "openReviewSession": "打开审阅会话",
     "reloadSavedReview": "重新加载已保存的审阅",
@@ -1134,21 +1126,20 @@ function TenderDocumentCanvas({ context, item, session, request, scopeKey, t }) 
 const contextQuestionKey = (session, context, item) =>
   JSON.stringify([session, context?.source_hash, item.subject.evidence_ref])
 
-function TenderPage({ request, view: initialView = 'review' }) {
+function TenderPage({ view: initialView = 'review' }) {
   const [view, setView] = useState(initialView)
   const t = usePluginI18n('tender_journey')
   const profile = useValue(host.state.profile)
   const connectionId = useValue(host.state.connectionId)
   const gateway = useValue(host.state.gateway)
   const [managed, setManaged] = useState(false)
+  const [cloudOrigin, setCloudOrigin] = useState('')
   const [connection, setConnection] = useState(null)
   const [data, setData] = useState(null)
   const [catalogReadback, setCatalogReadback] = useState(null)
   const [scenarioHistory, setScenarioHistory] = useState(null)
   const [scenarioBaseline, setScenarioBaseline] = useState(null)
   const [session, setSession] = useState('')
-  const [login, setLogin] = useState('')
-  const [password, setPassword] = useState('')
   const [search, setSearch] = useState('')
   const [item, setItem] = useState(null)
   const [modelRef, setModelRef] = useState('')
@@ -1208,8 +1199,13 @@ function TenderPage({ request, view: initialView = 'review' }) {
   const verifiedPackage = selectedRelease && publishedPack?.release_pin.artifact_hash === selectedRelease.pin.artifact_hash
     ? publishedPack : null
   const model = data?.models.find(m => m.model_pin.artifact_ref === modelRef)
-  const api = (path, options) => request(
-    managed && session ? path + '?session_ref=' + encodeURIComponent(session) : path, options)
+  const api = (path, options = {}) => {
+    if (!cloudOrigin) return Promise.reject(new Error('Select Semantier Cloud in Core Chat to open Tender Workbench.'))
+    return window.hermesDesktop.workspace.tenderReview(cloudOrigin,
+      managed && session ? path + '?session_ref=' + encodeURIComponent(session) : path,
+      options.method || 'GET', options.body)
+  }
+  const request = api
 
   function clearReview() {
     setDecisionIntent([])
@@ -1221,7 +1217,7 @@ function TenderPage({ request, view: initialView = 'review' }) {
     setRecord(null); setReport(null); setNote(''); setModelRef(''); setFacts('{}'); setBasis('')
     setPublishedPack(null); setPublishedReleaseRef(''); setNativeExecution(null); setIncludedReadback(null); setAdmittedReadback(null)
     setKind('MANUAL_SOURCE_OBSERVATIONS'); setDisposition('LEAVE_UNRESOLVED'); setRequestedMaterial('')
-    setLogin(''); setPassword(''); setSearch(''); setStatus('')
+    setSearch(''); setStatus('')
   }
 
   async function perform(action) {
@@ -1237,25 +1233,45 @@ function TenderPage({ request, view: initialView = 'review' }) {
   }
   useEffect(() => {
     ++generation.current
-    clearReview()
-    setManaged(false)
     perform(async live => {
-      try {
-        const value = await request('/managed-session')
-        if (live()) { setManaged(true); setConnection(value) }
+      const registry = await window.hermesDesktop.connections.list()
+      const cloudSources = (registry.connections || []).filter(source => source.transport === 'semantier-workspace-http')
+      const cloud = cloudSources.find(source => source.id === registry.primary)
+        || cloudSources.find(source => source.id === registry.lastUsed)
+        || (cloudSources.length === 1 ? cloudSources[0] : null)
+      if (!cloud?.url) {
+        if (live()) { setError(cloudSources.length > 1
+          ? 'Select the Semantier Cloud account in Core Chat before opening Tender Workbench.'
+          : 'Add Semantier Cloud from Core Chat to open Tender Workbench.') }
         return
-      } catch (e) {
-        if (!/404|does not expose this Desktop operation/.test(String(e))) throw e
       }
-      try {
-        const value = await request('/context')
-        if (live()) { setData(value); setSession(value.session_ref) }
-      } catch (e) {
-        if (!/SIGN_IN_REQUIRED|SESSION_REQUIRED|403/.test(String(e))) throw e
-      }
+      const origin = new URL(cloud.url).origin
+      if (live()) setCloudOrigin(origin)
+      const identity = await window.hermesDesktop.workspace.identity(origin)
+      if (!identity.authenticated) return
+      const value = await window.hermesDesktop.workspace.tenderReview(origin, '/api/plugins/tender_journey/managed-session', 'GET')
+      if (live()) { setManaged(true); setConnection(value) }
     })
     return () => { ++generation.current }
   }, [connectionId, gateway, profile])
+
+  useEffect(() => {
+    if (!cloudOrigin) return
+    return window.hermesDesktop.workspace.onIdentityChanged(origin => {
+      if (new URL(origin).origin !== cloudOrigin) return
+      ++generation.current
+      clearReview()
+      setManaged(false)
+      setConnection(null)
+      void window.hermesDesktop.workspace.identity(cloudOrigin).then(async identity => {
+        if (!identity.authenticated) return
+        const value = await window.hermesDesktop.workspace.tenderReview(
+          cloudOrigin, '/api/plugins/tender_journey/managed-session', 'GET')
+        setManaged(true)
+        setConnection(value)
+      }).catch(error => setError(String(error.message || error)))
+    })
+  }, [cloudOrigin])
 
   function chooseItem(value) {
     setScenarioBaseline(null)
@@ -1669,17 +1685,17 @@ function TenderPage({ request, view: initialView = 'review' }) {
     !data && h('section', { style: { ...stack, maxWidth: 520 } },
       h('h2', { style: { margin: 0, fontSize: 16 } }, managed ? t('workspaceReviewSessions') : t('managedSignIn')),
       !managed && h('div', { style: stack },
-      field(t('account'), h(Input, { 'aria-label': t('tenderAccount'), value: login, autoComplete: 'username', disabled: busy, onChange: e => setLogin(e.target.value) })),
-      field(t('password'), h(Input, { 'aria-label': t('tenderPassword'), type: 'password', value: password, autoComplete: 'current-password', disabled: busy, onChange: e => setPassword(e.target.value) })),
-      action(t('signInToTenderReview'), () => perform(async live => {
-        try {
-          const value = await api('/connect', { method: 'POST', body: { login, password } })
-          if (live()) { setConnection(value); setPassword(''); setStatus(['signedInSelectTheRetainedTender']) }
-        } finally { setPassword('') }
-      }), !login || !password)),
+        h('p', null, 'Use the Semantier Cloud account already signed in from Core Chat.'),
+        action('Sign in to Semantier Cloud', () => perform(async live => {
+          if (!cloudOrigin) throw new Error('Add Semantier Cloud from Core Chat first.')
+          const identity = await window.hermesDesktop.workspace.login(cloudOrigin)
+          if (!identity.authenticated) throw new Error('Semantier Cloud sign-in did not complete.')
+          const value = await api('/managed-session')
+          if (live()) { setManaged(true); setConnection(value); setStatus(['signedInSelectTheRetainedTender']) }
+        }))),
       connection && select(t('tenderReviewSession'), session, connection.sessions.map(s => [s.key, s.title]), setSession, busy),
       connection && action(t('openReviewSession'), () => perform(async live => {
-        const value = managed ? await api('/context') : await api('/select', { method: 'POST', body: { session_ref: session } })
+        const value = await api('/context')
         if (live()) { setData(value); setStatus(['retainedDocumentAndExactModelCatalog']) }
       }), !session)),
     data && h('section', { style: stack },
@@ -1692,10 +1708,8 @@ function TenderPage({ request, view: initialView = 'review' }) {
           const inventory = connection
           clearReview()
           setConnection(inventory)
-        }),
-        !managed && action(t('disconnectReview'), () => perform(async live => {
-          await api('/disconnect', { method: 'POST' }); if (live()) clearReview()
-        }))),
+        })
+      ),
       view === 'overview' && overview,
       view === 'review' && context && h('details', { style: stack, key: context.session_ref },
         h('summary', null, t('decisionDesign')),
@@ -2120,17 +2134,17 @@ export default {
     ctx.i18n.register(LOCALES)
     const t = ctx.i18n.t
     ctx.registerMany([
-      { id: 'assets-page', area: ROUTES_AREA, data: { path: '/knowledge-assets' }, render: () => h(TenderPage, { request: ctx.rest, view: 'overview' }) },
-      { id: 'documents-page', area: ROUTES_AREA, data: { path: '/knowledge-documents' }, render: () => h(TenderPage, { request: ctx.rest, view: 'documents' }) },
-      { id: 'law-packs-page', area: ROUTES_AREA, data: { path: '/knowledge-law-packs' }, render: () => h(TenderPage, { request: ctx.rest, view: 'law-packs' }) },
-      { id: 'page', area: ROUTES_AREA, data: { path: '/tender-law-review' }, render: () => h(TenderPage, { request: ctx.rest }) }
+      { id: 'assets-page', area: ROUTES_AREA, data: { path: '/knowledge-assets' }, render: () => h(TenderPage, { view: 'overview' }) },
+      { id: 'documents-page', area: ROUTES_AREA, data: { path: '/knowledge-documents' }, render: () => h(TenderPage, { view: 'documents' }) },
+      { id: 'law-packs-page', area: ROUTES_AREA, data: { path: '/knowledge-law-packs' }, render: () => h(TenderPage, { view: 'law-packs' }) },
+      { id: 'page', area: ROUTES_AREA, data: { path: '/tender-law-review' }, render: () => h(TenderPage, {}) }
     ])
     const registerLabels = () => ctx.registerMany([
       {
         id: 'workbench-documents',
         area: 'interactionWorkbenchView',
         title: t('documents'),
-        render: () => h(TenderPage, { request: ctx.rest, view: 'documents' }),
+        render: () => h(TenderPage, { view: 'documents' }),
       },
       { id: 'assets-nav', area: SIDEBAR_NAV_AREA, data: { icon: 'law', label: t('assets'), path: '/knowledge-assets' } },
       { id: 'documents-nav', area: SIDEBAR_NAV_AREA, data: { icon: 'file', label: t('documents'), path: '/knowledge-documents' } },

@@ -353,6 +353,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     managedDeviceConsent: (origin, scope, deviceId, permissions) => ipcRenderer.invoke('hermes:workspace:managed-device-consent', origin, scope, deviceId, permissions),
     managedDeviceRevoke: (origin, scope, deviceId) => ipcRenderer.invoke('hermes:workspace:managed-device-revoke', origin, scope, deviceId),
     identity: origin => ipcRenderer.invoke('hermes:workspace:identity', origin),
+    tenderReview: (origin, path, method, body) => ipcRenderer.invoke('hermes:workspace:tender-review', origin, path, method, body),
     login: origin => ipcRenderer.invoke('hermes:workspace:login', origin),
     logout: origin => ipcRenderer.invoke('hermes:workspace:logout', origin),
     passwordLogin: (origin, login, password) => ipcRenderer.invoke('hermes:workspace:password-login', origin, login, password),

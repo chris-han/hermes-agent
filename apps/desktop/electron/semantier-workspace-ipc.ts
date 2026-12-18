@@ -32,6 +32,7 @@ export interface DesktopWorkspaceApi {
   managedDeviceConsent: (origin: string, scope: WorkspaceScope, deviceId: string, permissions: ManagedDevicePermission[]) => Promise<unknown>
   managedDeviceRevoke: (origin: string, scope: WorkspaceScope, deviceId: string) => Promise<{ device_id: string; status: 'revoked' }>
   identity: (origin: string) => Promise<WorkspaceIdentity>
+  tenderReview: (origin: string, path: string, method?: string, body?: unknown) => Promise<unknown>
   login: (origin: string) => Promise<WorkspaceIdentity>
   logout: (origin: string) => Promise<void>
   passwordLogin: (origin: string, login: string, password: string) => Promise<WorkspaceIdentity>

@@ -9,7 +9,7 @@ import type {
   TenderArtifactPin as ArtifactPin, JsonObject, TenderPreparationContext
 } from '../../shared/src/tender-advisory'
 
-import type { WorkspaceScope } from './semantier-workspace-client'
+import { assertWorkspaceScope, normalizeSemantierWorkspaceOrigin, type WorkspaceIdentity, type WorkspaceScope } from './semantier-workspace-client'
 
 type TenderContext = TenderPreparationContext & { session_ref: string }
 type ScopedArtifact = { organization_id: string; workspace_id: string; session_ref: string }
@@ -67,6 +67,58 @@ function currentCatalogCoverage(items: CatalogSeries[], scope: WorkspaceScope) {
 
 const review = '/api/tender-review'
 export const tenderPluginPath = '/api/plugins/tender_journey'
+
+type TenderWorkspaceClient = {
+  identity: () => Promise<WorkspaceIdentity>
+  tender: (path: string, scope: WorkspaceScope, session?: string, body?: Record<string, unknown>) => Promise<Response>
+}
+
+/** Execute Tender data access through the existing signed Workspace identity,
+ * independently of the currently selected Local/Hosted execution connection. */
+export async function tenderWorkspaceRequest(input: {
+  origin: string
+  path: string
+  method?: string
+  body?: unknown
+  isRegisteredOrigin: (origin: string) => boolean
+  client: (origin: string) => TenderWorkspaceClient
+  native: (operation: 'native-pack-verify' | 'native-pack-evaluate', body: JsonObject) => Promise<JsonObject>
+}): Promise<unknown> {
+  const origin = normalizeSemantierWorkspaceOrigin(input.origin)
+  const method = String(input.method || 'GET').toUpperCase()
+
+  if (typeof input.path !== 'string' || !input.path.startsWith(tenderPluginPath + '/') ||
+      new URL(input.path, 'https://desktop.invalid').origin !== 'https://desktop.invalid' ||
+      !['GET', 'POST'].includes(method)) {
+    throw new Error('Unsupported Tender Workbench operation.')
+  }
+  if (!input.isRegisteredOrigin(origin)) {
+    throw new Error('Select a registered Semantier Cloud account in Core Chat first.')
+  }
+
+  const client = input.client(origin)
+  const identity = await client.identity()
+  if (!identity.authenticated || !identity.user?.user_id || !identity.user.workspace_id ||
+      !identity.workspace?.id || identity.user.workspace_id !== identity.workspace.id || !identity.organization_id) {
+    throw Object.assign(new Error('Sign in to Semantier Cloud from Core Chat to open Tender Workbench.'), {
+      code: 'SEMANTIER_CLOUD_AUTH_REQUIRED'
+    })
+  }
+  const scope = { userId: identity.user.user_id, workspaceId: identity.workspace.id, organizationId: identity.organization_id }
+  assertWorkspaceScope(identity, scope)
+  const result = await tenderWorkspaceOperation(input.path, method, input.body, {
+    scope,
+    authorize: async () => {
+      const current = await client.identity()
+      assertWorkspaceScope(current, scope)
+      return current.dataset_type
+    },
+    cloud: (path, session, body) => client.tender(path, scope, session, body),
+    native: input.native
+  })
+  assertWorkspaceScope(await client.identity(), scope)
+  return result
+}
 
 interface TenderOperations {
   scope: WorkspaceScope
