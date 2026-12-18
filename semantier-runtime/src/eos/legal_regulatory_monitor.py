@@ -402,7 +402,8 @@ class LegalRegulatoryMonitor:
             "canonical_scheduled_window": resolution["canonical_scheduled_window"],
         }
 
-    def normalize_observation(self, observation: dict[str, Any]) -> tuple[str, str]:
+    @staticmethod
+    def normalize_observation(observation: dict[str, Any]) -> tuple[str, str]:
         raw = bytes.fromhex(observation["content_hex"])
         mime = observation["mime_type"].split(";")[0].strip().lower()
         if mime == "application/pdf":

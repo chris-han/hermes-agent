@@ -197,6 +197,53 @@ def create_app(*, core_delivery_transport_factory=None, core_channel_transport_f
     app.add_exception_handler(HostedStorageUnavailable, unavailable)
     app.add_exception_handler(psycopg.OperationalError, unavailable)
 
+    register_core_work_routes(
+        app,
+        context_owner=context,
+        managed_execution=managed_execution,
+        scheduled_work=scheduled_work,
+    )
+
+    @app.get("/auth/context")
+    async def auth(request: Request):
+        return auth_context_payload(
+            await asyncio.to_thread(request_context_from_request, request)
+        )
+
+    register_task_routes(app,service)
+
+    return app
+
+
+def register_core_work_routes(
+    app, *, context_owner, managed_execution, scheduled_work,
+    execution_for_request=None, include_meeting_work=True, include_scheduled_work=True,
+    scheduled_work_read_only=False,
+):
+    """Register signed Core Work/Meeting/Schedule routes on any managed app."""
+    context = context_owner
+
+    def resolve_service(service):
+        return service() if callable(service) else service
+
+    def execution_service(request):
+        if execution_for_request is not None:
+            return execution_for_request(request)
+        return resolve_service(managed_execution)
+
+    def workspace_call(ctx, operation):
+        from agents.corework_execution import scheduler_storage, workspace_execution_storage
+        from agents.task_process_boundary import scoped_runtime_credentials_protected
+
+        binding = (scheduler_storage(ctx, workspace=True)
+                   if scoped_runtime_credentials_protected()
+                   else workspace_execution_storage(ctx))
+        with binding:
+            return operation()
+
+    async def call_workspace(ctx, operation):
+        return await asyncio.to_thread(workspace_call, ctx, operation)
+
     # Managed work is distinct from the immediately executed /api/tasks path.
     from services.core_work_service import CoreWorkService
     app.state.core_work = None
@@ -211,105 +258,114 @@ def create_app(*, core_delivery_transport_factory=None, core_channel_transport_f
         from services.core_meeting_board_service import CoreMeetingBoardService
         return CoreMeetingBoardService(MeetingCoordinatorStore(job_store._db_path()))
 
-    @app.get("/api/meeting-work")
-    async def list_meeting_work(request: Request, limit: int = 25, cursor: str = ''):
-        ctx = await asyncio.to_thread(context, request)
-        try:
-            return await asyncio.to_thread(meeting_board_service().list, ctx, limit=limit, cursor=cursor)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
+    if include_meeting_work:
+        @app.get("/api/meeting-work")
+        async def list_meeting_work(request: Request, limit: int = 25, cursor: str = ''):
+            ctx = await asyncio.to_thread(context, request)
+            try:
+                return await call_workspace(ctx, lambda: meeting_board_service().list(ctx, limit=limit, cursor=cursor))
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
 
-    @app.get("/api/meeting-work/{case_id}")
-    async def get_meeting_work(case_id: str, request: Request):
-        ctx = await asyncio.to_thread(context, request)
-        try:
-            return await asyncio.to_thread(meeting_board_service().get, ctx, case_id)
-        except KeyError as exc:
-            raise HTTPException(404, 'Meeting work not found') from exc
+        @app.get("/api/meeting-work/{case_id}")
+        async def get_meeting_work(case_id: str, request: Request):
+            ctx = await asyncio.to_thread(context, request)
+            try:
+                return await call_workspace(ctx, lambda: meeting_board_service().get(ctx, case_id))
+            except KeyError as exc:
+                raise HTTPException(404, 'Meeting work not found') from exc
 
-    async def append_meeting_annotation(case_id: str, request: Request, kind: str):
-        ctx = await asyncio.to_thread(context, request)
-        try:
-            service=meeting_board_service()
-            return await asyncio.to_thread(getattr(service,kind), ctx, case_id, await request.json())
-        except KeyError as exc:
-            raise HTTPException(404, 'Meeting work or reference not found') from exc
-        except ValueError as exc:
-            raise HTTPException(409 if 'conflict' in str(exc) else 400, str(exc)) from exc
+        async def append_meeting_annotation(case_id: str, request: Request, kind: str):
+            ctx = await asyncio.to_thread(context, request)
+            try:
+                payload = await request.json()
+                return await call_workspace(ctx, lambda: getattr(meeting_board_service(),kind)(ctx, case_id, payload))
+            except KeyError as exc:
+                raise HTTPException(404, 'Meeting work or reference not found') from exc
+            except ValueError as exc:
+                raise HTTPException(409 if 'conflict' in str(exc) else 400, str(exc)) from exc
 
-    @app.post("/api/meeting-work/{case_id}/comments")
-    async def comment_meeting_work(case_id: str, request: Request):
-        return await append_meeting_annotation(case_id, request, 'comment')
+        @app.post("/api/meeting-work/{case_id}/comments")
+        async def comment_meeting_work(case_id: str, request: Request):
+            return await append_meeting_annotation(case_id, request, 'comment')
 
-    @app.post("/api/meeting-work/{case_id}/references")
-    async def reference_meeting_work(case_id: str, request: Request):
-        return await append_meeting_annotation(case_id, request, 'reference')
+        @app.post("/api/meeting-work/{case_id}/references")
+        async def reference_meeting_work(case_id: str, request: Request):
+            return await append_meeting_annotation(case_id, request, 'reference')
 
-    @app.post("/api/meeting-work/{case_id}/decision")
-    async def decide_meeting_work(case_id: str, request: Request):
-        ctx = await asyncio.to_thread(context, request)
-        body = await request.json()
-        if (not isinstance(body, dict) or set(body) - {'action', 'slot_id', 'expected_checkpoint_version'}
-            or not isinstance(body.get('action'), str)
-            or ('slot_id' in body and not isinstance(body['slot_id'], str))):
-            raise HTTPException(400, 'Invalid meeting decision')
-        version = body.get('expected_checkpoint_version')
-        if ('expected_checkpoint_version' in body
-            and (type(version) is not int or version < 0 or body['action'] == 'requester_cancel')):
-            raise HTTPException(400, 'Invalid meeting decision')
-        from services.core_meeting_continuation_service import CoreMeetingContinuationService
-        try:
-            service = meeting_board_service()
-            if body.get('action') == 'requester_cancel':
-                from services.core_meeting_continuation_service import CONTRACT
-                from services.meeting_clarification_delivery_service import MeetingClarificationDeliveryService
-                owner = MeetingClarificationDeliveryService(service.store)
-                if (await asyncio.to_thread(owner.binding, case_id))['contract'] == CONTRACT:
-                    owner = CoreMeetingContinuationService(service.store)
-                await asyncio.to_thread(owner.cancel, ctx, case_id)
-            else:
-                await asyncio.to_thread(CoreMeetingContinuationService(service.store).requester_decision,
-                    ctx, case_id, body['action'], slot_id=body.get('slot_id'),
-                    expected_checkpoint_version=version)
-            return await asyncio.to_thread(service.get, ctx, case_id)
-        except KeyError as exc:
-            raise HTTPException(404, 'Meeting work not found') from exc
-        except (PermissionError, ValueError) as exc:
-            raise HTTPException(409, str(exc)) from exc
+        @app.post("/api/meeting-work/{case_id}/decision")
+        async def decide_meeting_work(case_id: str, request: Request):
+            ctx = await asyncio.to_thread(context, request)
+            body = await request.json()
+            if (not isinstance(body, dict) or set(body) - {'action', 'slot_id', 'expected_checkpoint_version'}
+                or not isinstance(body.get('action'), str)
+                or ('slot_id' in body and not isinstance(body['slot_id'], str))):
+                raise HTTPException(400, 'Invalid meeting decision')
+            version = body.get('expected_checkpoint_version')
+            if ('expected_checkpoint_version' in body
+                and (type(version) is not int or version < 0 or body['action'] == 'requester_cancel')):
+                raise HTTPException(400, 'Invalid meeting decision')
+            from services.core_meeting_continuation_service import CoreMeetingContinuationService
+            try:
+                def decide():
+                    service = meeting_board_service()
+                    if body.get('action') == 'requester_cancel':
+                        from services.core_meeting_continuation_service import CONTRACT
+                        from services.meeting_clarification_delivery_service import MeetingClarificationDeliveryService
+                        owner = MeetingClarificationDeliveryService(service.store)
+                        if owner.binding(case_id)['contract'] == CONTRACT:
+                            owner = CoreMeetingContinuationService(service.store)
+                        owner.cancel(ctx, case_id)
+                    else:
+                        CoreMeetingContinuationService(service.store).requester_decision(
+                            ctx, case_id, body['action'], slot_id=body.get('slot_id'),
+                            expected_checkpoint_version=version,
+                        )
+                    return service.get(ctx, case_id)
 
-    async def scheduled_call(request, operation, *args):
-        from agents.durable_responsibility import DurableResponsibilityError
-        ctx=await asyncio.to_thread(context,request)
-        try:
-            return await asyncio.to_thread(operation,ctx,*args)
-        except KeyError as exc:raise HTTPException(404,'Scheduled work not found') from exc
-        except DurableResponsibilityError as exc:raise HTTPException(409,str(exc)) from exc
-        except ValueError as exc:raise HTTPException(409 if 'conflict' in str(exc) else 400,str(exc)) from exc
-        except PermissionError as exc:raise HTTPException(403,'Current scheduled-work authority required') from exc
+                return await call_workspace(ctx, decide)
+            except KeyError as exc:
+                raise HTTPException(404, 'Meeting work not found') from exc
+            except (PermissionError, ValueError) as exc:
+                raise HTTPException(409, str(exc)) from exc
 
-    @app.post('/api/scheduled-work')
-    async def create_schedule(request: Request):
-        row,created=await scheduled_call(request,scheduled_work.create,await request.json())
-        return JSONResponse(status_code=201 if created else 200,content=row)
+    if include_scheduled_work:
+        async def scheduled_call(request, operation_name, *args):
+            from agents.durable_responsibility import DurableResponsibilityError
+            ctx=await asyncio.to_thread(context,request)
+            try:
+                return await call_workspace(ctx, lambda: getattr(
+                    resolve_service(scheduled_work), operation_name,
+                )(ctx, *args))
+            except KeyError as exc:raise HTTPException(404,'Scheduled work not found') from exc
+            except DurableResponsibilityError as exc:raise HTTPException(409,str(exc)) from exc
+            except ValueError as exc:raise HTTPException(409 if 'conflict' in str(exc) else 400,str(exc)) from exc
+            except PermissionError as exc:raise HTTPException(403,'Current scheduled-work authority required') from exc
 
-    @app.get('/api/scheduled-work')
-    async def list_schedules(request: Request):
-        return await scheduled_call(request,scheduled_work.list)
+        @app.get('/api/scheduled-work')
+        async def list_schedules(request: Request):
+            return await scheduled_call(request,'list')
 
-    @app.get('/api/scheduled-work/{work_id}')
-    async def get_schedule(work_id: str,request: Request):
-        return await scheduled_call(request,scheduled_work.get,work_id)
+        @app.get('/api/scheduled-work/{work_id}')
+        async def get_schedule(work_id: str,request: Request):
+            return await scheduled_call(request,'get',work_id)
 
-    @app.post('/api/scheduled-work/{work_id}/actions')
-    async def schedule_action(work_id: str,request: Request):
-        return await scheduled_call(request,scheduled_work.action,work_id,await request.json())
+        if not scheduled_work_read_only:
+            @app.post('/api/scheduled-work')
+            async def create_schedule(request: Request):
+                row,created=await scheduled_call(request,'create',await request.json())
+                return JSONResponse(status_code=201 if created else 200,content=row)
+
+            @app.post('/api/scheduled-work/{work_id}/actions')
+            async def schedule_action(work_id: str,request: Request):
+                return await scheduled_call(request,'action',work_id,await request.json())
 
     @app.post("/api/work-items")
     async def create_work(request: Request):
         ctx = await asyncio.to_thread(context, request)
         try:
             payload = await request.json()
-            row, created = await asyncio.to_thread(work_service().create, ctx, payload)
+            row, created = await call_workspace(ctx, lambda: work_service().create(ctx, payload))
         except ValueError as exc:
             raise HTTPException(409 if 'conflict' in str(exc) else 400, str(exc)) from exc
         except PermissionError as exc:
@@ -320,7 +376,7 @@ def create_app(*, core_delivery_transport_factory=None, core_channel_transport_f
     async def list_work(request: Request, limit: int = 25, cursor: str = ''):
         ctx = await asyncio.to_thread(context, request)
         try:
-            return await asyncio.to_thread(work_service().list, ctx, limit, cursor)
+            return await call_workspace(ctx, lambda: work_service().list(ctx, limit, cursor))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
@@ -328,7 +384,7 @@ def create_app(*, core_delivery_transport_factory=None, core_channel_transport_f
     async def get_work(work_id: str, request: Request):
         ctx = await asyncio.to_thread(context, request)
         try:
-            return await asyncio.to_thread(work_service().get, ctx, work_id)
+            return await call_workspace(ctx, lambda: work_service().get(ctx, work_id))
         except KeyError as exc:
             raise HTTPException(404, 'Work item not found') from exc
 
@@ -339,8 +395,11 @@ def create_app(*, core_delivery_transport_factory=None, core_channel_transport_f
         try:
             if await request.json() != {}:
                 raise ValueError('execution body must be empty')
-            item = await asyncio.to_thread(managed_execution.submit, ctx, work_id,
-                                           resolve_context=lambda: context(request))
+            item = await call_workspace(ctx, lambda: execution_service(request).submit(
+                ctx, work_id, resolve_context=lambda: context(request),
+            ))
+            if item is None:
+                item = await call_workspace(ctx, lambda: work_service().get(ctx, work_id))
             return JSONResponse(status_code=202, content=item)
         except KeyError as exc:
             raise HTTPException(404, 'Work item not found') from exc
@@ -355,7 +414,8 @@ def create_app(*, core_delivery_transport_factory=None, core_channel_transport_f
     async def comment_work(work_id: str, request: Request):
         ctx = await asyncio.to_thread(context, request)
         try:
-            return await asyncio.to_thread(work_service().comment, ctx, work_id, await request.json())
+            payload = await request.json()
+            return await call_workspace(ctx, lambda: work_service().comment(ctx, work_id, payload))
         except KeyError as exc:
             raise HTTPException(404, 'Work item not found') from exc
         except ValueError as exc:
@@ -365,7 +425,8 @@ def create_app(*, core_delivery_transport_factory=None, core_channel_transport_f
     async def reference_work(work_id: str, request: Request):
         ctx = await asyncio.to_thread(context, request)
         try:
-            return await asyncio.to_thread(work_service().reference, ctx, work_id, await request.json())
+            payload = await request.json()
+            return await call_workspace(ctx, lambda: work_service().reference(ctx, work_id, payload))
         except KeyError as exc:
             raise HTTPException(404, 'Work item not found') from exc
         except ValueError as exc:
@@ -379,7 +440,7 @@ def create_app(*, core_delivery_transport_factory=None, core_channel_transport_f
             payload = await request.json()
             if payload != {}:
                 raise ValueError('claim body must be empty')
-            return await asyncio.to_thread(work_service().claim, ctx, work_id)
+            return await call_workspace(ctx, lambda: work_service().claim(ctx, work_id))
         except KeyError as exc:
             raise HTTPException(404, 'Work item not found') from exc
         except ValueError as exc:
@@ -392,7 +453,8 @@ def create_app(*, core_delivery_transport_factory=None, core_channel_transport_f
         from agents.durable_responsibility import DurableResponsibilityError
         ctx = await asyncio.to_thread(context, request)
         try:
-            return await asyncio.to_thread(work_service().complete, ctx, work_id, await request.json())
+            payload = await request.json()
+            return await call_workspace(ctx, lambda: work_service().complete(ctx, work_id, payload))
         except KeyError as exc:
             raise HTTPException(404, 'Work item not found') from exc
         except ValueError as exc:
@@ -407,10 +469,10 @@ def create_app(*, core_delivery_transport_factory=None, core_channel_transport_f
         try:
             if await request.json() != {}:
                 raise ValueError('cancel body must be empty')
-            item = await asyncio.to_thread(work_service().cancel, ctx, work_id)
+            item = await call_workspace(ctx, lambda: work_service().cancel(ctx, work_id))
             if 'execution' in item:
-                stopped = await asyncio.to_thread(managed_execution.stop, ctx, work_id)
-                item = await asyncio.to_thread(work_service().get, ctx, work_id)
+                stopped = await call_workspace(ctx, lambda: execution_service(request).stop(ctx, work_id))
+                item = await call_workspace(ctx, lambda: work_service().get(ctx, work_id))
                 if not stopped:
                     return JSONResponse(status_code=503, content={'detail': 'Cancellation recorded; executor stop is unconfirmed. Refresh and inspect the work item.'})
                 item['execution_stop'] = 'reaped'
@@ -422,16 +484,6 @@ def create_app(*, core_delivery_transport_factory=None, core_channel_transport_f
             raise HTTPException(400, str(exc)) from exc
         except DurableResponsibilityError as exc:
             raise HTTPException(409, str(exc)) from exc
-
-    @app.get("/auth/context")
-    async def auth(request: Request):
-        return auth_context_payload(
-            await asyncio.to_thread(request_context_from_request, request)
-        )
-
-    register_task_routes(app,service)
-
-    return app
 
 
 def register_task_routes(app, service, context_owner=context):

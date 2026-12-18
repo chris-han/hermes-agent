@@ -178,7 +178,9 @@ async def run_tutor_teaching_turn(context, session_id, messages, request_id):
 
 
 async def run_scoped_workspace_turn(context, session_id, message, request_id, *, expected_model=None, on_delta=None,
-                                    arming_issuer=None, tutor_turn=False, hosted_grant=None, filex_session=None):
+                                    arming_issuer=None, tutor_turn=False, hosted_grant=None, hosted_inference=None,
+                                    source_context=None, assistant_workbench_context=None, branch_selection=None,
+                                    workbench_suggestions=False, source_history_message_ids=None):
     """Keep an admitted turn and all its off-loop work owned through cleanup."""
     cancelled = asyncio.Event()
     owner = asyncio.create_task(_run_scoped_workspace_turn(
@@ -186,7 +188,12 @@ async def run_scoped_workspace_turn(context, session_id, message, request_id, *,
         **({"arming_issuer": arming_issuer} if arming_issuer is not None else {}),
         **({"tutor_turn": True} if tutor_turn else {}),
         **({"hosted_grant": hosted_grant} if hosted_grant is not None else {}),
-        **({"filex_session": filex_session} if filex_session is not None else {}),
+        **({"hosted_inference": hosted_inference} if hosted_inference is not None else {}),
+        **({"source_context": source_context} if source_context is not None else {}),
+        **({"source_history_message_ids": source_history_message_ids} if source_history_message_ids is not None else {}),
+        **({"assistant_workbench_context": assistant_workbench_context} if assistant_workbench_context is not None else {}),
+        **({"branch_selection": branch_selection} if branch_selection is not None else {}),
+        **({"workbench_suggestions": True} if workbench_suggestions else {}),
     ))
     try:
         return await asyncio.shield(owner)
@@ -232,7 +239,8 @@ def protected_workspace_session_grant(session, organization_id, secrets, *, expe
 
 async def _run_scoped_workspace_turn(context, session_id, message, request_id, cancelled, expected_model=None,
                                      on_delta=None, arming_issuer=None, tutor_turn=False, hosted_grant=None,
-                                     filex_session=None):
+                                     hosted_inference=None, source_context=None, assistant_workbench_context=None, branch_selection=None,
+                                     workbench_suggestions=False, source_history_message_ids=None):
     from dataclasses import replace
     from uuid import uuid4
 
@@ -261,6 +269,9 @@ async def _run_scoped_workspace_turn(context, session_id, message, request_id, c
         "user_id": context.user_id, "workspace_id": context.workspace_id,
         "hermes_home": context.hermes_home, "session_id": session_id,
         "request_metadata": metadata, "expected_model": expected_model,
+        **({"source_context": source_context} if source_context is not None else {}),
+        **({"assistant_workbench_context": assistant_workbench_context} if assistant_workbench_context is not None else {}),
+        **({"branch_selection": branch_selection, "branch_text": message} if branch_selection is not None else {}),
     }, request_context=context)
     try:
         if cancelled.is_set():
@@ -366,7 +377,8 @@ async def _run_scoped_workspace_turn(context, session_id, message, request_id, c
                                 or any(pointer[key] != hosted_grant[key]
                                        for key in ("account_id", "capability_revision", "key_env"))):
                             raise PermissionError("hosted Workspace model grant changed")
-                        from agents.hosted_terminal import run_hosted_agent_turn
+                        if hosted_inference is None:
+                            raise HTTPException(503, "Hosted Main computation transport unavailable")
                         from agents.model_gateway.selection import protected_workspace_inference_url
 
                         hosted_boundary = replace(boundary, policy=replace(
@@ -408,22 +420,14 @@ async def _run_scoped_workspace_turn(context, session_id, message, request_id, c
                             lease_seconds = HOSTED_GOAL_TIMEOUT + 30
 
                         async def call_hosted(selected, _session_id, prompt, history):
-                            loop = asyncio.get_running_loop()
-
-                            def delta(text):
-                                if text and not cancelled.is_set():
-                                    loop.call_soon_threadsafe(on_delta, text)
-
-                            return await asyncio.to_thread(
-                                run_hosted_agent_turn, hosted_boundary, route=selected, message=prompt,
-                                history=history, cancelled=cancelled, task_context={
-                                    "task_id": guard.effect_id, "root_run_id": guard.effect_id,
-                                    "run_id": guard.attempt_id,
-                                }, on_delta=delta if on_delta is not None and goal_command is None else None,
-                                filex_session=filex_session, main_approval_mode=main_approval_mode,
+                            return await hosted_inference(selected, prompt, history, {
+                                "task_id": guard.effect_id, "root_run_id": guard.effect_id,
+                                "run_id": guard.attempt_id,
+                            }, {
+                                "main_approval_mode": main_approval_mode,
                                 **({"max_model_requests": max_model_requests} if max_model_requests is not None else {}),
                                 **({"profile_instructions": instructions} if instructions else {}),
-                            )
+                            }, on_delta if goal_command is None else None)
 
                         async def call_goal(selected, _session_id, _message, history):
                             return await run_hosted_main_goal(
@@ -435,6 +439,8 @@ async def _run_scoped_workspace_turn(context, session_id, message, request_id, c
                             guard, hosted_route, message, cancelled,
                             call_hosted if goal_command is None else call_goal,
                             lease_seconds=lease_seconds,
+                            source_history_message_ids=source_history_message_ids,
+                            **({"workbench_suggestions": True} if workbench_suggestions else {}),
                         )
 
                     async def call_gateway(selected, scoped_session_id, prompt, history):
@@ -492,28 +498,30 @@ async def _run_scoped_workspace_turn(context, session_id, message, request_id, c
             guard.close()
 
 
-async def _run_isolated_workspace_inference(guard, route, message, cancelled, invoke, *, lease_seconds=120):
-    from uuid import uuid4
-
-    writer, session_id = guard.db, guard.session_id
-    holder = "scoped-workspace:" + guard.attempt_id
-    if not await asyncio.to_thread(
-        writer.try_acquire_session_turn_lease, session_id, holder, ttl_seconds=lease_seconds,
-    ):
-        raise HTTPException(409, "Scoped Workspace conversation already has an active turn")
+async def _run_isolated_workspace_inference(
+    guard, route, message, cancelled, invoke, *, lease_seconds=120, workbench_suggestions=False,
+    source_history_message_ids=None,
+):
+    await asyncio.to_thread(guard.acquire_isolated_turn, lease_seconds=lease_seconds)
     try:
         if cancelled.is_set():
             return None
-        history = await asyncio.to_thread(guard.prepare_isolated_user_message, message, holder)
-        response, usage = await invoke(route, session_id, message, history)
-        await asyncio.to_thread(
-            writer.append_message, session_id, "assistant", response, turn_lease_holder=holder,
+        history = await asyncio.to_thread(
+            guard.prepare_isolated_user_message, message,
+            **({"source_history_message_ids": source_history_message_ids} if source_history_message_ids is not None else {}),
         )
-        await asyncio.to_thread(guard.complete, response, completion_id="chatcmpl-" + uuid4().hex,
-                                usage=usage)
-        return await asyncio.to_thread(guard.claim_or_replay)
+        response, usage = await invoke(route, guard.session_id, message, history)
+        if workbench_suggestions:
+            from agents.workbench_suggestions import split_answer
+
+            response, questions = split_answer(response, guard.metadata["durable_request_id"])
+            if questions:
+                guard.assistant_metadata = {
+                    **(guard.assistant_metadata or {}), "interaction_workbench_branches": questions,
+                }
+        return await asyncio.to_thread(guard.finish_isolated_turn, response, usage)
     finally:
-        await asyncio.to_thread(writer.release_session_turn_lease, session_id, holder)
+        await asyncio.to_thread(guard.release_isolated_turn)
 
 
 def resolve_core_release_grant(context, run_id, proof, *, recovery_proof=None, conversation=None):

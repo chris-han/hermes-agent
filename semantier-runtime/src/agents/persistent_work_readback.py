@@ -40,35 +40,38 @@ def scheduled_continuation_readback(context, work):
 
 
 def start_protected_scheduler(app):
-    """Attach the existing one-shot domain owner to the isolated combined Runtime."""
+    """Attach the existing one-shot domain owner to its configured execution scope."""
     if os.environ.get("SEMANTIER_DEV_PERSISTENT_WORK") != "1":
         return None
     from agents.corework_execution import persistent_work_storage, scheduler_storage
     from agents.gateway_identity import resolve_workspace_paths
-    from agents.job_store import pin_protected_execution_store, protected_execution_path
+    from agents.job_store import pin_protected_execution_store
     from services.core_one_shot_timer_service import bounded_poll
     from services.core_scheduled_work_service import CoreScheduledWorkService
     from storage.hosted_postgres import mapped_store
 
-    pin_protected_execution_store()
-    service = CoreScheduledWorkService(None)
-
-    def scan():
-        with scheduler_storage():
-            service.recover()
-            service.driver.scan()
-            service.dispatch_pending()
-        app.state.persistent_work_last_scan = time.monotonic()
-
     workspace = os.environ.get("SEMANTIER_DEV_PERSISTENT_WORK_WORKSPACE")
     if not workspace:
+        pin_protected_execution_store()
+        service = CoreScheduledWorkService(None)
+
+        def scan():
+            with scheduler_storage():
+                service.recover()
+                service.driver.scan()
+                service.dispatch_pending()
+            app.state.persistent_work_last_scan = time.monotonic()
+
         return asyncio.create_task(bounded_poll(scan, interval=1), name="isolated-persistent-work")
+
+    from agents.wingman_reminder_projection import _require_protected_runtime
+
+    _require_protected_runtime()
     root, _ = resolve_workspace_paths(workspace)
     binding = mapped_store("execution", root / "state.db")
     owner = binding["corework_scheduler"]["owner"]
-    root_binding = mapped_store("execution", protected_execution_path())
-    if owner["workspace_id"] != workspace or binding["schema"] == root_binding["schema"]:
-        raise PermissionError("distinct persistent Workspace scheduler required")
+    if owner["workspace_id"] != workspace:
+        raise PermissionError("registered Workspace scheduler owner required")
     context = SimpleNamespace(**owner)
 
     def scan_workspace():
@@ -79,12 +82,9 @@ def start_protected_scheduler(app):
             scoped_service.dispatch_pending()
         app.state.persistent_work_workspace_last_scan = time.monotonic()
 
-    async def poll_schedulers():
-        async with asyncio.TaskGroup() as group:
-            group.create_task(bounded_poll(scan, interval=1), name="isolated-persistent-work")
-            group.create_task(bounded_poll(scan_workspace, interval=1), name="workspace-persistent-work")
-
-    return asyncio.create_task(poll_schedulers(), name="protected-persistent-work")
+    return asyncio.create_task(
+        bounded_poll(scan_workspace, interval=1), name="workspace-persistent-work"
+    )
 
 
 def execution_state(app, context, desired):

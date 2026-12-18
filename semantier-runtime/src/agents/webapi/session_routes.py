@@ -77,6 +77,7 @@ from semantier.semantica_context_graph.bridge import TenderExpertRequest
 from semantier.semantica_context_graph.tender_mapper import MAPPER_VERSION
 from semantier.semantica_context_graph.workflow_context import (
     WorkflowContextRejected,
+    browser_source_anchor,
     resolve_untrusted_workbench_hint,
 )
 from storage.human_grounding_store import HumanGroundingStore
@@ -535,6 +536,68 @@ def _resolve_v4_workbench_selection(
     )
 
 
+def _resolve_accepted_release_workbench_context(
+    ctx: RequestContext,
+    selection: KnowledgeWorkbenchContextV4,
+    trusted: dict[str, Any],
+) -> str:
+    """Resolve the OW2 selection against the tenant's materialized release."""
+    from agents.webapi.knowledge_builder_routes import _eos_path
+
+    release_ref = selection.accepted_release_id
+    if (
+        not release_ref
+        or release_ref != selection.graph_ref
+        or release_ref != selection.graph_version
+        or release_ref != selection.accepted_release_version
+        or len(selection.selected_node_ids) != 1
+        or selection.selected_edge_ids
+    ):
+        raise HTTPException(status_code=409, detail="invalid accepted release selection")
+
+    store = HumanGroundingStore(_eos_path(), graph_backend=None)
+    try:
+        record = store.read_materialized_release_record(
+            release_ref,
+            organization_id=str(ctx.organization_id),
+            workspace_id=str(ctx.workspace_id),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="stale or invalid graph release") from exc
+    finally:
+        store._conn.close()
+
+    if (
+        record["retirement_state"] != "active"
+        or record["lifecycle_status"] != "materialized"
+        or record["lineage_contract"] != "exact_v4_v3"
+        or record["content_hash"] != selection.graph_hash
+    ):
+        raise HTTPException(status_code=409, detail="stale or invalid graph release")
+    node_id = selection.selected_node_ids[0]
+    node = next((node for node in record["release"]["nodes"] if node["node_id"] == node_id), None)
+    if node is None:
+        raise HTTPException(status_code=409, detail="node not found in graph release")
+
+    trusted.update({
+        "graphRef": release_ref,
+        "graphVersion": release_ref,
+        "graphHash": record["content_hash"],
+        "authorityState": "authoritative",
+        "acceptedReleaseId": release_ref,
+        "acceptedReleaseVersion": release_ref,
+        "selectedNodeIds": [node_id],
+        "sourceAnchors": [
+            browser_source_anchor(anchor)
+            for anchor in node.get("source_anchors", [])
+        ],
+        "governanceState": "approved",
+        "hasAcceptedRelease": True,
+    })
+    trusted["userIntent"] = _resolve_v4_user_intent(selection.user_intent, trusted)
+    return KnowledgeWorkbenchContextV4.model_validate(trusted).model_dump_json(by_alias=True)
+
+
 def _resolve_workbench_context_hint(ctx: RequestContext, raw: Any) -> str | None:
     """Re-resolve browser graph context before bounded specialist use."""
     if raw is None:
@@ -615,6 +678,10 @@ def _resolve_workbench_context_hint(ctx: RequestContext, raw: Any) -> str | None
         )
     if not organization_id or not artifact_id or not graph_version or not graph_hash:
         raise HTTPException(status_code=400, detail="graphRef, graphVersion, and graphHash are required")
+    if v4_context is not None and raw.get("acceptedReleaseId"):
+        return _resolve_accepted_release_workbench_context(
+            ctx, KnowledgeWorkbenchContextV4.model_validate(raw), v4_context
+        )
     repository = ContextGraphArtifactRepository(
         ctx.workspace_root,
         organization_id=organization_id,
@@ -3224,6 +3291,167 @@ async def api_session_latest_descendant(session_id: str, request: Request) -> An
     }
 
 
+def _require_worker_workspace(request: Request, ctx: RequestContext) -> None:
+    """Reject a stale client scope before opening its Cloud store."""
+    for name, expected in (
+        ("user-id", ctx.user_id), ("workspace-id", ctx.workspace_id),
+        ("organization-id", ctx.organization_id),
+    ):
+        values = request.headers.getlist("x-semantier-" + name)
+        if values and values != [expected]:
+            raise HTTPException(403, "cloud_worker_workspace_changed")
+
+
+def _cloud_worker_launch_selection(session: dict, ctx: RequestContext) -> dict:
+    from hermes_state_sessions import _parse_model_config
+
+    lock = _parse_model_config(session.get("model_config")).get("browser_model_lock")
+    options = lock.get("model_options") if isinstance(lock, dict) else None
+    binding = options.get("semantier_cloud") if isinstance(options, dict) else None
+    if (not isinstance(binding, dict) or lock.get("confirmed") is not True
+            or binding.get("organization_id") != ctx.organization_id
+            or lock.get("model") != session.get("model")):
+        raise HTTPException(409, "cloud_worker_confirmed_model_required")
+    selection = {"model": lock.get("model"), "account_id": binding.get("account_id"),
+                 "revision": binding.get("capability_revision")}
+    if any(not isinstance(value, str) or not value for value in selection.values()):
+        raise HTTPException(409, "cloud_worker_confirmed_model_required")
+    return selection
+
+
+@router.post("/api/sessions/{session_id}/worker-assignment")
+async def api_session_worker_assignment(session_id: str, request: Request) -> Any:
+    """Admit a worker for the current user's ordinary Cloud conversation."""
+    from agents.webapi.deps import require_hosted_csrf
+    from agents.sessiondb_dev_selector import open_workspace_session_db
+    from hermes_state_runtime import RuntimeStoreError, admit_cloud_worker_execution
+
+    ctx = await run_in_threadpool(_require_authenticated_context, request)
+    require_hosted_csrf(request)
+    _require_worker_workspace(request, ctx)
+    runtime_session_id = _scoped_pg_session_id(ctx, session_id)
+    if not _scoped_development_sessiondb_enabled():
+        raise HTTPException(503, "cloud_sessiondb_isolation_unqualified")
+
+    claims = request.headers.getlist("x-semantier-worker-claim")
+    assignments = request.headers.getlist("x-semantier-worker-execution")
+    if (len(claims) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{43}", claims[0])
+            or len(assignments) != 1 or not re.fullmatch(r"[a-f0-9]{32}", assignments[0])):
+        raise HTTPException(400, "invalid_worker_assignment")
+
+    local_turn = request.headers.getlist("x-semantier-worker-local-turn")
+    if local_turn not in ([], ["1"]):
+        raise HTTPException(400, "invalid_worker_assignment")
+
+    def admit():
+        try:
+            with open_workspace_session_db(ctx) as db:
+                if db.development_session_creation_pending(runtime_session_id):
+                    raise HTTPException(409, "worker_session_pending")
+                return admit_cloud_worker_execution(
+                    db, session_id=runtime_session_id, execution_id="cloud:" + assignments[0],
+                    adoption_secret=claims[0], user_id=ctx.user_id,
+                    project_launch=(lambda session: _cloud_worker_launch_selection(session, ctx)) if local_turn else None,
+                )
+        except PermissionError:
+            raise HTTPException(403, "worker_assignment_denied") from None
+        except RuntimeStoreError as error:
+            if error.reason in {"not_found", "permission_denied"}:
+                raise HTTPException(403, "worker_assignment_denied") from None
+            raise HTTPException(409, error.reason) from None
+
+    return JSONResponse(await run_in_threadpool(admit), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/sessions/{session_id}/worker-completion/{execution_ref}")
+async def api_session_worker_completion(session_id: str, execution_ref: str, request: Request) -> Any:
+    """Recover the previous result through the signed Workspace read boundary."""
+    from agents.sessiondb_dev_selector import open_workspace_session_db
+    from hermes_state_runtime import RuntimeStoreError, read_cloud_worker_completion
+
+    ctx = await run_in_threadpool(_require_authenticated_context, request)
+    _require_worker_workspace(request, ctx)
+    runtime_session_id = _scoped_pg_session_id(ctx, session_id)
+    if not _scoped_development_sessiondb_enabled():
+        raise HTTPException(503, "cloud_sessiondb_isolation_unqualified")
+    if not re.fullmatch(r"[a-f0-9]{32}", execution_ref):
+        raise HTTPException(404, "cloud_turn_not_found")
+
+    def read():
+        try:
+            with open_workspace_session_db(ctx, read_only=True) as db:
+                completion = read_cloud_worker_completion(
+                    db, execution_id="cloud:" + execution_ref, session_id=runtime_session_id, user_id=ctx.user_id,
+                )
+        except PermissionError:
+            raise HTTPException(403, "worker_assignment_denied") from None
+        except RuntimeStoreError as error:
+            if error.reason in {"not_found", "permission_denied"}:
+                raise HTTPException(404, "cloud_turn_not_found") from None
+            raise HTTPException(409, "cloud_turn_not_recoverable") from None
+        if completion is None:
+            raise HTTPException(404, "cloud_turn_not_found")
+        return completion
+
+    return JSONResponse(await run_in_threadpool(read), headers={"Cache-Control": "no-store"})
+
+
+@router.post("/api/sessions/{session_id}/worker-receipts")
+async def api_session_worker_receipt(session_id: str, request: Request) -> Any:
+    """Use the native receipt transaction for a previously admitted worker."""
+    from agents.webapi.deps import require_hosted_csrf
+    from hermes_state_errors import CompressionSessionBusyError, SessionActiveWriteGuardError, SessionTurnLeaseLostError
+    from hermes_state_runtime import RuntimeStoreError, mutate_worker_execution
+
+    ctx = await run_in_threadpool(_require_authenticated_context, request)
+    require_hosted_csrf(request)
+    _require_worker_workspace(request, ctx)
+    runtime_session_id = _scoped_pg_session_id(ctx, session_id)
+    if not _scoped_development_sessiondb_enabled():
+        raise HTTPException(503, "cloud_sessiondb_isolation_unqualified")
+
+    claims = request.headers.getlist("x-semantier-worker-claim")
+    if len(claims) != 1 or not 16 <= len(claims[0]) <= 1024:
+        raise HTTPException(403, "worker_claim_required")
+
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > 4 * 1024 * 1024:
+            raise HTTPException(413, "worker_receipt_too_large")
+        raw.extend(chunk)
+    try:
+        command = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise HTTPException(400, "invalid_worker_receipt") from None
+    if not isinstance(command, dict) or set(command) != {
+        "epoch", "execution_id", "generation", "sequence", "operation", "payload",
+    }:
+        raise HTTPException(400, "invalid_worker_receipt")
+    if not isinstance(command["execution_id"], str) or not 1 <= len(command["execution_id"]) <= 1024:
+        raise HTTPException(400, "invalid_worker_receipt")
+
+    def persist():
+        from agents.sessiondb_dev_selector import open_workspace_session_db
+
+        try:
+            with open_workspace_session_db(ctx) as db:
+                return mutate_worker_execution(
+                    db, session_id=runtime_session_id, adoption_secret=claims[0], **command,
+                )
+        except PermissionError:
+            raise HTTPException(403, "worker_assignment_denied") from None
+        except (CompressionSessionBusyError, SessionActiveWriteGuardError, SessionTurnLeaseLostError):
+            raise HTTPException(409, "session_busy") from None
+        except RuntimeStoreError as error:
+            if error.reason in {"not_found", "permission_denied"}:
+                raise HTTPException(403, "worker_assignment_denied") from None
+            if error.reason == "invalid_params":
+                raise HTTPException(400, "invalid_worker_receipt") from None
+            raise HTTPException(409, error.reason) from None
+
+    return JSONResponse(await run_in_threadpool(persist), headers={"Cache-Control": "no-store"})
+
+
 @router.api_route(
     "/api/sessions/{session_id}/messages",
     methods=["GET"],
@@ -3248,73 +3476,44 @@ async def api_session_messages(
     latest_page = after_id is None and (order == "latest" or (order is None and default_page))
     from hermes_state_backend import postgres_enabled
     if postgres_enabled():
-        import asyncio
-
-        request_loop = asyncio.get_running_loop()
-
-        async def wait_for_disconnect():
-            while (await request.receive())["type"] != "http.disconnect":
-                pass
-
-        async def disconnected():
-            waiter = asyncio.run_coroutine_threadsafe(wait_for_disconnect(), request_loop)
-            await asyncio.wrap_future(waiter)
-
         def read_scoped():
             ctx = _require_authenticated_context(request)
             runtime_session_id = _scoped_pg_session_id(ctx, session_id)
-            from agents.sessiondb_dev_execution import PendingContinuationUnqualified, require_no_pending_api_continuation
+            from agents.sessiondb_dev_execution import PendingContinuationUnqualified
             db = None
             failure_stage = "reader_selection"
             try:
-                if os.environ.get("SEMANTIER_SESSIONDB_DEV_DIRECT_HISTORY") == "1":
-                    from agents.sessiondb_dev_selector import open_workspace_session_db
-                    from agents.sessiondb_direct_history import read_with_continuation
+                from agents.sessiondb_dev_selector import open_workspace_session_db
+                from agents.sessiondb_direct_history import read_with_continuation
 
-                    db = open_workspace_session_db(ctx, history_worker=True)
-                    failure_stage = "direct_history"
+                db = open_workspace_session_db(ctx, history_worker=True)
+                failure_stage = "direct_history"
 
-                    def read_messages():
-                        if (db.development_session_creation_pending(runtime_session_id)
-                                or db.get_session(runtime_session_id) is None):
-                            return None, runtime_session_id
-                        rows = db.get_messages(
-                            runtime_session_id, limit=page_limit, offset=offset,
-                            latest=latest_page, include_ancestors=False,
-                            **({"after_id": after_id} if after_id is not None else {}),
-                        )
-                        return rows, runtime_session_id
+                def read_messages():
+                    if (db.development_session_creation_pending(runtime_session_id)
+                            or db.get_session(runtime_session_id) is None):
+                        return None, runtime_session_id
+                    rows = db.get_messages(
+                        runtime_session_id, limit=page_limit, offset=offset,
+                        latest=latest_page, include_ancestors=False,
+                        **({"after_id": after_id} if after_id is not None else {}),
+                    )
+                    if rows:
+                        sequence_by_row = {
+                            row_id: position
+                            for position, row_id in enumerate(db.get_active_message_ids(runtime_session_id), 1)
+                        }
+                        for row in rows:
+                            row_id = row["id"]
+                            row["message_id"] = str(row_id)
+                            row["message_sequence"] = sequence_by_row[row_id]
+                    return rows, runtime_session_id
 
-                    rows = read_with_continuation(ctx, db, read_messages)
-                    if rows is None:
-                        return ctx, None
-                    failure_stage = "workspace_projection"
-                    return ctx, (runtime_session_id, [_db_message_to_workspace_message(row) for row in rows])
-                if os.environ.get("SEMANTIER_SESSIONDB_DEV_ISOLATED_HISTORY") == "1":
-                    from agents.sessiondb_dev_history_dispatch import WorkspaceHistoryClientDisconnected, read_workspace_history
-                    from agents.sessiondb_dev_selector import open_workspace_session_db
-
-                    db = open_workspace_session_db(ctx, history_worker=True)
-                    failure_stage = "confined_history"
-                    try:
-                        rows = asyncio.run(read_workspace_history(
-                            ctx, db, runtime_session_id, limit=page_limit, offset=offset,
-                            latest=latest_page, after_id=after_id, disconnected=disconnected,
-                        ))
-                    except WorkspaceHistoryClientDisconnected:
-                        raise HTTPException(status_code=499, detail="client_disconnected") from None
-                    if rows is None:
-                        return ctx, None
-                    failure_stage = "workspace_projection"
-                    return ctx, (runtime_session_id, [_db_message_to_workspace_message(row) for row in rows])
-                db = _workspace_session_list_db(ctx)
-                if db.development_session_creation_pending(runtime_session_id) or db.get_session(runtime_session_id) is None:
-                    raise HTTPException(status_code=404, detail="Session not found")
-                require_no_pending_api_continuation(ctx, db, runtime_session_id)
-                payload = _get_workspace_session_messages_primary(
-                    ctx, runtime_session_id, limit=page_limit, offset=offset,
-                    latest=latest_page, after_id=after_id, db=db)
-                return ctx, payload
+                rows = read_with_continuation(ctx, db, read_messages)
+                if rows is None:
+                    return ctx, None
+                failure_stage = "workspace_projection"
+                return ctx, (runtime_session_id, [_db_message_to_workspace_message(row) for row in rows])
             except HTTPException:
                 raise
             except PendingContinuationUnqualified:
@@ -3496,6 +3695,7 @@ def _main_arming_authority(request, message):
 
 async def _run_scoped_workspace_text_turn(
     ctx, session_id, body, request_metadata, *, composer=False, on_delta=None, arming_issuer=None, request=None,
+    workbench_context_json=None,
 ):
     from agents.chat_execution_transport import run_scoped_workspace_turn
     from agents.task_process_boundary import scoped_runtime_credentials_protected
@@ -3503,7 +3703,66 @@ async def _run_scoped_workspace_text_turn(
     if not scoped_runtime_credentials_protected():
         raise HTTPException(503, "cloud_sessiondb_isolation_unqualified")
     fields = {"message", "requestIdentity", "requestHash"}
+    decision_context = None
+    if "decision_context" in body and not composer:
+        from contracts.decision_trajectory_projection import ContinuationBridgeRequest, TenderSameSessionContinuationV1
+        from contracts.ontology_building import ArtifactPinV1
+        from contracts.runtime_context_reconstruction import ResourceBoundsV1
+        from pydantic import ValidationError
+
+        decision_context = body["decision_context"]
+        if isinstance(decision_context, dict) and decision_context.get("mode") == "TENDER_SAME_SESSION_CONTINUATION":
+            try:
+                decision_context = TenderSameSessionContinuationV1.model_validate(decision_context)
+            except ValidationError as exc:
+                raise HTTPException(400, "Invalid Decision Context selection") from exc
+        elif isinstance(decision_context, dict) and set(decision_context) in (
+            {"context_graph", "bounds"},
+            {"context_graph", "bounds", "assertion_ids"},
+        ):
+            try:
+                context_pin = ArtifactPinV1.model_validate(decision_context["context_graph"])
+                ResourceBoundsV1.model_validate(decision_context["bounds"])
+            except ValidationError as exc:
+                raise HTTPException(400, "Invalid Decision Context selection") from exc
+            if context_pin.artifact_kind != "context_graph":
+                raise HTTPException(400, "Invalid Decision Context selection")
+            if "assertion_ids" in decision_context:
+                assertion_ids = decision_context["assertion_ids"]
+                if not isinstance(assertion_ids, list) or not assertion_ids or any(
+                    not isinstance(item, str) or not item for item in assertion_ids
+                ) or len(set(assertion_ids)) != len(assertion_ids):
+                    raise HTTPException(400, "Invalid Decision Context assertion selection")
+        elif isinstance(decision_context, dict) and set(decision_context) in (
+            {"parent_bases", "bounds"},
+            {"parent_bases", "bounds", "bridge"},
+        ):
+            try:
+                parent_pins = tuple(ArtifactPinV1.model_validate(pin) for pin in decision_context["parent_bases"])
+                ResourceBoundsV1.model_validate(decision_context["bounds"])
+                if "bridge" in decision_context:
+                    ContinuationBridgeRequest.model_validate(decision_context["bridge"])
+            except (ValidationError, TypeError) as exc:
+                raise HTTPException(400, "Invalid Decision Context selection") from exc
+            if (len(parent_pins) < 2 or len(parent_pins) > 8
+                    or any(pin.artifact_kind != "semantic_continuation_basis" for pin in parent_pins)):
+                raise HTTPException(400, "Invalid Decision Context selection")
+        else:
+            try:
+                decision_context = ArtifactPinV1.model_validate(decision_context)
+            except ValidationError as exc:
+                raise HTTPException(400, "Invalid Decision Context selection") from exc
+            if decision_context.artifact_kind != "continuation_working_context_formation":
+                raise HTTPException(400, "Invalid Decision Context selection")
+        selection_bytes = (decision_context.model_dump_json().encode("utf-8")
+                           if isinstance(decision_context, (ArtifactPinV1, TenderSameSessionContinuationV1))
+                           else json.dumps(decision_context, ensure_ascii=False).encode("utf-8"))
+        if len(selection_bytes) > 256_000:
+            raise HTTPException(413, "Decision Context selection exceeds the request allowance")
+        fields.add("decision_context")
     expected_model = None
+    branch_selection = None
+    workbench_page = False
     if composer:
         fields.update(("model", "presentation_context", "system_message"))
         # Workspace serializes its default thinking level in this legacy field.
@@ -3516,27 +3775,65 @@ async def _run_scoped_workspace_text_turn(
         ):
             raise HTTPException(400, "Invalid Composer model assertion")
         page = body.get("presentation_context")
+        workbench_page = isinstance(page, dict) and page.get("path") == "/desktop/interaction-workbench"
         if page is not None and (
             not isinstance(page, dict)
             or set(page) != {"path", "search"}
-            or page.get("path") not in ("/chat/new", f"/chat/{session_id}")
+            or page.get("path") not in ("/chat/new", f"/chat/{session_id}", "/desktop/interaction-workbench")
             or page.get("search") != ""
         ):
             raise HTTPException(400, "Unsupported Composer presentation context")
+        if "knowledge_workbench_context" in body:
+            selection = body["knowledge_workbench_context"]
+            if (not workbench_page or not isinstance(selection, dict)
+                    or selection.get("schemaVersion") != "knowledge_workbench_context.v4"
+                    or workbench_context_json is None):
+                raise HTTPException(400, "Unsupported Composer workbench selection")
+            if len(workbench_context_json.encode("utf-8")) > 256_000:
+                raise HTTPException(413, "Composer workbench selection exceeds the request allowance")
+            fields.add("knowledge_workbench_context")
+        if "interaction_branch" in body:
+            branch_selection = body["interaction_branch"]
+            if (
+                not workbench_page or not isinstance(branch_selection, dict)
+                or set(branch_selection) != {"sessionKey", "messageId", "sequence", "branchId"}
+                or branch_selection["sessionKey"] != session_id
+                or not isinstance(branch_selection["messageId"], str)
+                or not re.fullmatch(r"[1-9][0-9]{0,15}", branch_selection["messageId"])
+                or type(branch_selection["sequence"]) is not int
+                or not 1 <= branch_selection["sequence"] <= 2**31 - 1
+                or not isinstance(branch_selection["branchId"], str)
+                or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", branch_selection["branchId"])
+            ):
+                raise HTTPException(400, "Invalid Workbench branch selection")
+            fields.add("interaction_branch")
     if (set(body) - fields or not request_metadata
             or len(body["message"]) > 12000):
         raise HTTPException(400, "Scoped Workspace chat requires bounded text and request identity")
     internal = _scoped_pg_session_id(ctx, session_id)
     request_id = request_metadata["durable_request_id"]
-    if (os.environ.get("SEMANTIER_HOSTED_CORE_EXECUTION") == "1"
-            and not is_release_smoke_request(request_id)
-            and body["message"].split()[:1] != ["/followup"]
-            and arming_issuer is None):
+    hosted = (
+        os.environ.get("SEMANTIER_HOSTED_CORE_EXECUTION") == "1"
+        and not is_release_smoke_request(request_id)
+        and body["message"].split()[:1] != ["/followup"]
+        and arming_issuer is None
+    )
+    if decision_context is not None and (not hosted or body["message"].lstrip().startswith("/")):
+        raise HTTPException(400, "Decision Context requires protected hosted Chat")
+    if (workbench_context_json is not None or branch_selection is not None) and (
+        not hosted or body["message"].lstrip().startswith("/")
+    ):
+        raise HTTPException(400, "Workbench selection requires protected hosted Chat")
+    if hosted:
         from agents.hosted_core_execution import dispatch_main_chat
 
         data = await dispatch_main_chat(
             request, ctx, internal, request_id, body["message"], expected_model=expected_model,
             on_delta=on_delta,
+            **({"decision_context": decision_context} if decision_context is not None else {}),
+            **({"workbench_context": workbench_context_json} if workbench_context_json is not None else {}),
+            **({"branch_selection": branch_selection} if branch_selection is not None else {}),
+            **({"workbench_suggestions": True} if workbench_page and not body["message"].lstrip().startswith("/") else {}),
         )
         return internal, data
     try:
@@ -3568,6 +3865,12 @@ async def api_session_chat(session_id: str, request: Request) -> Any:
         body = {}
     if not isinstance(body, dict):
         body = {}
+
+    if "decision_context" in body and (
+        not _scoped_workspace_text_turn_enabled() or "tool_action" in body
+        or body.get("runtime_expert") or str(body.get("message", "")).lstrip().startswith("/")
+    ):
+        raise HTTPException(400, "Decision Context requires protected hosted Chat")
 
     if ('source_evidence_context' in body or 'source_page_images' in body) and ('tool_action' in body or body.get('runtime_expert') is True):
         raise HTTPException(status_code=400, detail='source selection requires nonstream Chat')
@@ -3617,6 +3920,8 @@ async def api_session_chat(session_id: str, request: Request) -> Any:
         return {
             "ok": True, "session_id": external, "run_id": external,
             "message": data["choices"][0]["message"]["content"], "usage": data.get("usage"),
+            **{key: data[key] for key in ("continuation_basis", "decision_context_formation")
+               if isinstance(data.get(key), dict)},
         }
 
     if is_release_smoke_request(request_metadata.get("durable_request_id")):
@@ -3750,7 +4055,9 @@ async def api_session_chat(session_id: str, request: Request) -> Any:
 
 
 
-async def _stream_scoped_workspace_turn(ctx, session_id, body, request_metadata, *, arming_issuer=None, request=None):
+async def _stream_scoped_workspace_turn(
+    ctx, session_id, body, request_metadata, *, arming_issuer=None, request=None, workbench_context_json=None,
+):
     import asyncio
     from starlette.responses import StreamingResponse
 
@@ -3761,6 +4068,7 @@ async def _stream_scoped_workspace_turn(ctx, session_id, body, request_metadata,
             _, data = await _run_scoped_workspace_text_turn(
                 ctx, session_id, body, request_metadata, composer=True,
                 on_delta=lambda text: events.put_nowait(("delta", text)),
+                **({"workbench_context_json": workbench_context_json} if workbench_context_json is not None else {}),
                 **({"request": request} if request is not None else {}),
                 **({"arming_issuer": arming_issuer} if arming_issuer is not None else {}))
             events.put_nowait(("complete", data))
@@ -3822,6 +4130,8 @@ async def api_session_chat_stream(session_id: str, request: Request) -> Response
         body = {}
     if not isinstance(body, dict):
         body = {}
+    if "decision_context" in body:
+        raise HTTPException(400, "Decision Context requires nonstream session Chat")
 
     tender_context_json = await _resolve_tender_journey_context_hint(
         ctx, session_id, body.get("tender_journey_context")
@@ -3851,6 +4161,7 @@ async def api_session_chat_stream(session_id: str, request: Request) -> Response
         _require_scoped_followup_desktop(request, ctx, raw_message)
         return await _stream_scoped_workspace_turn(
             ctx, session_id, body, request_metadata, arming_issuer=arming_issuer, request=request,
+            workbench_context_json=workbench_context_json,
         )
     if arming_issuer is not None:
         raise HTTPException(503, "Signed scheduled Wingman work unavailable")
@@ -3928,6 +4239,8 @@ async def api_sessions_send(request: Request) -> Any:
         body = {}
     if not isinstance(body, dict):
         body = {}
+    if "decision_context" in body:
+        raise HTTPException(400, "Decision Context requires nonstream session Chat")
 
     workbench_context_json = _resolve_workbench_context_hint(
         ctx, body.get("knowledge_workbench_context")

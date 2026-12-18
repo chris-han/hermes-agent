@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Callable, Mapping
 from copy import deepcopy
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -445,6 +447,79 @@ class GraphSchemaLlmEvidenceRunner:
             return generator
 
         return LLMOntologyGenerator(provider=provider, model=model)
+
+    def recover_proposal(
+        self, *, evidence_id: str, provider: str, model: str, source_text: str,
+        structured_output_schema: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Publish a retained structured result without constructing a provider."""
+        from jsonschema.validators import validator_for
+        from storage.hosted_postgres import integrity_errors
+
+        original = self.store.get_llm_proposal_evidence(evidence_id)
+        diagnostics = original["diagnostics"]
+        attempts = diagnostics.get("structured_output_attempts")
+        if (original["status"] != "failed" or original["proposal_ref"] is not None
+                or original["proposal_hash"] is not None
+                or (original["provider"], original["model"]) != _provider_model(provider, model)
+                or (original["semantica_commit"], original["skill_major_version"], original["provider_contract_version"])
+                != (SEMANTICA_COMMIT, SKILL_MAJOR_VERSION, PROVIDER_CONTRACT_VERSION)
+                or diagnostics.get("error_type") != "PermissionError"
+                or not isinstance(attempts, list) or len(attempts) != 1
+                or not isinstance(attempts[0], dict)):
+            raise ValueError("RETAINED_GRAPH_INTENT_OUTPUT_MISMATCH")
+        attempt = attempts[0]
+        output = attempt.get("output_text")
+        instructions = attempt.get("instructions")
+        if (attempt.get("status") != "passed" or attempt.get("attempt_number") != 1
+                or (attempt.get("provider"), attempt.get("model")) != (original["provider"], original["model"])
+                or attempt.get("input_text") != source_text
+                or attempt.get("input_hash") != "sha256:" + content_hash(source_text)
+                or attempt.get("output_schema_hash") != "sha256:" + content_hash(structured_output_schema)
+                or not isinstance(instructions, str)
+                or attempt.get("instruction_hash") != "sha256:" + sha256(instructions.encode()).hexdigest()
+                or not isinstance(output, str)
+                or attempt.get("output_hash") != "sha256:" + sha256(output.encode()).hexdigest()):
+            raise ValueError("RETAINED_GRAPH_INTENT_OUTPUT_MISMATCH")
+        ontology = json.loads(output)
+        if (not isinstance(ontology, dict) or not isinstance(ontology.get("graph_intent_proposal"), dict)
+                or not validator_for(structured_output_schema)(structured_output_schema).is_valid(ontology)):
+            raise ValueError("RETAINED_GRAPH_INTENT_OUTPUT_MISMATCH")
+        identity = {key: original[key] for key in (
+            "run_id", "provider", "model", "semantica_commit", "skill_major_version", "provider_contract_version",
+        )}
+        proposal = self._proposal_payload(ontology=ontology, **identity)
+        digest = content_hash(proposal)
+        relative_ref = f"artifacts/knowledge-graph-building/llm-proposals/{identity['run_id'] or 'ad-hoc'}-{digest[:16]}.json"
+        error = diagnostics.get("error", "")
+        if not isinstance(error, str) or "[Errno 13]" not in error or not error.endswith(f"/{relative_ref}'"):
+            raise ValueError("RETAINED_GRAPH_INTENT_OUTPUT_MISMATCH")
+        path = self.workspace_path / relative_ref
+        if not path.resolve().is_relative_to(self.workspace_path / "artifacts") or path.is_symlink():
+            raise ValueError("RETAINED_GRAPH_INTENT_OUTPUT_MISMATCH")
+        if path.exists() and not path.is_file():
+            raise ValueError("RETAINED_GRAPH_INTENT_OUTPUT_MISMATCH")
+        existing = path.read_text(encoding="utf-8") if path.exists() else ""
+        if existing and existing != canonical_json(proposal):
+            raise ValueError("RETAINED_GRAPH_INTENT_OUTPUT_MISMATCH")
+        if not existing:
+            self._write_proposal(proposal, f"sha256:{digest}", run_id=identity["run_id"])
+
+        recovered_id = evidence_id + "_publication"
+        recovered = dict(**identity, status="passed", proposal_ref=relative_ref, proposal_hash=f"sha256:{digest}",
+                         diagnostics={"recovered_from": evidence_id, "structured_output_attempts": attempts})
+        try:
+            prior = self.store.get_llm_proposal_evidence(recovered_id)
+        except KeyError:
+            try:
+                self.store.record_llm_proposal_evidence(evidence_id=recovered_id, **recovered)
+            except integrity_errors():
+                # A concurrent replay may have already inserted the same successor.
+                pass
+            prior = self.store.get_llm_proposal_evidence(recovered_id)
+        if any(prior[key] != value for key, value in recovered.items()):
+            raise ValueError("RETAINED_GRAPH_INTENT_OUTPUT_MISMATCH")
+        return prior
 
     def _write_proposal(
         self,

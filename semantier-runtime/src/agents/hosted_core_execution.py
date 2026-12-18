@@ -143,7 +143,7 @@ def handle_core_work(packet, execution):
         return {"status": "conflict"}
 
 
-MAIN_CHAT_KIND = "main-chat-v1"
+MAIN_INFERENCE_KIND = "main-inference-v1"
 KNOWLEDGE_FORMATION_MODEL = "deepseek-v4.1-flash-1017-wingman-document"
 KNOWLEDGE_FORMATION_STREAM_TIMEOUT = 240
 
@@ -154,7 +154,7 @@ def main_chat_timeout(packet):
     message = packet.get("message")
     if isinstance(message, str) and goal_arguments(message) is not None:
         return HOSTED_GOAL_TIMEOUT
-    grant = packet.get("grant")
+    grant = packet.get("grant") or packet.get("route")
     if (packet.get("stream") is True and isinstance(grant, dict)
             and grant.get("model") == KNOWLEDGE_FORMATION_MODEL):
         return KNOWLEDGE_FORMATION_STREAM_TIMEOUT
@@ -198,8 +198,25 @@ def _main_session_grant(context, session_id, expected_model):
         }
 
 
-async def dispatch_main_chat(request, context, session_id, request_id, message, *, expected_model, on_delta=None):
-    """Forward authenticated intent and its selected grant over the private peer socket."""
+def _signed_main_context(packet):
+    payload = decode_vt_session_token(packet["token"])
+    if payload is None:
+        raise PermissionError("current hosted Main session required")
+    context = _context_from_identity_payload(payload, check_session=True)
+    if (not context.authenticated or context.membership_status != "active"
+            or (context.user_id, context.organization_id, context.workspace_id) != (
+                packet["user"], packet["organization"], packet["workspace"],
+            )):
+        raise PermissionError("hosted Main scope changed")
+    return context
+
+
+async def dispatch_main_chat(request, context, session_id, request_id, message, *, expected_model, on_delta=None,
+                             decision_context=None, workbench_context=None, branch_selection=None,
+                             workbench_suggestions=False):
+    """Own SessionDB on Runtime and dispatch only admitted computation to the worker."""
+    from agents.chat_execution_transport import run_scoped_workspace_turn
+    from agents.sessiondb_dev_inference import _PACKET_LIMIT
     from agents.wingman_inference_service import dispatch
 
     token = request.cookies.get(VT_SESSION_COOKIE)
@@ -209,82 +226,191 @@ async def dispatch_main_chat(request, context, session_id, request_id, message, 
         grant = await asyncio.to_thread(_main_session_grant, context, session_id, expected_model)
     except PermissionError:
         raise HTTPException(403, "Hosted Workspace model grant unavailable") from None
-    payload = {
-        "grant": grant, "kind": MAIN_CHAT_KIND, "token": token, "user": context.user_id,
-        "organization": context.organization_id, "workspace": context.workspace_id,
-        "session": session_id, "request": request_id, "message": message, "model": expected_model,
-        "stream": on_delta is not None,
-    }
-    packet = json.dumps(payload, ensure_ascii=False).encode()
-    if len(packet) >= 65536:
-        raise HTTPException(413, "Hosted Workspace turn is too large")
-    try:
-        reply = json.loads(await dispatch(packet, on_delta=on_delta, timeout=main_chat_timeout(payload) + 2))
-    except (OSError, RuntimeError, ValueError):
-        raise HTTPException(503, "Hosted Workspace execution unavailable") from None
-    if reply == {"status": "denied"}:
-        raise HTTPException(403, "Hosted Workspace execution refused")
-    if reply == {"status": "conflict"}:
-        raise HTTPException(409, "Hosted Workspace turn conflicts with current state")
-    if (isinstance(reply, dict) and set(reply) == {"status", "result"}
-            and reply["status"] == "completed" and isinstance(reply["result"], dict)):
-        return reply["result"]
-    raise HTTPException(503, "Hosted Workspace execution unavailable")
 
+    from contracts.decision_trajectory_projection import TenderSameSessionContinuationV1
 
-async def handle_main_chat(packet, *, on_delta=None):
-    """Admit a Main turn with the original signed request session on the worker."""
-    from agents.chat_execution_transport import is_release_smoke_request, run_scoped_workspace_turn
+    focused_continuation = isinstance(decision_context, TenderSameSessionContinuationV1)
+    if focused_continuation:
+        from agents.hosted_main_goal import goal_arguments
 
-    required = {"kind", "token", "user", "organization", "workspace", "session", "request", "message", "model", "stream", "grant"}
-    grant = packet.get("grant")
-    grant_fields = {"api_key", "model", "account_id", "capability_revision", "key_env"}
-    from hermes_cli.approval_mode import VALID_APPROVAL_MODES
+        if grant["model"] != KNOWLEDGE_FORMATION_MODEL:
+            raise HTTPException(409, "Tender continuation model changed")
+        if (on_delta is not None or workbench_suggestions or branch_selection is not None
+                or goal_arguments(message) is not None or message.split()[:1] == ["/followup"]):
+            raise HTTPException(400, "Tender continuation requires an ordinary text question")
+    resolved_context = None
+    source_context = workbench_context
+    if decision_context is not None:
+        from agents.core_decision_context import resolve_core_decision_context
 
-    if (set(packet) != required or packet["kind"] != MAIN_CHAT_KIND
-            or any(not isinstance(packet[key], str) or not packet[key] for key in required - {"model", "stream", "grant"})
-            or type(packet["stream"]) is not bool
-            or not isinstance(grant, dict)
-            or set(grant) != grant_fields | {"approval_mode"}
-            or any(not isinstance(grant[key], str) or not 0 < len(grant[key]) <= 4096 for key in grant_fields)
-            or grant["approval_mode"] not in (*VALID_APPROVAL_MODES, None)
-            or not grant["api_key"].startswith("smg_")
-            or len(packet["token"]) > 8192 or len(packet["message"].encode()) > 32768
-            or len(packet["request"]) > 200 or len(packet["session"]) > 240
-            or not packet["session"].startswith(packet["workspace"] + ":")
-            or is_release_smoke_request(packet["request"])
-            or packet["message"].split()[:1] == ["/followup"]
-            or (packet["model"] is not None and (
-                not isinstance(packet["model"], str) or not 0 < len(packet["model"]) <= 200))):
-        return {"status": "denied"}
-
-    def current_context():
-        payload = decode_vt_session_token(packet["token"])
-        if payload is None:
-            raise PermissionError("current hosted Main session required")
-        context = _context_from_identity_payload(payload, check_session=True)
-        if (not context.authenticated or context.membership_status != "active"
-                or (context.user_id, context.organization_id, context.workspace_id) != (
-                    packet["user"], packet["organization"], packet["workspace"],
-                )):
-            raise PermissionError("hosted Main scope changed")
-        return context
-
-    try:
-        context = await asyncio.to_thread(current_context)
-        result = await run_scoped_workspace_turn(
-            context, packet["session"], packet["message"], packet["request"],
-            expected_model=packet["model"], hosted_grant=grant,
-            **({"filex_session": packet["token"]} if os.environ.get("SEMANTIER_FILEX_HOSTED_VFS") == "1" else {}),
-            **({"on_delta": on_delta} if on_delta is not None else {}),
+        resolved_context = await asyncio.to_thread(
+            resolve_core_decision_context, context, decision_context, message,
+            session_id=session_id, request_id=request_id,
         )
-        return {"status": "completed", "result": result}
-    except PermissionError:
+        source_context = resolved_context.payload
+
+    suggestion_prompt = None
+    if workbench_suggestions:
+        from prompts.loader import load_repo_prompt
+
+        suggestion_prompt = load_repo_prompt("chat/workbench-suggestions.md", allowed_namespace="chat").text
+
+    async def infer(selected, prompt, history, task_context, options, delta):
+        answer_stream = None
+        if suggestion_prompt is not None:
+            from agents.workbench_suggestions import AnswerStream
+
+            instructions = "\n\n".join(filter(None, (options.get("profile_instructions"), suggestion_prompt)))
+            options = {**options, "profile_instructions": instructions}
+            if delta is not None:
+                answer_stream = AnswerStream(delta)
+                delta = answer_stream.push
+        if source_context is not None:
+            prompt = f"{prompt}\n\n{source_context}"
+            options = {**options, "decision_advice": True}
+            if focused_continuation:
+                options["max_model_requests"] = 1
+            elif resolved_context is not None and isinstance(decision_context, dict):
+                graph = resolved_context.graph
+                if (
+                    graph.world.reasoning_version == "tender-document-source-context.v1"
+                    and graph.world.source_graph.artifact_kind == "workspace_artifact_preparation"
+                    and len(graph.assertions) == 1
+                    and decision_context.get("assertion_ids") == [graph.assertions[0].assertion_id]
+                ):
+                    options["max_model_requests"] = 1
+        payload = {
+            "kind": MAIN_INFERENCE_KIND, "token": token, "user": context.user_id,
+            "organization": context.organization_id, "workspace": context.workspace_id,
+            "session": session_id, "message": prompt, "history": history, "route": selected,
+            "task_context": task_context, "options": options, "stream": delta is not None,
+        }
+        packet = json.dumps(payload, ensure_ascii=False).encode()
+        if len(packet) >= _PACKET_LIMIT:
+            raise HTTPException(413, "Hosted Workspace history is too large")
+        try:
+            reply = json.loads(await dispatch(packet, on_delta=delta, timeout=main_chat_timeout({
+                "message": message, "grant": grant, "stream": delta is not None,
+            }) + 2))
+        except (OSError, RuntimeError, ValueError):
+            raise HTTPException(503, "Hosted Workspace execution unavailable") from None
+        if (not isinstance(reply, dict) or reply.get("status") != "completed"
+                or not isinstance(reply.get("response"), str) or not isinstance(reply.get("usage"), dict)):
+            raise HTTPException(503, "Hosted Workspace execution unavailable")
+        if answer_stream is not None:
+            answer_stream.finish()
+        return reply["response"], reply["usage"]
+
+    result = await run_scoped_workspace_turn(
+        context, session_id, message, request_id, expected_model=expected_model, on_delta=on_delta,
+        hosted_grant=grant, hosted_inference=infer,
+        **({"source_history_message_ids": resolved_context.source_history_message_ids} if focused_continuation else {}),
+        **({"source_context": source_context} if source_context is not None else {}),
+        **({"assistant_workbench_context": workbench_context} if workbench_context is not None else {}),
+        **({"branch_selection": branch_selection} if branch_selection is not None else {}),
+        **({"workbench_suggestions": True} if suggestion_prompt is not None else {}),
+    )
+    if resolved_context is None or not isinstance(result, dict) or not result.get("choices"):
+        return result
+
+    # The native effect receipt and SessionDB row are already committed. This
+    # derived projection is idempotent and cannot change chat retry semantics.
+    from agents.chat_request_effect import ChatRequestEffect
+    from agents.hermes_boundary_provider import durable_request_metadata
+
+    metadata = durable_request_metadata(request_id, message)
+    guard = None
+    try:
+        guard = await asyncio.to_thread(ChatRequestEffect, {
+            "user_id": context.user_id, "workspace_id": context.workspace_id,
+            "hermes_home": context.hermes_home, "session_id": session_id,
+            "request_metadata": metadata, "expected_model": expected_model,
+            "source_context": source_context,
+        }, request_context=context)
+        from agents.core_decision_context import publish_core_decision_context_basis
+
+        row = await asyncio.to_thread(guard.completed_native_row)
+        basis = await asyncio.to_thread(
+            publish_core_decision_context_basis, context, session_id, row["id"],
+            resolved_context.working_context, message,
+        )
+        result["continuation_basis"] = basis.pin().model_dump(mode="json")
+        if resolved_context.formation_pin is not None:
+            result["decision_context_formation"] = resolved_context.formation_pin.model_dump(mode="json")
+    except Exception as error:
+        _logger.warning("Core continuation checkpoint unavailable category=%s", type(error).__name__)
+    finally:
+        if guard is not None:
+            await asyncio.to_thread(guard.close)
+    return result
+
+
+async def handle_main_inference(packet, *, on_delta=None):
+    """Execute an admitted Main turn without opening a session store."""
+    from dataclasses import replace
+    from agents.hermes_boundary_provider import SemantierExecutionBoundaryProvider
+    from agents.hosted_terminal import run_hosted_agent_turn
+    from gateway.execution_boundary import ExecutionBoundaryRequest
+
+    try:
+        if (set(packet) != {"kind", "token", "user", "organization", "workspace", "session",
+                            "message", "history", "route", "task_context", "options", "stream"}
+                or packet["kind"] != MAIN_INFERENCE_KIND
+                or not isinstance(packet["history"], list)
+                or not isinstance(packet["message"], str)
+                or not packet["session"].startswith(packet["workspace"] + ":")):
+            return {"status": "denied"}
+        context = await asyncio.to_thread(_signed_main_context, packet)
+        boundary = await asyncio.to_thread(SemantierExecutionBoundaryProvider().resolve, ExecutionBoundaryRequest(
+            source="api_server", session_id=packet["session"], user_id=context.user_id,
+            workspace_id=context.workspace_id, metadata={"transport": "scoped_workspace"},
+        ), admitted_main=True)
+        if (boundary is None or boundary.user_id != context.user_id
+                or boundary.workspace_id != context.workspace_id or boundary.session_id != packet["session"]
+                or boundary.paths.hermes_home is None
+                or boundary.paths.hermes_home.resolve() != context.hermes_home.resolve()):
+            raise PermissionError("scoped Workspace execution boundary mismatch")
+        boundary = replace(boundary, policy=replace(
+            boundary.policy, allowed_tool_names=("terminal",), provider_fallback_enabled=False,
+        ))
+        runs = boundary.paths.runs_root
+        if runs not in boundary.policy.allowed_write_roots or runs.resolve() != runs:
+            raise PermissionError("invalid hosted Workspace run root")
+        runs.mkdir(parents=True, exist_ok=True)
+        allowed = {"main_approval_mode", "max_model_requests", "profile_instructions", "decision_advice"}
+        options = packet["options"]
+        if (not isinstance(options, dict) or set(options) - allowed
+                or ("decision_advice" in options and options["decision_advice"] is not True)):
+            return {"status": "denied"}
+        cancelled = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def delta(text):
+            if text and not cancelled.is_set():
+                loop.call_soon_threadsafe(on_delta, text)
+
+        route = packet["route"]
+        if os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") == "1":
+            from agents.model_gateway.selection import protected_workspace_inference_url
+
+            # Runtime and the worker can reach protected Inference at different addresses.
+            route = {**route, "base_url": protected_workspace_inference_url() + "/v1"}
+        owner = asyncio.create_task(asyncio.to_thread(
+            run_hosted_agent_turn, boundary, route=route, message=packet["message"],
+            history=packet["history"], cancelled=cancelled, task_context=packet["task_context"],
+            on_delta=delta if on_delta else None,
+            filex_session=packet["token"] if os.environ.get("SEMANTIER_FILEX_HOSTED_VFS") == "1" else None,
+            **options,
+        ))
+        try:
+            response, usage = await asyncio.shield(owner)
+        except asyncio.CancelledError:
+            cancelled.set()
+            await asyncio.gather(owner, return_exceptions=True)
+            raise
+        return {"status": "completed", "response": response, "usage": usage}
+    except (PermissionError, ValueError, KeyError, TypeError, HTTPException):
         return {"status": "denied"}
-    except HTTPException as exc:
-        return {"status": "unavailable" if exc.status_code >= 500 else "conflict"}
-    except (KeyError, ValueError):
-        return {"status": "conflict"}
 
 
 WINGMAN_TOOL_KIND = "winman-hosted-tool-v1"

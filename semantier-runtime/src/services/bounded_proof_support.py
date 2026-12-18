@@ -11,8 +11,10 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from contracts.ontology_admission import RuntimeExecutionEpochV1
+from contracts.ontology_paired_evaluation import ObservedFactsV1
 from contracts.ontology_validation import CompiledRulePlanV1
-from contracts.runtime_semantic_evaluation import RuntimeRuleEvaluationSetV1
+from contracts.ontology_validation import RuntimeRuleEvaluationSetV1
 from eos.artifact_hashing import content_hash
 from services.deterministic_rule_evaluator import DeterministicRuleEvaluator
 
@@ -117,14 +119,22 @@ class BoundedConclusionSupportV1(_SupportResult):
     limitations: tuple[str, ...]
 
 
-def _native(plan, facts, original):
+def _native(plan, facts, execution_epoch, observed_facts):
+    if facts != observed_facts.facts:
+        observed_facts = ObservedFactsV1.create(
+            organization_id=plan.organization_id,
+            workspace_id=plan.workspace_id,
+            facts=dict(facts),
+            evidence_refs=observed_facts.evidence_refs,
+            frozen_at=observed_facts.frozen_at,
+        )
+        epoch_basis = execution_epoch.model_dump(mode="python", exclude={"epoch_ref", "epoch_hash"})
+        execution_epoch = RuntimeExecutionEpochV1.create(**epoch_basis)
     return DeterministicRuleEvaluator().evaluate_rules(
-        plan=plan, observed_facts=facts,
-        execution_epoch=original.execution_epoch,
-        observed_facts_pin=original.observed_facts.model_copy(update={
-            'artifact_hash': 'sha256:' + content_hash(facts)}),
-        target_evidence_refs=original.target_evidence_refs,
-        evaluated_at=original.evaluated_at)
+        plan=plan, observed_facts=observed_facts,
+        execution_epoch=execution_epoch,
+        target_evidence_refs=observed_facts.evidence_refs,
+        evaluated_at=observed_facts.frozen_at)
 
 
 def _summarize(source, plan, evaluation, resolved):
@@ -158,7 +168,8 @@ def _summarize(source, plan, evaluation, resolved):
 
 
 def project_conclusion_support(*, source_bytes: bytes, source_hash: str,
-        plan: CompiledRulePlanV1, facts: dict, evaluation: RuntimeRuleEvaluationSetV1,
+        plan: CompiledRulePlanV1, facts: dict, execution_epoch: RuntimeExecutionEpochV1,
+        observed_facts: ObservedFactsV1, evaluation: RuntimeRuleEvaluationSetV1,
         evidence_context, withdrawals=()) -> BoundedConclusionSupportV1:
     """Project only a pinned fictional nonrecursive EQ-true conjunction/route union.
 
@@ -217,7 +228,9 @@ def project_conclusion_support(*, source_bytes: bytes, source_hash: str,
         evaluation = RuntimeRuleEvaluationSetV1.model_validate_json(evaluation.model_dump_json())
     except ValueError as exc:
         raise ValueError('EVALUATION_IDENTITY_MISMATCH') from exc
-    expected = _native(plan, facts, evaluation)
+    if facts != observed_facts.facts:
+        raise ValueError('OBSERVED_FACTS_CONTENT_MISMATCH')
+    expected = _native(plan, facts, execution_epoch, observed_facts)
     if expected != evaluation:
         raise ValueError('EVALUATION_NATIVE_REPLAY_MISMATCH')
     context = {}
@@ -236,7 +249,7 @@ def project_conclusion_support(*, source_bytes: bytes, source_hash: str,
                 or s.text[selector.start:selector.end] != selector.quote):
             raise ValueError('SOURCE_HASH_OR_SELECTOR_MISMATCH')
     qualified = {k:v for k,v in facts.items() if k in context}
-    native = _native(plan, qualified, evaluation)
+    native = _native(plan, qualified, execution_epoch, observed_facts)
     routes, summary = _summarize(source,plan,native,context)
     impacts = []
     aliases = {s.evidence_ref:s.premise_ref for s in source.sources}
@@ -248,7 +261,7 @@ def project_conclusion_support(*, source_bytes: bytes, source_hash: str,
         if len(removed) != len(refs):
             raise ValueError('SOURCE_WITHDRAWAL_ALIAS_DUPLICATE')
         counterfacts = dict(qualified, **{key:False for key in removed})
-        counter = _native(plan,counterfacts,evaluation)
+        counter = _native(plan,counterfacts,execution_epoch,observed_facts)
         after_routes, after = _summarize(source,plan,counter,context)
         impacts.append(ProofWithdrawalV1(**after.model_dump(), withdrawn_refs=tuple(refs),
             changed_routes=tuple(r.rule_ref for r,other in zip(routes,after_routes) if r != other),

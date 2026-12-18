@@ -98,121 +98,18 @@ class RepairImpactV1(_Contract):
     created_at: datetime
 
 
-def _advisory_outcomes(outcomes: tuple[rr.EpisodeOutcomePinV1, ...]) -> None:
-    refs = [
-        (pin.artifact_kind, pin.artifact_ref)
-        for pair in outcomes
-        for pin in (pair.episode, pair.assessment)
-    ]
-    if len(refs) != len(set(refs)):
-        raise ValueError("outcomes contain duplicate or conflicting pins")
 
 
-class AdvisoryNextProposalRequestV1(rr._ReconstructionContract):
-    schema_version: Literal["advisory_next_proposal_request.v1"]
-    request_id: rr.AdvisoryRequestId
-    formation: ArtifactPinV1
-    outcomes: tuple[rr.EpisodeOutcomePinV1, ...] = Field(min_length=1, max_length=8)
-    predecessor: ArtifactPinV1
-    operation: Literal["ADD_FRAME"]
-    frame: NormativeFrameV1
-    validation_contract: ArtifactPinV1
-
-    @model_validator(mode="after")
-    def exact_proposal_inputs(self) -> "AdvisoryNextProposalRequestV1":
-        rr._require_pin_kind(self.formation, "advisory_context_formation", "formation")
-        rr._require_pin_kind(
-            self.predecessor, "normative_semantic_candidate_set", "predecessor"
-        )
-        rr._require_pin_kind(
-            self.validation_contract, "validation_contract", "validation_contract"
-        )
-        _advisory_outcomes(self.outcomes)
-        return self
 
 
-class AdvisoryNextProposalCommandV1(rr._WorkspaceIdentityContract):
-    schema_version: Literal["advisory_next_proposal_command.v1"]
-    command_ref: rr.NonEmptyStr
-    command_hash: rr.Sha256
-    actor_id: rr.NonEmptyStr
-    session_ref: rr.NonEmptyStr
-    operation: Literal["PROPOSE_ADVISORY_REPAIR"]
-    request: AdvisoryNextProposalRequestV1
-
-    identity_prefix = "advisory-next-proposal-command"
-    identity_ref_field = "command_ref"
-    identity_hash_field = "command_hash"
-    identity_label = "advisory next proposal command"
 
 
-class AdvisoryRepairProposalV1(rr._WorkspaceIdentityContract):
-    schema_version: Literal["advisory_repair_proposal.v1"]
-    proposal_ref: rr.NonEmptyStr
-    proposal_hash: rr.Sha256
-    actor_id: rr.NonEmptyStr
-    session_ref: rr.NonEmptyStr
-    command: ArtifactPinV1
-    formation: ArtifactPinV1
-    outcomes: tuple[rr.EpisodeOutcomePinV1, ...] = Field(min_length=1, max_length=8)
-    predecessor: ArtifactPinV1
-    operation: Literal["ADD_FRAME"]
-    frame: NormativeFrameV1
-    validation_contract: ArtifactPinV1
-    usage: Literal["CONTEXT_ONLY"]
-    state: Literal["PROPOSED"]
-    recorded_at: rr.UtcDateTime
-
-    identity_prefix = "advisory-repair-proposal"
-    identity_ref_field = "proposal_ref"
-    identity_hash_field = "proposal_hash"
-    identity_label = "advisory repair proposal"
-
-    @model_validator(mode="after")
-    def exact_proposal_links(self) -> "AdvisoryRepairProposalV1":
-        rr._require_pin_kind(self.command, "advisory_next_proposal_command", "command")
-        AdvisoryNextProposalRequestV1.exact_proposal_inputs(self)
-        return self
 
 
-class AdvisoryNextProposalReceiptV1(rr._WorkspaceIdentityContract):
-    schema_version: Literal["advisory_next_proposal_receipt.v1"]
-    receipt_ref: rr.NonEmptyStr
-    receipt_hash: rr.Sha256
-    actor_id: rr.NonEmptyStr
-    session_ref: rr.NonEmptyStr
-    operation: Literal["PROPOSE_ADVISORY_REPAIR"]
-    request_id: rr.AdvisoryRequestId
-    request_hash: rr.Sha256
-    command: ArtifactPinV1
-    proposal: ArtifactPinV1
-    formation: ArtifactPinV1
-    outcomes: tuple[rr.EpisodeOutcomePinV1, ...] = Field(min_length=1, max_length=8)
-    usage: Literal["CONTEXT_ONLY"]
-    recorded_at: rr.UtcDateTime
-
-    identity_prefix = "advisory-next-proposal-receipt"
-    identity_ref_field = "receipt_ref"
-    identity_hash_field = "receipt_hash"
-    identity_label = "advisory next proposal receipt"
-
-    @model_validator(mode="after")
-    def exact_receipt_links(self) -> "AdvisoryNextProposalReceiptV1":
-        rr._require_pin_kind(self.command, "advisory_next_proposal_command", "command")
-        rr._require_pin_kind(self.proposal, "advisory_repair_proposal", "proposal")
-        rr._require_pin_kind(self.formation, "advisory_context_formation", "formation")
-        _advisory_outcomes(self.outcomes)
-        if self.request_hash != self.command.artifact_hash:
-            raise ValueError("request hash mismatch")
-        return self
 
 
 __all__ = [
     "OntologyDiagnosticV1",
     "RepairImpactV1",
     "RepairProposalV1",
-    "AdvisoryNextProposalRequestV1",
-    "AdvisoryNextProposalCommandV1",
-    "AdvisoryRepairProposalV1",
-    "AdvisoryNextProposalReceiptV1",
 ]

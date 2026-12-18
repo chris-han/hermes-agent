@@ -23,6 +23,13 @@ def experimental_tender_source_selected(organization_id: str, workspace_id: str,
         EXPERIMENTAL_TENDER_ORGANIZATION, EXPERIMENTAL_TENDER_WORKSPACE, EXPERIMENTAL_TENDER_SOURCE,
     ):
         return True
+    return experimental_tender_receiving_source_selected(organization_id, workspace_id, source_id)
+
+
+def experimental_tender_receiving_source_selected(organization_id: str, workspace_id: str, source_id: str) -> bool:
+    """Does the protected operator configuration select this exact receiving source?"""
+    if not all((organization_id, workspace_id, source_id)):
+        return False
     try:
         selection = json.loads(os.environ.get("SEMANTIER_DEV_EXPERIMENTAL_TENDER_SCOPE", "null"))
     except json.JSONDecodeError:

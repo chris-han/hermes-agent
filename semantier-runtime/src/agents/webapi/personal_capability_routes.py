@@ -1,6 +1,7 @@
 """Managed logical source transfer. No native runtime files or Skill activation writes."""
 import asyncio
 import json
+import os
 
 from fastapi import APIRouter,HTTPException,Request
 from pydantic import BaseModel,ConfigDict,Field
@@ -88,20 +89,25 @@ def _effect(actor,operation,*,with_publication=False):
 async def _managed(request,model,operation,*,with_publication=False):
     from agents.webapi.model_gateway_routes import gateway
     from agents.model_gateway.managed_device_registry import ManagedDevicePolicy
-    policy=getattr(gateway(request),'managed_device_policy',None)
+    if os.environ.get('SEMANTIER_TRUSTED_INFERENCE_SPLIT') == '1':
+        # Application owns signed personal sources. Inference keeps its own
+        # gateway and supplier credentials in the split deployment.
+        policy = ManagedDevicePolicy.from_environment(os.environ)
+    else:
+        policy = getattr(gateway(request), 'managed_device_policy', None)
     if isinstance(policy,ManagedDevicePolicy) and policy.account_first:
         # DEV account-owned personal assets reuse the learning owner's self scope.
         # Inference bearer credentials never inherit interactive personal sync rights.
-        from agents.webapi.deps import require_route_authorization
+        from agents.webapi.deps import require_hosted_csrf, require_route_authorization
         from agents.route_policy import RouteAuthorizationClass
-        from agents.model_gateway.auth import csrf,current_membership
+        from agents.model_gateway.auth import current_membership
         from agents.webapi.cloud_device_routes import result
         from fastapi.encoders import jsonable_encoder
         if request.headers.get('authorization') or request.query_params:
             raise HTTPException(403,'interactive_personal_sync_required')
         actor=require_route_authorization(request,authorization_class=RouteAuthorizationClass.SELF_ONLY,
                                           route_hint=f'{request.method} {request.url.path}')
-        csrf(request)
+        require_hosted_csrf(request)
         if not current_membership(actor.user_id,actor.organization_id,actor.workspace_id):
             raise HTTPException(403,'current active membership required')
         command,_=await _command(request,model)

@@ -20,16 +20,7 @@ from contracts.workbench_action_errors import (
 )
 from contracts.runtime_inspection_report import RuntimeInspectionReportV1
 from contracts.evidence_location import ResolvedLocation
-from contracts.ontology_repair import (
-    AdvisoryNextProposalReceiptV1,
-    AdvisoryNextProposalRequestV1,
-)
-from contracts.runtime_context_reconstruction import (
-    AdvisoryContextReceiptV1,
-    AdvisoryContextRequestV1,
-    NonEmptyStr,
-    Sha256,
-)
+from contracts.runtime_context_reconstruction import NonEmptyStr, Sha256
 from contracts.runtime_semantic_evaluation import (
     GovernedTargetPinV1,
     RuntimeEvaluationRunV1,
@@ -833,6 +824,9 @@ class SelectWorkspaceArtifactCommandV1(_WorkspaceArtifactNavigationCommand):
 class _LifecycleArtifactCommand(_WorkspaceArtifactNavigationCommand):
     lifecycle: Literal["DESIGN", "RUNTIME"]
     role: Literal["SOURCE", "TARGET"]
+    binding_scope: Literal["WORKSPACE", "SESSION"] = Field(
+        default="WORKSPACE", exclude_if=lambda scope: scope == "WORKSPACE"
+    )
     expected_binding_set_pin: ArtifactPinV1
     expected_binding_set_revision: Annotated[int, Field(strict=True, ge=0)]
 
@@ -840,6 +834,8 @@ class _LifecycleArtifactCommand(_WorkspaceArtifactNavigationCommand):
     def verify_binding_expectation(self):
         if (self.lifecycle, self.role) not in (("DESIGN", "SOURCE"), ("RUNTIME", "TARGET")):
             raise ValueError("invalid lifecycle/role")
+        if self.binding_scope == "SESSION" and self.role != "TARGET":
+            raise ValueError("session binding requires a runtime target")
         if self.expected_binding_set_pin.artifact_kind != "lifecycle_artifact_binding_set":
             raise ValueError("invalid expected binding-set kind")
         return self
@@ -855,6 +851,8 @@ class BindLifecycleArtifactCommandV1(_LifecycleArtifactCommand):
 
     @model_validator(mode="after")
     def verify_atomic_selection(self):
+        if self.binding_scope == "SESSION" and self.select_after_bind:
+            raise ValueError("session binding cannot publish a workspace selection")
         if (self.expected_selection_pin is None) != (self.expected_selection_revision is None):
             raise ValueError("expected selection pin and revision must be paired")
         if self.select_after_bind and self.expected_selection_pin is None:
@@ -2241,87 +2239,6 @@ def apply_workbench_view_action(
     return WorkbenchViewActionResultV2(
         UnifiedWorkbenchContextV2.model_validate(payload), acknowledgement
     )
-
-
-AdvisoryActionCommandV1 = Literal[
-    "FORM_ADVISORY_CONTEXT",
-    "PROPOSE_ADVISORY_REPAIR",
-]
-AdvisoryActionErrorCodeV1 = Literal[
-    "INVALID_STATE",
-    "INCOMPLETE_CLOSURE",
-    "UNSUPPORTED_SOURCE",
-    "UNSUPPORTED_VERIFIER_REGISTRY",
-    "HASH_MISMATCH",
-    "REQUEST_CONFLICT",
-    "RESOURCE_LIMIT_EXCEEDED",
-    "NOT_FOUND",
-    "FORBIDDEN_SCOPE",
-]
-
-
-class _FormAdvisoryContextPayloadV1(_Contract):
-    command: Literal["FORM_ADVISORY_CONTEXT"]
-    request: AdvisoryContextRequestV1
-
-
-class _ProposeAdvisoryRepairPayloadV1(_Contract):
-    command: Literal["PROPOSE_ADVISORY_REPAIR"]
-    request: AdvisoryNextProposalRequestV1
-
-
-AdvisoryActionPayloadV1 = Annotated[
-    _FormAdvisoryContextPayloadV1 | _ProposeAdvisoryRepairPayloadV1,
-    Field(discriminator="command"),
-]
-
-
-class AdvisoryActionEnvelopeV1(_Contract):
-    schema_version: Literal["advisory_action_envelope.v1"]
-    action_version: Literal["advisory-context.v1"]
-    ingress: Literal["direct", "chat"]
-    session_ref: NonEmptyStr
-    payload: AdvisoryActionPayloadV1
-
-
-class AdvisoryActionErrorDetailsV1(_Contract):
-    request_id: Annotated[str, Field(strict=True)]
-
-
-class AdvisoryActionErrorV1(_Contract):
-    code: AdvisoryActionErrorCodeV1
-    details: AdvisoryActionErrorDetailsV1
-
-
-class _FormAdvisoryContextCompleteResultV1(_Contract):
-    schema_version: Literal["advisory_action_result.v1"]
-    state: Literal["COMPLETE"]
-    command: Literal["FORM_ADVISORY_CONTEXT"]
-    receipt: AdvisoryContextReceiptV1
-
-
-class _ProposeAdvisoryRepairCompleteResultV1(_Contract):
-    schema_version: Literal["advisory_action_result.v1"]
-    state: Literal["COMPLETE"]
-    command: Literal["PROPOSE_ADVISORY_REPAIR"]
-    receipt: AdvisoryNextProposalReceiptV1
-
-
-class _AdvisoryActionFailedResultV1(_Contract):
-    schema_version: Literal["advisory_action_result.v1"]
-    state: Literal["FAILED"]
-    command: AdvisoryActionCommandV1
-    error: AdvisoryActionErrorV1
-
-
-class AdvisoryActionResultV1(
-    RootModel[
-        _FormAdvisoryContextCompleteResultV1
-        | _ProposeAdvisoryRepairCompleteResultV1
-        | _AdvisoryActionFailedResultV1
-    ]
-):
-    model_config = ConfigDict(frozen=True)
 
 
 class _CaptureRuntimeTemporalSourcePayloadV1(_Contract):

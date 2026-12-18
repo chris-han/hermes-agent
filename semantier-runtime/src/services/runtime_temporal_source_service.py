@@ -20,6 +20,7 @@ from contracts.evidence_location import EvidenceSelector
 from contracts.knowledge_classification import RuntimeContextDTO
 from contracts.ontology_building import ArtifactPinV1
 from contracts.semantic_kernel import (
+    ContextAssertion,
     Evidence,
     Ontology,
     OntologyEntityType,
@@ -243,9 +244,7 @@ def _literal(node: ast.AST, *, depth: int = 0) -> object:
     raise _source_error("TEMPORAL_SOURCE_INVALID")
 
 
-def _collections(
-    source: str,
-) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+def _collection_nodes(source: str) -> dict[str, ast.AST]:
     try:
         tree = ast.parse(source)
         nodes = list(ast.walk(tree))
@@ -272,9 +271,16 @@ def _collections(
                 raise _source_error("TEMPORAL_SOURCE_INVALID")
     if any(len(values) != 1 for values in assignments.values()):
         raise _source_error("TEMPORAL_SOURCE_INVALID")
+    return {name: values[0] for name, values in assignments.items()}
+
+
+def _collections(
+    source: str,
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    assignments = _collection_nodes(source)
     decoded: list[list[dict[str, object]]] = []
     for name in ("entities", "relationships"):
-        value = _literal(assignments[name][0])
+        value = _literal(assignments[name])
         if not isinstance(value, list) or not all(
             isinstance(row, dict) for row in value
         ):
@@ -838,6 +844,61 @@ class RuntimeTemporalSourceService:
             result_pin=graph.artifact_pin(),
             result_model=RuntimeTemporalSourceGraphV1,
         )
+
+    def point_assertions(
+        self, *, actor_context: RuntimeContextDTO, source_graph: ArtifactPinV1, at_time: datetime,
+    ) -> tuple[tuple[ContextAssertion, ...], tuple[Evidence, ...]]:
+        """Project the existing inclusive temporal point semantics with exact row quotes."""
+        from semantier.knowledge_feature_packs.semantica_adapter import _ensure_vendored_semantica_importable
+
+        _ensure_vendored_semantica_importable()
+        from semantica.kg import TemporalGraphQuery
+
+        graph = self.get_graph(actor_context=actor_context, pin=source_graph)
+        archive = self.get_archive(actor_context=actor_context, pin=graph.source)
+        normalization = self.get_normalization(actor_context=actor_context, pin=graph.normalization)
+        notebook = _parse_notebook(base64.b64decode(archive.content_base64, validate=True))
+        cell = _cell_source(notebook, normalization.source_cell_index)
+        if _sha256_bytes(cell.encode("utf-8")) != normalization.source_cell_hash:
+            raise RuntimeContextError("HASH_MISMATCH")
+        rows = _collection_nodes(cell)["relationships"]
+        if not isinstance(rows, (ast.List, ast.Tuple)):
+            raise _source_error("TEMPORAL_SOURCE_INVALID")
+        provenance = {row.object_id: row for row in normalization.rows if row.collection == "relationships"}
+        selected = TemporalGraphQuery(temporal_granularity="second").query_time_range(
+            self.kernel_graph(graph), "", at_time, at_time,
+        )["relationships"]
+        assertions: list[ContextAssertion] = []
+        evidence: list[Evidence] = []
+        for relationship in selected:
+            row = provenance[relationship["id"]]
+            node = rows.elts[row.row_index]
+            quote = ast.get_source_segment(cell, node)
+            if not quote or _captured(_literal(node)) != row.original_row:
+                raise RuntimeContextError("INTEGRITY_UNPROVABLE")
+            selector = EvidenceSelector(
+                schema_version="semantier.evidence_selector.v1",
+                selector_kind="composite", exact_quote=quote, normalized_quote=None,
+                prefix=None, suffix=None, table=None,
+                structural_path=["cells", str(normalization.source_cell_index), "relationships", str(row.row_index)],
+                source_element_ref=row.object_id,
+            )
+            source = Evidence.create(
+                schema_version="semantier.evidence.v1",
+                organization_id=graph.organization_id, workspace_id=graph.workspace_id,
+                source_ref=archive.archive_ref, source_hash=archive.content_hash,
+                selector=selector, selector_hash=selector.selector_hash(),
+                evidence_role="temporal_source_relationship",
+                provenance=(archive.artifact_pin(), normalization.artifact_pin()),
+                observed_at=archive.recorded_at, source_time=None, recorded_at=archive.recorded_at,
+            )
+            evidence.append(source)
+            assertions.append(ContextAssertion(
+                assertion_id=row.object_id, subject_ref=relationship["source"],
+                predicate="TEMPORAL_RELATION", object_ref=relationship["target"],
+                origin="SOURCE", evidence=(source.pin(),),
+            ))
+        return tuple(assertions), tuple(evidence)
 
     @staticmethod
     def kernel_graph(graph: RuntimeTemporalSourceGraphV1) -> dict[str, object]:

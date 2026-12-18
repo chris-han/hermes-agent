@@ -1,10 +1,8 @@
 """Hermes provider installed only in a private managed task profile."""
 
 import os
-import weakref
 
 import httpx
-from hermes_constants import get_hermes_home
 from openai import OpenAI
 from openai.types.chat import ChatCompletion
 from providers import register_provider
@@ -38,9 +36,10 @@ class ManagedModelProfile(ProviderProfile):
     def create_client(self, **kwargs):
         if kwargs["base_url"] != os.environ["SEMANTIER_MANAGED_EXPECTED_BASE_URL"]:
             raise PermissionError("Managed model route changed")
-        directory = os.open(get_hermes_home(), os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
-        transport = httpx.HTTPTransport(uds=f"/proc/self/fd/{directory}/.managed-model.sock")
-        weakref.finalize(transport, os.close, directory)
+        socket_path = os.environ.get("SEMANTIER_MANAGED_MODEL_SOCKET")
+        if socket_path != "/run/semantier/managed-model.sock":
+            raise PermissionError("Managed model socket capability is unavailable")
+        transport = httpx.HTTPTransport(uds=socket_path)
         kwargs["http_client"] = httpx.Client(transport=transport, trust_env=False)
         kwargs.setdefault("max_retries", 0)
         return _ManagedOpenAI(**kwargs)

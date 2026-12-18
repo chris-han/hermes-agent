@@ -20,7 +20,7 @@ from contracts.ontology_paired_evaluation import (
     PairedEvaluationSubjectV1,
     PairedEvaluatorBundleV1,
 )
-from contracts.ontology_validation import CompiledRulePlanV1, RuntimeSemanticEvaluationBundleV1
+from contracts.ontology_validation import CompiledRulePlanV1, RuntimeRuleEvaluationSetV1
 from services.ontology_paired_comparison_service import PairedComparisonView
 from services.ontology_paired_evaluation_service import OntologyPairedEvaluationService, _plan_hash
 from storage.ontology_build_store import OntologyBuildStore
@@ -65,7 +65,7 @@ class OntologyCertificationComparisonService:
                 PairedEvaluatorBundleV1: ("evaluator_ref", "evaluator_hash"),
                 OntologyPairedEvaluationRunV1: ("run_ref", "run_hash"),
                 OntologyPairedEvaluationReportV1: ("report_ref", "report_hash"),
-                RuntimeSemanticEvaluationBundleV1: ("bundle_ref", "bundle_hash"),
+                RuntimeRuleEvaluationSetV1: ("evaluation_ref", "evaluation_hash"),
             }[cls]
             if getattr(value, hash_field) != digest:
                 raise ValueError("certification comparison exact hash mismatch")
@@ -334,12 +334,12 @@ class OntologyCertificationComparisonService:
         successor_run = self._load(
             store, tenant, report.successor_run_ref, OntologyPairedEvaluationRunV1, report.successor_run_hash
         ) if report.successor_run_ref else None
-        traces: dict[str, RuntimeSemanticEvaluationBundleV1] = {}
+        traces: dict[str, RuntimeRuleEvaluationSetV1] = {}
         for run in (baseline_run, successor_run):
             for case in run.cases if run else ():
                 if case.runtime_trace_ref:
                     traces[case.runtime_trace_ref] = self._load(
-                        store, tenant, case.runtime_trace_ref, RuntimeSemanticEvaluationBundleV1,
+                        store, tenant, case.runtime_trace_ref, RuntimeRuleEvaluationSetV1,
                         case.runtime_trace_hash,
                     )
         result = OntologyPairedEvaluationResultV1(

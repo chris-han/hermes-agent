@@ -270,8 +270,11 @@ def verify_pooled_session_principal(conn, scope, *, expected_role, outbox=False,
                    has_table_privilege(current_user,c.oid,'SELECT') AS can_select,
                    has_table_privilege(current_user,c.oid,'INSERT') AS can_insert,
                    has_table_privilege(current_user,c.oid,'UPDATE') AS can_update,
-                   has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,REFERENCES,TRIGGER') AS forbidden,
-                   has_table_privilege(current_user,c.oid,'SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION') AS delegable
+                   has_any_column_privilege(current_user,c.oid,'UPDATE') AS can_update_column,
+                   has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,TRIGGER')
+                       OR has_any_column_privilege(current_user,c.oid,'REFERENCES') AS forbidden,
+                   has_any_column_privilege(current_user,c.oid,
+                       'SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION') AS delegable
             FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
             WHERE n.nspname='hermes_pooled' AND c.relname=ANY(%s) AND c.relkind IN ('r','p')
         """, (list(tables),)).fetchall()
@@ -283,7 +286,7 @@ def verify_pooled_session_principal(conn, scope, *, expected_role, outbox=False,
             actual = {privilege for privilege, allowed in (
                 ("SELECT", row[1]), ("INSERT", row[2]), ("UPDATE", row[3]),
             ) if allowed}
-            if actual != expected or row[4] or row[5]:
+            if actual != expected or (row[4] and "UPDATE" not in expected) or row[5] or row[6]:
                 raise PermissionError("pooled CoreWork privileges mismatch")
         unrelated = _values(conn.execute("""
             SELECT EXISTS (
@@ -560,6 +563,19 @@ class VerifiedPostgreSQLSessionDB(PostgreSQLSessionDB):
             ).format(self.table('sessions')), (session_key, session_id, self._bound_user, session_key))
             if result.rowcount != 1:
                 raise PermissionError('API_ORIGIN_SCOPED_SESSION_REQUIRED')
+
+    def has_governed_scheduled_session(self, session_id):
+        """Resolve only the existence of one admitted session under the independent reader."""
+        if not self.read_only or not self._history_role_pair or self._expected_role != self._history_role_pair[1]:
+            raise PermissionError("independent scheduled session reader required")
+        with self._transaction(read_only=True, repeatable_read=True) as conn:
+            if self.scope.pooled:
+                source_scope = conn.execute("SELECT hermes_pooled.session_scope() AS source_store_id").fetchone()
+                if source_scope["source_store_id"] != self.scope.source_store_id:
+                    raise PermissionError("current pooled scheduled session scope required")
+            row = conn.execute(sql.SQL("SELECT 1 FROM {} WHERE id=%s").format(self.table("sessions")),
+                               (session_id,)).fetchone()
+            return row is not None and not self._development_session_creation_pending_on_conn(conn, session_id)
 
     def development_session_creation_pending(self, session_id):
         """Keep receipted creations unavailable until their checked completion."""

@@ -866,6 +866,69 @@ def _tool_names_from_plugin_source(plugin_dir: Path) -> dict[str, list[str]]:
     return toolset_tools
 
 
+def _renderer_module_descriptor(
+    plugin_dir: Path, meta: dict[str, Any]
+) -> dict[str, str | list[str]] | None:
+    """Bind a declared first-party renderer module to its exact installed bytes."""
+    declaration = meta.get("renderer_module")
+    if not isinstance(declaration, dict):
+        return None
+    relative = declaration.get("path")
+    sdk_contract = _normalize_text(declaration.get("sdk_contract"))
+    expected_digest = _normalize_text(declaration.get("sha256"))
+    routes = declaration.get("routes", [])
+    contribution_routes = declaration.get("contribution_routes", [])
+    if (
+        not isinstance(relative, str)
+        or not relative
+        or "\\" in relative
+        or "\x00" in relative
+        or not re.fullmatch(r"[A-Za-z0-9_./-]+\.js", relative)
+        or not sdk_contract
+        or not re.fullmatch(r"hermes\.plugin-sdk\.v[1-9][0-9]*", sdk_contract)
+        or not expected_digest
+        or not re.fullmatch(r"[a-f0-9]{64}", expected_digest)
+        or any(
+            not isinstance(paths, list)
+            or any(not isinstance(route, str)
+                   or not re.fullmatch(r"(?:/[a-z0-9][a-z0-9_-]*)+", route)
+                   for route in paths)
+            or len(set(paths)) != len(paths)
+            for paths in (routes, contribution_routes)
+        )
+    ):
+        return None
+
+    relative_path = Path(relative)
+    if relative_path.is_absolute() or any(
+        part in {"", ".", ".."} for part in relative_path.parts
+    ):
+        return None
+    root = plugin_dir.resolve()
+    candidate = plugin_dir / relative_path
+    current = plugin_dir
+    for part in relative_path.parts:
+        current = current / part
+        if current.is_symlink():
+            return None
+    try:
+        resolved = candidate.resolve(strict=True)
+        if not resolved.is_file() or not resolved.is_relative_to(root):
+            return None
+        digest = hashlib.sha256(resolved.read_bytes()).hexdigest()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if digest != expected_digest:
+        return None
+    return {
+        "path": relative_path.as_posix(),
+        "sha256": digest,
+        "sdkContract": sdk_contract,
+        "routes": routes,
+        **({"contributionRoutes": contribution_routes} if contribution_routes else {}),
+    }
+
+
 def _plugin_inventory(plugins_root: Path) -> dict[str, dict[str, Any]]:
     inventory: dict[str, dict[str, Any]] = {}
     if not plugins_root.exists():
@@ -889,6 +952,7 @@ def _plugin_inventory(plugins_root: Path) -> dict[str, dict[str, Any]]:
                 meta.get("platform_compatibility")
                 or meta.get("platformCompatibility")
             ),
+            "renderer_module": _renderer_module_descriptor(plugin_dir, meta),
         }
         inventory[plugin_dir.name] = record
         if name:
@@ -1003,6 +1067,9 @@ def list_plugins_inventory(*, workspace_hermes_home: Path | None) -> dict[str, A
                 "canModify": source_kind == "workspace",
                 **package_meta,
             }
+            renderer_module = plugin_meta.get("renderer_module")
+            if source_kind == "application" and isinstance(renderer_module, dict):
+                record["rendererModule"] = renderer_module
             if source_kind == "workspace" and name in seen:
                 existing = seen[name]
                 if existing.get("sourceTier") == "application":

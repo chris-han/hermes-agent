@@ -14,14 +14,14 @@ from agents.durable_responsibility import DurableResponsibilityError
 async def resolve_native_weixin_origin(context, selection):
     """Read the source from the existing authenticated Wingman binding owner."""
     from agents.wingman_chat_context import scoped_wingman_main_context
-    from agents.webapi.wingman_routes import _isolated_wingman_history_enabled, _use_isolated_wingman
+    from agents.webapi.wingman_routes import _scoped_wingman_history_enabled, _with_scoped_wingman
 
     if (not isinstance(selection, dict) or set(selection) != {"session_id", "binding_id"}
             or any(not isinstance(value, str) or not 1 <= len(value) <= 256 for value in selection.values())):
         raise HTTPException(400, "Exact Wingman binding required")
-    if not _isolated_wingman_history_enabled():
+    if not _scoped_wingman_history_enabled():
         raise HTTPException(503, "Hosted Wingman binding unavailable")
-    native = await _use_isolated_wingman(context, scoped_wingman_main_context, selection["session_id"], None)
+    native = await _with_scoped_wingman(context, scoped_wingman_main_context, selection["session_id"], None)
     if native is None or native["binding_id"] != selection["binding_id"]:
         raise HTTPException(409, "The Wingman source conversation changed")
     return {

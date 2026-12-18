@@ -2,18 +2,26 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import re
 from datetime import datetime, timezone
-from typing import Any
 from pathlib import Path
+from typing import Any
 
-from fastapi import APIRouter, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, Response
 
 from agents.hermes_bundled_skill_adapter import (
     GovernedDiagnosticInspectionContext,
     bundled_skill_exposure_enabled,
 )
-from agents.webapi.deps import ensure_repo_hermes_agent_on_path, request_context
+from agents.route_policy import RouteAuthorizationClass
+from agents.webapi.deps import (
+    ensure_repo_hermes_agent_on_path,
+    request_context,
+    require_route_authorization,
+)
 from agents.webapi.errors import bad_gateway
 from runtime_paths import platform_runtime_root
 
@@ -122,6 +130,84 @@ async def system_plugins(request: Request):
     ctx = request_context(request)
     workspace_hermes_home = ctx.hermes_home if ctx.authenticated else None
     return list_plugins_inventory(workspace_hermes_home=workspace_hermes_home)
+
+
+@router.get("/system/plugins/{name}/ui-module/{sha256}")
+async def system_plugin_ui_module(name: str, sha256: str, request: Request):
+    """Serve exact first-party UI module bytes for the current signed scope."""
+    ctx = require_route_authorization(
+        request, authorization_class=RouteAuthorizationClass.SELF_ONLY,
+        route_hint="GET /system/plugins/{name}/ui-module/{sha256}",
+    )
+    if not re.fullmatch(r"[a-f0-9]{64}", sha256):
+        raise HTTPException(404, "Plugin module unavailable")
+
+    payload = list_plugins_inventory(workspace_hermes_home=ctx.hermes_home)
+    plugin = next(
+        (
+            item
+            for item in payload.get("plugins", [])
+            if isinstance(item, dict) and item.get("id") == name
+        ),
+        None,
+    )
+    declaration = plugin.get("rendererModule") if isinstance(plugin, dict) else None
+    if (
+        not isinstance(plugin, dict)
+        or plugin.get("sourceTier") != "application"
+        or plugin.get("enabled") is not True
+        or not isinstance(declaration, dict)
+        or not hmac.compare_digest(str(declaration.get("sha256") or ""), sha256)
+    ):
+        raise HTTPException(404, "Plugin module unavailable")
+
+    relative = declaration.get("path")
+    if (
+        not isinstance(relative, str)
+        or not relative
+        or "\\" in relative
+        or "\x00" in relative
+        or not re.fullmatch(r"[A-Za-z0-9_./-]+\.js", relative)
+    ):
+        raise HTTPException(404, "Plugin module unavailable")
+    relative_path = Path(relative)
+    if relative_path.is_absolute() or any(
+        part in {"", ".", ".."} for part in relative_path.parts
+    ):
+        raise HTTPException(404, "Plugin module unavailable")
+    try:
+        root = Path(str(plugin.get("sourcePath") or "")).resolve(strict=True)
+        shared_plugins = (platform_runtime_root() / "plugins").resolve(strict=True)
+        module_path = root / relative_path
+        current = root
+        for part in relative_path.parts:
+            current = current / part
+            if current.is_symlink():
+                raise HTTPException(404, "Plugin module unavailable")
+        resolved = module_path.resolve(strict=True)
+        if (
+            not root.is_relative_to(shared_plugins)
+            or not resolved.is_relative_to(root)
+            or not resolved.is_file()
+        ):
+            raise HTTPException(404, "Plugin module unavailable")
+        content = resolved.read_bytes()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise HTTPException(404, "Plugin module unavailable") from exc
+
+    actual_digest = hashlib.sha256(content).hexdigest()
+    if not hmac.compare_digest(actual_digest, sha256):
+        raise HTTPException(404, "Plugin module unavailable")
+    return Response(
+        content=content,
+        media_type="text/javascript",
+        headers={
+            "Cache-Control": "no-store",
+            "ETag": f'"{actual_digest}"',
+            "Vary": "Cookie",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get("/system/skills/hub-search")

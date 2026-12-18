@@ -32,7 +32,9 @@ def _ctx(request: Request):
                                        route_hint="contextgraph builder")
 
 
-def _schema_capability(ctx, request=None) -> CorpusGraphSchemaCapabilityService:
+def _schema_capability(
+    ctx, request=None, *, graph_intent_inference_enabled: bool = True
+) -> CorpusGraphSchemaCapabilityService:
     authority = {
         "workspace_id": getattr(ctx, "workspace_id", None),
         "user_id": getattr(ctx, "user_id", None),
@@ -48,6 +50,7 @@ def _schema_capability(ctx, request=None) -> CorpusGraphSchemaCapabilityService:
         user_id=str(authority["user_id"]),
         organization_id=str(authority["organization_id"]),
         request_context=ctx,
+        graph_intent_inference_enabled=graph_intent_inference_enabled,
         **({"request": request} if request is not None else {}),
     )
 
@@ -180,7 +183,7 @@ async def review_graph_intent(
         "operatingMode",
         "selectedQuestionIds",
     }
-    allowed = base | {"relationEdit", "openQuestion"}
+    allowed = base | {"relationEdit", "openQuestion", "reasoningScope"}
     if not base.issubset(body) or set(body) - allowed:
         raise HTTPException(status_code=400, detail="GraphIntent review requires exact refs and typed operation fields")
     state = body.get("state")
@@ -192,6 +195,7 @@ async def review_graph_intent(
             or body["channel"] != "direct"
             or body["selectedQuestionIds"] != []
             or "relationEdit" in body
+            or "reasoningScope" in body
         ):
             raise HTTPException(status_code=400, detail="openQuestion requires a direct assisted edit by itself")
     elif (state == "edited") != isinstance(relation_edit, dict):
@@ -211,6 +215,7 @@ async def review_graph_intent(
             operating_mode=body.get("operatingMode"),
             relation_edit=relation_edit,
             selected_question_ids=body.get("selectedQuestionIds"),
+            reasoning_scope=body.get("reasoningScope"),
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail="GraphIntent Source access denied") from exc
@@ -220,9 +225,157 @@ async def review_graph_intent(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.post("/api/contextgraph/graph-intents/{graph_intent_ref}/relation-proposal")
+async def propose_graph_intent_relation(request: Request, graph_intent_ref: str):
+    from datetime import datetime, timezone
+
+    from agents.hermes_current_agent_llm import HermesCurrentAgentStructuredLlm
+    from contracts.ai_grounding import StructuredGenerationError
+    from contracts.knowledge_relation_taxonomy import KnowledgeRelationType
+    from semantier.knowledge_feature_packs.evidence_selector_builder import evidence_ref_for_block
+    from services.knowledge_relation_taxonomy_service import KnowledgeRelationTaxonomyService
+    from services.graph_schema_llm_evidence_runner import SEMANTICA_COMMIT, SKILL_MAJOR_VERSION
+
+    ctx = _ctx(request)
+    body = await request.json()
+    required = {"graphIntentHash", "profileId"}
+    if not isinstance(body, dict) or not required <= body.keys() or body.keys() - required - {"priorEvidenceId"}:
+        raise HTTPException(400, "Exact GraphIntent hash and profile ID required")
+    evidence_id = None
+    try:
+        discovery = _schema_capability(ctx, request, graph_intent_inference_enabled=False).discovery
+        store = discovery.graph_intent_store
+        intent = store.get(graph_intent_ref, graph_intent_hash=body["graphIntentHash"])
+        store.require_compiler_eligible(graph_intent_ref)
+        if not intent.semantic_scope_complete:
+            raise ValueError("GraphIntent requires a complete reasoning scope")
+        retained = discovery.profile_relation_type_proposal_store.find_for_graph_intent(
+            graph_intent_ref=graph_intent_ref, graph_intent_hash=intent.graph_intent_hash,
+            organization_id=str(ctx.organization_id),
+        )
+        if retained is not None:
+            if retained["predecessor_binding"]["profile_ref"] != body["profileId"]:
+                raise ValueError("GraphIntent has a proposal pinned to another profile")
+            return {"relation_type_proposal": retained}
+        source = intent.source_binding
+        identity, document = store.resolve_evidence_source(
+            source_identity_ref=source.source_identity_ref,
+            canonical_source_ir_ref=source.canonical_source_ir_ref,
+            canonical_source_ir_hash=source.canonical_source_ir_hash,
+        )
+        profile = discovery.profile_registry.resolve(body["profileId"])
+        catalog = discovery.profile_registry.knowledge_relation_catalog(profile.profile_id)
+        taxonomy = KnowledgeRelationTaxonomyService().load_canonical(
+            catalog["taxonomyRef"], expected_taxonomy_hash=catalog["taxonomyHash"]
+        )
+        prior_response = None
+        if "priorEvidenceId" in body:
+            prior = discovery.store.get_llm_proposal_evidence(body["priorEvidenceId"])
+            diagnostics = prior["diagnostics"]
+            if (prior["provider_contract_version"] != "semantier_profile_relation_proposal_v1"
+                    or diagnostics.get("graph_intent_hash") != intent.graph_intent_hash
+                    or diagnostics.get("profile_hash") != profile.content_hash
+                    or diagnostics.get("canonical_source_ir_hash") != source.canonical_source_ir_hash):
+                raise ValueError("Prior relation grounding evidence pins do not match")
+            prior_response = diagnostics["response"]["parsed"]
+        blocks = {block.block_id: block for block in document.blocks}
+        schema = KnowledgeRelationType.model_json_schema()
+        definitions = schema.pop("$defs", {})
+        for field in ("sourceTypeRefs", "targetTypeRefs", "sourceRoleRefs", "targetRoleRefs"):
+            schema["properties"][field]["items"]["pattern"] = r"^[a-z][a-z0-9_.-]*$"
+        for field, refs in (
+            ("sourceRoleRefs", intent.primary_relationship.source_role_refs),
+            ("targetRoleRefs", intent.primary_relationship.target_role_refs),
+        ):
+            schema["properties"][field]["const"] = list(refs)
+
+        def retain_response(provider, model, payload):
+            return discovery.record_llm_proposal_evidence(
+                semantica_commit=SEMANTICA_COMMIT, skill_major_version=SKILL_MAJOR_VERSION,
+                provider_contract_version="semantier_profile_relation_proposal_v1",
+                provider=provider, model=model, status="unavailable",
+                diagnostics={
+                    "stage": "provider_response",
+                    "graph_intent_ref": graph_intent_ref,
+                    "graph_intent_hash": intent.graph_intent_hash,
+                    "profile_hash": profile.content_hash,
+                    "canonical_source_ir_hash": source.canonical_source_ir_hash,
+                    "response": payload,
+                    **({"prior_evidence_id": body["priorEvidenceId"]} if prior_response is not None else {}),
+                },
+            )["evidence_id"]
+
+        result = await HermesCurrentAgentStructuredLlm(
+            hermes_home=Path(ctx.hermes_home), request_context=ctx, web_request=request
+        ).generate_structured(
+            instructions=(Path(__file__).resolve().parents[2] / "prompts/profile_relation_proposal_v1.txt").read_text(encoding="utf-8"),
+            input_text=json.dumps({
+                "intent": intent.as_dict(),
+                "catalog": catalog,
+                "taxonomy": taxonomy.model_dump(mode="json", by_alias=True),
+                "source_blocks": {ref: block.content for ref, block in blocks.items()},
+                **({"prior_proposal_for_reconciliation": prior_response} if prior_response is not None else {}),
+            }, ensure_ascii=False),
+            json_schema={
+                "$defs": definitions,
+                "type": "object", "additionalProperties": False,
+                "required": ["relation", "source_block_ids"],
+                "properties": {
+                    "relation": {"anyOf": [schema, {"type": "null"}]},
+                    "source_block_ids": {"type": "array", "uniqueItems": True, "items": {"type": "string"}},
+                },
+            },
+            schema_name="semantier_profile_relation_proposal_v1",
+        )
+        evidence_id = retain_response(result.provider, result.model, {
+            "text": result.text, "parsed": dict(result.parsed),
+            "usage": dict(result.usage), "audit": dict(result.audit),
+        })
+        relation = result.parsed["relation"]
+        if relation is None:
+            raise ValueError("Grounding abstained from proposing a relation")
+        evidence = []
+        for ref in result.parsed["source_block_ids"]:
+            if ref not in blocks:
+                raise ValueError("Grounding cited an unknown source block")
+            item = evidence_ref_for_block(document, blocks[ref], source_identity=identity)
+            evidence.append(item.model_copy(update={"provenance": {
+                **item.provenance,
+                "canonical_source_ir_ref": source.canonical_source_ir_ref,
+                "canonical_source_ir_hash": source.canonical_source_ir_hash,
+            }}))
+        proposal = discovery.propose_profile_relation_type(
+            graph_intent_ref=graph_intent_ref, graph_intent_hash=intent.graph_intent_hash,
+            profile_id=profile.profile_id, profile_hash=profile.content_hash,
+            profile_relation_catalog_hash=profile.knowledge_relation_catalog_hash,
+            taxonomy_ref=catalog["taxonomyRef"], taxonomy_hash=catalog["taxonomyHash"],
+            relation_type_proposal=relation, evidence_refs=tuple(evidence),
+            proposal_origin="system", actor_ref=str(ctx.user_id),
+            occurred_at=datetime.now(timezone.utc).isoformat(),
+        )
+        return {**proposal, "grounding": {"provider": result.provider, "model": result.model,
+                                          "usage": result.usage, "audit": result.audit,
+                                          "evidence_id": evidence_id}}
+    except PermissionError as exc:
+        raise HTTPException(403, "GraphIntent Source access denied") from exc
+    except KeyError as exc:
+        raise HTTPException(404, "GraphIntent or source pin unavailable") from exc
+    except StructuredGenerationError as exc:
+        raw = exc.raw_response
+        if raw and raw.get("provider") and raw.get("model"):
+            evidence_id = retain_response(raw["provider"], raw["model"], raw)
+        raise HTTPException(502, "Structured relation grounding failed",
+                            headers={"X-Semantier-Proposal-Evidence-Id": evidence_id} if evidence_id else None) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc),
+                            headers={"X-Semantier-Proposal-Evidence-Id": evidence_id} if evidence_id else None) from exc
+
+
 @router.get("/api/contextgraph/schema-profiles")
 async def list_schema_profiles(request: Request):
-    return _schema_capability(_ctx(request)).profiles()
+    return _schema_capability(
+        _ctx(request), graph_intent_inference_enabled=False
+    ).profiles()
 
 
 @router.get("/api/contextgraph/schema-candidates/{decision_id}")

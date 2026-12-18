@@ -154,6 +154,47 @@ class CorpusGraphSchemaProfileRegistry:
         if old != new or self.resolve(profile_id).source_kind != self.resolve(predecessor_id).source_kind:
             raise ValueError('profile successor changes non-catalog semantics')
 
+    def relation_admission_successor(self, *, induction_profile, proposal):
+        """Resolve an explicitly registered admission successor without rebinding induction."""
+        binding = {
+            "induction_profile_ref": induction_profile.profile_id,
+            "induction_profile_hash": induction_profile.content_hash,
+            "proposal_ref": proposal.proposal_ref,
+            "proposal_hash": proposal.proposal_hash,
+        }
+        matches = [
+            profile_id for profile_id, payload in self._payload_json_by_profile.items()
+            if json.loads(payload).get("relation_admission_predecessor") == binding
+        ]
+        if len(matches) > 1:
+            raise ValueError("ambiguous relation admission successor")
+        if not matches:
+            return None
+
+        successor = self.resolve(matches[0])
+        original = self.profile_payload(induction_profile.profile_id)
+        successor_payload = self.profile_payload(successor.profile_id)
+        for payload in (original, successor_payload):
+            for field in ("profile_id", "display_name_en", "display_name_zh",
+                          "knowledge_relation_catalog", "relation_admission_predecessor"):
+                payload.pop(field, None)
+        if original != successor_payload:
+            raise ValueError("relation admission successor changes induction semantics")
+        predecessor = proposal.predecessor_binding
+        prior = self.knowledge_relation_catalog(
+            predecessor["profile_ref"], expected_profile_hash=predecessor["profile_hash"],
+            expected_catalog_hash=predecessor["profile_relation_catalog_hash"],
+        )
+        admitted = proposal.proposed_relation_type.model_dump(mode="json", by_alias=True)
+        admitted["lifecycleState"] = "admitted"
+        prior["relationTypes"].append(admitted)
+        expected = KnowledgeRelationProfileCatalogV1.model_validate(prior).model_dump(
+            mode="json", by_alias=True,
+        )
+        if self.knowledge_relation_catalog(successor.profile_id) != expected:
+            raise ValueError("relation admission successor must add only the exact proposal")
+        return successor
+
     def knowledge_relation_catalog(
         self,
         profile_id: str,

@@ -44,9 +44,9 @@ class OntologyRulePlanCompiler:
         teaching_context=None,
         domain_basis=None,
         source_local_owner=None,
-        semantic_profile="semantier_deterministic_v1",
+        semantic_profile="semantier_deterministic_v2",
     ) -> CompiledRulePlanV1:
-        if semantic_profile not in {"semantier_deterministic_v1", "semantier_deterministic_v2"}:
+        if semantic_profile != "semantier_deterministic_v2":
             raise ValueError("unsupported deterministic semantic profile")
         if candidate.development_eligibility_hash is not None:
             from services.dev_source_local_schema_eligibility import DevSourceLocalSchemaEligibilityService

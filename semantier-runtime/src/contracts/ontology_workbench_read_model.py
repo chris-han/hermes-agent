@@ -20,7 +20,7 @@ from contracts.ontology_building import (
     CompetencyContractV1,
 )
 from contracts.ontology_validation import (
-    RuntimeSemanticEvaluationBundleV1,
+    RuntimeRuleEvaluationSetV1,
 )
 from contracts.ontology_seed_alignment import OntologySeedComparisonV1
 from contracts.validation_contract import ValidationContractV1
@@ -63,7 +63,7 @@ class OntologyWorkbenchReadModelV1(BaseModel):
     semantic_candidate: NormativeSemanticCandidateSetV1 | None = None
     validation_contract: ValidationContractV1 | None = None
     quality_evaluation: QualityEvaluationRunV1 | None
-    runtime_evaluations: tuple[RuntimeSemanticEvaluationBundleV1, ...]
+    runtime_evaluations: tuple[RuntimeRuleEvaluationSetV1, ...]
     learning_evidence: tuple[LearningEvidenceV1, ...]
     failure_attributions: tuple[FailureAttributionV1, ...]
     generated_at: datetime
@@ -113,7 +113,7 @@ class OntologyWorkbenchReadModelV1(BaseModel):
             ("quality_evaluation_run", self.quality_evaluation, "run_ref", "run_hash"),
         )
         repeated = (
-            ("runtime_semantic_evaluation_bundle", self.runtime_evaluations, "bundle_ref", "bundle_hash"),
+            ("runtime_rule_evaluation_set", self.runtime_evaluations, "evaluation_ref", "evaluation_hash"),
             ("learning_evidence", self.learning_evidence, "learning_evidence_ref", "learning_evidence_hash"),
             ("failure_attribution", self.failure_attributions, "attribution_ref", "attribution_hash"),
         )

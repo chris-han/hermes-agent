@@ -68,9 +68,6 @@ def _project_profile(deployment, native):
         sources[key] = ('deployment_unknown' if key in override and override[key] is None else
                         'deployment+verified_native' if _positive(override.get(key)) and any(_positive(info.get(k)) for k in native_keys)
                         else 'deployment' if _positive(override.get(key)) else 'verified_native' if limits[key] else 'unknown')
-    # The protocol's explicit admission output ceiling remains server policy.
-    if limits['max_output_tokens'] is not None:
-        limits['max_output_tokens'] = min(limits['max_output_tokens'],32768)
     input_limit = _positive(info.get('max_input_tokens'))
     sources['max_input_tokens'] = 'verified_native' if input_limit else 'unknown'
     caps = {}
@@ -110,7 +107,7 @@ def validate_profile_request(body, profile, expected_revision=None):
     strict = expected_revision is not None
     cap = body.get('max_completion_tokens', body.get('max_tokens'))
     output = profile['max_output_tokens']
-    if output and cap > output:
+    if cap > (output if output is not None else 32768):
         raise HTTPException(422, 'output exceeds deployment profile')
     if strict and (output is None or profile['context_window'] is None):
         raise HTTPException(422, 'cloud context/output limits unknown; approved profile required')

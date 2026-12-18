@@ -214,6 +214,7 @@ class CoreConversationService:
     def _skill_observations(self, ctx, work_id, run_id, epoch):
         """Read only evidence bound to this reservation; never infer invocation."""
         from agents.task_service import evidence_owner, read_skill
+        from storage.hosted_postgres import HostedStorageUnavailable
         row = self.work._load(ctx, work_id)
         reservation = row.get('execution_reservation') or {}
         if reservation.get('run_id') != run_id or reservation.get('lease_epoch') != epoch:
@@ -223,17 +224,22 @@ class CoreConversationService:
         if bound is not None:
             try:
                 skill_id, body = read_skill(ctx, bound['pin'])
+            except HostedStorageUnavailable:
+                # The result and its reservation remain readable from Core Work.
+                # Report the missing auxiliary store through the existing Skill state.
+                pass
             except KeyError as exc:
                 raise RuntimeError('prepared skill evidence unavailable') from exc
-            digest = hashlib.sha256(body).hexdigest()
-            if skill_id != bound['skill_id'] or digest != bound['sha256']:
-                raise RuntimeError('prepared skill evidence mismatch')
-            import codecs
-            preview = codecs.getincrementaldecoder('utf-8')('strict').decode(body[:65536], final=len(body) <= 65536)
-            skill = {'state': 'AVAILABLE', 'meaning': 'prepared_not_invocation',
-                'skill_id': skill_id, 'sha256': digest, 'size_bytes': len(body),
-                'content': preview, 'truncated': len(body) > 65536, 'run_id': run_id,
-                'pin': bound['pin']}
+            else:
+                digest = hashlib.sha256(body).hexdigest()
+                if skill_id != bound['skill_id'] or digest != bound['sha256']:
+                    raise RuntimeError('prepared skill evidence mismatch')
+                import codecs
+                preview = codecs.getincrementaldecoder('utf-8')('strict').decode(body[:65536], final=len(body) <= 65536)
+                skill = {'state': 'AVAILABLE', 'meaning': 'prepared_not_invocation',
+                    'skill_id': skill_id, 'sha256': digest, 'size_bytes': len(body),
+                    'content': preview, 'truncated': len(body) > 65536, 'run_id': run_id,
+                    'pin': bound['pin']}
         observations = {'state': 'UNAVAILABLE', 'history_coverage': 'not_established', 'items': []}
         monitoring = reservation.get('monitoring') or {}
         if monitoring.get('status') == 'retained':
@@ -260,7 +266,7 @@ class CoreConversationService:
                 if store: store.close()
         return skill, observations
 
-    def inspection(self,ctx,ident,turn_id):
+    def inspection(self,ctx,ident,turn_id,supplier_reader=None):
         """Exact retained evidence only; no native session or path lookup."""
         import base64
         value=self.history(ctx,ident,turn_id)
@@ -297,6 +303,28 @@ class CoreConversationService:
             'run_id':value['execution'].get('run_id')} for a in artifacts]
         run_id=value['execution'].get('run_id')
         skill,observations=self._skill_observations(ctx,value['execution']['work_id'],run_id,value['execution'].get('lease_epoch')) if run_id else ({'state':'UNAVAILABLE','meaning':'prepared_not_invocation'}, {'state':'UNAVAILABLE','history_coverage':'not_established','items':[]})
+        if run_id:
+            work_id = value['execution']['work_id']
+            row = self.work._load(ctx, work_id)
+            reservation = row['execution_reservation']
+            if (reservation.get('run_id'), reservation.get('lease_epoch')) != (run_id, value['execution'].get('lease_epoch')):
+                raise RuntimeError('inspection activity reservation changed')
+            activity = []
+            for event in row.get('progress_events', ()):
+                if event.get('type') == 'tool_result' and isinstance(event.get('timestamp'), str):
+                    duration = event.get('duration_ms')
+                    activity.append({'kind': 'tool_result', 'source': 'native_progress',
+                        'tool_name': event.get('name'), 'captured_at': event['timestamp'],
+                        'status': 'error' if event.get('is_error') else 'recorded',
+                        **({'duration_ms': duration} if type(duration) in (int, float) and 0 <= duration < float('inf') else {})})
+            payer = (reservation.get('model_binding') or {}).get('account_id')
+            if supplier_reader is not None and payer:
+                activity.extend(supplier_reader(work_id, run_id, payer))
+            if activity:
+                items = observations['items'] + [
+                    {**item, 'sequence': i} for i, item in enumerate(activity, 1)
+                ]
+                observations.update(state='AVAILABLE', items=sorted(items, key=lambda item: item.get('captured_at') or ''))
         return {'conversation_id':ident,'turn_id':turn_id,**value,'logs':logs,'artifact':artifact,'artifacts':artifacts,'skill':skill,'observations':observations}
 
     def result_artifact(self,ctx,ident,turn_id):

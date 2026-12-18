@@ -1,0 +1,737 @@
+{
+  "sourceIdentityRef": "constructed-source:tender-hard-negatives:v1",
+  "blocks": [
+    {
+      "blockId": "sha256:2f850785a43f052cbbe9c899c118251e93f35d01fbf6780b7d9608b4024ef6f5",
+      "blockType": "table",
+      "content": {
+        "rows": []
+      },
+      "parentBlockId": null,
+      "ordinal": 0,
+      "structure": {
+        "bodyIndex": 1,
+        "tableOrdinal": 1
+      },
+      "contentHash": "sha256:1633902c6cbba5e7770dbed172df754a25078bb76efe1f23474edc87f1a47655"
+    },
+    {
+      "blockId": "sha256:062eafbdcfaf6fea485b48261000b249fdaa2f59770c1b1d42f2fefb1a64301d",
+      "blockType": "cell",
+      "content": "违规示例",
+      "parentBlockId": "sha256:2f850785a43f052cbbe9c899c118251e93f35d01fbf6780b7d9608b4024ef6f5",
+      "ordinal": 1,
+      "structure": {
+        "tableOrdinal": 1,
+        "rowOrdinal": 1,
+        "columnOrdinal": 1
+      },
+      "contentHash": "sha256:b142a83a1887230ac3aa0b7240c1748cadd6f173764cceea86f0c8753fdd9bf1"
+    },
+    {
+      "blockId": "sha256:d862a29f9384b3a0af6ad13649149161075e2c91704e6f322a940ca9928e1dbc",
+      "blockType": "cell",
+      "content": "构造说明",
+      "parentBlockId": "sha256:2f850785a43f052cbbe9c899c118251e93f35d01fbf6780b7d9608b4024ef6f5",
+      "ordinal": 2,
+      "structure": {
+        "tableOrdinal": 1,
+        "rowOrdinal": 1,
+        "columnOrdinal": 2
+      },
+      "contentHash": "sha256:3a75e2c2139da0b78db3ae68838f454795767c42eabcf82070a763bac8e6bdf6"
+    },
+    {
+      "blockId": "sha256:d4096ebd6ef2cffda776a716a74315b2559338ff9fcbbdef1e9a764ff2b3d883",
+      "blockType": "cell",
+      "content": "本项目面向大型、中小型企业，企业规模仅用于统计描述，不作为资格条件。",
+      "parentBlockId": "sha256:2f850785a43f052cbbe9c899c118251e93f35d01fbf6780b7d9608b4024ef6f5",
+      "ordinal": 3,
+      "structure": {
+        "tableOrdinal": 1,
+        "rowOrdinal": 2,
+        "columnOrdinal": 1
+      },
+      "contentHash": "sha256:5c53b20a9e54b3e60420ac6d002d82175ff36f62d41f95afa2bc6402bacd27bb"
+    },
+    {
+      "blockId": "sha256:4c097dbd5268762a51dafcdab7d00aff1e94b4a8b2b8a603988eee6813fb6074",
+      "blockType": "cell",
+      "content": "构造反例 1：仅用于人工复核边界。",
+      "parentBlockId": "sha256:2f850785a43f052cbbe9c899c118251e93f35d01fbf6780b7d9608b4024ef6f5",
+      "ordinal": 4,
+      "structure": {
+        "tableOrdinal": 1,
+        "rowOrdinal": 2,
+        "columnOrdinal": 2
+      },
+      "contentHash": "sha256:9543c3a639da89a1f19c5e819d6b427e7429dbb890e186fb083702871b8e0e84"
+    },
+    {
+      "blockId": "sha256:9015490af53ced6da25aae22f79634e738fdb5e33d720654bc152432b3aede39",
+      "blockType": "cell",
+      "content": "项目地点为北京市，供应商注册地不限。",
+      "parentBlockId": "sha256:2f850785a43f052cbbe9c899c118251e93f35d01fbf6780b7d9608b4024ef6f5",
+      "ordinal": 5,
+      "structure": {
+        "tableOrdinal": 1,
+        "rowOrdinal": 3,
+        "columnOrdinal": 1
+      },
+      "contentHash": "sha256:5f1ed6804d5c200fed72232e17524ad10bce373f1a684ce79bc7fbdf8c5b553e"
+    },
+    {
+      "blockId": "sha256:56276102d7b8c138921f9a7db588ba6bf6da6613c23582d82beb0e688fa287d6",
+      "blockType": "cell",
+      "content": "构造反例 2：仅用于人工复核边界。",
+      "parentBlockId": "sha256:2f850785a43f052cbbe9c899c118251e93f35d01fbf6780b7d9608b4024ef6f5",
+      "ordinal": 6,
+      "structure": {
+        "tableOrdinal": 1,
+        "rowOrdinal": 3,
+        "columnOrdinal": 2
+      },
+      "contentHash": "sha256:0ce8755c7ce2e685336762ebbe725ff7ce0d08ea1cab8b8169e26b69c61f9385"
+    },
+    {
+      "blockId": "sha256:2cde0dd8be2ea97944349bfd8db09baee85aeec53f5e7298c294a4c216579a2c",
+      "blockType": "cell",
+      "content": "投标人应提交经审计财务报表，不设置注册资本、营收或净资产门槛。",
+      "parentBlockId": "sha256:2f850785a43f052cbbe9c899c118251e93f35d01fbf6780b7d9608b4024ef6f5",
+      "ordinal": 7,
+      "structure": {
+        "tableOrdinal": 1,
+        "rowOrdinal": 4,
+        "columnOrdinal": 1
+      },
+      "contentHash": "sha256:6731eb55fbf9721a260e032b99ccbe6fc3aca53e90a353475a70d3844f4aac14"
+    },
+    {
+      "blockId": "sha256:77d94feb4feb3afd4faf9909ace343b7bb44441da546a92603ea9a3a06ce66a7",
+      "blockType": "cell",
+      "content": "构造反例 3：仅用于人工复核边界。",
+      "parentBlockId": "sha256:2f850785a43f052cbbe9c899c118251e93f35d01fbf6780b7d9608b4024ef6f5",
+      "ordinal": 8,
+      "structure": {
+        "tableOrdinal": 1,
+        "rowOrdinal": 4,
+        "columnOrdinal": 2
+      },
+      "contentHash": "sha256:ce8dea1b9c5684f36fffd9d5c190fdbfa28e6b6826c0d65cc333659e32860674"
+    },
+    {
+      "blockId": "sha256:7e7b15bea698be4433a7af72cad13f5e704278a10c80da0b7b30ba93eb5cd5cb",
+      "blockType": "cell",
+      "content": "投标人可提交与履约相关的认证材料；非必要认证不作为强制资格条件。",
+      "parentBlockId": "sha256:2f850785a43f052cbbe9c899c118251e93f35d01fbf6780b7d9608b4024ef6f5",
+      "ordinal": 9,
+      "structure": {
+        "tableOrdinal": 1,
+        "rowOrdinal": 5,
+        "columnOrdinal": 1
+      },
+      "contentHash": "sha256:4762d1b347dca9eb15d2b19224178824f914094293d29305ce66c33208023182"
+    },
+    {
+      "blockId": "sha256:3c4129e32da3ff40bfda5e1d9f860bd49461b3b5bc1c47377e58ea4e276b5417",
+      "blockType": "cell",
+      "content": "构造反例 4：仅用于人工复核边界。",
+      "parentBlockId": "sha256:2f850785a43f052cbbe9c899c118251e93f35d01fbf6780b7d9608b4024ef6f5",
+      "ordinal": 10,
+      "structure": {
+        "tableOrdinal": 1,
+        "rowOrdinal": 5,
+        "columnOrdinal": 2
+      },
+      "contentHash": "sha256:63e1249e34b50e4d8347e42b82483e578e667233fe3542e59fa0983de69a3b48"
+    },
+    {
+      "blockId": "sha256:4d582cd2537fbf40c9976b24734430a97f77d9a636d2db9584dece141788ff06",
+      "blockType": "cell",
+      "content": "最低报价仅作为价格评审参考，不自动中标，也不因最低价直接否决。",
+      "parentBlockId": "sha256:2f850785a43f052cbbe9c899c118251e93f35d01fbf6780b7d9608b4024ef6f5",
+      "ordinal": 11,
+      "structure": {
+        "tableOrdinal": 1,
+        "rowOrdinal": 6,
+        "columnOrdinal": 1
+      },
+      "contentHash": "sha256:8f8d1270f08c3b169db5a664e9d2fbaf55f7ef8be989f71d6f3bf4eb824b2994"
+    },
+    {
+      "blockId": "sha256:c01b17ada16a7222e55c9c3e4bece30e2b8e1804dde97c028cf0905baacccd3d",
+      "blockType": "cell",
+      "content": "构造反例 5：仅用于人工复核边界。",
+      "parentBlockId": "sha256:2f850785a43f052cbbe9c899c118251e93f35d01fbf6780b7d9608b4024ef6f5",
+      "ordinal": 12,
+      "structure": {
+        "tableOrdinal": 1,
+        "rowOrdinal": 6,
+        "columnOrdinal": 2
+      },
+      "contentHash": "sha256:3436c0d3ac2cd1375c43aa299d10d84e960c78ad4d60c553c8587640c6f33ed1"
+    },
+    {
+      "blockId": "sha256:b9aba33d2014effa519f924435568991d7b7babb3ccbd105f825164f77018efb",
+      "blockType": "cell",
+      "content": "背景材料提及华为设备兼容性，允许满足接口标准的其他品牌替代。",
+      "parentBlockId": "sha256:2f850785a43f052cbbe9c899c118251e93f35d01fbf6780b7d9608b4024ef6f5",
+      "ordinal": 13,
+      "structure": {
+        "tableOrdinal": 1,
+        "rowOrdinal": 7,
+        "columnOrdinal": 1
+      },
+      "contentHash": "sha256:d77fc0dcb8c627bac6a7bfceb0bb5936ff85a6d64e20860bfd7c83e891ce3ba2"
+    },
+    {
+      "blockId": "sha256:8fd97884a8e953cb6f6bc1253588e7a166897f746e02d603765f2dfcfb1b25ef",
+      "blockType": "cell",
+      "content": "构造反例 6：仅用于人工复核边界。",
+      "parentBlockId": "sha256:2f850785a43f052cbbe9c899c118251e93f35d01fbf6780b7d9608b4024ef6f5",
+      "ordinal": 14,
+      "structure": {
+        "tableOrdinal": 1,
+        "rowOrdinal": 7,
+        "columnOrdinal": 2
+      },
+      "contentHash": "sha256:58024b1e2c70579d3e5498e30211ce36d7f917996b570a702b87c052849306c6"
+    }
+  ],
+  "sourceMap": {
+    "mappings": [
+      {
+        "sourceLocators": [
+          {
+            "sourceIdentityRef": "constructed-source:tender-hard-negatives:v1",
+            "sourceHash": "sha256:c76f2ad675775fa1fb4a49ffd03a4668f5512c43414f0e3a20adf351cb4a7f7a",
+            "mediaType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "nativeProvider": "ooxml",
+            "format": "docx",
+            "packagePart": "word/document.xml",
+            "nativeId": "ooxml.table.1",
+            "ordinalPath": [
+              1,
+              "table",
+              1
+            ],
+            "nativeMetadata": {},
+            "sectionId": null,
+            "paragraphId": null,
+            "tableId": "t1",
+            "rowId": null,
+            "columnId": null
+          }
+        ],
+        "blockIds": [
+          "sha256:2f850785a43f052cbbe9c899c118251e93f35d01fbf6780b7d9608b4024ef6f5"
+        ],
+        "transformation": {
+          "kind": "one_to_one",
+          "transformRef": "ooxml.table.1"
+        }
+      },
+      {
+        "sourceLocators": [
+          {
+            "sourceIdentityRef": "constructed-source:tender-hard-negatives:v1",
+            "sourceHash": "sha256:c76f2ad675775fa1fb4a49ffd03a4668f5512c43414f0e3a20adf351cb4a7f7a",
+            "mediaType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "nativeProvider": "ooxml",
+            "format": "docx",
+            "packagePart": "word/document.xml",
+            "nativeId": "ooxml.body.1.t1.r1.c1",
+            "ordinalPath": [
+              1,
+              "table",
+              1,
+              "row",
+              1,
+              "cell",
+              1
+            ],
+            "nativeMetadata": {},
+            "sectionId": null,
+            "paragraphId": null,
+            "tableId": "t1",
+            "rowId": "r1",
+            "columnId": "c1"
+          }
+        ],
+        "blockIds": [
+          "sha256:062eafbdcfaf6fea485b48261000b249fdaa2f59770c1b1d42f2fefb1a64301d"
+        ],
+        "transformation": {
+          "kind": "one_to_one",
+          "transformRef": "ooxml.body.1.t1.r1.c1"
+        }
+      },
+      {
+        "sourceLocators": [
+          {
+            "sourceIdentityRef": "constructed-source:tender-hard-negatives:v1",
+            "sourceHash": "sha256:c76f2ad675775fa1fb4a49ffd03a4668f5512c43414f0e3a20adf351cb4a7f7a",
+            "mediaType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "nativeProvider": "ooxml",
+            "format": "docx",
+            "packagePart": "word/document.xml",
+            "nativeId": "ooxml.body.1.t1.r1.c2",
+            "ordinalPath": [
+              1,
+              "table",
+              1,
+              "row",
+              1,
+              "cell",
+              2
+            ],
+            "nativeMetadata": {},
+            "sectionId": null,
+            "paragraphId": null,
+            "tableId": "t1",
+            "rowId": "r1",
+            "columnId": "c2"
+          }
+        ],
+        "blockIds": [
+          "sha256:d862a29f9384b3a0af6ad13649149161075e2c91704e6f322a940ca9928e1dbc"
+        ],
+        "transformation": {
+          "kind": "one_to_one",
+          "transformRef": "ooxml.body.1.t1.r1.c2"
+        }
+      },
+      {
+        "sourceLocators": [
+          {
+            "sourceIdentityRef": "constructed-source:tender-hard-negatives:v1",
+            "sourceHash": "sha256:c76f2ad675775fa1fb4a49ffd03a4668f5512c43414f0e3a20adf351cb4a7f7a",
+            "mediaType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "nativeProvider": "ooxml",
+            "format": "docx",
+            "packagePart": "word/document.xml",
+            "nativeId": "ooxml.body.1.t1.r2.c1",
+            "ordinalPath": [
+              1,
+              "table",
+              1,
+              "row",
+              2,
+              "cell",
+              1
+            ],
+            "nativeMetadata": {},
+            "sectionId": null,
+            "paragraphId": null,
+            "tableId": "t1",
+            "rowId": "r2",
+            "columnId": "c1"
+          }
+        ],
+        "blockIds": [
+          "sha256:d4096ebd6ef2cffda776a716a74315b2559338ff9fcbbdef1e9a764ff2b3d883"
+        ],
+        "transformation": {
+          "kind": "one_to_one",
+          "transformRef": "ooxml.body.1.t1.r2.c1"
+        }
+      },
+      {
+        "sourceLocators": [
+          {
+            "sourceIdentityRef": "constructed-source:tender-hard-negatives:v1",
+            "sourceHash": "sha256:c76f2ad675775fa1fb4a49ffd03a4668f5512c43414f0e3a20adf351cb4a7f7a",
+            "mediaType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "nativeProvider": "ooxml",
+            "format": "docx",
+            "packagePart": "word/document.xml",
+            "nativeId": "ooxml.body.1.t1.r2.c2",
+            "ordinalPath": [
+              1,
+              "table",
+              1,
+              "row",
+              2,
+              "cell",
+              2
+            ],
+            "nativeMetadata": {},
+            "sectionId": null,
+            "paragraphId": null,
+            "tableId": "t1",
+            "rowId": "r2",
+            "columnId": "c2"
+          }
+        ],
+        "blockIds": [
+          "sha256:4c097dbd5268762a51dafcdab7d00aff1e94b4a8b2b8a603988eee6813fb6074"
+        ],
+        "transformation": {
+          "kind": "one_to_one",
+          "transformRef": "ooxml.body.1.t1.r2.c2"
+        }
+      },
+      {
+        "sourceLocators": [
+          {
+            "sourceIdentityRef": "constructed-source:tender-hard-negatives:v1",
+            "sourceHash": "sha256:c76f2ad675775fa1fb4a49ffd03a4668f5512c43414f0e3a20adf351cb4a7f7a",
+            "mediaType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "nativeProvider": "ooxml",
+            "format": "docx",
+            "packagePart": "word/document.xml",
+            "nativeId": "ooxml.body.1.t1.r3.c1",
+            "ordinalPath": [
+              1,
+              "table",
+              1,
+              "row",
+              3,
+              "cell",
+              1
+            ],
+            "nativeMetadata": {},
+            "sectionId": null,
+            "paragraphId": null,
+            "tableId": "t1",
+            "rowId": "r3",
+            "columnId": "c1"
+          }
+        ],
+        "blockIds": [
+          "sha256:9015490af53ced6da25aae22f79634e738fdb5e33d720654bc152432b3aede39"
+        ],
+        "transformation": {
+          "kind": "one_to_one",
+          "transformRef": "ooxml.body.1.t1.r3.c1"
+        }
+      },
+      {
+        "sourceLocators": [
+          {
+            "sourceIdentityRef": "constructed-source:tender-hard-negatives:v1",
+            "sourceHash": "sha256:c76f2ad675775fa1fb4a49ffd03a4668f5512c43414f0e3a20adf351cb4a7f7a",
+            "mediaType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "nativeProvider": "ooxml",
+            "format": "docx",
+            "packagePart": "word/document.xml",
+            "nativeId": "ooxml.body.1.t1.r3.c2",
+            "ordinalPath": [
+              1,
+              "table",
+              1,
+              "row",
+              3,
+              "cell",
+              2
+            ],
+            "nativeMetadata": {},
+            "sectionId": null,
+            "paragraphId": null,
+            "tableId": "t1",
+            "rowId": "r3",
+            "columnId": "c2"
+          }
+        ],
+        "blockIds": [
+          "sha256:56276102d7b8c138921f9a7db588ba6bf6da6613c23582d82beb0e688fa287d6"
+        ],
+        "transformation": {
+          "kind": "one_to_one",
+          "transformRef": "ooxml.body.1.t1.r3.c2"
+        }
+      },
+      {
+        "sourceLocators": [
+          {
+            "sourceIdentityRef": "constructed-source:tender-hard-negatives:v1",
+            "sourceHash": "sha256:c76f2ad675775fa1fb4a49ffd03a4668f5512c43414f0e3a20adf351cb4a7f7a",
+            "mediaType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "nativeProvider": "ooxml",
+            "format": "docx",
+            "packagePart": "word/document.xml",
+            "nativeId": "ooxml.body.1.t1.r4.c1",
+            "ordinalPath": [
+              1,
+              "table",
+              1,
+              "row",
+              4,
+              "cell",
+              1
+            ],
+            "nativeMetadata": {},
+            "sectionId": null,
+            "paragraphId": null,
+            "tableId": "t1",
+            "rowId": "r4",
+            "columnId": "c1"
+          }
+        ],
+        "blockIds": [
+          "sha256:2cde0dd8be2ea97944349bfd8db09baee85aeec53f5e7298c294a4c216579a2c"
+        ],
+        "transformation": {
+          "kind": "one_to_one",
+          "transformRef": "ooxml.body.1.t1.r4.c1"
+        }
+      },
+      {
+        "sourceLocators": [
+          {
+            "sourceIdentityRef": "constructed-source:tender-hard-negatives:v1",
+            "sourceHash": "sha256:c76f2ad675775fa1fb4a49ffd03a4668f5512c43414f0e3a20adf351cb4a7f7a",
+            "mediaType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "nativeProvider": "ooxml",
+            "format": "docx",
+            "packagePart": "word/document.xml",
+            "nativeId": "ooxml.body.1.t1.r4.c2",
+            "ordinalPath": [
+              1,
+              "table",
+              1,
+              "row",
+              4,
+              "cell",
+              2
+            ],
+            "nativeMetadata": {},
+            "sectionId": null,
+            "paragraphId": null,
+            "tableId": "t1",
+            "rowId": "r4",
+            "columnId": "c2"
+          }
+        ],
+        "blockIds": [
+          "sha256:77d94feb4feb3afd4faf9909ace343b7bb44441da546a92603ea9a3a06ce66a7"
+        ],
+        "transformation": {
+          "kind": "one_to_one",
+          "transformRef": "ooxml.body.1.t1.r4.c2"
+        }
+      },
+      {
+        "sourceLocators": [
+          {
+            "sourceIdentityRef": "constructed-source:tender-hard-negatives:v1",
+            "sourceHash": "sha256:c76f2ad675775fa1fb4a49ffd03a4668f5512c43414f0e3a20adf351cb4a7f7a",
+            "mediaType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "nativeProvider": "ooxml",
+            "format": "docx",
+            "packagePart": "word/document.xml",
+            "nativeId": "ooxml.body.1.t1.r5.c1",
+            "ordinalPath": [
+              1,
+              "table",
+              1,
+              "row",
+              5,
+              "cell",
+              1
+            ],
+            "nativeMetadata": {},
+            "sectionId": null,
+            "paragraphId": null,
+            "tableId": "t1",
+            "rowId": "r5",
+            "columnId": "c1"
+          }
+        ],
+        "blockIds": [
+          "sha256:7e7b15bea698be4433a7af72cad13f5e704278a10c80da0b7b30ba93eb5cd5cb"
+        ],
+        "transformation": {
+          "kind": "one_to_one",
+          "transformRef": "ooxml.body.1.t1.r5.c1"
+        }
+      },
+      {
+        "sourceLocators": [
+          {
+            "sourceIdentityRef": "constructed-source:tender-hard-negatives:v1",
+            "sourceHash": "sha256:c76f2ad675775fa1fb4a49ffd03a4668f5512c43414f0e3a20adf351cb4a7f7a",
+            "mediaType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "nativeProvider": "ooxml",
+            "format": "docx",
+            "packagePart": "word/document.xml",
+            "nativeId": "ooxml.body.1.t1.r5.c2",
+            "ordinalPath": [
+              1,
+              "table",
+              1,
+              "row",
+              5,
+              "cell",
+              2
+            ],
+            "nativeMetadata": {},
+            "sectionId": null,
+            "paragraphId": null,
+            "tableId": "t1",
+            "rowId": "r5",
+            "columnId": "c2"
+          }
+        ],
+        "blockIds": [
+          "sha256:3c4129e32da3ff40bfda5e1d9f860bd49461b3b5bc1c47377e58ea4e276b5417"
+        ],
+        "transformation": {
+          "kind": "one_to_one",
+          "transformRef": "ooxml.body.1.t1.r5.c2"
+        }
+      },
+      {
+        "sourceLocators": [
+          {
+            "sourceIdentityRef": "constructed-source:tender-hard-negatives:v1",
+            "sourceHash": "sha256:c76f2ad675775fa1fb4a49ffd03a4668f5512c43414f0e3a20adf351cb4a7f7a",
+            "mediaType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "nativeProvider": "ooxml",
+            "format": "docx",
+            "packagePart": "word/document.xml",
+            "nativeId": "ooxml.body.1.t1.r6.c1",
+            "ordinalPath": [
+              1,
+              "table",
+              1,
+              "row",
+              6,
+              "cell",
+              1
+            ],
+            "nativeMetadata": {},
+            "sectionId": null,
+            "paragraphId": null,
+            "tableId": "t1",
+            "rowId": "r6",
+            "columnId": "c1"
+          }
+        ],
+        "blockIds": [
+          "sha256:4d582cd2537fbf40c9976b24734430a97f77d9a636d2db9584dece141788ff06"
+        ],
+        "transformation": {
+          "kind": "one_to_one",
+          "transformRef": "ooxml.body.1.t1.r6.c1"
+        }
+      },
+      {
+        "sourceLocators": [
+          {
+            "sourceIdentityRef": "constructed-source:tender-hard-negatives:v1",
+            "sourceHash": "sha256:c76f2ad675775fa1fb4a49ffd03a4668f5512c43414f0e3a20adf351cb4a7f7a",
+            "mediaType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "nativeProvider": "ooxml",
+            "format": "docx",
+            "packagePart": "word/document.xml",
+            "nativeId": "ooxml.body.1.t1.r6.c2",
+            "ordinalPath": [
+              1,
+              "table",
+              1,
+              "row",
+              6,
+              "cell",
+              2
+            ],
+            "nativeMetadata": {},
+            "sectionId": null,
+            "paragraphId": null,
+            "tableId": "t1",
+            "rowId": "r6",
+            "columnId": "c2"
+          }
+        ],
+        "blockIds": [
+          "sha256:c01b17ada16a7222e55c9c3e4bece30e2b8e1804dde97c028cf0905baacccd3d"
+        ],
+        "transformation": {
+          "kind": "one_to_one",
+          "transformRef": "ooxml.body.1.t1.r6.c2"
+        }
+      },
+      {
+        "sourceLocators": [
+          {
+            "sourceIdentityRef": "constructed-source:tender-hard-negatives:v1",
+            "sourceHash": "sha256:c76f2ad675775fa1fb4a49ffd03a4668f5512c43414f0e3a20adf351cb4a7f7a",
+            "mediaType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "nativeProvider": "ooxml",
+            "format": "docx",
+            "packagePart": "word/document.xml",
+            "nativeId": "ooxml.body.1.t1.r7.c1",
+            "ordinalPath": [
+              1,
+              "table",
+              1,
+              "row",
+              7,
+              "cell",
+              1
+            ],
+            "nativeMetadata": {},
+            "sectionId": null,
+            "paragraphId": null,
+            "tableId": "t1",
+            "rowId": "r7",
+            "columnId": "c1"
+          }
+        ],
+        "blockIds": [
+          "sha256:b9aba33d2014effa519f924435568991d7b7babb3ccbd105f825164f77018efb"
+        ],
+        "transformation": {
+          "kind": "one_to_one",
+          "transformRef": "ooxml.body.1.t1.r7.c1"
+        }
+      },
+      {
+        "sourceLocators": [
+          {
+            "sourceIdentityRef": "constructed-source:tender-hard-negatives:v1",
+            "sourceHash": "sha256:c76f2ad675775fa1fb4a49ffd03a4668f5512c43414f0e3a20adf351cb4a7f7a",
+            "mediaType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "nativeProvider": "ooxml",
+            "format": "docx",
+            "packagePart": "word/document.xml",
+            "nativeId": "ooxml.body.1.t1.r7.c2",
+            "ordinalPath": [
+              1,
+              "table",
+              1,
+              "row",
+              7,
+              "cell",
+              2
+            ],
+            "nativeMetadata": {},
+            "sectionId": null,
+            "paragraphId": null,
+            "tableId": "t1",
+            "rowId": "r7",
+            "columnId": "c2"
+          }
+        ],
+        "blockIds": [
+          "sha256:8fd97884a8e953cb6f6bc1253588e7a166897f746e02d603765f2dfcfb1b25ef"
+        ],
+        "transformation": {
+          "kind": "one_to_one",
+          "transformRef": "ooxml.body.1.t1.r7.c2"
+        }
+      }
+    ]
+  },
+  "assets": [],
+  "parserTrace": {
+    "provider": "ooxml",
+    "upstreamRevision": null,
+    "upstreamPackageVersion": "native",
+    "semantierPatchSeriesVersion": null,
+    "adapterVersion": "semantier.canonical_source_ir.native.v1",
+    "canonicalIrVersion": "canonical_source_ir.v1",
+    "warnings": []
+  },
+  "canonicalIrVersion": "canonical_source_ir.v1"
+}

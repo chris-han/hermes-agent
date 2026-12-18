@@ -14,7 +14,7 @@ from contracts.normative_semantics import (NormativeSemanticCandidateSetV1,
 from contracts.ontology_validation import CompiledRulePlanV1
 
 
-_BUNDLE_MANIFEST_SHA256 = "c2479101ed4011f0df41bcfb932e887f4c7ef84890d545dc729b5d9db6732236"
+_BUNDLE_MANIFEST_SHA256 = "a57c3dabcbe639c586e0f928f05a8de4068567b8630011d7a194532cd14d4654"
 
 
 def load_expense_teaching_bundle(ctx):

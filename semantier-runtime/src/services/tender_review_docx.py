@@ -7,7 +7,9 @@ from xml.etree import ElementTree
 from contracts.canonical_source_ir import CanonicalSourceDocument
 from contracts.evidence_location import EvidenceRef
 from contracts.tender_legal_compliance import TenderFrozenComplianceDecisionV1
-from contracts.tender_review import ADMITTED_ADVISORY_DOCX_POLICY, TenderReviewReportV1
+from contracts.tender_review import (
+    ADMITTED_ADVISORY_DOCX_POLICY, TenderReviewReportV1, TenderReviewReportV2, TenderReviewReportV3,
+)
 from eos.artifact_hashing import content_hash
 from plugins.tender_sensitive_term_detection_modeling.docx_output import write_labeled_docx_bytes, _parse_preserving_xml, _isolated_xml_namespaces
 from semantier.knowledge_feature_packs.evidence_resolver import resolve_evidence_ref, lineage_for_evidence_ref
@@ -19,7 +21,15 @@ _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 def render_native_report_docx(*, report, document, source_bytes, incremental=None):
     """Use frozen decisions only, without legacy detection-run membership."""
-    report = TenderReviewReportV1.model_validate(report.model_dump(mode="json"))
+    report_models = {
+        "tender_review_report.v1": TenderReviewReportV1,
+        "tender_review_report.v2": TenderReviewReportV2,
+        "tender_review_report.v3": TenderReviewReportV3,
+    }
+    report_model = report_models.get(getattr(report, "schema_version", None))
+    if report_model is None:
+        raise ValueError("TENDER_REVIEW_REPORT_SCHEMA_UNSUPPORTED")
+    report = report_model.model_validate(report.model_dump(mode="json"))
     document = CanonicalSourceDocument.model_validate(document.model_dump(mode="json", by_alias=True))
     if (document.source_identity_ref != report.source_identity_ref
         or "sha256:" + sha256(source_bytes).hexdigest() != report.source_hash
@@ -28,7 +38,8 @@ def render_native_report_docx(*, report, document, source_bytes, incremental=Non
         raise ValueError("REPORT_SOURCE_PIN_MISMATCH")
     if report.admitted_advisory is not None:
         return _render_admitted_advisory(report=report, document=document, source_bytes=source_bytes)
-    if report.episode_pin is None and report.native_basis_snapshot is None and report.records:
+    if (report.episode_pin is None and report.native_basis_snapshot is None
+            and (report.records or report.schema_version == "tender_review_report.v3")):
         return _render_opinions(report=report, document=document, source_bytes=source_bytes, incremental=bool(incremental))
     if report.episode_pin is None or report.native_basis_snapshot is None:
         raise ValueError("NATIVE_REPORT_REQUIRED")
@@ -233,6 +244,9 @@ def _render_admitted_advisory(*, report, document, source_bytes):
     manifest.update(native_projection_policy=ADMITTED_ADVISORY_DOCX_POLICY,
                     report_pin=report.pin().model_dump(mode='json'), decision_pins=[], review_record_pins=[],
                     admitted_advisory_binding=admitted_advisory_docx_binding(report))
+    if report.schema_version == "tender_review_report.v3":
+        manifest["document_revision"] = report.document_revision.model_dump(mode="json")
+        manifest["legal_verification_status"] = report.legal_verification_status
     return rendered, manifest
 
 
@@ -302,7 +316,7 @@ def _render_opinions(*, report, document, source_bytes, incremental=False):
                 if preview.missing_basis['status'] != 'LINKED':
                     development.append('规则执行依据暂不可关联 / Exact rule proof is unavailable.')
                 if preview.missing_basis['status'] != 'LINKED':
-                    development.extend(f"Recorded rule: {r.rule_id}; outcome: {r.outcome}; rule/source association unavailable." for r in preview.evaluation.candidate_rule_evaluations)
+                    development.extend(f"Recorded rule: {r.rule_id}; outcome: {r.outcome}; rule/source association unavailable." for r in preview.evaluation.rule_evaluations)
                 for rule in preview.missing_basis['rules']:
                     version = rule['source_version'] if 'sha256:' not in rule['source_version'] else 'Frozen source edition (exact version retained in report)'
                     development.append(f"Rule: {rule['rule_id']}; outcome: {rule['outcome']}; reason: {rule['reason_code']}; version: {version}")
@@ -321,14 +335,14 @@ def _render_opinions(*, report, document, source_bytes, incremental=False):
                     "Previous record: " + (record.predecessor_record_pin.model_dump_json() if record.predecessor_record_pin else "none"),
                     'Advisory only; UNKNOWN does not establish unlawful conduct; counterfactuals are not document facts.',
                     f"Preview: {preview.preview_ref} {preview.preview_hash}",
-                    f"Compiled plan: {preview.evaluation.plan_ref} {preview.evaluation.plan_hash}",
+                    f"Compiled plan: {preview.evaluation.plan.artifact_ref} {preview.evaluation.plan.artifact_hash}",
                     f"Binding: {binding['binding_hash']}; source version: {binding['source_version']}; source hash: {binding['source_hash']}",
-                    f"Replay: {preview.evaluation.bundle_ref} {preview.evaluation.bundle_hash}; epoch: {preview.evaluation.execution_epoch_ref}",
+                    f"Replay: {preview.evaluation.evaluation_ref} {preview.evaluation.evaluation_hash}; epoch: {preview.execution_epoch.epoch_ref}",
                     f"Target: {record.source_identity_ref} {record.source_hash}; occurrence: {record.subject.evidence_ref}; selector: {record.subject.selector_hash}",
                     'Observation kind: ' + preview.observation_kind,
-                    'Observed facts: ' + __import__('json').dumps(preview.observations, ensure_ascii=False, sort_keys=True),
+                    'Observed facts: ' + __import__('json').dumps(preview.observed_facts.facts, ensure_ascii=False, sort_keys=True),
                     'Observation basis: ' + preview.observation_note]
-                for outcome in preview.evaluation.candidate_rule_evaluations:
+                for outcome in preview.evaluation.rule_evaluations:
                     rule = next(r for r in binding['rules'] if r['rule_id'] == outcome.rule_id)
                     development.append(f"Rule: {outcome.rule_id}; outcome: {outcome.outcome}; rule hash: {rule['rule_hash']}; frame hash: {rule['frame_hash']}")
                     for source in binding['source_evidence']:
@@ -351,6 +365,9 @@ def _render_opinions(*, report, document, source_bytes, incremental=False):
         manifest["comment_writer_version"] = "native_ooxml_comments.v4"
     manifest.update(native_projection_policy=("tender_documentary_opinion_docx.v3" if any(r.dev_preview_snapshot and r.dev_preview_snapshot.get("missing_basis") is not None for r in report.records) else "tender_documentary_opinion_docx.v2") if incremental else "tender_documentary_opinion_docx.v1",report_pin=report.pin().model_dump(mode="json"),
         decision_pins=[],review_record_pins=[r.pin().model_dump(mode="json") for r in report.records])
+    if report.schema_version == "tender_review_report.v3":
+        manifest["document_revision"] = report.document_revision.model_dump(mode="json")
+        manifest["legal_verification_status"] = report.legal_verification_status
     if manifest['native_projection_policy'] == 'tender_documentary_opinion_docx.v3':
         manifest['missing_basis_projections'] = [dict(record_pin=r.pin().model_dump(mode='json'),
             preview_pin=r.dev_preview_pin.model_dump(mode='json'), projection=r.dev_preview_snapshot['missing_basis'])

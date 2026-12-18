@@ -15,9 +15,11 @@ from contracts.governed_extract import ExtractRequest
 from contracts.canonical_source_ir import CanonicalSourceDocument
 from contracts.canonical_source_ir import content_hash as canonical_ir_content_hash
 from contracts.graph_intent_brief import (
+    GraphIntentReasoningScope,
     AUTHORED_PROPOSAL_SCHEMA,
     GraphIntentBrief,
     GraphIntentReview,
+    IntentTypeDescription,
     PrimaryRelationship,
     PreferredRepresentation,
     MaterialDimension,
@@ -155,6 +157,7 @@ class CorpusGraphSchemaCapabilityService:
         profile_id: str,
         operating_mode: str,
         attempt_ref: str | None = None,
+        recover_retained_output: bool = False,
         predecessor_graph_intent_ref: str | None = None,
         predecessor_graph_intent_hash: str | None = None,
         source_publication_receipt_ref: str | None = None,
@@ -205,6 +208,7 @@ class CorpusGraphSchemaCapabilityService:
             profile_id=profile_id,
             operating_mode=operating_mode,
             attempt_ref=attempt_ref,
+            recover_retained_output=recover_retained_output,
             predecessor_graph_intent_ref=predecessor_graph_intent_ref,
             predecessor_graph_intent_hash=predecessor_graph_intent_hash,
             source_publication_receipt_ref=source_publication_receipt_ref,
@@ -335,6 +339,7 @@ class CorpusGraphSchemaCapabilityService:
             }.issubset(relation_edit) or set(relation_edit) - {
                 "primaryRelationship", "sourceRoleInterpretation",
                 "preferredRepresentation", "materialDimensions", "frameMapping",
+                "documentFunction", "representedOrGovernedSubject",
             }:
                 raise ValueError("edited GraphIntent requires a typed relationEdit")
             changes = {
@@ -345,6 +350,14 @@ class CorpusGraphSchemaCapabilityService:
                     relation_edit["sourceRoleInterpretation"]
                 ).as_dict(),
             }
+            for request_field, intent_field in (
+                ("documentFunction", "document_function"),
+                ("representedOrGovernedSubject", "represented_or_governed_subject"),
+            ):
+                if request_field in relation_edit:
+                    changes[intent_field] = IntentTypeDescription.from_dict(
+                        relation_edit[request_field], intent_field
+                    ).as_dict()
             if "frameMapping" in relation_edit:
                 changes["frame_mapping"] = FrameMapping.from_dict(relation_edit["frameMapping"]).as_dict()
             if "preferredRepresentation" in relation_edit:
@@ -377,6 +390,7 @@ class CorpusGraphSchemaCapabilityService:
         operating_mode: str,
         relation_edit: dict[str, Any] | None,
         selected_question_ids: list[str],
+        reasoning_scope: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         normalized = self.normalize_graph_intent_review(
             channel=channel,
@@ -424,7 +438,8 @@ class CorpusGraphSchemaCapabilityService:
             raise ValueError(
                 "selectedQuestionIds must reference exact unresolved material question ids"
             )
-        if normalized["state"] == "accepted" and material_question_ids:
+        scope = GraphIntentReasoningScope.from_dict(reasoning_scope) if reasoning_scope is not None else None
+        if normalized["state"] == "accepted" and material_question_ids and scope is None:
             raise ValueError("cannot accept unresolved material GraphIntent questions")
         if normalized["state"] != "edited" and selected_question_ids:
             raise ValueError(
@@ -501,6 +516,7 @@ class CorpusGraphSchemaCapabilityService:
             ),
             decision_evidence_refs=predecessor.evidence_refs,
             fallback_reason=None,
+            reasoning_scope=scope,
         )
         successor = store.review(
             graph_intent_ref,
@@ -535,7 +551,11 @@ class CorpusGraphSchemaCapabilityService:
         changes: dict[str, Any],
     ) -> bool:
         return (
-            ("frame_mapping" in changes and changes["frame_mapping"] != (predecessor.frame_mapping.as_dict() if predecessor.frame_mapping else None))
+            any(
+                field in changes and changes[field] != getattr(predecessor, field).as_dict()
+                for field in ("document_function", "represented_or_governed_subject")
+            )
+            or ("frame_mapping" in changes and changes["frame_mapping"] != (predecessor.frame_mapping.as_dict() if predecessor.frame_mapping else None))
             or changes.get("primary_relationship")
             != predecessor.primary_relationship.as_dict()
             or changes.get("source_role_interpretation")
@@ -1049,6 +1069,42 @@ class CorpusGraphSchemaCapabilityService:
             workspace_id=self.workspace_id,
             profile_registry=self.profile_registry,
         ).evaluate_grounding_gate(extract_run_id)
+
+    def register_extract_review(
+        self, extract_run_id: str, expected_hash: str, *, db_path: str | Path,
+    ) -> dict[str, Any]:
+        from knowledge_extraction.service import KnowledgeExtractionService
+
+        extraction = GovernedExtractService(
+            self.workspace_root,
+            organization_id=self.organization_id,
+            workspace_id=self.workspace_id,
+            graph_intent_store=self.discovery.graph_intent_store,
+            profile_registry=self.profile_registry,
+        )
+        result = extraction.read_result(extract_run_id)
+        if result.extract_result_hash != expected_hash:
+            raise ValueError("EXTRACT_RESULT_HASH_MISMATCH")
+        if extraction.evaluate_grounding_gate(extract_run_id)["gate_outcome"] != "accepted":
+            raise ValueError("review registration requires accepted extraction grounding gate")
+        decision = self.discovery.get_schema_decision_contract(result.schema_binding["schema_decision_ref"])
+        canonical_ref = result.source_binding["canonical_source_ir_ref"]
+        if not canonical_ref.startswith(SOURCE_VERSION_IR_PREFIX):
+            store = self.discovery.graph_intent_store
+            binding = decision.graph_intent_binding
+            intent = store.get(binding["graph_intent_ref"], graph_intent_hash=binding["graph_intent_hash"])
+            source_identity, document = store.resolve_evidence_source(
+                source_identity_ref=intent.source_binding.source_identity_ref,
+                canonical_source_ir_ref=canonical_ref,
+                canonical_source_ir_hash=intent.source_binding.canonical_source_ir_hash,
+            )
+            store.verify_source_binding(intent.source_binding, source_identity=source_identity)
+        else:
+            document = extraction._read_schema_source(decision, canonical_ref)
+        return KnowledgeExtractionService(db_path=db_path).register_governed_review(
+            result=result, document=document, decision=decision,
+            organization_id=self.organization_id, workspace_id=self.workspace_id,
+        )
 
     def record_schema_feedback(
         self,

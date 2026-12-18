@@ -56,6 +56,7 @@ _MATERIAL_FIELDS = {
     "authority_boundary",
     "material_dimensions",
     "source_role_interpretation",
+    "competency_questions",
     "unresolved_questions",
 }
 _SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")

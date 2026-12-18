@@ -1,14 +1,13 @@
 """Signed DEVELOPMENT Project continuation through the existing semantic owner."""
 
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 import os
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from agents.model_gateway.auth import csrf
 from agents.route_policy import classify_authorization_class
-from agents.webapi.deps import require_route_authorization
+from agents.webapi.deps import require_hosted_csrf, require_route_authorization
 from contracts.ontology_building import ArtifactPinV1
 from contracts.project_continuity import ProjectSemanticHead
 from services.tutor_teaching_service import TutorTeach
@@ -16,8 +15,7 @@ from services.tutor_practice_service import TutorPractice
 from services.tutor_submission_service import TutorKeyReview, TutorSubmission
 from services.tutor_plan_service import TutorPlanCommand
 from services.project_continuity_service import ProjectContinuityService
-from services.project_graph_admission_service import ProjectGraphAdmissionService
-from storage.hosted_postgres import enabled as hosted_postgres_enabled
+from storage.hosted_postgres import HostedStorageUnavailable, enabled as hosted_postgres_enabled
 from storage.knowledge_builder_store import KnowledgeBuilderStore
 from storage.ontology_build_store import OntologyBuildStore, ontology_build_store_path
 from storage.project_continuity_fence import project_fence_enabled
@@ -64,16 +62,14 @@ def _owner(request: Request, response: Response, *, read_only=False):
     ctx = require_route_authorization(request, authorization_class=authorization, route_hint=path)
     if ctx.membership_status != "active":
         raise HTTPException(404, "PROJECT_UNAVAILABLE")
-    try:
-        ProjectGraphAdmissionService.require_development_scope(ctx)
-    except PermissionError as error:
-        raise HTTPException(404, "PROJECT_UNAVAILABLE") from error
     if request.method == "POST":
-        csrf(request)
-    source = KnowledgeBuilderStore(workspace_root=ctx.workspace_root)
+        require_hosted_csrf(request)
     try:
-        store = OntologyBuildStore(ontology_build_store_path(ctx.workspace_root))
-        try:
+        with ExitStack() as owners:
+            source = KnowledgeBuilderStore(workspace_root=ctx.workspace_root)
+            owners.callback(source.close)
+            store = OntologyBuildStore(ontology_build_store_path(ctx.workspace_root))
+            owners.callback(store.close)
             identity_reads = nullcontext()
             if read_only and hosted_postgres_enabled():
                 from agents.auth_db_postgres import read_scope
@@ -81,9 +77,7 @@ def _owner(request: Request, response: Response, *, read_only=False):
                 identity_reads = read_scope()
             with identity_reads:
                 yield ProjectContinuityService(store=store, source_store=source)
-        finally:
-            store.close()
-    except PermissionError as error:
+    except (PermissionError, HostedStorageUnavailable) as error:
         raise HTTPException(404, "PROJECT_UNAVAILABLE") from error
     except FileNotFoundError as error:
         raise HTTPException(409, "PROJECT_DEPENDENCY_UNAVAILABLE") from error
@@ -95,8 +89,6 @@ def _owner(request: Request, response: Response, *, read_only=False):
         if code == "PROJECT_HEAD_INTEGRITY":
             raise HTTPException(404, "PROJECT_UNAVAILABLE") from error
         raise HTTPException(409, "PROJECT_DEPENDENCY_UNAVAILABLE") from error
-    finally:
-        source.close()
 
 
 @router.post("")

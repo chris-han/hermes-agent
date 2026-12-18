@@ -97,8 +97,14 @@ class TutorPlanStore:
             return True
 
         def update(conn):
-            insert = sql_query("INSERT INTO workspace_operation_request_index VALUES (?,?,?,?,?,?,?,?)",
-                               "INSERT INTO workspace_operation_request_index VALUES (%s,%s,%s,%s,%s,%s,%s,%s)")
+            insert = sql_query(
+                "INSERT INTO workspace_operation_request_index "
+                "(organization_id,workspace_id,actor_ref,operation,request_id,request_hash,receipt_ref,receipt_hash) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                "INSERT INTO workspace_operation_request_index "
+                "(organization_id,workspace_id,actor_ref,operation,request_id,request_hash,receipt_ref,receipt_hash) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+            )
             receipt = (request_hash, revision.artifact_ref, revision.artifact_hash)
             conn.execute(insert, (*scope, operation, request_id, *receipt))
             if revision.predecessor is None:

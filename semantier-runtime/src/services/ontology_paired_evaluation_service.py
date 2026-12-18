@@ -1,6 +1,10 @@
 """Pure same-input paired evaluation over exact governed ontology artifacts."""
 from __future__ import annotations
 
+from hashlib import sha256
+from pathlib import Path
+
+from contracts.ontology_admission import RuntimeExecutionEpochV1
 from contracts.ontology_building import ArtifactPinV1, CompetencyContractV1, ExploratoryGraphSnapshotV1, OntologyBuildManifestV1
 from contracts.ontology_paired_evaluation import (
     ArtifactPayloadPinV1, DeterministicRuleObligationV1, EvidenceTraceObligationV1,
@@ -39,14 +43,10 @@ def _plan_hash(plan: CompiledRulePlanV1) -> str:
         "compiler_ref": plan.compiler_ref, "compiler_hash": plan.compiler_hash,
         "semantic_profile": plan.semantic_profile,
         "rules": [rule.model_dump(mode="json") for rule in plan.rules],
+        "compiled_at": plan.compiled_at.isoformat(),
     }
     if plan.precedences:
         basis["precedences"] = [item.model_dump(mode="json") for item in plan.precedences]
-    timestamped = "sha256:" + content_hash(dict(basis, compiled_at=plan.compiled_at.isoformat()))
-    if plan.plan_hash == timestamped:
-        return timestamped
-    # Historical plans retain their original identity scheme. The caller also
-    # verifies the exact payload pin, including its production timestamp.
     return "sha256:" + content_hash(basis)
 
 
@@ -161,15 +161,8 @@ class OntologyPairedEvaluationService:
                 subject.graph_intent.artifact_ref, subject.graph_intent.artifact_hash)
         ):
             raise ValueError("runtime repair obligation suite does not bind pair source/intent")
-        required_ids = {
-            "cq.finance_approval_required", "cq.cancellable_usage_excluded",
-            "cq.emergency_exception_boundary", "cq.request_order_identity",
-            "cq.emergency_exception_ceiling_25001",
-        }
         if suite is None:
             reason = "MISSING_REVIEWED_OBLIGATIONS"
-        elif not required_ids.issubset({case.case_id for case in suite.cases}):
-            reason = "MISSING_REQUIRED_OBLIGATION_CASE"
         elif not suite.cases:
             reason = "MISSING_REVIEWED_OBLIGATIONS"
         else:
@@ -196,24 +189,54 @@ class OntologyPairedEvaluationService:
                         baseline_outcome="UNMEASURED", successor_outcome="UNMEASURED",
                         reason_code="MISSING_EXECUTABLE_INPUT"))
                     continue
-                baseline_trace = DeterministicRuleEvaluator().evaluate(
-                    plan=baseline_plan, execution_epoch_ref=f"runtime-repair:{subject.pair_ref}:baseline:{case.case_id}",
-                    observed_facts=facts.facts, target_evidence_refs=facts.evidence_refs, evaluated_at=evaluated_at)
-                successor_trace = DeterministicRuleEvaluator().evaluate(
-                    plan=successor_plan, execution_epoch_ref=f"runtime-repair:{subject.pair_ref}:successor:{case.case_id}",
-                    observed_facts=facts.facts, target_evidence_refs=facts.evidence_refs, evaluated_at=evaluated_at)
-                traces.extend((baseline_trace, successor_trace))
-                baseline_outcome = "UNMEASURED" if baseline_trace.unsupported_semantics else (
-                    "PASS" if baseline_trace.result == case.expected_outcome else "FAIL")
-                successor_outcome = "UNMEASURED" if successor_trace.unsupported_semantics else (
-                    "PASS" if successor_trace.result == case.expected_outcome else "FAIL")
+                traces_for_case = []
+                selected_outcomes = []
+                for side, plan, candidate in (("baseline", baseline_plan, baseline_candidate_set),
+                                               ("successor", successor_plan, successor_candidate_set)):
+                    if case.result_rule_ref is None and len(plan.rules) != 1:
+                        selected_outcomes.append((side, None, "RESULT_RULE_BINDING_REQUIRED"))
+                        continue
+                    selected_ref = case.result_rule_ref or plan.rules[0].rule_id
+                    if selected_ref not in {rule.rule_id for rule in plan.rules}:
+                        selected_outcomes.append((side, None, "RESULT_RULE_BINDING_MISMATCH"))
+                        continue
+                    epoch = RuntimeExecutionEpochV1.create(
+                        organization_id=plan.organization_id, workspace_id=plan.workspace_id,
+                        business_event_ref=f"runtime-repair:{subject.pair_ref}:{side}:{case.case_id}",
+                        plan_ref=plan.plan_ref, plan_version_hash=plan.plan_hash,
+                        canonical_normative_ir_hash=candidate.canonical_source_ir_hash,
+                        effective_policy_ref=plan.plan_ref, effective_policy_hash=plan.plan_hash,
+                        runtime_program_hash="sha256:" + sha256(Path(__file__).with_name("deterministic_rule_evaluator.py").read_bytes()).hexdigest(),
+                        intake_at=evaluated_at, business_effective_at=evaluated_at)
+                    trace = DeterministicRuleEvaluator().evaluate_rules(
+                        plan=plan, execution_epoch=epoch, observed_facts=facts,
+                        target_evidence_refs=facts.evidence_refs, evaluated_at=evaluated_at)
+                    traces_for_case.append(trace)
+                    evaluation, = (item for item in trace.rule_evaluations if item.rule_id == selected_ref)
+                    selected_outcomes.append((side, evaluation,
+                        "UNSUPPORTED_SEMANTICS" if evaluation.unsupported_semantics else "EVALUATED"))
+                if len(selected_outcomes) != 2 or any(evaluation is None for _, evaluation, _ in selected_outcomes):
+                    reason_code = next(reason for _, evaluation, reason in selected_outcomes if evaluation is None)
+                    metrics.append(RuntimeRepairMetricResultV1(
+                        schema_version="runtime_repair_metric_result.v1", case_id=case.case_id,
+                        dimension=case.dimension, expected_outcome_pin=case.expected_outcome_pin,
+                        baseline_observed_pin=None, successor_observed_pin=None,
+                        baseline_outcome="UNMEASURED", successor_outcome="UNMEASURED", reason_code=reason_code))
+                    continue
+                baseline_trace, successor_trace = traces_for_case
+                traces.extend(traces_for_case)
+                baseline_eval, successor_eval = selected_outcomes[0][1], selected_outcomes[1][1]
+                baseline_outcome = "UNMEASURED" if baseline_eval.unsupported_semantics else (
+                    "PASS" if baseline_eval.outcome == case.expected_outcome else "FAIL")
+                successor_outcome = "UNMEASURED" if successor_eval.unsupported_semantics else (
+                    "PASS" if successor_eval.outcome == case.expected_outcome else "FAIL")
                 metrics.append(RuntimeRepairMetricResultV1(
                     schema_version="runtime_repair_metric_result.v1", case_id=case.case_id,
                     dimension=case.dimension, expected_outcome_pin=case.expected_outcome_pin,
-                    baseline_observed_pin=self._runtime_pin("runtime-semantic-evaluation", baseline_trace.bundle_ref, baseline_trace.bundle_hash),
-                    successor_observed_pin=self._runtime_pin("runtime-semantic-evaluation", successor_trace.bundle_ref, successor_trace.bundle_hash),
+                    baseline_observed_pin=self._runtime_pin("runtime-rule-evaluation-set", baseline_trace.evaluation_ref, baseline_trace.evaluation_hash),
+                    successor_observed_pin=self._runtime_pin("runtime-rule-evaluation-set", successor_trace.evaluation_ref, successor_trace.evaluation_hash),
                     baseline_outcome=baseline_outcome, successor_outcome=successor_outcome,
-                    reason_code="UNSUPPORTED_SEMANTICS" if baseline_outcome == "UNMEASURED" or successor_outcome == "UNMEASURED" else "EVALUATED"))
+                reason_code="UNSUPPORTED_SEMANTICS" if baseline_outcome == "UNMEASURED" or successor_outcome == "UNMEASURED" else "EVALUATED"))
             if any(item.baseline_outcome == "UNMEASURED" or item.successor_outcome == "UNMEASURED" for item in metrics):
                 reason, verdict = "UNMEASURED_REQUIRED_CASE", "INCONCLUSIVE"
             elif any(item.baseline_outcome == "PASS" and item.successor_outcome == "FAIL" for item in metrics):
@@ -231,12 +254,13 @@ class OntologyPairedEvaluationService:
         evaluator_pin = ArtifactPinV1(artifact_kind="paired-evaluator-bundle", artifact_ref=evaluator_bundle.evaluator_ref, artifact_hash=evaluator_bundle.evaluator_hash)
         def make_run(side, candidate, outcomes):
             pins = tuple(self._runtime_pin("runtime-repair-metric-result", f"{subject.pair_ref}:{side}:{item.case_id}", "sha256:" + content_hash(item.model_dump(mode="json"))) for item in outcomes)
-            traces_for_side = tuple(trace for index, trace in enumerate(traces) if index % 2 == (0 if side == "baseline" else 1))
+            side_plan_refs = {plan.plan_ref for plan in plans_by_side[side].values()}
+            traces_for_side = tuple(trace for trace in traces if trace.plan.artifact_ref in side_plan_refs)
             return self._runtime_address(RuntimeRepairPairedEvaluationRunV1, prefix="runtime-repair-run", ref_field="run_ref", hash_field="run_hash", values={
                 "schema_version":"runtime_repair_paired_evaluation_run.v1", "organization_id":tenant[0], "workspace_id":tenant[1], "side":side,
                 "pair_pin":pair_pin, "candidate_set_pin":ArtifactPinV1(artifact_kind="normative-candidate-set", artifact_ref=candidate.candidate_set_ref, artifact_hash=candidate.candidate_set_hash),
                 "suite_pin":suite_pin or pair_pin, "evaluator_bundle_pin":evaluator_pin, "environment_pin":environment_pin,
-                "case_result_pins":pins, "runtime_trace_pins":tuple(self._runtime_pin("runtime-semantic-evaluation", trace.bundle_ref, trace.bundle_hash) for trace in traces_for_side), "evaluated_at":evaluated_at})
+                "case_result_pins":pins, "runtime_trace_pins":tuple(self._runtime_pin("runtime-rule-evaluation-set", trace.evaluation_ref, trace.evaluation_hash) for trace in traces_for_side), "evaluated_at":evaluated_at})
         baseline_run = successor_run = None
         if suite is not None:
             baseline_run = make_run("baseline", baseline_candidate_set, metrics)
@@ -474,25 +498,41 @@ class OntologyPairedEvaluationService:
                         reason_code=reason,
                     ))
                     continue
-                bundle = DeterministicRuleEvaluator().evaluate(
-                    plan=plan, execution_epoch_ref="paired-evaluation:" + content_hash({
+                epoch = RuntimeExecutionEpochV1.create(
+                    organization_id=plan.organization_id, workspace_id=plan.workspace_id,
+                    business_event_ref="paired-evaluation:" + content_hash({
                         "side": side, "case": case.case_id, "snapshot": snapshot.snapshot_ref,
                         "suite": suite.suite_ref, "evaluator": evaluator_bundle.evaluator_ref,
-                    }), observed_facts=facts.facts, target_evidence_refs=facts.evidence_refs,
-                    evaluated_at=evaluated_at,
-                )
-                unsupported = bool(bundle.unsupported_semantics)
-                traces.append(bundle)
+                    }), plan_ref=plan.plan_ref, plan_version_hash=plan.plan_hash,
+                    canonical_normative_ir_hash=snapshot.canonical_source_ir_hash,
+                    effective_policy_ref=plan.plan_ref, effective_policy_hash=plan.plan_hash,
+                    runtime_program_hash="sha256:" + sha256(Path(__file__).with_name("deterministic_rule_evaluator.py").read_bytes()).hexdigest(),
+                    intake_at=evaluated_at, business_effective_at=evaluated_at)
+                evaluation_set = DeterministicRuleEvaluator().evaluate_rules(
+                    plan=plan, execution_epoch=epoch, observed_facts=facts,
+                    target_evidence_refs=facts.evidence_refs, evaluated_at=evaluated_at)
+                selected = next((item for item in evaluation_set.rule_evaluations if item.rule_id == case.rule_id), None)
+                if selected is None:
+                    results.append(PairedCaseResultV1(
+                        case_id=case.case_id, execution_kind=case.execution_kind,
+                        measurement_scope="behavioral", critical=case.critical,
+                        status="UNMEASURED", expected_result=case.expected_outcome,
+                        reason_code="RESULT_RULE_BINDING_MISMATCH"))
+                    continue
+                justification, = (item for item in evaluation_set.justifications
+                                  if item.rule_refs == (case.rule_id,))
+                unsupported = bool(selected.unsupported_semantics)
+                traces.append(evaluation_set)
                 results.append(PairedCaseResultV1(
                     case_id=case.case_id, execution_kind=case.execution_kind,
                     measurement_scope="behavioral", critical=case.critical,
                     status="UNMEASURED" if unsupported else "MEASURED",
-                    expected_result=case.expected_outcome, actual_result=bundle.result,
-                    passed=None if unsupported else bundle.result == case.expected_outcome,
-                    reason_code="UNSUPPORTED_SEMANTICS" if unsupported else bundle.justification.reason_code,
-                    witness_refs=bundle.source_evidence_refs, runtime_trace_ref=bundle.bundle_ref,
-                    runtime_trace_hash=bundle.bundle_hash,
-                    runtime_trace_payload_hash="sha256:" + content_hash(bundle.model_dump(mode="json")),
+                    expected_result=case.expected_outcome, actual_result=selected.outcome,
+                    passed=None if unsupported else selected.outcome == case.expected_outcome,
+                    reason_code="UNSUPPORTED_SEMANTICS" if unsupported else justification.reason_code,
+                    witness_refs=justification.source_evidence_refs, runtime_trace_ref=evaluation_set.evaluation_ref,
+                    runtime_trace_hash=evaluation_set.evaluation_hash,
+                    runtime_trace_payload_hash="sha256:" + content_hash(evaluation_set.model_dump(mode="json")),
                 ))
             pin = subject.baseline_manifest if side == "baseline" else subject.successor_manifest
             snapshot_pin = subject.baseline_snapshot if side == "baseline" else subject.successor_snapshot

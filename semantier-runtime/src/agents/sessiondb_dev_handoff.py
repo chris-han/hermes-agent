@@ -40,7 +40,7 @@ def receive_local_credentials():
         _SOCKET.parent.rmdir()
 
 
-def send_local_credentials(*, runtime_pid=1):
+def send_local_credentials(*, runtime_pid=1, packet=None):
     """Forward the operator's bounded stdin packet without logging its contents."""
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
         peer.settimeout(15)
@@ -54,10 +54,10 @@ def send_local_credentials(*, runtime_pid=1):
             if channel.readline(7) != b"READY\n":
                 raise RuntimeError("protected Runtime credential receiver unavailable")
         limit = 256 * 1024
-        packet = sys.stdin.buffer.read(limit + 1)
-        if not packet or len(packet) > limit:
+        payload = sys.stdin.buffer.read(limit + 1) if packet is None else packet
+        if not isinstance(payload, bytes) or not payload or len(payload) > limit:
             raise ValueError("invalid scoped Runtime credential packet size")
-        peer.sendall(packet)
+        peer.sendall(payload)
         peer.shutdown(socket.SHUT_WR)
 
 

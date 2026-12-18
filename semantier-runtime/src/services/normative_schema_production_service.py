@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict
 from contracts.normative_schema import (
     NormativeSchemaContractV1, NormativeSchemaProposalEvidenceV1,
     NormativeSchemaSlotV1, SchemaAdequacyReportV1,
-    NormativeFactDefinitionV1, SourceSearchCoverageManifestV1,
+    NormativeFactDefinitionV1, NormativeVocabularyReviewV1, SourceSearchCoverageManifestV1,
 )
 from contracts.ontology_building import (
     ArtifactPinV1, CanonicalEvidenceBoundaryV1, CompetencyContractV1, ConversationDecisionV1,
@@ -339,7 +339,8 @@ class NormativeSchemaProductionService:
             if profile.content_hash != pins["profile"]["profile_hash"]:
                 raise ValueError("NORMATIVE_SCHEMA_PROFILE_PIN_MISMATCH")
             schema_view = self._scoped_schema_view(eligibility)
-            decision_fields = dict(scoped_provider_view_version=2, source_scoped_eligibility_hash=eligibility.content_hash,
+            version = 3 if pins.get("occurrence_assessments") else 2
+            decision_fields = dict(scoped_provider_view_version=version, source_scoped_eligibility_hash=eligibility.content_hash,
                                    source_scoped_eligibility=eligibility.model_dump(mode="json"))
         elif teaching:
             candidate = capability.discovery.candidate_store.get_by_hash(input_pin.artifact_hash)
@@ -546,8 +547,13 @@ class NormativeSchemaProductionService:
         relation = eligibility.pins["relation"]
         primary = eligibility.identity_bridge["primary_relationship"]
         representation = eligibility.identity_bridge["representation"]
+        source_types, target_types = primary["source_types"], primary["target_types"]
+        if eligibility.pins.get("occurrence_assessments"):
+            source_types, target_types = relation["sourceTypeRefs"], relation["targetTypeRefs"]
+            if representation["kind"] == "frame":
+                representation = {**representation, "type_id": representation["type_id"].lower()}
         return dict(node_types=[{"type_id": ref} for ref in sorted(
-                        set(primary["source_types"]) | set(primary["target_types"]))],
+                        set(source_types) | set(target_types))],
                     relation_types=[{"relation_type_id": relation["relationTypeId"], "definition": relation}],
                     frame_types=[{"type_id": representation["type_id"], "definition": representation}]
                         if representation["kind"] == "frame" else [],
@@ -559,8 +565,12 @@ class NormativeSchemaProductionService:
         competency = CompetencyContractV1.model_validate(request["competency"])
         binding = pins["proposal_source_binding"]
         registration = pins["registration"]
-        section, = pins["registration_snapshot"]["sections"]
+        registered = pins["registration_snapshot"]["sections"]
         context = request["legal_source_context"]
+        registered_by_id = {section["section_id"]: section for section in registered}
+        authority_sections = [row for row in context["sections"]
+            if all(row[key] == registration[key] for key in ("source_id", "version_id", "artifact_id", "artifact_hash"))
+            and row["section_id"] in registered_by_id]
         if (eligibility.state != "ELIGIBLE"
                 or request["source_scoped_eligibility_hash"] != eligibility.content_hash
                 or (request["organization_id"], request["workspace_id"]) !=
@@ -570,12 +580,9 @@ class NormativeSchemaProductionService:
                 or request["graph_intent"]["source_binding"] != binding
                 or (request["profile_ref"], request["profile_hash"]) !=
                    (pins["profile"]["profile_ref"], pins["profile"]["profile_hash"])
-                or not any(all(row[key] == registration[key] for key in
-                               ("source_id", "version_id", "artifact_id", "artifact_hash"))
-                           and all(row[key] == section[key] for key in
-                                   ("section_id", "text_hash", "local_hash"))
-                           and "rule_authority" in row["dependency_roles"]
-                           for row in context["sections"])):
+                or not any("rule_authority" in row["dependency_roles"] for row in authority_sections)
+                or any(any(row[key] != registered_by_id[row["section_id"]][key] for key in ("text_hash", "local_hash"))
+                       for row in authority_sections)):
             raise ValueError("NORMATIVE_SCHEMA_SCOPED_BINDING_MISMATCH")
         view = cls._scoped_schema_view(eligibility)
         objects = sorted({item.get("type_id", item.get("relation_type_id"))
@@ -655,6 +662,12 @@ class NormativeSchemaProductionService:
                 raise ValueError("normative schema object is outside the approved schema")
             if not set(slot.evidence_refs).issubset(evidence_refs):
                 raise ValueError("normative schema evidence is outside the source")
+            if (request.get("scoped_provider_view_version") == 3 and slot.dimension == "rule"
+                    and slot.epistemic_status == "FOUND"
+                    and not set(slot.evidence_refs).intersection(
+                        "legal-section:" + row["section_id"] for row in request["legal_source_context"]["sections"]
+                        if "rule_authority" in row["dependency_roles"])):
+                raise ValueError("normative rule requires an exact registered rule authority citation")
         for fact in parsed.fact_definitions or ():
             if not set(fact.schema_object_refs).issubset(objects) or not set(fact.evidence_refs).issubset(evidence_refs):
                 raise ValueError("normative fact definition is outside the approved schema/source")
@@ -883,6 +896,93 @@ class NormativeSchemaProductionService:
         return successor, report
 
     @classmethod
+    def review_vocabulary_persisted(cls, *, store, authority_resolver, ctx, schema_pin,
+                                    additions, rationale, request_id, reviewed_at):
+        from contracts.knowledge_classification import RuntimeContextDTO
+        from services.runtime_context_transition_service import RuntimeAuthorityResolver
+        from services.runtime_errors import RuntimeContextError
+
+        if not isinstance(store, OntologyBuildStore) or not isinstance(authority_resolver, RuntimeAuthorityResolver):
+            raise TypeError("vocabulary review requires production owners")
+        if not ctx.authenticated or store._path.resolve() != ontology_build_store_path(ctx.workspace_root).resolve():
+            raise ValueError("NORMATIVE_VOCABULARY_WORKSPACE_MISMATCH")
+        actor = RuntimeContextDTO(organization_id=ctx.organization_id,
+            workspace_id=ctx.workspace_id, actor_id=ctx.user_id)
+
+        def authorize():
+            authority_resolver.require_current_actor(actor_context=actor, authorization_class="TENANT_ADMIN")
+            _, membership = authority_resolver._current_identity_context(actor)
+            if not membership["can_change_settings"]:
+                raise RuntimeContextError("FORBIDDEN_ACTOR")
+
+        authorize()
+        if reviewed_at.utcoffset() != timedelta(0) or not rationale.strip():
+            raise ValueError("vocabulary review requires UTC time and a rationale")
+        scope = dict(organization_id=ctx.organization_id, workspace_id=ctx.workspace_id)
+        schema, _ = cls.read_persisted(store=store, **scope, schema_pin=schema_pin)
+        additions = tuple(sorted((NormativeFactDefinitionV1.model_validate(fact) for fact in additions),
+                                 key=lambda fact: fact.fact_ref))
+        basis = dict(schema_version="normative_vocabulary_review.v1", **scope,
+            actor_ref="user:" + ctx.user_id, reviewer_kind="delegated_ai",
+            predecessor_pin=schema_pin.model_dump(mode="json"),
+            additions=[fact.model_dump(mode="json") for fact in additions], rationale=rationale)
+        operation = dict(**scope, actor_ref=basis["actor_ref"], operation="REVIEW_NORMATIVE_VOCABULARY",
+            request_id=request_id, request_hash="sha256:" + content_hash(basis))
+        winner = store.get_operation_result(**operation, artifact_kind="normative_schema_contract")
+        if winner is None:
+            basis["reviewed_at"] = reviewed_at.isoformat().replace("+00:00", "Z")
+            digest = content_hash(basis)
+            review = NormativeVocabularyReviewV1(review_ref="normative-vocabulary-review:" + digest,
+                review_hash="sha256:" + digest, **basis)
+            proposal = store.get(**scope, artifact_ref=schema.proposal_evidence_ref,
+                contract_type=NormativeSchemaProposalEvidenceV1)
+            successor, report = cls._vocabulary_successor(schema, proposal, review)
+            winner = store.put_many_with_operation_result(**operation, artifacts=(review, successor, report),
+                result_pin=cls._pin("normative_schema_contract", successor, "schema_ref", "schema_hash"),
+                verify_before_commit=authorize)
+        return cls.read_persisted(store=store, **scope, schema_pin=winner)
+
+    @classmethod
+    def _vocabulary_successor(cls, schema, proposal, review):
+        if (schema.source_scoped_eligibility_hash is None
+                or schema.vocabulary_review_pin is not None or schema.fact_definitions is None
+                or review.predecessor_pin != cls._pin("normative_schema_contract", schema, "schema_ref", "schema_hash")
+                or (review.organization_id, review.workspace_id) != (schema.organization_id, schema.workspace_id)
+                or review.reviewed_at < schema.created_at):
+            raise ValueError("NORMATIVE_VOCABULARY_PREDECESSOR_MISMATCH")
+        source = json.loads(proposal.input_text)
+        legal_regions = {"legal-section:" + row["section_id"] for row in source["legal_source_context"]["sections"]}
+        evidence = {row["evidenceRef"] for row in cls.source_evidence(source)
+                    if row["provenance"]["source_block_id"] in legal_regions}
+        objects = set(source["schema_object_refs"])
+        fact_refs = {fact.fact_ref for fact in schema.fact_definitions}
+        for fact in review.additions:
+            if fact.fact_ref in fact_refs:
+                raise ValueError("NORMATIVE_VOCABULARY_FACT_ALREADY_DECLARED")
+            if not set(fact.evidence_refs) <= evidence or not set(fact.schema_object_refs) <= objects:
+                raise ValueError("NORMATIVE_VOCABULARY_SOURCE_MISMATCH")
+            fact_refs.add(fact.fact_ref)
+        vocabulary = sorted((*schema.fact_definitions, *review.additions), key=lambda fact: fact.fact_ref)
+        basis = schema.model_dump(mode="json", exclude={"schema_ref", "schema_hash", "created_at"})
+        basis.update(fact_definitions=[fact.model_dump(mode="json") for fact in vocabulary],
+            vocabulary_review_pin=cls._pin("normative_vocabulary_review", review, "review_ref", "review_hash").model_dump(mode="json"))
+        digest = content_hash(basis)
+        successor = NormativeSchemaContractV1(schema_ref="normative-schema:" + digest,
+            schema_hash="sha256:" + digest, created_at=review.reviewed_at, **basis)
+        competency = CompetencyContractV1.model_validate(source["competency"])
+        report = OntologySchemaAdequacyService().evaluate(schema=successor, questions=competency.questions,
+            report_ref="schema-adequacy:" + digest, created_at=review.reviewed_at)
+        return successor, report
+
+    @classmethod
+    def verify_vocabulary_predecessor(cls, *, store, scope, schema, predecessor_pin):
+        pin = schema.vocabulary_review_pin
+        review = store.get(**scope, artifact_ref=pin.artifact_ref, contract_type=NormativeVocabularyReviewV1) if pin else None
+        if (review is None or pin.artifact_kind != "normative_vocabulary_review"
+                or review.review_hash != pin.artifact_hash or review.predecessor_pin != predecessor_pin):
+            raise ValueError("NORMATIVE_VOCABULARY_PREDECESSOR_MISMATCH")
+
+    @classmethod
     def read_persisted(cls, *, store, organization_id, workspace_id, schema_pin):
         if schema_pin.artifact_kind != "normative_schema_contract":
             raise ValueError("NORMATIVE_SCHEMA_INPUT_KIND_MISMATCH")
@@ -923,6 +1023,12 @@ class NormativeSchemaProductionService:
             if predecessor != expected:
                 raise ValueError("NORMATIVE_SCHEMA_MAPPING_REVIEW_PREDECESSOR_MISMATCH")
             expected, report = cls._mapping_successor(expected, proposal, review)
+        if schema.vocabulary_review_pin is not None:
+            cls.verify_vocabulary_predecessor(store=store, scope=scope, schema=schema,
+                predecessor_pin=cls._pin("normative_schema_contract", expected, "schema_ref", "schema_hash"))
+            review = store.get(**scope, artifact_ref=schema.vocabulary_review_pin.artifact_ref,
+                contract_type=NormativeVocabularyReviewV1)
+            expected, report = cls._vocabulary_successor(expected, proposal, review)
         retained_report = store.get(**scope, artifact_ref=report.report_ref, contract_type=SchemaAdequacyReportV1)
         if expected != schema or retained_report != report:
             raise ValueError("NORMATIVE_SCHEMA_PRODUCTION_REPLAY_MISMATCH")

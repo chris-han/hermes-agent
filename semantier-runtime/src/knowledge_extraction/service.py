@@ -24,9 +24,12 @@ from contracts.knowledge_graph_phase1 import (
     CandidateRelationType,
     CandidateRule,
     SensitiveTermCandidateGraph,
+    SourceAnchor,
 )
 from contracts.canonical_source_ir import CanonicalSourceDocument, ParserTrace, SourceBlock, SourceLocator, SourceMap, SourceMapping, Transformation, content_hash as ir_content_hash
 from contracts.evidence_location import SourceIdentity, EvidenceRef
+from contracts.governed_extract import ExtractResult
+from contracts.schema_decision import SchemaDecision
 from contracts.knowledge_reasoning_phase1 import SemanticOccurrence, SourceAlignment, SourceAlignmentStatus
 from knowledge_extraction.adapters.base import SourceExtractionAdapter
 from knowledge_extraction.adapters.langextract_adapter import ExtractionProviderUnavailable, LangExtractAdapter
@@ -300,6 +303,97 @@ class KnowledgeExtractionService:
 
     def capability(self, provider: str) -> dict[str, str]:
         return self._adapter_factory(provider, self._artifact_writer).capability()  # type: ignore[attr-defined]
+
+    def register_governed_review(
+        self, *, result: ExtractResult, document: CanonicalSourceDocument, decision: SchemaDecision,
+        organization_id: str, workspace_id: str,
+    ) -> dict[str, Any]:
+        """Register review inputs from the exact structured extraction, without inference."""
+        from semantier.knowledge_feature_packs.canonical_source_ir_adapter import (
+            canonical_elements_from_ir,
+        )
+
+        source_binding = decision.source_binding
+        source = self._builder._source_row_for_lineage(
+            organization_id=organization_id, workspace_id=workspace_id,
+            lineage_id=source_binding["lineage_id"],
+        )
+        source_id = source["source_id"]
+        identity = self._builder.get_source_identity(
+            organization_id=organization_id, workspace_id=workspace_id,
+            lineage_id=source_binding["lineage_id"],
+            source_identity_ref=source_binding["source_identity_ref"],
+        )
+        if identity is None or identity.source_hash != result.source_binding["canonical_source_hash"]:
+            raise ValueError("review input source hash mismatch")
+        run_id = result.extract_run_id
+        graph_id = "governed-review-" + result.extract_result_hash.removeprefix("sha256:")
+        raw_ref = f"runs/{run_id}/artifacts/extract_result.v1.json"
+        proposal = MachineProposal(
+            proposal_id=graph_id, provider="semantier-extraction-plan",
+            model="deterministic", prompt_version="extract_result.v1",
+            prompt_hash=result.provenance["extraction_contract_hash"], parameters={},
+            run_id=run_id, raw_output_ref=raw_ref, raw_output_hash=result.extract_result_hash,
+        )
+        anchors = {
+            item["anchor_id"]: SourceAnchor.model_validate(item["anchor"])
+            for item in canonical_elements_from_ir(document)
+            if item["text"]
+        }
+        bindings = {item["output_ref"]: item["source_block_refs"] for item in result.evidence_bindings}
+        nodes = []
+        for node in result.output["nodes"]:
+            source_anchors = tuple(anchors[ref] for ref in bindings[node["node_id"]])
+            label = str(node.get("value") or source_anchors[0].exact_text)
+            nodes.append(CandidateNode(
+                node_id=node["node_id"], node_type=CandidateNodeType.CONCEPT,
+                canonical_label=label, normalized_value=label,
+                rationale=node["type_id"], extraction_run_id=run_id,
+                machine_proposal_id=proposal.proposal_id, machine_confidence=1.0,
+                source_anchors=source_anchors,
+            ))
+        graph = SensitiveTermCandidateGraph(
+            candidate_graph_id=graph_id, source_document_hash=source["source_hash"],
+            extraction_run_id=run_id, schema_version="sensitive_term_candidate_graph.v1",
+            ontology_version=decision.schema_decision_id, machine_proposal=proposal,
+            nodes=tuple(nodes), edges=(), rules=(),
+        )
+        concepts, expressions = build_reference_concepts(graph, governed_extract=True)
+        run = self._store.get_extraction_run(run_id)
+        if run is None:
+            discovery = self._builder.create_discovery_run(
+                organization_id=organization_id, workspace_id=workspace_id, source_id=source_id,
+            )
+            run = self._store.create_extraction_run(
+                extraction_run_id=run_id, discovery_run_id=discovery["discovery_run_id"],
+                source_id=source_id, lineage_id=source_id, organization_id=organization_id,
+                workspace_id=workspace_id, package_id=None, document_id=document.source_identity_ref,
+                provider="semantica", provider_version=decision.semantica_binding["semantica_commit"],
+                profile_ref=decision.schema_decision_id,
+                source_identity_ref=source_binding["source_identity_ref"],
+                workflow_kind="reference_graph_build",
+            )
+        if (
+            run["organization_id"] != organization_id or run["workspace_id"] != workspace_id
+            or run["source_identity_ref"] != source_binding["source_identity_ref"]
+            or run["source_id"] != source_id
+        ):
+            raise ValueError("governed review run binding mismatch")
+        if run["run_status"] == "running":
+            run = self._store.complete_extraction_run(
+                extraction_run_id=run_id, raw_output_ref=raw_ref,
+                raw_output_hash=result.extract_result_hash, warnings=(),
+                occurrences=(), assertions=(), candidate_graph=graph,
+            )
+        grounding = HumanGroundingStore(self._db_path, graph_backend=_CandidateOnlyBackend())
+        if grounding.get_candidate_graph(graph_id).graph_hash() != graph.graph_hash():
+            raise ValueError("governed review candidate hash mismatch")
+        grounding.ensure_materialized_empty_base(graph_id)
+        review = self._store.put_reference_concepts(
+            extraction_run_id=run_id, source_document_hash=graph.source_document_hash,
+            candidate_graph_id=graph_id, concepts=concepts, expressions=expressions,
+        )
+        return {"extractionRun": run, "candidateGraphId": graph_id, **review}
 
     def start(
         self, *, organization_id: str, workspace_id: str | None, discovery_run_id: str,

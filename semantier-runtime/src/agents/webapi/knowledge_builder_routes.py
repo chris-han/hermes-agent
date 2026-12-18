@@ -1062,6 +1062,25 @@ async def create_knowledge_builder_extraction_run(request: Request):
     ctx = _authz(request, "POST", route_path)
     body = await _json_body(request)
     schema_version = body.get("schemaVersion") or body.get("schema_version")
+    if schema_version == "governed_extract_review_request.v1":
+        from agents.webapi.contextgraph_builder_routes import _schema_capability
+
+        if set(body) != {"schemaVersion", "extractRunRef", "extractResultHash"} or any(
+            not isinstance(body[key], str) or not body[key]
+            for key in ("extractRunRef", "extractResultHash")
+        ):
+            raise HTTPException(status_code=400, detail="review registration requires exact extraction pins")
+        try:
+            review = _schema_capability(
+                ctx, request, graph_intent_inference_enabled=False,
+            ).register_extract_review(
+                body["extractRunRef"], body["extractResultHash"], db_path=_eos_path(),
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail="GraphIntent Source access denied") from exc
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, **review}
     if schema_version not in {
         "knowledge_builder_extraction_run_request.v1",
         "knowledge_builder_extraction_run_request.v2",
@@ -1459,6 +1478,13 @@ def _verify_recovered_exact_release_lineage(
     return actual
 
 
+def _governed_release_workspace_root(ctx) -> Path:
+    root = Path(ctx.workspace_root).resolve()
+    if root.name == str(ctx.workspace_id) and root.parent.name == "workspaces":
+        return root.parent.parent
+    return root
+
+
 def _resolve_v3_release_inputs(
     *,
     body: dict,
@@ -1506,14 +1532,8 @@ def _resolve_v3_release_inputs(
     if re.fullmatch(r"sha256:[0-9a-f]{64}", extract_result_hash) is None:
         raise ValueError("extractResultHash must be an exact sha256 ref")
 
-    requested_workspace_root = Path(ctx.workspace_root).resolve()
     workspace_id = str(ctx.workspace_id)
-    workspace_root = (
-        requested_workspace_root.parent.parent
-        if requested_workspace_root.name == workspace_id
-        and requested_workspace_root.parent.name == "workspaces"
-        else requested_workspace_root
-    )
+    workspace_root = _governed_release_workspace_root(ctx)
     workspace_dir = workspace_root / "workspaces" / workspace_id
     runs_root = (workspace_dir / "runs").resolve()
     result_path = (
@@ -1645,13 +1665,8 @@ def _materialize_v2_release_from_exact_inputs(
         or decision.schema_version != "schema_decision.v3"
     ):
         raise ValueError("v2 release materialization requires Candidate.v4/Decision.v3")
-    requested = Path(ctx.workspace_root).resolve()
     workspace_id = str(ctx.workspace_id)
-    runtime_root = (
-        requested.parent.parent
-        if requested.name == workspace_id and requested.parent.name == "workspaces"
-        else requested
-    )
+    runtime_root = _governed_release_workspace_root(ctx)
     source = dict(candidate.source_binding or {})
     intent = dict(candidate.graph_intent_binding or {})
     service = AcceptedSemanticGraphMaterializationService(
@@ -3616,8 +3631,17 @@ async def create_knowledge_builder_reference_concept_batch_grounding_events(
                 candidate_graph_id=candidate_graph_id,
             )
             events.sort(key=lambda event: event.case_id)
+        grounding_authority = None
+        if lineage_inputs is not None:
+            from services.relation_usage_grounding_service import _create_relation_usage_grounding_authority
+
+            grounding_authority = _create_relation_usage_grounding_authority(
+                _governed_release_workspace_root(ctx),
+                organization_id=str(ctx.organization_id), workspace_id=str(workspace_id),
+            )
         release_store = HumanGroundingStore(
-            _eos_path(), graph_backend=_release_graph_backend()
+            _eos_path(), graph_backend=_release_graph_backend(),
+            _relation_usage_grounding_authority=grounding_authority,
         )
         event_ids = tuple(event.event_id for event in events)
         persisted: list[dict[str, Any]] | None = None

@@ -66,6 +66,7 @@
             "build_context",
             "produce_normative_schema",
             "produce_normative_semantics",
+            "review_rejected_normative_semantics",
             "propose_validation_cases",
             "review_validation_cases",
             "validate_source_semantics",

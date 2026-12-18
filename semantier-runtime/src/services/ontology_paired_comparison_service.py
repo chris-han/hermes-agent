@@ -21,7 +21,7 @@ from contracts.ontology_paired_evaluation import (ArtifactPayloadPinV1, Determin
 from contracts.ontology_seed_alignment import (SourceGroundedSeedDeltaV1, OntologySeedAlignmentCommandV1,
     INPUT_PIN_FIELDS)
 from contracts.ontology_seed_application import SeedSelectionReceiptV1
-from contracts.ontology_validation import CompiledRulePlanV1, RuntimeSemanticEvaluationBundleV1
+from contracts.ontology_validation import CompiledRulePlanV1, RuntimeRuleEvaluationSetV1
 from contracts.normative_semantics import NormativeSemanticCandidateSetV1
 from contracts.runtime_learning_paired_evaluation import (
     RuntimeRepairObligationSuiteV1,
@@ -303,7 +303,7 @@ class OntologyPairedComparisonService:
             for case in run.cases if run else ():
                 if case.runtime_trace_ref:
                     traces[case.runtime_trace_ref] = _load(store,tenant,case.runtime_trace_ref,
-                        case.runtime_trace_hash,RuntimeSemanticEvaluationBundleV1,case.runtime_trace_payload_hash)
+                        case.runtime_trace_hash,RuntimeRuleEvaluationSetV1,case.runtime_trace_payload_hash)
         result = OntologyPairedEvaluationResultV1(baseline_run=runs[0],successor_run=runs[1],report=report,
             runtime_traces=tuple(traces.values()))
         return PairedComparisonView(result,bundle,suite,audits,(*facts,*baseline_plans,*successor_plans,
@@ -377,7 +377,7 @@ class OntologyPairedComparisonService:
             "schema_version": "runtime_repair_paired_comparison_view.v1", "organization_id": tenant[0], "workspace_id": tenant[1],
             "subject": subject, "baseline_run_pin": baseline_run_pin, "successor_run_pin": successor_run_pin,
             "suite_pin": suite_pin, "evaluator_bundle_pin": evaluator_pin, "environment_pin": environment,
-            "runtime_trace_pins": tuple(ArtifactPinV1(artifact_kind="runtime-semantic-evaluation", artifact_ref=trace.bundle_ref, artifact_hash=trace.bundle_hash) for trace in result.runtime_traces),
+            "runtime_trace_pins": tuple(ArtifactPinV1(artifact_kind="runtime-rule-evaluation-set", artifact_ref=trace.evaluation_ref, artifact_hash=trace.evaluation_hash) for trace in result.runtime_traces),
             "metric_results": tuple(result.report.metric_results), "verdict": result.report.verdict,
             "reason_code": result.report.reason_code,
             "audit_input_pins": (

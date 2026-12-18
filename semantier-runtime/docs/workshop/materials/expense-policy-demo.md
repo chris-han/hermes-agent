@@ -17,7 +17,7 @@ The invoice is an original supplied document. The policy issuer and applicant en
 
 Fresh UI replay re-executes the generated browser actions in a new password-authenticated context. Historical offline replay instead reads frozen artifacts and performs no model call, extraction, OCR or network access. These are separate checks.
 
-All teaching files are available under **Workshop → 打开全部教学材料** (`demo-materials/`). The finance lesson offers direct invoice/policy PDF downloads and **打开报销政策演示**. Existing demo accounts without an organization can be prepared with `python scripts/prepare_workshop_demo_accounts.py`; existing organization associations and passwords are preserved. Quick real-password checks for the roster: `python scripts/verify_workshop_demo_accounts.py --output .artifacts/workshop-demo-check.json`.
+Authenticated workspaces receive the public teaching policy and invoice under `demo-materials/`. The shipped example uses a source-pinned `semantier_deterministic_v2` plan and a fresh deterministic qualification report. Workspace-authored policies use their own scoped artifacts.
 
 
 ## DEVELOPMENT policy version and Graph Eval

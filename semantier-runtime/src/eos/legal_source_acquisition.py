@@ -72,6 +72,13 @@ class OfficialSourceAcquisitionAdapter:
             ]
         )
 
+    def fetch(self, uri: str) -> AcquiredSourceArtifact:
+        """Fetch and validate bytes without creating a legal version or store record."""
+        self._assert_allowed_host(uri, reason_code=LEGAL_ACQUISITION_DOMAIN_NOT_ALLOWED)
+        artifact = self._fetcher(uri)
+        self._validate_artifact(uri=uri, artifact=artifact)
+        return artifact
+
     def acquire(
         self,
         *,
@@ -86,9 +93,7 @@ class OfficialSourceAcquisitionAdapter:
         baseline: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         try:
-            self._assert_allowed_host(uri, reason_code=LEGAL_ACQUISITION_DOMAIN_NOT_ALLOWED)
-            artifact = self._fetcher(uri)
-            self._validate_artifact(uri=uri, artifact=artifact)
+            artifact = self.fetch(uri)
         except OfficialSourceAcquisitionError as exc:
             if source_id and actor_ref and organization_id and correlation_id:
                 return store.quarantine_acquisition(

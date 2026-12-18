@@ -108,7 +108,9 @@ class WorkbenchProjectionCursorStore:
         return results
 
     def exact_head(self, *, ctx: RequestContext, pin: ArtifactPinV1):
-        scope = self._scope(ctx)
+        return self._exact_head(ctx, pin, self._scope(ctx))
+
+    def _exact_head(self, ctx: RequestContext, pin: ArtifactPinV1, scope):
         if pin.artifact_kind != "workbench_projection_cursor_head":
             raise ValueError("CURSOR_PIN_MISMATCH")
         raw = self._store.get_raw(organization_id=ctx.organization_id, workspace_id=ctx.workspace_id, artifact_ref=pin.artifact_ref)
@@ -156,7 +158,7 @@ class WorkbenchProjectionCursorStore:
         ).fetchone()
         if row is None:
             raise ValueError("CURSOR_NOT_FOUND")
-        head = self.exact_head(ctx=ctx, pin=ArtifactPinV1(artifact_kind="workbench_projection_cursor_head", artifact_ref=row[1], artifact_hash=row[2]))
+        head = self._exact_head(ctx, ArtifactPinV1(artifact_kind="workbench_projection_cursor_head", artifact_ref=row[1], artifact_hash=row[2]), scope)
         if head is None or (head.session_id, head.actor_ref, head.cursor_ref) != (
             scope["session_id"],
             ctx.user_id,
@@ -185,6 +187,26 @@ class WorkbenchProjectionCursorStore:
             head.selection_pin,
             head.design_binding_set_pin,
             head.runtime_binding_set_pin,
+        )
+        return head
+
+    def get_revision(
+        self, *, ctx: RequestContext, cursor_ref: str, revision: int
+    ) -> WorkbenchProjectionCursorHeadV3:
+        """Read a retained predecessor of the actor's current cursor."""
+        head = self.get(ctx=ctx, cursor_ref=cursor_ref)
+        if type(revision) is not int or not 0 <= revision <= head.revision:
+            raise ValueError("CURSOR_REVISION_MISMATCH")
+        scope = self._scope(ctx)
+        while head.revision > revision:
+            if head.predecessor_pin is None:
+                raise ValueError("CURSOR_PREDECESSOR_MISMATCH")
+            previous = self._exact_head(ctx, head.predecessor_pin, scope)
+            if previous.cursor_ref != cursor_ref or previous.revision != head.revision - 1:
+                raise ValueError("CURSOR_PREDECESSOR_MISMATCH")
+            head = previous
+        self._facts(
+            scope, head.selection_pin, head.design_binding_set_pin, head.runtime_binding_set_pin
         )
         return head
 

@@ -12,6 +12,7 @@ import shutil
 
 _credential_owner_pid = None
 _runtime_database_credentials = {}
+MANAGED_MODEL_SOCKET_TARGET = "/run/semantier/managed-model.sock"
 
 
 def runtime_database_credential(name, default=None):
@@ -30,6 +31,11 @@ def scoped_runtime_credentials_protected():
     return (_credential_owner_pid == os.getpid()
             and 0 not in os.getresuid()
             and ctypes.CDLL(None).prctl(3, 0, 0, 0, 0) == 0)
+
+
+def scoped_runtime_credentials_loaded():
+    """Report whether this process already completed the protected handoff."""
+    return _credential_owner_pid == os.getpid() and scoped_runtime_credentials_protected()
 
 
 def protect_runtime_process():
@@ -102,9 +108,23 @@ def load_scoped_runtime_credentials(descriptor):
 
 
 def isolated_command(command, *, writable, readonly, cwd, readonly_overlays=(),
-                     isolated_uid=None, network="inherit", synced_files=None, private_env=None):
+                     isolated_uid=None, network="inherit", synced_files=None, private_env=None,
+                     managed_model_socket=None):
     if network not in {"inherit", "private"} or (private_env is not None and network != "private"):
         raise ValueError("invalid task network policy")
+    socket_env = (private_env or {}).get("SEMANTIER_MANAGED_MODEL_SOCKET")
+    if managed_model_socket is None:
+        if socket_env is not None:
+            raise ValueError("managed model socket requires its scoped task bind")
+        socket_path = None
+    else:
+        import stat
+
+        socket_path = Path(managed_model_socket)
+        if (network != "private" or socket_env != MANAGED_MODEL_SOCKET_TARGET
+                or socket_path.is_symlink() or not stat.S_ISSOCK(socket_path.lstat().st_mode)):
+            raise PermissionError("managed model socket requires its exact private task capability")
+        socket_path = socket_path.resolve(strict=True)
     binary = shutil.which("bwrap")
     if not binary:
         raise RuntimeError("task filesystem isolation requires bubblewrap")
@@ -121,13 +141,13 @@ def isolated_command(command, *, writable, readonly, cwd, readonly_overlays=(),
     private_tmp = isolated_uid is not None and not writable and cwd == Path("/tmp")
     if not private_tmp and not any(cwd == p or cwd.is_relative_to(p) for p in writable):
         raise ValueError("task cwd must belong to an explicit writable capability")
+    if socket_path is not None and not any(socket_path.is_relative_to(root) for root in writable):
+        raise PermissionError("managed model socket must belong to an explicit writable capability")
     result = [
         binary,
         "--unshare-all",
         "--die-with-parent",
         "--new-session",
-        "--proc",
-        "/proc",
         "--dev",
         "/dev",
         "--tmpfs",
@@ -152,6 +172,7 @@ def isolated_command(command, *, writable, readonly, cwd, readonly_overlays=(),
         "/etc/nsswitch.conf",
         "/etc/passwd",
         "/etc/group",
+        "/etc/ld.so.cache",
     ):
         if Path(path).exists():
             result += ["--ro-bind", path, path]
@@ -191,4 +212,7 @@ def isolated_command(command, *, writable, readonly, cwd, readonly_overlays=(),
         if not path.is_file() or not any(path.is_relative_to(root) for root in writable):
             raise ValueError("read-only overlay must be a file inside a writable capability")
         result += ["--ro-bind", str(path), str(path)]
+    if socket_path is not None:
+        result += ["--dir", "/run", "--dir", "/run/semantier",
+                   "--ro-bind", str(socket_path), MANAGED_MODEL_SOCKET_TARGET]
     return result + ["--chdir", str(cwd), "--", *map(str, command)]

@@ -68,6 +68,20 @@ def expected_workspace_provisioning_contract(
     return _template_and_contract(app_role=app_role, workspace_root=workspace_root, pooled=pooled)[1]
 
 
+def pooled_workspace_additional_tables():
+    """Return canonical execution and auxiliary relations beyond native SessionDB."""
+    from hermes_state_postgresql import postgres_owned_tables
+    from hermes_state_postgresql_schema import POOLED_GLOBAL_TABLES
+    from storage.hosted_postgres import execution_schema_sql
+    from storage.hosted_auxiliary_paths import auxiliary_schema_sql
+
+    native = set(postgres_owned_tables()) | POOLED_GLOBAL_TABLES | {"semantier_effect_outbox"}
+    return frozenset(set(re.findall(
+        r"CREATE TABLE IF NOT EXISTS\s+(\w+)",
+        execution_schema_sql() + "\n" + auxiliary_schema_sql(), re.IGNORECASE,
+    )) - native)
+
+
 def install_workspace_provisioning(
     dsn: str,
     *,
@@ -82,6 +96,19 @@ def install_workspace_provisioning(
     with psycopg.connect(dsn) as c:
         _install_on_connection(c, template, expected)
     return expected
+
+
+def _revoke_sessiondb_application_access(c, app_role):
+    """Keep SessionDB access on the authenticated scope logins, not Identity's app login."""
+    for (namespace,) in c.execute(
+        "SELECT nspname FROM pg_namespace WHERE left(nspname, 7) = 'hermes_' ORDER BY nspname"
+    ).fetchall():
+        schema = sql.Identifier(namespace)
+        role = sql.Identifier(app_role)
+        c.execute(sql.SQL("REVOKE ALL ON SCHEMA {} FROM {}").format(schema, role))
+        c.execute(sql.SQL("REVOKE ALL ON ALL TABLES IN SCHEMA {} FROM {}").format(schema, role))
+        c.execute(sql.SQL("REVOKE ALL ON ALL SEQUENCES IN SCHEMA {} FROM {}").format(schema, role))
+        c.execute(sql.SQL("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA {} FROM {}").format(schema, role))
 
 
 def _install_on_connection(c, template, expected):
@@ -116,9 +143,33 @@ def _install_on_connection(c, template, expected):
     )
     _install_history(c, app_role)
     if version == 2:
-        from hermes_state_postgresql_schema import install_pooled_native_schema
+        from hermes_state_postgresql import SessionScope
+        from hermes_state_postgresql_schema import bind_pooled_native_scope, install_pooled_native_schema
+        from storage.hosted_auxiliary_paths import auxiliary_schema_sql
 
-        install_pooled_native_schema(c, schema_sql=template)
+        auxiliary = auxiliary_schema_sql()
+        additional_tables = pooled_workspace_additional_tables()
+        install_pooled_native_schema(
+            c, schema_sql=template, auxiliary_sql=auxiliary
+        )
+        _revoke_sessiondb_application_access(c, app_role)
+        for tenant, workspace, source_store, writer, outbox in c.execute("""
+            SELECT tenant_id, workspace_id, source_store_id,
+                   pg_get_userbyid(writer_role), pg_get_userbyid(outbox_role)
+            FROM hermes_pooled.scope_binding
+            WHERE writer_role IS NOT NULL AND revoked_at IS NULL
+        """).fetchall():
+            bind_pooled_native_scope(
+                c,
+                SessionScope(tenant, workspace, source_store, pooled=True),
+                writer_role=writer,
+                outbox_role=outbox,
+                additional_tables=additional_tables,
+            )
+            c.execute(sql.SQL(
+                "GRANT SELECT,INSERT,UPDATE ON hermes_pooled."
+                "semantier_effect_outbox TO {}"
+            ).format(sql.Identifier(outbox)))
         c.execute("""ALTER TABLE semantier_identity.workspace_runtime_bindings
             DROP CONSTRAINT IF EXISTS workspace_runtime_bindings_schema_name_key;
             CREATE UNIQUE INDEX IF NOT EXISTS workspace_runtime_bindings_dedicated_schema
@@ -266,6 +317,17 @@ def allocate_signup_storage(connection, user: dict):
 LEGACY_WORKSPACE_CONTRACT_HASH = (
     "2c43ad2287d6f834a8aaa0a5279607b3630703364c6ccb2622d5dfb7264db758"
 )
+PRE_POOLED_DEVELOPMENT_WORKSPACE_CONTRACT_HASH = (
+    "8d1643fcc254a8b14ca521e6b1492af79d05e1eb828bc9f0870c6307e79184bf"
+)
+PRE_POOLED_APP_ACCESS_REVOCATION_CONTRACT_HASH = (
+    "869bf7f2dcbbd6c651625b71c40376e09b51dcad5bbe47f9c5f892b3d8ccbf1e"
+)
+# Contract observed on the registered pooled DEVELOPMENT database; it matches
+# the Runtime source recorded by the active pooled Workspace owner.
+PRE_POOLED_AUXILIARY_NAMESPACE_CONTRACT_HASH = (
+    "a996443c037a154f76f19ff594761310b823a17143ebb59cf201821e2aabdf34"
+)
 PRE_PROJECTS_WORKSPACE_CONTRACT_HASH = (
     "9e7b98c7ee5f96e9fecd2014e425ff520e4e4696a875fc37ed81000efc9b1f3d"
 )
@@ -293,9 +355,12 @@ def _static_scope(home, *, workspace=None):
         value = mapping.get(home)
         if value is None:
             return None
-        if not isinstance(value, dict) or set(value) != {
-            "tenant_id", "workspace_id", "source_store_id"
-        }:
+        if (not isinstance(value, dict)
+                or set(value) not in (
+                    {"tenant_id", "workspace_id", "source_store_id"},
+                    {"tenant_id", "workspace_id", "source_store_id", "pooled"},
+                )
+                or ("pooled" in value and not isinstance(value["pooled"], bool))):
             raise ValueError
         from hermes_state_postgresql import SessionScope
 
@@ -335,7 +400,7 @@ def _retained_static_schema(connection, user):
     ).fetchall()
     if allocated:
         bindings = [tuple(row.values()) if hasattr(row, "values") else tuple(row) for row in allocated]
-        if bindings != [(uid, workspace, scope.tenant_id, scope.source_store_id, scope.schema, home)]:
+        if bindings != [(uid, workspace, scope.tenant_id, scope.source_store_id, scope.storage_schema, home)]:
             raise ValueError("Retained native scope conflicts with an allocated workspace")
         registered_workspace_scope((*bindings[0], payload), root)
     elif scope.tenant_id != "user:" + uid:
@@ -343,10 +408,10 @@ def _retained_static_schema(connection, user):
     from hermes_state_postgresql import require_scope_ready
 
     require_scope_ready(connection, scope)
-    return scope.schema
+    return scope.storage_schema
 
 
-def registered_workspace_scope(row, workspace_root, scope_type=None, *, pooled=False):
+def registered_workspace_scope(row, workspace_root, scope_type=None, *, pooled=None):
     """Validate only the protected allocator's canonical personal-workspace binding."""
     if scope_type is None:
         from hermes_state_postgresql import SessionScope
@@ -354,6 +419,8 @@ def registered_workspace_scope(row, workspace_root, scope_type=None, *, pooled=F
         scope_type = SessionScope
     user, workspace, tenant, source, schema, home, payload = row
     try:
+        if pooled is None:
+            pooled = schema == "hermes_pooled"
         owned = json.loads(payload)
         scope = scope_type(tenant, workspace, source, pooled=True) if pooled else scope_type(tenant, workspace, source)
         valid = (
@@ -375,7 +442,7 @@ def registered_workspace_scope(row, workspace_root, scope_type=None, *, pooled=F
     return scope
 
 
-def _validate_registered_namespaces(c, expected):
+def _validate_registered_namespaces(c, expected, *, allow_pooled_auxiliary_upgrade=False):
     from hermes_state_postgresql import require_scope_ready
     from storage.hosted_postgres import (
         execution_schema_sql,
@@ -387,9 +454,9 @@ def _validate_registered_namespaces(c, expected):
     rows = c.execute("""SELECT b.user_id,b.workspace_id,b.tenant_id,b.source_store_id,b.schema_name,b.hermes_home,u.payload_json
         FROM semantier_identity.workspace_runtime_bindings b
         LEFT JOIN semantier_identity.users u ON u.user_id=b.user_id""").fetchall()
-    scopes = [
-        registered_workspace_scope(row, expected["workspace_root"]) for row in rows
-    ]
+    pooled = expected["version"] == 2
+    scopes = [registered_workspace_scope(row, expected["workspace_root"], pooled=pooled)
+              for row in rows]
     execution = execution_schema_sql()
     auxiliary = auxiliary_schema_sql()
     from hermes_state_postgresql import postgres_scope_schema_sql
@@ -397,7 +464,7 @@ def _validate_registered_namespaces(c, expected):
     owned = set(
         re.findall(
             r"CREATE TABLE IF NOT EXISTS\s+(\w+)",
-            postgres_scope_schema_sql() + "\n" + execution + "\n" + auxiliary,
+            postgres_scope_schema_sql(pooled=pooled) + "\n" + execution + "\n" + auxiliary,
             re.I,
         )
     )
@@ -410,15 +477,79 @@ def _validate_registered_namespaces(c, expected):
         "standalone_imports",
         "benchmark_read_model_schema_metadata",
     }
+    from hermes_state_postgresql_schema import require_pooled_scope_policies
+    required = owned - protected
+    upgrade_baseline = required
+    if pooled and allow_pooled_auxiliary_upgrade:
+        from hermes_state_postgresql import postgres_scope_schema_sql
+
+        upgrade_baseline = set(re.findall(
+            r"CREATE TABLE IF NOT EXISTS\s+(\w+)",
+            postgres_scope_schema_sql(pooled=True) + "\n" + execution,
+            re.IGNORECASE,
+        )) - protected
+
     for scope in scopes:
+        namespace = scope.storage_schema
         c.execute(
             sql.SQL("SET LOCAL search_path TO {},pg_catalog").format(
-                sql.Identifier(scope.schema)
+                sql.Identifier(namespace)
             )
         )
-        require_scope_ready(c, scope)
-        require_tables(c, *owned)
+        if pooled:
+            binding = c.execute("""
+                SELECT tenant_id,workspace_id,source_store_id,revoked_at,
+                       pg_get_userbyid(writer_role),pg_get_userbyid(outbox_role)
+                FROM hermes_pooled.scope_binding WHERE source_store_id=%s
+            """, (scope.source_store_id,)).fetchone()
+            if binding is None or tuple(binding[:3]) != scope.identity or binding[3] is not None:
+                raise ValueError("Pooled Workspace scope binding is absent or revoked")
+            existing = c.execute("""
+                SELECT relname FROM pg_class
+                WHERE relnamespace=%s::regnamespace AND relkind IN ('r','p')
+                  AND relname=ANY(%s)
+            """, (namespace, sorted(required))).fetchall()
+            existing_tables = {row[0] for row in existing}
+            checked_tables = existing_tables if allow_pooled_auxiliary_upgrade else required
+            if checked_tables:
+                require_pooled_scope_policies(c, checked_tables)
+            secure = c.execute("""
+                SELECT count(*)=%s AND bool_and(c.relrowsecurity AND c.relforcerowsecurity)
+                FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname=%s AND c.relname=ANY(%s) AND c.relkind IN ('r','p')
+            """, (len(checked_tables), namespace, sorted(checked_tables))).fetchone()[0]
+            if not secure:
+                raise ValueError("Pooled Workspace table policies are incomplete")
+            writer, outbox = binding[4:6]
+            if writer is not None and not allow_pooled_auxiliary_upgrade:
+                writer_tables = checked_tables - {"semantier_effect_outbox"}
+                granted = c.execute("""
+                    SELECT count(*)=%s AND bool_and(
+                        has_table_privilege(%s, c.oid, 'SELECT,INSERT,UPDATE,DELETE')
+                    )
+                    FROM unnest(%s::text[]) AS expected(table_name)
+                    JOIN pg_class c ON c.relnamespace=%s::regnamespace
+                                   AND c.relname=expected.table_name AND c.relkind IN ('r','p')
+                """, (len(writer_tables), writer, sorted(writer_tables), namespace)).fetchone()[0]
+                if not granted:
+                    raise ValueError("Pooled Workspace writer grants are incomplete")
+                outbox_ready = outbox is not None and c.execute("""
+                    SELECT has_table_privilege(%s,%s,'SELECT,INSERT,UPDATE')
+                       AND NOT has_table_privilege(%s,%s,'DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                       AND NOT has_table_privilege(%s,%s,'SELECT,INSERT,UPDATE,DELETE')
+                """, (outbox, namespace + ".semantier_effect_outbox",
+                      outbox, namespace + ".semantier_effect_outbox",
+                      writer, namespace + ".semantier_effect_outbox")).fetchone()[0]
+                if not outbox_ready:
+                    raise ValueError("Pooled Workspace outbox grants are incomplete")
+            required_tables = upgrade_baseline if allow_pooled_auxiliary_upgrade else required
+        else:
+            require_scope_ready(c, scope)
+            required_tables = owned
+        require_tables(c, *required_tables)
         require_meeting_ready(c)
+        if pooled:
+            continue
         if not c.execute(
             "SELECT has_schema_privilege(%s,%s,'USAGE') AND NOT has_schema_privilege(%s,%s,'CREATE')",
             (expected["app_role"], scope.schema, expected["app_role"], scope.schema),
@@ -427,7 +558,7 @@ def _validate_registered_namespaces(c, expected):
                 "Allocated namespace application schema privileges are not ready"
             )
         for table in owned:
-            target = scope.schema + "." + table
+            target = namespace + "." + table
             needed = "SELECT" if table in protected else "SELECT,INSERT,UPDATE,DELETE"
             for privilege in needed.split(","):
                 if not c.execute(
@@ -457,6 +588,7 @@ def upgrade_workspace_provisioning(
     expected_current_template_hash,
     app_role="semantier_app",
     workspace_root=None,
+    pooled=False,
 ):
     """Explicit, quiesced known-predecessor migration; never runtime drift fallback.
 
@@ -465,11 +597,14 @@ def upgrade_workspace_provisioning(
     leave the candidate inaccessible until explicit operator recovery.
     """
     template, expected = _template_and_contract(
-        app_role=app_role, workspace_root=workspace_root
+        app_role=app_role, workspace_root=workspace_root, pooled=pooled
     )
     if expected_prior_template_hash not in {
         LEGACY_WORKSPACE_CONTRACT_HASH, PRE_ACCOUNT_SYNC_WORKSPACE_CONTRACT_HASH,
         ACCOUNT_SYNC_WORKSPACE_CONTRACT_HASH, PRE_PROJECTS_WORKSPACE_CONTRACT_HASH,
+        PRE_POOLED_DEVELOPMENT_WORKSPACE_CONTRACT_HASH,
+        PRE_POOLED_APP_ACCESS_REVOCATION_CONTRACT_HASH,
+        PRE_POOLED_AUXILIARY_NAMESPACE_CONTRACT_HASH,
     }:
         raise ValueError("Unsupported prior workspace provisioning contract")
     if expected_current_template_hash != expected["template_hash"]:
@@ -558,10 +693,14 @@ def upgrade_workspace_provisioning(
                         raise ValueError(
                             "Prior workspace provisioning contract changed concurrently"
                         )
-                    count = _validate_registered_namespaces(c, expected)
+                    count = _validate_registered_namespaces(
+                        c, expected, allow_pooled_auxiliary_upgrade=pooled
+                    )
+                    if expected["version"] == 2:
+                        _revoke_sessiondb_application_access(c, app_role)
                     if (
                         _template_and_contract(
-                            app_role=app_role, workspace_root=workspace_root
+                            app_role=app_role, workspace_root=workspace_root, pooled=pooled
                         )[1]
                         != expected
                     ):
@@ -593,6 +732,7 @@ def upgrade_workspace_provisioning(
                         )
                         _install_on_connection(c, template, expected)
                         status = "upgraded"
+                    count = _validate_registered_namespaces(c, expected)
             finally:
                 if had_connect:
                     c.execute(

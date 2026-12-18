@@ -82,6 +82,9 @@ class TenderJourneyService:
         scope = dict(organization_id=organization_id, workspace_id=workspace_id)
         binding = dict(**scope, actor_ref=actor_ref, session_ref=session_ref)
         if journey_id is not None:
+            selected = self._store.get_session_journey(**binding)
+            if selected is not None and selected.journey_id == journey_id:
+                return selected, ()
             return self._store.bind_session(**binding, journey_id=journey_id), ()
         selected = self._store.get_session_journey(**binding)
         if selected is not None:
@@ -90,6 +93,19 @@ class TenderJourneyService:
         if len(choices) == 1:
             return self._store.bind_session(**binding, journey_id=choices[0].journey_id), ()
         return None, choices
+
+    def read_for_session(
+        self, *, organization_id: str, workspace_id: str, actor_ref: str,
+        session_ref: str, journey_id: str,
+    ) -> TenderJourneyHeadV1:
+        """Read the exact journey already bound to this actor and session."""
+        head = self._store.get_session_journey(
+            organization_id=organization_id, workspace_id=workspace_id,
+            actor_ref=actor_ref, session_ref=session_ref,
+        )
+        if head is None or head.journey_id != journey_id:
+            raise KeyError("JOURNEY_NOT_FOUND")
+        return head
 
     def close(self) -> None:
         self._store.close()
@@ -798,6 +814,7 @@ class TenderJourneyService:
     def replay_intent_discovery(
         self, *, ctx: RequestContext, journey_id: str, expected_revision: int,
         command_id: str, idempotency_key: str, surface: TenderJourneySurface,
+        recover_retained_output: bool = False,
     ) -> TenderJourneyHeadV1 | None:
         """Read a completed command without loading live inference configuration."""
         if not ctx.authenticated:
@@ -806,13 +823,15 @@ class TenderJourneyService:
             journey_id=journey_id, organization_id=ctx.organization_id, workspace_id=ctx.workspace_id,
             idempotency_key=idempotency_key,
             command={"command_id": command_id, "actor_ref": f"user:{ctx.user_id}", "surface": surface,
-                     "predecessor_revision": expected_revision + 1, "cause_code": "GRAPH_INTENT_DISCOVERY_COMPLETED"},
+                     "predecessor_revision": expected_revision + 1,
+                     "cause_code": ("GRAPH_INTENT_PUBLICATION_RECOVERED" if recover_retained_output
+                                    else "GRAPH_INTENT_DISCOVERY_COMPLETED")},
         )
 
     def discover_intent(
         self, *, ctx: RequestContext, journey_id: str, expected_revision: int,
         capability, authority_resolver, command_id: str, idempotency_key: str,
-        surface: TenderJourneySurface,
+        surface: TenderJourneySurface, recover_retained_output: bool = False,
     ) -> TenderJourneyHeadV1:
         """Propose/review through the source owner with a durable single-call claim."""
         from storage.ontology_build_store import ontology_build_store_path
@@ -836,14 +855,18 @@ class TenderJourneyService:
         scope = dict(journey_id=journey_id, organization_id=ctx.organization_id, workspace_id=ctx.workspace_id)
         actor_ref = f"user:{ctx.user_id}"
         identity = dict(command_id=command_id, actor_ref=actor_ref, surface=surface)
-        completed = self._store.replay_command(**scope, idempotency_key=idempotency_key,
-            command={**identity, "predecessor_revision": expected_revision + 1,
-                     "cause_code": "GRAPH_INTENT_DISCOVERY_COMPLETED"})
+        start_code = ("GRAPH_INTENT_PUBLICATION_RECOVERY_STARTED" if recover_retained_output
+                      else "GRAPH_INTENT_DISCOVERY_STARTED")
+        finish_code = ("GRAPH_INTENT_PUBLICATION_RECOVERED" if recover_retained_output
+                       else "GRAPH_INTENT_DISCOVERY_COMPLETED")
+        completed = self.replay_intent_discovery(
+            ctx=ctx, journey_id=journey_id, expected_revision=expected_revision, command_id=command_id,
+            idempotency_key=idempotency_key, surface=surface, recover_retained_output=recover_retained_output,
+        )
         if completed is not None:
             return completed
         pending = self._store.replay_command(**scope, idempotency_key=idempotency_key + ":start",
-            command={**identity, "predecessor_revision": expected_revision,
-                     "cause_code": "GRAPH_INTENT_DISCOVERY_STARTED"})
+            command={**identity, "predecessor_revision": expected_revision, "cause_code": start_code})
         head = self.get(**scope)
         if pending is not None and (head != pending or head.lifecycle_status != "ACTIVE"):
             raise ValueError("GRAPH_INTENT_DISCOVERY_PENDING_RECOVERY")
@@ -882,6 +905,23 @@ class TenderJourneyService:
         ), source_identity=source_identity)
         profile_id = "tender_corpus_schema_induction.v0_1"
         capability.profile_registry.resolve(profile_id)
+        recovery_attempt = None
+        if recover_retained_output:
+            transitions = {item.successor_revision: item for item in self._store.list_transitions(**scope)}
+            failed = transitions.get(expected_revision)
+            original = transitions.get(expected_revision - 1)
+            if (failed is None or original is None or "graph_intent" in pins
+                    or failed.cause_code != "GRAPH_INTENT_DISCOVERY_COMPLETED"
+                    or failed.blocker_code != "GRAPH_INTENT_DISCOVERY_FAILED"
+                    or original.cause_code != "GRAPH_INTENT_DISCOVERY_STARTED"
+                    or not (original.actor_ref == failed.actor_ref == actor_ref)
+                    or original.command_id != failed.command_id
+                    or original.idempotency_key != failed.idempotency_key + ":start"):
+                raise ValueError("RETAINED_GRAPH_INTENT_DISCOVERY_REQUIRED")
+            _, failed_head = self._store.get_transition_result(**scope, transition_id=failed.transition_id)
+            if failed_head.artifact_bindings != head.artifact_bindings:
+                raise ValueError("RETAINED_GRAPH_INTENT_DISCOVERY_REQUIRED")
+            recovery_attempt = original.transition_id
         if pending is not None:
             started = pending
             claim_id = pending.latest_transition_id
@@ -891,7 +931,7 @@ class TenderJourneyService:
                 transition_id=claim_id, journey_id=journey_id,
                 predecessor_revision=expected_revision, successor_revision=expected_revision + 1,
                 from_phase=head.current_phase, to_phase="BUILDING_CONTEXT",
-                cause_code="GRAPH_INTENT_DISCOVERY_STARTED", **identity,
+                cause_code=start_code, **identity,
                 idempotency_key=idempotency_key + ":start", operation_receipt=head.operation_receipt,
                 blocker_code="GRAPH_INTENT_DISCOVERY_IN_PROGRESS", created_at=datetime.now(timezone.utc),
             )
@@ -900,6 +940,7 @@ class TenderJourneyService:
             if started.latest_transition_id != claim_id:
                 raise ValueError("GRAPH_INTENT_DISCOVERY_PENDING_RECOVERY")
         try:
+            envelope = None
             if pending is not None:
                 from services.graph_intent_discovery_service import GraphIntentDiscoveryService
                 reader = GraphIntentDiscoveryService(ctx.workspace_root, intent_store=intents,
@@ -914,24 +955,26 @@ class TenderJourneyService:
                     if not any(ref.startswith("evidence:graph-intent-proposal:") for ref in candidate.evidence_refs):
                         continue
                     evidence = reader.load_proposal_evidence(candidate)["llm_evidence"]
-                    if evidence.get("attempt_ref") != claim_id:
+                    if evidence.get("attempt_ref") != (recovery_attempt or claim_id):
                         continue
                     if (candidate.compiler_eligible or any(question.material for question in candidate.unresolved_questions)
                             or evidence["status"] != "passed"):
                         matches.append(candidate)
-                if len(matches) != 1:
+                if len(matches) == 1:
+                    candidate = matches[0]
+                    envelope = capability.get_graph_intent(candidate.graph_intent_id,
+                        graph_intent_hash=candidate.graph_intent_hash)
+                elif matches or not recover_retained_output:
                     raise ValueError("GRAPH_INTENT_DISCOVERY_PENDING_RECOVERY")
-                candidate = matches[0]
-                envelope = capability.get_graph_intent(candidate.graph_intent_id,
-                    graph_intent_hash=candidate.graph_intent_hash)
-            else:
+            if envelope is None:
                 envelope = capability.propose_graph_intent(
                     lineage_id=lineage, source_identity_ref=source_identity.source_identity_ref,
                     canonical_source_ir_ref=pins["canonical_ir"].artifact_ref,
-                    profile_id=profile_id, operating_mode="auto_pilot", attempt_ref=claim_id,
+                    profile_id=profile_id, operating_mode="auto_pilot", attempt_ref=recovery_attempt or claim_id,
+                    **({"recover_retained_output": True} if recover_retained_output else {}),
                 )
         except (ValueError, RuntimeError, OSError) as exc:
-            if pending is not None:
+            if pending is not None or recover_retained_output:
                 raise ValueError("GRAPH_INTENT_DISCOVERY_PENDING_RECOVERY") from exc
             return self.block(**scope, expected_revision=started.revision, blocker_code="GRAPH_INTENT_DISCOVERY_FAILED",
                 cause_code="GRAPH_INTENT_DISCOVERY_COMPLETED", **identity, idempotency_key=idempotency_key)
@@ -941,11 +984,11 @@ class TenderJourneyService:
         binding = JourneyArtifactBindingV1(pin=pin, owner_kind="GraphIntentBriefStore", role="graph_intent")
         if discovery.proposal_validation_failure(brief) is not None or not brief.evidence_refs:
             return self.block(**scope, expected_revision=started.revision, blocker_code="GRAPH_INTENT_DISCOVERY_FAILED",
-                cause_code="GRAPH_INTENT_DISCOVERY_COMPLETED", **identity, idempotency_key=idempotency_key,
+                cause_code=finish_code, **identity, idempotency_key=idempotency_key,
                 artifact_bindings=(binding,))
         return self.advance(**scope, expected_revision=started.revision,
             to_phase="BUILDING_CONTEXT" if brief.compiler_eligible else "REVIEW_INTENT",
-            cause_code="GRAPH_INTENT_DISCOVERY_COMPLETED", **identity, idempotency_key=idempotency_key,
+            cause_code=finish_code, **identity, idempotency_key=idempotency_key,
             operation_receipt=binding, artifact_bindings=(binding,))
 
     def review_intent(self, *, ctx: RequestContext, journey_id: str, expected_revision: int,
@@ -1242,7 +1285,9 @@ class TenderJourneyService:
         self, *, ctx: RequestContext, journey_id: str, expected_revision: int,
         schema_decision_pin: ArtifactPinV1 | None, capability, producer,
         build_store, authority_resolver, command_id: str, idempotency_key: str,
-        surface: TenderJourneySurface, source_scoped_eligibility_hash=None, retained_provider_evidence_pin=None,
+        surface: TenderJourneySurface, source_scoped_eligibility_hash=None,
+        development_eligibility_hash=None, retained_provider_evidence_pin=None,
+        development_occurrence_assurance=None,
     ) -> TenderJourneyHeadV1:
         from contracts.knowledge_classification import RuntimeContextDTO
         from contracts.ontology_building import CompetencyContractV1
@@ -1263,8 +1308,14 @@ class TenderJourneyService:
             or (capability.organization_id, capability.workspace_id, capability.user_id)
                 != (ctx.organization_id, ctx.workspace_id, ctx.user_id)):
             raise ValueError("JOURNEY_WORKSPACE_OWNER_MISMATCH")
-        schema_input = (schema_decision_pin.model_dump(mode="json") if schema_decision_pin is not None else
-                        {"source_scoped_eligibility_hash": source_scoped_eligibility_hash})
+        if schema_decision_pin is not None:
+            schema_input = schema_decision_pin.model_dump(mode="json")
+        elif source_scoped_eligibility_hash is not None:
+            schema_input = {"source_scoped_eligibility_hash": source_scoped_eligibility_hash}
+        elif development_occurrence_assurance is not None:
+            schema_input = {"development_occurrence_assurance": development_occurrence_assurance.model_dump(mode="json")}
+        else:
+            schema_input = {"development_eligibility_hash": development_eligibility_hash}
         if retained_provider_evidence_pin is not None:
             schema_input["retained_provider_evidence"] = retained_provider_evidence_pin.model_dump(mode="json")
         identity = dict(command_id=command_id + ":" + content_hash(schema_input),
@@ -1313,6 +1364,23 @@ class TenderJourneyService:
                     source_scoped_eligibility_hash, context=ctx,
                     source_registry=discovery.graph_intent_store.source_registry, discovery=discovery,
                 ))
+        elif development_eligibility_hash or development_occurrence_assurance is not None:
+            from services.source_scoped_schema_eligibility import SourceScopedSchemaEligibilityService
+            discovery = capability.discovery
+            if development_occurrence_assurance is not None:
+                authority_resolver.require_current_actor(actor_context=actor, authorization_class="TENANT_ADMIN")
+                if not authority_pins:
+                    raise ValueError("NORMATIVE_LEGAL_SOURCE_AUTHORITY_REQUIRED")
+                from services.source_scoped_occurrence_bridge import qualify_retained_occurrences
+                development_eligibility_hash = qualify_retained_occurrences(
+                    request=development_occurrence_assurance, context=ctx, competency=competency,
+                    discovery=discovery, build_store=build_store, authority_pin=authority_pins[0],
+                    legal_store=parent_inputs["legal_store"], prepared_at=head.updated_at)
+            eligibility_owner, eligibility = SourceScopedSchemaEligibilityService.for_development_record(
+                development_eligibility_hash, context=ctx,
+                source_registry=discovery.graph_intent_store.source_registry, discovery=discovery)
+            parent_inputs.update(source_scoped_eligibility_hash=eligibility.content_hash,
+                eligibility_owner=eligibility_owner)
         if retained_provider_evidence_pin is not None:
             parent_inputs["retained_provider_evidence_pin"] = retained_provider_evidence_pin
         schema, report = await producer.produce_persisted(store=build_store, capability=capability,
@@ -1623,6 +1691,197 @@ class TenderJourneyService:
             artifact_bindings=(binding, review_binding),
         )
 
+    def review_rejected_normative_semantics(
+        self, *, ctx: RequestContext, journey_id: str, expected_revision: int,
+        predecessor_pin: ArtifactPinV1, corrected_output: dict, rationale: str,
+        command_id: str, idempotency_key: str, surface: TenderJourneySurface,
+        build_store, authority_resolver, additional_fact_definitions=(), session_ref=None,
+    ) -> TenderJourneyHeadV1:
+        """Correct one retained semantic proposal through its existing owner."""
+        import json
+        from contracts.knowledge_classification import RuntimeContextDTO
+        from contracts.normative_semantics import NormativeSemanticProposalEvidenceV1
+        from services.normative_schema_production_service import NormativeSchemaProductionService
+        from services.normative_semantic_production_service import NormativeSemanticProductionService
+
+        head = self._requirements_access(
+            ctx=ctx, journey_id=journey_id, build_store=build_store,
+            authority_resolver=authority_resolver, authorization_class="TENANT_ADMIN",
+        )
+        scope = dict(
+            journey_id=journey_id, organization_id=ctx.organization_id,
+            workspace_id=ctx.workspace_id,
+        )
+        command_basis = dict(
+            predecessor_pin=predecessor_pin.model_dump(mode="json"),
+            corrected_output=corrected_output, rationale=rationale,
+        )
+        if additional_fact_definitions:
+            from contracts.normative_schema import NormativeFactDefinitionV1
+
+            attached = self._store.get_session_journey(organization_id=ctx.organization_id, workspace_id=ctx.workspace_id, actor_ref="user:" + ctx.user_id,
+                session_ref=session_ref) if session_ref else None
+            if attached is None or attached.journey_id != journey_id:
+                raise ValueError("JOURNEY_VOCABULARY_SESSION_MISMATCH")
+            additional_fact_definitions = tuple(sorted(
+                (NormativeFactDefinitionV1.model_validate(fact) for fact in additional_fact_definitions),
+                key=lambda fact: fact.fact_ref,
+            ))
+            command_basis["additional_fact_definitions"] = [
+                fact.model_dump(mode="json") for fact in additional_fact_definitions
+            ]
+        effective_command_id = command_id + ":" + content_hash(command_basis)
+        prior_transitions = [t for t in self.history(**scope)
+            if t.idempotency_key == idempotency_key]
+        if prior_transitions:
+            if len(prior_transitions) != 1 or prior_transitions[0].command_id != effective_command_id:
+                raise ValueError("IDEMPOTENCY_KEY_REUSED")
+            return head
+        if head.lifecycle_status != "ACTIVE" or head.current_phase != "CERTIFYING_CONTEXT":
+            raise ValueError("CERTIFICATION_NOT_REQUIRED_IN_CURRENT_PHASE")
+        if predecessor_pin.artifact_kind != "normative_semantic_proposal_evidence":
+            raise ValueError("NORMATIVE_SEMANTIC_CORRECTION_KIND_MISMATCH")
+        if expected_revision != head.revision:
+            raise ValueError("STALE_JOURNEY_REVISION")
+
+        schema_pins = [b.pin for b in head.artifact_bindings if b.role == "normative_schema"]
+        competency_pins = [b.pin for b in head.artifact_bindings if b.role == "competency_contract"]
+        intent_pins = [b.pin for b in head.artifact_bindings if b.role == "graph_intent"]
+        if len(schema_pins) != 1 or len(competency_pins) != 1 or len(intent_pins) != 1:
+            raise ValueError("JOURNEY_SEMANTIC_INPUT_MISMATCH")
+        schema, adequacy = NormativeSchemaProductionService.read_persisted(
+            store=build_store, organization_id=ctx.organization_id,
+            workspace_id=ctx.workspace_id, schema_pin=schema_pins[0],
+        )
+        competency, intent = competency_pins[0], intent_pins[0]
+        if (
+            (schema.competency_contract_ref, schema.competency_contract_hash)
+            != (competency.artifact_ref, competency.artifact_hash)
+            or (schema.graph_intent_brief_ref, schema.graph_intent_brief_hash)
+            != (intent.artifact_ref, intent.artifact_hash)
+        ):
+            raise ValueError("JOURNEY_SEMANTIC_INPUT_MISMATCH")
+        retained = build_store.get(
+            organization_id=ctx.organization_id, workspace_id=ctx.workspace_id,
+            artifact_ref=predecessor_pin.artifact_ref,
+            contract_type=NormativeSemanticProposalEvidenceV1,
+        )
+        if retained is None or retained.evidence_hash != predecessor_pin.artifact_hash:
+            raise ValueError("NORMATIVE_SEMANTIC_PROPOSAL_PIN_MISMATCH")
+        request = json.loads(retained.input_text)
+        if (
+            request.get("normative_schema") != schema.model_dump(mode="json")
+            or request.get("schema_adequacy") != adequacy.model_dump(mode="json")
+        ):
+            raise ValueError("NORMATIVE_SEMANTIC_CORRECTION_INPUT_MISMATCH")
+
+        candidate_pins = [b.pin for b in head.artifact_bindings if b.role == "normative_semantics"]
+        if len(candidate_pins) > 1:
+            raise ValueError("NORMATIVE_SEMANTIC_CANDIDATE_AMBIGUOUS")
+        predecessor_candidate_pin = candidate_pins[0] if candidate_pins else None
+        if predecessor_candidate_pin is not None:
+            predecessor = NormativeSemanticProductionService.read_persisted(
+                store=build_store, organization_id=ctx.organization_id,
+                workspace_id=ctx.workspace_id, candidate_pin=predecessor_candidate_pin,
+            )
+            if (predecessor.proposal_evidence_ref, predecessor.proposal_evidence_hash) != (
+                predecessor_pin.artifact_ref, predecessor_pin.artifact_hash,
+            ):
+                raise ValueError("NORMATIVE_SEMANTIC_CORRECTION_PREDECESSOR_MISMATCH")
+
+        actor = RuntimeContextDTO(
+            organization_id=ctx.organization_id, workspace_id=ctx.workspace_id,
+            actor_id=ctx.user_id,
+        )
+        vocabulary_schema_pin = None
+        schema_bindings = ()
+        correction_time = datetime.now(timezone.utc)
+        if additional_fact_definitions:
+            if predecessor_candidate_pin is None:
+                raise ValueError("NORMATIVE_SEMANTIC_VOCABULARY_LINEAGE_REQUIRED")
+            schema, adequacy = NormativeSchemaProductionService.review_vocabulary_persisted(
+                store=build_store, authority_resolver=authority_resolver, ctx=ctx, schema_pin=schema_pins[0],
+                additions=additional_fact_definitions, rationale=rationale,
+                request_id="journey-vocabulary-review:" + content_hash(dict(
+                    journey_id=journey_id, idempotency_key=idempotency_key, command_id=effective_command_id,
+                )), reviewed_at=correction_time,
+            )
+            if not adequacy.certifiable_s3_allowed:
+                raise ValueError("NORMATIVE_VOCABULARY_SCHEMA_NOT_ADEQUATE")
+            vocabulary_schema_pin = ArtifactPinV1(artifact_kind="normative_schema_contract",
+                artifact_ref=schema.schema_ref, artifact_hash=schema.schema_hash)
+            schema_bindings = self._qualified_schema_bindings(schema, adequacy)
+        correction_owner = NormativeSemanticProductionService(
+            llm=None, provider="governed-correction-review", model="not_applicable",
+        )
+        candidate = correction_owner.review_rejected_proposal_persisted(
+            ctx=ctx, authority_resolver=authority_resolver, store=build_store,
+            predecessor_pin=predecessor_pin, corrected_output=corrected_output,
+            reviewer_kind="delegated_ai", rationale=rationale,
+            request_id="journey-normative-correction:" + content_hash(dict(
+                journey_id=journey_id, idempotency_key=idempotency_key,
+                command_id=effective_command_id,
+            )), reviewed_at=correction_time,
+            predecessor_candidate_pin=predecessor_candidate_pin, vocabulary_schema_pin=vocabulary_schema_pin,
+        )
+        authority_resolver.require_current_actor(actor_context=actor, authorization_class="TENANT_ADMIN")
+        if (candidate.normative_schema_ref, candidate.normative_schema_hash) != (
+            schema.schema_ref, schema.schema_hash,
+        ):
+            raise ValueError("NORMATIVE_SEMANTIC_CORRECTION_SCHEMA_MISMATCH")
+        binding = JourneyArtifactBindingV1(
+            role="normative_semantics", owner_kind="NormativeSemanticProductionService",
+            pin=ArtifactPinV1(
+                artifact_kind="normative_semantic_candidate_set",
+                artifact_ref=candidate.candidate_set_ref,
+                artifact_hash=candidate.candidate_set_hash,
+            ),
+        )
+        return self.advance(
+            **scope, expected_revision=expected_revision,
+            to_phase="CERTIFYING_CONTEXT", command_id=effective_command_id,
+            actor_ref="user:" + ctx.user_id, surface=surface,
+            cause_code="NORMATIVE_SEMANTICS_CORRECTED",
+            idempotency_key=idempotency_key, operation_receipt=binding,
+            artifact_bindings=(*schema_bindings, binding),
+        )
+
+    @staticmethod
+    def _qualified_schema_bindings(schema, adequacy):
+        return (
+            JourneyArtifactBindingV1(role="normative_schema", owner_kind="NormativeSchemaProductionService",
+                pin=ArtifactPinV1(artifact_kind="normative_schema_contract",
+                    artifact_ref=schema.schema_ref, artifact_hash=schema.schema_hash)),
+            JourneyArtifactBindingV1(role="schema_adequacy", owner_kind="OntologySchemaAdequacyService",
+                pin=ArtifactPinV1(artifact_kind="schema_adequacy_report",
+                    artifact_ref=adequacy.report_ref, artifact_hash=adequacy.report_hash)),
+        )
+
+    def _recover_candidate_schema_for_validation(self, *, head, build_store, candidate_pin, selected_schema_pin):
+        """Bind a saved vocabulary successor without reviewing or compiling it again."""
+        from services.normative_schema_production_service import NormativeSchemaProductionService
+        from services.normative_semantic_production_service import NormativeSemanticProductionService
+
+        selected = [item.pin for item in head.artifact_bindings if item.role == "normative_semantics"]
+        if selected != [candidate_pin] or any(item.role in {"certification", "source_validation_execution"}
+                                                for item in head.artifact_bindings):
+            raise ValueError("JOURNEY_VALIDATION_RETAINED_CANDIDATE_MISMATCH")
+        scope = dict(organization_id=head.organization_id, workspace_id=head.workspace_id)
+        candidate = NormativeSemanticProductionService.read_persisted(
+            store=build_store, **scope, candidate_pin=candidate_pin,
+        )
+        schema_pin = ArtifactPinV1(artifact_kind="normative_schema_contract",
+            artifact_ref=candidate.normative_schema_ref, artifact_hash=candidate.normative_schema_hash)
+        schema, adequacy = NormativeSchemaProductionService.read_persisted(
+            store=build_store, **scope, schema_pin=schema_pin,
+        )
+        NormativeSchemaProductionService.verify_vocabulary_predecessor(
+            store=build_store, scope=scope, schema=schema, predecessor_pin=selected_schema_pin,
+        )
+        if candidate.completeness_state != "COMPLETE" or not adequacy.certifiable_s3_allowed:
+            raise ValueError("JOURNEY_VALIDATION_RETAINED_CANDIDATE_UNQUALIFIED")
+        return schema_pin, self._qualified_schema_bindings(schema, adequacy)
+
     async def propose_validation_cases(
         self,
         *,
@@ -1635,6 +1894,8 @@ class TenderJourneyService:
         command_id: str,
         idempotency_key: str,
         surface: TenderJourneySurface,
+        correction=None,
+        session_ref: str | None = None,
     ) -> TenderJourneyHeadV1:
         from contracts.knowledge_classification import RuntimeContextDTO
         from contracts.ontology_building import CompetencyContractV1
@@ -1650,7 +1911,7 @@ class TenderJourneyService:
         if (
             not isinstance(build_store, OntologyBuildStore)
             or not isinstance(authority_resolver, RuntimeAuthorityResolver)
-            or not isinstance(producer, SourceValidationCaseProductionService)
+            or (correction is None and not isinstance(producer, SourceValidationCaseProductionService))
         ):
             raise TypeError("validation case proposal requires production owners")
         actor = RuntimeContextDTO(
@@ -1658,7 +1919,8 @@ class TenderJourneyService:
             workspace_id=ctx.workspace_id,
             actor_id=ctx.user_id,
         )
-        authority_resolver.require_current_actor(actor_context=actor)
+        authority = "TENANT_ADMIN" if correction is not None else "TENANT_MEMBER"
+        authority_resolver.require_current_actor(actor_context=actor, authorization_class=authority)
         if (
             not ctx.authenticated
             or build_store._path.resolve() != self._store.db_path.resolve()
@@ -1666,6 +1928,23 @@ class TenderJourneyService:
             != ontology_build_store_path(ctx.workspace_root).resolve()
         ):
             raise ValueError("JOURNEY_WORKSPACE_OWNER_MISMATCH")
+        if correction is not None:
+            from contracts.tender_journey import TenderJourneyValidationCaseCorrectionV1
+
+            self._requirements_access(ctx=ctx, journey_id=journey_id, build_store=build_store,
+                authority_resolver=authority_resolver, authorization_class="TENANT_ADMIN")
+
+            correction = TenderJourneyValidationCaseCorrectionV1.model_validate(correction)
+            if not session_ref:
+                raise ValueError("JOURNEY_VALIDATION_SESSION_MISMATCH")
+            try:
+                self.read_for_session(
+                    organization_id=ctx.organization_id, workspace_id=ctx.workspace_id,
+                    actor_ref=f"user:{ctx.user_id}", session_ref=session_ref, journey_id=journey_id,
+                )
+            except KeyError as exc:
+                raise ValueError("JOURNEY_VALIDATION_SESSION_MISMATCH") from exc
+            command_id += ":" + content_hash(correction.model_dump(mode="json"))
         identity = dict(
             command_id=command_id,
             actor_ref=f"user:{ctx.user_id}",
@@ -1700,6 +1979,12 @@ class TenderJourneyService:
         artifact_scope = dict(
             organization_id=ctx.organization_id, workspace_id=ctx.workspace_id
         )
+        schema_bindings = ()
+        if correction is not None and correction.retained_candidate_pin is not None:
+            selected["normative_schema"], schema_bindings = self._recover_candidate_schema_for_validation(
+                head=head, build_store=build_store, candidate_pin=correction.retained_candidate_pin,
+                selected_schema_pin=selected["normative_schema"],
+            )
         schema, _ = NormativeSchemaProductionService.read_persisted(
             store=build_store, **artifact_scope, schema_pin=selected["normative_schema"]
         )
@@ -1721,21 +2006,25 @@ class TenderJourneyService:
             != (intent_pin.artifact_ref, intent_pin.artifact_hash)
         ):
             raise ValueError("JOURNEY_VALIDATION_INPUT_MISMATCH")
-        receipt, _ = await producer.produce_persisted(
-            store=build_store,
-            **artifact_scope,
-            actor_ref=identity["actor_ref"],
-            schema_pin=selected["normative_schema"],
-            request_id="journey-validation-cases:"
-            + content_hash(
-                dict(
-                    journey_id=journey_id,
-                    idempotency_key=idempotency_key,
-                    command_id=command_id,
-                )
-            ),
-            created_at=datetime.now(timezone.utc),
-        )
+        request_id = "journey-validation-cases:" + content_hash(dict(
+            journey_id=journey_id, idempotency_key=idempotency_key, command_id=command_id,
+        ))
+        created_at = datetime.now(timezone.utc)
+        if correction is None:
+            receipt, _ = await producer.produce_persisted(
+                store=build_store, **artifact_scope, actor_ref=identity["actor_ref"],
+                schema_pin=selected["normative_schema"], request_id=request_id, created_at=created_at,
+            )
+        else:
+            prior = [item.pin for item in head.artifact_bindings if item.role == "validation_case_proposal"]
+            if prior != [correction.predecessor_pin]:
+                raise ValueError("JOURNEY_VALIDATION_PROPOSAL_MISMATCH")
+            receipt, _ = SourceValidationCaseProductionService.propose_reviewed_persisted(
+                ctx=ctx, authority_resolver=authority_resolver, store=build_store,
+                schema_pin=selected["normative_schema"], predecessor_proposal_pin=correction.predecessor_pin,
+                output=correction.output.model_dump(mode="json"), rationale=correction.rationale,
+                request_id=request_id, created_at=created_at,
+            )
         binding = JourneyArtifactBindingV1(
             role="validation_case_proposal",
             owner_kind="SourceValidationCaseProductionService",
@@ -1745,7 +2034,7 @@ class TenderJourneyService:
                 artifact_hash=receipt.evidence_hash,
             ),
         )
-        authority_resolver.require_current_actor(actor_context=actor)
+        authority_resolver.require_current_actor(actor_context=actor, authorization_class=authority)
         return self.advance(
             **scope,
             expected_revision=expected_revision,
@@ -1753,7 +2042,7 @@ class TenderJourneyService:
             **identity,
             idempotency_key=idempotency_key,
             operation_receipt=binding,
-            artifact_bindings=(binding,),
+            artifact_bindings=(*schema_bindings, binding),
         )
 
     @staticmethod
@@ -1795,6 +2084,7 @@ class TenderJourneyService:
         proposal_pin: ArtifactPinV1, decision: str, rationale: str,
         build_store, authority_resolver, command_id: str, idempotency_key: str,
         surface: TenderJourneySurface, case_review_pins: tuple[ArtifactPinV1, ...] = (), case_rule_expectations=None,
+        case_result_rule_refs=None,
     ) -> TenderJourneyHeadV1:
         from contracts.knowledge_classification import RuntimeContextDTO
         from services.runtime_context_transition_service import RuntimeAuthorityResolver
@@ -1815,6 +2105,11 @@ class TenderJourneyService:
             from pydantic import TypeAdapter
             from contracts.validation_contract import CaseRuleExpectations
             case_basis["case_rule_expectations"] = TypeAdapter(CaseRuleExpectations).validate_python(case_rule_expectations)
+        if case_result_rule_refs is not None:
+            from pydantic import TypeAdapter
+            from contracts.validation_contract import CaseResultRuleRefs
+
+            case_basis["case_result_rule_refs"] = TypeAdapter(CaseResultRuleRefs).validate_python(case_result_rule_refs)
         digest = content_hash(dict(proposal=proposal_pin.model_dump(mode="json"), decision=decision, rationale=rationale, **case_basis))
         identity = dict(command_id=command_id + ":" + digest, actor_ref="user:" + ctx.user_id,
             surface=surface, cause_code="VALIDATION_CASES_REVIEWED")
@@ -1840,6 +2135,7 @@ class TenderJourneyService:
         review, _ = ValidationContractReviewService().decide_source_cases_persisted(ctx=ctx,
             authority_resolver=authority_resolver, store=build_store, proposal_pin=proposal_pin,
             case_review_pins=selected_reviews, case_rule_expectations=case_basis.get("case_rule_expectations"),
+            case_result_rule_refs=case_basis.get("case_result_rule_refs"),
             decision=decision, rationale=rationale, decided_at=datetime.now(timezone.utc),
             request_id="journey-validation-review:" + content_hash(dict(journey_id=journey_id,
                 idempotency_key=idempotency_key, command_id=identity["command_id"])))
@@ -1875,7 +2171,7 @@ class TenderJourneyService:
     def validate_source_semantics(
         self, *, ctx: RequestContext, journey_id: str, expected_revision: int,
         build_store, authority_resolver, command_id: str, idempotency_key: str,
-        surface: TenderJourneySurface,
+        surface: TenderJourneySurface, quality_review=None, session_ref=None,
     ) -> TenderJourneyHeadV1:
         from contracts.knowledge_classification import RuntimeContextDTO
         from services.runtime_context_transition_service import RuntimeAuthorityResolver
@@ -1889,6 +2185,20 @@ class TenderJourneyService:
         if (not ctx.authenticated or build_store._path.resolve() != self._store.db_path.resolve()
             or self._store.db_path.resolve() != ontology_build_store_path(ctx.workspace_root).resolve()):
             raise ValueError("JOURNEY_WORKSPACE_OWNER_MISMATCH")
+        if quality_review is not None:
+            from contracts.tender_journey import TenderJourneyQualityApplicabilityV1
+            from services.runtime_errors import RuntimeContextError
+
+            quality_review = TenderJourneyQualityApplicabilityV1.model_validate(quality_review)
+            _, membership = authority_resolver._current_identity_context(actor)
+            if not membership["can_change_settings"]:
+                raise RuntimeContextError("FORBIDDEN_ACTOR")
+            attached = self._store.get_session_journey(organization_id=ctx.organization_id,
+                workspace_id=ctx.workspace_id, actor_ref=f"user:{ctx.user_id}",
+                session_ref=session_ref) if session_ref else None
+            if attached is None or attached.journey_id != journey_id:
+                raise ValueError("JOURNEY_QUALITY_REVIEW_SESSION_MISMATCH")
+            command_id += ":" + content_hash(quality_review.model_dump(mode="json"))
         identity = dict(command_id=command_id, actor_ref="user:" + ctx.user_id,
             surface=surface, cause_code="SOURCE_SEMANTICS_VALIDATED")
         scope = dict(journey_id=journey_id, organization_id=ctx.organization_id, workspace_id=ctx.workspace_id)
@@ -1912,8 +2222,23 @@ class TenderJourneyService:
         authority_pins = [binding.pin for binding in head.artifact_bindings if binding.role == "authority_dependencies"]
         if len(authority_pins) > 1:
             raise ValueError("CERTIFICATION_AUTHORITY_AMBIGUOUS")
-        receipt, _ = QualityEvaluationService().run_source_persisted(ctx=ctx,
-            authority_pin=authority_pins[0] if authority_pins else None,
+        profile_pin = None
+        if quality_review is not None:
+            from services.ontology_quality_profile_service import QualityProfileService
+
+            profile, _ = QualityProfileService.review_persisted(
+                store=build_store, authority_resolver=authority_resolver, ctx=ctx,
+                candidate_pin=candidates[0], validation_pin=ArtifactPinV1(artifact_kind="validation_contract",
+                    artifact_ref=contract.validation_contract_ref, artifact_hash=contract.validation_contract_hash),
+                entries=quality_review.entries, conflict_audit=quality_review.conflict_audit,
+                precedence_expectations=quality_review.precedence_expectations, reviewer_kind="delegated_ai",
+                request_id="journey-quality-applicability:" + content_hash(dict(
+                    journey_id=journey_id, idempotency_key=idempotency_key, command_id=command_id,
+                )), reviewed_at=datetime.now(timezone.utc),
+            )
+            profile_pin = profile.pin()
+        receipt, quality = QualityEvaluationService().run_source_persisted(ctx=ctx,
+            authority_pin=authority_pins[0] if authority_pins else None, profile_pin=profile_pin,
             authority_resolver=authority_resolver, store=build_store, candidate_pin=candidates[0],
             review_pin=ArtifactPinV1(artifact_kind="source_validation_review_decision",
                 artifact_ref=review.decision_ref, artifact_hash=review.decision_hash),
@@ -1922,9 +2247,33 @@ class TenderJourneyService:
         binding = JourneyArtifactBindingV1(role="source_validation_execution", owner_kind="QualityEvaluationService",
             pin=ArtifactPinV1(artifact_kind="source_validation_execution",
                 artifact_ref=receipt.execution_ref, artifact_hash=receipt.execution_hash))
+        execution_bindings = ()
+        if quality_review is not None and quality.disposition in {"QUALIFIED", "QUALIFIED_WITH_WARNINGS"}:
+            from contracts.normative_semantics import NormativeSemanticCandidateSetV1
+            from contracts.ontology_validation import CompiledRulePlanV1
+            from services.ontology_a1_certification_evaluator import OntologyA1CertificationEvaluator
+
+            candidate = build_store.get(organization_id=ctx.organization_id, workspace_id=ctx.workspace_id,
+                artifact_ref=candidates[0].artifact_ref, contract_type=NormativeSemanticCandidateSetV1)
+            plan = build_store.get(organization_id=ctx.organization_id, workspace_id=ctx.workspace_id,
+                artifact_ref=receipt.plan_pin.artifact_ref, contract_type=CompiledRulePlanV1) if receipt.plan_pin else None
+            if (candidate is None or candidate.candidate_set_hash != candidates[0].artifact_hash
+                    or plan is None or plan.plan_hash != receipt.plan_pin.artifact_hash):
+                raise ValueError("JOURNEY_VALIDATION_EXECUTION_MISMATCH")
+            execution = OntologyA1CertificationEvaluator().execution_plan(
+                quality_evaluation=quality, validation=contract, candidate=candidate,
+                plan=plan, certified_at=receipt.executed_at, store=build_store,
+            )
+            self._requirements_access(ctx=ctx, journey_id=journey_id, build_store=build_store,
+                authority_resolver=authority_resolver, authorization_class="TENANT_ADMIN")
+            build_store.put(execution)
+            execution_bindings = (JourneyArtifactBindingV1(role="validated_execution_plan",
+                owner_kind="OntologyA1CertificationEvaluator", pin=ArtifactPinV1(
+                    artifact_kind="certified_semantic_execution_plan", artifact_ref=execution.execution_plan_ref,
+                    artifact_hash=execution.execution_plan_hash)),)
         authority_resolver.require_current_actor(actor_context=actor)
         return self.advance(**scope, expected_revision=expected_revision, to_phase="CERTIFYING_CONTEXT",
-            **identity, idempotency_key=idempotency_key, operation_receipt=binding, artifact_bindings=(binding,))
+            **identity, idempotency_key=idempotency_key, operation_receipt=binding, artifact_bindings=(binding, *execution_bindings))
 
     @classmethod
     def resolve_source_validation(cls, *, head, build_store):

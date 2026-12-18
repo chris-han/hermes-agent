@@ -18,6 +18,11 @@ class ChatRequestEffect:
         from agents.gateway_identity import get_user_record, get_user_organization_context
         from pathlib import Path
         self.metadata = kwargs['request_metadata']
+        assistant_context = kwargs.get('assistant_workbench_context')
+        self.assistant_metadata = (
+            {'interaction_workbench_context': json.loads(assistant_context)}
+            if assistant_context is not None else None
+        )
         from agents.sessiondb_dev_selector import development_postgres_sessiondb
 
         scoped = request_context is not None
@@ -63,6 +68,22 @@ class ChatRequestEffect:
                            or session.get('source') != 'api_server'
                            or self.db.development_session_creation_pending(self.session_id)):
                 raise HTTPException(409, 'Current scoped conversation required')
+            branch = kwargs.get('branch_selection')
+            if branch is not None:
+                rows = self.db.get_messages(self.session_id, limit=1, offset=branch['sequence'] - 1)
+                row = rows[0] if rows else {}
+                origin_metadata = row.get('display_metadata') or {}
+                candidates = origin_metadata.get('interaction_workbench_branches')
+                selection = (self.assistant_metadata or {}).get('interaction_workbench_context')
+                if (
+                    origin_metadata.get('interaction_workbench_context') != selection
+                    or row.get('role') != 'assistant' or str(row.get('id')) != branch['messageId']
+                    or not isinstance(candidates, list) or len(candidates) > 3
+                    or sum(isinstance(item, dict) and item.get('id') == branch['branchId']
+                           and item.get('text') == kwargs['branch_text'] for item in candidates) != 1
+                ):
+                    raise HTTPException(409, 'Workbench branch no longer matches its assistant origin')
+                self.metadata = {**self.metadata, 'interaction_branch': branch}
             expected_model = kwargs.get('expected_model')
             if scoped and expected_model is not None:
                 lock = self.db.get_session_model_config_value(self.session_id, 'browser_model_lock', {})
@@ -80,6 +101,8 @@ class ChatRequestEffect:
             if kwargs.get('source_context') is not None:
                 payload_fields['source_context_hash'] = hashlib.sha256(
                     kwargs['source_context'].encode('utf-8')).hexdigest()
+            if branch is not None:
+                payload_fields['interaction_branch'] = branch
             payload = _canonical(payload_fields)
             identity = derive_effect_identity(workflow_id=workflow, effect_type='native-main-turn',
                                               semantic_round=1, canonical_payload=payload)
@@ -131,7 +154,32 @@ class ChatRequestEffect:
             raise HTTPException(409, 'Chat request pending or execution uncertain; recover original history')
         return None
 
-    def prepare_isolated_user_message(self, message, holder):
+    @property
+    def _isolated_turn_holder(self):
+        return "scoped-workspace:" + self.attempt_id
+
+    def acquire_isolated_turn(self, *, lease_seconds):
+        if not self.db.try_acquire_session_turn_lease(
+            self.session_id, self._isolated_turn_holder, ttl_seconds=lease_seconds,
+        ):
+            raise HTTPException(409, "Scoped Workspace conversation already has an active turn")
+
+    def release_isolated_turn(self):
+        self.db.release_session_turn_lease(self.session_id, self._isolated_turn_holder)
+
+    def finish_isolated_turn(self, text, usage):
+        self.db.append_message(
+            self.session_id, "assistant", text, turn_lease_holder=self._isolated_turn_holder,
+            **({"display_metadata": self.assistant_metadata} if self.assistant_metadata is not None else {}),
+        )
+        self.complete(text, completion_id="chatcmpl-" + uuid4().hex, usage=usage)
+        return self.claim_or_replay()
+
+    def prepare_isolated_user_message(self, message, *, source_history_message_ids=None):
+        if source_history_message_ids is not None:
+            rows = self.db.get_messages(self.session_id, latest=True, limit=2)
+            if tuple(row.get("id") for row in rows) != source_history_message_ids:
+                raise HTTPException(409, "Tender continuation history changed")
         history = self.db.get_messages_as_conversation(self.session_id)
         if self.reconciled_not_applied:
             rows = self.db.get_messages(self.session_id)
@@ -147,7 +195,7 @@ class ChatRequestEffect:
                 raise HTTPException(409, 'Original scoped request message changed')
             return history[:-1]
         self.db.append_message(self.session_id, 'user', message,
-                               display_metadata=self.metadata, turn_lease_holder=holder)
+                               display_metadata=self.metadata, turn_lease_holder=self._isolated_turn_holder)
         return history
 
     def complete(self, text, *, completion_id=None, usage=None):
@@ -199,6 +247,19 @@ class ChatRequestEffect:
         return dict(id=pinned['completion_id'], object='chat.completion',
             choices=[dict(index=0, message=dict(role='assistant',content=rows[0]['content']),finish_reason='stop')],
             usage=pinned['usage'])
+
+    def completed_native_row(self):
+        """Return only the assistant row bound by this request's completed receipt."""
+        effect = self.box.get(self.effect_id)
+        if effect.state != 'COMPLETED' or not effect.receipt_ref:
+            raise HTTPException(409, 'Completed native chat receipt required')
+        self._read_receipt(effect.receipt_ref)
+        pinned = json.loads(effect.receipt_ref)
+        rows = [row for row in self.db.get_messages(self.session_id)
+                if str(row['id']) == pinned['message_id']]
+        if len(rows) != 1:
+            raise HTTPException(409, 'Chat request native receipt changed')
+        return rows[0]
 
     def uncertain(self, detail='native_chat_response_uncertain'):
         effect = self.box.get(self.effect_id)

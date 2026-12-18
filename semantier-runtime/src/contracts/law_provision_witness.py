@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from typing import Literal
 from datetime import datetime
-from contracts.ontology_validation import CompiledRulePlanV1, RuntimeSemanticEvaluationBundleV1
+from contracts.ontology_validation import CompiledRulePlanV1
+from contracts.ontology_validation import RuntimeRuleEvaluationSetV1
 from contracts.validation_contract import SourceValidationCaseV1
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from contracts.evidence_location import EvidenceRef
@@ -139,7 +140,7 @@ class LawProvisionSourceLocalQualificationV1(_Pinned):
     unresolved_states: dict[str, str]
     probe_plan: CompiledRulePlanV1
     cases: tuple[SourceValidationCaseV1, ...] = Field(min_length=1)
-    results: tuple[RuntimeSemanticEvaluationBundleV1, ...] = Field(min_length=1)
+    results: tuple[RuntimeRuleEvaluationSetV1, ...] = Field(min_length=1)
     qualification_owner_hash: str = Field(pattern=SHA256_PATTERN)
     evaluator_hash: str = Field(pattern=SHA256_PATTERN)
     contract_hash: str = Field(pattern=SHA256_PATTERN)

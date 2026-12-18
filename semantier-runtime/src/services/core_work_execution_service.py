@@ -28,6 +28,17 @@ from agents.weixin_pc_native_login import WEIXIN_LOGIN_TERMINAL_STATES
 from services.core_work_service import CoreWorkService, lock
 
 
+# These bundled integrations require public network access. Managed task
+# namespaces intentionally expose only the model socket, and their cold plugin
+# loads consume the Gateway readiness window without making those integrations
+# usable.
+_UNAVAILABLE_TASK_PROVIDERS = frozenset({
+    "browser/browser_use",
+    "image_gen/deepinfra",
+    "video_gen/deepinfra",
+})
+
+
 def weixin_artifact_path(path):
     if (not isinstance(path, str) or not 0 < len(path) <= 512
             or any(part in {"", ".", ".."} for part in path.split("/"))
@@ -48,7 +59,7 @@ def configure_profile(profile: Path, route: dict, *, scheduled=False, qualificat
     config['agent'] = {'disabled_toolsets': ['kanban', 'delegation'] + (['cronjob'] if scheduled else [])}
     if qualification:
         config['updates']={'check':False}
-        config['plugins']={'auto_update_check_hours':0}
+        config.setdefault('plugins', {})['auto_update_check_hours']=0
         config['model']['context_length']=65536
         config['agent'].update(api_max_retries=1,auto_recovery_cycles=0)
         config['models_dev']={'url':route['base_url'].removesuffix('/v1')+'/models-dev.json'}
@@ -62,6 +73,11 @@ def configure_profile(profile: Path, route: dict, *, scheduled=False, qualificat
             enabled.append("weixin_pc")
         config.setdefault("platform_toolsets", {})["api_server"] = ["weixin_pc"]
         config.setdefault("tools", {})["tool_search"] = {"enabled": "off"}
+    plugins = config.setdefault("plugins", {})
+    disabled = plugins.get("disabled", [])
+    if not isinstance(disabled, list) or any(not isinstance(name, str) for name in disabled):
+        raise ValueError("executor plugin disable policy must be a list of names")
+    plugins["disabled"] = sorted(set(disabled) | _UNAVAILABLE_TASK_PROVIDERS)
     config['kanban'] = {'dispatch_in_gateway': False}
     path.write_text(yaml.safe_dump(config, sort_keys=False))
     verify_profile(path, route, scheduled=scheduled, qualification=qualification, weixin_connect=weixin_connect)
@@ -78,7 +94,10 @@ def verify_profile(path: Path, route: dict, *, scheduled=False, qualification=Fa
     expected_model={'default':route['model'],'provider':route['provider'],'base_url':route['base_url']}
     expected_agent={'disabled_toolsets':['kanban','delegation']+(['cronjob'] if scheduled else [])}
     if qualification:
-        expected_plugins = {"auto_update_check_hours": 0}
+        expected_plugins = {
+            "auto_update_check_hours": 0,
+            "disabled": sorted(_UNAVAILABLE_TASK_PROVIDERS),
+        }
         if weixin_connect:
             expected_plugins["enabled"] = ["weixin_pc"]
         if config.get('updates') != {'check': False} or config.get('plugins') != expected_plugins:
@@ -95,6 +114,11 @@ def verify_profile(path: Path, route: dict, *, scheduled=False, qualification=Fa
         raise ValueError("Weixin PC toolset configuration changed")
     if config.get('model') != expected_model:
         raise ValueError('executor route configuration changed')
+    plugin_config = config.get('plugins')
+    disabled_plugins = plugin_config.get('disabled') if isinstance(plugin_config, dict) else None
+    if (not isinstance(disabled_plugins, list)
+            or not _UNAVAILABLE_TASK_PROVIDERS.issubset(disabled_plugins)):
+        raise ValueError('executor provider plugin policy changed')
     if any(key in config for key in ('custom_providers', 'fallbacks')):
         raise ValueError('executor fallback configuration refused')
     if config.get('agent') != expected_agent or config.get('kanban') != {'dispatch_in_gateway': False}:
@@ -890,10 +914,14 @@ class ManagedWorkExecutionService:
                 raise
 
     def _execution_inputs(self, context, row, *, continuation_prompt=None):
-        weixin = row["input"].get("connector") == "weixin_pc"
+        from agents.managed_model_grant import ordinary_core_chat_work
+        from agents.model_gateway.task_authority import split_inference
+
+        work = row["input"]
+        weixin = work.get("connector") == "weixin_pc"
         if weixin and self._weixin_connector_for_owner is None:
             raise PermissionError("Hosted Weixin connector unavailable")
-        instruction = row['input'].get('instruction')
+        instruction = work.get('instruction')
         if not isinstance(instruction, str) or not instruction.strip() or len(instruction.encode()) > 32768:
             raise ValueError('work input requires instruction (maximum 32768 bytes)')
         if weixin:
@@ -904,16 +932,28 @@ class ManagedWorkExecutionService:
             submitted_at = instant(row["created_at"]).isoformat()
             instruction += "\n\n" + anchor.text.format(submitted_at_utc=submitted_at)
         grant = None
-        if (self._hosted_model_for_owner is not None and weixin
-                and os.environ.get("SEMANTIER_MANAGED_PRIVATE_MODEL") == "1"):
+        hosted_core_chat = (
+            self._hosted_model_for_owner is not None and split_inference() and ordinary_core_chat_work(work)
+        )
+        if hosted_core_chat:
+            tasks = context.workspace_root / "tasks"
+            if (tasks.resolve() != tasks or not tasks.is_dir() or not os.access(tasks, os.W_OK | os.X_OK)):
+                raise PermissionError("Current managed task workspace unavailable")
+        if self._hosted_model_for_owner is not None and (
+            hosted_core_chat or (weixin and os.environ.get("SEMANTIER_MANAGED_PRIVATE_MODEL") == "1")
+        ):
             grant = self._hosted_model_for_owner(context, row["id"])
         route = grant.route if grant is not None else resolve_task_model(context)
         model_binding = grant.binding if grant is not None else None
         retained_skill = row["execution_reservation"]["skill"] if continuation_prompt is not None else None
-        if grant is not None:
+        if grant is not None and weixin:
             skill_pin = "repo:semantier-skills/plugins/weixin_pc/SKILL.md"
             skill_id = "weixin-pc"
             body = (_WEIXIN_PLUGIN_SOURCE / "SKILL.md").read_bytes()
+        elif grant is not None:
+            skill_pin = "repo:src/prompts/tasks/task-runtime-skill.md"
+            skill_id = "task-runtime"
+            body = (Path(__file__).parents[1] / "prompts/tasks/task-runtime-skill.md").read_bytes()
         else:
             skill_pin = retained_skill["pin"] if retained_skill is not None else baseline(context)
             skill_id, body = read_skill(context, skill_pin)
@@ -1049,7 +1089,7 @@ class ManagedWorkExecutionService:
         work_input = work["input"]
         chat_progress = bool(work_input.get("conversation_id"))
         weixin_connect = work_input.get("connector") == "weixin_pc"
-        private_model = os.environ.get("SEMANTIER_MANAGED_PRIVATE_MODEL") == "1"
+        private_model = grant is not None or os.environ.get("SEMANTIER_MANAGED_PRIVATE_MODEL") == "1"
         scheduled = scheduled or chat_progress
         qualification=chat_progress and bool(os.environ.get('SEMANTIER_CHAT_QUALIFICATION_HTTP_LIMITS'))
         def progress(event):
@@ -1107,7 +1147,7 @@ class ManagedWorkExecutionService:
                     resources.enter_context(serve_managed_model_socket(
                         profile, route, authorize=authorize_model, storage_context=worker_storage_context(),
                         grant=grant, run_id=run_id, work_id=work_id, receipts=billing_receipts,
-                        weixin_connect=weixin_connect,
+                        weixin_connect=weixin_connect, core_chat=chat_progress,
                     ))
                 if weixin_connect:
                     failure_stage = 'weixin_connector'
@@ -1145,7 +1185,7 @@ class ManagedWorkExecutionService:
                 authority_watcher.start()
                 watcher = authority_watcher
                 run = connector.run(query=instruction, run_id=run_id, provider_args=('--provider', route['provider'], '--model', route['model'], '--base-url', route['base_url']), timeout=timeout, cancel=cancelled, on_event=(lambda event: progress_storage.run(progress, event)) if chat_progress else None, workspace=workspace, isolate=True, reserve=reserve_native, launch_guard=launch_guard, readonly_overlays=(config_path, profile / 'managed-child-guard/sitecustomize.py'), pinned_route=route, http_limits=json.loads(os.environ['SEMANTIER_CHAT_QUALIFICATION_HTTP_LIMITS']) if chat_progress and os.environ.get('SEMANTIER_CHAT_QUALIFICATION_HTTP_LIMITS') else None, weixin_connect=weixin_connect, private_model=private_model,
-                    **({"synced_files": synced_files} if synced_files is not None else {}))
+                    core_chat=chat_progress, **({"synced_files": synced_files} if synced_files is not None else {}))
             reaped = True
             process_status = run.status
             failure_stage = 'commit'

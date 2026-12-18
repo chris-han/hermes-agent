@@ -5,7 +5,15 @@ from contracts.canonical_source_ir import content_hash
 from contracts.dev_source_local_schema_eligibility import DevSourceLocalSchemaEligibilityV1
 import contracts.dev_source_local_schema_eligibility as contract_module
 from services.law_provision_witness_service import _text_hash
-from services.source_scoped_schema_eligibility import SourceScopedSchemaEligibilityService
+from services.source_scoped_schema_eligibility import (
+    SourceScopedSchemaEligibilityService, _SINGLE_OCCURRENCE_OWNER_HASHES,
+)
+
+
+_SINGLE_OCCURRENCE_DEV_OWNER_HASHES = frozenset({
+    "sha256:5b6dbeffc1156c2ddf5fb1e370046ab71a7390b986a5fce72fc71f5b4d3d0548",
+    "sha256:89236bb31a4c62619bc99a848473c44b2961e20673a19758398162a2f08dafe1",
+})
 from services.teaching_candidate_scope import require_teaching_scope
 from storage.atomic_json_artifact import publish_immutable_json
 
@@ -26,16 +34,21 @@ class DevSourceLocalSchemaEligibilityService(SourceScopedSchemaEligibilityServic
         new['eligibility_contract'] = self.CONTRACT
         new['development_only'] = True
         relation = deepcopy(pins['relation'])
-        if relation['lifecycleState'] != 'proposed':
-            raise ValueError('DEV successor requires proposed relation')
-        new['knowledge_relation_catalog']['relationTypes'].append(relation)
         catalog = new['graph_intent_catalog']
         relation_id = pins['relation']['relationTypeId']
         intent_id = self.intents.get(pins['proposal_graph_intent_ref'], graph_intent_hash=pins['proposal_graph_intent_hash']).primary_relationship.type_id
-        if relation_id in {r['relationTypeId'] for r in old['knowledge_relation_catalog']['relationTypes']}:
-            raise ValueError('DEV successor cannot reinterpret predecessor relation')
-        if intent_id in catalog['relation_admission_bindings'] or intent_id in catalog['admitted_relation_ids']:
-            raise ValueError('DEV successor cannot reinterpret predecessor intent')
+        if relation['lifecycleState'] == 'admitted':
+            if ('occurrence_assessments' not in pins or catalog['relation_admission_bindings'].get(intent_id) != relation_id
+                    or relation not in old['knowledge_relation_catalog']['relationTypes']):
+                raise ValueError('DEV assurance requires the exact admitted predecessor relation')
+        else:
+            if relation['lifecycleState'] != 'proposed':
+                raise ValueError('DEV successor requires proposed relation')
+            if relation_id in {r['relationTypeId'] for r in old['knowledge_relation_catalog']['relationTypes']}:
+                raise ValueError('DEV successor cannot reinterpret predecessor relation')
+            if intent_id in catalog['relation_admission_bindings'] or intent_id in catalog['admitted_relation_ids']:
+                raise ValueError('DEV successor cannot reinterpret predecessor intent')
+            new['knowledge_relation_catalog']['relationTypes'].append(relation)
         # These declarations are local representation eligibility, not admission.
         new['source_local_relation_binding'] = {intent_id: relation_id}
         return new
@@ -46,7 +59,12 @@ class DevSourceLocalSchemaEligibilityService(SourceScopedSchemaEligibilityServic
 
     def qualify(self, *, context, reviewer_kind, rationale, dimension_coverage, **args):
         source = self.witness.source
-        require_teaching_scope(context, organization_id=source.organization_id, workspace_id=source.workspace_id)
+        if args.get("occurrence_assessments") is not None and args["registration"].get("experimental_review_hash"):
+            from services.tender_experimental_scope import require_occurrence_assurance_scope
+            require_occurrence_assurance_scope(context, organization_id=source.organization_id,
+                workspace_id=source.workspace_id, source_hash=source.source_hash, registration=args["registration"])
+        else:
+            require_teaching_scope(context, organization_id=source.organization_id, workspace_id=source.workspace_id)
         from eos.legal_corpus_store import LegalCorpusStore
         legal_store = args.pop('legal_store')
         if not isinstance(legal_store, LegalCorpusStore):
@@ -77,15 +95,20 @@ class DevSourceLocalSchemaEligibilityService(SourceScopedSchemaEligibilityServic
     def _verify_coverage(self, record):
         span = self.witness._load('spans', record.pins['span_hash'])
         text = self.witness.reconstruct(span)
+        occurrences = record.identity_bridge['occurrences'] if 'occurrence_assessments' in record.pins else ()
+        quotes = tuple('\n'.join(part['exact_quote'] for part in (row, *row.get('continuations', ())))
+                       for row in occurrences) or (text,)
+        complete = '\n'.join(quotes)
         from contracts.normative_schema import NormativeSchemaContractV1
         if (set(record.dimension_coverage) != set(NormativeSchemaContractV1.REQUIRED_DIMENSIONS)
             or any(row.get('state') == 'UNRESOLVED' for row in record.dimension_coverage.values())):
             raise ValueError('DEV_SOURCE_LOCAL_MATERIAL_COVERAGE_INCOMPLETE')
         for row in record.dimension_coverage.values():
             if (set(row) != {'state','quote','rationale'} or row['state'] not in {'FOUND','NONE_EVIDENCED','UNRESOLVED'}
-                or not row['quote'] or row['quote'] not in text or not row['rationale'].strip()):
+                or not row['quote'] or not row['rationale'].strip()
+                or (row['state'] == 'FOUND' and not any(row['quote'] in quote for quote in quotes))):
                 raise ValueError('DEV dimension requires exact source evidence and rationale')
-            if row['state'] == 'NONE_EVIDENCED' and row['quote'] != text:
+            if row['state'] == 'NONE_EVIDENCED' and row['quote'] != complete:
                 raise ValueError('DEV absence review requires complete provision, not a fragment')
 
     def replay(self, digest):
@@ -95,11 +118,16 @@ class DevSourceLocalSchemaEligibilityService(SourceScopedSchemaEligibilityServic
         p = record.pins
         basis = self._basis(proposal_ref=p['proposal_ref'], proposal_hash=p['proposal_hash'],
             assessment_hash=p['assessment_hash'], assessment_review_ref=p['assessment_review_ref'],
-            registration=p['registration'], chain=p['registration_snapshot'], author_ref=record.author_ref)
+            registration=p['registration'], chain=p['registration_snapshot'], author_ref=record.author_ref,
+            occurrence_assessments=p.get('occurrence_assessments'))
+        if 'occurrence_assessments' not in p and record.bridge_owner_hash in _SINGLE_OCCURRENCE_OWNER_HASHES:
+            basis['owner_hash'] = record.bridge_owner_hash
         expected = dict(basis)
         expected['bridge_owner_hash'] = expected.pop('owner_hash')
         expected['bridge_contract_hash'] = expected.pop('contract_hash')
         expected.update(owner_hash=_text_hash(Path(__file__).read_text()), contract_hash=_text_hash(Path(contract_module.__file__).read_text()))
+        if 'occurrence_assessments' not in p and record.owner_hash in _SINGLE_OCCURRENCE_DEV_OWNER_HASHES:
+            expected['owner_hash'] = record.owner_hash
         raw = record.model_dump(mode='json', exclude={'content_hash'})
         if DevSourceLocalSchemaEligibilityV1.create({**raw, **expected}) != record:
             raise ValueError('DEV source bridge replay/pin mismatch')

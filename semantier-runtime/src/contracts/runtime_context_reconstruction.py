@@ -1639,140 +1639,16 @@ class RetainedVerifierPackageV1(_ReconstructionContract):
         return self
 
 
-AdvisoryRequestId = Annotated[
-    str,
-    Field(
-        strict=True,
-        min_length=1,
-        max_length=128,
-        pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$",
-    ),
-]
 
 
-class EpisodeOutcomePinV1(_ReconstructionContract):
-    episode: ArtifactPinV1
-    assessment: ArtifactPinV1
-
-    @model_validator(mode="after")
-    def exact_pair_kinds(self) -> "EpisodeOutcomePinV1":
-        _require_pin_kind(self.episode, "empirical_episode", "episode")
-        _require_pin_kind(self.assessment, "empirical_episode_assessment", "assessment")
-        return self
 
 
-class AdvisoryContextRequestV1(_ReconstructionContract):
-    schema_version: Literal["advisory_context_request.v1"]
-    request_id: AdvisoryRequestId
-    profile: Literal["context_only_empirical_v1"]
-    purpose: Literal["NEXT_PROPOSAL"]
-    outcomes: tuple[EpisodeOutcomePinV1, ...] = Field(min_length=1, max_length=8)
-
-    @model_validator(mode="after")
-    def distinct_ordered_outcomes(self) -> "AdvisoryContextRequestV1":
-        refs = [
-            (pin.artifact_kind, pin.artifact_ref)
-            for pair in self.outcomes
-            for pin in (pair.episode, pair.assessment)
-        ]
-        if len(refs) != len(set(refs)):
-            raise ValueError("outcomes contain duplicate or conflicting pins")
-        return self
 
 
-class AdvisoryContextFormationV1(_WorkspaceIdentityContract):
-    schema_version: Literal["advisory_context_formation.v1"]
-    formation_ref: NonEmptyStr
-    formation_hash: Sha256
-    actor_id: NonEmptyStr
-    session_ref: NonEmptyStr
-    request: AdvisoryContextRequestV1
-    profile: ArtifactPinV1
-    operator: ArtifactPinV1
-    verifier_registry: ArtifactPinV1
-    verifier_package: RetainedVerifierPackageV1
-    sources: tuple[CapturedSourceV1, ...]
-    representation: CapturedJsonV1
-    usage: Literal["CONTEXT_ONLY"]
-    recorded_at: UtcDateTime
-
-    identity_prefix = "advisory-context-formation"
-    identity_ref_field = "formation_ref"
-    identity_hash_field = "formation_hash"
-    identity_label = "advisory context formation"
-
-    @model_validator(mode="after")
-    def exact_formation_links(self) -> "AdvisoryContextFormationV1":
-        _require_pin_kind(self.profile, "advisory_context_profile", "profile")
-        _require_pin_kind(self.operator, "advisory_context_operator", "operator")
-        _require_pin_kind(
-            self.verifier_registry, "packaged_verifier_registry", "verifier_registry"
-        )
-        if (
-            packaged_verifier_registry_pin(self.verifier_package.parsed_registry())
-            != self.verifier_registry
-        ):
-            raise ValueError("verifier registry hash mismatch")
-        keys = [_pin_key(source.source) for source in self.sources]
-        if keys != sorted(keys) or len(keys) != len(set(keys)):
-            raise ValueError("sources must be in unique canonical order")
-        for source in self.sources:
-            if source.verifier.registry != self.verifier_registry:
-                raise ValueError("source registry hash mismatch")
-            if any(
-                pin.artifact_kind == "advisory_context_formation"
-                for pin in (source.source, *source.dependencies)
-            ):
-                raise ValueError("formation cannot refer to a formation")
-            payload = json.loads(source.payload.canonical_json)
-            if isinstance(payload, dict):
-                for field in ("organization_id", "workspace_id"):
-                    if field in payload and payload[field] != getattr(self, field):
-                        raise ValueError("source scope mismatch")
-        return self
 
 
-class AdvisoryContextCommandV1(_WorkspaceIdentityContract):
-    schema_version: Literal["advisory_context_command.v1"]
-    command_ref: NonEmptyStr
-    command_hash: Sha256
-    actor_id: NonEmptyStr
-    session_ref: NonEmptyStr
-    operation: Literal["FORM_ADVISORY_CONTEXT"]
-    request: AdvisoryContextRequestV1
-
-    identity_prefix = "advisory-context-command"
-    identity_ref_field = "command_ref"
-    identity_hash_field = "command_hash"
-    identity_label = "advisory context command"
 
 
-class AdvisoryContextReceiptV1(_WorkspaceIdentityContract):
-    schema_version: Literal["advisory_context_receipt.v1"]
-    receipt_ref: NonEmptyStr
-    receipt_hash: Sha256
-    actor_id: NonEmptyStr
-    session_ref: NonEmptyStr
-    operation: Literal["FORM_ADVISORY_CONTEXT"]
-    request_id: AdvisoryRequestId
-    request_hash: Sha256
-    command: ArtifactPinV1
-    formation: ArtifactPinV1
-    usage: Literal["CONTEXT_ONLY"]
-    recorded_at: UtcDateTime
-
-    identity_prefix = "advisory-context-receipt"
-    identity_ref_field = "receipt_ref"
-    identity_hash_field = "receipt_hash"
-    identity_label = "advisory context receipt"
-
-    @model_validator(mode="after")
-    def exact_receipt_kinds(self) -> "AdvisoryContextReceiptV1":
-        _require_pin_kind(self.command, "advisory_context_command", "command")
-        _require_pin_kind(self.formation, "advisory_context_formation", "formation")
-        if self.request_hash != self.command.artifact_hash:
-            raise ValueError("request hash mismatch")
-        return self
 
 
 class FrozenContextFormationV1(_WorkspaceIdentityContract):
@@ -2347,34 +2223,7 @@ _SELF_BOUND_REGISTRATIONS = {
     ),
 }
 
-_SELF_BOUND_REGISTRATIONS.update(
-    {
-        "advisory_context_formation.v1": ArtifactSchemaRegistration(
-            AdvisoryContextFormationV1,
-            "advisory_context_formation",
-            "formation_ref",
-            "formation_hash",
-            "advisory-context-formation",
-        ),
-        "advisory_context_command.v1": ArtifactSchemaRegistration(
-            AdvisoryContextCommandV1,
-            "advisory_context_command",
-            "command_ref",
-            "command_hash",
-            "advisory-context-command",
-        ),
-        "advisory_context_receipt.v1": ArtifactSchemaRegistration(
-            AdvisoryContextReceiptV1,
-            "advisory_context_receipt",
-            "receipt_ref",
-            "receipt_hash",
-            "advisory-context-receipt",
-        ),
-    }
-)
-
-
-from contracts.tender_review import TenderReviewRecordV1, TenderReviewReportV1, TenderReviewReportV2, TenderReviewDocxDerivativeV1
+from contracts.tender_review import TenderReviewRecordV1, TenderReviewReportV1, TenderReviewReportV2, TenderReviewReportV3, TenderReviewDocxDerivativeV1
 from contracts.tender_legal_compliance import TenderLegalComplianceBasisV1
 
 _SELF_BOUND_REGISTRATIONS.update({
@@ -2389,6 +2238,9 @@ _SELF_BOUND_REGISTRATIONS.update({
     ),
     "tender_review_report.v2": ArtifactSchemaRegistration(
         TenderReviewReportV2, "tender_review_report", "report_ref", "report_hash", "tender-review-report",
+    ),
+    "tender_review_report.v3": ArtifactSchemaRegistration(
+        TenderReviewReportV3, "tender_review_report", "report_ref", "report_hash", "tender-review-report",
     ),
     "tender_review_report.v1": ArtifactSchemaRegistration(
         TenderReviewReportV1, "tender_review_report", "report_ref", "report_hash", "tender-review-report",

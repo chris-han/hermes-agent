@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from contracts.evidence_location import EvidenceRef
+from contracts.evidence_location import EvidenceRef, EvidenceSelector
 from contracts.knowledge_classification import RuntimeContextDTO
 from contracts.observed_constraint_hypothesis import RuntimeSemanticRetrievalSnapshotV1
 from contracts.ontology_building import ArtifactPinV1
@@ -12,6 +12,7 @@ from contracts.runtime_semantic_source_region import RuntimeSemanticSourceRegion
 from contracts.semantic_kernel import (
     ContextAssertion,
     ContextEdge,
+    ContextGraph,
     ContextNode,
     ContextWorld,
     Evidence,
@@ -24,6 +25,7 @@ from contracts.semantic_kernel import (
     ReasoningTrace,
     WorkingContext,
 )
+from contracts.tender_review import TenderReviewRecordV1, SourceOccurrenceSubjectV1
 from eos.artifact_hashing import content_hash
 from services.context_graph_kernel_service import ContextGraphKernelService
 from services.runtime_context_transition_service import RuntimeAuthorityResolver
@@ -136,6 +138,193 @@ class TenderDecisionContextFormationService:
             source_time=None,
             recorded_at=ref.created_at,
         )
+
+    def admit_document(self, *, actor_context, command, positions, verify_target, review_record_pin=None) -> ContextGraph:
+        """Admit exact document structure and, when pinned, its recorded review request."""
+        scope = dict(organization_id=actor_context.organization_id, workspace_id=actor_context.workspace_id)
+        self._authority.require_current_actor(actor_context=actor_context)
+        version = "tender-document-review-context.v1" if review_record_pin is not None else "tender-document-source-context.v1"
+        operation = "ADMIT_DOCUMENT_REVIEW_CONTEXT" if review_record_pin is not None else "ADMIT_DOCUMENT_DECISION_CONTEXT"
+        review_record = None
+        if review_record_pin is not None:
+            review_record = self._store.get(
+                **scope, artifact_ref=review_record_pin.artifact_ref, contract_type=TenderReviewRecordV1,
+            )
+            if review_record is None or review_record.pin() != review_record_pin:
+                raise ValueError("DOCUMENT_CONTEXT_REVIEW_RECORD_PIN_MISMATCH")
+            if (
+                review_record.session_ref != actor_context.session_id
+                or review_record.target_artifact_pin != command.target_artifact_pin
+                or review_record.preparation_pin != command.preparation_pin
+                or review_record.source_identity_ref != command.source_identity_ref
+                or review_record.source_hash != command.source_hash
+                or review_record.canonical_source_ir_pin != command.canonical_source_ir_pin
+                or review_record.status != "RECORDED"
+                or review_record.action != "REQUEST_MATERIAL"
+                or not review_record.requested_material.strip()
+                or not isinstance(review_record.subject, SourceOccurrenceSubjectV1)
+            ):
+                raise ValueError("DOCUMENT_CONTEXT_REVIEW_RECORD_SCOPE_MISMATCH")
+        request_hash = "sha256:" + content_hash({
+            "session": actor_context.session_id,
+            "command": command.model_dump(mode="json"),
+            "formation_version": version,
+        })
+        prior = self._store.get_operation_result(
+            **scope, actor_ref=actor_context.actor_id, operation=operation,
+            request_id=request_hash, request_hash=request_hash, artifact_kind="context_graph",
+        )
+        if prior is not None:
+            graph = self._store.get(**scope, artifact_ref=prior.artifact_ref, contract_type=ContextGraph)
+            if graph is None or graph.pin() != prior:
+                raise ValueError("DOCUMENT_CONTEXT_PIN_MISMATCH")
+            return graph
+
+        now = datetime.now(timezone.utc)
+        document_ref = command.canonical_source_ir_pin.artifact_ref
+        document_node = ContextNode(node_id=document_ref, node_type="DocumentRevision",
+                                    label="Prepared document revision")
+        nodes = [document_node]
+        assertions = []
+        evidence = []
+        occurrence_nodes = {}
+        for position in positions:
+            if position.occurrence is None:
+                continue
+            occurrence = position.occurrence
+            witness = self._kernel_evidence(occurrence.evidence)
+            occurrence_ref = f"{document_ref}:paragraph:{position.position}"
+            nodes.append(ContextNode(node_id=occurrence_ref, node_type="DocumentOccurrence",
+                                     label=f"Paragraph {position.position}"))
+            source_block_ref = str(occurrence.evidence.provenance.get("source_block_id") or "")
+            if source_block_ref:
+                occurrence_nodes[source_block_ref] = (occurrence_ref, witness, occurrence)
+            assertions.append(ContextAssertion(
+                assertion_id=f"paragraph:{position.position}", subject_ref=document_ref,
+                predicate="contains_occurrence", object_ref=occurrence_ref, origin="SOURCE",
+                evidence=(witness.pin(),),
+            ))
+            evidence.append(witness)
+        if not assertions:
+            raise ValueError("DOCUMENT_CONTEXT_EMPTY")
+
+        if review_record is not None:
+            bound_occurrence = occurrence_nodes.get(review_record.subject.source_block_ref)
+            if bound_occurrence is None:
+                raise ValueError("DOCUMENT_CONTEXT_REVIEW_SUBJECT_OUT_OF_SCOPE")
+            occurrence_ref, _, occurrence = bound_occurrence
+            if (review_record.exact_quote != occurrence.exact_quote
+                    or review_record.source_hash != command.source_hash):
+                raise ValueError("DOCUMENT_CONTEXT_REVIEW_SUBJECT_MISMATCH")
+            topic_digest = content_hash({
+                "review_record": review_record.pin().model_dump(mode="json"),
+                "requested_material": review_record.requested_material,
+            })
+            topic_ref = f"tender-review-topic:{topic_digest}"
+            nodes.extend((
+                ContextNode(node_id=topic_ref, node_type="Topic", label=review_record.requested_material),
+                ContextNode(node_id=review_record.record_ref, node_type="Decision", label=review_record.action),
+            ))
+            record_selector = EvidenceSelector(
+                schemaVersion="semantier.evidence_selector.v1", selectorKind="quote",
+                exactQuote=review_record.requested_material, prefix=None, suffix=None,
+                normalizedQuote=review_record.requested_material, structuralPath=[review_record.record_ref],
+                table=None, sourceElementRef=review_record.record_ref,
+            )
+            record_evidence = Evidence.create(
+                organization_id=review_record.organization_id, workspace_id=review_record.workspace_id,
+                source_ref=review_record.record_ref, source_hash=review_record.record_hash,
+                selector=record_selector, selector_hash=record_selector.selector_hash(),
+                evidence_role="recorded_review_request", provenance=(review_record.pin(),),
+                observed_at=review_record.recorded_at, source_time=None, recorded_at=now,
+            )
+            evidence.append(record_evidence)
+            assertions.extend((
+                ContextAssertion(
+                    assertion_id="review-request-topic", subject_ref=review_record.record_ref,
+                    predicate="requests_material_about", object_ref=topic_ref, origin="SOURCE",
+                    evidence=(record_evidence.pin(),),
+                ),
+                ContextAssertion(
+                    assertion_id="review-request-subject", subject_ref=review_record.record_ref,
+                    predicate="concerns_occurrence", object_ref=occurrence_ref, origin="SOURCE",
+                    evidence=(record_evidence.pin(), bound_occurrence[1].pin()),
+                ),
+            ))
+
+        ontology = Ontology.create(
+            **scope, version=version, predecessor=None,
+            entity_types=(
+                OntologyEntityType(type_id="DocumentRevision", label="Document revision"),
+                OntologyEntityType(type_id="DocumentOccurrence", label="Document occurrence"),
+                *((OntologyEntityType(type_id="Topic", label="Recorded review topic"),
+                   OntologyEntityType(type_id="Decision", label="Recorded reviewer action")) if review_record is not None else ()),
+            ),
+            relation_types=(
+                OntologyRelationType(type_id="contains_occurrence", label="Contains exact occurrence", directional=True),
+                *((OntologyRelationType(type_id="requests_material_about", label="Recorded request names material about a topic", directional=True),
+                   OntologyRelationType(type_id="concerns_occurrence", label="Recorded reviewer request concerns this exact occurrence", directional=True)) if review_record is not None else ()),
+            ),
+            rules=(), semantic_frames=(), provenance=(), recorded_at=now,
+        )
+        self._store.put_many((ontology, *evidence))
+        pins = tuple(item.pin() for item in evidence)
+        preparation = command.preparation_pin
+        intent = IntentSnapshot.create(
+            **scope, goal=command.intent,
+            competency_questions=("What does the exact prepared source say in the selected range?",),
+            hard_negatives=(
+                "A source occurrence does not establish legal applicability.",
+                "A recorded REQUEST_MATERIAL action is not legal approval or a legal conclusion.",
+            ),
+            material_dimensions=(
+                ("document_revision", "source_occurrence", "review_topic", "review_decision")
+                if review_record is not None else ("document_revision", "source_occurrence")
+            ),
+            source_roles=("source",), required_semantics=("exact_quote",),
+            unresolved_questions=(
+                (review_record.requested_material,) if review_record is not None else ()
+            ), captured_at=now,
+        )
+        formation = FormationInput.create(
+            **scope, intent=intent, ontology=ontology.pin(), evidence=pins,
+            policy_pins=(preparation,), predecessor_context=None, captured_at=now,
+        )
+
+        def verify_preparation(pin):
+            if pin != preparation:
+                raise ValueError("DOCUMENT_CONTEXT_PREPARATION_MISMATCH")
+
+        def verify_authorization(basis):
+            verify_target()
+            self._authority.verify_authorization_basis(actor_context=actor_context, basis=basis)
+
+        kernel = ContextGraphKernelService(
+            store=self._store, verify_external_pin=verify_preparation, verify_authorization=verify_authorization,
+        )
+        proposed = kernel.form_context(
+            formation_input=formation, world=ContextWorld(
+                source_graph=preparation, mode="point", at_time=now,
+                reasoning_version=version, governance_time=now,
+            ),
+            nodes=tuple(nodes), edges=tuple(ContextEdge.from_assertion(item) for item in assertions),
+            assertions=tuple(assertions), selected_evidence=pins, excluded_evidence=(), conflicts=(),
+            formation_policy=preparation, formation_policy_version=version,
+            applied_change_candidate=None, recorded_at=now, persist=False,
+        )
+        authorization = self._authority.current_actor_authorization_basis(
+            actor_context=actor_context, operation="ADMIT_CONTEXT", subject=proposed.pin(),
+            authorization_class="TENANT_MEMBER",
+        )
+        reasoning = ReasoningTrace(
+            strategy="exact_document_and_recorded_review_projection", reasoning_version=version, invocations=(),
+        )
+        _, admitted = kernel.admit_new_context_with_request(
+            proposed=proposed, authorization=authorization, reasoning=reasoning, evidence=pins,
+            actor_id=actor_context.actor_id, reasoner_identity=version, recorded_at=now,
+            request_id=request_hash, request_hash=request_hash, operation=operation,
+        )
+        return admitted
 
     def form(
         self,

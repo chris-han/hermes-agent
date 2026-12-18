@@ -63,7 +63,7 @@ def configured_blueprints(env: Mapping[str, str] | None = None) -> dict:
                 or type(caps.get("context_window")) is not int
                 or type(caps.get("max_output_tokens")) is not int
                 or not 1 <= caps["context_window"] <= 10_000_000
-                or not 1 <= caps["max_output_tokens"] <= min(caps["context_window"], 32768)):
+                or not 1 <= caps["max_output_tokens"] <= min(caps["context_window"], 10_000_000)):
             raise ValueError("Qualified model capabilities required")
         try:
             cost = Decimal(profile["max_cost"])

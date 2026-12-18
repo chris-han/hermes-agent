@@ -16,13 +16,14 @@ logger = logging.getLogger(__name__)
 SOCKET_NAME = ".managed-model.sock"
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 MANAGED_MODEL_TURN_LIMIT = 2
+CORE_CHAT_MODEL_TURN_LIMIT = MANAGED_MODEL_TURN_LIMIT + 1
 # Connect, resolve the peer, prepare a proposal, read its status and return.
 WEIXIN_MODEL_TURN_LIMIT = 50
 
 
 @contextmanager
 def serve_managed_model_socket(profile, route, *, authorize, storage_context, grant=None,
-                               run_id=None, work_id=None, receipts=None, weixin_connect=False):
+                               run_id=None, work_id=None, receipts=None, weixin_connect=False, core_chat=False):
     """Forward fixed model operations without accepting destinations or credentials."""
     endpoint = urlsplit(route["base_url"])
     if (endpoint.scheme, endpoint.hostname, endpoint.path) != ("http", "127.0.0.1", "/v1"):
@@ -41,7 +42,8 @@ def serve_managed_model_socket(profile, route, *, authorize, storage_context, gr
         from hermes_cli.cloud_device_client import CloudConnectionError
 
     model_requests = 0
-    turn_limit = WEIXIN_MODEL_TURN_LIMIT if weixin_connect else MANAGED_MODEL_TURN_LIMIT
+    turn_limit = WEIXIN_MODEL_TURN_LIMIT if weixin_connect else (
+        CORE_CHAT_MODEL_TURN_LIMIT if core_chat else MANAGED_MODEL_TURN_LIMIT)
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -100,6 +102,10 @@ def serve_managed_model_socket(profile, route, *, authorize, storage_context, gr
                     return
                 # Count before I/O, including deliveries with an uncertain result.
                 model_requests += 1
+                if core_chat and not weixin_connect and model_requests == turn_limit and payload.get("tools"):
+                    # Reserve the last admitted request for the assistant response.
+                    payload["tool_choice"] = "none"
+                    body = json.dumps(payload, allow_nan=False).encode()
             headers = {"Content-Type": "application/json"} if body else {}
             destination = origin + self.path
             if grant is not None:

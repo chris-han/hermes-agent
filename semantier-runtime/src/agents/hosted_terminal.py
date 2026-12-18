@@ -313,7 +313,7 @@ def _project_main_approval_mode(mode):
 
 def run_hosted_agent_turn(boundary, *, route, message, history, cancelled, task_context=None,
                           on_delta=None, filex_session=None, profile_instructions=None,
-                          max_model_requests=None, on_phase=None, main_approval_mode=None):
+                          max_model_requests=None, on_phase=None, main_approval_mode=None, decision_advice=False):
     """Run the pinned Hermes tool loop inside an already admitted turn scope."""
     from agent.secret_scope import reset_secret_scope, set_secret_scope
     from hermes_cli.plugins_discovery import suppress_plugin_discovery
@@ -370,7 +370,8 @@ def run_hosted_agent_turn(boundary, *, route, message, history, cancelled, task_
                     _project_main_approval_mode(main_approval_mode)
                 agent = agent_type(
                     base_url=route["base_url"], api_key=route["api_key"], model=route["model"],
-                    provider="custom", api_mode="chat_completions", enabled_toolsets=["terminal"],
+                    provider="custom", api_mode="chat_completions",
+                    enabled_toolsets=[] if decision_advice else ["terminal"],
                     session_id=boundary.session_id, cwd=str(boundary.paths.runs_root),
                     max_iterations=8, run_budget_seconds=180 if max_model_requests is not None else 90,
                     skip_context_files=True,
@@ -387,7 +388,8 @@ def run_hosted_agent_turn(boundary, *, route, message, history, cancelled, task_
                         agent._auto_recovery_cycles = 0
                         agent._semantier_auxiliary_snapshot = {}
                     tools = {tool["function"]["name"] for tool in agent.tools}
-                    if tools != {"terminal"} or agent._session_db is not None:
+                    expected_tools = set() if decision_advice else {"terminal"}
+                    if tools != expected_tools or agent._session_db is not None:
                         raise PermissionError("unexpected hosted agent capabilities")
                     if cancelled.is_set():
                         raise InterruptedError("hosted turn cancelled")

@@ -226,6 +226,9 @@ class SemantierSchemaSynthesizer:
         )
         if not intent_evidence:
             raise ValueError("GraphIntent compilation requires source evidence")
+        if not graph_intent.semantic_scope_complete:
+            raise ValueError("GraphIntent has unresolved required semantic dependencies")
+        competency_questions = graph_intent.qualified_competency_questions
         primary = graph_intent.primary_relationship.as_dict()
         representation = graph_intent.preferred_representation.as_dict()
         dimensions = [item.as_dict() for item in graph_intent.material_dimensions]
@@ -335,17 +338,7 @@ class SemantierSchemaSynthesizer:
         slots = list(dict.fromkeys(item["type_id"] for item in dimensions))
         event_types: tuple[dict[str, Any], ...] = ()
         frame_types: tuple[dict[str, Any], ...] = ()
-        if representation["kind"] == "event":
-            event_types = (
-                {
-                    "type_id": representation_type,
-                    "required_roles": slots,
-                    "graph_layer": "semantic",
-                    "evidence_basis": "accepted_graph_intent",
-                    "evidence_refs": intent_evidence,
-                },
-            )
-        elif representation["kind"] in {"frame", "associative_class"}:
+        if representation["kind"] in {"frame", "associative_class"}:
             frame_types = (
                 {
                     "type_id": representation_type,
@@ -453,11 +446,22 @@ class SemantierSchemaSynthesizer:
                 not event_rule
                 or "" in referenced_roles
                 or not referenced_roles <= set(role_type_map)
-                or not set(slots) <= set(role_type_map.values())
             ):
                 raise ValueError(
                     "exact registered profile cannot ground GraphIntent event roles"
                 )
+            participant_types = list(dict.fromkeys(
+                role_type_map[role] for role in event_rule["required_roles"]
+            ))
+            event_types = (
+                {
+                    "type_id": representation_type,
+                    "required_roles": participant_types,
+                    "graph_layer": "semantic",
+                    "evidence_basis": "accepted_graph_intent",
+                    "evidence_refs": intent_evidence,
+                },
+            )
             representation_plans.append(
                 {
                     "container_ref": "graph-intent:representation:" + str(
@@ -466,7 +470,7 @@ class SemantierSchemaSynthesizer:
                     "coverage_kind": "preferred_representation",
                     "target_ref": representation_type,
                     "strategy": "intent_event_constructor",
-                    "required_participant_types": slots,
+                    "required_participant_types": participant_types,
                     "event_extraction_rule": event_rule,
                     "role_type_map": role_type_map,
                     "evidence_refs": intent_evidence,
@@ -515,7 +519,7 @@ class SemantierSchemaSynthesizer:
                 "requirements": competency_requirements,
                 "evidence_refs": intent_evidence,
             }
-            for item in graph_intent.competency_questions
+            for item in competency_questions
         ]
         hard_negative_plans = [
             {
@@ -557,7 +561,7 @@ class SemantierSchemaSynthesizer:
                 ),
                 "status": "pending_extraction",
             }
-            for item in graph_intent.competency_questions
+            for item in competency_questions
         ]
         hard_negative_evaluation = [
             {
@@ -582,7 +586,7 @@ class SemantierSchemaSynthesizer:
             "source_role_interpretation": source_roles,
             "authority_boundary": graph_intent.authority_boundary.as_dict(),
             "competency_questions": [
-                item.as_dict() for item in graph_intent.competency_questions
+                item.as_dict() for item in competency_questions
             ],
             "hard_negative_questions": [
                 item.as_dict() for item in graph_intent.hard_negative_questions
@@ -591,6 +595,10 @@ class SemantierSchemaSynthesizer:
                 item.as_dict() for item in graph_intent.alternatives_considered
             ],
         }
+        if graph_intent.review.reasoning_scope is not None:
+            intent_projection["reasoning_scope"] = (
+                graph_intent.review.reasoning_scope.as_dict()
+            )
         semantica_binding = {
             "semantica_commit": semantica_evidence["semantica_commit"],
             "input_hash": semantica_evidence["input_hash"],
@@ -701,7 +709,7 @@ class SemantierSchemaSynthesizer:
                     "source_role_interpretation": source_roles,
                 },
                 "competency_questions": [
-                    item.as_dict() for item in graph_intent.competency_questions
+                    item.as_dict() for item in competency_questions
                 ],
             }
         )
@@ -731,7 +739,10 @@ class SemantierSchemaSynthesizer:
             raise ValueError("taxonomy binding requires Candidate v3 input")
         if type(taxonomy_service) is not KnowledgeRelationTaxonomyService:
             raise ValueError("Candidate v4 requires the exact governed taxonomy service")
-        if not graph_intent.compiler_eligible:
+        if (
+            not graph_intent.compiler_eligible
+            or not graph_intent.semantic_scope_complete
+        ):
             raise ValueError("taxonomy binding requires accepted or edited GraphIntent")
         if candidate_v3.graph_intent_binding != {
             "graph_intent_ref": graph_intent.graph_intent_id,
@@ -757,7 +768,7 @@ class SemantierSchemaSynthesizer:
             ),
             "authority_boundary": graph_intent.authority_boundary.as_dict(),
             "competency_questions": [
-                item.as_dict() for item in graph_intent.competency_questions
+                item.as_dict() for item in graph_intent.qualified_competency_questions
             ],
             "hard_negative_questions": [
                 item.as_dict() for item in graph_intent.hard_negative_questions
@@ -766,6 +777,10 @@ class SemantierSchemaSynthesizer:
                 item.as_dict() for item in graph_intent.alternatives_considered
             ],
         }
+        if graph_intent.review.reasoning_scope is not None:
+            expected_projection["reasoning_scope"] = (
+                graph_intent.review.reasoning_scope.as_dict()
+            )
         if (
             candidate_v3.document_understanding.get("graph_intent")
             != expected_projection

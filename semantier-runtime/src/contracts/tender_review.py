@@ -5,6 +5,7 @@ from typing import Annotated, ClassVar, Literal
 from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator, field_serializer
 
 from contracts.ontology_building import ArtifactPinV1
+from contracts.ontology_validation import RuntimeJustificationV1
 from contracts.runtime_working_context import V2UtcDateTime
 from eos.artifact_hashing import content_hash
 
@@ -109,6 +110,8 @@ class TenderReviewRecordCommandV1(_Opinion):
 
 class TenderAdmittedAdvisorySelectionV1(_Contract):
     release_pin: ArtifactPinV1
+    execution_epoch_pin: ArtifactPinV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None)
     target_evidence_ref: Id
     facts_projection_pin: ArtifactPinV1 | None = None
 
@@ -119,7 +122,46 @@ class TenderAdmittedAdvisorySelectionV1(_Contract):
         if (self.facts_projection_pin is not None
                 and self.facts_projection_pin.artifact_kind != "tender_observed_facts_projection_receipt"):
             raise ValueError("ADVISORY_FACT_PROJECTION_PIN_REQUIRED")
+        if (self.execution_epoch_pin is not None
+                and self.execution_epoch_pin.artifact_kind != "runtime_execution_epoch"):
+            raise ValueError("ADVISORY_EXECUTION_EPOCH_PIN_REQUIRED")
         return self
+
+
+class TenderDocumentRevisionLinkV1(_Contract):
+    """Cross-target link from an original proposal to this report's successor recheck."""
+    schema_version: Literal["tender_document_revision_link.v1"]
+    predecessor_report_pin: ArtifactPinV1
+    proposal_record_pin: ArtifactPinV1
+
+    @model_validator(mode="after")
+    def exact_pin_kinds(self):
+        if self.predecessor_report_pin.artifact_kind != "tender_review_report":
+            raise ValueError("document revision predecessor must pin tender_review_report")
+        if self.proposal_record_pin.artifact_kind != "tender_review_record":
+            raise ValueError("document revision proposal must pin tender_review_record")
+        return self
+
+
+class TenderDocumentDecisionSelectionV1(_Contract):
+    continuation_basis: ArtifactPinV1
+    formation: ArtifactPinV1 | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def exact_pin_kinds(self):
+        if self.continuation_basis.artifact_kind != "semantic_continuation_basis":
+            raise ValueError("DOCUMENT_DECISION_BASIS_PIN_REQUIRED")
+        if self.formation is not None and self.formation.artifact_kind != "continuation_working_context_formation":
+            raise ValueError("DOCUMENT_DECISION_FORMATION_PIN_REQUIRED")
+        return self
+
+
+class TenderDocumentDecisionSnapshotV1(_Contract):
+    selection: TenderDocumentDecisionSelectionV1
+    message_id: Annotated[int, Field(strict=True, gt=0)]
+    answer: str
+    evidence: tuple[ArtifactPinV1, ...]
+    unresolved_questions: tuple[str, ...]
 
 
 class TenderReviewReportCommandV1(_Contract):
@@ -131,7 +173,17 @@ class TenderReviewReportCommandV1(_Contract):
     episode_pin: ArtifactPinV1 | None
     expected_material_context_revision: Annotated[int, Field(strict=True, ge=0)]
     predecessor_report_pin: ArtifactPinV1 | None
+    historical_material_context_revision: Annotated[int, Field(strict=True, ge=0)] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
     admitted_advisory: TenderAdmittedAdvisorySelectionV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None)
+    document_revision: TenderDocumentRevisionLinkV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None)
+    legal_verification_status: Literal[
+        "EVALUATED", "UNAVAILABLE_NO_ELIGIBLE_LAW_PACK", "UNSUPPORTED", "NOT_RUN",
+    ] | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    document_decision: TenderDocumentDecisionSelectionV1 | None = Field(
         default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
@@ -147,6 +199,25 @@ class TenderReviewReportCommandV1(_Contract):
         refs = [pin.artifact_ref for pin in self.review_record_pins]
         if len(refs) != len(set(refs)) or any(pin.artifact_kind != "tender_review_record" for pin in self.review_record_pins):
             raise ValueError("report requires unique exact review record pins")
+        if self.historical_material_context_revision is not None and (
+                type(self) is not TenderReviewReportCommandV1 or not refs or self.predecessor_report_pin is None
+                or self.episode_pin is not None or self.admitted_advisory is not None
+                or self.document_decision is not None or self.document_revision is not None):
+            raise ValueError("historical report requires a predecessor and an exact documentary record manifest")
+        if self.document_revision is not None:
+            if self.predecessor_report_pin is not None:
+                raise ValueError("document revision already identifies its predecessor report")
+            if self.episode_pin is not None:
+                raise ValueError("document revision report cannot mix a native inspection episode")
+            if self.legal_verification_status is None:
+                raise ValueError("document revision requires an explicit legal verification status")
+            if (self.admitted_advisory is not None) != (self.legal_verification_status == "EVALUATED"):
+                raise ValueError("legal verification status must match the admitted advisory")
+        elif self.legal_verification_status is not None:
+            raise ValueError("legal verification status requires a document revision")
+        if self.document_revision is not None and self.admitted_advisory is not None and (
+                self.review_record_pins or self.episode_pin is not None):
+            raise ValueError("admitted advisory successor cannot mix reviewer records or native findings")
         return self
 
 
@@ -189,7 +260,7 @@ class _Artifact(_Contract):
             if name not in values and not field.is_required():
                 values[name] = field.get_default(call_default_factory=True)
         # Absent optional citations preserve every legacy hash and wire shape.
-        for optional in ("supporting_citations", "professional_assessment_pin", "dev_preview_pin", "dev_preview_snapshot", "combined_context", "missing_basis", "admitted_advisory", "weighted_scenario", "decision_intent"):
+        for optional in ("supporting_citations", "professional_assessment_pin", "dev_preview_pin", "dev_preview_snapshot", "combined_context", "missing_basis", "admitted_advisory", "weighted_scenario", "decision_intent", "document_revision", "document_decision"):
             if values.get(optional) is None:
                 values.pop(optional, None)
         digest = content_hash(values)
@@ -234,6 +305,8 @@ ADMITTED_ADVISORY_DOCX_POLICY = 'tender_admitted_advisory_docx.v1'
 
 class TenderAdmittedAdvisoryResultV1(_Contract):
     release_pin: ArtifactPinV1
+    execution_epoch_pin: ArtifactPinV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None)
     certified_execution_pin: ArtifactPinV1
     compiled_plan_pin: ArtifactPinV1
     target_evidence: dict
@@ -241,6 +314,8 @@ class TenderAdmittedAdvisoryResultV1(_Contract):
     facts_projection_pin: ArtifactPinV1 | None
     unknown_fact_refs: tuple[Id, ...]
     rule_evaluations: tuple[dict, ...]
+    justifications: tuple[RuntimeJustificationV1, ...] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
     diagnostic_summary: Literal["MATCH", "NO_MATCH", "UNKNOWN"]
     authority_scope: Literal["BOUNDED_INTERNAL_ADVISORY", "EXPERIMENTAL_ARTICLE33_ADVISORY"]
     experimental_reference_pin: ArtifactPinV1 | None = Field(
@@ -259,13 +334,15 @@ class TenderReviewReportV1(_Artifact):
     predecessor_report_pin: ArtifactPinV1 | None
     admitted_advisory: TenderAdmittedAdvisoryResultV1 | None = Field(
         default=None, exclude_if=lambda value: value is None)
+    document_decision: TenderDocumentDecisionSnapshotV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None)
     episode_pin: ArtifactPinV1 | None
     native_context_pin: ArtifactPinV1 | None = None
     native_result_pin: ArtifactPinV1 | None = None
     native_basis_snapshot: dict | None = None
     native_finding_inventory: tuple[ArtifactPinV1, ...]
     unreviewed_finding_pins: tuple[ArtifactPinV1, ...]
-    coverage: Literal["MANUAL_RECORDED_SCOPE_AUTOMATION_NOT_RUN", "SOURCE_GROUNDED_ADVICE_RECORDED_NATIVE_INSPECTION_NOT_RUN", "NATIVE_CANDIDATE_SCOPE_LIVE_UNQUALIFIED", "ADMITTED_SOURCE_SCOPED_ADVISORY"]
+    coverage: Literal["MANUAL_RECORDED_SCOPE_AUTOMATION_NOT_RUN", "SOURCE_GROUNDED_ADVICE_RECORDED_NATIVE_INSPECTION_NOT_RUN", "NATIVE_CANDIDATE_SCOPE_LIVE_UNQUALIFIED", "ADMITTED_SOURCE_SCOPED_ADVISORY", "DOCUMENT_DECISION_PROPOSED"]
     limitations: tuple[str, ...]
     projection_version: Literal["tender_review_report_projection.v1"]
     REF_FIELD = "report_ref"
@@ -274,6 +351,10 @@ class TenderReviewReportV1(_Artifact):
 
     @model_validator(mode="after")
     def frozen_manifest(self):
+        if (self.document_decision is not None) != (self.coverage == "DOCUMENT_DECISION_PROPOSED"):
+            raise ValueError("DOCUMENT_DECISION_COVERAGE_MISMATCH")
+        if self.document_decision is not None and (self.episode_pin is not None or self.admitted_advisory is not None):
+            raise ValueError("DOCUMENT_DECISION_REPORT_SCOPE_MISMATCH")
         if self.admitted_advisory is not None and (self.episode_pin is not None or self.records):
             raise ValueError("ADVISORY_CANNOT_ENTER_NATIVE_FINDINGS")
         if self.episode_pin is not None and any(record.dev_preview_pin for record in self.records):
@@ -283,9 +364,9 @@ class TenderReviewReportV1(_Artifact):
             raise ValueError("duplicate report records")
         if (self.admitted_advisory is not None) != (self.coverage == "ADMITTED_SOURCE_SCOPED_ADVISORY"):
             raise ValueError("report coverage must match its admitted advisory")
-        if self.episode_pin is None and (self.native_finding_inventory or self.unreviewed_finding_pins or self.coverage not in {"MANUAL_RECORDED_SCOPE_AUTOMATION_NOT_RUN", "SOURCE_GROUNDED_ADVICE_RECORDED_NATIVE_INSPECTION_NOT_RUN", "ADMITTED_SOURCE_SCOPED_ADVISORY"}):
+        if self.episode_pin is None and (self.native_finding_inventory or self.unreviewed_finding_pins or self.coverage not in {"MANUAL_RECORDED_SCOPE_AUTOMATION_NOT_RUN", "SOURCE_GROUNDED_ADVICE_RECORDED_NATIVE_INSPECTION_NOT_RUN", "ADMITTED_SOURCE_SCOPED_ADVISORY", "DOCUMENT_DECISION_PROPOSED"}):
             raise ValueError("manual report cannot claim an automated inventory")
-        if self.episode_pin is None and self.admitted_advisory is None and bool(any(r.professional_assessment_pin for r in self.records)) != (self.coverage == "SOURCE_GROUNDED_ADVICE_RECORDED_NATIVE_INSPECTION_NOT_RUN"):
+        if self.episode_pin is None and self.admitted_advisory is None and self.document_decision is None and bool(any(r.professional_assessment_pin for r in self.records)) != (self.coverage == "SOURCE_GROUNDED_ADVICE_RECORDED_NATIVE_INSPECTION_NOT_RUN"):
             raise ValueError('report advice coverage must match its recorded suggestion pins')
         inventory = {(pin.artifact_ref, pin.artifact_hash) for pin in self.native_finding_inventory}
         if len(inventory) != len(self.native_finding_inventory):
@@ -507,6 +588,25 @@ class TenderReviewReportV2(TenderReviewReportV1):
         return self
 
 
+class TenderReviewReportV3(TenderReviewReportV1):
+    schema_version: Literal['tender_review_report.v3']
+    projection_version: Literal['tender_review_report_projection.v3']
+    document_revision: TenderDocumentRevisionLinkV1
+    legal_verification_status: Literal[
+        "EVALUATED", "UNAVAILABLE_NO_ELIGIBLE_LAW_PACK", "UNSUPPORTED", "NOT_RUN",
+    ]
+
+    @model_validator(mode='after')
+    def revision_successor_scope(self):
+        if self.predecessor_report_pin is not None:
+            raise ValueError('document revision already identifies its predecessor report')
+        if self.episode_pin is not None:
+            raise ValueError('document revision report cannot mix a native inspection episode')
+        if (self.admitted_advisory is not None) != (self.legal_verification_status == "EVALUATED"):
+            raise ValueError('legal verification status must match the admitted advisory')
+        return self
+
+
 class TenderCandidateReportCommandV1(TenderReviewReportCommandV1):
     schema_version: Literal['tender_candidate_report_command.v1']
     cursor_ref: Id
@@ -523,6 +623,7 @@ TenderAuthoredQueryV1.model_rebuild()
 DocumentaryOccurrenceV1.model_rebuild()
 TenderDocumentaryCandidateV1.model_rebuild()
 TenderReviewReportV2.model_rebuild()
+TenderReviewReportV3.model_rebuild()
 
 
 class TenderPocReviewCommandV1(_Contract):
@@ -623,6 +724,30 @@ class TenderScopedAdviceV1(_Contract):
     rule_applicability: Literal['NOT_ESTABLISHED']
 
 
+class TenderScopedAdviceWireFindingV1(_Contract):
+    """Compact model-authored content; exact quotations and policy constants are server-bound."""
+    source_position: int = Field(strict=True, ge=1)
+    legal_evidence_refs: tuple[Id, ...] = Field(min_length=1, max_length=3)
+    classification: Literal['REVIEW_REQUIRED', 'NOT_ESTABLISHED', 'UNKNOWN']
+    rationale: str = Field(min_length=1, max_length=4000)
+    conditions: tuple[str, ...] = Field(min_length=1, max_length=12)
+    uncertainties: tuple[str, ...] = Field(min_length=1, max_length=12)
+    next_action: str = Field(min_length=1, max_length=2000)
+
+    @model_validator(mode='after')
+    def nonempty_content(self):
+        if (not self.rationale.strip() or not self.next_action.strip()
+                or any(not item.strip() for item in (*self.conditions, *self.uncertainties))):
+            raise ValueError('INCOMPLETE_PROFESSIONAL_FINDING')
+        return self
+
+
+class TenderScopedAdviceWireV1(_Contract):
+    """One complete substantive finding, before deterministic evidence projection."""
+    schema_version: Literal['tender_scoped_advice_wire.v1']
+    finding: TenderScopedAdviceWireFindingV1
+
+
 class TenderProfessionalResponseV1(_RequestArtifact):
     PREFIX = 'tender-professional-response:'
     schema_version: Literal['tender_professional_response.v1'] = 'tender_professional_response.v1'
@@ -717,10 +842,7 @@ class TenderNativeScopeV1(_Contract):
         return self
 
 
-class TenderScopedReviewCommandV1(_Contract):
-    schema_version: Literal['tender_scoped_review_command.v1']
-    mode: Literal['SOURCE_CONTEXT_ONLY']
-    request_id: Id
+class _TenderPreparedScopeCommand(_Contract):
     cursor_ref: Id
     expected_material_context_revision: int = Field(strict=True, ge=0)
     target_artifact_pin: ArtifactPinV1
@@ -731,6 +853,34 @@ class TenderScopedReviewCommandV1(_Contract):
     canonical_source_ir_pin: ArtifactPinV1
     intent: str = Field(min_length=1, max_length=2000, pattern=r'\S')
     scope: TenderNativeScopeV1
+
+
+class TenderScopedReviewCommandV2(_TenderPreparedScopeCommand):
+    schema_version: Literal['tender_scoped_review_command.v2']
+    mode: Literal['SOURCE_CONTEXT_ONLY']
+    request_id: Id
+    expected_source_scope_binding_set_pin: ArtifactPinV1
+    expected_source_scope_binding_set_revision: int = Field(strict=True, ge=0)
+
+    @model_validator(mode='after')
+    def source_scope_pin_kind(self):
+        if self.expected_source_scope_binding_set_pin.artifact_kind != 'lifecycle_artifact_binding_set':
+            raise ValueError('INVALID_SOURCE_SCOPE_BINDING_SET_PIN')
+        return self
+
+
+class TenderDocumentDecisionContextCommandV1(_TenderPreparedScopeCommand):
+    schema_version: Literal['tender_document_decision_context_command.v1']
+    mode: Literal['DOCUMENT_DECISION_CONTEXT']
+    review_record_pin: ArtifactPinV1 | None = None
+
+    @model_validator(mode='after')
+    def bounded_document(self):
+        if self.scope.end - self.scope.start >= 32:
+            raise ValueError('DOCUMENT_CONTEXT_SCOPE_LIMIT')
+        if self.review_record_pin is not None and self.review_record_pin.artifact_kind != 'tender_review_record':
+            raise ValueError('DOCUMENT_CONTEXT_REVIEW_RECORD_PIN_REQUIRED')
+        return self
 
 
 class TenderScopedPositionV1(_Contract):
@@ -773,6 +923,20 @@ class TenderScopedReviewContextV1(_Artifact):
         return self
 
 
+class TenderScopedReviewContextV2(TenderScopedReviewContextV1):
+    schema_version: Literal['tender_scoped_review_context.v2'] = 'tender_scoped_review_context.v2'
+    cursor_ref: Id
+    material_context_revision: int = Field(strict=True, ge=0)
+    source_scope_binding_set_pin: ArtifactPinV1
+    source_scope_binding_set_revision: int = Field(strict=True, ge=0)
+
+    @model_validator(mode='after')
+    def source_scope_pin_kind(self):
+        if self.source_scope_binding_set_pin.artifact_kind != 'lifecycle_artifact_binding_set':
+            raise ValueError('INVALID_SOURCE_SCOPE_BINDING_SET_PIN')
+        return self
+
+
 class TenderScopedProfessionalCommandV1(_Contract):
     schema_version: Literal['tender_scoped_professional_command.v1']
     mode: Literal['SOURCE_ADVISORY']
@@ -780,7 +944,23 @@ class TenderScopedProfessionalCommandV1(_Contract):
     supporting_citations: tuple[TenderSupportingCitationV1, ...] = Field(min_length=1, max_length=3)
     cursor_ref: Id
     expected_material_context_revision: int = Field(strict=True, ge=0)
+    parent_response_pin: ArtifactPinV1 | None = None
+    recheck_parent_response_pin: ArtifactPinV1 | None = None
+
+    @model_validator(mode='after')
+    def advisory_parent_pin_kind(self):
+        if self.parent_response_pin is not None and self.parent_response_pin.artifact_kind != 'tender_professional_response':
+            raise ValueError('INVALID_PROFESSIONAL_SUCCESSOR_PARENT')
+        if self.recheck_parent_response_pin is not None:
+            if self.recheck_parent_response_pin.artifact_kind != 'tender_professional_response':
+                raise ValueError('INVALID_PROFESSIONAL_RECHECK_PARENT')
+            if self.parent_response_pin is not None:
+                raise ValueError('PROFESSIONAL_ADVISORY_PARENTS_ARE_MUTUALLY_EXCLUSIVE')
+        return self
 
 
-class TenderProfessionalEntryCommandV1(RootModel[TenderScopedProfessionalCommandV1 | TenderScopedReviewCommandV1 | TenderProfessionalCommandV1]):
+class TenderProfessionalEntryCommandV1(RootModel[
+    TenderScopedProfessionalCommandV1 | TenderScopedReviewCommandV2
+    | TenderDocumentDecisionContextCommandV1 | TenderProfessionalCommandV1
+]):
     pass

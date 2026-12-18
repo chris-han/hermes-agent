@@ -197,6 +197,7 @@ class NormativeSchemaContractV1(_Contract):
     source_review_hash: str | None = Field(default=None, pattern=SHA256_PATTERN, exclude_if=lambda value: value is None)
     mapping_review_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
     mapping_review_hash: str | None = Field(default=None, pattern=SHA256_PATTERN, exclude_if=lambda value: value is None)
+    vocabulary_review_pin: ArtifactPinV1 | None = Field(default=None, exclude_if=lambda value: value is None)
     slots: tuple[NormativeSchemaSlotV1, ...]
     fact_definitions: tuple[NormativeFactDefinitionV1, ...] | None = Field(
         default=None, exclude_if=lambda value: value is None)
@@ -237,6 +238,28 @@ class NormativeSchemaContractV1(_Contract):
             set(dimensions)
         ):
             raise ValueError("normative schema must declare every semantic dimension exactly once")
+        return self
+
+
+class NormativeVocabularyReviewV1(_Contract):
+    """Delegated review of source-backed additions to a scoped fact vocabulary."""
+    schema_version: Literal["normative_vocabulary_review.v1"] = "normative_vocabulary_review.v1"
+    review_ref: str
+    review_hash: str = Field(pattern=SHA256_PATTERN)
+    organization_id: str
+    workspace_id: str
+    actor_ref: str = Field(pattern=r"^user:.+")
+    reviewer_kind: Literal["delegated_ai"] = "delegated_ai"
+    predecessor_pin: ArtifactPinV1
+    additions: tuple[NormativeFactDefinitionV1, ...] = Field(min_length=1)
+    rationale: str = Field(min_length=1)
+    reviewed_at: datetime
+
+    @model_validator(mode="after")
+    def exact_content_identity(self):
+        digest = content_hash(self.model_dump(mode="json", exclude={"review_ref", "review_hash"}))
+        if (self.review_ref, self.review_hash) != ("normative-vocabulary-review:" + digest, "sha256:" + digest):
+            raise ValueError("normative vocabulary review hash mismatch")
         return self
 
 

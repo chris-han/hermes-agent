@@ -52,7 +52,7 @@ def validate_definition(org, name, params, origins, *, platform_owned=False):
     if not platform_reference and (not isinstance(reference,str) or not reference.startswith(prefix) or not re.fullmatch('[A-Z][A-Z0-9_]*',reference[len(prefix):])):
         raise HTTPException(422,'organization-scoped server credential reference required')
     timeout=params.get('timeout',10)
-    if type(timeout) not in (int,float) or not 1<=timeout<=120:
+    if type(timeout) not in (int,float) or not 1<=timeout<=(300 if platform_owned else 120):
         raise HTTPException(422,'bounded provider timeout required')
     controlled={'num_retries':0,'max_retries':0,'fallbacks':[]}
     if any(k in params and params[k]!=v for k,v in controlled.items()):

@@ -16,7 +16,7 @@ import time
 import yaml
 from urllib.parse import urlsplit
 
-from agents.managed_model_socket import MANAGED_MODEL_TURN_LIMIT, WEIXIN_MODEL_TURN_LIMIT
+from agents.managed_model_socket import CORE_CHAT_MODEL_TURN_LIMIT, MANAGED_MODEL_TURN_LIMIT, WEIXIN_MODEL_TURN_LIMIT
 
 
 _HOSTED_WEIXIN_GATEWAY_START = '''
@@ -291,7 +291,7 @@ class PublicHermesConnector:
         self.current_hash=hashlib.sha256(body).hexdigest()
         return self.current_hash
 
-    def run(self, *, query, run_id, provider_args=(), timeout=60, cancel=None, reserve=None, on_event=None, workspace=None, isolate=False, launch_guard=None, readonly_overlays=(), pinned_route=None, http_limits=None, weixin_connect=False, private_model=False, synced_files=None):
+    def run(self, *, query, run_id, provider_args=(), timeout=60, cancel=None, reserve=None, on_event=None, workspace=None, isolate=False, launch_guard=None, readonly_overlays=(), pinned_route=None, http_limits=None, weixin_connect=False, private_model=False, synced_files=None, core_chat=False):
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",run_id):
             raise ValueError("INVALID_RUN_ID")
         if synced_files is not None and not (weixin_connect and private_model and isolate):
@@ -329,7 +329,8 @@ class PublicHermesConnector:
             if http_limits != {'discovery':4,'model':4} or pinned_route is None:
                 raise ValueError('INVALID_QUALIFICATION_HTTP_LIMITS')
             env['SEMANTIER_MANAGED_HTTP_LIMITS']=json.dumps(http_limits,sort_keys=True)
-        turn_limit = WEIXIN_MODEL_TURN_LIMIT if weixin_connect else MANAGED_MODEL_TURN_LIMIT
+        turn_limit = WEIXIN_MODEL_TURN_LIMIT if weixin_connect else (
+            CORE_CHAT_MODEL_TURN_LIMIT if core_chat else MANAGED_MODEL_TURN_LIMIT)
         skills = self.skill_id
         if weixin_connect:
             skills += ",weixin_pc:weixin-pc"
@@ -348,6 +349,9 @@ class PublicHermesConnector:
             if provider.is_symlink() or provider.read_bytes() != Path(__file__).with_name("managed_model_provider.py").read_bytes():
                 raise ValueError("Managed model provider changed")
             readonly_overlays = (*readonly_overlays, provider)
+            from agents.task_process_boundary import MANAGED_MODEL_SOCKET_TARGET
+
+            env["SEMANTIER_MANAGED_MODEL_SOCKET"] = MANAGED_MODEL_SOCKET_TARGET
         if workspace is not None:
             command += ["--in", str(Path(workspace).resolve())]
         if synced_files is not None:
@@ -367,7 +371,8 @@ class PublicHermesConnector:
             command = isolated_command(command, writable=(self.home, Path(workspace)),
                 readonly=(self.host_root, base), cwd=Path(workspace), readonly_overlays=readonly_overlays,
                 network="private" if private_model else "inherit", private_env=env if private_model else None,
-                synced_files=synced_files)
+                synced_files=synced_files,
+                managed_model_socket=self.home / ".managed-model.sock" if private_model else None)
         run=run_bounded_process(command,cwd=workspace or self.host_root,env=env,run_id=run_id,
             timeout=timeout,cancel=cancel,reserve=reserve,on_event=on_event,launch_guard=launch_guard)
         observations=[];gaps=list(run.gaps)

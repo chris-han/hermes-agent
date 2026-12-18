@@ -1,9 +1,8 @@
 """Read-only explanation of frozen evaluator checks; never evaluates legal facts."""
-from datetime import datetime
 from contracts.ontology_building import ArtifactPinV1
 from eos.artifact_hashing import content_hash
 from contracts.evidence_location import EvidenceRef
-from contracts.ontology_validation import RuntimeSemanticEvaluationBundleV1
+from contracts.ontology_validation import RuntimeRuleEvaluationSetV1
 
 VERSION = 'tender_missing_basis_projection.v1'
 
@@ -39,24 +38,17 @@ def _rules(raw):
         raise ValueError('binding hash')
     if binding.get('source_role') not in {None, 'screening_reference', 'proposed_institutional_policy'}:
         raise ValueError('unrecognized source role')
-    evaluation = RuntimeSemanticEvaluationBundleV1.model_validate(raw['evaluation']).model_dump(mode='json')
-    hash_basis = {k: evaluation[k] for k in ('execution_epoch_ref', 'plan_ref', 'plan_hash', 'result',
-        'observed_facts', 'target_evidence_refs', 'candidate_rule_evaluations', 'justification')}
-    if 'all_rule_justifications' in evaluation:
-        hash_basis['all_rule_justifications'] = evaluation['all_rule_justifications']
-    digest = content_hash(dict(hash_basis, evaluated_at=datetime.fromisoformat(evaluation['evaluated_at'].replace('Z', '+00:00')).isoformat()))
-    if (evaluation['bundle_hash'], evaluation['bundle_ref']) != ('sha256:'+digest, 'runtime-semantic-evaluation:'+digest):
-        raise ValueError('evaluation identity')
+    evaluation = RuntimeRuleEvaluationSetV1.model_validate(raw['evaluation']).model_dump(mode='json')
     if ((binding['organization_id'], binding['workspace_id']) != (raw['organization_id'], raw['workspace_id'])
         or (evaluation['organization_id'], evaluation['workspace_id']) != (raw['organization_id'], raw['workspace_id'])
-        or binding['model_pin']['artifact_ref'] != evaluation['plan_ref']
-        or binding['model_pin']['artifact_hash'] != evaluation['plan_hash']
+        or binding['model_pin']['artifact_ref'] != evaluation['plan']['artifact_ref']
+        or binding['model_pin']['artifact_hash'] != evaluation['plan']['artifact_hash']
         or evaluation['target_evidence_refs'] != [raw['subject']['evidence_ref']]
         or not binding['source_version']):
         raise ValueError('context binding')
     rules = {r['rule_id']: r for r in binding['rules']}
-    proofs = evaluation.get('all_rule_justifications', [evaluation['justification']])
-    checks = evaluation['candidate_rule_evaluations']
+    proofs = evaluation['justifications']
+    checks = evaluation['rule_evaluations']
     if len(rules) != len(binding['rules']) or len(proofs) != len(checks) or set(rules) != {c['rule_id'] for c in checks}:
         raise ValueError('rule proof inventory')
     sources = {s['evidence']['evidenceRef']: s for s in binding['source_evidence']}
@@ -141,6 +133,6 @@ def _rules(raw):
         output.append(dict(rule_id=check['rule_id'], rule_hash=rule['rule_hash'], outcome=check['outcome'],
             reason_code=reason, model_pin=binding['model_pin'], source_version=binding['source_version'],
             source_role=binding.get('source_role', 'DEVELOPMENT_SOURCE'), proof=proof,
-            evaluation_pin=dict(artifact_ref=evaluation['bundle_ref'], artifact_hash=evaluation['bundle_hash']),
+            evaluation_pin=dict(artifact_ref=evaluation['evaluation_ref'], artifact_hash=evaluation['evaluation_hash']),
             jointly_required=reason == 'QUALIFIED_INPUT_NOT_ESTABLISHED', conditions=conditions))
     return output

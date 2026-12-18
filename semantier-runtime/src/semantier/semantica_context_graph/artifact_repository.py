@@ -15,7 +15,7 @@ import tempfile
 import threading
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any, Literal
@@ -90,6 +90,9 @@ class ArtifactMetadata:
             "relative_artifact_path": self.relative_artifact_path,
             "lifecycle_state": self.lifecycle_state,
         }
+
+
+_ARTIFACT_METADATA_COLUMNS = ", ".join(field.name for field in fields(ArtifactMetadata))
 
 
 class ArtifactRepositoryError(RuntimeError):
@@ -330,8 +333,8 @@ class ContextGraphArtifactRepository:
         with self._checkpoint_connection(connection) as connection:
             row = connection.execute(
                 self._query(
-                    "SELECT * FROM graph_artifacts WHERE artifact_id = ? AND organization_id = ? AND workspace_id = ? AND domain_id = ?",
-                    "SELECT * FROM {manifest}.graph_artifacts WHERE artifact_id = %s AND organization_id = %s AND workspace_id = %s AND domain_id = %s",
+                    f"SELECT {_ARTIFACT_METADATA_COLUMNS} FROM graph_artifacts WHERE artifact_id = ? AND organization_id = ? AND workspace_id = ? AND domain_id = ?",
+                    f"SELECT {_ARTIFACT_METADATA_COLUMNS} FROM {{manifest}}.graph_artifacts WHERE artifact_id = %s AND organization_id = %s AND workspace_id = %s AND domain_id = %s",
                 ),
                 (artifact_id, self.organization_id, self.workspace_id, self.domain_id),
             ).fetchone()
@@ -345,8 +348,8 @@ class ContextGraphArtifactRepository:
         return self._row(artifact_id)
 
     def list_lineage(self, graph_id: str | None = None) -> list[ArtifactMetadata]:
-        query = "SELECT * FROM graph_artifacts WHERE organization_id = ? AND workspace_id = ? AND domain_id = ?"
-        pg_query = "SELECT * FROM {manifest}.graph_artifacts WHERE organization_id = %s AND workspace_id = %s AND domain_id = %s"
+        query = f"SELECT {_ARTIFACT_METADATA_COLUMNS} FROM graph_artifacts WHERE organization_id = ? AND workspace_id = ? AND domain_id = ?"
+        pg_query = f"SELECT {_ARTIFACT_METADATA_COLUMNS} FROM {{manifest}}.graph_artifacts WHERE organization_id = %s AND workspace_id = %s AND domain_id = %s"
         params: list[Any] = [self.organization_id, self.workspace_id, self.domain_id]
         if graph_id is not None:
             query += " AND graph_id = ?"

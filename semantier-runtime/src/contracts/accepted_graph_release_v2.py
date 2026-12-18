@@ -378,8 +378,6 @@ class CanonicalPatternManifestV1(_Contract):
     def validate_contract(self) -> "CanonicalPatternManifestV1":
         for field in ("organization_id", "workspace_id"):
             _required_ascii(getattr(self, field), field)
-        if not self.pattern_membership:
-            raise ValueError("pattern_membership must not be empty")
         expected = f"sha256:{content_hash(self._hash_payload())}"
         if self.manifest_hash != expected:
             raise ValueError("manifest hash does not match content")

@@ -1878,6 +1878,94 @@ class LegalCorpusStore:
             lifecycle_state=lifecycle_state,
         )
 
+    def restore_experimental_tender_source(
+        self, *, organization_id: str, workspace_id: str, closure: dict[str, Any], original_pdf: bytes,
+    ) -> dict[str, Any]:
+        """Restore a trusted same-scope Legal Corpus export without reissuing its review."""
+        from hashlib import sha256
+
+        source, version, artifact, sections, dependency = (
+            closure[name] for name in ("source", "version", "artifact", "sections", "dependency")
+        )
+        scope = (organization_id, workspace_id)
+        source_id = source["source_id"]
+        version_id = version["version_id"]
+        artifact_id = artifact["artifact_id"]
+        provenance = json.loads(version["source_provenance_json"])
+        validate_source_provenance({"source_provenance": provenance}, prefix="retained Tender source")
+        validate_effectivity_window(version, prefix="retained Tender source")
+        source_hash = "sha256:" + sha256(original_pdf).hexdigest()
+        artifact_hash = content_hash({"sha256_bytes": original_pdf.hex()})
+        if (
+            not experimental_tender_source_selected(*scope, source_id)
+            or (source["organization_id"], source["workspace_id"]) != scope
+            or (provenance.get("organization_id"), provenance.get("workspace_id")) != scope
+            or source["governance_state"] != "LISTED"
+            or version["source_id"] != source_id
+            or version["lifecycle_state"] != EXPERIMENTAL_TENDER_VERSION_STATE
+            or version["content_hash"] != source_hash or source_hash != EXPERIMENTAL_TENDER_CAPTURE_SHA256
+            or provenance.get("source_type") != EXPERIMENTAL_TENDER_SOURCE_PROFILE
+            or provenance.get("source_hash") != source_hash
+            or provenance.get("decision") != "SIMULATED_APPROVAL"
+            or provenance.get("reviewer_kind") != "delegated_ai"
+            or provenance.get("review_hash") != "sha256:" + content_hash(provenance["review"])
+            or artifact["version_id"] != version_id
+            or artifact["artifact_kind"] != "official_statute_pdf"
+            or artifact["content_hash"] != artifact_hash
+            or (dependency["source_id"], dependency["version_id"], dependency["artifact_id"],
+                dependency["artifact_hash"]) != (source_id, version_id, artifact_id, "sha256:" + artifact_hash)
+        ):
+            raise ValueError("Retained Tender source export does not match the selected advisory source")
+        by_id = {section["section_id"]: section for section in sections}
+        if not sections or len(by_id) != len(sections) or not dependency["sections"]:
+            raise ValueError("Retained Tender source section inventory is incomplete")
+        for item in dependency["sections"]:
+            row = by_id.get(item["section_id"])
+            if row is None or any(row[key] != item[key] for key in ("stable_locator", "text_hash", "local_hash")):
+                raise ValueError("Retained Tender source section pin differs")
+        for row in sections:
+            anchor = json.loads(row["anchor_json"])
+            if (row["version_id"] != version_id or row["parent_section_id"] is not None
+                    or content_hash({"text": anchor["retained_text"]}) != row["text_hash"]):
+                raise ValueError("Retained Tender source section provenance differs")
+
+        def restore_row(conn, table, columns, row):
+            fields = columns.split()
+            first = fields[0]
+            names = ", ".join(fields)
+            values = tuple(row[field] for field in fields)
+            marks = ", ".join(["?"] * len(values))
+            write = f"INSERT INTO {table} ({names}) VALUES ({marks}) ON CONFLICT ({first}) DO NOTHING"
+            read = f"SELECT {names} FROM {table} WHERE {first} = ?"
+            conn.execute(hosted.sql_query(write, write.replace("?", "%s")), values)
+            stored = conn.execute(hosted.sql_query(read, read.replace("?", "%s")), values[:1]).fetchone()
+            if stored is None or tuple(stored[field] for field in fields) != values:
+                raise ValueError("Retained Tender source row conflicts with existing native evidence")
+
+        with self._connect() as conn:
+            read = "SELECT * FROM legal_sources WHERE source_id = ?"
+            current = conn.execute(hosted.sql_query(read, read.replace("?", "%s") + " FOR UPDATE"), (source_id,)).fetchone()
+            if current is None or any(current[key] != value for key, value in source.items() if key != "created_at"):
+                raise ValueError("Receiving Legal Corpus source registration differs")
+            restore_row(conn, "legal_source_versions",
+                "version_id source_id version_identity content_hash normalized_hash effective_from effective_to "
+                "promulgated_at lifecycle_state source_provenance_json created_at", version)
+            restore_row(conn, "legal_source_artifacts",
+                "artifact_id version_id artifact_kind uri retrieved_at http_metadata_json mime_type "
+                "redirect_metadata_json content_hash storage_ref created_at", artifact)
+            restore_row(conn, "source_ingestion_events",
+                "ingestion_event_id source_id version_id event_type event_json organization_id created_at",
+                dict(ingestion_event_id=artifact_id, source_id=source_id, version_id=version_id,
+                     event_type="ARTIFACT_BYTES_PRESERVED", organization_id=organization_id,
+                     created_at=artifact["retrieved_at"], event_json=canonical_json(dict(
+                         artifact_id=artifact_id, content_hex=original_pdf.hex(), content_hash=artifact_hash))))
+            for row in sections:
+                restore_row(conn, "legal_source_sections",
+                    "section_id version_id stable_locator parent_section_id section_type ordinal title text_hash "
+                    "local_hash anchor_json created_at", row)
+        return dict(version_id=version_id, artifact_id=artifact_id, sections=len(sections),
+                    review_hash=provenance["review_hash"], lifecycle_state=version["lifecycle_state"])
+
     def record_certification_event(
         self,
         *,
@@ -3180,8 +3268,8 @@ class LegalCorpusStore:
                 candidate["version_id"],
                 candidate["source_id"],
             }
-            if candidate.get("stable_locator"):
-                dependency_refs.add(str(candidate["stable_locator"]))
+            if candidate.get("section_id"):
+                dependency_refs.add(str(candidate["section_id"]))
             placeholders = ",".join(hosted.sql_query("?", '%s') for _ in dependency_refs)
             dependency_rows = conn.execute(
                 f"""

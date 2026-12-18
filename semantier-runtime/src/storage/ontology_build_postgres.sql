@@ -1,9 +1,24 @@
 -- Frozen workspace ontology-build owner schema; explicit operator migration only.
 
+CREATE TABLE IF NOT EXISTS hr_interpretation_heads (
+            organization_id TEXT NOT NULL, workspace_id TEXT NOT NULL, actor_id TEXT NOT NULL, session_id TEXT NOT NULL,
+            model_ref TEXT NOT NULL, resume_ref TEXT NOT NULL, requirement_id TEXT NOT NULL,
+            artifact_ref TEXT NOT NULL, artifact_hash TEXT NOT NULL,
+            PRIMARY KEY (organization_id,workspace_id,actor_id,session_id,model_ref,resume_ref,requirement_id));
+
+CREATE TABLE IF NOT EXISTS hr_screening_operations (
+            organization_id TEXT NOT NULL, workspace_id TEXT NOT NULL, actor_id TEXT NOT NULL, session_id TEXT NOT NULL,
+            request_id TEXT NOT NULL, request_hash TEXT NOT NULL, command_json TEXT NOT NULL, status TEXT NOT NULL,
+            owner_pid INTEGER NOT NULL, attempt_token TEXT NOT NULL, checkpoint_json TEXT NOT NULL, checkpoint_hash TEXT NOT NULL,
+            result_ref TEXT, result_hash TEXT, stop_disposition TEXT, started_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            PRIMARY KEY(organization_id,workspace_id,actor_id,session_id,request_id));
+
 CREATE TABLE IF NOT EXISTS advisory_trial_native_publication_index (
             organization_id TEXT NOT NULL,
             workspace_id TEXT NOT NULL,
-            publication_kind TEXT NOT NULL CHECK (publication_kind IN ('compiler_inputs', 'initial_candidate', 'initial_validation', 'initial_plan', 'trial_candidate', 'trial_plan', 'trial_derivation', 'observed_facts')),
+            publication_kind TEXT NOT NULL CHECK (publication_kind IN (
+                'compiler_inputs', 'initial_candidate', 'initial_validation', 'initial_plan',
+                'trial_candidate', 'trial_plan', 'trial_derivation', 'observed_facts')),
             artifact_ref TEXT NOT NULL,
             artifact_hash TEXT NOT NULL,
             payload_hash TEXT NOT NULL,
@@ -21,19 +36,6 @@ CREATE TABLE IF NOT EXISTS advisory_trial_native_publication_index (
                     AND derivation_ref IS NOT NULL AND derivation_hash IS NOT NULL)
             )
         );
-
-CREATE TABLE IF NOT EXISTS hr_interpretation_heads (
-            organization_id TEXT NOT NULL, workspace_id TEXT NOT NULL, actor_id TEXT NOT NULL, session_id TEXT NOT NULL,
-            model_ref TEXT NOT NULL, resume_ref TEXT NOT NULL, requirement_id TEXT NOT NULL,
-            artifact_ref TEXT NOT NULL, artifact_hash TEXT NOT NULL,
-            PRIMARY KEY (organization_id,workspace_id,actor_id,session_id,model_ref,resume_ref,requirement_id));
-
-CREATE TABLE IF NOT EXISTS hr_screening_operations (
-            organization_id TEXT NOT NULL, workspace_id TEXT NOT NULL, actor_id TEXT NOT NULL, session_id TEXT NOT NULL,
-            request_id TEXT NOT NULL, request_hash TEXT NOT NULL, command_json TEXT NOT NULL, status TEXT NOT NULL,
-            owner_pid INTEGER NOT NULL, attempt_token TEXT NOT NULL, checkpoint_json TEXT NOT NULL, checkpoint_hash TEXT NOT NULL,
-            result_ref TEXT, result_hash TEXT, stop_disposition TEXT, started_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-            PRIMARY KEY(organization_id,workspace_id,actor_id,session_id,request_id));
 
 CREATE TABLE IF NOT EXISTS ontology_artifact_integrity_index (
                 organization_id TEXT NOT NULL,
@@ -296,19 +298,16 @@ CREATE TABLE IF NOT EXISTS workspace_operation_request_index (
 CREATE UNIQUE INDEX IF NOT EXISTS advisory_initial_input_unique
         ON advisory_trial_native_publication_index(
             organization_id, workspace_id, publication_kind, input_ref)
-        WHERE publication_kind IN ('initial_candidate', 'initial_validation', 'initial_plan')
-    ;
+        WHERE publication_kind IN ('initial_candidate', 'initial_validation', 'initial_plan');
 
 CREATE UNIQUE INDEX IF NOT EXISTS advisory_trial_derivation_subject_unique
         ON advisory_trial_native_publication_index(organization_id, workspace_id, subject_ref)
-        WHERE publication_kind = 'trial_derivation'
-    ;
+        WHERE publication_kind = 'trial_derivation';
 
 CREATE UNIQUE INDEX IF NOT EXISTS advisory_trial_derivation_unique
         ON advisory_trial_native_publication_index(
             organization_id, workspace_id, publication_kind, derivation_ref)
-        WHERE publication_kind IN ('trial_candidate', 'trial_plan', 'trial_derivation')
-    ;
+        WHERE publication_kind IN ('trial_candidate', 'trial_plan', 'trial_derivation');
 
 CREATE UNIQUE INDEX IF NOT EXISTS ontology_build_artifact_ref_unique ON ontology_build_artifacts(artifact_ref);
 

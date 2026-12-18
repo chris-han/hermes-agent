@@ -36,8 +36,8 @@ def validate_chat(body: dict) -> dict:
     if not isinstance(body.get('model'), str) or not isinstance(body.get('messages'), list) or not body['messages']:
         raise ValueError('model and nonempty messages required')
     cap = body.get('max_completion_tokens', body.get('max_tokens'))
-    if isinstance(cap, bool) or not isinstance(cap, int) or not 1 <= cap <= 32768:
-        raise ValueError('explicit output cap required (1..32768)')
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
+        raise ValueError('explicit output cap required')
     if 'max_tokens' in body and 'max_completion_tokens' in body:
         raise ValueError('choose one output cap')
     if not isinstance(body.get('stream', False), bool):

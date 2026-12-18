@@ -663,12 +663,12 @@
   "plan": {
     "candidate_set_hash": "sha256:2383ca679740dcf5ec2e3ce79e256af00eeec1468b4fc39f7efadafcfe592439",
     "candidate_set_ref": "normative-candidate:2383ca679740dcf5ec2e3ce79e256af00eeec1468b4fc39f7efadafcfe592439",
-    "compiled_at": "2026-10-15T05:47:54.147555Z",
-    "compiler_hash": "sha256:ab5345a4ef432945119e9750c026cc4c2f0f8cb75255a2eaa44192612f782c4f",
-    "compiler_ref": "compiler:ontology-rule-plan:v1",
+    "compiled_at": "2026-12-09T04:43:04.967694Z",
+    "compiler_hash": "sha256:9d7339061d149c58cb87b9c1f0d38f552027201a55691e588af9861ec0a3ce54",
+    "compiler_ref": "compiler:ontology-rule-plan:v2",
     "organization_id": "f10_org",
-    "plan_hash": "sha256:ec70829b701e838571e9f1dde0ab6dbff1480dda0d28e7736bf4858567886964",
-    "plan_ref": "compiled-rule-plan:ec70829b701e838571e9f1dde0ab6dbff1480dda0d28e7736bf4858567886964",
+    "plan_hash": "sha256:53982c93065d5499e3467b4c07bbd803c67d8b340d4f4a0cd080f6e2e8b4a603",
+    "plan_ref": "compiled-rule-plan:53982c93065d5499e3467b4c07bbd803c67d8b340d4f4a0cd080f6e2e8b4a603",
     "rules": [
       {
         "competency_refs": [
@@ -844,7 +844,7 @@
       }
     ],
     "schema_version": "compiled_rule_plan.v1",
-    "semantic_profile": "semantier_deterministic_v1",
+    "semantic_profile": "semantier_deterministic_v2",
     "teaching_candidate": true,
     "validation_contract_hash": "sha256:769a0e8c28f5fc7a89dfa8759efaff985eb54d0933d7a3345803cb144f30580c",
     "validation_contract_ref": "teaching-validation:769a0e8c28f5fc7a89dfa8759efaff985eb54d0933d7a3345803cb144f30580c",
@@ -856,7 +856,7 @@
       "artifact_kind": "normative_semantic_candidate_set",
       "artifact_ref": "normative-candidate:2383ca679740dcf5ec2e3ce79e256af00eeec1468b4fc39f7efadafcfe592439"
     },
-    "created_at": "2026-10-15T06:10:44.204500+00:00",
+    "created_at": "2026-12-09T04:43:04.967694+00:00",
     "disposition_effects": {
       "reimbursement_request.exception_review_required": "exception_review_required"
     },
@@ -870,86 +870,58 @@
     },
     "organization_id": "f10_org",
     "plan_pin": {
-      "artifact_hash": "sha256:ec70829b701e838571e9f1dde0ab6dbff1480dda0d28e7736bf4858567886964",
+      "artifact_hash": "sha256:53982c93065d5499e3467b4c07bbd803c67d8b340d4f4a0cd080f6e2e8b4a603",
       "artifact_kind": "compiled_rule_plan",
-      "artifact_ref": "compiled-rule-plan:ec70829b701e838571e9f1dde0ab6dbff1480dda0d28e7736bf4858567886964"
+      "artifact_ref": "compiled-rule-plan:53982c93065d5499e3467b4c07bbd803c67d8b340d4f4a0cd080f6e2e8b4a603"
     },
-    "policy_hash": "sha256:a504ed5e512fce3fde3c7669ae928914e1080b2b1cae0c245c10751e05b0d012",
-    "policy_ref": "expense-teaching-policy:a504ed5e512fce3fde3c7669ae928914e1080b2b1cae0c245c10751e05b0d012",
+    "policy_hash": "sha256:9759bdb951c47edee125baf85d3246f88b342ffaf5cf1dc7e21248222a3b0697",
+    "policy_ref": "expense-teaching-policy:9759bdb951c47edee125baf85d3246f88b342ffaf5cf1dc7e21248222a3b0697",
     "qualification": {
       "cases": [
         {
           "case": "overdue_original",
           "disposition": "exception_review_required",
-          "status": "PASS"
+          "invoice_date": "2025-06-30",
+          "status": "PASS",
+          "submitted_on": "2026-10-15"
         },
         {
           "case": "in_scope_equal",
           "disposition": "allowed",
-          "status": "PASS"
+          "invoice_date": "2025-10-15",
+          "status": "PASS",
+          "submitted_on": "2026-10-15"
         },
         {
           "case": "in_scope_next",
           "disposition": "exception_review_required",
-          "status": "PASS"
+          "invoice_date": "2025-10-14",
+          "status": "PASS",
+          "submitted_on": "2026-10-15"
         },
         {
           "case": "missing_date",
           "disposition": null,
-          "status": "PASS"
+          "invoice_date": null,
+          "status": "PASS",
+          "submitted_on": "2026-10-15"
         },
         {
           "case": "future_date",
           "disposition": null,
-          "status": "PASS"
-        },
-        {
-          "case": "calendar:2025-06-30:2026-06-30",
-          "predicate_result": "FAILED",
-          "scope": "outside_teaching_applicability",
-          "status": "PASS"
-        },
-        {
-          "case": "calendar:2025-06-30:2026-07-01",
-          "predicate_result": "SATISFIED",
-          "scope": "outside_teaching_applicability",
-          "status": "PASS"
-        },
-        {
-          "case": "calendar:2024-02-29:2025-02-28",
-          "predicate_result": "FAILED",
-          "scope": "outside_teaching_applicability",
-          "status": "PASS"
-        },
-        {
-          "case": "calendar:2024-02-29:2025-03-01",
-          "predicate_result": "SATISFIED",
-          "scope": "outside_teaching_applicability",
-          "status": "PASS"
-        },
-        {
-          "case": "missing_fields_and_exception_persistence",
-          "status": "PASS"
+          "invoice_date": "2026-10-16",
+          "status": "PASS",
+          "submitted_on": "2026-10-15"
         }
       ],
       "limitations": [
         "teaching_only",
-        "no_actual_approval",
-        "no_model_inference_yet",
-        "browser_not_verified"
+        "deterministic_cases_only"
       ],
-      "plan_hash": "sha256:ec70829b701e838571e9f1dde0ab6dbff1480dda0d28e7736bf4858567886964",
-      "produced_at": "2026-10-15T05:59:42.658327+00:00",
-      "report_hash": "sha256:88aba9af78b514dafa706510dd1e54fc94b681e2c9601894904bd9a984375cbb",
+      "plan_hash": "sha256:53982c93065d5499e3467b4c07bbd803c67d8b340d4f4a0cd080f6e2e8b4a603",
+      "produced_at": "2026-12-09T04:43:04.967694+00:00",
+      "report_hash": "sha256:c8179424f8a5141369835c56c47dd13ed072fa0f1c1f1fc115fbbd376bdd1d49",
       "schema_version": "expense_teaching_qualification.v1",
-      "source_coverage": [
-        "teaching_scope_introduction",
-        "clause_1",
-        "clause_2",
-        "clause_3",
-        "clause_4",
-        "clause_5"
-      ],
       "source_hash": "sha256:e01cd3b648361881e405e5cdba70643001a7e782b059d085c4e05ff32202f4c8"
     },
     "schema_pin": {
@@ -963,8 +935,6 @@
     "teaching_candidate": true,
     "workspace_id": "f10_workspace"
   },
-  "policy_snapshot_hash": "sha256:926557d2a96cd57fb61dea06d366115d397157c1d872282d21189acc591eb86d",
-  "policy_snapshot_ref": "artifacts/expense_reimbursement/policy_snapshot-926557d2a96cd57fb61dea06d366115d397157c1d872282d21189acc591eb86d.json",
   "schema": {
     "boundary_hash": "sha256:73361ba4088476c697aeb969316b3768b305f21325bb51f0d3c313569c000937",
     "boundary_ref": "canonical-boundary:73361ba4088476c697aeb969316b3768b305f21325bb51f0d3c313569c000937",

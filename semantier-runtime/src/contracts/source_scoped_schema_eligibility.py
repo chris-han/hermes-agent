@@ -14,6 +14,10 @@ class SourceScopedSchemaEligibilityV1(_Pinned):
     predecessor_hash: str | None = Field(pattern=SHA256_PATTERN)
     review_event_ref: str | None
     review_event_hash: str | None = Field(pattern=SHA256_PATTERN)
+    # For the existing independent-review path this is a distinct retained
+    # review event. The bounded single-user DEVELOPMENT path may instead bind
+    # the replayable dev-source-local-schema assurance artifact in the same
+    # review pins; it never grants production or release authority.
     independent_review_required: Literal[True]
     author_ref: str = Field(min_length=1)
     produced_at: datetime

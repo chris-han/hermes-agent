@@ -82,7 +82,7 @@ class HrScreeningRunV1(HrArtifact):
     candidates: list[dict[str, Any]]
     failure_code: str | None = None
     producer_profile: str = "hr_explicit_facts.v1"
-    evaluator_profile: str = "semantier_deterministic_v1"
+    evaluator_profile: Literal["semantier_deterministic_v2"] = "semantier_deterministic_v2"
     model_snapshot: dict[str, Any]
 
     @model_validator(mode="after")

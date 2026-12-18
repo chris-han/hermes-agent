@@ -15,6 +15,7 @@ from contracts.tender_journey import (
     TenderJourneyPrepareAuthorityRequestV1,
     TenderJourneyProduceNormativeSchemaRequestV1,
     TenderJourneyProduceNormativeSemanticsRequestV1,
+    TenderJourneyReviewNormativeSemanticsRequestV1,
     TenderJourneyReviewCompetencyRequestV1,
     TenderJourneyReviewValidationCasesRequestV1,
     TenderJourneyReviewCoverageRequestV1,
@@ -86,6 +87,7 @@ _ACTION_MODELS = {
     "propose_competency": TenderJourneyRuntimeCommandV1,
     "produce_normative_schema": TenderJourneyProduceNormativeSchemaRequestV1,
     "produce_normative_semantics": TenderJourneyProduceNormativeSemanticsRequestV1,
+    "review_rejected_normative_semantics": TenderJourneyReviewNormativeSemanticsRequestV1,
     "propose_validation_cases": TenderJourneyRuntimeCommandV1,
     "review_validation_cases": TenderJourneyReviewValidationCasesRequestV1,
     "validate_source_semantics": TenderJourneyRuntimeCommandV1,
@@ -121,7 +123,7 @@ class JourneyActionRequest(_Closed):
         "assess_requirements", "review_requirement", "read_requirements",
         "preflight", "list_uploads", "list_artifacts", "import_upload", "prepare_artifact",
         "review_source_coverage", "review_competency", "propose_competency", "prepare_authority_dependencies", "create", "pause", "resume", "cancel", "select_policy", "select_document",
-        "discover_intent", "build_context", "produce_normative_schema", "produce_normative_semantics", "propose_validation_cases", "review_validation_cases", "validate_source_semantics", "certify_context", "select_certification",
+        "discover_intent", "build_context", "produce_normative_schema", "produce_normative_semantics", "review_rejected_normative_semantics", "propose_validation_cases", "review_validation_cases", "validate_source_semantics", "certify_context", "select_certification",
         "bind_runtime", "form_runtime_context", "inspect", "next_document", "read_episode", "read_intent", "review_intent",
     ]
     journey_id: str | None = Field(default=None, min_length=1)
@@ -274,6 +276,9 @@ class TenderJourneyToolAPI:
                             producer=build_normative_semantic_producer(request_context=ctx), build_store=owners.build_store,
                             authority_resolver=owners.authority_resolver,source_registry=owners.source_registry,
                             preparation_service=self._preparation(ctx, owners, stack) if body.source_role == "RUNTIME_TARGET" else None))
+                    elif action == "review_rejected_normative_semantics":
+                        head = service.review_rejected_normative_semantics(ctx=ctx, **common, session_ref=owners.session_ref,
+                            build_store=owners.build_store, authority_resolver=owners.authority_resolver)
                     elif action == "propose_validation_cases":
                         from agents.normative_schema_production_factory import build_source_validation_case_producer
                         head = asyncio.run(service.propose_validation_cases(ctx=ctx, **common,
@@ -306,7 +311,7 @@ class TenderJourneyToolAPI:
                 "RETRY_GRAPH_INTENT_DISCOVERY": ("discover_intent",),
                 "CONTINUE_CONTEXT_BUILD": ("discover_intent", "build_context"),
                 "REVIEW_MATERIAL_GRAPH_INTENT": ("read_intent", "review_intent", "build_context"),
-                "CONTINUE_CERTIFICATION": ("propose_competency", "review_competency", "produce_normative_schema", "produce_normative_semantics", "propose_validation_cases", "review_validation_cases", "validate_source_semantics", "review_source_coverage", "prepare_authority_dependencies", "certify_context", "select_certification"),
+                "CONTINUE_CERTIFICATION": ("propose_competency", "review_competency", "produce_normative_schema", "produce_normative_semantics", "review_rejected_normative_semantics", "propose_validation_cases", "review_validation_cases", "validate_source_semantics", "review_source_coverage", "prepare_authority_dependencies", "certify_context", "select_certification"),
                 "COMPLETE_GOVERNED_RUNTIME_BINDING": ("bind_runtime",),
                 "SELECT_RUNTIME_DOCUMENT": ("select_document",),
                 "FORM_RUNTIME_CONTEXT": ("form_runtime_context",),

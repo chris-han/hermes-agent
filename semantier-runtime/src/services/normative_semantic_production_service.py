@@ -600,7 +600,7 @@ class NormativeSemanticProductionService:
     def review_rejected_proposal_persisted(cls, *, ctx, authority_resolver, store,
         predecessor_pin, corrected_output, reviewer_kind, rationale, request_id, reviewed_at,
         predecessor_candidate_pin=None, discovery_request=None, discovery_observation=None, recovery=None,
-        successor_schema_pin=None):
+        successor_schema_pin=None, vocabulary_schema_pin=None):
         from contracts.knowledge_classification import RuntimeContextDTO
         from services.runtime_context_transition_service import RuntimeAuthorityResolver
         from storage.ontology_build_store import ontology_build_store_path
@@ -658,6 +658,14 @@ class NormativeSemanticProductionService:
             support = NormativeDiscoverySupportV1(observation=discovery_observation, source_result=result)
             cls._verify_discovery_predecessor(predecessor, support)
             lineage["discovery_support"] = support.model_dump(mode="json")
+        vocabulary_schema = None
+        if vocabulary_schema_pin is not None:
+            if predecessor_candidate_pin is None or successor_schema_pin is not None or "discovery_support" in lineage:
+                raise ValueError("NORMATIVE_SEMANTIC_VOCABULARY_LINEAGE_REQUIRED")
+            vocabulary_schema = cls._verified_vocabulary_schema(
+                store=store, scope=scope, receipt=prior, schema_pin=vocabulary_schema_pin,
+            )
+            lineage["vocabulary_schema_pin"] = vocabulary_schema_pin.model_dump(mode="json")
         compiler_hash = "sha256:" + sha256(Path(__file__).read_bytes() + PROMPT_VIEW_HASH.encode('ascii') + LEGAL_SOURCE_CONTEXT_HASH.encode('ascii')).hexdigest()
         request_hash = "sha256:" + content_hash(dict(predecessor=predecessor_pin.model_dump(mode="json"),
             **({"successor_schema": successor_schema_pin.model_dump(mode="json")} if rebound else {}),
@@ -674,7 +682,7 @@ class NormativeSemanticProductionService:
             digest = content_hash(basis)
             review = NormativeSemanticCorrectionReviewV1(review_ref="normative-semantic-review:"+digest,
                 review_hash="sha256:"+digest, **basis)
-            candidate = cls._compile(prior, review=review)
+            candidate = cls._compile(prior, review=review, vocabulary_schema=vocabulary_schema)
             if review.discovery_support is not None:
                 cls._verify_discovery_successor(predecessor, candidate, review.discovery_support)
             # Verify retained source/schema through the same owner before publication.
@@ -684,8 +692,9 @@ class NormativeSemanticProductionService:
             source_receipt = store.get(**scope, artifact_ref=schema.proposal_evidence_ref,
                 contract_type=NormativeSchemaProposalEvidenceV1)
             retained = json.loads(prior.input_text)
-            if (retained["normative_schema"] != schema.model_dump(mode="json")
-                or retained["schema_adequacy"] != adequacy.model_dump(mode="json")
+            if ((vocabulary_schema is None and (retained["normative_schema"] != schema.model_dump(mode="json")
+                    or retained["schema_adequacy"] != adequacy.model_dump(mode="json")))
+                or (vocabulary_schema is not None and schema != vocabulary_schema)
                 or source_receipt is None or not cls._verify_source_context(store, scope, retained, source_receipt)):
                 raise ValueError("NORMATIVE_SEMANTIC_REVIEW_SCHEMA_MISMATCH")
             winner = store.put_many_with_operation_result(**operation, artifacts=(*rebound, review, candidate),
@@ -844,7 +853,21 @@ class NormativeSemanticProductionService:
         return resolved
 
     @classmethod
-    def _compile(cls, receipt, *, review=None):
+    def _verified_vocabulary_schema(cls, *, store, scope, receipt, schema_pin):
+        request = json.loads(receipt.input_text)
+        if request.get("scoped_semantic_provider_view_version") != 2 or "runtime_source_binding" in request:
+            raise ValueError("NORMATIVE_SEMANTIC_VOCABULARY_SCOPED_SOURCE_REQUIRED")
+        old_schema = NormativeSchemaContractV1.model_validate(request["normative_schema"])
+        predecessor_pin = ArtifactPinV1(artifact_kind="normative_schema_contract",
+            artifact_ref=old_schema.schema_ref, artifact_hash=old_schema.schema_hash)
+        schema, _ = NormativeSchemaProductionService.read_persisted(store=store, **scope, schema_pin=schema_pin)
+        NormativeSchemaProductionService.verify_vocabulary_predecessor(
+            store=store, scope=scope, schema=schema, predecessor_pin=predecessor_pin,
+        )
+        return schema
+
+    @classmethod
+    def _compile(cls, receipt, *, review=None, vocabulary_schema=None):
         verify_provider_input(receipt)
         if review is not None:
             review = NormativeSemanticCorrectionReviewV1.model_validate(review)
@@ -860,6 +883,14 @@ class NormativeSemanticProductionService:
             raise ValueError("NORMATIVE_RUNTIME_COMPILER_BINDING_MISMATCH")
         source = request["source_context"]
         schema = NormativeSchemaContractV1.model_validate(request["normative_schema"])
+        if vocabulary_schema is not None:
+            if review is None or review.vocabulary_schema_pin != ArtifactPinV1(
+                    artifact_kind="normative_schema_contract",
+                    artifact_ref=vocabulary_schema.schema_ref, artifact_hash=vocabulary_schema.schema_hash):
+                raise ValueError("NORMATIVE_SEMANTIC_VOCABULARY_SCHEMA_MISMATCH")
+            schema = vocabulary_schema
+        elif review is not None and review.vocabulary_schema_pin is not None:
+            raise ValueError("NORMATIVE_SEMANTIC_VOCABULARY_SCHEMA_REQUIRED")
         if (schema.organization_id, schema.workspace_id) != (receipt.organization_id, receipt.workspace_id):
             raise ValueError("NORMATIVE_SEMANTIC_SCOPE_MISMATCH")
         output = NormativeSchemaProductionService.resolve_source_citations(
@@ -1103,16 +1134,27 @@ class NormativeSemanticProductionService:
                 artifact_ref=candidate.normative_schema_ref, artifact_hash=candidate.normative_schema_hash))
         source_receipt = store.get(**scope, artifact_ref=schema.proposal_evidence_ref,
                                   contract_type=NormativeSchemaProposalEvidenceV1)
-        review = None
+        review = vocabulary_schema = None
         if candidate.source_review_ref is not None:
             review = store.get(**scope, artifact_ref=candidate.source_review_ref,
                 contract_type=NormativeSemanticCorrectionReviewV1)
             if review is None or review.review_hash != candidate.source_review_hash:
                 raise ValueError("NORMATIVE_SEMANTIC_REVIEW_PIN_MISMATCH")
+            if review.vocabulary_schema_pin is not None:
+                if review.predecessor_candidate_pin is None or review.discovery_support is not None:
+                    raise ValueError("NORMATIVE_SEMANTIC_VOCABULARY_LINEAGE_REQUIRED")
+                vocabulary_schema = cls._verified_vocabulary_schema(store=store, scope=scope, receipt=receipt,
+                    schema_pin=review.vocabulary_schema_pin)
+                if vocabulary_schema != schema:
+                    raise ValueError("NORMATIVE_SEMANTIC_VOCABULARY_SCHEMA_MISMATCH")
             if review.predecessor_candidate_pin is not None:
                 predecessor = cls.read_persisted(store=store, **scope,
                     candidate_pin=ArtifactPinV1.model_validate(review.predecessor_candidate_pin))
-                if predecessor.normative_schema_hash != candidate.normative_schema_hash or predecessor.compiled_at > candidate.compiled_at:
+                if (predecessor.compiled_at > candidate.compiled_at
+                        or (vocabulary_schema is None and predecessor.normative_schema_hash != candidate.normative_schema_hash)
+                        or (vocabulary_schema is not None and (
+                            predecessor.proposal_evidence_ref, predecessor.proposal_evidence_hash
+                        ) != (receipt.evidence_ref, receipt.evidence_hash))):
                     raise ValueError("NORMATIVE_SEMANTIC_REVIEW_LINEAGE_MISMATCH")
                 if review.discovery_support is not None:
                     cls._verify_discovery_predecessor(predecessor, review.discovery_support)
@@ -1124,7 +1166,8 @@ class NormativeSemanticProductionService:
             if context != cls._correction_context(store, scope, pin, request,
                 retained_diagnostic=context.get("rejection_error")):
                 raise ValueError("NORMATIVE_SEMANTIC_CORRECTION_REPLAY_MISMATCH")
-        if (request["normative_schema"] != schema.model_dump(mode="json") or
-            not cls._verify_source_context(store, scope, request, source_receipt) or cls._compile(receipt, review=review) != candidate):
+        if ((vocabulary_schema is None and request["normative_schema"] != schema.model_dump(mode="json")) or
+            not cls._verify_source_context(store, scope, request, source_receipt) or
+            cls._compile(receipt, review=review, vocabulary_schema=vocabulary_schema) != candidate):
             raise ValueError("NORMATIVE_SEMANTIC_REPLAY_MISMATCH")
         return candidate

@@ -41,9 +41,13 @@ class OntologyAdmissionService:
                 or len(authority.dependencies) != 1 or not authority.dependencies[0].experimental_review_hash):
             raise ValueError("experimental admission requires exact experimental source provenance")
         dependency, = authority.dependencies
+        rule_scope = {section.stable_locator for section in dependency.sections if "rule_authority" in section.dependency_roles}
+        full_scope = False
+        if pin.artifact_kind == "source_validation_execution" and rule_scope != {"article_033"}:
+            from services.tender_experimental_scope import retained_full_intent_assurance
+            full_scope = retained_full_intent_assurance(store=store, scope=scope, manifest=manifest, authority=authority)
         if (dependency.source_content_hash != EXPERIMENTAL_TENDER_CAPTURE_SHA256
-                or {section.stable_locator for section in dependency.sections
-                    if "rule_authority" in section.dependency_roles} != {"article_033"}
+                or (rule_scope != {"article_033"} and not full_scope)
                 or (require_selected_scope and not experimental_tender_source_selected(
                     **scope, source_id=dependency.source_id,
                 ))):

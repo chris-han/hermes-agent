@@ -15,10 +15,22 @@ from contracts.knowledge_classification import RuntimeContextDTO
 from services.runtime_errors import RuntimeContextError
 
 
+def validate_workspace_session_locator(workspace_id: str, session_ref: str) -> str:
+    """Reject a foreign or public session before opening workspace resources."""
+    candidate = str(session_ref or "").strip()
+    if not candidate or candidate.startswith("public:"):
+        raise RuntimeContextError("FORBIDDEN_SESSION")
+    if ":session" in candidate and not candidate.startswith(f"{workspace_id}:"):
+        raise RuntimeContextError("FORBIDDEN_SESSION")
+    return candidate
+
+
 class GovernedRuntimeSessionResolver:
-    def __init__(self, *, authority_resolver: object, request_context: RequestContext | None = None) -> None:
+    def __init__(self, *, authority_resolver: object, request_context: RequestContext | None = None,
+                 scheduled_session=None) -> None:
         self._authority_resolver = authority_resolver
         self._request_context = request_context
+        self._scheduled_session = scheduled_session
 
     def resolve(
         self, *, actor_context: RuntimeContextDTO, session_ref: str,
@@ -33,11 +45,7 @@ class GovernedRuntimeSessionResolver:
         workspace_id = actor_context.workspace_id
         if not workspace_id:
             raise RuntimeContextError("MISSING_WORKSPACE")
-        candidate = str(session_ref or "").strip()
-        if not candidate or candidate.startswith("public:"):
-            raise RuntimeContextError("FORBIDDEN_SESSION")
-        if ":session" in candidate and not candidate.startswith(f"{workspace_id}:"):
-            raise RuntimeContextError("FORBIDDEN_SESSION")
+        candidate = validate_workspace_session_locator(workspace_id, session_ref)
 
         from hermes_state_backend import postgres_enabled
 
@@ -92,6 +100,9 @@ class GovernedRuntimeSessionResolver:
         if ":" in segment:
             raise RuntimeContextError("FORBIDDEN_SESSION")
         canonical = f"{ctx.workspace_id}:{segment}"
+        if self._scheduled_session is not None:
+            self._scheduled_session(ctx, canonical)
+            return canonical
         db = open_workspace_session_db(ctx, read_only=True)
         try:
             if db.get_session(canonical) is None or db.development_session_creation_pending(canonical):

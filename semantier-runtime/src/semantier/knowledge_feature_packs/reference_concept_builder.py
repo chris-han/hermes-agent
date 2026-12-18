@@ -22,6 +22,7 @@ INTERNAL_REFERENCE_NODE_PREFIXES = ("reference_category_",)
 
 def build_reference_concepts(
     graph: SensitiveTermCandidateGraph,
+    *, governed_extract: bool = False,
 ) -> tuple[tuple[ReferenceConcept, ...], tuple[CanonicalExpression, ...]]:
     profile_path = (
         Path(__file__).resolve().parents[2]
@@ -30,7 +31,7 @@ def build_reference_concepts(
         / "tender_sensitive_v1"
         / "profile.json"
     )
-    classifier = RoleClassifier(
+    classifier = None if governed_extract else RoleClassifier(
         json.loads(profile_path.read_text(encoding="utf-8"))
     )
     concepts: list[ReferenceConcept] = []
@@ -57,9 +58,9 @@ def build_reference_concepts(
                 exact_text=node.canonical_label,
                 source_role=node.node_type.value,
                 native_entities=[],
-            )["semantic_role"],
+            )["semantic_role"] if classifier else None,
             prohibition_type=None,
-            applies_to=("tender_qualification",),
+            applies_to=("tender_qualification",) if classifier else (),
             source_anchor_refs=anchor_refs,
             grounding_state="candidate",
         )

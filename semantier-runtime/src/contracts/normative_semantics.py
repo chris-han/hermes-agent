@@ -217,6 +217,7 @@ class NormativeSemanticCorrectionReviewV1(_Contract):
     compiler_hash: str = Field(pattern=SHA256_PATTERN)
     reviewed_at: datetime
     predecessor_candidate_pin: ArtifactPinV1 | None = Field(default=None, exclude_if=lambda value: value is None)
+    vocabulary_schema_pin: ArtifactPinV1 | None = Field(default=None, exclude_if=lambda value: value is None)
     discovery_support: NormativeDiscoverySupportV1 | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")

@@ -26,7 +26,7 @@ log = logging.getLogger(__name__)
 
 def blueprint(model, profile, row, revision):
     provider='openai' if model==OPENAI_CHAT_MODEL else 'dashscope'
-    return {**{k:v for k,v in profile.items() if k!='api_base'}, 'proxy_model': row['model_name'],
+    return {**{k:v for k,v in profile.items() if k not in {'api_base', 'timeout'}}, 'proxy_model': row['model_name'],
             'native_model_id': row['model_info']['id'],
             'config_fingerprint': native_fingerprint(row),
             'provider_model_id': provider+'/' + model, 'provider': provider,
@@ -55,11 +55,14 @@ def load_policy(env):
     for model, profile in policy['models'].items():
         allowed = {'region','max_cost','capabilities','capability_profile',
                    'supplier_price_version','fx_version','model_version','version_status',
-                   'normalizer_version','inclusion_rules_version','tokens_per_minute'}
+                   'normalizer_version','inclusion_rules_version','tokens_per_minute','timeout'}
         if model==OPENAI_CHAT_MODEL:allowed.add('api_base')
         if (not isinstance(profile, dict) or not {'region','max_cost','capabilities','capability_profile'} <= set(profile)
                 or set(profile) - allowed):
             raise ValueError('Qualified model profile and reserve required')
+        timeout = profile.get('timeout', 15)
+        if type(timeout) not in (int, float) or not 1 <= timeout <= 300:
+            raise ValueError('Bounded platform provider timeout required')
         if model==OPENAI_CHAT_MODEL:
             if not isinstance(profile.get('api_base'),str):
                 raise ValueError('Explicit qualified OpenAI endpoint required')
@@ -121,7 +124,8 @@ class PlatformModelBootstrap:
             name = registry._namespace(org) + 'platform-' + model
             provider='openai' if model==OPENAI_CHAT_MODEL else 'dashscope'
             params = {'model': provider+'/' + model, 'api_base': self.policy['models'][model]['api_base'] if provider=='openai' else self.policy['api_base'],
-                      'api_key': 'os.environ/'+('OPENAI_API_KEY' if provider=='openai' else 'DASHSCOPE_API_KEY'), 'timeout': 15,
+                      'api_key': 'os.environ/'+('OPENAI_API_KEY' if provider=='openai' else 'DASHSCOPE_API_KEY'),
+                      'timeout': self.policy['models'][model].get('timeout', 15),
                       'num_retries': 0, 'max_retries': 0, 'fallbacks': []}
             registry.validate(org, name, params, platform_owned=True)
             version = self.policy['models'][model].get('model_version')

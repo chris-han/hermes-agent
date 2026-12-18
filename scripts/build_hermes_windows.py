@@ -8,12 +8,14 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
 
 POWERSHELL = '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 # Runtime is optional: standalone Hermes builds use their own controller/helpers.
 RUNTIME_ROOT = (ROOT.parent if (ROOT.parent / 'hermes-agent').resolve() == ROOT
                 and (ROOT.parent / 'docs/canonical/architecture.md').is_file() else None)
@@ -172,6 +174,10 @@ def stage_parent_composition(parent: Path, hermes: Path) -> Path:
                         url=f'https://huggingface.co/{model_repo}/resolve/{revision}/{name}')
                         for name, (size,digest) in assets.items()])
     (destination / 'composition.json').write_text(json.dumps(manifest, indent=2)+'\n', encoding='utf-8')
+    from scripts.bundles.parent_composition import verify as verify_parent_composition
+    verified = verify_parent_composition(destination)
+    if verified['parent_commit'] != commit:
+        raise ValueError('generated parent composition source commit mismatch')
     return destination
 
 

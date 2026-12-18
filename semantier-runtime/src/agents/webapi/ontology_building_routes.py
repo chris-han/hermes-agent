@@ -34,7 +34,7 @@ from contracts.ontology_building import (
     CompetencyContractV1,
 )
 from contracts.ontology_validation import (
-    RuntimeSemanticEvaluationBundleV1,
+    RuntimeRuleEvaluationSetV1,
 )
 from contracts.ontology_workbench_read_model import (
     OntologyComparisonBaselineV1,
@@ -250,7 +250,7 @@ _WORKBENCH_ARTIFACTS: dict[str, tuple[type[BaseModel], str, str, bool]] = {
     "schema_adequacy_report": (SchemaAdequacyReportV1, "report_ref", "report_hash", False),
     "normative_semantic_candidate_set": (NormativeSemanticCandidateSetV1, "candidate_set_ref", "candidate_set_hash", False),
     "validation_contract": (ValidationContractV1, "validation_contract_ref", "validation_contract_hash", False),
-    "runtime_semantic_evaluation_bundle": (RuntimeSemanticEvaluationBundleV1, "bundle_ref", "bundle_hash", True),
+    "runtime_rule_evaluation_set": (RuntimeRuleEvaluationSetV1, "evaluation_ref", "evaluation_hash", True),
     "learning_evidence": (LearningEvidenceV1, "learning_evidence_ref", "learning_evidence_hash", True),
     "failure_attribution": (FailureAttributionV1, "attribution_ref", "attribution_hash", True),
 }
@@ -410,7 +410,7 @@ def get_ontology_workbench(build_ref: str, request: Request) -> OntologyWorkbenc
             semantic_candidate=artifacts["normative_semantic_candidate_set"],
             validation_contract=artifacts["validation_contract"],
             quality_evaluation=artifacts["quality_evaluation_run"],
-            runtime_evaluations=artifacts["runtime_semantic_evaluation_bundle"],
+            runtime_evaluations=artifacts["runtime_rule_evaluation_set"],
             learning_evidence=artifacts["learning_evidence"],
             failure_attributions=artifacts["failure_attribution"],
             generated_at=datetime.now(timezone.utc),
@@ -421,6 +421,48 @@ def get_ontology_workbench(build_ref: str, request: Request) -> OntologyWorkbenc
         raise HTTPException(status_code=404, detail="Ontology build not found") from exc
     finally:
         store.close()
+
+
+@router.post("/api/ontology-builds/requalify-bounded-advisory")
+async def requalify_bounded_advisory(request: Request):
+    from agents.model_gateway.auth import csrf
+    from agents.webapi.ontology_workbench_context_routes import _workbench_owner_context
+    from agents.webapi.tender_review_routes import _command
+    from contracts.ontology_certification import RequalifyBoundedAdvisoryCommandV1
+    from services.ontology_certification_successor_service import OntologyCertificationSuccessorService
+    from services.runtime_errors import RuntimeContextError
+    from starlette.concurrency import run_in_threadpool
+
+    csrf(request)
+    ctx = require_route_authorization(
+        request, authorization_class=RouteAuthorizationClass.TENANT_ADMIN,
+        route_hint="POST /api/ontology-builds/requalify-bounded-advisory",
+    )
+    sessions = request.headers.getlist("X-Workbench-Session-Ref")
+    if len(sessions) != 1 or not sessions[0].strip():
+        raise HTTPException(401, "AUTHORITY_CONTEXT_REQUIRED")
+    command = await _command(request, RequalifyBoundedAdvisoryCommandV1)
+
+    def qualify():
+        owners = _workbench_owner_context(ctx=ctx, session_locator=sessions[0], channel="web")
+        try:
+            manifest, receipt = OntologyCertificationSuccessorService().requalify_bounded_advisory(
+                ctx=ctx, store=owners.build_store, authority_resolver=owners.authority_resolver,
+                source_registry=owners.source_registry, release_pin=command.predecessor_release,
+                certification_pin=command.predecessor_certification, request_id=command.request_id,
+                executed_at=datetime.now(timezone.utc),
+            )
+            return {"manifest": manifest, "certification": receipt}
+        finally:
+            owners.source_registry.close()
+            owners.build_store.close()
+
+    try:
+        return await run_in_threadpool(qualify)
+    except (PermissionError, RuntimeContextError) as exc:
+        raise HTTPException(403, "BOUNDED_ADVISORY_SCOPE_REQUIRED") from exc
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.post(ROUTE_ONTOLOGY_ADMIT, response_model=OntologyAdmitResponse)

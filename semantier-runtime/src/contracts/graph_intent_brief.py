@@ -633,6 +633,59 @@ class UnresolvedQuestion:
 
 
 @dataclass(frozen=True)
+class GraphIntentReasoningScope:
+    competency_question_ids: tuple[str, ...]
+    required_semantics: tuple[str, ...]
+    retained_unknown_question_ids: tuple[str, ...]
+    rationale: str
+
+    @classmethod
+    def from_dict(cls, value: Any) -> "GraphIntentReasoningScope":
+        payload = _object(value, "reasoning_scope")
+        fields = (
+            "competency_question_ids",
+            "required_semantics",
+            "retained_unknown_question_ids",
+        )
+        if set(payload) != {*fields, "rationale"}:
+            raise ValueError(
+                "reasoning scope requires exact competency, dependency and unknown fields"
+            )
+        ids = [_strings(payload[key], key, machine_ids=True) for key in fields]
+        if not ids[0] or not ids[1] or any(len(values) != len(set(values)) for values in ids):
+            raise ValueError(
+                "reasoning scope requires unique competencies and required semantics"
+            )
+        return cls(*ids, _required(payload["rationale"], "reasoning_scope.rationale"))
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "competency_question_ids": list(self.competency_question_ids),
+            "required_semantics": list(self.required_semantics),
+            "retained_unknown_question_ids": list(self.retained_unknown_question_ids),
+            "rationale": self.rationale,
+        }
+
+    def validate(
+        self,
+        competencies: tuple[CompetencyQuestion, ...],
+        questions: tuple[UnresolvedQuestion, ...],
+        mandatory_semantics: tuple[str, ...],
+    ) -> None:
+        if not set(self.competency_question_ids) <= {
+            item.question_id for item in competencies
+        }:
+            raise ValueError("reasoning scope refers to an unknown competency")
+        material = {item.question_id: item for item in questions if item.material}
+        if set(self.retained_unknown_question_ids) != material.keys():
+            raise ValueError(
+                "reasoning scope must account for every unresolved material question"
+            )
+        if set(self.required_semantics) != set(mandatory_semantics):
+            raise ValueError("reasoning scope does not close mandatory semantic dependencies")
+
+
+@dataclass(frozen=True)
 class GraphIntentReview:
     state: str
     reviewed_by: str
@@ -642,8 +695,13 @@ class GraphIntentReview:
     rationale_ref: str | None
     decision_evidence_refs: tuple[str, ...]
     fallback_reason: str | None
+    reasoning_scope: GraphIntentReasoningScope | None = None
 
     def __post_init__(self) -> None:
+        if self.reasoning_scope is not None and (
+            self.reviewed_by != "user" or self.state not in {"accepted", "edited"}
+        ):
+            raise ValueError("reasoning scope requires a signed accepted or edited review")
         if self.state not in {"proposed", "accepted", "edited", "rejected"}:
             raise ValueError("review.state is invalid")
         if self.reviewed_by not in {"user", "system"}:
@@ -688,6 +746,7 @@ class GraphIntentReview:
             "rationale_ref": self.rationale_ref,
             "decision_evidence_refs": list(self.decision_evidence_refs),
             "fallback_reason": self.fallback_reason,
+            **({"reasoning_scope": self.reasoning_scope.as_dict()} if self.reasoning_scope else {}),
         }
 
     @classmethod
@@ -708,6 +767,11 @@ class GraphIntentReview:
                 payload.get("decision_evidence_refs"),
                 "review.decision_evidence_refs",
                 machine_ids=True,
+            ),
+            reasoning_scope=(
+                GraphIntentReasoningScope.from_dict(payload["reasoning_scope"])
+                if "reasoning_scope" in payload
+                else None
             ),
             fallback_reason=(
                 str(payload["fallback_reason"])
@@ -758,6 +822,12 @@ class GraphIntentBrief:
             raise ValueError(
                 "successor_graph_intent_refs must be empty because successor links are derived"
             )
+        if self.review.reasoning_scope is not None:
+            self.review.reasoning_scope.validate(
+                self.competency_questions,
+                self.unresolved_questions,
+                self.mandatory_semantic_dependencies,
+            )
         expected = f"sha256:{content_hash(self._hash_payload())}"
         if self.graph_intent_hash != expected:
             raise ValueError("graph_intent_hash does not match graph intent content")
@@ -767,6 +837,34 @@ class GraphIntentBrief:
     @property
     def compiler_eligible(self) -> bool:
         return self.review.state in {"accepted", "edited"}
+
+    @property
+    def semantic_scope_complete(self) -> bool:
+        return self.review.reasoning_scope is not None or not any(
+            q.material for q in self.unresolved_questions
+        )
+
+    @property
+    def qualified_competency_questions(self) -> tuple[CompetencyQuestion, ...]:
+        scope = self.review.reasoning_scope
+        return tuple(
+            q
+            for q in self.competency_questions
+            if scope is None or q.question_id in scope.competency_question_ids
+        )
+
+    @property
+    def mandatory_semantic_dependencies(self) -> tuple[str, ...]:
+        dependencies = [self.primary_relationship.type_id]
+        if self.preferred_representation.kind in {
+            "event",
+            "associative_class",
+            "frame",
+        }:
+            if self.preferred_representation.type_id is not None:
+                dependencies.append(self.preferred_representation.type_id)
+        dependencies.extend(item.type_id for item in self.material_dimensions)
+        return tuple(dict.fromkeys(dependencies))
 
     def as_dict(self) -> dict[str, Any]:
         return {

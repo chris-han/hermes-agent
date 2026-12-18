@@ -30,7 +30,8 @@ from contracts.canonical_restriction_pattern import (
     canonical_pattern_bytes_unverified,
     create_canonical_restriction_pattern_unverified,
 )
-from contracts.corpus_graph_schema import CorpusGraphSchemaCandidate, V4_SCHEMA_VERSION
+from contracts.corpus_graph_schema import CorpusGraphSchemaCandidate, RelationTypeCandidate, V4_SCHEMA_VERSION
+from contracts.profile_relation_type_proposal import ProfileRelationTypeProposalV1
 from contracts.evidence_location import SourceIdentity
 from contracts.extracted_relation_occurrence import ExtractedRelationOccurrenceV1
 from contracts.extracted_relation_occurrence import create_extracted_relation_occurrence
@@ -575,8 +576,8 @@ class AcceptedSemanticGraphMaterializationService:
             dict(normalized_source_rows[0]) if len(normalized_source_rows) == 1 else {}
         )
         workflow_row = self._source_store._conn.execute(
-            hosted.sql_query("SELECT workflow_kind FROM knowledge_builder_extraction_runs "
-            "WHERE extraction_run_id=? AND organization_id=? AND workspace_id=?", 'SELECT workflow_kind FROM knowledge_builder_extraction_runs WHERE extraction_run_id=%s AND organization_id=%s AND workspace_id=%s'),
+            hosted.sql_query("SELECT workflow_kind,raw_output_hash,run_status FROM knowledge_builder_extraction_runs "
+            "WHERE extraction_run_id=? AND organization_id=? AND workspace_id=?", 'SELECT workflow_kind,raw_output_hash,run_status FROM knowledge_builder_extraction_runs WHERE extraction_run_id=%s AND organization_id=%s AND workspace_id=%s'),
             (
                 owner.get("extraction_run_id"),
                 command.materialization.organization_id,
@@ -589,11 +590,22 @@ class AcceptedSemanticGraphMaterializationService:
             if str(row["artifact_path"]) == normalized_ref
             or str(row["artifact_path"]).endswith("/" + normalized_ref)
         ]
+        exact_extract_registration = (
+            workflow_row is not None
+            and workflow_row["run_status"] == "completed"
+            and graph.extraction_run_id == resolved.extract_result.extract_run_id
+            and workflow_row["raw_output_hash"] == resolved.extract_result.extract_result_hash
+            and graph.machine_proposal.raw_output_hash == resolved.extract_result.extract_result_hash
+            and graph.candidate_graph_id == (
+                "governed-review-" + resolved.extract_result.extract_result_hash.removeprefix("sha256:")
+            )
+        )
         if (
             owner.get("source_identity_ref")
             != resolved.source_identity.source_identity_ref
             or owner.get("lineage_id") != owner.get("source_id")
-            or len(exact_representation_bridge) != 1
+            or (exact_extract_registration and owner.get("source_id") != legacy_source_id)
+            or (not exact_extract_registration and len(exact_representation_bridge) != 1)
             or graph.extraction_run_id != owner.get("extraction_run_id")
             or graph.source_document_hash
             != str(normalized_source.get("source_hash") or "")
@@ -656,7 +668,7 @@ class AcceptedSemanticGraphMaterializationService:
                         continue
                     raise
                 enriched_rules.append({**rule, "frame_pattern": asdict(pattern)})
-            if not enriched_rules:
+            if selected["rules"] and not enriched_rules:
                 raise ValueError(
                     "accepted reference reviews contain no compilable constraint frames"
                 )
@@ -1400,11 +1412,19 @@ class AcceptedSemanticGraphMaterializationService:
             for ref in (instance.source_node_id, instance.target_node_id)
             if ref is not None
         }
-        required_frames = {
-            instance.frame_ref
-            for instance, _grounding in relation_pairs
-            if instance.frame_ref is not None
-        }
+        required_frames = {}
+        for instance, _grounding in relation_pairs:
+            frame_id = instance.frame_ref
+            if frame_id is None:
+                continue
+            frame = extracted_frames.get(frame_id)
+            if frame is None:
+                raise ValueError("accepted relation frame is absent from ExtractResult")
+            required_frames[frame_id] = frame
+            required_nodes.update(frame["slots"].values())
+            source_ref = frame.get("source_frame_node_ref")
+            if source_ref:
+                required_nodes.add(source_ref)
         for node_id in sorted(required_nodes, key=lambda item: item.encode("utf-8")):
             if node_id in occupied:
                 continue
@@ -1417,6 +1437,7 @@ class AcceptedSemanticGraphMaterializationService:
                 "canonical_label": str(
                     source.get("canonical_label")
                     or source.get("display_name")
+                    or source.get("value")
                     or node_id
                 ),
                 "semantic_payload": dict(source),
@@ -1425,9 +1446,7 @@ class AcceptedSemanticGraphMaterializationService:
         for frame_id in sorted(required_frames, key=lambda item: item.encode("utf-8")):
             if frame_id in occupied:
                 continue
-            source = extracted_frames.get(frame_id)
-            if source is None:
-                raise ValueError("accepted relation frame is absent from ExtractResult")
+            source = required_frames[frame_id]
             release_nodes.append({
                 "node_id": frame_id,
                 "node_type": "semantic_constraint_frame",
@@ -1699,11 +1718,38 @@ class AcceptedSemanticGraphMaterializationService:
         if (
             provenance.get("profile_hash") != profile.content_hash
             or provenance.get("catalog_hash") != profile.graph_intent_catalog_hash
-            or provenance.get("profile_relation_catalog_hash")
-            != profile.knowledge_relation_catalog_hash
             or provenance.get("candidate_schema_version") != V4_SCHEMA_VERSION
         ):
             raise ValueError("candidate compiler profile provenance mismatch")
+        relation_catalog_hash = provenance.get("profile_relation_catalog_hash")
+        if relation_catalog_hash != profile.knowledge_relation_catalog_hash:
+            for relation in candidate.proposed_relation_types:
+                binding = RelationTypeCandidate.model_validate(relation["relation_type_candidate"])
+                if (
+                    binding.profile_relation_catalog_hash != relation_catalog_hash
+                    or binding.profile_relation_type_proposal_ref is None
+                ):
+                    continue
+                self._taxonomy_service.validate_candidate_proposal_lineage(
+                    binding, source_binding=intent.source_binding.as_dict(),
+                    graph_intent_binding=candidate.graph_intent_binding,
+                )
+                proposal = ProfileRelationTypeProposalV1.model_validate(
+                    self._taxonomy_service.profile_relation_type_proposal_store.get(
+                        proposal_ref=binding.profile_relation_type_proposal_ref,
+                        proposal_hash=binding.profile_relation_type_proposal_hash,
+                        organization_id=intent.source_binding.organization_id,
+                    )
+                )
+                successor = self._profile_registry.relation_admission_successor(
+                    induction_profile=profile, proposal=proposal,
+                )
+                if successor is not None and (
+                    successor.profile_id, successor.content_hash, successor.knowledge_relation_catalog_hash
+                ) == (binding.profile_ref, binding.profile_hash, relation_catalog_hash):
+                    break
+            else:
+                raise ValueError("candidate compiler profile provenance mismatch")
         taxonomy = KnowledgeRelationTaxonomyService.load_canonical(
             self._taxonomy_service,
             str(provenance.get("taxonomy_ref") or ""),

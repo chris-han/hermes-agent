@@ -1475,6 +1475,12 @@ class GovernedExtractService:
             for item in decision.extraction_plan
             if item.get("strategy") == "intent_relation"
         ]
+        frame_role_relations = {
+            str(binding["relation_type_id"])
+            for item in decision.approved_schema.get("relation_types", [])
+            if (binding := item.get("relation_type_candidate"))
+            and binding["representation_kind"] == "frame_role"
+        }
         relation_roles = {
             str(item["relation_type_candidate"]["relation_type_id"]): (
                 list(item["relation_type_candidate"].get("source_role_refs") or []),
@@ -1609,6 +1615,36 @@ class GovernedExtractService:
                                         "authority_state": "candidate",
                                     }
                                 )
+                                if (
+                                    relation_type_id in frame_role_relations
+                                    and group_ref[0] == "intent_event"
+                                    and actual_target.get("grounding_kind") == "intent_event_constructor"
+                                    and actual_source is source
+                                ):
+                                    # Project the admitted relation over the grounded event.
+                                    # The event remains its own occurrence, not a frame node.
+                                    slots = {target_type: target["node_id"]}
+                                    frame_content = {
+                                        "type_id": source_type, "slots": slots,
+                                        "source_frame_node_ref": source["node_id"],
+                                    }
+                                    frame_id = "extract-frame-" + content_hash(frame_content)[:24]
+                                    source_roles, target_roles = relation_roles[relation_type_id]
+                                    frames.append({
+                                        "frame_id": frame_id, **frame_content,
+                                        "relation_participants": {relation_type_id: {
+                                            "source_node_id": source["node_id"],
+                                            "source_role_refs": source_roles,
+                                            "target_node_id": target["node_id"],
+                                            "target_role_refs": target_roles,
+                                            "evidence_refs": evidence_refs,
+                                        }},
+                                        "evidence_refs": evidence_refs,
+                                        "authority_state": "candidate",
+                                    })
+                                    bind_output(frame_id, evidence_refs)
+                                    bind_output(edge_id, evidence_refs)
+                                    continue
                                 for frame in frames:
                                     if (
                                         frame.get("type_id") == source_type

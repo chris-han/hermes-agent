@@ -40,19 +40,31 @@ def resolve_presentation_context(ctx, message, raw):
             "state": state, "href": href, "selected": selected == key or selected == identifier,
             "matched": matched})
 
+    from agents.corework_execution import scheduler_storage, workspace_execution_storage
+    from agents.task_process_boundary import scoped_runtime_credentials_protected
+
+    def workspace_storage():
+        return (scheduler_storage(ctx, workspace=True)
+                if scoped_runtime_credentials_protected()
+                else workspace_execution_storage(ctx))
+
     # Each owner scopes data to the authenticated workspace. No host scan.
     for kind in ("task", "job", "execution"):
         try:
             if kind in ('task','job') and (os.environ.get('SEMANTIER_RUNTIME_MODE')!='tasks' or os.environ.get('SEMANTIER_STORAGE_BACKEND')!='postgresql'):
                 raise RuntimeError('Core work read context is unavailable')
             if kind == "task":
-                for item in CoreWorkService().list(ctx, limit=100, cursor='')['items']:
+                with workspace_storage():
+                    items = CoreWorkService().list(ctx, limit=100, cursor='')['items']
+                for item in items:
                     add(kind, item['id'], item.get('title'), item.get('status'),
                         '/dashboard?' + urlencode({'view':'core', 'work':'task:'+str(item['id'])}))
             elif kind == "job":
                 from services.core_scheduled_work_service import CoreScheduledWorkService
                 from services.core_work_execution_service import ManagedWorkExecutionService
-                for job in CoreScheduledWorkService(ManagedWorkExecutionService()).list(ctx)['items']:
+                with workspace_storage():
+                    jobs = CoreScheduledWorkService(ManagedWorkExecutionService()).list(ctx)['items']
+                for job in jobs:
                     add(kind, job['id'], job.get('title'), job.get('status'),
                         '/dashboard?' + urlencode({'view':'calendar','source':'job','work':'job:'+str(job['id'])}))
             else:

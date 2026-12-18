@@ -2369,8 +2369,6 @@ class HumanGroundingStore(KnowledgeFeaturePackStore):
                 if anchor.get("anchor_id")
             )
         }
-        if not selected_rules:
-            raise ValueError("accepted reviews do not admit any graph rule")
         known_node_ids = set(nodes)
         for rule in selected_rules.values():
             referenced = {
@@ -2398,6 +2396,8 @@ class HumanGroundingStore(KnowledgeFeaturePackStore):
                 if anchor.get("anchor_id")
             )
         )
+        if not selected_rules and not selected_node_ids:
+            raise ValueError("accepted reviews do not admit any graph content")
         selected_nodes = {
             key: value for key, value in nodes.items() if key in selected_node_ids
         }

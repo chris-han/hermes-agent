@@ -54,6 +54,7 @@ from services.runtime_errors import RuntimeContextError
 from services.runtime_session_service import (
     GovernedRuntimeSessionResolver,
     runtime_context_dto_from_request_context,
+    validate_workspace_session_locator,
 )
 from services.workbench_context_resolver import WorkbenchContextResolver
 from storage.knowledge_builder_store import KnowledgeBuilderStore
@@ -231,11 +232,13 @@ def _workbench_owner_context(
     session_locator: str,
     channel: str | None,
     authorization_class: str = "TENANT_MEMBER",
+    scheduled_session=None,
 ) -> _WorkbenchOwners:
     if not isinstance(ctx, RequestContext) or not ctx.authenticated or not ctx.user_id:
         raise RuntimeContextError("FORBIDDEN_ACTOR")
     if not ctx.organization_id or not ctx.workspace_id:
         raise RuntimeContextError("MISSING_WORKSPACE")
+    session_locator = validate_workspace_session_locator(ctx.workspace_id, session_locator)
 
     source_registry = KnowledgeBuilderStore(workspace_root=ctx.workspace_root)
     build_store = None
@@ -255,7 +258,7 @@ def _workbench_owner_context(
         )
         authority_resolver.require_current_actor(actor_context=seed, authorization_class=authorization_class)
         session_resolver = GovernedRuntimeSessionResolver(
-            authority_resolver=authority_resolver, request_context=ctx,
+            authority_resolver=authority_resolver, request_context=ctx, scheduled_session=scheduled_session,
         )
         canonical = session_resolver.resolve(
             actor_context=seed,
@@ -282,6 +285,12 @@ def _workbench_owner_context(
         finally:
             source_registry.close()
         raise
+
+
+def _pin_scheduled_workbench_session(ctx, owners):
+    from agents.sessiondb_dev_selector import pin_scheduled_session_scope
+
+    return {"session_ref": owners.session_ref, "source_scope": pin_scheduled_session_scope(ctx, owners.session_ref)}
 
 
 def dispatch_temporal_action(
@@ -799,12 +808,19 @@ async def _workbench_action_v6(request: Request):
                 unresolved_questions=(),
                 captured_at=now,
             )
+            assertions, relationship_evidence = runtime_source_service.point_assertions(
+                actor_context=owners.actor_context, source_graph=payload.source_graph_pin,
+                at_time=payload.world_time,
+            )
+            if relationship_evidence:
+                owners.build_store.put_many(relationship_evidence)
+            selected_evidence = (*payload.evidence_pins, *(item.pin() for item in relationship_evidence))
             formation_input = FormationInput.create(
                 organization_id=ctx.organization_id,
                 workspace_id=ctx.workspace_id,
                 intent=intent,
                 ontology=payload.ontology_pin,
-                evidence=payload.evidence_pins,
+                evidence=selected_evidence,
                 policy_pins=(payload.preparation_pin,),
                 predecessor_context=None,
                 captured_at=now,
@@ -857,17 +873,9 @@ async def _workbench_action_v6(request: Request):
                     )
                     for row in target_graph.entities
                 ),
-                edges=tuple(
-                    ContextEdge(
-                        edge_id=row.id,
-                        source_id=row.source,
-                        target_id=row.target,
-                        relation_type="TEMPORAL_RELATION",
-                    )
-                    for row in target_graph.relationships
-                ),
-                assertions=(),
-                selected_evidence=payload.evidence_pins,
+                edges=tuple(ContextEdge.from_assertion(item) for item in assertions),
+                assertions=assertions,
+                selected_evidence=selected_evidence,
                 excluded_evidence=(),
                 conflicts=(),
                 formation_policy=payload.preparation_pin,
@@ -905,7 +913,7 @@ async def _workbench_action_v6(request: Request):
                             "current tenant membership verified",
                             "runtime target preparation and source graph pins verified",
                         ),
-                        evidence=payload.evidence_pins,
+                        evidence=selected_evidence,
                     ),
                 ),
                 derived_assertion_ids=(),
@@ -916,7 +924,7 @@ async def _workbench_action_v6(request: Request):
                 proposed=proposed,
                 authorization=authorization,
                 reasoning=admission_reasoning,
-                evidence=payload.evidence_pins,
+                evidence=selected_evidence,
                 actor_id=ctx.user_id,
                 reasoner_identity=authorization.resolver_ref,
                 recorded_at=now,

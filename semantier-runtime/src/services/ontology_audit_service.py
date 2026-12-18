@@ -145,7 +145,7 @@ class OntologyAuditService:
             ("normative_authority_dependency_set", receipt.authority_pin),
             ("quality_evaluation_run", receipt.run_pin),
             ("compiled_rule_plan", receipt.plan_pin),
-            *(("runtime_semantic_evaluation_bundle", pin) for pin in receipt.evaluation_pins),
+            *(("runtime_rule_evaluation_set", pin) for pin in receipt.evaluation_pins),
         )
         for kind, pin in typed:
             if pin is not None:

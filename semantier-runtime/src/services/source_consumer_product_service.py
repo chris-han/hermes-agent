@@ -18,7 +18,7 @@ from services.source_consumer_verification import digest, raw_hash, observe, sea
 from services.policy_revision_service import PolicyRevisionService
 from services.teaching_candidate_scope import require_teaching_scope
 
-SEED_HASH='sha256:4ebe4ba333d7bae95520e2a6223ec4b559026e0c536c17cf2c50f60847602876'
+SEED_HASH='sha256:863f72acbfa1dafabf3b6cfe23ef42ffbec73fee614fa86309d42f913a113ba1'
 
 
 class SourceConsumerProductService:
@@ -430,6 +430,7 @@ class SourceConsumerProductService:
     def execute_procurement_revision(self, *, predecessor, successor, correction_parent):
         from contracts.source_change_consumer_verification import SourceChangeAssessmentV3,SourceNativeObservationV1
         from contracts.ontology_paired_evaluation import ObservedFactsV1
+        from contracts.ontology_admission import RuntimeExecutionEpochV1
         from services.deterministic_rule_evaluator import DeterministicRuleEvaluator
         from services.source_consumer_verification import (verify_procurement_basis,source_change_projection,required_inventory_findings,required_coverage_status,read_retained_source_change)
         self.policy._access()
@@ -459,13 +460,23 @@ class SourceConsumerProductService:
                 native,incident=incident_projection(case,successor)
             else:native,incident=case.native_facts(),None
             facts=ObservedFactsV1.create(**self.scope,facts=native,evidence_refs=(successor.source.artifact_ref,),frozen_at=now)
-            epoch='procurement-case:'+digest([successor.source.artifact_ref,self.session,case.case_id,facts.facts_hash])[7:]
-            bundle=DeterministicRuleEvaluator().evaluate(plan=successor.plan,execution_epoch_ref=epoch,observed_facts=facts.facts,target_evidence_refs=(facts.facts_ref,),evaluated_at=now,include_all_rules=True)
-            response=dict(facts=facts.model_dump(mode='json'),bundle=bundle.model_dump(mode='json'))
+            epoch=RuntimeExecutionEpochV1.create(
+                organization_id=self.ctx.organization_id, workspace_id=self.ctx.workspace_id,
+                business_event_ref='procurement-case:'+digest([successor.source.artifact_ref,self.session,case.case_id,facts.facts_hash])[7:],
+                plan_ref=successor.plan.plan_ref, plan_version_hash=successor.plan.plan_hash,
+                canonical_normative_ir_hash=successor.candidate.canonical_source_ir_hash,
+                effective_policy_ref=successor.plan.plan_ref, effective_policy_hash=successor.plan.plan_hash,
+                runtime_program_hash=raw_hash(Path(__file__).with_name('deterministic_rule_evaluator.py').read_bytes()),
+                intake_at=now, business_effective_at=now)
+            evaluation=DeterministicRuleEvaluator().evaluate_rules(
+                plan=successor.plan, execution_epoch=epoch, observed_facts=facts,
+                target_evidence_refs=facts.evidence_refs, evaluated_at=now)
+            response=dict(facts=facts.model_dump(mode='json'),execution_epoch=epoch.model_dump(mode='json'),
+                evaluation_set=evaluation.model_dump(mode='json'))
             if formation is not None:response['formation']=formation.model_dump(mode='json')
             if incident is not None:
                 from services.source_consumer_verification import incident_outputs
-                incident['outputs']=incident_outputs(case,successor,response['bundle'],incident)
+                incident['outputs']=incident_outputs(case,successor,response['evaluation_set'],incident)
                 response['incident']=incident
             observations.append(SourceNativeObservationV1(case_id=case.case_id,input_hash=digest(case.model_dump(mode='json')),plan_hash=successor.plan.plan_hash,response=response,response_hash=digest(response),observed_at=now))
         findings=required_inventory_findings(predecessor,successor,{},observations)

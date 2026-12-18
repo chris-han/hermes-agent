@@ -85,7 +85,7 @@ class WorkspaceArtifactService:
             service=self, ctx=ctx
         )
 
-    def _initialize_cursor_on_connection(self, connection, ctx):
+    def _existing_cursor_ref(self, connection, ctx):
         governed = self._cursors._scope(ctx)
         existing = connection.execute(
             sql_query("SELECT cursor_ref FROM workbench_projection_cursors WHERE organization_id=? AND workspace_id=? AND session_id=? AND actor_ref=? LIMIT 2",'SELECT cursor_ref FROM workbench_projection_cursors WHERE organization_id=%s AND workspace_id=%s AND session_id=%s AND actor_ref=%s LIMIT 2'),
@@ -93,8 +93,12 @@ class WorkspaceArtifactService:
         ).fetchall()
         if len(existing) > 1:
             raise ValueError("CURSOR_REQUIRED")
-        if existing:
-            return self._cursors.get(ctx=ctx, cursor_ref=existing[0][0]).cursor_ref
+        return existing[0][0] if existing else None
+
+    def _initialize_cursor_on_connection(self, connection, ctx):
+        existing = self._existing_cursor_ref(connection, ctx)
+        if existing is not None:
+            return self._cursors.get(ctx=ctx, cursor_ref=existing).cursor_ref
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         scope = dict(organization_id=ctx.organization_id, workspace_id=ctx.workspace_id)
         definitions = (
@@ -197,8 +201,22 @@ class WorkspaceArtifactService:
                     getattr(value, hash_field),
                     now,
                 )
+                columns = (
+                    "organization_id",
+                    "workspace_id",
+                    *(("lifecycle", "role") if extra else ()),
+                    "revision",
+                    "head_ref",
+                    "head_hash",
+                    "recorded_at",
+                )
                 connection.execute(
-                    f"INSERT INTO {table} VALUES ({','.join(sql_query('?','%s') for _ in values)})",
+                    sql_query(
+                        f"INSERT INTO {table} ({','.join(columns)}) "
+                        f"VALUES ({','.join('?' for _ in values)})",
+                        f"INSERT INTO {table} ({','.join(columns)}) "
+                        f"VALUES ({','.join('%s' for _ in values)})",
+                    ),
                     values,
                 )
             else:
@@ -247,11 +265,13 @@ class WorkspaceArtifactService:
         self._access(ctx)
         if not isinstance(self._cursors, WorkbenchProjectionCursorStore):
             raise ValueError("governed session cursor owner required")
-        if self._cursor_ref is None:
-            self._initialize_cursor(ctx)
         connection = self._store._connection
         if in_transaction(connection):
             raise RuntimeError("list requires its own read snapshot")
+        if self._cursor_ref is None:
+            self._cursor_ref = self._existing_cursor_ref(connection, ctx)
+            if self._cursor_ref is None:
+                self._initialize_cursor(ctx)
         connection.execute(sql_query("BEGIN","BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"))
         try:
             cursor = self._cursors.get(ctx=ctx, cursor_ref=self._cursor_ref)
@@ -587,7 +607,14 @@ class WorkspaceArtifactService:
         )
         self._store._insert_prepared((self._store._prepare(receipt),))
         connection.execute(
-            sql_query("INSERT INTO workspace_operation_request_index VALUES (?,?,?,?,?,?,?,?)",'INSERT INTO workspace_operation_request_index VALUES (%s,%s,%s,%s,%s,%s,%s,%s)'),
+            sql_query(
+                "INSERT INTO workspace_operation_request_index "
+                "(organization_id,workspace_id,actor_ref,operation,request_id,request_hash,receipt_ref,receipt_hash) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                "INSERT INTO workspace_operation_request_index "
+                "(organization_id,workspace_id,actor_ref,operation,request_id,request_hash,receipt_ref,receipt_hash) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+            ),
             (
                 *scope,
                 ctx.user_id,
@@ -892,7 +919,12 @@ class WorkspaceArtifactService:
                 raise ValueError("ARTIFACT_PIN_MISMATCH")
             if outcome == "CREATED":
                 connection.execute(
-                    sql_query("INSERT INTO workspace_artifacts VALUES (?,?,?,?,?,?)",'INSERT INTO workspace_artifacts VALUES (%s,%s,%s,%s,%s,%s)'),
+                    sql_query(
+                        "INSERT INTO workspace_artifacts VALUES (?,?,?,?,?,?)",
+                        "INSERT INTO workspace_artifacts "
+                        "(organization_id,workspace_id,content_hash,artifact_ref,artifact_hash,recorded_at) "
+                        "VALUES (%s,%s,%s,%s,%s,%s)",
+                    ),
                     (
                         *scope,
                         artifact.content_hash,
@@ -902,7 +934,16 @@ class WorkspaceArtifactService:
                     ),
                 )
                 connection.execute(
-                    sql_query("INSERT INTO workspace_artifact_collection_heads VALUES (?,?,?,?,?,?) ON CONFLICT(organization_id,workspace_id) DO UPDATE SET revision=excluded.revision,head_ref=excluded.head_ref,head_hash=excluded.head_hash,recorded_at=excluded.recorded_at",'INSERT INTO workspace_artifact_collection_heads VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT(organization_id,workspace_id) DO UPDATE SET revision=excluded.revision,head_ref=excluded.head_ref,head_hash=excluded.head_hash,recorded_at=excluded.recorded_at'),
+                    sql_query(
+                        "INSERT INTO workspace_artifact_collection_heads VALUES "
+                        "(?,?,?,?,?,?) ON CONFLICT(organization_id,workspace_id) DO UPDATE SET "
+                        "revision=excluded.revision,head_ref=excluded.head_ref,head_hash=excluded.head_hash,recorded_at=excluded.recorded_at",
+                        "INSERT INTO workspace_artifact_collection_heads "
+                        "(organization_id,workspace_id,revision,head_ref,head_hash,recorded_at) "
+                        "VALUES (%s,%s,%s,%s,%s,%s) "
+                        "ON CONFLICT(source_store_id,organization_id,workspace_id) DO UPDATE SET "
+                        "revision=excluded.revision,head_ref=excluded.head_ref,head_hash=excluded.head_hash,recorded_at=excluded.recorded_at",
+                    ),
                     (
                         *scope,
                         collection.revision,
@@ -912,7 +953,14 @@ class WorkspaceArtifactService:
                     ),
                 )
             connection.execute(
-                sql_query("INSERT INTO workspace_operation_request_index VALUES (?,?,?,?,?,?,?,?)",'INSERT INTO workspace_operation_request_index VALUES (%s,%s,%s,%s,%s,%s,%s,%s)'),
+                sql_query(
+                    "INSERT INTO workspace_operation_request_index "
+                    "(organization_id,workspace_id,actor_ref,operation,request_id,request_hash,receipt_ref,receipt_hash) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    "INSERT INTO workspace_operation_request_index "
+                    "(organization_id,workspace_id,actor_ref,operation,request_id,request_hash,receipt_ref,receipt_hash) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                ),
                 (
                     *scope,
                     ctx.user_id,

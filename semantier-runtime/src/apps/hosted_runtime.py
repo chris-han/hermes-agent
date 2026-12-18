@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -29,6 +30,7 @@ SIGNING_KEY = "SEMANTIER_SESSION_SIGNING_KEY"
 VERIFY_KEY = "SEMANTIER_SESSION_VERIFY_KEY"
 CREDENTIAL_SOCKET = "SEMANTIER_SESSIONDB_DEV_CREDENTIAL_SOCKET"
 WINGMAN_EXECUTION = "SEMANTIER_WINGMAN_EXECUTION_ENABLED"
+CHINA_LAW_SCHEDULE = "SEMANTIER_CHINA_LAW_SCHEDULE"
 COMMON_KEYS = {
     "PATH", "LANG", "PYTHONPATH", "PYTHONUNBUFFERED", "PYTHONDONTWRITEBYTECODE",
     "LITELLM_LOCAL_MODEL_COST_MAP", "LITELLM_TELEMETRY_DISABLED", "DO_NOT_TRACK",
@@ -50,6 +52,16 @@ INFERENCE_ONLY = {
     "DASHSCOPE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY",
 }
 MAX_PACKET_BYTES = 1024 * 1024
+
+
+def hosted_role_packet_metadata_allowed(info) -> bool:
+    """Require root ownership and deny group writes/exec plus every other-user access."""
+    return (
+        stat.S_ISREG(info.st_mode)
+        and info.st_uid == 0
+        and info.st_mode & 0o037 == 0
+        and 0 <= info.st_size <= MAX_PACKET_BYTES
+    )
 
 
 def role_environment(role: str, common: Mapping[str, str], packet: object) -> dict[str, str]:
@@ -103,6 +115,10 @@ def role_environment(role: str, common: Mapping[str, str], packet: object) -> di
             SEMANTIER_WINMAN_WORKER_SOCKET="/run/winman/worker.sock",
         )
         environment.setdefault("SEMANTIER_CLOUD_PUBLIC_ORIGIN", "https://cloud.semantier.cn")
+        if environment.get("SEMANTIER_ENVIRONMENT") == "development":
+            environment.setdefault("SEMANTIER_MANAGED_DEVICE_POLICY", "development_account_first")
+            if CHINA_LAW_SCHEDULE in common:
+                environment[CHINA_LAW_SCHEDULE] = common[CHINA_LAW_SCHEDULE]
         environment["SEMANTIER_FILEX_HOSTED_VFS"] = common.get("SEMANTIER_FILEX_HOSTED_VFS", "0")
         environment.setdefault("SEMANTIER_SESSIONDB_DEV_PROJECTION_ROOT",
                                "/app/.semantier-home/sessiondb-projection")
@@ -118,8 +134,7 @@ def read_role_packet(role: str) -> dict:
     fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
-                or info.st_mode & 0o077 or info.st_size > MAX_PACKET_BYTES):
+        if not hosted_role_packet_metadata_allowed(info):
             raise PermissionError("hosted role configuration requires a private root-owned file")
         data = stream.read(MAX_PACKET_BYTES + 1)
     if len(data) > MAX_PACKET_BYTES:
@@ -213,8 +228,9 @@ def checked_role_environments():
     """Load and validate every role packet before starting any role."""
     common = {name: os.environ[name] for name in COMMON_KEYS | APPLICATION_FILEX_KEYS
               if name in os.environ}
-    if WINGMAN_EXECUTION in os.environ:
-        common[WINGMAN_EXECUTION] = os.environ[WINGMAN_EXECUTION]
+    for name in (WINGMAN_EXECUTION, CHINA_LAW_SCHEDULE):
+        if name in os.environ:
+            common[name] = os.environ[name]
     common["SEMANTIER_FILEX_HOSTED_VFS"] = os.environ.get("SEMANTIER_FILEX_HOSTED_VFS", "0")
     common["SEMANTIER_IDENTITY_WEIXIN_PC_QR"] = os.environ.get("SEMANTIER_IDENTITY_WEIXIN_PC_QR", "0")
     verify_key = os.environ.get(VERIFY_KEY, "").lower()
@@ -246,6 +262,10 @@ def main() -> int:
             if shutdown:
                 break
             env = pending.pop(role)
+            if role == "inference":
+                # Resolve the sole TLS-terminating peer in the canonical Compose
+                # network. Docker may assign it a new address across deployments.
+                env["FORWARDED_ALLOW_IPS"] = socket.gethostbyname("caddy")
             children[role] = subprocess.Popen(
                 command, cwd="/app", stdin=subprocess.DEVNULL, env=env, close_fds=True,
                 user=uid, group=uid, extra_groups=[], umask=0o077, process_group=0,

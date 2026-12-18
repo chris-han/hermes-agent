@@ -12,6 +12,7 @@ from contracts.runtime_context_reconstruction import CapturedJsonV1
 from contracts.ontology_validation import (
     CandidateRuleEvaluationV1,
     RuntimeJustificationV1,
+    RuntimeRuleEvaluationSetV1,
 )
 from eos.artifact_hashing import content_hash
 
@@ -1119,102 +1120,6 @@ class RuntimeEvaluationRequestOutcomeV1(_AddressedRuntimeIdentity):
         if len(self.result_pins) > 1 or any(pin.artifact_kind != "runtime_provider_result" for pin in self.result_pins):
             raise ValueError("outcome supports one runtime_provider_result")
         return self
-
-
-class RuntimeRuleEvaluationSetV1(BaseModel):
-    """One ordered, addressed evaluation for every rule in a compiled plan."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    schema_version: Literal["runtime_rule_evaluation_set.v1"]
-    evaluation_ref: str = Field(min_length=1)
-    evaluation_hash: str = Field(pattern=_SHA256_PATTERN)
-    organization_id: str = Field(min_length=1)
-    workspace_id: str = Field(min_length=1)
-    plan: ArtifactPinV1
-    execution_epoch: ArtifactPinV1
-    observed_facts: ArtifactPinV1
-    target_evidence_refs: tuple[Annotated[str, Field(min_length=1)], ...] = Field(
-        min_length=1
-    )
-    rule_evaluations: tuple[CandidateRuleEvaluationV1, ...] = Field(min_length=1)
-    justifications: tuple[RuntimeJustificationV1, ...] = Field(min_length=1)
-    counts: dict[_EvaluationOutcome, _StrictCount]
-    evaluated_at: datetime
-
-    @model_validator(mode="after")
-    def validate_complete_evaluation(self) -> "RuntimeRuleEvaluationSetV1":
-        if (
-            self.evaluated_at.tzinfo is None
-            or self.evaluated_at.utcoffset() != timedelta(0)
-        ):
-            raise ValueError("evaluated_at must be timezone-aware UTC")
-        if self.plan.artifact_kind != "compiled_rule_plan":
-            raise ValueError("plan must pin a compiled_rule_plan")
-        if self.execution_epoch.artifact_kind != "runtime_execution_epoch":
-            raise ValueError("execution_epoch must pin a runtime_execution_epoch")
-        if self.observed_facts.artifact_kind != "observed_facts":
-            raise ValueError("observed_facts must pin observed_facts")
-
-        outcomes = ("MATCH", "NO_MATCH", "UNKNOWN")
-        if set(self.counts) != set(outcomes):
-            raise ValueError("counts must contain exactly MATCH, NO_MATCH, and UNKNOWN")
-        expected_counts = {
-            outcome: sum(
-                evaluation.outcome == outcome for evaluation in self.rule_evaluations
-            )
-            for outcome in outcomes
-        }
-        if self.counts != expected_counts:
-            raise ValueError("counts must equal the complete rule evaluation outcomes")
-        if sum(self.counts.values()) != len(self.rule_evaluations):
-            raise ValueError("counts must sum to the number of rule evaluations")
-
-        if len(self.rule_evaluations) != len(self.justifications):
-            raise ValueError(
-                "rule evaluations and justifications must have equal lengths"
-            )
-        for evaluation, justification in zip(
-            self.rule_evaluations, self.justifications, strict=True
-        ):
-            if (
-                justification.result != evaluation.outcome
-                or justification.rule_refs != (evaluation.rule_id,)
-            ):
-                raise ValueError(
-                    "each justification must match its result and single matching rule ID"
-                )
-        return self
-
-    @model_validator(mode="after")
-    def validate_identity(self) -> "RuntimeRuleEvaluationSetV1":
-        digest = content_hash(
-            self.model_dump(mode="json", exclude={"evaluation_ref", "evaluation_hash"})
-        )
-        if (self.evaluation_ref, self.evaluation_hash) != (
-            f"runtime-rule-evaluation-set:{digest}",
-            f"sha256:{digest}",
-        ):
-            raise ValueError("rule evaluation set identity does not bind exact content")
-        return self
-
-    @classmethod
-    def create(cls, **values: object) -> "RuntimeRuleEvaluationSetV1":
-        provisional = cls.model_construct(
-            **values,
-            evaluation_ref="pending",
-            evaluation_hash="sha256:" + "0" * 64,
-        )
-        digest = content_hash(
-            provisional.model_dump(
-                mode="json", exclude={"evaluation_ref", "evaluation_hash"}
-            )
-        )
-        return cls(
-            **values,
-            evaluation_ref=f"runtime-rule-evaluation-set:{digest}",
-            evaluation_hash=f"sha256:{digest}",
-        )
 
 
 __all__ = [

@@ -67,7 +67,11 @@ def _postgres_cron_homes() -> set[Path]:
     for home, value in mappings.items():
         path = Path(home).expanduser().resolve()
         if (str(path) != home or not isinstance(value, dict)
-                or set(value) != {"tenant_id", "workspace_id", "source_store_id"}):
+                or set(value) not in (
+                    {"tenant_id", "workspace_id", "source_store_id"},
+                    {"tenant_id", "workspace_id", "source_store_id", "pooled"},
+                )
+                or ("pooled" in value and not isinstance(value["pooled"], bool))):
             raise ValueError("Invalid governed PostgreSQL session home mapping")
         scopes[path] = SessionScope(**value)
 

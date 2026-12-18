@@ -1,7 +1,8 @@
 """DEVELOPMENT-only server-owned selection for a personal workspace store.
 
 Credential references are process configuration; request data cannot supply a
-schema, role or DSN. Gateway caches and background callers remain unqualified.
+schema, role or DSN. A scheduled Work check uses only the independent reader
+and the exact authority retained after signed enrollment.
 """
 import json
 import logging
@@ -51,7 +52,13 @@ def _require_identity_login_without_session_access(conn):
       OR EXISTS (SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
         WHERE pg_catalog.left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
           AND p.prosecdef AND pg_catalog.has_schema_privilege(current_user,n.oid,'USAGE')
-          AND pg_catalog.has_function_privilege(current_user,p.oid,'EXECUTE')) AS session_access
+          AND pg_catalog.has_function_privilege(current_user,p.oid,'EXECUTE')
+          AND NOT EXISTS (SELECT 1 FROM (VALUES
+            (pg_catalog.to_regprocedure('semantier_identity.provision_workspace_storage(text,text)')),
+            (pg_catalog.to_regprocedure('semantier_identity.provision_winman_profile(text,text,text)')),
+            (pg_catalog.to_regprocedure('semantier_identity.activate_winman_profile(text,text,text,text,bigint,bigint)')),
+            (pg_catalog.to_regprocedure('semantier_identity.record_winman_stage(text,text,text,text,text,bigint,bigint)'))
+          ) AS workspace_owner_functions(oid) WHERE workspace_owner_functions.oid=p.oid)) AS session_access
       FROM pg_catalog.pg_roles r WHERE r.rolname=current_user""").fetchone()
     if not row or not row['same_login'] or not row['restricted'] or row['membership'] or row['session_access']:
         raise PermissionError("identity login has session database authority")
@@ -264,6 +271,66 @@ def _selected_workspace_credential(context, *, history_worker=False, wingman_pro
             raise PermissionError('current authenticated session required')
         database = (conn.info.host, conn.info.port, conn.info.dbname)
         yield dsn, scope, home, role, database, roles
+
+
+@contextmanager
+def _scheduled_history_selection(context):
+    from agents.auth_db_postgres import connection
+    from agents.task_process_boundary import scoped_runtime_credentials_protected
+
+    if (os.environ.get("SEMANTIER_ENVIRONMENT") != "development"
+            or os.environ.get("HERMES_DATABASE_URL")
+            or not scoped_runtime_credentials_protected()
+            or not context.authenticated or context.membership_status != "active"):
+        raise PermissionError("protected DEVELOPMENT scheduled Workspace required")
+    with connection() as conn:
+        if conn.execute("SHOW transaction_isolation").fetchone()["transaction_isolation"] != "read committed":
+            raise PermissionError("read committed identity transaction required")
+        _lock_workspace_registry(conn)
+        home = context.hermes_home.resolve()
+        scope = _registered_active_workspace_scope(
+            conn, user_id=context.user_id, workspace_id=context.workspace_id,
+            organization_id=context.organization_id, home=home,
+        )
+        dsn, role, roles = _scoped_credential(scope, history_worker=True, require_pair=True)
+        yield scope, home, dsn, role, roles, (conn.info.host, conn.info.port, conn.info.dbname)
+
+
+def pin_scheduled_session_scope(context, canonical):
+    """Retain the physical scope of one session resolved under signed enrollment."""
+    db = open_workspace_session_db(context, history_worker=True)
+    try:
+        if not db.has_governed_scheduled_session(canonical):
+            raise PermissionError("scheduled Workspace session unavailable")
+        return list(db.scope.identity)
+    finally:
+        db.close()
+
+
+def require_scheduled_workspace_session(context, canonical, expected_scope):
+    """Revalidate the registered Workspace and expose only exact session existence."""
+    with _scheduled_history_selection(context) as selection:
+        scope, home, dsn, role, roles, database = selection
+        if list(scope.identity) != expected_scope or not canonical.startswith(context.workspace_id + ":"):
+            raise PermissionError("scheduled Workspace session binding changed")
+
+    @contextmanager
+    def revalidate():
+        with _scheduled_history_selection(context) as current:
+            if current != selection:
+                raise PermissionError("scheduled Workspace session binding changed")
+            yield
+
+    db = VerifiedPostgreSQLSessionDB(
+        dsn, scope, home=home, expected_role=role, expected_database=database,
+        require_development_genesis=True, read_only=True, revalidate=revalidate,
+        bound_user=context.user_id, bound_organization=context.organization_id, history_role_pair=roles,
+    )
+    try:
+        if not db.has_governed_scheduled_session(canonical):
+            raise PermissionError("scheduled Workspace session unavailable")
+    finally:
+        db.close()
 
 
 def open_workspace_session_db(context, *, read_only=False, history_worker=False):

@@ -9,7 +9,7 @@ import re
 
 import psycopg
 
-from storage.hosted_postgres import database_url,mapped_store,HostedStorageUnavailable
+from storage.hosted_postgres import connect_authority
 
 
 def ontology_owned_tables():
@@ -141,7 +141,7 @@ class OntologyConnection(psycopg.Connection):
             pattern={'INSERT':r'^\s*INSERT\s+INTO\s+(\w+)', 'UPDATE':r'^\s*UPDATE\s+(\w+)', 'DELETE':r'^\s*DELETE\s+FROM\s+(\w+)'}[command]
             target=re.match(pattern,text,re.I)
             if not target or target[1] not in tables:self._deny('unowned mutation')
-            if target[1] in {'ontology_build_artifacts','advisory_trial_native_publication_index'}:
+            if target[1] in {'ontology_build_artifacts'}:
                 self._deny('private advisory publication index write')
         if re.search(r'\b\w+\.\w+\s*\(',text):self._deny('qualified SQL function')
         functions=set(re.findall(r'\b([A-Za-z_][A-Za-z_0-9]*)\s*\(',text))
@@ -186,9 +186,5 @@ class OntologyConnection(psycopg.Connection):
 
 
 def connect_ontology(path):
-    schema=mapped_store('standalone',path)['schema']
-    try:
-        return OntologyConnection.connect(database_url(),autocommit=True,
-            options=f'-c search_path={schema},pg_catalog -c timezone=UTC')
-    except psycopg.Error:
-        raise HostedStorageUnavailable('hosted ontology PostgreSQL authority unavailable') from None
+    return connect_authority('standalone', path, autocommit=True,
+                             connection_class=OntologyConnection)

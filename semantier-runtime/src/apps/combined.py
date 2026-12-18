@@ -4,7 +4,7 @@ _credential_fd = os.environ.pop("SEMANTIER_SESSIONDB_DEV_CREDENTIAL_FD", None)
 _credential_socket = os.environ.pop("SEMANTIER_SESSIONDB_DEV_CREDENTIAL_SOCKET", None)
 if _credential_fd is not None or _credential_socket is not None:
     from hermes_state_backend import postgres_enabled
-    from agents.task_process_boundary import load_scoped_runtime_credentials
+    from agents.task_process_boundary import load_scoped_runtime_credentials, scoped_runtime_credentials_loaded
 
     from storage.hosted_postgres import enabled as hosted_postgres_enabled
 
@@ -16,9 +16,10 @@ if _credential_fd is not None or _credential_socket is not None:
     if _credential_socket is not None:
         if _credential_socket != "1" or _credential_fd is not None:
             raise RuntimeError("invalid scoped Runtime credential transport selection")
-        from agents.sessiondb_dev_handoff import receive_local_credentials
+        if not scoped_runtime_credentials_loaded():
+            from agents.sessiondb_dev_handoff import receive_local_credentials
 
-        receive_local_credentials()
+            receive_local_credentials()
     else:
         load_scoped_runtime_credentials(_credential_fd)
     from agents.auth_db_postgres import connection as identity_connection, ensure_auth_db
@@ -90,6 +91,7 @@ else:
             gateway_service = None
             native_meeting_task = None
             persistent_work_task = None
+            china_law_task = None
             managed_model_listener = None
             weixin_meeting_task = None
             if _embedded_gateway_enabled():
@@ -111,11 +113,14 @@ else:
 
             try:
                 await start_filex(_app)
-                if os.environ.get("SEMANTIER_MANAGED_PRIVATE_MODEL") == "1":
+                private_weixin = os.environ.get("SEMANTIER_MANAGED_PRIVATE_MODEL") == "1"
+                if private_weixin or os.environ.get("SEMANTIER_HOSTED_CORE_EXECUTION") == "1":
                     from agents.managed_model_grant import configured_managed_model_owner, listen_managed_model_grants
+
+                    managed_model_listener = await listen_managed_model_grants(core_chat_only=not private_weixin)
+                if private_weixin:
                     from services.weixin_meeting_admission import start_hosted_agreement_recovery
 
-                    managed_model_listener = await listen_managed_model_grants()
                     weixin_meeting_task = start_hosted_agreement_recovery(configured_managed_model_owner())
                 await start_gateway(_app)
                 if getattr(_app.state,'independent_tasks',None) is not None:
@@ -128,6 +133,14 @@ else:
                 api_service.start_development_meeting_dispatch()
                 from agents.persistent_work_readback import start_protected_scheduler
                 persistent_work_task = start_protected_scheduler(_app)
+                china_law_schedule = getattr(_app.state, "china_law_schedule", None)
+                if china_law_schedule is not None:
+                    from services.core_one_shot_timer_service import bounded_poll
+
+                    china_law_task = asyncio.create_task(
+                        bounded_poll(china_law_schedule.tick, interval=1),
+                        name="china-law-scheduled-work",
+                    )
                 if gateway_service is not None and os.environ.get('SEMANTIER_STORAGE_BACKEND') == 'postgresql':
                     from services.native_meeting_continuation_service import NativeMeetingLifecycle
                     from services.core_one_shot_timer_service import bounded_poll
@@ -136,6 +149,10 @@ else:
                                                               name='native-meeting-continuations')
                 yield
             finally:
+                if china_law_task is not None:
+                    china_law_task.cancel()
+                    await asyncio.gather(china_law_task, return_exceptions=True)
+                    await asyncio.to_thread(china_law_schedule.executor.shutdown)
                 if persistent_work_task is not None:
                     persistent_work_task.cancel()
                     await asyncio.gather(persistent_work_task, return_exceptions=True)
@@ -163,6 +180,9 @@ else:
                             "embedded gateway shutdown failed"
                         )
                 await api_service.shutdown()
+                core_work_execution = getattr(_app.state, "core_work_execution", None)
+                if core_work_execution is not None:
+                    await asyncio.to_thread(core_work_execution.shutdown)
                 from agents.auth_db_postgres import close_pool
                 close_pool()
 
@@ -185,6 +205,16 @@ else:
 
         def create_app() -> FastAPI:
             runtime_app = FastAPI(title="Semantier Runtime", lifespan=lifespan)
+            from fastapi.responses import JSONResponse
+            from storage.hosted_postgres import HostedStorageUnavailable
+
+            @runtime_app.exception_handler(HostedStorageUnavailable)
+            async def core_authority_unavailable(_request, _error):
+                return JSONResponse(status_code=503, content={"detail": {
+                    "code": "core_work_authority_unavailable",
+                    "message": "Core Work authority is not ready.",
+                }})
+
             if os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") == "1":
                 from agents.model_gateway.runtime import validate_split_application
                 validate_split_application(os.environ)
@@ -236,14 +266,49 @@ else:
                 from agents.task_api import register_task_routes,hosted_task_context
                 runtime_app.state.independent_tasks=TaskService()
                 register_task_routes(runtime_app,runtime_app.state.independent_tasks,hosted_task_context)
-            if os.environ.get("SEMANTIER_HOSTED_CORE_EXECUTION") == "1":
-                from agents.hosted_core_execution import HostedCoreExecution
-                from agents.task_api import hosted_task_context
-                from agents.webapi.core_conversation_routes import router as core_chat_router
+            from agents.task_api import register_core_work_routes, hosted_task_context
+            from agents.hosted_core_execution import HostedCoreExecution
+            from services.core_scheduled_work_service import CoreScheduledWorkService
 
-                runtime_app.include_router(core_chat_router(
-                    context=hosted_task_context, execution_for_request=HostedCoreExecution,
-                ))
+            china_law_binding = os.environ.get("SEMANTIER_CHINA_LAW_SCHEDULE")
+            protected_scheduler_enabled = os.environ.get("SEMANTIER_DEV_PERSISTENT_WORK") == "1"
+            scheduled_work = (
+                CoreScheduledWorkService(None)
+                if protected_scheduler_enabled and not china_law_binding
+                else None
+            )
+            register_core_work_routes(
+                runtime_app,
+                context_owner=hosted_task_context,
+                managed_execution=None,
+                scheduled_work=scheduled_work,
+                execution_for_request=HostedCoreExecution,
+                include_meeting_work=False,
+                include_scheduled_work=scheduled_work is not None,
+                scheduled_work_read_only=True,
+            )
+            hosted_core_execution = os.environ.get("SEMANTIER_HOSTED_CORE_EXECUTION") == "1"
+            hosted_core_history = os.environ.get("SEMANTIER_HOSTED_CORE_HISTORY") == "1"
+            if hosted_core_execution or hosted_core_history:
+                from agents.task_api import hosted_task_context
+                from agents.webapi.core_conversation_history_routes import router as core_history_router
+
+                if hosted_core_execution:
+                    from agents.hosted_core_execution import HostedCoreExecution
+                    from agents.webapi.core_conversation_routes import router as core_chat_router
+
+                    runtime_app.include_router(core_chat_router(
+                        context=hosted_task_context, execution_for_request=HostedCoreExecution,
+                    ))
+                runtime_app.include_router(core_history_router(context=hosted_task_context))
+            if china_law_binding:
+                import json
+                from agents.webapi.china_law_schedule_routes import router as china_law_router
+                from services.china_law_scheduled_work import CloudChinaLawSchedule
+
+                schedule = CloudChinaLawSchedule(json.loads(china_law_binding))
+                runtime_app.state.china_law_schedule = schedule
+                runtime_app.include_router(china_law_router(schedule))
             for router in PUBLIC_INGRESS_ROUTERS:
                 runtime_app.include_router(router)
             return runtime_app

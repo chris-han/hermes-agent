@@ -51,7 +51,8 @@ class ProfileRelationTypeProposalV1(BaseModel):
     evidence_refs: tuple[EvidenceRef, ...]
     occurred_at: datetime
     required_lifecycle: Literal[
-        "versioned_successor_profile_catalog_and_schema_decision_v3"
+        "versioned_successor_profile_catalog_and_schema_decision_v3",
+        "existing_profile_relation_source_qualification",
     ]
 
     @model_validator(mode="after")
@@ -180,11 +181,13 @@ class ProfileRelationTypeProposalV1(BaseModel):
                 self.predecessor_binding[field],
                 f"predecessor_binding.{field}",
             )
+        reuse = self.required_lifecycle == "existing_profile_relation_source_qualification"
         if (
             self.proposed_relation_type.definition_scope != "profile_defined"
-            or self.proposed_relation_type.lifecycle_state != "proposed"
+            or self.proposed_relation_type.lifecycle_state != ("admitted" if reuse else "proposed")
+            or (reuse and self.proposal_origin != "system")
         ):
-            raise ValueError("proposal requires a proposed profile-defined relation type")
+            raise ValueError("proposal relation lifecycle does not match its profile operation")
         expected_representation = {
             "binary_relation": ("binary_edge", "binary"),
             "frame": ("frame_role", "frame"),
@@ -196,7 +199,7 @@ class ProfileRelationTypeProposalV1(BaseModel):
             self.proposed_relation_type.projection_shape,
         ):
             raise ValueError("proposal representation mismatches GraphIntent")
-        if (
+        if not reuse and (
             self.proposed_relation_type.description
             != self.graph_intent_binding["semantic_description"]
         ):
@@ -281,7 +284,7 @@ class ProfileRelationTypeProposalV1(BaseModel):
         payload = dict(content)
         payload["schema_version"] = "profile_relation_type_proposal.v1"
         payload["lifecycle_state"] = "candidate"
-        payload["required_lifecycle"] = (
+        payload.setdefault("required_lifecycle",
             "versioned_successor_profile_catalog_and_schema_decision_v3"
         )
         payload["proposed_relation_type"] = KnowledgeRelationType.model_validate(

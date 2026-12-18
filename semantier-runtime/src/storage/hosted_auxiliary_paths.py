@@ -21,12 +21,36 @@ AUXILIARY_SUFFIXES=(
 
 def resolve_auxiliary_scope(path):
     """Return a validated native SessionScope; a path never supplies a tenant."""
+    import json
+    import os
     from hermes_state_backend import resolve_postgres_scope
+
     target=Path(path).expanduser().resolve()
     for suffix in AUXILIARY_SUFFIXES:
         if target.parts[-len(suffix.parts):]==suffix.parts:
             home=target.parents[len(suffix.parts)-1]
-            return resolve_postgres_scope(home)
+            mappings=json.loads(os.environ.get('HERMES_STATE_SCOPE_MAP','{}'))
+            if (not isinstance(mappings,dict) or str(home) in mappings
+                    or os.environ.get('HERMES_DATABASE_URL')):
+                return resolve_postgres_scope(home)
+
+            # Auxiliary PostgreSQL stores also serve local SQLite SessionDB.
+            # Read their existing allocation through the Identity owner.
+            from agents.auth_db_postgres import connection
+            from agents.workspace_storage_provisioning import registered_workspace_scope
+
+            with connection() as conn:
+                row=conn.execute("""SELECT b.user_id,b.workspace_id,b.tenant_id,b.source_store_id,
+                    b.schema_name,b.hermes_home,u.payload_json,c.workspace_root,
+                    COALESCE((to_jsonb(c)->>'version')::integer,1)
+                    FROM semantier_identity.workspace_runtime_bindings b
+                    JOIN semantier_identity.users u ON u.user_id=b.user_id
+                    JOIN semantier_identity.workspace_provisioning_contract c ON c.singleton=1
+                    WHERE b.hermes_home=%s""",(str(home),)).fetchone()
+                if row is None:
+                    raise ValueError('Explicit governed PostgreSQL session home mapping required')
+                values=tuple(row.values()) if hasattr(row,'values') else tuple(row)
+                return registered_workspace_scope(values[:7],values[7],pooled=values[8]==2)
     raise ValueError('database is not an approved workspace auxiliary path')
 
 

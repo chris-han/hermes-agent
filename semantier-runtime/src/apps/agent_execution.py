@@ -6,7 +6,6 @@ import struct
 import sys
 
 
-WORKER_PROFILE = "semantier-winman-worker-v1 (enforce)"
 WORKER_UID = 24005
 SOCKET_ENV = "SEMANTIER_WINMAN_WORKER_SOCKET"
 
@@ -23,17 +22,22 @@ def require_ready():
         raise PermissionError("Agent execution readiness peer mismatch")
 
 
+def require_process_confinement():
+    """Require the kernel controls retained by both supported host compositions."""
+    from pathlib import Path
+
+    status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines())
+    if (status["Seccomp"].strip() != "2" or status["NoNewPrivs"].strip() != "1"
+            or any(int(status[name], 16) for name in ("CapEff", "CapPrm", "CapBnd", "CapAmb"))):
+        raise PermissionError("Agent execution requires seccomp, no-new-privileges and zero capabilities")
+
+
 def main():
     import asyncio
     import re
     from pathlib import Path
 
-    if Path("/proc/self/attr/current").read_text().strip() != WORKER_PROFILE:
-        raise PermissionError("Agent execution requires enforcing AppArmor")
-    status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines())
-    if (status["Seccomp"].strip() != "2" or status["NoNewPrivs"].strip() != "1"
-            or any(int(status[name], 16) for name in ("CapEff", "CapPrm", "CapBnd", "CapAmb"))):
-        raise PermissionError("Agent execution requires seccomp and no process capabilities")
+    require_process_confinement()
 
     from agents.wingman_inference_service import (
         SOCKET_ENV as SERVICE_SOCKET_ENV,

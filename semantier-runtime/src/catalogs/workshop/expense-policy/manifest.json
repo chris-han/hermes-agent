@@ -1,7 +1,13 @@
 {
-  "schema_version": "workshop_expense_bundle.v1",
-  "teaching_only": true,
   "origin": "docs/research/logs/expense-policy-lineage-demo-v1/terminal-report.md",
-  "snapshot_sha256": "42aea899d7d56934cf01c3b161693ed99644bcebef4be02aae5f5c3d1e9e68e0",
-  "source_sha256": "e01cd3b648361881e405e5cdba70643001a7e782b059d085c4e05ff32202f4c8"
+  "plan": {
+    "artifact_hash": "sha256:53982c93065d5499e3467b4c07bbd803c67d8b340d4f4a0cd080f6e2e8b4a603",
+    "artifact_kind": "compiled_rule_plan",
+    "artifact_ref": "compiled-rule-plan:53982c93065d5499e3467b4c07bbd803c67d8b340d4f4a0cd080f6e2e8b4a603"
+  },
+  "qualification_hash": "sha256:c8179424f8a5141369835c56c47dd13ed072fa0f1c1f1fc115fbbd376bdd1d49",
+  "schema_version": "workshop_expense_bundle.v1",
+  "snapshot_sha256": "b512d1afea70ec72eb962f37c2ffe9a70d29d628b76d35c959f722060dfaa2a1",
+  "source_sha256": "e01cd3b648361881e405e5cdba70643001a7e782b059d085c4e05ff32202f4c8",
+  "teaching_only": true
 }

@@ -681,12 +681,10 @@ class CorpusGraphSchemaCandidate:
         if None in topology_type_ids or not topology_type_ids <= node_type_ids:
             raise ValueError("v3 topology type is missing from proposed node types")
         representation_items: tuple[dict[str, Any], ...] = ()
-        slot_field = "slots"
         if representation_kind in {"frame", "associative_class"}:
             representation_items = self.proposed_frame_types
         elif representation_kind == "event":
             representation_items = self.proposed_event_types
-            slot_field = "required_roles"
         if representation_kind in {"frame", "associative_class", "event"}:
             if not representation_items:
                 raise ValueError("v3 preferred representation type is not proposed")
@@ -703,8 +701,8 @@ class CorpusGraphSchemaCandidate:
             material_dimension_ids = {
                 item.get("type_id") for item in dimensions
             }
-            if not material_dimension_ids <= set(
-                compiled_representation.get(slot_field) or []
+            if representation_kind != "event" and not material_dimension_ids <= set(
+                compiled_representation.get("slots") or []
             ):
                 raise ValueError(
                     "v3 material dimensions are missing from representation slots"
@@ -824,14 +822,19 @@ class CorpusGraphSchemaCandidate:
             expected_constructor_types = list(
                 dict.fromkeys(item.get("type_id") for item in dimensions)
             )
-            if constructor is None or constructor_types != expected_constructor_types:
+            if representation_kind == "event":
+                expected_constructor_types = compiled_representation.get("required_roles")
+            if constructor is None or not constructor_types or constructor_types != expected_constructor_types:
                 raise ValueError("v3 representation constructor is invalid")
             if representation_kind == "event" and (
                 not isinstance(constructor.get("event_extraction_rule"), dict)
                 or not constructor["event_extraction_rule"]
                 or not isinstance(constructor.get("role_type_map"), dict)
-                or not dimension_type_ids
-                <= set(map(str, constructor["role_type_map"].values()))
+                or constructor_types != list(dict.fromkeys(
+                    constructor["role_type_map"].get(role)
+                    for role in constructor["event_extraction_rule"].get("required_roles", [])
+                ))
+                or not set(constructor_types) <= node_type_ids
             ):
                 raise ValueError("v3 event representation constructor is invalid")
 

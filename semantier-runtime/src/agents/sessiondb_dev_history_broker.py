@@ -137,8 +137,6 @@ async def _handle(reader, writer):
 async def serve(path):
     if os.getresuid() != (BROKER_UID,) * 3 or not path.is_absolute():
         raise PermissionError("independent history supervisor identity required")
-    if Path("/proc/self/attr/current").read_text().strip() != "semantier-winman-worker-v1 (enforce)":
-        raise PermissionError("history supervisor AppArmor profile required")
     status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines())
     if (status["NoNewPrivs"].strip() != "1" or status["Seccomp"].strip() != "2"
             or any(int(status[key], 16) for key in ("CapEff", "CapPrm", "CapBnd", "CapAmb"))

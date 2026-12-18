@@ -237,6 +237,7 @@ class GraphIntentDiscoveryService:
         expected_prompt_asset_hash: str | None = None,
         expected_config_hash: str | None = None,
         attempt_ref: str | None = None,
+        recover_retained_output: bool = False,
         predecessor_graph_intent_ref: str | None = None,
         predecessor_graph_intent_hash: str | None = None,
         source_publication_receipt_ref: str | None = None,
@@ -327,6 +328,7 @@ class GraphIntentDiscoveryService:
             expected_prompt_asset_hash=expected_prompt_asset_hash,
             expected_config_hash=expected_config_hash,
             attempt_ref=attempt_ref,
+            recover_retained_output=recover_retained_output,
         )
         typed = self._typed_runner_proposal(llm)
         unresolved: list[dict[str, Any]] = []
@@ -2310,7 +2312,11 @@ class GraphIntentDiscoveryService:
         expected_prompt_asset_hash: str | None,
         expected_config_hash: str | None,
         attempt_ref: str | None = None,
+        recover_retained_output: bool = False,
     ) -> dict[str, Any]:
+        if recover_retained_output and (not attempt_ref or not provider or not model or self.llm_evidence_runner is None
+                                        or self.llm_evidence_runner.reexecution_control is not None):
+            raise ValueError("RETAINED_GRAPH_INTENT_OUTPUT_MISMATCH")
         schema_hash = f"sha256:{content_hash(output_schema)}"
         input_hash = f"sha256:{content_hash(prompt)}"
         config_hash = f"sha256:{content_hash(config)}"
@@ -2354,21 +2360,28 @@ class GraphIntentDiscoveryService:
             }
         )[:24]
         evidence_id = f"gipe_{request_id}"
-        try:
-            if getattr(self.llm_evidence_runner, "reexecution_control", None) is not None:
-                # The durable command owner verifies material even on adoption.
-                raise KeyError(evidence_id)
-            evidence = self.llm_evidence_runner.store.get_llm_proposal_evidence(
-                evidence_id
-            )
-        except KeyError:
-            evidence = self.llm_evidence_runner.run(
-                provider=provider, model=model, source_text=prompt,
-                name="GraphIntentProposalEvidence",
-                base_uri="urn:semantier:graph-intent:proposal:",
-                evidence_id=evidence_id,
-                structured_output_schema=output_schema,
-            )
+        if recover_retained_output:
+            try:
+                evidence = self.llm_evidence_runner.recover_proposal(
+                    evidence_id=evidence_id, provider=provider, model=model,
+                    source_text=prompt, structured_output_schema=output_schema,
+                )
+            except KeyError as exc:
+                raise ValueError("RETAINED_GRAPH_INTENT_OUTPUT_MISMATCH") from exc
+        else:
+            try:
+                if getattr(self.llm_evidence_runner, "reexecution_control", None) is not None:
+                    # The durable command owner verifies material even on adoption.
+                    raise KeyError(evidence_id)
+                evidence = self.llm_evidence_runner.store.get_llm_proposal_evidence(evidence_id)
+            except KeyError:
+                evidence = self.llm_evidence_runner.run(
+                    provider=provider, model=model, source_text=prompt,
+                    name="GraphIntentProposalEvidence",
+                    base_uri="urn:semantier:graph-intent:proposal:",
+                    evidence_id=evidence_id,
+                    structured_output_schema=output_schema,
+                )
         if evidence["provider"] != provider.lower() or evidence["model"] != model:
             raise ValueError("pinned LLM proposal evidence provider/model mismatch")
         result = {

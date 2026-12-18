@@ -11,9 +11,12 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from contracts.normative_schema import NormativeFactDefinitionV1
 from contracts.ontology_building import ArtifactPinV1
 from contracts.ontology_certification import ReviewedIntentExceptionClosureV1
-from contracts.validation_contract import CaseRuleExpectations
+from contracts.ontology_quality import QualityPrecedenceExpectationV1, QualityRequirementApplicabilityEntryV1
+from contracts.validation_contract import CaseResultRuleRefs, CaseRuleExpectations, SourceValidationCasesV1
+from contracts.source_scoped_occurrence import DevelopmentOccurrenceAssuranceV1
 from contracts.runtime_semantic_inspection_result import (
     RuntimeSemanticInspectionContextV1, RuntimeSemanticInspectionResultV1,
 )
@@ -65,6 +68,7 @@ TenderJourneyBindingRole = Literal[
     "validation_case_proposal",
     "validation_case_review",
     "source_validation_execution",
+    "validated_execution_plan",
     "schema_adequacy",
     "runtime_binding",
     "runtime_document",
@@ -197,6 +201,7 @@ class TenderJourneySelectCertificationRequestV1(_Contract):
 
 class TenderJourneyDiscoverIntentRequestV1(_Contract):
     expected_revision: int = Field(ge=0)
+    recover_retained_output: bool = Field(default=False, strict=True)
     command_id: str = Field(min_length=1)
     idempotency_key: str = Field(min_length=1)
     surface: TenderJourneySurface = "WORKBENCH"
@@ -239,6 +244,14 @@ class TenderJourneyRuntimeCommandV1(_Contract):
 
 class TenderJourneyProduceNormativeSemanticsRequestV1(TenderJourneyRuntimeCommandV1):
     source_role: Literal["DESIGN_SOURCE", "RUNTIME_TARGET"] = "DESIGN_SOURCE"
+
+
+class TenderJourneyReviewNormativeSemanticsRequestV1(TenderJourneyRuntimeCommandV1):
+    """Apply an authenticated correction to the journey's exact retained proposal."""
+    predecessor_pin: ArtifactPinV1
+    additional_fact_definitions: tuple[NormativeFactDefinitionV1, ...] = ()
+    corrected_output: dict
+    rationale: str = Field(min_length=1)
 
 
 class TenderJourneySelectRuntimeDocumentRequestV1(_Contract):
@@ -310,10 +323,32 @@ class TenderJourneyReviewCompetencyRequestV1(TenderJourneyRuntimeCommandV1):
         return self
 
 
+class TenderJourneyValidationCaseCorrectionV1(_Contract):
+    predecessor_pin: ArtifactPinV1
+    retained_candidate_pin: ArtifactPinV1 | None = Field(default=None, exclude_if=lambda value: value is None)
+    output: SourceValidationCasesV1
+    rationale: str = Field(min_length=1)
+
+
+class TenderJourneyProposeValidationCasesRequestV1(TenderJourneyRuntimeCommandV1):
+    correction: TenderJourneyValidationCaseCorrectionV1 | None = None
+
+
+class TenderJourneyQualityApplicabilityV1(_Contract):
+    entries: tuple[QualityRequirementApplicabilityEntryV1, ...] = Field(min_length=1)
+    conflict_audit: dict
+    precedence_expectations: tuple[QualityPrecedenceExpectationV1, ...] = Field(min_length=1)
+
+
+class TenderJourneyValidateSourceSemanticsRequestV1(TenderJourneyRuntimeCommandV1):
+    quality_review: TenderJourneyQualityApplicabilityV1 | None = None
+
+
 class TenderJourneyReviewValidationCasesRequestV1(TenderJourneyRuntimeCommandV1):
     proposal_pin: ArtifactPinV1
     case_review_pins: tuple[ArtifactPinV1, ...] = ()
     case_rule_expectations: CaseRuleExpectations | None = None
+    case_result_rule_refs: CaseResultRuleRefs | None = None
     decision: Literal["accepted", "rejected"]
     rationale: str = Field(min_length=1)
 
@@ -325,12 +360,16 @@ class TenderJourneyReviewCoverageRequestV1(TenderJourneyRuntimeCommandV1):
 class TenderJourneyProduceNormativeSchemaRequestV1(TenderJourneyRuntimeCommandV1):
     schema_decision_pin: ArtifactPinV1 | None = None
     source_scoped_eligibility_hash: str | None = Field(default=None, pattern=r"^sha256:[a-f0-9]{64}$")
+    development_eligibility_hash: str | None = Field(default=None, pattern=r"^sha256:[a-f0-9]{64}$")
+    development_occurrence_assurance: DevelopmentOccurrenceAssuranceV1 | None = None
     retained_provider_evidence_pin: ArtifactPinV1 | None = None
 
     @model_validator(mode="after")
     def one_schema_input(self):
-        if (self.schema_decision_pin is None) == (self.source_scoped_eligibility_hash is None):
-            raise ValueError("select a schema decision or exact source-scoped eligibility")
+        inputs = (self.schema_decision_pin is not None, self.source_scoped_eligibility_hash is not None,
+                  self.development_eligibility_hash is not None, self.development_occurrence_assurance is not None)
+        if sum(inputs) != 1:
+            raise ValueError("select one schema decision, source-scoped eligibility, or DEVELOPMENT assurance")
         return self
 
 

@@ -234,7 +234,7 @@ class QualityEvaluationService:
             authority_pin=pin(authority, "set_ref", "set_hash") if authority else None,
             predecessor_pin=pin(predecessor, "candidate_set_ref", "candidate_set_hash") if predecessor else None,
             run_pin=pin(run, "run_ref", "run_hash"), plan_pin=pin(plan, "plan_ref", "plan_hash") if plan else None,
-            evaluation_pins=tuple(pin(bundle, "bundle_ref", "bundle_hash") for bundle in bundles),
+            evaluation_pins=tuple(pin(evaluation, "evaluation_ref", "evaluation_hash") for evaluation in bundles),
             compilation_error=compilation_error,
             code_units=code_units, environment=environment, executed_at=executed_at)
         return receipt, (profile, run, *((plan,) if plan else ()), *bundles)
@@ -244,7 +244,8 @@ class QualityEvaluationService:
         """Verify retained bytes and links; never run the current evaluator during replay."""
         from contracts.normative_semantics import NormativeSemanticCandidateSetV1
         from contracts.ontology_paired_evaluation import ArtifactPayloadPinV1
-        from contracts.ontology_validation import CompiledRulePlanV1, RuntimeSemanticEvaluationBundleV1
+        from contracts.ontology_validation import CompiledRulePlanV1
+        from contracts.ontology_validation import RuntimeRuleEvaluationSetV1
         from contracts.source_validation_execution import SourceValidationExecutionV1
         from contracts.validation_contract import SourceValidationReviewDecisionV1, ValidationContractV1
         from services.ontology_quality_evaluators import FitnessQualityEvaluator, candidate_pin
@@ -304,10 +305,10 @@ class QualityEvaluationService:
                     validation.validation_contract_ref, validation.validation_contract_hash)
                 or plan.compiled_at != receipt.executed_at):
                 raise ValueError("SOURCE_VALIDATION_RETAINED_PLAN_MISMATCH")
-            bundles = tuple(load(pin, RuntimeSemanticEvaluationBundleV1, "bundle_ref", "bundle_hash")
+            bundles = tuple(load(pin, RuntimeRuleEvaluationSetV1, "evaluation_ref", "evaluation_hash")
                 for pin in receipt.evaluation_pins)
             if bundles:
-                FitnessQualityEvaluator.verify_retained_cases(plan=plan, validation=validation,
+                FitnessQualityEvaluator.verify_retained_cases(candidate=candidate, plan=plan, validation=validation,
                     bundles=bundles, evaluated_at=receipt.executed_at)
                 if applicability_review is not None:
                     precedence_result = next(r for r in run.results if r.requirement_id == 'precedence_resolution')
@@ -319,10 +320,10 @@ class QualityEvaluationService:
             if receipt.plan_pin is None:
                 raise ValueError("SOURCE_VALIDATION_NORMATIVE_PLAN_REQUIRED")
             FitnessQualityEvaluator.verify_normative_evidence(plan=plan, bundles=bundles, artifacts=normative)
-        retained_bundles = {(bundle.bundle_ref, bundle.bundle_hash) for bundle in bundles}
-        cited_bundles = {(pin.artifact_ref, pin.artifact_hash) for result in run.results for pin in result.evidence
-                         if pin.artifact_kind == "runtime_semantic_evaluation_bundle"}
-        if cited_bundles != retained_bundles:
+        retained_evaluations = {(item.evaluation_ref, item.evaluation_hash) for item in bundles}
+        cited_evaluations = {(pin.artifact_ref, pin.artifact_hash) for result in run.results for pin in result.evidence
+                             if pin.artifact_kind == "runtime_rule_evaluation_set"}
+        if cited_evaluations != retained_evaluations:
             raise ValueError("SOURCE_VALIDATION_EVALUATION_EVIDENCE_MISMATCH")
         for result in run.results:
             for evidence in result.evidence:

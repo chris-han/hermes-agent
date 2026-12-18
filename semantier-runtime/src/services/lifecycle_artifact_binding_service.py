@@ -160,6 +160,17 @@ class LifecycleArtifactBindingService:
             raise ValueError("STALE_COLLECTION_HEAD")
         if command.artifact_pin not in collection.artifact_pins:
             raise ValueError("ARTIFACT_NOT_FOUND")
+        cursor = self._cursors.get(ctx=ctx, cursor_ref=command.cursor_ref)
+        if (cursor.revision, cursor.projection_basis_hash) != (
+            command.expected_material_context_revision,
+            command.expected_projection_hash,
+        ):
+            raise ValueError("STALE_MATERIAL_CONTEXT")
+        # Entries always come from this task's cursor. Only a Workspace bind
+        # participates in the shared publication sequence.
+        task_pin = cursor.design_binding_set_pin if command.role == "SOURCE" else cursor.runtime_binding_set_pin
+        task_bindings = self._artifacts._get(ctx, task_pin, LifecycleArtifactBindingSetV1, "binding_set_hash")
+        publish = command.binding_scope == "WORKSPACE"
         previous = self._artifacts._head(
             ctx,
             "workspace_artifact_binding_set_heads",
@@ -167,7 +178,7 @@ class LifecycleArtifactBindingService:
             "binding_set_ref",
             "binding_set_hash",
             extra=(command.lifecycle, command.role),
-        )
+        ) if publish else task_bindings
         previous_pin = _pin(
             "lifecycle_artifact_binding_set",
             previous.binding_set_ref,
@@ -178,19 +189,9 @@ class LifecycleArtifactBindingService:
             command.expected_binding_set_revision,
         ):
             raise ValueError("STALE_BINDING_SET_HEAD")
-        cursor = self._cursors.get(ctx=ctx, cursor_ref=command.cursor_ref)
-        if (cursor.revision, cursor.projection_basis_hash) != (
-            command.expected_material_context_revision,
-            command.expected_projection_hash,
-        ):
-            raise ValueError("STALE_MATERIAL_CONTEXT")
         now = datetime.now(timezone.utc)
         timestamp = now.isoformat().replace("+00:00", "Z")
         base = dict(organization_id=ctx.organization_id, workspace_id=ctx.workspace_id)
-        # Workspace heads serialize publications; entries remain the exact task's
-        # cursor view, so another session never supplies hidden source/target state.
-        task_pin = cursor.design_binding_set_pin if command.role == "SOURCE" else cursor.runtime_binding_set_pin
-        task_bindings = self._artifacts._get(ctx, task_pin, LifecycleArtifactBindingSetV1, "binding_set_hash")
         old_entry = next(
             (e for e in task_bindings.entries if e.artifact_pin == command.artifact_pin),
             None,
@@ -320,18 +321,19 @@ class LifecycleArtifactBindingService:
         self._build._insert_prepared(
             tuple(self._build._prepare(v) for v in (entry, snapshot) if v is not None)
         )
-        connection.execute(
-            sql_query("UPDATE workspace_artifact_binding_set_heads SET revision=?,head_ref=?,head_hash=?,recorded_at=? WHERE organization_id=? AND workspace_id=? AND lifecycle=? AND role=?", 'UPDATE workspace_artifact_binding_set_heads SET revision=%s,head_ref=%s,head_hash=%s,recorded_at=%s WHERE organization_id=%s AND workspace_id=%s AND lifecycle=%s AND role=%s'),
-            (
-                snapshot.revision,
-                snapshot.binding_set_ref,
-                snapshot.binding_set_hash,
-                timestamp,
-                *scope,
-                command.lifecycle,
-                command.role,
-            ),
-        )
+        if publish:
+            connection.execute(
+                sql_query("UPDATE workspace_artifact_binding_set_heads SET revision=?,head_ref=?,head_hash=?,recorded_at=? WHERE organization_id=? AND workspace_id=? AND lifecycle=? AND role=?", 'UPDATE workspace_artifact_binding_set_heads SET revision=%s,head_ref=%s,head_hash=%s,recorded_at=%s WHERE organization_id=%s AND workspace_id=%s AND lifecycle=%s AND role=%s'),
+                (
+                    snapshot.revision,
+                    snapshot.binding_set_ref,
+                    snapshot.binding_set_hash,
+                    timestamp,
+                    *scope,
+                    command.lifecycle,
+                    command.role,
+                ),
+            )
         design_pin = (
             binding_pin if command.role == "SOURCE" else cursor.design_binding_set_pin
         )
@@ -407,7 +409,14 @@ class LifecycleArtifactBindingService:
         )
         self._build._insert_prepared((self._build._prepare(receipt),))
         connection.execute(
-            sql_query("INSERT INTO workspace_operation_request_index VALUES (?,?,?,?,?,?,?,?)", 'INSERT INTO workspace_operation_request_index VALUES (%s,%s,%s,%s,%s,%s,%s,%s)'),
+            sql_query(
+                "INSERT INTO workspace_operation_request_index "
+                "(organization_id,workspace_id,actor_ref,operation,request_id,request_hash,receipt_ref,receipt_hash) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                "INSERT INTO workspace_operation_request_index "
+                "(organization_id,workspace_id,actor_ref,operation,request_id,request_hash,receipt_ref,receipt_hash) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+            ),
             (
                 *scope,
                 ctx.user_id,

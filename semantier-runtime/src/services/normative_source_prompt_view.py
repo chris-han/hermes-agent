@@ -45,6 +45,30 @@ def registered_calendar_window(dependency):
     return boundary(dependency["effective_from"]), boundary(dependency["effective_to"], exclusive=True)
 
 
+def _contextual_occurrences(request, authority_ids):
+    """Expose exact contextual quotations without assigning any authority role."""
+    readings = {row["source_region_ref"]: row for row in request["source_reading_index"]}
+    eligibility = request["source_scoped_eligibility"]
+    articles = {row["section_id"]: row["stable_locator"] for row in eligibility["pins"]["registration_snapshot"]["sections"]}
+    context, keys = [], set()
+    for row in eligibility["identity_bridge"]["occurrences"]:
+        if row["section_id"] in authority_ids:
+            continue
+        fragments = []
+        for fragment in (row, *row.get("continuations", ())):
+            region = fragment["proposal_evidence"]["provenance"]["source_block_id"]
+            reading = readings[region]
+            start, end = fragment["start_offset"], fragment["end_offset"]
+            if reading["text"][start:end] != fragment["exact_quote"]:
+                raise ValueError("contextual occurrence no longer matches retained source text")
+            keys.add(reading["citation_key"])
+            fragments.append(dict(citation_key=reading["citation_key"], source_region_ref=region,
+                exact_quote=fragment["exact_quote"]))
+        context.append(dict(stable_locator=articles[row["section_id"]], role="contextual_source_evidence",
+            fragments=fragments))
+    return context, keys
+
+
 def provider_input_text(full_input_text: str) -> str:
     request = json.loads(full_input_text)
     if request.get("scoped_validation_provider_view_version") == 1:
@@ -63,9 +87,12 @@ def provider_input_text(full_input_text: str) -> str:
             for row, dependency in zip(source["registered_effectivity"], dependencies, strict=True):
                 row["effective_from"], row["effective_to"] = registered_calendar_window(dependency)
         schema = request["normative_schema"]
+        projected = {key: source[key] for key in (
+            "source_reading_index", "source_citation_keys", "legal_sections", "registered_effectivity")}
+        if "contextual_occurrences" in source:
+            projected["contextual_occurrences"] = source["contextual_occurrences"]
         return canonical_json(dict(
-            source_context={key: source[key] for key in (
-                "source_reading_index", "source_citation_keys", "legal_sections", "registered_effectivity")},
+            source_context=projected,
             normative_schema=dict(fact_definitions=[{key: value for key, value in fact.items()
                 if key in {"fact_ref", "value_type", "definition", "allowed_values"}}
                 for fact in schema["fact_definitions"]]),
@@ -89,7 +116,7 @@ def provider_input_text(full_input_text: str) -> str:
                                  stable_locator=section["stable_locator"]) for section in sections],
             project_applicability=request["legal_source_context"]["project_applicability"],
         )
-        if request.get("scoped_provider_view_version") == 2:
+        if request.get("scoped_provider_view_version") in (2, 3):
             authority = request["legal_source_context"]["authority"]
             view["registered_effectivity"] = [
                 dict(source_region_refs=["legal-section:" + section["section_id"]
@@ -97,6 +124,11 @@ def provider_input_text(full_input_text: str) -> str:
                      effective_from=dependency["effective_from"], effective_to=dependency["effective_to"])
                 for dependency in authority["dependencies"]
             ]
+        if request.get("scoped_provider_view_version") == 3:
+            context, contextual_keys = _contextual_occurrences(request, {section["section_id"] for section in sections})
+            view["contextual_occurrences"] = context
+            view["source_citation_keys"].update({key: ref for key, ref in request["source_citation_keys"].items()
+                                                 if key in contextual_keys})
         return canonical_json(view)
     source = request.get('source_context', request)
     source.pop('source_scoped_eligibility', None)  # Retained owner evidence is replay input only.

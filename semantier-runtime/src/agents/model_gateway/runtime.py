@@ -315,7 +315,7 @@ async def _protected_structured_chat(ctx, request, body, idempotency_key, correl
         if expected_profile_revision is not None:
             headers['X-Semantier-Capability-Revision'] = expected_profile_revision
     async with httpx.AsyncClient(base_url=origin, cookies={VT_SESSION_COOKIE: token}, trust_env=False,
-                                 follow_redirects=False, timeout=httpx.Timeout(120.0, connect=10.0)) as client:
+                                 follow_redirects=False, timeout=httpx.Timeout(330.0, connect=10.0)) as client:
         try:
             upstream = await client.post('/v1/chat/completions', json=body, headers=headers)
         except httpx.RequestError:

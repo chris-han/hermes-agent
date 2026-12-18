@@ -326,6 +326,8 @@ class KnowledgeRelationTaxonomyService:
                 organization_id=source_binding.get("organization_id"),
             )
         )
+        if proposal.required_lifecycle != "versioned_successor_profile_catalog_and_schema_decision_v3":
+            raise ValueError("source qualification is outside the catalog admission lineage")
         if proposal.source_binding != source_binding:
             raise ValueError("candidate proposal source binding mismatch")
         if (

@@ -16,8 +16,11 @@ from contracts.tender_journey import (
     TenderJourneyPrepareAuthorityRequestV1,
     TenderJourneyProduceNormativeSchemaRequestV1,
     TenderJourneyProduceNormativeSemanticsRequestV1,
+    TenderJourneyReviewNormativeSemanticsRequestV1,
     TenderJourneyReviewCompetencyRequestV1,
     TenderJourneyReviewValidationCasesRequestV1,
+    TenderJourneyValidateSourceSemanticsRequestV1,
+    TenderJourneyProposeValidationCasesRequestV1,
     TenderJourneyReviewCoverageRequestV1,
     TenderJourneyBlockRequestV1,
     TenderJourneyProjectionV1,
@@ -175,6 +178,87 @@ def get_tender_journey(journey_id: str, request: Request):
         return service.project(head)
     finally:
         service.close()
+
+
+@router.get("/api/tender-journeys/{journey_id}/validation-cases/{proposal_ref}")
+def get_tender_journey_validation_cases(journey_id: str, proposal_ref: str, request: Request):
+    """Read the exact current validation proposal through its signed journey owner."""
+    from agents.webapi.ontology_workbench_context_routes import _workbench_owner_context
+    from contracts.ontology_building import ArtifactPinV1
+    from services.runtime_errors import RuntimeContextError
+    from services.source_validation_case_production_service import SourceValidationCaseProductionService
+
+    ctx = _context(request, "GET /api/tender-journeys/{journey_id}/validation-cases/{proposal_ref}")
+    sessions = request.headers.getlist("X-Workbench-Session-Ref")
+    if len(sessions) != 1 or not sessions[0].strip():
+        raise HTTPException(status_code=401, detail="AUTHORITY_CONTEXT_REQUIRED")
+    query = request.query_params
+    if set(query) != {"hash"} or len(query.getlist("hash")) != 1:
+        raise HTTPException(status_code=400, detail="INVALID_VALIDATION_PROPOSAL_QUERY")
+    try:
+        pin = ArtifactPinV1(artifact_kind="source_validation_proposal_evidence",
+                            artifact_ref=proposal_ref, artifact_hash=query.get("hash"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="INVALID_VALIDATION_PROPOSAL_PIN") from exc
+
+    with ExitStack() as stack:
+        service = _service(ctx)
+        stack.callback(service.close)
+        try:
+            owners = _workbench_owner_context(ctx=ctx, session_locator=sessions[0], channel="web")
+            stack.callback(owners.source_registry.close)
+            stack.callback(owners.build_store.close)
+            head = service.read_for_session(
+                organization_id=ctx.organization_id, workspace_id=ctx.workspace_id,
+                actor_ref=f"user:{ctx.user_id}", session_ref=owners.session_ref, journey_id=journey_id,
+            )
+            selected = [binding.pin for binding in head.artifact_bindings
+                        if binding.role == "validation_case_proposal"]
+            if selected != [pin]:
+                raise ValueError("JOURNEY_VALIDATION_PROPOSAL_MISMATCH")
+            receipt, proposal = SourceValidationCaseProductionService.read_persisted(
+                store=owners.build_store, organization_id=ctx.organization_id,
+                workspace_id=ctx.workspace_id, proposal_pin=pin,
+            )
+            if not service.source_validation_proposal_is_current(head, receipt):
+                raise ValueError("JOURNEY_VALIDATION_SOURCE_MISMATCH")
+            review, validation, status = service.resolve_validation_review(head=head, build_store=owners.build_store)
+            accepted = None
+            if status == "accepted" and validation is not None:
+                accepted = {
+                    "artifact_ref": validation.validation_contract_ref,
+                    "artifact_hash": validation.validation_contract_hash,
+                    "artifact_kind": "validation_contract",
+                }
+            evaluation = None
+            if accepted is not None:
+                execution, run, validation_status = service.resolve_source_validation(head=head, build_store=owners.build_store)
+                if execution is not None and validation_status != "stale":
+                    evaluation = {
+                        "status": validation_status,
+                        "execution_pin": {
+                            "artifact_kind": "source_validation_execution",
+                            "artifact_ref": execution.execution_ref,
+                            "artifact_hash": execution.execution_hash,
+                        },
+                        "quality_run_pin": run.pin().model_dump(mode="json"),
+                        "representative_evaluation": execution.evaluation_pins[0].model_dump(mode="json")
+                            if execution.evaluation_pins else None,
+                    }
+            return {
+                "schema_version": "tender_validation_case_readback.v1",
+                "journey": service.project(head).model_dump(mode="json"),
+                "proposal_pin": pin.model_dump(mode="json"),
+                "proposal": proposal.model_dump(mode="json"),
+                "accepted_validation_pin": accepted,
+                "evaluation": evaluation,
+            }
+        except RuntimeContextError as exc:
+            raise HTTPException(status_code=403, detail="FORBIDDEN") from exc
+        except (KeyError, PermissionError) as exc:
+            raise HTTPException(status_code=404, detail="TENDER_JOURNEY_NOT_FOUND") from exc
+        except ValueError as exc:
+            raise _conflict(exc, service, ctx, journey_id) from exc
 
 
 @router.get("/api/tender-journeys/{journey_id}/episodes/{transition_id}", response_model=TenderJourneyInspectionEpisodeV1)
@@ -476,6 +560,7 @@ def discover_tender_journey_intent(journey_id: str, request: Request, body: Tend
             stack.callback(owners.build_store.close)
             completed = service.replay_intent_discovery(
                 ctx=ctx, journey_id=journey_id, expected_revision=body.expected_revision,
+                recover_retained_output=body.recover_retained_output,
                 command_id=body.command_id, idempotency_key=body.idempotency_key, surface="WORKBENCH",
             )
             if completed is not None:
@@ -487,6 +572,7 @@ def discover_tender_journey_intent(journey_id: str, request: Request, body: Tend
             )
             head = service.discover_intent(
                 ctx=ctx, journey_id=journey_id, expected_revision=body.expected_revision,
+                recover_retained_output=body.recover_retained_output,
                 capability=capability, authority_resolver=owners.authority_resolver,
                 command_id=body.command_id, idempotency_key=body.idempotency_key, surface="WORKBENCH",
             )
@@ -842,7 +928,7 @@ async def produce_tender_journey_normative_schema(
                 producer=build_normative_schema_producer(request_context=ctx, web_request=request),
                 build_store=owners.build_store, authority_resolver=owners.authority_resolver)
             return service.project(head)
-        except RuntimeContextError as exc:
+        except (RuntimeContextError, PermissionError) as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -897,9 +983,41 @@ async def produce_tender_journey_normative_semantics(
             raise _conflict(exc, service, ctx, journey_id) from exc
 
 
+@router.post("/api/tender-journeys/{journey_id}/review-rejected-normative-semantics", response_model=TenderJourneyProjectionV1)
+def review_rejected_tender_journey_normative_semantics(
+    journey_id: str, request: Request, body: TenderJourneyReviewNormativeSemanticsRequestV1,
+):
+    from agents.webapi.ontology_workbench_context_routes import _workbench_owner_context
+    from services.runtime_errors import RuntimeContextError
+
+    ctx = _context(request, "POST /api/tender-journeys/{journey_id}/review-rejected-normative-semantics")
+    sessions = request.headers.getlist("X-Workbench-Session-Ref")
+    if len(sessions) != 1 or not sessions[0].strip():
+        raise HTTPException(status_code=401, detail="AUTHORITY_CONTEXT_REQUIRED")
+    with ExitStack() as stack:
+        service = _service(ctx)
+        stack.callback(service.close)
+        try:
+            owners = _workbench_owner_context(ctx=ctx, session_locator=sessions[0], channel="web")
+            stack.callback(owners.source_registry.close)
+            stack.callback(owners.build_store.close)
+            fields = {name: getattr(body, name) for name in type(body).model_fields if name != "surface"}
+            head = service.review_rejected_normative_semantics(
+                ctx=ctx, journey_id=journey_id, **fields, surface="WORKBENCH", session_ref=owners.session_ref,
+                build_store=owners.build_store, authority_resolver=owners.authority_resolver,
+            )
+            return service.project(head)
+        except RuntimeContextError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise _conflict(exc, service, ctx, journey_id) from exc
+
+
 @router.post("/api/tender-journeys/{journey_id}/propose-validation-cases", response_model=TenderJourneyProjectionV1)
 async def propose_tender_journey_validation_cases(
-    journey_id: str, request: Request, body: TenderJourneyRuntimeCommandV1,
+    journey_id: str, request: Request, body: TenderJourneyProposeValidationCasesRequestV1,
 ):
     from agents.webapi.ontology_workbench_context_routes import _workbench_owner_context
     from agents.normative_schema_production_factory import build_source_validation_case_producer
@@ -916,13 +1034,16 @@ async def propose_tender_journey_validation_cases(
             stack.callback(owners.source_registry.close)
             stack.callback(owners.build_store.close)
             fields = {name: getattr(body, name) for name in type(body).model_fields if name != "surface"}
+            producer = None if body.correction is not None else build_source_validation_case_producer(
+                request_context=ctx, web_request=request,
+            )
             head = await service.propose_validation_cases(ctx=ctx, journey_id=journey_id, **fields,
-                surface="WORKBENCH", producer=build_source_validation_case_producer(request_context=ctx, web_request=request),
+                surface="WORKBENCH", producer=producer, session_ref=owners.session_ref,
                 build_store=owners.build_store, authority_resolver=owners.authority_resolver)
             return service.project(head)
         except RuntimeContextError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
-        except KeyError as exc:
+        except (KeyError, PermissionError) as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise _conflict(exc, service, ctx, journey_id) from exc
@@ -960,7 +1081,7 @@ def review_tender_journey_validation_cases(
 
 @router.post("/api/tender-journeys/{journey_id}/validate-source-semantics", response_model=TenderJourneyProjectionV1)
 def validate_tender_journey_source_semantics(
-    journey_id: str, request: Request, body: TenderJourneyRuntimeCommandV1,
+    journey_id: str, request: Request, body: TenderJourneyValidateSourceSemanticsRequestV1,
 ):
     from agents.webapi.ontology_workbench_context_routes import _workbench_owner_context
     from services.runtime_errors import RuntimeContextError
@@ -977,7 +1098,7 @@ def validate_tender_journey_source_semantics(
             stack.callback(owners.build_store.close)
             fields = {name: getattr(body, name) for name in type(body).model_fields if name != "surface"}
             head = service.validate_source_semantics(ctx=ctx, journey_id=journey_id, **fields,
-                surface="WORKBENCH",
+                surface="WORKBENCH", session_ref=owners.session_ref,
                 build_store=owners.build_store, authority_resolver=owners.authority_resolver)
             return service.project(head)
         except RuntimeContextError as exc:

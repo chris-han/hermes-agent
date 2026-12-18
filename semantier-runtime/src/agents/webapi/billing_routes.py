@@ -1,5 +1,6 @@
 """Currency-safe read surfaces. Commercial mutations have no MVL authority."""
 import json
+import re
 from datetime import datetime, timezone
 from fastapi import APIRouter,HTTPException,Request
 from agents.model_gateway.auth import actor_for
@@ -59,6 +60,18 @@ async def billing_usage(request: Request):
     actor=await actor_for(request,service,{'usage:read_self','usage:read_org'},self_billing=True)
     allowed=[await select_account_row(service,actor,request.query_params.get('account_id'),request.query_params.get('currency'))]
     query=dict(request.query_params)
+    if 'activity_work_id' in query or 'activity_run_id' in query:
+        work_id, run_id = query.get('activity_work_id', ''), query.get('activity_run_id', '')
+        if (set(query) != {'activity_work_id', 'activity_run_id', 'account_id'}
+                or not re.fullmatch(r'chat_[a-f0-9]{32,64}', work_id)
+                or not re.fullmatch(r'[a-f0-9]{32}', run_id)):
+            raise HTTPException(422, 'Exact Core Chat activity scope required')
+        row = allowed[0]
+        return {'data': await service.billing.core_chat_supplier_activity(
+            organization_id=actor.organization_id, workspace_id=actor.workspace_id,
+            user_id=actor.user_id, account_id=row['account_id'], currency=row['currency'],
+            work_id=work_id, run_id=run_id,
+        )}
     try:
         limit=int(query.pop('limit','100'));offset=int(query.pop('offset','0'))
         if not 1<=limit<=500 or offset<0:raise ValueError('invalid pagination')

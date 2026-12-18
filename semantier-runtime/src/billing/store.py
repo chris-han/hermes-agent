@@ -812,6 +812,43 @@ class BillingStore:
             records = await (await conn.execute(statement, (*params, limit, offset))).fetchall()
         return _wire(records)
 
+    async def core_chat_supplier_activity(self, *, organization_id, workspace_id, user_id,
+                                          account_id, currency, work_id, run_id):
+        """Project measured supplier intervals from scoped, immutable wire receipts."""
+        from billing.native_evidence import supplier_rating_interval
+
+        async with self.connection() as conn:
+            rows = await (await conn.execute("""
+                SELECT a.attempt_id, a.native_send_claimed_at, i.attribution->>'provider' AS provider,
+                       i.attribution->>'requested_alias' AS model
+                FROM invocations i JOIN attempts a USING (invocation_id)
+                WHERE i.organization_id=%s AND i.account_id=%s AND i.currency=%s
+                  AND i.attribution->>'workspace_id'=%s AND i.attribution->>'actor_user_id'=%s
+                  AND i.attribution->>'session_id'=%s AND i.attribution->>'run_id'=%s
+                  AND i.attribution->>'purpose'='chat'
+                  AND a.native_send_claimed_at IS NOT NULL
+                ORDER BY a.native_send_claimed_at, a.attempt_id LIMIT 100
+                """, (organization_id, account_id, currency, workspace_id, user_id, work_id, run_id))).fetchall()
+        activity = []
+        for row in rows:
+            receipts = await self.read_raw_observations(organization_id, row['attempt_id'])
+            if not receipts:
+                continue
+            try:
+                interval = supplier_rating_interval(receipts, row['provider'], receipts[-1]['raw_usage'],
+                                                    _wire(row['native_send_claimed_at']))
+                start = datetime.fromisoformat(interval['at'])
+                end = datetime.fromisoformat(interval['until'])
+                if start.tzinfo is None or end.tzinfo is None or end < start:
+                    continue
+            except (ValueError, TypeError):
+                continue
+            activity.append({'kind': 'model_call', 'source': 'billing_wire_receipt',
+                             'model': row['model'], 'captured_at': end.isoformat(),
+                             'started_at': start.isoformat(),
+                             'duration_ms': (end - start).total_seconds() * 1000})
+        return activity
+
     async def list_usage(self,organization_id,limit=100,offset=0,*,accounts=None,actor_user_id=None,filters=None):
         filters=filters or {}
         clauses=['i.organization_id=%s'];params=[organization_id]

@@ -238,7 +238,7 @@ def verify_scoped_meeting_admission_source(record, origin, *, check_native_sessi
                     if not writer_conn.execute(
                         """SELECT bool_and(pg_catalog.has_table_privilege(current_user, target, operation)) AS allowed
                            FROM unnest(%s::text[], %s::text[]) AS permissions(target, operation)""",
-                        ([scope.schema + ".session_turn_leases"] * 3 + [scope.schema + ".messages"],
+                        ([scope.storage_schema + ".session_turn_leases"] * 3 + [scope.storage_schema + ".messages"],
                          ["INSERT", "UPDATE", "DELETE", "INSERT"]),
                     ).fetchone()["allowed"]:
                         raise PermissionError("API_ORIGIN_SCOPED_WRITER_REQUIRED")
@@ -376,7 +376,7 @@ def _check_scoped_native_session_on_conn(db, conn, record, origin, *, lock_rows=
         raise PermissionError("API_ORIGIN_SCOPED_SESSION_REQUIRED")
     if not conn.execute(
         "SELECT pg_catalog.has_table_privilege(current_user,%s,'SELECT') AS allowed",
-        (db.scope.schema + ".gateway_routing",),
+        (db.scope.storage_schema + ".gateway_routing",),
     ).fetchone()["allowed"]:
         raise PermissionError("API_ORIGIN_SCOPED_ROUTING_READER_REQUIRED")
     route = conn.execute(sql.SQL(

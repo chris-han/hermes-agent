@@ -34,7 +34,6 @@ from contracts.source_structure_semantic_validation import (
     SourceStructureSemanticValidationV1,
 )
 from semantier.knowledge_feature_packs.canonical_source_ir_adapter import (
-    adapt_docx_bytes,
     canonical_elements_from_ir,
 )
 from semantier.knowledge_feature_packs.evidence_selector_builder import (
@@ -254,7 +253,7 @@ def _resolve_terminal_w1_hard_negative_document(
     terminal: tuple[dict[str, Any], dict[str, Any], dict[str, Any]],
     matches: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]],
 ) -> CanonicalSourceDocument:
-    """Resolve a terminal package's negative source, inheriting only conserved bytes."""
+    """Resolve a terminal package's negative source, using the retained canonical IR."""
 
     _entry, proposed, accepted = terminal
     embedded = proposed.get("hard_negative_source_document")
@@ -294,15 +293,22 @@ def _resolve_terminal_w1_hard_negative_document(
     identity = SourceIdentity.model_validate(proposed["hard_negative_source_identity"])
     if "sha256:" + sha256(raw).hexdigest() != identity.source_hash:
         raise ValueError("terminal W1 predecessor negative source bytes hash mismatch")
-    document = adapt_docx_bytes(raw, source_identity_ref=identity.source_identity_ref)
     binding = GraphIntentBrief.from_dict(proposed["hard_negative_graph_intent"]).source_binding
+    retained_ir = (
+        Path(__file__).resolve().parents[1]
+        / "catalogs/source_semantic_witness_lineages/canonical-ir"
+        / f"{binding.canonical_source_ir_hash[7:]}.json"
+    )
+    document = CanonicalSourceDocument.model_validate_json(
+        retained_ir.read_text(encoding="utf-8")
+    )
     if (
         document.source_identity_ref != identity.source_identity_ref
         or canonical_ir_content_hash(
             document.model_dump(mode="json", by_alias=True, exclude_none=False)
         ) != binding.canonical_source_ir_hash
     ):
-        raise ValueError("terminal W1 negative source regeneration mismatch")
+        raise ValueError("terminal W1 retained negative source IR mismatch")
     return document
 
 
@@ -754,7 +760,7 @@ class GraphSchemaDiscoveryService:
         profile_id: str, profile_hash: str, profile_relation_catalog_hash: str,
         taxonomy_ref: str, taxonomy_hash: str,
         relation_type_proposal: dict[str, Any], evidence_refs: tuple[EvidenceRef, ...],
-        proposal_origin: str, actor_ref: str, occurred_at: str,
+        proposal_origin: str, actor_ref: str, occurred_at: str, reuse_admitted_relation: bool = False,
     ) -> dict[str, Any]:
         """Persist a source-grounded candidate without qualification or admission.
 
@@ -794,8 +800,14 @@ class GraphSchemaDiscoveryService:
         relation = KnowledgeRelationType.model_validate(relation_type_proposal)
         if relation.namespace != catalog["namespace"]:
             raise ValueError("relation_type_proposal namespace mismatches active catalog")
-        if any(item["relationTypeId"] == relation.relation_type_id
-               for item in catalog["relationTypes"]):
+        bound = [item for item in catalog["relationTypes"] if item["relationTypeId"] == relation.relation_type_id]
+        if reuse_admitted_relation:
+            pinned = self.profile_registry.profile_payload(profile_id, expected_profile_hash=profile_hash)
+            expected = pinned["graph_intent_catalog"]["relation_admission_bindings"].get(graph_intent.primary_relationship.type_id)
+            if (expected != relation.relation_type_id or len(bound) != 1 or proposal_origin != "system"
+                    or KnowledgeRelationType.model_validate(bound[0]) != relation or relation.lifecycle_state != "admitted"):
+                raise ValueError("source qualification requires the exact already-admitted profile relation")
+        elif bound:
             raise ValueError("proposal must name a missing profile relation")
         # The artifact contract validates selector identity, source/IR provenance,
         # lifecycle, representation and attribution before the sole write below.
@@ -810,12 +822,13 @@ class GraphSchemaDiscoveryService:
             taxonomy_ref=taxonomy_ref, taxonomy_hash=taxonomy_hash,
             explicit_relation_type=relation, relation_evidence_refs=evidence_refs,
             proposal_origin=proposal_origin, actor_ref=actor_ref, occurred_at=occurred_at,
+            reuse_admitted_relation=reuse_admitted_relation,
         )
 
     def _persist_profile_relation_type_proposal(
         self, *, graph_intent, active_profile, taxonomy_ref, taxonomy_hash,
         explicit_relation_type, relation_evidence_refs, proposal_origin,
-        actor_ref, occurred_at,
+        actor_ref, occurred_at, reuse_admitted_relation=False,
     ) -> dict[str, Any]:
         primary = graph_intent.primary_relationship
         proposal = ProfileRelationTypeProposalV1.create(
@@ -859,6 +872,7 @@ class GraphSchemaDiscoveryService:
                 "actor_ref": actor_ref,
                 "evidence_refs": relation_evidence_refs,
                 "occurred_at": occurred_at,
+                **({"required_lifecycle": "existing_profile_relation_source_qualification"} if reuse_admitted_relation else {}),
             }
         )
         persisted_proposal = self.profile_relation_type_proposal_store.put(
@@ -866,7 +880,7 @@ class GraphSchemaDiscoveryService:
             organization_id=graph_intent.source_binding.organization_id,
         )
         return {
-            "outcome": "versioned_successor_required",
+            "outcome": "source_qualification_required" if reuse_admitted_relation else "versioned_successor_required",
             "material": True,
             "candidate": None,
             "decision": None,
@@ -1136,6 +1150,8 @@ class GraphSchemaDiscoveryService:
                     organization_id=graph_intent.source_binding.organization_id,
                 )
             )
+            if persisted_proposal.required_lifecycle != "versioned_successor_profile_catalog_and_schema_decision_v3":
+                raise ValueError("source qualification cannot produce a catalog admission successor")
             primary = graph_intent.primary_relationship
             expected_graph_intent_binding = {
                 "graph_intent_ref": graph_intent.graph_intent_id,
@@ -1162,13 +1178,6 @@ class GraphSchemaDiscoveryService:
                 != graph_intent.source_binding.as_dict()
                 or persisted_proposal.graph_intent_binding
                 != expected_graph_intent_binding
-                or persisted_proposal.evidence_refs
-                != tuple(
-                    sorted(
-                        relation_evidence_refs,
-                        key=lambda item: item.evidence_ref.encode("utf-8"),
-                    )
-                )
             ):
                 raise ValueError(
                     "persisted profile relation proposal source binding mismatch"
@@ -1192,7 +1201,16 @@ class GraphSchemaDiscoveryService:
                     "profile_relation_catalog_hash"
                 ],
             )
+            # The exact proposal pins its source citations. The independently
+            # reconstructed W1 witnesses remain bound through exemplar_gate.
+            relation_evidence_refs = persisted_proposal.evidence_refs
             explicit_relation_type = persisted_proposal.proposed_relation_type
+            if decided_by == "user" and law_provision_manifest_pins is None:
+                admission_profile = self.profile_registry.relation_admission_successor(
+                    induction_profile=active_profile, proposal=persisted_proposal,
+                )
+                if admission_profile is not None:
+                    active_profile = admission_profile
         else:
             explicit_relation_type = (
                 KnowledgeRelationType.model_validate(relation_type_proposal)
@@ -3238,6 +3256,8 @@ class GraphSchemaDiscoveryService:
             or eligible.graph_intent_hash != exact.graph_intent_hash
         ):
             raise ValueError("graphIntentRef and graphIntentHash mismatch")
+        if not exact.semantic_scope_complete:
+            raise ValueError("graph intent has unresolved required semantic dependencies")
         if exact.source_binding.canonical_source_ir_ref != canonical_source_ir_ref:
             raise ValueError(
                 "canonicalSourceIrRef does not match the accepted GraphIntent"
@@ -3320,7 +3340,7 @@ class GraphSchemaDiscoveryService:
                 "question_id": item.question_id,
                 "text": item.text,
             }
-            for item in exact.competency_questions
+            for item in exact.qualified_competency_questions
         )
         structural_candidate = CorpusGraphSchemaInductionKernel(
             profile_path=profile.path
@@ -3338,7 +3358,7 @@ class GraphSchemaDiscoveryService:
                 structural_candidate, graph_intent=exact
             ),
             competency_questions=tuple(
-                item.text for item in exact.competency_questions
+                item.text for item in exact.qualified_competency_questions
             ),
         )
         candidate = synthesizer.synthesize_v3(
@@ -3403,7 +3423,7 @@ class GraphSchemaDiscoveryService:
                     structural_candidate.source_evidence_refs
                 ),
                 "competency_question_refs": [
-                    item.question_id for item in exact.competency_questions
+                    item.question_id for item in exact.qualified_competency_questions
                 ],
                 "hard_negative_question_refs": [
                     item.question_id for item in exact.hard_negative_questions

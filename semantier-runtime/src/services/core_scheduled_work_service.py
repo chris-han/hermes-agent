@@ -17,6 +17,17 @@ KIND = 'managed_work.v1'
 PURPOSE = 'managed_once_execute'
 
 
+def _valid_work_input(work):
+    if isinstance(work, dict) and set(work) == {"instruction"}:
+        return (isinstance(work["instruction"], str) and bool(work["instruction"].strip())
+                and len(work["instruction"].encode()) <= 32768)
+    if isinstance(work, dict) and work.get("kind") in ("china_law_etl.v1", "china_law_catalog_etl.v1"):
+        from services.china_law_scheduled_work import validate_input
+        validate_input(work)
+        return True
+    return False
+
+
 def live_context(scope, *, hosted=False):
     from agents.auth_session import background_identity_context
     from agents.task_api import validate_task_context
@@ -25,12 +36,15 @@ def live_context(scope, *, hosted=False):
 
 class CoreScheduledWorkService:
     @scheduler_operation()
-    def __init__(self, executor, *, clock=utc):
+    def __init__(self, executor, *, clock=utc, resolve_context=live_context,
+                 allows_protected_catalog=None):
         self.core = CoreWorkService()
         self.responsibilities = self.core.responsibilities
         self.timers = TimerOccurrenceStore(job_store._db_path())
         self.executor = executor
         self.clock = clock
+        self.resolve_context = resolve_context
+        self.allows_protected_catalog = allows_protected_catalog
         self.provider = CoreOneShotTimerProvider(self.timers, self._validate_arm)
         self.driver = CoreOneShotDueDriver(self.timers, self.accept_timer, clock=clock, workflow_type=KIND)
 
@@ -40,35 +54,55 @@ class CoreScheduledWorkService:
     def _save(self, ctx, ident, s):
         job_store.update_managed_schedule(context=ctx, work_id=ident, schedule=s)
 
+    def _catalog_allowed(self, ctx, ident, work):
+        return self.allows_protected_catalog is not None and self.allows_protected_catalog(ctx, ident, work)
+
     @scheduler_operation(owned=True)
     def _load(self, ctx, ident):
         row = self.core._load(ctx, ident)
         schedule = row.get('schedule')
-        if not schedule or (scheduler_owner() and not schedule.get('winman_reminder')):
+        if not schedule:
             raise KeyError(ident)
+        if scheduler_owner():
+            if self.allows_protected_catalog is None:
+                if not schedule.get('winman_reminder'):
+                    raise KeyError(ident)
+            else:
+                series_id = schedule.get('series_id')
+                if schedule.get('winman_reminder') or not self._catalog_allowed(ctx, series_id, row['input']):
+                    raise KeyError(ident)
+                series, series_schedule = self._series_load(ctx, series_id)
+                if (ident not in series_schedule['occurrences'] or row['input'] != series['input']
+                        or schedule['scope'] != series_schedule['scope']):
+                    raise KeyError(ident)
         row, r = self.core._bind(ctx, row)
         return row, r, row['schedule']
 
     @scheduler_operation(owned=True)
-    def create(self, ctx, data):
-        if scheduler_owner():
+    def create(self, ctx, data, *, catalog_session=None):
+        is_series = isinstance(data, dict) and 'recurrence' in data
+        if scheduler_owner() and not (catalog_session and is_series
+                                      and self._catalog_allowed(ctx, data.get('request_id'), data.get('input'))):
             raise PermissionError("protected CoreWork requires a Main-delegated reminder")
-        if isinstance(data, dict) and 'recurrence' in data:
-            return self._create_series(ctx, data)
+        if is_series:
+            return self._create_series(ctx, data, catalog_session=catalog_session)
         return self._create_once(ctx, data)
 
     @scheduler_operation(owned=True)
     def _create_once(self, ctx, data, *, series=None, reminder=None, scheduled_arming=None, authorize=nullcontext):
-        if (scheduler_owner() or scheduled_arming is not None) and reminder is None:
-            raise PermissionError("protected CoreWork requires a Main-delegated reminder")
         if not isinstance(data, dict) or set(data) != {'request_id','title','input','scheduled_at'}:
             raise ValueError('once work requires request_id, title, input and scheduled_at')
         ident, title, work = data['request_id'], data['title'], data['input']
+        if reminder is None and (scheduler_owner() or scheduled_arming is not None):
+            if scheduled_arming is not None or not self._catalog_allowed(ctx, series, work):
+                raise PermissionError("protected CoreWork requires a Main-delegated reminder")
+            series_row, series_schedule = self._series_load(ctx, series)
+            if (ident != series_schedule['current_work_id'] or ident not in series_schedule['occurrences']
+                    or work != series_row['input']):
+                raise PermissionError("configured catalog occurrence required")
         due = instant(data['scheduled_at']).isoformat()
         if (not isinstance(ident,str) or not _ID.fullmatch(ident) or not isinstance(title,str)
-            or not title.strip() or len(title)>200 or not isinstance(work,dict) or set(work)!={'instruction'}
-            or not isinstance(work['instruction'],str) or not work['instruction'].strip()
-            or len(work['instruction'].encode())>32768): raise ValueError('invalid one-shot work')
+            or not title.strip() or len(title)>200 or not _valid_work_input(work)): raise ValueError('invalid one-shot work')
         digest=hashlib.sha256(canonical({'title':title,'input':work,'scheduled_at':due}).encode()).hexdigest()
         if series is not None:
             digest=hashlib.sha256(canonical({'request':digest,'series':series}).encode()).hexdigest()
@@ -316,7 +350,12 @@ class CoreScheduledWorkService:
     @scheduler_operation()
     def dispatch_pending(self):
         for row in job_store.scheduled_work_rows(phases=('WOKEN',), dispatchable=True, limit=32):
-            s=json.loads(row['payload_json'])['schedule']
+            payload = json.loads(row['payload_json'])
+            s = payload['schedule']
+            if self.executor is None and payload.get('input', {}).get('kind') in (
+                'china_law_etl.v1', 'china_law_catalog_etl.v1',
+            ):
+                continue  # The configured China law schedule owns its deterministic worker.
             if s['paused'] or s.get('pending_action'):continue
             try:
                 if 'winman_reminder' in s:
@@ -325,14 +364,14 @@ class CoreScheduledWorkService:
                     elif not s.get('winman_receipt'):
                         self._dispatch_collection_reminder(row['job_id'], s['scope'])
                     continue
-                ctx=live_context(s['scope'])
+                ctx=self.resolve_context(s['scope'])
                 if s.get('series_id'):
                     with lock(ctx,s['series_id']):
                         root,rs=self._series_load(ctx,s['series_id'])
                         if rs['phase']!='SERIES_ACTIVE' or rs['paused'] or rs.get('pending_action') or rs['current_work_id']!=row['job_id']:continue
-                        self.executor.submit(ctx,row['job_id'],resolve_context=lambda scope=s['scope']:live_context(scope),schedule_version=s['version'])
+                        self._submit_input(ctx, row['job_id'], s)
                 else:
-                    self.executor.submit(ctx,row['job_id'],resolve_context=lambda scope=s['scope']:live_context(scope),schedule_version=s['version'])
+                    self._submit_input(ctx, row['job_id'], s)
             except Exception:
                 # No invented authority or automatic replay of a reserved execution.
                 # Retain the failure on the same schedule for truthful UI recovery.
@@ -343,6 +382,27 @@ class CoreScheduledWorkService:
                             s.get('winman_receipt') or s.get('winman_continuation_receipt')):
                         s['dispatch_error']='Current execution authority or service unavailable'
                         self._save(ctx,row['job_id'],s)
+
+    def _submit_input(self, ctx, ident, schedule):
+        work = self.core._load(ctx, ident)["input"]
+        resolve_context = lambda: self.resolve_context(schedule["scope"])
+        if work.get("kind") in ("china_law_etl.v1", "china_law_catalog_etl.v1"):
+            from services.china_law_scheduled_work import submit
+
+            catalog_session = None
+            if scheduler_owner():
+                row, _, _ = self._load(ctx, ident)
+                root, series = self._series_load(ctx, schedule["series_id"])
+                catalog_session = series.get("catalog_session")
+                if not catalog_session or row["input"] != root["input"]:
+                    raise PermissionError("signed scheduled Workbench binding required")
+            return submit(
+                self.executor, ctx, ident, resolve_context=resolve_context,
+                schedule_version=schedule["version"], catalog_session=catalog_session,
+            )
+        return self.executor.submit(
+            ctx, ident, resolve_context=resolve_context, schedule_version=schedule["version"],
+        )
 
     @scheduler_operation()
     def _dispatch_scheduled_wingman(self, ident, scope):
@@ -410,15 +470,18 @@ class CoreScheduledWorkService:
 
     @scheduler_operation(owned=True)
     def _series_load(self,ctx,ident):
-        if scheduler_owner():
+        if scheduler_owner() and self.allows_protected_catalog is None:
             raise KeyError(ident)
         row=job_store.get_job(user_id=ctx.user_id,workspace_id=ctx.workspace_id,job_id=ident)
         if not row or row.get('kind')!='managed_schedule.v1': raise KeyError(ident)
         s=row['schedule']
         if any(s['scope'][k]!=getattr(ctx,k) for k in ('user_id','workspace_id','organization_id')): raise KeyError(ident)
+        if scheduler_owner() and (not self._catalog_allowed(ctx, ident, row['input'])
+                                  or s['scope'].get('workspace_slug') != getattr(ctx, 'workspace_slug', None)):
+            raise KeyError(ident)
         return row,s
 
-    def _create_series(self,ctx,data):
+    def _create_series(self,ctx,data,*,catalog_session=None):
         if set(data)!={'request_id','title','input','scheduled_at','recurrence'}:
             raise ValueError('unsupported recurring work fields')
         recurrence=data['recurrence']
@@ -429,10 +492,11 @@ class CoreScheduledWorkService:
         ident,title,work=data['request_id'],data['title'],data['input']
         due=instant(data['scheduled_at']).isoformat()
         if (not isinstance(ident,str) or not _ID.fullmatch(ident) or not isinstance(title,str)
-            or not title.strip() or len(title)>200 or not isinstance(work,dict) or set(work)!={'instruction'}
-            or not isinstance(work['instruction'],str) or not work['instruction'].strip()
-            or len(work['instruction'].encode())>32768): raise ValueError('invalid recurring work')
-        digest=hashlib.sha256(canonical({**data,'scheduled_at':due}).encode()).hexdigest()
+            or not title.strip() or len(title)>200 or not _valid_work_input(work)): raise ValueError('invalid recurring work')
+        basis={**data,'scheduled_at':due}
+        if catalog_session is not None:
+            basis['catalog_session']=catalog_session
+        digest=hashlib.sha256(canonical(basis).encode()).hexdigest()
         scope={k:getattr(ctx,k) for k in ('user_id','workspace_id','workspace_slug','organization_id')}
         with lock(ctx,ident):
             prior=job_store.get_job(user_id=ctx.user_id,workspace_id=ctx.workspace_id,job_id=ident)
@@ -443,6 +507,8 @@ class CoreScheduledWorkService:
                'repeat':{'times':recurrence['times'],'completed':0},'phase':'SERIES_ACTIVE',
                'paused':False,'scope':scope,'requests':[],'occurrences':[child],
                'current_work_id':child,'skipped_slots':0}
+            if catalog_session is not None:
+                s['catalog_session']=catalog_session
             row,created=job_store.claim_managed_work(context=ctx,work_id=ident,request_hash=digest,
                 title=title,work_input=work,schedule=s,kind='managed_schedule.v1')
             self._cut('after_series_identity')
@@ -459,17 +525,20 @@ class CoreScheduledWorkService:
         for child in s['occurrences']:
             value=job_store.get_job(user_id=ctx.user_id,workspace_id=ctx.workspace_id,job_id=child)
             if value:
-                value,r=self.core._bind(ctx,self.core._load(ctx,child))
+                if scheduler_owner():
+                    value,r,_=self._load(ctx,child)
+                else:
+                    value,r=self.core._bind(ctx,self.core._load(ctx,child))
                 items.append(self.core.project(value,r))
         current=items[-1] if items and items[-1]['id']==s['current_work_id'] else None
         result=dict(current or {'title':row['title'],'status':'scheduled','history':[]})
         result.update(id=row['id'],kind='managed_schedule.v1',occurrences=items,
-            schedule={k:v for k,v in s.items() if k not in {'scope','requests','pending_action','occurrences'}})
+            schedule={k:v for k,v in s.items() if k not in {'scope','requests','pending_action','occurrences','catalog_session'}})
         if s['phase']=='SERIES_COMPLETE':result['status']='completed'
         elif s['phase']=='SERIES_CANCELLED':result['status']='cancelled'
         elif s['paused']:result['status']='paused'
         elif current and current['status']=='completed':result['status']='scheduled'
-        if current and current.get('execution',{}).get('effects')=='uncertain':
+        if current and current.get('execution',{}).get('state') in {'stopped','uncertain'}:
             result['schedule']['continuation']='blocked_until_current_outcome_known'
         return result
 
@@ -529,7 +598,8 @@ class CoreScheduledWorkService:
             if data['expected_version']!=s['version']:raise DurableResponsibilityError('schedule version changed; refresh')
             if s['phase']!='SERIES_ACTIVE':raise DurableResponsibilityError('terminal series cannot run again')
             if len(s['requests'])>=100:raise ValueError('schedule action limit reached')
-            child=self.core._load(ctx,s['current_work_id'])
+            child_id=s['current_work_id']
+            child=self._load(ctx,child_id)[0] if scheduler_owner() else self.core._load(ctx,child_id)
             if action in {'reschedule','run_now'} and child.get('execution_reservation'):
                 raise DurableResponsibilityError('reserved occurrence cannot be scheduled again')
             if action=='reschedule' and instant(data['scheduled_at'])<=instant(utc()):raise ValueError('choose a future instant')
@@ -541,7 +611,8 @@ class CoreScheduledWorkService:
 
     def _apply_series_action(self,ctx,ident,row,s):
         pending=s['pending_action'];data=pending['data'];action=data['action']
-        child=self.core._load(ctx,pending['child'])
+        child_id=pending['child']
+        child=self._load(ctx,child_id)[0] if scheduler_owner() else self.core._load(ctx,child_id)
         # Pause/resume changes future eligibility while an already reserved occurrence may finish.
         should_apply=not child.get('execution_reservation') or action=='cancel'
         if child.get('result_hash'):should_apply=False

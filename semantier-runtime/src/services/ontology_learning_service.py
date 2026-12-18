@@ -39,8 +39,8 @@ class OntologyLearningService:
         learning_basis = {
             "organization_id": disposition.organization_id,
             "workspace_id": disposition.workspace_id,
-            "evaluation_bundle_ref": disposition.evaluation_bundle_ref,
-            "evaluation_bundle_hash": disposition.evaluation_bundle_hash,
+            "evaluation_ref": disposition.evaluation_ref,
+            "evaluation_hash": disposition.evaluation_hash,
             "disposition_ref": disposition.disposition_ref,
             "disposition_hash": disposition.disposition_hash,
             "fixture_candidate_kind": self._FIXTURE_KIND[disposition.disposition],

@@ -179,6 +179,12 @@ class OntologyCertificationCommandV1(_Contract):
     actor_ref: str = Field(min_length=1)
 
 
+class RequalifyBoundedAdvisoryCommandV1(_Contract):
+    request_id: str = Field(min_length=1, max_length=200)
+    predecessor_release: ArtifactPinV1
+    predecessor_certification: ArtifactPinV1
+
+
 class OntologyCertificationReadinessV1(_Contract):
     schema_version: Literal["ontology_certification_readiness.v1"] = (
         "ontology_certification_readiness.v1"

@@ -9,15 +9,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from time import monotonic
+from typing import TYPE_CHECKING, Literal
 
 from contracts.decision_local_projection import DecisionLocalProjectionV1
-from contracts.semantic_kernel import DecisionRecord, Evidence, WorkingContext
+from contracts.semantic_kernel import ContextEdge, DecisionRecord, Evidence, WorkingContext
 from contracts.experiment_integrity_snapshot import (
     ExperimentIntegritySnapshotV1,
     PrePilotAuthorityArtifactV1,
 )
 from contracts.decision_trajectory_projection import (
+    ContinuationBridgeRequest,
+    ContinuationWorkingContextFormationV1,
     DecisionStateEffectV1,
     DecisionTrajectoryProjectionV1,
     DecisionTransitionBasisV1,
@@ -25,6 +28,7 @@ from contracts.decision_trajectory_projection import (
     DecisionTransitionProjectionV1,
     DecisionTransitionSourceV1,
     InvocationUsageV1,
+    SemanticContinuationBasisV1,
     TRAJECTORY_INSTRUMENTATION_CHECK_IDS,
     TrajectoryInstrumentationGateReceiptV1,
     TrajectoryInstrumentationCheckResultV1,
@@ -36,6 +40,11 @@ from semantier.cognitive_context.models import DecisionStep
 from semantier.cognitive_context.store import CognitiveContextStore
 from storage.ontology_build_store import OntologyBuildStore
 from services.tender_decision_projection_replay_gate_service import TenderDecisionProjectionReplayGateReceiptV1
+
+
+if TYPE_CHECKING:
+    from contracts.runtime_context_reconstruction import ResourceBoundsV1
+    from contracts.semantic_kernel import ContextWorld
 
 
 @dataclass(frozen=True)
@@ -333,24 +342,243 @@ class DecisionTrajectoryProjectionService:
         actor_context, trajectory_ref: str, branch_id: str,
     ) -> WorkingContext:
         """Resolve frozen semantic state; native owners still authorize each action."""
-        from contracts.decision_trajectory_projection import SemanticContinuationBasisV1
-        from contracts.semantic_kernel import ContextGraph, Ontology, validate_context_admission_transition
+        scope = DecisionTrajectoryProjectionService._continuation_scope(
+            actor_context, authority_resolver, checkpoint_service,
+        )
+        basis = DecisionTrajectoryProjectionService._load_continuation_basis(
+            basis_pin, projection_store, scope,
+        )
+        if (basis.trajectory_ref, basis.branch_id) != (trajectory_ref, branch_id):
+            raise ValueError("CONTINUATION_BRANCH_MISMATCH")
+        return DecisionTrajectoryProjectionService._reconstruct_loaded_continuation(
+            basis, projection_store, checkpoint_service, build_store, authority_resolver, actor_context,
+        )
+
+    @staticmethod
+    def reconstruct_continuation_parents(
+        *, basis_pins: tuple[ArtifactPinV1, ...], max_parents: int,
+        checkpoint_service,
+        build_store: OntologyBuildStore, authority_resolver, actor_context,
+    ) -> tuple[tuple[SemanticContinuationBasisV1, WorkingContext], ...]:
+        """Resolve exact semantic inputs for downstream formation in one Workspace."""
+        scope = DecisionTrajectoryProjectionService._continuation_scope(
+            actor_context, authority_resolver, checkpoint_service,
+        )
+        unique_pins = set(basis_pins)
+        if not unique_pins or len(unique_pins) > max_parents:
+            raise ValueError("CONTINUATION_PARENT_LIMIT")
+        pins = sorted(unique_pins, key=lambda pin: (pin.artifact_kind, pin.artifact_ref, pin.artifact_hash))
+        bases = [
+            DecisionTrajectoryProjectionService._load_continuation_basis(pin, build_store, scope)
+            for pin in pins
+        ]
+        bases.sort(key=lambda basis: (basis.source_session_id, basis.projection_ref))
+        return tuple(
+            (basis, DecisionTrajectoryProjectionService._reconstruct_loaded_continuation(
+                basis, build_store, checkpoint_service, build_store, authority_resolver, actor_context,
+            ))
+            for basis in bases
+        )
+
+    @staticmethod
+    def _discover_bridge(graph, request: ContinuationBridgeRequest, bounds: ResourceBoundsV1) -> tuple[str, ...]:
+        """Traverse only typed, asserted edges of the exact authorized graph."""
+        from networkx import DiGraph
+        from semantier.knowledge_feature_packs.semantica_adapter import _ensure_vendored_semantica_importable
+
+        _ensure_vendored_semantica_importable()
+        from semantica.kg.path_finder import PathFinder
+
+        started = monotonic()
+        if len(graph.assertions) > bounds.max_event_steps:
+            raise ValueError("CONTINUATION_BRIDGE_SEARCH_LIMIT")
+        predicates = set(request.predicates)
+        nodes = {node.node_id for node in graph.nodes}
+        available = {edge.edge_id for edge in graph.edges}
+        topology = DiGraph()
+        topology.add_nodes_from((request.source_id, request.target_id))
+        for assertion in sorted(graph.assertions, key=lambda item: item.assertion_id):
+            if assertion.predicate not in predicates:
+                continue
+            edge = ContextEdge.from_assertion(assertion)
+            if edge.edge_id not in available or not {edge.source_id, edge.target_id} <= nodes:
+                continue
+            pair = edge.source_id, edge.target_id
+            prior = topology.get_edge_data(*pair)
+            topology.add_edge(*pair, assertions=(
+                *prior["assertions"], assertion.assertion_id
+            ) if prior else (assertion.assertion_id,))
+        path = PathFinder(default_algorithm="bfs").bfs_shortest_path(
+            topology, request.source_id, request.target_id,
+        )
+        if (monotonic() - started) * 1000 > bounds.max_retrieval_latency_ms:
+            raise ValueError("CONTINUATION_BRIDGE_SEARCH_LIMIT")
+        if len(path) < 3:
+            raise ValueError("CONTINUATION_MULTI_HOP_BRIDGE_UNAVAILABLE")
+        steps = [topology[left][right]["assertions"] for left, right in zip(path, path[1:])]
+        if any(len(step) != 1 for step in steps):
+            raise ValueError("CONTINUATION_BRIDGE_SUPPORT_AMBIGUOUS")
+        return tuple(step[0] for step in steps)
+
+    @staticmethod
+    def form_continuation_working_context(
+        *, basis_pins: tuple[ArtifactPinV1, ...], bounds: ResourceBoundsV1,
+        context: ArtifactPinV1, world: ContextWorld, task_ref: str, task_goal: str,
+        required_assertion_ids: tuple[str, ...], runtime_actor_id: str,
+        delegated_operation: str, commitment_mode: Literal["AUTO", "NOTIFY", "CONFIRM"],
+        formed_at: datetime, checkpoint_service,
+        build_store: OntologyBuildStore, authority_resolver, actor_context,
+        bridge: ContinuationBridgeRequest | None = None,
+        retained_bridge_assertion_ids: tuple[str, ...] = (),
+    ) -> ContinuationWorkingContextFormationV1:
+        """Project complementary selections already admitted under one exact state."""
+        from contracts.semantic_kernel import ContextGraph
+        from services.working_context_projection_service import WorkingContextProjectionService
+
+        parents = DecisionTrajectoryProjectionService.reconstruct_continuation_parents(
+            basis_pins=basis_pins, max_parents=bounds.max_candidates,
+            checkpoint_service=checkpoint_service, build_store=build_store,
+            authority_resolver=authority_resolver, actor_context=actor_context,
+        )
+        graph = build_store.get(
+            organization_id=actor_context.organization_id, workspace_id=actor_context.workspace_id,
+            artifact_ref=context.artifact_ref, contract_type=ContextGraph,
+        )
+        if graph is None or graph.pin() != context or graph.world != world:
+            raise ValueError("CONTINUATION_WORLD_MISMATCH")
+        if any(parent.context_graph != context for _, parent in parents):
+            raise ValueError("CONTINUATION_REQUIRES_COMMON_ADMITTED_GRAPH")
+        nodes = {node for _, parent in parents for node in parent.selected_node_ids}
+        edges = {edge for _, parent in parents for edge in parent.selected_edge_ids}
+        assertions = {item for _, parent in parents for item in parent.selected_assertion_ids}
+        evidence = {pin for _, parent in parents for pin in parent.evidence}
+        if not set(required_assertion_ids) <= assertions:
+            raise ValueError("CONTINUATION_REQUIRED_ASSERTION_MISSING")
+        bridge_ids = (
+            DecisionTrajectoryProjectionService._discover_bridge(graph, bridge, bounds)
+            if bridge is not None else retained_bridge_assertion_ids
+        )
+        if bridge_ids:
+            indexed = {item.assertion_id: item for item in graph.assertions}
+            steps = [indexed[ref] for ref in bridge_ids]
+            source, target = steps[0].subject_ref, steps[-1].object_ref
+            if not any(
+                source in left.selected_node_ids and target in right.selected_node_ids
+                for left_basis, left in parents for right_basis, right in parents
+                if left_basis.pin() != right_basis.pin()
+            ):
+                raise ValueError("CONTINUATION_BRIDGE_REQUIRES_DISTINCT_PARENT_ENDPOINTS")
+            if any(left.object_ref != right.subject_ref for left, right in zip(steps, steps[1:])):
+                raise ValueError("CONTINUATION_BRIDGE_SUPPORT_INVALID")
+            if set(bridge_ids) <= assertions:
+                raise ValueError("CONTINUATION_BRIDGE_ALREADY_IN_PARENT_UNION")
+            available_edges = {edge.edge_id for edge in graph.edges}
+            for step in steps:
+                edge = ContextEdge.from_assertion(step)
+                if edge.edge_id not in available_edges:
+                    raise ValueError("CONTINUATION_BRIDGE_SUPPORT_INVALID")
+                nodes.update((edge.source_id, edge.target_id))
+                edges.add(edge.edge_id)
+                evidence.update(step.evidence)
+            assertions.update(bridge_ids)
+        if len(nodes) + len(edges) + len(assertions) + len(evidence) > bounds.max_items:
+            raise ValueError("CONTINUATION_CLOSURE_LIMIT")
+        working_context = WorkingContextProjectionService(
+            build_store=build_store, authority_resolver=authority_resolver, runtime_actor_id=runtime_actor_id,
+        ).project(
+            actor_context=actor_context, context=context, task_ref=task_ref, task_goal=task_goal,
+            selected_node_ids=tuple(sorted(nodes)), selected_edge_ids=tuple(sorted(edges)),
+            selected_assertion_ids=tuple(sorted(assertions)), delegated_operation=delegated_operation,
+            commitment_mode=commitment_mode, formed_at=formed_at,
+        )
+        bases = tuple(basis for basis, _ in parents)
+        formation = ContinuationWorkingContextFormationV1.create(
+            organization_id=working_context.organization_id, workspace_id=working_context.workspace_id,
+            parent_bases=tuple(basis.pin() for basis in bases), working_context=working_context,
+            world=world, bounds=bounds, required_assertion_ids=tuple(sorted(set(required_assertion_ids))),
+            bridge_assertion_ids=bridge_ids,
+        )
+        serialized_bytes = len(formation.model_dump_json().encode("utf-8")) + sum(
+            len(basis.model_dump_json().encode("utf-8")) for basis in bases
+        )
+        if serialized_bytes > bounds.max_closure_bytes:
+            raise ValueError("CONTINUATION_CLOSURE_LIMIT")
+        return formation
+
+    @staticmethod
+    def replay_continuation_working_context(
+        *, formation_pin: ArtifactPinV1,
+        checkpoint_service, build_store: OntologyBuildStore, authority_resolver, actor_context,
+    ) -> ContinuationWorkingContextFormationV1:
+        """Re-form the retained association using exact scoped reads and no live selection."""
+        org, ws = DecisionTrajectoryProjectionService._continuation_scope(
+            actor_context, authority_resolver, checkpoint_service,
+        )
+        if formation_pin.artifact_kind != "continuation_working_context_formation":
+            raise ValueError("CONTINUATION_FORMATION_KIND_MISMATCH")
+        retained = build_store.get(
+            organization_id=org, workspace_id=ws, artifact_ref=formation_pin.artifact_ref,
+            contract_type=ContinuationWorkingContextFormationV1,
+        )
+        if retained is None or retained.pin() != formation_pin:
+            raise ValueError("CONTINUATION_FORMATION_PIN_MISMATCH")
+        wc = retained.working_context
+        rebuilt = DecisionTrajectoryProjectionService.form_continuation_working_context(
+            basis_pins=retained.parent_bases, bounds=retained.bounds,
+            context=wc.context_graph, world=retained.world, task_ref=wc.task_ref, task_goal=wc.task_goal,
+            required_assertion_ids=retained.required_assertion_ids,
+            retained_bridge_assertion_ids=retained.bridge_assertion_ids,
+            runtime_actor_id=wc.responsibility.delegated_actor_id,
+            delegated_operation=wc.responsibility.delegated_operation,
+            commitment_mode=wc.responsibility.commitment_mode, formed_at=wc.formed_at,
+            checkpoint_service=checkpoint_service,
+            build_store=build_store, authority_resolver=authority_resolver, actor_context=actor_context,
+        )
+        if rebuilt.pin() != retained.pin():
+            raise ValueError("CONTINUATION_FORMATION_REPLAY_MISMATCH")
+        return retained
+
+    @staticmethod
+    def _continuation_scope(actor_context, authority_resolver, checkpoint_service) -> tuple[str, str]:
         from services.runtime_context_transition_service import RuntimeAuthorityResolver
         from semantier.effective_context.service import EffectiveContextCheckpointService
+
         if not isinstance(authority_resolver, RuntimeAuthorityResolver):
             raise TypeError("CONTINUATION_GOVERNED_AUTHORITY_REQUIRED")
         if not isinstance(checkpoint_service, EffectiveContextCheckpointService):
             raise TypeError("CONTINUATION_CHECKPOINT_OWNER_REQUIRED")
         authority_resolver.require_current_actor(actor_context=actor_context)
-        org, ws = actor_context.organization_id, str(actor_context.workspace_id or "")
-        if basis_pin.artifact_kind != "semantic_continuation_basis":
+        return actor_context.organization_id, str(actor_context.workspace_id or "")
+
+    @staticmethod
+    def _load_continuation_basis(
+        pin: ArtifactPinV1, projection_store: CognitiveContextStore | OntologyBuildStore, scope: tuple[str, str],
+    ) -> SemanticContinuationBasisV1:
+        if pin.artifact_kind != "semantic_continuation_basis":
             raise ValueError("CONTINUATION_BASIS_KIND_MISMATCH")
-        basis = projection_store.get_derived_projection(basis_pin.artifact_ref,
-            organization_id=org, workspace_id=ws, contract_type=SemanticContinuationBasisV1)
-        if basis.pin() != basis_pin:
+        org, ws = scope
+        if isinstance(projection_store, OntologyBuildStore):
+            basis = projection_store.get(
+                organization_id=org, workspace_id=ws, artifact_ref=pin.artifact_ref,
+                contract_type=SemanticContinuationBasisV1,
+            )
+        else:
+            basis = projection_store.get_derived_projection(
+                pin.artifact_ref, organization_id=org, workspace_id=ws,
+                contract_type=SemanticContinuationBasisV1,
+            )
+        if basis is None or basis.pin() != pin:
             raise ValueError("CONTINUATION_BASIS_HASH_MISMATCH")
-        if (basis.trajectory_ref, basis.branch_id) != (trajectory_ref, branch_id):
-            raise ValueError("CONTINUATION_BRANCH_MISMATCH")
+        return basis
+
+    @staticmethod
+    def _reconstruct_loaded_continuation(
+        basis: SemanticContinuationBasisV1, projection_store: CognitiveContextStore | OntologyBuildStore,
+        checkpoint_service, build_store: OntologyBuildStore, authority_resolver, actor_context,
+    ) -> WorkingContext:
+        from contracts.semantic_kernel import ContextGraph, Ontology, validate_context_admission_transition
+
+        org, ws = basis.organization_id, basis.workspace_id
         cp = checkpoint_service.store.get_checkpoint(org, ws, basis.checkpoint.artifact_ref)
         if ("sha256:" + str(cp.checkpoint_hash)) != basis.checkpoint.artifact_hash or cp.session_id != basis.source_session_id:
             raise ValueError("CONTINUATION_CHECKPOINT_MISMATCH")
@@ -371,8 +599,13 @@ class DecisionTrajectoryProjectionService:
             if value is None or value.pin() != pin:
                 raise ValueError("CONTINUATION_OWNER_PIN_MISMATCH")
             return value
-        wc = projection_store.get_derived_projection(basis.working_context.artifact_ref,
-            organization_id=org, workspace_id=ws, contract_type=WorkingContext)
+        if isinstance(projection_store, OntologyBuildStore):
+            wc = WorkingContext.model_validate(knowledge.get("working_context_value"))
+        else:
+            wc = projection_store.get_derived_projection(
+                basis.working_context.artifact_ref, organization_id=org,
+                workspace_id=ws, contract_type=WorkingContext,
+            )
         if wc.pin() != basis.working_context:
             raise ValueError("CONTINUATION_OWNER_PIN_MISMATCH")
         graph = exact(basis.context_graph, ContextGraph)

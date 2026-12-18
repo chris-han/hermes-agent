@@ -83,7 +83,7 @@ def mapped_store(owner: str, path: str | Path) -> dict[str, Any]:
         from storage.hosted_auxiliary_paths import resolve_auxiliary_scope
         try:
             scope = resolve_auxiliary_scope(Path(target))
-            entry = {'owner': owner, 'schema': scope.schema,
+            entry = {'owner': owner, 'schema': scope.storage_schema,
                      'tenant_id': scope.tenant_id, 'workspace_id': scope.workspace_id,
                      'source_store_id': scope.source_store_id}
         except (ValueError, RuntimeError, KeyError) as error:
@@ -117,25 +117,59 @@ def scoped_meeting_store_connection(path, connect):
         _meeting_store_connection.reset(token)
 
 
-def connect_authority(owner: str, path: str | Path, *, autocommit: bool = False):
+def connect_authority(owner: str, path: str | Path, *, autocommit: bool = False,
+                      connection_class=None):
     if not enabled():
         raise HostedStorageUnavailable('PostgreSQL authority requested in local mode')
+    import psycopg
     selected = _meeting_store_connection.get()
     if selected is not None and owner == "execution":
         expected_path, connect = selected
         if Path(path).resolve() != expected_path:
             raise HostedStorageUnavailable("Meeting store scope changed")
         return connect(autocommit=autocommit)
+    workspace_schema = None
     if owner == "execution":
-        from agents.corework_execution import connect_if_selected
+        from agents.corework_execution import connect_if_selected, selected_workspace_execution_schema
 
-        scoped = connect_if_selected(Path(path).resolve(), autocommit=autocommit)
+        execution_path = Path(path).resolve()
+        scoped = connect_if_selected(execution_path, autocommit=autocommit)
         if scoped is not None:
             return scoped
-    schema = mapped_store(owner, path)['schema']
-    import psycopg
+        workspace_schema = selected_workspace_execution_schema(execution_path)
+    binding = mapped_store(owner, path)
+    connect = psycopg.connect if connection_class is None else connection_class.connect
+    if owner == 'standalone' and binding.get('schema') == 'hermes_pooled':
+        # Auxiliary stores share the registered Workspace's pooled namespace.
+        # Authenticate with the existing per-scope Workspace writer, never the
+        # shared Identity application login used for dedicated authority stores.
+        from storage.hosted_auxiliary_paths import resolve_auxiliary_scope
+        from agents.sessiondb_dev_selector import _scoped_credential
+        from agents.sessiondb_principal import verify_pooled_session_principal
+
+        scope = resolve_auxiliary_scope(Path(path))
+        if not scope.pooled:
+            raise HostedStorageUnavailable('pooled auxiliary scope required')
+        try:
+            dsn, role, _ = _scoped_credential(scope, history_worker=False)
+        except PermissionError:
+            raise HostedStorageUnavailable('pooled workspace credential unavailable') from None
+        try:
+            conn = connect(dsn, autocommit=autocommit,
+                row_factory=_row_factory,
+                options='-c search_path=hermes_pooled,pg_catalog -c timezone=UTC')
+        except psycopg.Error:
+            raise HostedStorageUnavailable('pooled workspace authority unavailable') from None
+        try:
+            verify_pooled_session_principal(conn, scope, expected_role=role)
+            conn.execute('SET search_path TO hermes_pooled,pg_catalog')
+        except PermissionError:
+            conn.close()
+            raise HostedStorageUnavailable('pooled workspace principal unavailable') from None
+        return conn
+    schema = workspace_schema or binding['schema']
     try:
-        return psycopg.connect(database_url(), autocommit=autocommit,
+        return connect(database_url(), autocommit=autocommit,
             row_factory=_row_factory,
             options=f'-c search_path={schema},pg_catalog -c timezone=UTC')
     except psycopg.Error:

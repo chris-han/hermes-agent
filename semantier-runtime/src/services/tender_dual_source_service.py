@@ -44,7 +44,7 @@ class TenderDualSourceService:
         observed_slots={}
         for i in inputs:
             mapping={m['fact_ref']:m['context_fact_ref'] for m in mappings if m['model_ref']==i['plan'].plan_ref}
-            for fact,value in i['evaluation'].observed_facts.items():
+            for fact,value in i['observed_facts'].facts.items():
                 if value is None:
                     continue
                 slot=mapping[fact]
@@ -52,11 +52,13 @@ class TenderDualSourceService:
                     raise ValueError('DUAL_SOURCE_FACT_VALUE_CONFLICT')
                 observed_slots[slot]=value
         frozen=dict(policy_version=self.POLICY,authority='DEVELOPMENT / NOT LEGALLY CERTIFIED',
-            members=[dict(binding=i['binding'],observations=i['evaluation'].observed_facts,
+            members=[dict(binding=i['binding'],execution_epoch=i['execution_epoch'].model_dump(mode='json'),
+                observed_facts=i['observed_facts'].model_dump(mode='json'),
                 evaluation=i['evaluation'].model_dump(mode='json')) for i in inputs],
             fact_mappings=mappings,mapping_basis='EXPLICIT_EQUAL_SEMANTICS' if fact_mappings is not None else 'SOURCE_NAMESPACES_ONLY',**context_basis)
         digest=content_hash(frozen);context_ref='tender-dual-source-context:'+digest
         sets=[NormativeSetCompiler().compile(candidate=i['candidate'],plan=i['plan'],evaluation=i['evaluation'],
+            observed_facts=i['observed_facts'],
             context_ref=context_ref,context_hash='sha256:'+digest,formed_at=evaluated_at) for i in inputs]
         effects=[];facts=[]
         for i,s in zip(inputs,sets,strict=True):
@@ -111,7 +113,7 @@ class TenderDualSourceService:
             # precedence is consulted only after detection; it cannot silently
             # acquire authority over a rule in the other source.
             resolution=ConflictResolver().resolve(core=core,plan=inputs[0]['plan'],
-                observed_facts=inputs[0]['evaluation'].observed_facts,resolved_at=evaluated_at).model_dump(mode='json')
+                observed_facts=inputs[0]['observed_facts'].facts,resolved_at=evaluated_at).model_dump(mode='json')
         return dict(context_ref=context_ref,context_hash='sha256:'+digest,binding=frozen,
             normative_set=combined.model_dump(mode='json'),compatibility=result.model_dump(mode='json'),
             conflict_resolution=resolution,questions=dict(source_to_source=('NOT_APPLICABLE' if any(not s.member_rule_refs and not s.unknown_rule_refs for s in sets) else result.outcome),

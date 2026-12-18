@@ -21,7 +21,9 @@ from contracts.knowledge_conflict_review import (
     create_knowledge_conflict,
 )
 from contracts.normative_semantics import NormativeSemanticCandidateSetV1
-from contracts.ontology_validation import CompiledRulePlanV1, RuntimeSemanticEvaluationBundleV1
+from contracts.ontology_validation import CompiledRulePlanV1
+from contracts.ontology_paired_evaluation import ObservedFactsV1
+from contracts.ontology_validation import RuntimeRuleEvaluationSetV1
 from eos.artifact_hashing import content_hash
 from services.deterministic_rule_evaluator import DeterministicRuleEvaluator
 
@@ -57,7 +59,8 @@ class NormativeSetCompiler:
         *,
         candidate: NormativeSemanticCandidateSetV1,
         plan: CompiledRulePlanV1,
-        evaluation: RuntimeSemanticEvaluationBundleV1,
+        evaluation: RuntimeRuleEvaluationSetV1,
+        observed_facts: ObservedFactsV1,
         context_ref: str,
         context_hash: str,
         formed_at: datetime,
@@ -66,12 +69,20 @@ class NormativeSetCompiler:
             candidate.candidate_set_ref, candidate.candidate_set_hash
         ):
             raise ValueError("normative set candidate/plan mismatch")
-        if (evaluation.plan_ref, evaluation.plan_hash) != (plan.plan_ref, plan.plan_hash):
+        if (evaluation.plan.artifact_ref, evaluation.plan.artifact_hash) != (plan.plan_ref, plan.plan_hash):
             raise ValueError("normative set evaluation/plan mismatch")
+        if (evaluation.organization_id, evaluation.workspace_id) != (
+            plan.organization_id, plan.workspace_id
+        ):
+            raise ValueError("normative set evaluation scope mismatch")
+        if (evaluation.observed_facts.artifact_ref, evaluation.observed_facts.artifact_hash) != (
+            observed_facts.facts_ref, observed_facts.facts_hash
+        ):
+            raise ValueError("normative set observed facts mismatch")
 
         rules = {frame.frame_id: frame for frame in candidate.frames if frame.frame_kind == "rule"}
         intrinsic = DeterministicRuleEvaluator().evaluate_rules_without_precedence(
-            plan, evaluation.observed_facts
+            plan, observed_facts.facts
         )
         outcomes = {item.rule_id: item.outcome for item in intrinsic}
         member, inactive, unknown, unresolved, effects = [], [], [], [], [],

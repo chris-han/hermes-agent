@@ -19,7 +19,6 @@ ProducerProfile = Literal[
     "bounded_exploration.v1",
     "source_grounded_seed_successor.v1",
     "a1_certification_successor.v1",
-    "advisory_trial_projection.v1",
 ]
 
 
@@ -137,26 +136,6 @@ def _a1_certification_successor_basis(
     )
 
 
-def _advisory_trial_projection_basis(
-    snapshot: ExploratoryGraphSnapshotV1,
-) -> dict[str, object]:
-    if (
-        snapshot.change_cause != "controlled_trial_projection"
-        or snapshot.authority_state != "provisional"
-        or snapshot.completeness_state != "incomplete"
-        or snapshot.predecessor_snapshot_ref is None
-        or not snapshot.predecessor_snapshot_ref.startswith("exploratory-snapshot:")
-        or snapshot.predecessor_snapshot_hash is None
-        or not snapshot.build_ref.startswith("ontology-build:advisory-trial:")
-        or snapshot.triggering_ref is None
-        or not snapshot.triggering_ref.startswith("advisory-trial-build-inputs:")
-    ):
-        raise OntologyArtifactIntegrityError("INVALID_ADVISORY_TRIAL_PROJECTION")
-    return snapshot.model_dump(
-        mode="json", exclude={"snapshot_ref", "snapshot_hash"}
-    )
-
-
 def _receivables_descriptive_basis(
     snapshot: ExploratoryGraphSnapshotV1,
 ) -> dict[str, object]:
@@ -201,10 +180,6 @@ EXPLORATORY_SNAPSHOT_VERIFIERS: Mapping[
             "a1_certification_successor.v1",
             "semantier_a1_certification_successor_v1",
         ): _a1_certification_successor_basis,
-        (
-            "advisory_trial_projection.v1",
-            "runtime_learning_trial_paired_build_v1",
-        ): _advisory_trial_projection_basis,
     }
 )
 
@@ -271,14 +246,6 @@ def verify_exploratory_snapshot_integrity(
     )
     if verifier is None:
         raise OntologyArtifactIntegrityError("UNSUPPORTED_INTEGRITY_VERIFIER")
-    if (
-        integrity.producer_profile,
-        integrity.producer_version,
-    ) == (
-        "advisory_trial_projection.v1",
-        "runtime_learning_trial_paired_build_v1",
-    ) and integrity.recorded_at != snapshot.created_at:
-        raise OntologyArtifactIntegrityError("ADVISORY_TRIAL_RECORDED_AT_MISMATCH")
     digest = content_hash(verifier(snapshot))
     if (snapshot.snapshot_ref, snapshot.snapshot_hash) != (
         f"exploratory-snapshot:{digest}",

@@ -24,15 +24,36 @@ _TABLES = {
     "semantier_responsibility_events": {"SELECT", "INSERT"},
     "semantier_responsibility_wakes": {"SELECT", "INSERT"},
 }
+_COORDINATION_TABLES = {
+    "semantier_coordination_contexts": {"SELECT", "INSERT"},
+    "semantier_coordination_receipts": {"SELECT", "INSERT"},
+}
 _WEIXIN_TABLES = {
     "semantier_effect_outbox": {"SELECT", "INSERT", "UPDATE"},
     "semantier_durable_events": {"SELECT", "INSERT"},
 }
+
+
+def pooled_corework_tables(conn, tables):
+    """Select the exact privilege contract for a pooled Core Work login."""
+    row = conn.execute("""
+        SELECT EXISTS (
+            SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='hermes_pooled' AND c.relname=ANY(%s)
+              AND has_any_column_privilege(current_user,c.oid,'SELECT,INSERT')
+        ) AS coordination_granted
+    """, (list(_COORDINATION_TABLES),)).fetchone()
+    # The principal verifier rejects partial grants and checks both RLS policies.
+    granted = row["coordination_granted"] if isinstance(row, dict) else row[0]
+    return tables | _COORDINATION_TABLES if granted else tables
+
+
 def workspace_corework_ref(schema):
     return "SEMANTIER_SESSIONDB_DEV_EXECUTION_DSN_COREWORK_" + sha256(schema.encode()).hexdigest().upper()
 
 
 _selected = ContextVar("corework_execution", default=None)
+_workspace_execution = ContextVar("workspace_execution", default=None)
 _persistent_workspace_selected = ContextVar("persistent_workspace_selected", default=False)
 _principal_verification_cache = ContextVar("corework_principal_verification_cache", default=None)
 
@@ -55,7 +76,7 @@ def scheduler_storage(context=None, *, workspace=False):
         mapping = hosted_postgres.mapped_store("execution", path)
     except hosted_postgres.HostedStorageUnavailable:
         if workspace:
-            raise PermissionError("sealed Workspace CoreWork binding unavailable") from None
+            raise hosted_postgres.HostedStorageUnavailable("sealed Workspace CoreWork binding unavailable") from None
         raise
     schema = mapping["schema"]
     if not schema.startswith("hermes_"):
@@ -65,8 +86,9 @@ def scheduler_storage(context=None, *, workspace=False):
         return
 
     entry = mapping.get("corework_scheduler")
-    if (not scoped_runtime_credentials_protected()
-            or not isinstance(entry, dict)
+    if not scoped_runtime_credentials_protected():
+        raise PermissionError("sealed CoreWork scheduler authority required")
+    if (not isinstance(entry, dict)
             or set(entry) not in ({"owner", "scope", "role", "dsn_env"}, {"owner", "scope", "role", "dsn_env", "weixin"})
             or ("weixin" in entry and (entry["weixin"] is not True or not workspace))
             or not isinstance(entry["owner"], dict)
@@ -78,6 +100,8 @@ def scheduler_storage(context=None, *, workspace=False):
             or not isinstance(entry["role"], str) or not entry["role"]
             or not isinstance(entry["dsn_env"], str)
             or not re.fullmatch(r"SEMANTIER_SESSIONDB_DEV_EXECUTION_DSN_[A-Z0-9_]+", entry["dsn_env"])):
+        if workspace:
+            raise hosted_postgres.HostedStorageUnavailable("Workspace CoreWork scheduler binding unavailable")
         raise PermissionError("sealed CoreWork scheduler authority required")
     if context is not None and any(getattr(context, key, None) != entry["owner"][key] for key in _OWNER_KEYS):
         raise PermissionError("current CoreWork scheduler owner required")
@@ -97,12 +121,56 @@ def worker_storage_context():
     selected = _selected.get()
     if selected is not None:
         context.run(_selected.set, selected)
+    workspace = _workspace_execution.get()
+    if workspace is not None:
+        context.run(_workspace_execution.set, workspace)
     return context
 
 
 def selected_execution_path():
-    selection = _selected.get()
+    selection = _selected.get() or _workspace_execution.get()
     return selection[0] if selection else None
+
+
+def selected_workspace_execution_schema(path):
+    selection = _workspace_execution.get()
+    if selection is None:
+        return None
+    if selection[0] != path:
+        raise PermissionError("Workspace execution path changed")
+    return selection[1]
+
+
+@contextmanager
+def workspace_execution_storage(context):
+    """Bind ordinary Core Work to the current dedicated Workspace execution owner."""
+    from storage import hosted_postgres
+    from agents.auth_db_postgres import connection
+    from agents.sessiondb_dev_selector import _registered_active_workspace_scope
+
+    if (_selected.get() is not None or scoped_runtime_credentials_protected()
+            or not hosted_postgres.enabled()):
+        raise PermissionError("ordinary Workspace execution storage required")
+    if not context.authenticated or context.membership_status != "active":
+        raise PermissionError("current Workspace execution identity required")
+
+    home = context.hermes_home.resolve()
+    with connection() as identity:
+        scope = _registered_active_workspace_scope(
+            identity, user_id=context.user_id, workspace_id=context.workspace_id,
+            organization_id=context.organization_id, home=home,
+        )
+    path = home / "state.db"
+    if scope.pooled:
+        raise PermissionError("dedicated Workspace execution scope required")
+    binding = (path, scope.schema)
+    if _workspace_execution.get() not in (None, binding):
+        raise PermissionError("Workspace execution scope changed")
+    token = _workspace_execution.set(binding)
+    try:
+        yield
+    finally:
+        _workspace_execution.reset(token)
 
 
 def scheduler_owner():
@@ -218,7 +286,8 @@ def connect_if_selected(path, *, autocommit):
             from agents.sessiondb_principal import verify_pooled_session_principal
 
             verify_pooled_session_principal(
-                conn, scope, expected_role=entry["role"], scheduler=True, tables=tables,
+                conn, scope, expected_role=entry["role"], scheduler=True,
+                tables=pooled_corework_tables(conn, tables),
             )
         elif cache is None or verification_key not in cache:
             _verify_execution_grants(

@@ -798,8 +798,8 @@ def procurement_receipt_deficiency(b,d,observations):
     if len(checks)!=1:return 'missing compiled '+d.role+' consumer: '+d.selector
     for cid in d.case_ids:
         if cid not in cases:return 'missing actual case receipt: '+cid
-        bundle=cases[cid].response['bundle']
-        rows=[r for r in bundle['candidate_rule_evaluations'] if r['rule_id']==d.rule_id]
+        evaluation=cases[cid].response['evaluation_set']
+        rows=[r for r in evaluation['rule_evaluations'] if r['rule_id']==d.rule_id]
         field={'condition':'predicate_results','input_requirement':'input_requirement_results','exception':'exception_results','precedence':'exception_results'}[d.role]
         receipts=[p for r in rows for p in (r.get(field) or ()) if p['predicate_id']==d.selector]
         if len(receipts)!=1:return 'missing evaluated '+d.role+' receipt: '+cid
@@ -943,31 +943,32 @@ def verify_procurement_basis(b):
 def verify_procurement_observation(b,o,produced_at):
     from datetime import timedelta
     if o.observed_at.utcoffset()!=timedelta(0):raise ValueError('PROCUREMENT_OBSERVATION_UTC_REQUIRED')
+    from pathlib import Path
     from contracts.ontology_paired_evaluation import ObservedFactsV1
-    from contracts.ontology_validation import RuntimeSemanticEvaluationBundleV1
+    from contracts.ontology_admission import RuntimeExecutionEpochV1
+    from contracts.ontology_validation import RuntimeRuleEvaluationSetV1
     case=next(c for c in b.inputs if c.case_id==o.case_id)
     facts=ObservedFactsV1.model_validate(o.response['facts'])
-    bundle=RuntimeSemanticEvaluationBundleV1.model_validate(o.response['bundle'])
+    epoch=RuntimeExecutionEpochV1.model_validate(o.response['execution_epoch'])
+    evaluation=RuntimeRuleEvaluationSetV1.model_validate(o.response['evaluation_set'])
     scope=(b.source.organization_id,b.source.workspace_id)
-    if (facts.organization_id,facts.workspace_id)!=scope or (bundle.organization_id,bundle.workspace_id)!=scope:raise ValueError('PROCUREMENT_RECEIPT_SCOPE_MISMATCH')
+    if any((item.organization_id,item.workspace_id)!=scope for item in (facts,epoch,evaluation)):raise ValueError('PROCUREMENT_RECEIPT_SCOPE_MISMATCH')
     expected_facts=component_native_projection(case,b)[0] if getattr(b,'profile_id',None)=='controlled-procurement.component-amount.v1' else incident_projection(case,b)[0] if getattr(b,'profile_id',None)=='controlled-procurement.incident-evidence.v1.1' else case.native_facts()
     if getattr(b,'profile_id',None)=='controlled-procurement.component-amount.v1':
         if o.response.get('formation')!=component_native_projection(case,b)[1].model_dump(mode='json'):raise ValueError('AMOUNT_NATIVE_HANDOFF_MISMATCH')
-    if facts.facts!=expected_facts or bundle.observed_facts!=facts.facts or o.input_hash!=digest(case.model_dump(mode='json')):raise ValueError('PROCUREMENT_FACT_RECEIPT_MISMATCH')
-    if (o.plan_hash,bundle.plan_ref,bundle.plan_hash)!=(b.plan.plan_hash,b.plan.plan_ref,b.plan.plan_hash) or o.response_hash!=digest(o.response):raise ValueError('PROCUREMENT_RECEIPT_PLAN_MISMATCH')
-    if bundle.execution_epoch_ref!='procurement-case:'+digest([b.source.artifact_ref,b.session_ref,case.case_id,facts.facts_hash])[7:] or bundle.target_evidence_refs!=(facts.facts_ref,):raise ValueError('PROCUREMENT_CASE_RECEIPT_MISMATCH')
-    data=bundle.model_dump(mode='json');basis={k:data[k] for k in ('execution_epoch_ref','plan_ref','plan_hash','result','observed_facts','target_evidence_refs','candidate_rule_evaluations','justification','all_rule_justifications')}
-    basis['evaluated_at']=bundle.evaluated_at.isoformat()
-    h=digest(basis)
-    if (bundle.bundle_ref,bundle.bundle_hash)!=('runtime-semantic-evaluation:'+h[7:],h):raise ValueError('PROCUREMENT_BUNDLE_HASH_MISMATCH')
-    if bundle.all_rule_justifications is None or tuple(r.rule_id for r in bundle.candidate_rule_evaluations)!=tuple(r.rule_id for r in b.plan.rules):raise ValueError('PROCUREMENT_RECEIPT_RULE_INVENTORY_MISMATCH')
-    if bundle.result!=bundle.candidate_rule_evaluations[0].outcome or bundle.justification!=bundle.all_rule_justifications[0]:raise ValueError('PROCUREMENT_RECEIPT_SUMMARY_MISMATCH')
-    first=bundle.candidate_rule_evaluations[0]
-    if (bundle.satisfied_predicates,bundle.failed_predicates,bundle.exception_checks)!=(tuple(p.predicate_id for p in first.predicate_results if p.result=='SATISFIED'),tuple(p.predicate_id for p in first.predicate_results if p.result=='FAILED'),first.exception_results):raise ValueError('PROCUREMENT_RECEIPT_SUMMARY_MISMATCH')
-    proof=bundle.all_rule_justifications[0]
-    if (bundle.competency_refs,bundle.ir_node_refs,bundle.source_evidence_refs)!=(proof.competency_refs,proof.ir_node_refs,proof.source_evidence_refs):raise ValueError('PROCUREMENT_RECEIPT_SUMMARY_EVIDENCE_MISMATCH')
-    if not (b.plan.compiled_at<=facts.frozen_at==o.observed_at==bundle.evaluated_at<=produced_at):raise ValueError('PROCUREMENT_RECEIPT_TIME_MISMATCH')
-    for rule,row in zip(b.plan.rules,bundle.candidate_rule_evaluations,strict=True):
+    if facts.facts!=expected_facts or o.input_hash!=digest(case.model_dump(mode='json')):raise ValueError('PROCUREMENT_FACT_RECEIPT_MISMATCH')
+    if (o.plan_hash,evaluation.plan.artifact_ref,evaluation.plan.artifact_hash)!=(b.plan.plan_hash,b.plan.plan_ref,b.plan.plan_hash) or o.response_hash!=digest(o.response):raise ValueError('PROCUREMENT_RECEIPT_PLAN_MISMATCH')
+    expected_event='procurement-case:'+digest([b.source.artifact_ref,b.session_ref,case.case_id,facts.facts_hash])[7:]
+    if (epoch.business_event_ref,epoch.plan_ref,epoch.plan_version_hash)!=(expected_event,b.plan.plan_ref,b.plan.plan_hash):raise ValueError('PROCUREMENT_CASE_EPOCH_MISMATCH')
+    if evaluation.execution_epoch!=epoch.pin() or (evaluation.observed_facts.artifact_ref,evaluation.observed_facts.artifact_hash)!=(facts.facts_ref,facts.facts_hash) or evaluation.target_evidence_refs!=facts.evidence_refs:raise ValueError('PROCUREMENT_CASE_RECEIPT_MISMATCH')
+    if (epoch.canonical_normative_ir_hash!=b.candidate.canonical_source_ir_hash or
+        (epoch.effective_policy_ref,epoch.effective_policy_hash)!=(b.plan.plan_ref,b.plan.plan_hash) or
+        epoch.runtime_program_hash!=raw_hash(Path(__file__).with_name('deterministic_rule_evaluator.py').read_bytes())):
+        raise ValueError('PROCUREMENT_EPOCH_POLICY_MISMATCH')
+    if tuple(r.rule_id for r in evaluation.rule_evaluations)!=tuple(r.rule_id for r in b.plan.rules):raise ValueError('PROCUREMENT_RECEIPT_RULE_INVENTORY_MISMATCH')
+    if tuple(j.rule_refs for j in evaluation.justifications)!=tuple((r.rule_id,) for r in b.plan.rules):raise ValueError('PROCUREMENT_RECEIPT_JUSTIFICATION_INVENTORY_MISMATCH')
+    if not (b.plan.compiled_at<=facts.frozen_at==o.observed_at==evaluation.evaluated_at<=produced_at):raise ValueError('PROCUREMENT_RECEIPT_TIME_MISMATCH')
+    for rule,row in zip(b.plan.rules,evaluation.rule_evaluations,strict=True):
         for compiled,receipts in [(rule.predicates,row.predicate_results),(rule.input_requirements or (),row.input_requirement_results or ()),(rule.exception_predicates,row.exception_results)]:
             if tuple(map(_procurement_metadata,compiled))!=tuple(map(_procurement_metadata,receipts)):raise ValueError('PROCUREMENT_RECEIPT_ROLE_METADATA_MISMATCH')
             if any(p.observed_value!=facts.facts.get(p.fact_ref) or p.comparison_observed_value!=facts.facts.get(p.comparison_fact_ref) for p in receipts):raise ValueError('PROCUREMENT_RECEIPT_OPERAND_MISMATCH')
@@ -977,8 +978,7 @@ def verify_procurement_observation(b,o,produced_at):
         for e,r in zip(edges,receipts,strict=True):
             if (r.ir_node_ref,r.higher_priority_ref,r.lower_priority_ref,r.evidence_refs)!=(e.ir_node_ref,e.higher_priority_ref,e.lower_priority_ref,e.evidence_refs) or tuple(map(_procurement_metadata,r.condition_results))!=tuple(map(_procurement_metadata,e.conditions)):raise ValueError('PROCUREMENT_PRECEDENCE_RECEIPT_MISMATCH')
             if any(p.observed_value!=facts.facts.get(p.fact_ref) for p in r.condition_results):raise ValueError('PROCUREMENT_PRECEDENCE_FACT_MISMATCH')
-    return bundle
-
+    return evaluation
 
 def verify_procurement_assessment(v):
     from datetime import timedelta
@@ -997,7 +997,7 @@ def verify_procurement_assessment(v):
         if getattr(new,'profile_id',None)=='controlled-procurement.incident-evidence.v1.1':
             case=next(c for c in new.inputs if c.case_id==o.case_id)
             facts,receipt=incident_projection(case,new)
-            receipt['outputs']=incident_outputs(case,new,o.response['bundle'],receipt)
+            receipt['outputs']=incident_outputs(case,new,o.response['evaluation_set'],receipt)
             if o.response.get('incident')!=receipt:raise ValueError('INCIDENT_RETAINED_RECEIPT_MISMATCH')
     findings=required_inventory_findings(old,new,{},v.observations)
     if v.findings!=findings or v.coverage_status!=required_coverage_status(findings):raise ValueError('PROCUREMENT_RETAINED_COVERAGE_MISMATCH')
@@ -1139,7 +1139,7 @@ def incident_projection(case,b):
 
 def incident_outputs(case,b,bundle,receipt):
     """Project actual native outcomes; evidence state never asserts approval."""
-    finance=next(r for r in bundle['candidate_rule_evaluations'] if r['rule_id']=='rule.finance_approval')
+    finance=next(r for r in bundle['rule_evaluations'] if r['rule_id']=='rule.finance_approval')
     state=receipt['qualification']['recording_evidence_state'];form=case.form
     outside=any(p['result']=='FAILED' for p in finance['predicate_results'] if p['fact_ref'] in (
         'procurement.department','procurement.software_subscription','procurement.budget','procurement.commitment_date','procurement.entity_kind'))

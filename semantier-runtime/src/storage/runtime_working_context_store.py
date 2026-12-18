@@ -46,7 +46,6 @@ from storage.ontology_build_store import (
     _WORKSPACE_REGISTRY_SCHEMAS,
     _FORMATION_EVIDENCE_SCHEMAS,
     _LEGACY_CONTEXT_SCHEMAS,
-    _ADVISORY_CONTEXT_SCHEMAS,
     _validate_registered_artifact,
     _TASK909_MODELS,
 )
@@ -227,195 +226,9 @@ class RuntimeTaskContextStore:
     def close(self) -> None:
         self._build_store.close()
 
-    def get_advisory_receipt_for_request(
-        self,
-        *,
-        actor_context: RuntimeContextDTO,
-        command: rr.AdvisoryContextCommandV1,
-    ) -> rr.AdvisoryContextReceiptV1 | None:
-        from services.runtime_context_formation_service import (
-            _revalidate,
-            _verify_advisory_triple,
-            _require_bound_advisory_access,
-        )
 
-        command = _revalidate(rr.AdvisoryContextCommandV1, command)
-        _require_bound_advisory_access(
-            build_store=self._build_store,
-            actor_context=actor_context,
-            session_ref=command.session_ref,
-            pins=tuple(
-                pin
-                for pair in command.request.outcomes
-                for pin in (pair.episode, pair.assessment)
-            ),
-        )
-        if any(
-            getattr(command, field) != getattr(actor_context, field)
-            for field in ("organization_id", "workspace_id", "actor_id")
-        ):
-            raise RuntimeContextError(
-                "FORBIDDEN_SCOPE", _origin="AUTHORITY_SESSION"
-            )
 
-        def read():
-            row = self._connection.execute(
-                sql_query("SELECT request_hash, receipt_ref, receipt_hash FROM workspace_operation_request_index "
-                "WHERE organization_id=? AND workspace_id=? AND actor_ref=? AND operation=? AND request_id=?",'SELECT request_hash, receipt_ref, receipt_hash FROM workspace_operation_request_index WHERE organization_id=%s AND workspace_id=%s AND actor_ref=%s AND operation=%s AND request_id=%s'),
-                (
-                    command.organization_id,
-                    command.workspace_id,
-                    command.actor_id,
-                    command.operation,
-                    command.request.request_id,
-                ),
-            ).fetchone()
-            if row is None:
-                # Losing the request index does not make a surviving publication
-                # new. The deterministic command reference binds this request.
-                if self._connection.execute(
-                    sql_query("SELECT 1 FROM ontology_build_artifacts WHERE artifact_ref=?",'SELECT 1 FROM ontology_build_artifacts WHERE artifact_ref=%s'),
-                    (command.command_ref,),
-                ).fetchone() is not None:
-                    raise RuntimeContextError(
-                        "INCOMPLETE_CLOSURE", _origin="RETAINED_CLOSURE"
-                    )
-                return None
-            if row[0] != command.command_hash:
-                raise RuntimeContextError("REQUEST_CONFLICT")
-            try:
-                receipt = self._read_artifact(
-                    command.organization_id,
-                    command.workspace_id,
-                    _pin("advisory_context_receipt", row[1], row[2]),
-                    missing="INCOMPLETE_CLOSURE",
-                )
-            except RuntimeContextError as exc:
-                raise _with_context_error_origin(exc, "RETAINED_CLOSURE") from exc
-            if type(receipt) is not rr.AdvisoryContextReceiptV1:
-                raise RuntimeContextError(
-                    "INVALID_STATE", _origin="RETAINED_CLOSURE"
-                )
-            try:
-                saved_command = self._read_artifact(
-                    command.organization_id,
-                    command.workspace_id,
-                    receipt.command,
-                    missing="INCOMPLETE_CLOSURE",
-                )
-                formation = self._get_advisory_formation(
-                    actor_context=actor_context,
-                    pin=receipt.formation,
-                    lookup_origin="RETAINED_CLOSURE",
-                )
-                _verify_advisory_triple(
-                    actor_context=actor_context,
-                    command=saved_command,
-                    formation=formation,
-                    receipt=receipt,
-                )
-            except RuntimeContextError as exc:
-                raise _with_context_error_origin(exc, "RETAINED_CLOSURE") from exc
-            if saved_command != command or receipt.request_hash != row[0]:
-                raise RuntimeContextError("REQUEST_CONFLICT")
-            return receipt
 
-        return self._consistent_read(read)
-
-    def get_advisory_formation(
-        self,
-        *,
-        actor_context: RuntimeContextDTO,
-        pin: ArtifactPinV1,
-    ) -> rr.AdvisoryContextFormationV1:
-        return self._get_advisory_formation(
-            actor_context=actor_context,
-            pin=pin,
-            lookup_origin="ARTIFACT_LOOKUP",
-        )
-
-    def _get_advisory_formation(
-        self,
-        *,
-        actor_context: RuntimeContextDTO,
-        pin: ArtifactPinV1,
-        lookup_origin: _RuntimeContextErrorOrigin,
-    ) -> rr.AdvisoryContextFormationV1:
-        from services.runtime_context_formation_service import (
-            verify_advisory_formation_v1,
-            _require_bound_advisory_access,
-            _revalidate,
-        )
-
-        context = getattr(self._build_store, "_advisory_owner_context", None)
-        if context is None:
-            raise RuntimeContextError("INVALID_STATE")
-        _require_bound_advisory_access(
-            build_store=self._build_store,
-            actor_context=actor_context,
-            session_ref=context.session_ref,
-            pins=(),
-        )
-
-        pin = _revalidate(ArtifactPinV1, pin)
-        if pin.artifact_kind != "advisory_context_formation":
-            raise RuntimeContextError("INVALID_STATE")
-        row = self._connection.execute(
-            sql_query("SELECT organization_id, workspace_id, schema_version, artifact_hash, payload_json "
-            "FROM ontology_build_artifacts WHERE artifact_ref=?",'SELECT organization_id, workspace_id, schema_version, artifact_hash, payload_json FROM ontology_build_artifacts WHERE artifact_ref=%s'),
-            (pin.artifact_ref,),
-        ).fetchone()
-        if row is None:
-            raise RuntimeContextError(
-                "INCOMPLETE_CLOSURE", _origin=lookup_origin
-            )
-        if row[:2] != (actor_context.organization_id, actor_context.workspace_id):
-            raise RuntimeContextError("FORBIDDEN_SCOPE", _origin=lookup_origin)
-        if row[2] != "advisory_context_formation.v1" or row[3] != pin.artifact_hash:
-            raise RuntimeContextError("HASH_MISMATCH")
-        try:
-            value = verify_advisory_formation_v1(raw=row[4].encode("utf-8"))
-        except RuntimeContextError as exc:
-            if exc.code == "FORBIDDEN_SCOPE" and exc._origin is None:
-                raise _with_context_error_origin(
-                    exc, "RETAINED_CLOSURE"
-                ) from exc
-            raise
-        if (
-            rr.artifact_pin_for(value) != pin
-            or canonical_json(value.model_dump(mode="json")) != row[4]
-        ):
-            raise RuntimeContextError("HASH_MISMATCH")
-        if (value.organization_id, value.workspace_id) != row[:2]:
-            raise RuntimeContextError(
-                "FORBIDDEN_SCOPE", _origin="RETAINED_CLOSURE"
-            )
-        if value.actor_id != actor_context.actor_id:
-            raise RuntimeContextError("FORBIDDEN_SCOPE", _origin=lookup_origin)
-        _require_bound_advisory_access(
-            build_store=self._build_store,
-            actor_context=actor_context,
-            session_ref=context.session_ref,
-            pins=tuple(source.source for source in value.sources),
-        )
-        return value
-
-    def publish_advisory(
-        self,
-        *,
-        actor_context: RuntimeContextDTO,
-        command: rr.AdvisoryContextCommandV1,
-        formation: rr.AdvisoryContextFormationV1,
-        receipt: rr.AdvisoryContextReceiptV1,
-        verify_before_commit: Callable[[], None],
-    ) -> rr.AdvisoryContextReceiptV1:
-        return self._build_store._publish_advisory_context(
-            actor_context=actor_context,
-            command=command,
-            formation=formation,
-            receipt=receipt,
-            verify_before_commit=verify_before_commit,
-        )
 
     def _consistent_read(self, read: Callable[[], ReadT]) -> ReadT:
         owns_read_transaction = not in_transaction(self._connection)
@@ -1678,7 +1491,6 @@ class RuntimeTaskContextStore:
                 | _RUNTIME_CONTEXT_AUTHORITY_SCHEMAS
                 | _SEED_CAS_SCHEMAS
                 | _LEGACY_CONTEXT_SCHEMAS
-                | _ADVISORY_CONTEXT_SCHEMAS
                 | {
                     "runtime_context_transition_proposal.v2",
                     "runtime_context_persistence_manifest.v1",

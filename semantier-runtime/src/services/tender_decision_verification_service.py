@@ -68,6 +68,27 @@ def _true_dominant_any(values):
 class TenderDecisionVerificationService:
     """No provider, store, retrieval, execution or authority dependencies."""
 
+    @staticmethod
+    def _execution_epoch(*, candidate, plan, event_ref, evaluated_at):
+        from hashlib import sha256
+        from pathlib import Path
+        from contracts.ontology_admission import RuntimeExecutionEpochV1
+
+        evaluator_source = Path(__file__).with_name("deterministic_rule_evaluator.py")
+        return RuntimeExecutionEpochV1.create(
+            organization_id=plan.organization_id,
+            workspace_id=plan.workspace_id,
+            business_event_ref=event_ref,
+            plan_ref=plan.plan_ref,
+            plan_version_hash=plan.plan_hash,
+            canonical_normative_ir_hash=candidate.canonical_source_ir_hash,
+            effective_policy_ref=plan.plan_ref,
+            effective_policy_hash=plan.plan_hash,
+            runtime_program_hash="sha256:" + sha256(evaluator_source.read_bytes()).hexdigest(),
+            intake_at=evaluated_at,
+            business_effective_at=evaluated_at,
+        )
+
     def verify(
         self, *, projection, frontier, model_input, distribution=None, epistemic_admissibility=None
     ) -> DecisionVerificationV1:
@@ -524,8 +545,10 @@ class TenderDecisionVerificationService:
                 or not set(a.projection.target_evidence).issubset({e.pin() for e in projection.evidence})):
                 return receipt("UNKNOWN", ("ADVISORY_CASE_CONTEXT_MISMATCH",), status="INVALID_BINDING")
             evaluated = DeterministicRuleEvaluator().evaluate_scoped_disposition(
-                candidate=a.candidate, plan=a.plan, rule_id=a.proposal.rule_ref, observed_facts=a.facts.facts,
-                context_pin=projection.context.pin(), execution_epoch_ref=result.result_ref,
+                candidate=a.candidate, plan=a.plan, rule_id=a.proposal.rule_ref, observed_facts=a.facts,
+                context_pin=projection.context.pin(), execution_epoch=self._execution_epoch(
+                    candidate=a.candidate, plan=a.plan, event_ref=result.result_ref,
+                    evaluated_at=basis.frozen_at),
                 target_evidence_refs=a.facts.evidence_refs, evaluated_at=basis.frozen_at)
             # The conditional trace is useful internally but cannot establish
             # statutory effectivity or case facts that have not been observed.
@@ -547,8 +570,10 @@ class TenderDecisionVerificationService:
         if temporal_gaps:
             return receipt("UNKNOWN", temporal_gaps)
         evaluated = DeterministicRuleEvaluator().evaluate_scoped_disposition(
-            candidate=n.candidate, plan=n.plan, rule_id=n.rule_id, observed_facts=n.facts.facts,
-            context_pin=projection.context.pin(), execution_epoch_ref=result.result_ref,
+            candidate=n.candidate, plan=n.plan, rule_id=n.rule_id, observed_facts=n.facts,
+            context_pin=projection.context.pin(), execution_epoch=self._execution_epoch(
+                candidate=n.candidate, plan=n.plan, event_ref=result.result_ref,
+                evaluated_at=basis.frozen_at),
             target_evidence_refs=n.facts.evidence_refs, evaluated_at=basis.frozen_at)
         return receipt(evaluated["proposed_outcome"], (evaluated["reason_code"],), evaluated)
 

@@ -89,7 +89,7 @@ def _native_scope(conn, scope, schema):
         selected = SessionScope(**scope)
     except (TypeError, ValueError):
         _refuse('invalid required native authority scope')
-    if selected.schema != schema:
+    if selected.storage_schema != schema:
         _refuse('required native authority namespace differs from scope')
     require_scope_ready(conn, selected)
     # Every hosted home needs the joined execution and finite auxiliary families,
@@ -216,9 +216,12 @@ def require_ready(dsn=None):
             for row in rows:
                 selected = registered_workspace_scope(row, root)
                 tenant, workspace, source = selected.identity
-                schema = selected.schema
+                schema = selected.storage_schema
                 conn.execute(sql.SQL('SET LOCAL search_path TO {},pg_catalog').format(sql.Identifier(schema)))
-                _native_scope(conn, {'tenant_id': tenant, 'workspace_id': workspace, 'source_store_id': source}, schema)
+                _native_scope(conn, {
+                    'tenant_id': tenant, 'workspace_id': workspace,
+                    'source_store_id': source, 'pooled': selected.pooled,
+                }, schema)
     except psycopg.Error:
         _refuse('required hosted authority is unavailable or application privileges are incomplete')
     except (KeyError, ValueError, TypeError):

@@ -13,6 +13,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
 
 from contracts.ontology_building import ArtifactPinV1
+from contracts.runtime_context_reconstruction import ResourceBoundsV1
+from contracts.semantic_kernel import ContextWorld, WorkingContext
 from eos.artifact_hashing import content_hash
 
 SHA256_PATTERN = r"^sha256:[0-9a-f]{64}$"
@@ -421,3 +423,94 @@ class SemanticContinuationBasisV1(_Contract):
     def pin(self):
         return ArtifactPinV1(artifact_kind='semantic_continuation_basis',
                              artifact_ref=self.projection_ref,artifact_hash=self.projection_hash)
+
+class ContinuationBridgeRequest(_Contract):
+    source_id: str = Field(min_length=1)
+    target_id: str = Field(min_length=1)
+    predicates: tuple[str, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_selection(self) -> "ContinuationBridgeRequest":
+        if self.source_id == self.target_id or not all(self.predicates):
+            raise ValueError("CONTINUATION_BRIDGE_SELECTION_INVALID")
+        if len(set(self.predicates)) != len(self.predicates):
+            raise ValueError("CONTINUATION_BRIDGE_SELECTION_INVALID")
+        return self
+
+
+class TenderSameSessionContinuationV1(_Contract):
+    """Carry one admitted Tender paragraph and its attributed turn forward."""
+
+    mode: Literal["TENDER_SAME_SESSION_CONTINUATION"]
+    continuation_basis_pin: ArtifactPinV1
+    context_graph: ArtifactPinV1
+    assertion_ids: tuple[str, ...] = Field(min_length=1, max_length=1)
+    cursor_ref: str = Field(min_length=1, max_length=500)
+    expected_material_context_revision: int = Field(strict=True, ge=0)
+    bounds: ResourceBoundsV1
+
+    @model_validator(mode="after")
+    def exact_selection(self) -> "TenderSameSessionContinuationV1":
+        if (self.continuation_basis_pin.artifact_kind != "semantic_continuation_basis"
+                or self.context_graph.artifact_kind != "context_graph"
+                or self.bounds.max_candidates != 1):
+            raise ValueError("INVALID_TENDER_CONTINUATION_SELECTION")
+        return self
+
+
+class ContinuationWorkingContextFormationV1(_Contract):
+    """Exact retained association between a WorkingContext and its source continuations."""
+
+    schema_version: Literal["continuation_working_context_formation.v1"] = (
+        "continuation_working_context_formation.v1"
+    )
+    projection_ref: str = Field(min_length=1)
+    projection_hash: str = Field(pattern=SHA256_PATTERN)
+    organization_id: str = Field(min_length=1)
+    workspace_id: str = Field(min_length=1)
+    parent_bases: tuple[ArtifactPinV1, ...] = Field(min_length=1)
+    working_context: WorkingContext
+    world: ContextWorld
+    required_assertion_ids: tuple[str, ...]
+    bounds: ResourceBoundsV1
+    bridge_assertion_ids: tuple[str, ...] = Field(default=(), exclude_if=lambda ids: not ids)
+
+    def _identity(self) -> tuple[str, str]:
+        digest = content_hash(self.model_dump(mode="json", exclude={"projection_ref", "projection_hash"}))
+        return f"continuation-working-context-formation:{digest}", f"sha256:{digest}"
+
+    @model_validator(mode="after")
+    def validate_formation(self, info: ValidationInfo) -> "ContinuationWorkingContextFormationV1":
+        wc = self.working_context
+        if (wc.organization_id, wc.workspace_id) != (self.organization_id, self.workspace_id):
+            raise ValueError("CONTINUATION_FORMATION_SCOPE_MISMATCH")
+        if any(pin.artifact_kind != "semantic_continuation_basis" for pin in self.parent_bases):
+            raise ValueError("CONTINUATION_BASIS_KIND_MISMATCH")
+        if len(set(self.parent_bases)) != len(self.parent_bases) or len(self.parent_bases) > self.bounds.max_candidates:
+            raise ValueError("CONTINUATION_PARENT_LIMIT")
+        required = set(self.required_assertion_ids)
+        if tuple(sorted(required)) != self.required_assertion_ids or not required <= set(wc.selected_assertion_ids):
+            raise ValueError("CONTINUATION_REQUIRED_ASSERTION_MISSING")
+        bridge = self.bridge_assertion_ids
+        if bridge and (len(bridge) < 2 or len(set(bridge)) != len(bridge)
+                       or not set(bridge) <= set(wc.selected_assertion_ids)):
+            raise ValueError("CONTINUATION_BRIDGE_SUPPORT_INVALID")
+        if not (info.context and info.context.get("continuation_formation_draft")):
+            if (self.projection_ref, self.projection_hash) != self._identity():
+                raise ValueError("CONTINUATION_FORMATION_IDENTITY_MISMATCH")
+        return self
+
+    @classmethod
+    def create(cls, **values) -> "ContinuationWorkingContextFormationV1":
+        draft = cls.model_validate(
+            dict(projection_ref="pending", projection_hash="sha256:" + "0" * 64, **values),
+            context={"continuation_formation_draft": True},
+        )
+        ref, digest = draft._identity()
+        return cls.model_validate({**values, "projection_ref": ref, "projection_hash": digest})
+
+    def pin(self) -> ArtifactPinV1:
+        return ArtifactPinV1(
+            artifact_kind="continuation_working_context_formation",
+            artifact_ref=self.projection_ref, artifact_hash=self.projection_hash,
+        )

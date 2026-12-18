@@ -50,7 +50,7 @@ async def persistent_work_read(request: Request):
 
 @router.get('/api/winman/persistent-work/{session_id}/{work_id}')
 async def winman_persistent_work_read(session_id: str, work_id: str, request: Request):
-    if os.environ.get('SEMANTIER_DEV_PERSISTENT_WORK') != '1' or not _isolated_wingman_history_enabled():
+    if os.environ.get('SEMANTIER_DEV_PERSISTENT_WORK') != '1' or not _scoped_wingman_history_enabled():
         raise HTTPException(404)
     context = require_authenticated_context(request)
     _expect_desktop_scope(request, context)
@@ -59,7 +59,7 @@ async def winman_persistent_work_read(session_id: str, work_id: str, request: Re
         raise HTTPException(403, 'Wingman follow-up is disabled')
     from agents.persistent_work_command import dispatch_wingman_read
 
-    result = await _use_isolated_wingman(context, dispatch_wingman_read, session_id, work_id, write=True)
+    result = await _with_scoped_wingman(context, dispatch_wingman_read, session_id, work_id, write=True)
     return JSONResponse(result, headers={'Cache-Control': 'no-store'})
 
 
@@ -117,26 +117,19 @@ def _require_qualified_wingman_sessiondb():
         raise HTTPException(503, 'cloud_sessiondb_isolation_unqualified')
 
 
-def _isolated_wingman_history_enabled():
+def _scoped_wingman_history_enabled():
     from agents.sessiondb_dev_selector import scoped_development_sessiondb_configured
 
     return (
-        any(os.environ.get(name) == "1" for name in (
-            "SEMANTIER_SESSIONDB_DEV_DIRECT_HISTORY", "SEMANTIER_SESSIONDB_DEV_ISOLATED_HISTORY",
-        ))
+        os.environ.get("SEMANTIER_SESSIONDB_DEV_DIRECT_HISTORY") == "1"
         and scoped_development_sessiondb_configured()
     )
 
 
 def _wingman_history_reader(*, roster=False):
-    if os.environ.get("SEMANTIER_SESSIONDB_DEV_DIRECT_HISTORY") == "1":
-        from agents.sessiondb_wingman_history import read_wingman_history
+    from agents.sessiondb_wingman_history import read_wingman_history
 
-        reader = read_wingman_history
-    else:
-        from agents.sessiondb_dev_history_dispatch import read_wingman_history, read_wingman_profile
-
-        reader = read_wingman_profile if roster else read_wingman_history
+    reader = read_wingman_history
     if not roster:
         return reader
 
@@ -155,7 +148,7 @@ def _wingman_history_reader(*, roster=False):
     return read_roster
 
 
-async def _use_isolated_wingman(context, operation, *args, write=False, tool_session=None):
+async def _with_scoped_wingman(context, operation, *args, write=False, tool_session=None):
     import asyncio
 
     from starlette.concurrency import run_in_threadpool
@@ -199,14 +192,14 @@ def _present_wingman_profile(result):
 @router.get('/api/winman')
 async def winman_profile(request: Request):
     context = require_authenticated_context(request)
-    isolated = _isolated_wingman_history_enabled()
+    isolated = _scoped_wingman_history_enabled()
     if not isolated:
         _require_qualified_wingman_sessiondb()
     if request.query_params:
         raise HTTPException(400, 'Wingman is resolved from the authenticated workspace')
     if isolated:
 
-        result = await _use_isolated_wingman(context, _wingman_history_reader(roster=True))
+        result = await _with_scoped_wingman(context, _wingman_history_reader(roster=True))
         if result is None:
             raise HTTPException(503, "cloud_sessiondb_isolation_unqualified")
         return JSONResponse(_present_wingman_profile(result), headers={"Cache-Control": "no-store"})
@@ -222,7 +215,7 @@ async def winman_profile(request: Request):
 @router.get('/api/winman/history/{session_id}')
 async def winman_history(session_id: str, request: Request):
     context = require_authenticated_context(request)
-    isolated = _isolated_wingman_history_enabled()
+    isolated = _scoped_wingman_history_enabled()
     if not isolated:
         _require_qualified_wingman_sessiondb()
     import re
@@ -233,7 +226,7 @@ async def winman_history(session_id: str, request: Request):
     if isolated:
         if admission_id is not None:
             raise HTTPException(503, "cloud_sessiondb_isolation_unqualified")
-        result = await _use_isolated_wingman(context, _wingman_history_reader(), session_id)
+        result = await _with_scoped_wingman(context, _wingman_history_reader(), session_id)
         if result is None:
             raise HTTPException(404, "Canonical Bot Chat not found")
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
@@ -252,7 +245,7 @@ async def winman_history(session_id: str, request: Request):
 @router.post('/api/winman')
 async def winman_chat_create(request: Request):
     context = require_authenticated_context(request)
-    isolated = _isolated_wingman_history_enabled()
+    isolated = _scoped_wingman_history_enabled()
     if not isolated:
         _require_qualified_wingman_sessiondb()
     if request.query_params:
@@ -273,8 +266,8 @@ async def winman_chat_create(request: Request):
             await materialize_split_wingman_profile(request, context)
         from agents.wingman_delegation import ensure_scoped_wingman_chat
 
-        await _use_isolated_wingman(context, ensure_scoped_wingman_chat, write=True)
-        result = await _use_isolated_wingman(context, _wingman_history_reader(roster=True))
+        await _with_scoped_wingman(context, ensure_scoped_wingman_chat, write=True)
+        result = await _with_scoped_wingman(context, _wingman_history_reader(roster=True))
         if result is None or not result["profile"]["canonical_session"]:
             raise HTTPException(503, "Native Bot Chat is unavailable")
         return JSONResponse(_present_wingman_profile(result), headers={"Cache-Control": "no-store"})
@@ -292,7 +285,7 @@ async def winman_chat_create(request: Request):
 @router.api_route('/api/winman/context/{session_id}', methods=['GET', 'POST'])
 async def winman_main_context(session_id: str, request: Request):
     context = require_authenticated_context(request)
-    isolated = _isolated_wingman_history_enabled()
+    isolated = _scoped_wingman_history_enabled()
     if not isolated:
         _require_qualified_wingman_sessiondb()
     if request.query_params:
@@ -313,7 +306,7 @@ async def winman_main_context(session_id: str, request: Request):
     if isolated:
         from agents.wingman_chat_context import scoped_wingman_main_context
 
-        result = await _use_isolated_wingman(context, scoped_wingman_main_context, session_id, original,
+        result = await _with_scoped_wingman(context, scoped_wingman_main_context, session_id, original,
                                             write=original is not None)
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
     try:
@@ -333,7 +326,7 @@ async def winman_message_submit(session_id: str, request: Request):
     import re
     from hermes_state_runtime import RuntimeStoreError
     context = require_authenticated_context(request)
-    scoped_turn = (_isolated_wingman_history_enabled()
+    scoped_turn = (_scoped_wingman_history_enabled()
                    and os.environ.get("SEMANTIER_SESSIONDB_DEV_WINMAN_TURN") == "1")
     if not scoped_turn:
         _require_qualified_wingman_sessiondb()
@@ -405,7 +398,7 @@ async def winman_message_submit(session_id: str, request: Request):
         if publication:
             from agents.wingman_filex_publication import submit_and_publish
 
-            result = await _use_isolated_wingman(
+            result = await _with_scoped_wingman(
                 context, submit_and_publish, session_id, payload, filex, filehelper, write=True,
             )
         else:
@@ -416,7 +409,7 @@ async def winman_message_submit(session_id: str, request: Request):
                 tool_session = request.cookies.get(VT_SESSION_COOKIE)
                 if not tool_session:
                     raise HTTPException(401, "Current Wingman tool session required")
-            result = await _use_isolated_wingman(
+            result = await _with_scoped_wingman(
                 context, submit_scoped_wingman_chat, session_id, payload, write=True, tool_session=tool_session,
             )
         return JSONResponse(result, status_code=202, headers={"Cache-Control": "no-store"})

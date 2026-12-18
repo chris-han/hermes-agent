@@ -180,7 +180,7 @@ class HermesCurrentAgentStructuredLlm:
             or task.get("output_cap_parameter", "max_tokens") not in {"max_tokens", "max_completion_tokens"}
             or task.get("structured_output_mode", "json_schema") not in {"json_schema", "json_object"}
             or (task.get("enable_thinking") is not None and type(task["enable_thinking"]) is not bool)
-            or type(task.get("max_tokens")) is not int or not 1 <= task["max_tokens"] <= 32768
+            or type(task.get("max_tokens")) is not int or task["max_tokens"] < 1
             or any(task.get(key) for key in ("api_key", "api_key_env", "key_env", "base_url", "extra_body"))
         ):
             raise StructuredGenerationError("admitted structured binding requires an alias and output cap, without provider credentials")

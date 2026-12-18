@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 from urllib.parse import urlsplit
 
 
@@ -26,9 +27,13 @@ def _verify():
         raise ValueError('config')
     # The profile is a unique managed execution capability. Record only the
     # process identity/role and configuration hash, never arguments or secrets.
-    cmdline = Path('/proc/self/cmdline').read_bytes().split(b'\0')
-    if b'hermes_cli.main' in cmdline:
-        role = 'gateway' if b'gateway' in cmdline else 'cli'
+    command = getattr(sys, 'orig_argv', None)
+    if not isinstance(command, (list, tuple)) or not command:
+        raise ValueError('interpreter command is unavailable')
+    command = list(command)
+    module_index = command.index('-m') if '-m' in command else -1
+    if module_index >= 0 and command[module_index + 1:module_index + 2] == ['hermes_cli.main']:
+        role = 'gateway' if 'gateway' in command else 'cli'
         target = home / 'managed-child-preflight.jsonl'
         fd = os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, 'a') as stream:

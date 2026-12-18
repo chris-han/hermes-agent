@@ -111,9 +111,8 @@ def _verify_execution_principal(conn, schema, table, expected_role, *, write=Fal
     return _verify_execution_grants(conn, schema, tables, expected_role)
 
 
-def _verify_execution_grants(conn, schema, tables, expected_role, *, scheduler=False, unprovisioned=False, shared_outbox_role=None):
-    if unprovisioned and not scheduler:
-        raise ValueError("unprovisioned authority check requires the scheduler")
+def _verify_execution_login(conn, expected_role):
+    """Verify a dedicated execution login before its scoped grants are reconciled."""
     role = conn.execute("""SELECT current_user,session_user,r.oid,r.rolcanlogin,r.rolsuper,r.rolcreatedb,
         r.rolcreaterole,r.rolreplication,r.rolbypassrls,
         has_database_privilege(current_user,current_database(),'CREATE') AS db_create,
@@ -123,9 +122,18 @@ def _verify_execution_grants(conn, schema, tables, expected_role, *, scheduler=F
             or not role['rolcanlogin'] or any(role[k] for k in ('rolsuper','rolcreatedb','rolcreaterole',
                                                                   'rolreplication','rolbypassrls','db_create','db_owner'))):
         raise PermissionError('scoped execution principal invalid')
+    if conn.execute("""SELECT EXISTS (SELECT 1 FROM pg_roles r
+        WHERE r.rolname<>current_user AND pg_has_role(current_user,r.oid,'MEMBER')) AS member""").fetchone()['member']:
+        raise PermissionError('scoped execution principal has unsafe privileges')
+    return role['oid']
+
+
+def _verify_execution_grants(conn, schema, tables, expected_role, *, scheduler=False, unprovisioned=False, shared_outbox_role=None):
+    if unprovisioned and not scheduler:
+        raise ValueError("unprovisioned authority check requires the scheduler")
+    role_oid = _verify_execution_login(conn, expected_role)
     unsafe = conn.execute("""SELECT
-      EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname<>current_user AND pg_has_role(current_user,r.oid,'MEMBER'))
-      OR EXISTS (SELECT 1 FROM pg_namespace n WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
+      EXISTS (SELECT 1 FROM pg_namespace n WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
          AND (n.nspowner=(SELECT oid FROM pg_roles WHERE rolname=current_user)
               OR (left(n.nspname,7)='hermes_' AND n.nspname<>%s AND has_schema_privilege(current_user,n.oid,'USAGE,CREATE'))
               OR ((n.nspname=%s OR %s) AND has_schema_privilege(current_user,n.oid,'CREATE'))))
@@ -190,7 +198,7 @@ def _verify_execution_grants(conn, schema, tables, expected_role, *, scheduler=F
             raise PermissionError("scoped execution table privileges mismatch")
         if scheduler and privilege["delegation"]:
             raise PermissionError("CoreWork scheduler privilege delegation denied")
-    return role["oid"]
+    return role_oid
 
 
 @contextmanager

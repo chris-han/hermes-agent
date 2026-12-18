@@ -1,6 +1,47 @@
 """One source-complete Native provider request, with a durable pre-send claim."""
 import json
+from datetime import datetime
+from urllib.parse import urlsplit
 from agents.compatible_model_transport import bind_openai_structured_request, CompatibilityFailure
+
+
+def profile_qualification_matches(ctx, *, budget_ref, source_hashes, config, base_url, now):
+    """Read-only test for the exact bounded profile record; generate still checks live credential/catalog."""
+    from services.tender_professional_review import SCOPED_RECHECK_BUDGET_REF
+
+    model=config.get('model') or {};qualification=config.get('tender_professional_review') or {}
+    allowed_qualification={'budget_ref','provider','model','base_url','checked_at','expires_at',
+        'worst_input_cny_per_million','worst_output_cny_per_million','conservative_cny_per_usd',
+        'price_source','fx_source','scope','authorized_source_hashes'}
+    try:
+        expiry=datetime.fromisoformat(qualification['expires_at'].replace('Z','+00:00'))
+        checked=datetime.fromisoformat(qualification['checked_at'].replace('Z','+00:00'))
+        endpoint=urlsplit(base_url)
+        allowed_hashes = set(qualification['authorized_source_hashes'])
+        match_sources = (
+            source_hashes == allowed_hashes if budget_ref == SCOPED_RECHECK_BUDGET_REF
+            else source_hashes <= allowed_hashes
+        )
+        return (set(qualification)==allowed_qualification
+            and qualification['scope']==[ctx.organization_id,ctx.workspace_id,ctx.user_id]
+            and match_sources
+            and expiry.utcoffset().total_seconds()==0 and checked.utcoffset().total_seconds()==0
+            and checked <= now < expiry and (expiry-checked).total_seconds() <= 86400
+            and qualification['budget_ref']==budget_ref
+            and qualification['provider']=='alibaba' and qualification['model']=='qwen3.5-plus'
+            and qualification['base_url'].rstrip('/')==base_url.rstrip('/')
+            and qualification['worst_input_cny_per_million']==4
+            and qualification['worst_output_cny_per_million']==24
+            and qualification['conservative_cny_per_usd']==5
+            and qualification['price_source']=='https://help.aliyun.com/zh/model-studio/qwen3-5-plus'
+            and qualification['fx_source']=='https://www.safe.gov.cn/AppStructured/hlw/RMBQuery.do'
+            and model.get('provider')=='alibaba' and model.get('default')=='qwen3.5-plus'
+            and (model.get('base_url') or '').rstrip('/')==base_url.rstrip('/')
+            and type(model.get('context_length')) is int and 4096<model['context_length']<=1000000
+            and endpoint.scheme=='https' and endpoint.hostname.endswith('.cn-beijing.maas.aliyuncs.com')
+            and endpoint.path.rstrip('/')=='/compatible-mode/v1')
+    except (KeyError,TypeError,ValueError,AttributeError):
+        return False
 
 
 def validate_wire(raw, url, *, expected_url, instructions, input_text, json_schema):
@@ -44,38 +85,20 @@ def generate(ctx, *, instructions, input_text, json_schema, before_send, capture
     key,base,_connection=_byok_discovery_connection(ctx,'alibaba')
     with _workspace_bootstrap_lock(ctx.hermes_home),bind_workspace_env(ctx.hermes_home),_CONFIG_LOCK:
         config=read_user_config_raw()
-    model=config.get('model') or {};qualification=config.get('tender_professional_review') or {}
     now=datetime.now(timezone.utc)
     packet=json.loads(input_text)
-    source_hashes = ({packet['source_hash'], *(r['source_hash'] for r in packet['references'])} if packet.get('mode') == 'SOURCE_ADVISORY' else {packet['tender']['identity']['sourceHash'], packet['screening']['identity']['sourceHash']})
-    allowed_qualification={'budget_ref','provider','model','base_url','checked_at','expires_at',
-        'worst_input_cny_per_million','worst_output_cny_per_million','conservative_cny_per_usd',
-        'price_source','fx_source','scope','authorized_source_hashes'}
-    try:
-        expiry=datetime.fromisoformat(qualification['expires_at'].replace('Z','+00:00'))
-        checked=datetime.fromisoformat(qualification['checked_at'].replace('Z','+00:00'))
-        qualified=(set(qualification)==allowed_qualification
-            and qualification['scope']==[ctx.organization_id,ctx.workspace_id,ctx.user_id]
-            and source_hashes <= set(qualification['authorized_source_hashes'])
-            and expiry.utcoffset().total_seconds()==0 and checked.utcoffset().total_seconds()==0
-            and checked <= now < expiry and (expiry-checked).total_seconds() <= 86400
-            and qualification['budget_ref']==budget_ref
-            and qualification['provider']=='alibaba' and qualification['model']=='qwen3.5-plus'
-            and qualification['base_url'].rstrip('/')==base.rstrip('/')
-            and qualification['worst_input_cny_per_million']==4
-            and qualification['worst_output_cny_per_million']==24
-            and qualification['conservative_cny_per_usd']==5
-            and qualification['price_source']=='https://help.aliyun.com/zh/model-studio/qwen3-5-plus'
-            and qualification['fx_source']=='https://www.safe.gov.cn/AppStructured/hlw/RMBQuery.do')
-    except (KeyError,TypeError,ValueError,AttributeError):
-        qualified=False
-    endpoint=urlsplit(base)
-    if (not qualified or model.get('provider')!='alibaba' or model.get('default')!='qwen3.5-plus'
-        or (model.get('base_url') or '').rstrip('/')!=base.rstrip('/')
-        or type(model.get('context_length')) is not int or not 4096<model['context_length']<=1000000
-        or endpoint.scheme!='https' or not endpoint.hostname.endswith('.cn-beijing.maas.aliyuncs.com')
-        or endpoint.path.rstrip('/')!='/compatible-mode/v1'):
+    if packet.get('mode') == 'SOURCE_ADVISORY':
+        source_hashes = {packet['source_hash']}
+        source_hashes.update(citation['source_hash'] for citation in packet['references'])
+        source_hashes.update(document['source_hash'] for document in packet.get('design_source_documents', ()))
+    else:
+        source_hashes = {packet['tender']['identity']['sourceHash'], packet['screening']['identity']['sourceHash']}
+    if not profile_qualification_matches(ctx, budget_ref=budget_ref, source_hashes=source_hashes,
+            config=config, base_url=base, now=now):
         raise ValueError('PROFESSIONAL_PROVIDER_PRICE_OR_BUDGET_NOT_QUALIFIED')
+    model=config.get('model') or {}
+    qualification=config.get('tender_professional_review') or {}
+    expiry=datetime.fromisoformat(qualification['expires_at'].replace('Z','+00:00'))
     catalog=_query_byok_models('alibaba',key,base)
     if 'qwen3.5-plus' not in {row['id'] for row in catalog['models']}:
         raise ValueError('PROFESSIONAL_MODEL_ENTITLEMENT_NOT_ESTABLISHED')

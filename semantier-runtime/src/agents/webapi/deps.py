@@ -7,11 +7,24 @@ import os
 from pathlib import Path
 import threading
 import time
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
 
 from agents.auth_session import RequestContext, request_context_from_request
 from agents.route_policy import RouteAuthorizationClass
+
+
+def require_hosted_csrf(request: Request) -> None:
+    from agents.model_gateway.auth import csrf
+
+    if os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") == "1":
+        public = urlsplit(os.environ.get("SEMANTIER_CLOUD_PUBLIC_ORIGIN", ""))
+        # The public edge terminates TLS for this configured host. The private
+        # Workspace relay keeps its own origin and no forwarded header is trusted.
+        if public.scheme == "https" and public.netloc == request.base_url.netloc:
+            request = Request({**request.scope, "scheme": "https"})
+    csrf(request)
 
 
 _LOGGER = logging.getLogger(__name__)

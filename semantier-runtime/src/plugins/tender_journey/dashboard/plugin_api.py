@@ -62,7 +62,7 @@ def _bind_development_core():
 _CORE_BINDING = _bind_development_core()
 
 from contracts.ontology_building import ArtifactPinV1
-from contracts.tender_review import TenderReviewRecordCommandV1
+from contracts.tender_review import TenderDocumentRevisionLinkV1, TenderReviewRecordCommandV1
 from contracts.tender_dev_preview import DecisionIntentEntryV1, SaveTenderScenarioComparisonV1, TenderScenarioComparisonV1, WeightedScenarioSelectionV1
 from services.tender_native_dev_session import (
     NativeTenderDevSession,
@@ -123,6 +123,13 @@ class ExecutePublishedPack(Command):
     package: dict
     release_pin: dict
     target_evidence_ref: str = Field(min_length=1, max_length=500)
+    document_revision: TenderDocumentRevisionLinkV1 | None = None
+
+
+class SaveRevisionReport(Command):
+    document_revision: TenderDocumentRevisionLinkV1
+    legal_verification_status: Literal["UNAVAILABLE_NO_ELIGIBLE_LAW_PACK", "UNSUPPORTED", "NOT_RUN"]
+    record_pin: ArtifactPinV1 | None = None
 
 
 class DownloadPublishedPack(Command):
@@ -289,6 +296,12 @@ def propose_documentary_change(command: TenderReviewRecordCommandV1):
         return session.propose_documentary_change(command)
 
 
+@router.post('/save-review-record')
+def save_review_record(command: TenderReviewRecordCommandV1):
+    with _session() as session:
+        return session.save_review_record(command)
+
+
 @router.post('/save')
 def save(command: Save):
     with _session() as session:return session.save(**command.model_dump(mode='json'))
@@ -302,6 +315,16 @@ def reopen(pin: ArtifactPinV1):
 @router.post('/report')
 def report(pin: ArtifactPinV1):
     with _session() as session:return session.report(pin.model_dump(mode='json'))
+
+
+@router.post('/save-revision-report')
+def save_revision_report(command: SaveRevisionReport):
+    with _session() as session:
+        return session.revision_report(
+            document_revision=command.document_revision.model_dump(mode='json'),
+            legal_verification_status=command.legal_verification_status,
+            record_pin=None if command.record_pin is None else command.record_pin.model_dump(mode='json'),
+        )
 
 
 @router.post('/export')

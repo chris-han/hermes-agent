@@ -10,12 +10,19 @@ from pydantic import BaseModel, ConfigDict
 from contracts.ontology_building import ArtifactPinV1
 from contracts.project_continuity import ProjectSemanticHead
 from contracts.semantic_kernel import ContextGraph, DecisionRecord, ReasoningTrace
-from contracts.ontology_workbench_context import WorkspaceArtifactV1
+from contracts.knowledge_classification import RuntimeContextDTO
+from contracts.ontology_workbench_context import WorkspaceArtifactPreparationV1, WorkspaceArtifactV1
+from contracts.runtime_temporal_source import (
+    RuntimeTemporalNormalizationV1, RuntimeTemporalSourceArchiveV1, RuntimeTemporalSourceGraphV1,
+)
+from contracts.semantic_kernel import Evidence, Ontology, validate_context_admission_transition
 from contracts.project_graph_evaluation import PROJECT_GRAPH_DEV_VERSION
 from eos.artifact_hashing import content_hash
 from services.normalized_byte_custody import _context
 from services.project_graph_admission_service import ProjectGraphAdmissionService
+from services.working_context_projection_service import WorkingContextProjectionService
 from services.workspace_artifact_service import WorkspaceArtifactService
+from storage.hosted_postgres import sql_query
 
 
 class ProjectIdentity(BaseModel):
@@ -26,6 +33,9 @@ class ProjectIdentity(BaseModel):
     workspace_id: str
     owner_actor_id: str
     graph: ArtifactPinV1
+
+
+WORKBENCH_GRAPH_POLICY = "workspace-runtime-target-preparation.v1"
 
 
 class ProjectContinuityService:
@@ -71,10 +81,123 @@ class ProjectContinuityService:
             raise PermissionError("PROJECT_UNAVAILABLE")
         return self._identity(scope, row)
 
-    def _verify_graph(self, request, scope, pin, *, current=True):
+    def _exact_graph_input(self, scope, pin, model):
+        value = self._store.get(
+            organization_id=scope[0], workspace_id=scope[1],
+            artifact_ref=pin.artifact_ref, contract_type=model,
+        )
+        if value is None or (value.organization_id, value.workspace_id) != scope[:2]:
+            raise ValueError("PROJECT_GRAPH_DEPENDENCY_UNAVAILABLE")
+        return value
+
+    def _workbench_graph(self, ctx, scope, graph):
+        """Reopen the original Workbench admission and its published source bytes."""
+        if graph.world.source_graph is None or graph.formation.formation_policy is None:
+            raise ValueError("PROJECT_GRAPH_DEPENDENCY_UNAVAILABLE")
+        proposed = self._exact_graph_input(scope, graph.predecessor, ContextGraph)
+        decision = self._exact_graph_input(scope, graph.admission_decision, DecisionRecord)
+        validate_context_admission_transition(proposed, decision, graph)
+        if (
+            decision.actor_id != scope[2]
+            or decision.result_code != "ADMITTED"
+            or decision.authorization.operation != "ADMIT_CONTEXT"
+            or decision.reasoning.strategy != "governed_context_admission"
+            or decision.evidence != graph.evidence
+            or proposed.intent != graph.intent
+            or proposed.world != graph.world
+            or proposed.nodes != graph.nodes
+            or proposed.edges != graph.edges
+            or proposed.assertions != graph.assertions
+            or proposed.evidence != graph.evidence
+            or proposed.formation.model_copy(update={"predecessor_context": proposed.pin()}) != graph.formation
+        ):
+            raise ValueError("PROJECT_GRAPH_ADMISSION_MISMATCH")
+
+        receipt = self._store._connection.execute(
+            sql_query(
+                """SELECT request_id FROM workspace_operation_request_index
+                   WHERE organization_id=? AND workspace_id=? AND actor_ref=?
+                     AND operation='START_RUNTIME' AND receipt_ref=? AND receipt_hash=?""",
+                """SELECT request_id FROM workspace_operation_request_index
+                   WHERE organization_id=%s AND workspace_id=%s AND actor_ref=%s
+                     AND operation='START_RUNTIME' AND receipt_ref=%s AND receipt_hash=%s""",
+            ),
+            (*scope, graph.artifact_ref, graph.artifact_hash),
+        ).fetchmany(2)
+        if len(receipt) != 1:
+            raise ValueError("PROJECT_GRAPH_ADMISSION_MISMATCH")
+
+        policy = graph.formation.formation_policy
+        preparation = self._notes._get(ctx, policy, WorkspaceArtifactPreparationV1, "preparation_hash")
+        source_pin = graph.world.source_graph
+        if (
+            policy.artifact_kind != "workspace_artifact_preparation"
+            or preparation.preparation_ref != policy.artifact_ref
+            or preparation.prepared_by != scope[2]
+            or preparation.purpose != "RUNTIME_TARGET"
+            or preparation.outcome != "READY"
+            or source_pin not in preparation.derived_artifact_pins
+        ):
+            raise ValueError("PROJECT_GRAPH_PREPARATION_MISMATCH")
+        artifact = self._notes.resolve(ctx=ctx, artifact_pin=preparation.artifact_pin)
+        source = self._exact_graph_input(scope, source_pin, RuntimeTemporalSourceGraphV1)
+        archive = self._exact_graph_input(scope, source.source, RuntimeTemporalSourceArchiveV1)
+        normalization = self._exact_graph_input(scope, source.normalization, RuntimeTemporalNormalizationV1)
+        if (
+            source.artifact_pin() != source_pin
+            or source.ontology != graph.ontology
+            or set(graph.evidence) != set(source.evidence) | {
+                evidence for assertion in graph.assertions for evidence in assertion.evidence
+            }
+            or archive.artifact_pin() != source.source
+            or normalization.artifact_pin() != source.normalization
+            or normalization.source != source.source
+            or not {source.source, source.normalization} <= set(preparation.derived_artifact_pins)
+            or archive.content_hash != artifact.content_hash
+            or {source.actor_id, archive.actor_id} != {scope[2]}
+        ):
+            raise ValueError("PROJECT_GRAPH_SOURCE_MISMATCH")
+        for pin, model in ((graph.ontology, Ontology), *((item, Evidence) for item in graph.evidence)):
+            if self._exact_graph_input(scope, pin, model).pin() != pin:
+                raise ValueError("PROJECT_GRAPH_DEPENDENCY_MISMATCH")
+        for pin in set(graph.evidence) - set(source.evidence):
+            evidence = self._exact_graph_input(scope, pin, Evidence)
+            if (
+                evidence.evidence_role != "temporal_source_relationship"
+                or evidence.source_ref != archive.archive_ref
+                or evidence.source_hash != archive.content_hash
+                or set(evidence.provenance) != {source.source, source.normalization}
+                or not evidence.selector.exact_quote
+            ):
+                raise ValueError("PROJECT_GRAPH_DEPENDENCY_MISMATCH")
+        return decision
+
+    def _verify_graph(self, request, scope, pin, *, current=True, **task):
         if self._scope(request) != scope:
             raise PermissionError("PROJECT_UNAVAILABLE")
-        return self._graph.replay(request, graph_pin=pin, project_context=current)
+        graph = self._exact_graph_input(scope, pin, ContextGraph)
+        if graph.pin() != pin or graph.state != "ADMITTED":
+            raise ValueError("PROJECT_GRAPH_ADMITTED_REQUIRED")
+        if graph.formation.formation_policy_version == PROJECT_GRAPH_DEV_VERSION:
+            return self._graph.replay(request, graph_pin=pin, project_context=current, **task)
+        if graph.formation.formation_policy_version != WORKBENCH_GRAPH_POLICY:
+            raise ValueError("PROJECT_GRAPH_POLICY_UNSUPPORTED")
+        decision = self._workbench_graph(_context(request), scope, graph)
+        if not current:
+            return graph, decision
+        return WorkingContextProjectionService(
+            build_store=self._store, authority_resolver=self._graph._authority,
+            runtime_actor_id="project-continuity",
+        ).project(
+            actor_context=RuntimeContextDTO(scope[0], scope[1], scope[2]),
+            context=pin, task_ref=task.get("task_ref", graph.artifact_ref),
+            task_goal=task.get("task_goal", graph.intent.goal),
+            selected_node_ids=tuple(node.node_id for node in graph.nodes),
+            selected_edge_ids=tuple(edge.edge_id for edge in graph.edges),
+            selected_assertion_ids=tuple(item.assertion_id for item in graph.assertions),
+            delegated_operation="form-working-context", commitment_mode="CONFIRM",
+            formed_at=datetime.now(timezone.utc),
+        )
 
     def create(self, request, *, graph_pin: ArtifactPinV1) -> ProjectIdentity:
         scope = self._scope(request)
@@ -305,18 +428,17 @@ class ProjectContinuityService:
     def materials(self, request):
         scope = self._scope(request)
         ctx = _context(request)
-        self._graph.require_development_scope(ctx)
         tenant = dict(organization_id=scope[0], workspace_id=scope[1])
         graphs, notes = [], []
         for item in self._store.list_artifact_pins(**tenant, schema_version="semantier.context_graph.v1"):
             graph = self._store.get(**tenant, artifact_ref=item.artifact_ref, contract_type=ContextGraph)
-            if graph is None or graph.state != "ADMITTED" or graph.formation.formation_policy_version != PROJECT_GRAPH_DEV_VERSION:
+            if graph is None or graph.state != "ADMITTED":
                 continue
             if graph.artifact_hash != item.artifact_hash:
                 raise ValueError("PROJECT_GRAPH_PIN_INVALID")
             try:
                 self._verify_graph(request, scope, graph.pin())
-            except (ValueError, FileNotFoundError):
+            except (ValueError, PermissionError, FileNotFoundError):
                 continue
             graphs.append({"pin": graph.pin(), "label": graph.intent.goal})
 
@@ -442,7 +564,7 @@ class ProjectContinuityService:
         task = {"task_ref": f"{project_ref}:{session_ref}"}
         if head is not None:
             task["task_goal"] = head.goal
-        context = self._graph.replay(request, graph_pin=project.graph, project_context=True, **task)
+        context = self._verify_graph(request, scope, project.graph, **task)
         return project, head, context, session_ref
 
     def replay(

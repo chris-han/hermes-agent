@@ -17,7 +17,7 @@ from threading import RLock
 
 _HR_ATTEMPT_LOCK = RLock()
 _HR_ACTIVE_ATTEMPTS: set[str] = set()
-from typing import TYPE_CHECKING, Callable, Iterator, TypeVar
+from typing import Callable, Iterator, TypeVar
 
 from pydantic import BaseModel, ValidationError
 from contracts.jd_compliance_review import JdReviewV1, JdBasisEvidenceV1, JdFeedbackV1
@@ -25,6 +25,10 @@ from contracts.observed_constraint_hypothesis import EffectiveRestrictionRuntime
 from contracts.runtime_semantic_inspection_result import RuntimeSemanticInspectionResultV1, RuntimeSemanticInspectionContextV1
 from contracts import semantic_kernel as kernel_contracts
 from contracts.change_candidate_v2 import ChangeCandidateV2
+from contracts.decision_trajectory_projection import (
+    ContinuationWorkingContextFormationV1,
+    SemanticContinuationBasisV1,
+)
 from contracts.learning_workbench import LEARNING_ARTIFACT_MODELS as SKILL_ARTIFACT_MODELS
 from contracts.learning_trace_evidence import LEARNING_TRACE_ARTIFACT_MODELS
 from contracts.retained_context_items import RETAINED_CONTEXT_ARTIFACT_MODELS
@@ -78,11 +82,6 @@ from contracts.tender_observed_facts_projection import (
     TenderFactObservationReceiptV1, TenderCategoricalFactObservationReceiptV1,
     TenderFactObservationReceiptV2, TenderObservedFactsProjectionReceiptV2,
 )
-from contracts.ontology_repair import (
-    AdvisoryNextProposalCommandV1,
-    AdvisoryRepairProposalV1,
-    AdvisoryNextProposalReceiptV1,
-)
 from contracts.runtime_learning_paired_evaluation import (
     RuntimeRepairObligationSuiteV1,
     RuntimeRepairPairV1,
@@ -93,12 +92,6 @@ from contracts.runtime_learning_paired_evaluation import (
 from contracts.source_grounded_fact import SourceGroundedFactDefinitionV1, SourceGroundedFactSensorV1
 from contracts import runtime_inspection_report as report_contracts
 from contracts import runtime_report_export as export_contracts
-from contracts.runtime_learning_trial import (
-    AdvisoryCompilerInputsV1,
-    AdvisoryPairedSuiteReviewV1,
-    AdvisoryTrialBuildInputsV1,
-    AdvisoryTrialVariantV1,
-)
 from contracts.runtime_producer_integrity import PRODUCER_RECORD_MODELS
 from contracts.runtime_semantic_evaluation import (
     RuntimeEvaluationDiagnosticV1,
@@ -131,387 +124,21 @@ from contracts import ontology_workbench_context as artifact_contracts
 from contracts.etl_pipeline import EtlReceipt
 from eos.artifact_hashing import canonical_json, content_hash
 
-if TYPE_CHECKING:
-    from services.runtime_learning_trial_service import (
-        AdvisoryTrialOwnerContext,
-        ControlledTrialCaseId,
-    )
 
 
-_ADVISORY_PUBLICATION_INDEX = "advisory_trial_native_publication_index"
-_ADVISORY_INPUT_SCHEMA = "advisory_compiler_inputs.v1"
-_ADVISORY_SUITE_REVIEW_SCHEMA = "advisory_paired_suite_review.v1"
-_ADVISORY_SUITE_REVIEWER = "trial-preparation:controlled_internal_policy_v1"
-_ADVISORY_SUITE_DECISION_PREFIX = "advisory-paired-suite-review:"
-_ADVISORY_SUITE_ACTIVATION_VERSION = 1
-_ADVISORY_INITIAL_OUTPUTS = (
-    (
-        "initial_candidate",
-        "normative_semantic_candidate_set",
-        NormativeSemanticCandidateSetV1,
-        "candidate_set_ref",
-        "candidate_set_hash",
-    ),
-    (
-        "initial_validation",
-        "validation_contract",
-        ValidationContractV1,
-        "validation_contract_ref",
-        "validation_contract_hash",
-    ),
-    ("initial_plan", "compiled_rule_plan", CompiledRulePlanV1, "plan_ref", "plan_hash"),
-)
-_ADVISORY_TRIAL_OUTPUTS = (
-    (
-        "trial_candidate",
-        "normative_semantic_candidate_set",
-        NormativeSemanticCandidateSetV1,
-        "candidate_set_ref",
-        "candidate_set_hash",
-    ),
-    ("trial_plan", "compiled_rule_plan", CompiledRulePlanV1, "plan_ref", "plan_hash"),
-    (
-        "trial_derivation",
-        "advisory_trial_variant",
-        AdvisoryTrialVariantV1,
-        "variant_ref",
-        "variant_hash",
-    ),
-)
-
-_ADVISORY_PUBLICATION_ROLES = (
-    "compiler_inputs",
-    "initial_candidate",
-    "initial_validation",
-    "initial_plan",
-    "trial_candidate",
-    "trial_plan",
-    "trial_derivation",
-    "observed_facts",
-)
-_ADVISORY_OLD_PUBLICATION_ROLES = _ADVISORY_PUBLICATION_ROLES[:-1]
-_ADVISORY_INDEX_COLUMNS = (
-    "organization_id",
-    "workspace_id",
-    "publication_kind",
-    "artifact_ref",
-    "artifact_hash",
-    "payload_hash",
-    "input_ref",
-    "input_hash",
-    "derivation_ref",
-    "derivation_hash",
-    "subject_ref",
-    "subject_hash",
-)
 
 
-def _advisory_publication_table_sql(*, include_observed_facts: bool) -> str:
-    roles = (
-        _ADVISORY_PUBLICATION_ROLES
-        if include_observed_facts
-        else _ADVISORY_OLD_PUBLICATION_ROLES
-    )
-    role_sql = ", ".join(f"'{role}'" for role in roles)
-    initial_roles = (
-        "'compiler_inputs', 'initial_candidate', 'initial_validation', 'initial_plan'"
-    )
-    if include_observed_facts:
-        initial_roles += ", 'observed_facts'"
-    return f"""
-        CREATE TABLE {_ADVISORY_PUBLICATION_INDEX} (
-            organization_id TEXT NOT NULL,
-            workspace_id TEXT NOT NULL,
-            publication_kind TEXT NOT NULL CHECK (publication_kind IN ({role_sql})),
-            artifact_ref TEXT NOT NULL,
-            artifact_hash TEXT NOT NULL,
-            payload_hash TEXT NOT NULL,
-            input_ref TEXT NOT NULL,
-            input_hash TEXT NOT NULL,
-            derivation_ref TEXT,
-            derivation_hash TEXT,
-            subject_ref TEXT NOT NULL,
-            subject_hash TEXT NOT NULL,
-            PRIMARY KEY (organization_id, workspace_id, publication_kind, artifact_ref),
-            CHECK (
-                (publication_kind IN ({initial_roles})
-                 AND derivation_ref IS NULL AND derivation_hash IS NULL)
-                OR (publication_kind IN ('trial_candidate', 'trial_plan', 'trial_derivation')
-                    AND derivation_ref IS NOT NULL AND derivation_hash IS NOT NULL)
-            )
-        )
-    """
 
 
-_ADVISORY_INDEX_SQL = {
-    "advisory_trial_derivation_subject_unique": f"""
-        CREATE UNIQUE INDEX advisory_trial_derivation_subject_unique
-        ON {_ADVISORY_PUBLICATION_INDEX}(organization_id, workspace_id, subject_ref)
-        WHERE publication_kind = 'trial_derivation'
-    """,
-    "advisory_initial_input_unique": f"""
-        CREATE UNIQUE INDEX advisory_initial_input_unique
-        ON {_ADVISORY_PUBLICATION_INDEX}(
-            organization_id, workspace_id, publication_kind, input_ref)
-        WHERE publication_kind IN ('initial_candidate', 'initial_validation', 'initial_plan')
-    """,
-    "advisory_trial_derivation_unique": f"""
-        CREATE UNIQUE INDEX advisory_trial_derivation_unique
-        ON {_ADVISORY_PUBLICATION_INDEX}(
-            organization_id, workspace_id, publication_kind, derivation_ref)
-        WHERE publication_kind IN ('trial_candidate', 'trial_plan', 'trial_derivation')
-    """,
-}
 
 
-def _normalized_schema_sql(value: str) -> str:
-    normalized = " ".join(value.replace("IF NOT EXISTS ", "").split())
-    return normalized.replace("( ", "(").replace(" )", ")").replace(", ", ",")
 
 
-def _advisory_index_rows(connection: sqlite3.Connection) -> list[tuple]:
-    return connection.execute(
-        f"SELECT {', '.join(_ADVISORY_INDEX_COLUMNS)} "
-        f"FROM {_ADVISORY_PUBLICATION_INDEX} "
-        f"ORDER BY {', '.join(_ADVISORY_INDEX_COLUMNS)}"
-    ).fetchall()
 
 
-def _validate_advisory_publication_schema(
-    connection: sqlite3.Connection, *, include_observed_facts: bool
-) -> None:
-    table = connection.execute(
-        sql_query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?","SELECT sql FROM sqlite_master WHERE type = 'table' AND name = %s"),
-        (_ADVISORY_PUBLICATION_INDEX,),
-    ).fetchone()
-    if table is None or _normalized_schema_sql(table[0]) != _normalized_schema_sql(
-        _advisory_publication_table_sql(include_observed_facts=include_observed_facts)
-    ):
-        raise RuntimeError("unsupported advisory publication index schema")
-    info = connection.execute(
-        f"PRAGMA table_info({_ADVISORY_PUBLICATION_INDEX})"
-    ).fetchall()
-    expected_info = [
-        (
-            index,
-            name,
-            "TEXT",
-            1 if name not in {"derivation_ref", "derivation_hash"} else 0,
-            None,
-            index + 1 if index < 4 else 0,
-        )
-        for index, name in enumerate(_ADVISORY_INDEX_COLUMNS)
-    ]
-    if info != expected_info:
-        raise RuntimeError("unsupported advisory publication index columns")
-    indexes = {
-        name: sql
-        for name, sql in connection.execute(
-            sql_query("SELECT name, sql FROM sqlite_master "
-            "WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL","SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = %s AND sql IS NOT NULL"),
-            (_ADVISORY_PUBLICATION_INDEX,),
-        ).fetchall()
-    }
-    if set(indexes) != set(_ADVISORY_INDEX_SQL) or any(
-        _normalized_schema_sql(indexes[name]) != _normalized_schema_sql(expected_sql)
-        for name, expected_sql in _ADVISORY_INDEX_SQL.items()
-    ):
-        raise RuntimeError("unsupported advisory publication index definitions")
 
 
-def _create_advisory_publication_schema(connection: sqlite3.Connection) -> None:
-    connection.execute(_advisory_publication_table_sql(include_observed_facts=True))
-    for sql in _ADVISORY_INDEX_SQL.values():
-        connection.execute(sql)
 
-
-def _ensure_advisory_publication_schema(connection: sqlite3.Connection) -> None:
-    present = connection.execute(
-        sql_query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?","SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = %s"),
-        (_ADVISORY_PUBLICATION_INDEX,),
-    ).fetchone()
-    if present is None:
-        begin_write(connection)
-        try:
-            _create_advisory_publication_schema(connection)
-            _validate_advisory_publication_schema(
-                connection, include_observed_facts=True
-            )
-            connection.commit()
-        except BaseException:
-            connection.rollback()
-            raise
-        return
-    try:
-        _validate_advisory_publication_schema(connection, include_observed_facts=True)
-        return
-    except RuntimeError:
-        _validate_advisory_publication_schema(connection, include_observed_facts=False)
-
-    before = _advisory_index_rows(connection)
-    old_name = f"{_ADVISORY_PUBLICATION_INDEX}_seven_role_migration"
-    begin_write(connection)
-    try:
-        for name in _ADVISORY_INDEX_SQL:
-            connection.execute(f"DROP INDEX {name}")
-        connection.execute(
-            f"ALTER TABLE {_ADVISORY_PUBLICATION_INDEX} RENAME TO {old_name}"
-        )
-        _create_advisory_publication_schema(connection)
-        columns = ", ".join(_ADVISORY_INDEX_COLUMNS)
-        connection.execute(
-            f"INSERT INTO {_ADVISORY_PUBLICATION_INDEX} ({columns}) "
-            f"SELECT {columns} FROM {old_name}"
-        )
-        after = _advisory_index_rows(connection)
-        if after != before or len(after) != len(before):
-            raise RuntimeError("advisory publication migration changed rows")
-        connection.execute(f"DROP TABLE {old_name}")
-        _validate_advisory_publication_schema(connection, include_observed_facts=True)
-        connection.commit()
-    except BaseException:
-        connection.rollback()
-        raise
-
-
-def _validate_existing_advisory_suite_publications(
-    connection: sqlite3.Connection,
-) -> None:
-    """Validate exact one-to-one protected pairs after owner activation."""
-
-    from services._runtime_context_advisory.paired_inputs import _suite_from_subject
-
-    rows = connection.execute(
-        sql_query("""SELECT organization_id, workspace_id, artifact_ref, artifact_hash,
-                  schema_version, payload_json
-           FROM ontology_build_artifacts
-           WHERE schema_version IN (?, ?)""",'SELECT organization_id, workspace_id, artifact_ref, artifact_hash,\n                  schema_version, payload_json\n           FROM ontology_build_artifacts\n           WHERE schema_version IN (%s, %s)'),
-        (_ADVISORY_SUITE_REVIEW_SCHEMA, "ontology_paired_obligation_suite.v1"),
-    ).fetchall()
-    by_ref = {row[2]: row for row in rows}
-    expected_suites: dict[str, tuple[str, str, str, str, str, str]] = {}
-    for row in rows:
-        if row[4] != _ADVISORY_SUITE_REVIEW_SCHEMA:
-            continue
-        try:
-            receipt = AdvisoryPairedSuiteReviewV1.model_validate_json(row[5])
-            suite = _suite_from_subject(receipt)
-        except (ValidationError, ValueError) as exc:
-            raise RuntimeError("unsupported preseeded advisory suite review") from exc
-        suite_row = by_ref.get(suite.suite_ref)
-        if (
-            row[:5]
-            != (
-                receipt.organization_id,
-                receipt.workspace_id,
-                receipt.decision_ref,
-                receipt.decision_hash,
-                _ADVISORY_SUITE_REVIEW_SCHEMA,
-            )
-            or row[5] != canonical_json(receipt.model_dump(mode="json"))
-            or suite_row is None
-            or suite_row[:5]
-            != (
-                suite.organization_id,
-                suite.workspace_id,
-                suite.suite_ref,
-                suite.suite_hash,
-                "ontology_paired_obligation_suite.v1",
-            )
-            or suite_row[5] != canonical_json(suite.model_dump(mode="json"))
-        ):
-            raise RuntimeError("unsupported preseeded advisory suite review")
-        expected_suites[receipt.decision_ref] = suite_row
-
-    validated_decisions: set[str] = set()
-    for row in rows:
-        if row[4] != "ontology_paired_obligation_suite.v1":
-            continue
-        try:
-            payload = json.loads(row[5])
-        except json.JSONDecodeError as exc:
-            raise RuntimeError("unsupported preseeded advisory suite") from exc
-        controlled = payload.get("reviewer_ref") == _ADVISORY_SUITE_REVIEWER or str(
-            payload.get("decision_ref", "")
-        ).startswith(_ADVISORY_SUITE_DECISION_PREFIX)
-        if not controlled:
-            continue
-        decision_ref = payload.get("decision_ref")
-        if (
-            decision_ref in validated_decisions
-            or expected_suites.get(decision_ref) != row
-        ):
-            raise RuntimeError("unsupported preseeded advisory suite")
-        validated_decisions.add(decision_ref)
-    if validated_decisions != set(expected_suites):
-        raise RuntimeError("unsupported preseeded advisory suite review")
-
-
-def _activate_advisory_suite_publication(connection: sqlite3.Connection) -> None:
-    """Activate once on empty protected history, then validate exact pairs."""
-
-    if in_transaction(connection):
-        raise RuntimeError("advisory suite activation requires an owned transaction")
-    if (
-        int(connection.execute("PRAGMA user_version").fetchone()[0])
-        == _ADVISORY_SUITE_ACTIVATION_VERSION
-    ):
-        # An already activated store needs a consistent validation snapshot, not
-        # a writer reservation that blocks an unrelated reader/writer handshake.
-        connection.execute("BEGIN")
-        try:
-            version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-            if version == _ADVISORY_SUITE_ACTIVATION_VERSION:
-                _validate_existing_advisory_suite_publications(connection)
-                connection.commit()
-                return
-            # A changed preflight observation must use the locked activation
-            # path below; never activate history inside the read-only branch.
-            connection.rollback()
-        except BaseException:
-            connection.rollback()
-            raise
-    begin_write(connection)
-    try:
-        version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-        if version == 0:
-            rows = connection.execute(
-                sql_query("""SELECT schema_version, payload_json
-                   FROM ontology_build_artifacts
-                   WHERE schema_version IN (?, ?)""",'SELECT schema_version, payload_json\n                   FROM ontology_build_artifacts\n                   WHERE schema_version IN (%s, %s)'),
-                (
-                    _ADVISORY_SUITE_REVIEW_SCHEMA,
-                    "ontology_paired_obligation_suite.v1",
-                ),
-            ).fetchall()
-            for schema, payload_json in rows:
-                if schema == _ADVISORY_SUITE_REVIEW_SCHEMA:
-                    raise RuntimeError(
-                        "unsupported pre-activation advisory suite history"
-                    )
-                try:
-                    payload = json.loads(payload_json)
-                except json.JSONDecodeError as exc:
-                    raise RuntimeError("unsupported preseeded advisory suite") from exc
-                if payload.get("reviewer_ref") == _ADVISORY_SUITE_REVIEWER or str(
-                    payload.get("decision_ref", "")
-                ).startswith(_ADVISORY_SUITE_DECISION_PREFIX):
-                    raise RuntimeError(
-                        "unsupported pre-activation advisory suite history"
-                    )
-            connection.execute(
-                f"PRAGMA user_version = {_ADVISORY_SUITE_ACTIVATION_VERSION}"
-            )
-        elif version == _ADVISORY_SUITE_ACTIVATION_VERSION:
-            _validate_existing_advisory_suite_publications(connection)
-        else:
-            raise RuntimeError(
-                f"unsupported ontology build store user_version {version}"
-            )
-        connection.commit()
-    except BaseException:
-        connection.rollback()
-        raise
 
 
 class _WorkspaceConnection(sqlite3.Connection):
@@ -527,7 +154,7 @@ class _WorkspaceConnection(sqlite3.Connection):
     def set_authorizer(self, authorizer_callback):
         if self._owned_authorizer:
             self._authorizer_replacement_attempted = True
-            raise RuntimeError("private advisory publication index guard is owned")
+            raise RuntimeError("workspace index guard is owned")
         return super().set_authorizer(authorizer_callback)
 
     def blobopen(self, table, column, rowid, /, *, readonly=False, name="main"):
@@ -640,10 +267,6 @@ _IDENTITY_FIELDS: dict[str, tuple[str, str]] = {
     "release_set_manifest.v1": ("artifact_ref", "artifact_hash"),
     "activation_binding_projection.v1": ("artifact_ref", "artifact_hash"),
     "ccc_decision_receipt.v1": ("artifact_ref", "artifact_hash"),
-    _ADVISORY_INPUT_SCHEMA: ("input_ref", "input_hash"),
-    _ADVISORY_SUITE_REVIEW_SCHEMA: ("decision_ref", "decision_hash"),
-    "advisory_trial_build_inputs.v1": ("input_ref", "input_hash"),
-    "advisory_trial_variant.v1": ("variant_ref", "variant_hash"),
     "canonical_evidence_boundary.v1": ("boundary_ref", "boundary_hash"),
     "canonical_evidence_adequacy_assessment.v1": ("assessment_ref", "assessment_hash"),
     "exploratory_graph_snapshot.v1": ("snapshot_ref", "snapshot_hash"),
@@ -652,6 +275,7 @@ _IDENTITY_FIELDS: dict[str, tuple[str, str]] = {
     "ontology_build_manifest.v1": ("build_ref", "build_hash"),
     "normative_schema_contract.v1": ("schema_ref", "schema_hash"),
     "normative_schema_mapping_review.v1": ("review_ref", "review_hash"),
+    "normative_vocabulary_review.v1": ("review_ref", "review_hash"),
     "normative_schema_proposal_evidence.v1": ("evidence_ref", "evidence_hash"),
     "normative_semantic_proposal_evidence.v1": ("evidence_ref", "evidence_hash"),
     "normative_semantic_correction_review.v1": ("review_ref", "review_hash"),
@@ -668,7 +292,7 @@ _IDENTITY_FIELDS: dict[str, tuple[str, str]] = {
     "candidate_graph_lineage_projection.v1": ("lineage_ref", "lineage_hash"),
     "expense_teaching_policy.v1": ("policy_ref", "policy_hash"),
     "compiled_rule_plan.v1": ("plan_ref", "plan_hash"),
-    "runtime_semantic_evaluation_bundle.v1": ("bundle_ref", "bundle_hash"),
+    "runtime_rule_evaluation_set.v1": ("evaluation_ref", "evaluation_hash"),
     "certified_semantic_execution_plan.v1": (
         "execution_plan_ref",
         "execution_plan_hash",
@@ -723,19 +347,25 @@ _IDENTITY_FIELDS: dict[str, tuple[str, str]] = {
     _EXPLORATORY_INTEGRITY_SCHEMA: ("integrity_ref", "integrity_hash"),
 }
 
-from contracts.tender_review import TenderScopedReviewContextV1, TenderPocReviewV1, TenderProfessionalRequestV1, TenderProfessionalResponseV1, TenderProfessionalCorrectionRequestV1, TenderProfessionalCorrectionV1
+from contracts.tender_review import TenderScopedReviewContextV1, TenderScopedReviewContextV2, TenderPocReviewV1, TenderProfessionalRequestV1, TenderProfessionalResponseV1, TenderProfessionalCorrectionRequestV1, TenderProfessionalCorrectionV1
 
-from contracts.tender_dev_preview import TenderDevPreviewV1
+from contracts.tender_dev_preview import SavedTenderScenarioComparisonV1, TenderDevPreviewV1
 
 _WORKSPACE_ARTIFACT_MODELS = {
+    "semantic_continuation_basis.v1": (SemanticContinuationBasisV1, "projection_ref", "projection_hash"),
+    "continuation_working_context_formation.v1": (
+        ContinuationWorkingContextFormationV1, "projection_ref", "projection_hash",
+    ),
     "source_grounded_fact_definition.v1": (SourceGroundedFactDefinitionV1, "artifact_ref", "artifact_hash"),
     "source_grounded_fact_sensor.v1": (SourceGroundedFactSensorV1, "artifact_ref", "artifact_hash"),
     'tender_dev_preview.v1': (TenderDevPreviewV1, 'preview_ref', 'preview_hash'),
+    'tender_scenario_comparison.v1': (SavedTenderScenarioComparisonV1, 'comparison_ref', 'comparison_hash'),
     "tender_professional_correction_request.v1": (TenderProfessionalCorrectionRequestV1, "artifact_ref", "artifact_hash"),
     "tender_professional_correction.v1": (TenderProfessionalCorrectionV1, "artifact_ref", "artifact_hash"),
     "tender_professional_request.v1": (TenderProfessionalRequestV1, "artifact_ref", "artifact_hash"),
     "tender_professional_response.v1": (TenderProfessionalResponseV1, "artifact_ref", "artifact_hash"),
     "tender_scoped_review_context.v1": (TenderScopedReviewContextV1, "review_ref", "review_hash"),
+    "tender_scoped_review_context.v2": (TenderScopedReviewContextV2, "review_ref", "review_hash"),
     "tender_poc_review.v1": (TenderPocReviewV1, "review_ref", "review_hash"),
     "tender_fact_observation_receipt.v2": (TenderFactObservationReceiptV2, "receipt_ref", "receipt_hash"),
     "tender_observed_facts_projection_receipt.v2": (TenderObservedFactsProjectionReceiptV2, "projection_ref", "projection_hash"),
@@ -893,25 +523,12 @@ _REQUEST_ASSOCIATION_SCHEMAS = {
 _V2_CONTEXT_SCHEMAS = {
     schema.removesuffix(".v1") + ".v2" for schema in _LEGACY_CONTEXT_SCHEMAS
 }
-_ADVISORY_CONTEXT_SCHEMAS = {
-    "advisory_context_command.v1",
-    "advisory_context_formation.v1",
-    "advisory_context_receipt.v1",
-}
-_ADVISORY_PROPOSAL_MODELS = {
-    "advisory_next_proposal_command.v1": AdvisoryNextProposalCommandV1,
-    "advisory_repair_proposal.v1": AdvisoryRepairProposalV1,
-    "advisory_next_proposal_receipt.v1": AdvisoryNextProposalReceiptV1,
-}
-for _schema, _model in _ADVISORY_PROPOSAL_MODELS.items():
-    _IDENTITY_FIELDS[_schema] = (_model.identity_ref_field, _model.identity_hash_field)
 _WORKSPACE_REGISTRY_SCHEMAS = (
     _FORMATION_EVIDENCE_SCHEMAS
     | _LEGACY_CONTEXT_SCHEMAS
     | _V2_CONTEXT_SCHEMAS
     | _REQUEST_ASSOCIATION_SCHEMAS
-    | _ADVISORY_CONTEXT_SCHEMAS
-    | {"tender_review_record.v1", "tender_review_report.v1", "tender_review_report.v2", "tender_legal_compliance_basis.v1", "tender_review_docx_derivative.v1"}
+    | {"tender_review_record.v1", "tender_review_report.v1", "tender_review_report.v2", "tender_review_report.v3", "tender_legal_compliance_basis.v1", "tender_review_docx_derivative.v1"}
 )
 _RUNTIME_CONTEXT_CAS_SCHEMAS |= _V2_CONTEXT_SCHEMAS - {
     "runtime_context_transition_proposal.v2"
@@ -959,10 +576,6 @@ _IDENTITY_FIELDS.update(
 def _reject_context_publication(prepared) -> None:
     for item in prepared:
         schema = item[4]
-        if schema in _ADVISORY_PROPOSAL_MODELS:
-            raise ValueError(
-                "advisory proposal artifacts require dedicated repair publication"
-            )
         if schema in _LEGACY_CONTEXT_SCHEMAS:
             raise ValueError("LEGACY_WRITE_FORBIDDEN")
         if schema in _REQUEST_ASSOCIATION_SCHEMAS:
@@ -977,68 +590,8 @@ def _reject_context_publication(prepared) -> None:
             )
 
 
-def _reject_trial_projection_publication(prepared) -> None:
-    """Reserve controlled-trial records for their future owning private port."""
-
-    for item in prepared:
-        schema = item[4]
-        if schema == _ADVISORY_INPUT_SCHEMA:
-            raise ValueError(
-                "advisory compiler inputs require a dedicated publication port"
-            )
-        if schema == "advisory_trial_variant.v1":
-            raise ValueError(
-                "advisory trial derivations require a dedicated publication port"
-            )
-        payload = json.loads(item[5])
-        if schema == "advisory_trial_build_inputs.v1":
-            raise ValueError(
-                "controlled trial projections require a dedicated trial-pair port"
-            )
-        if schema == "exploratory_graph_snapshot.v1" and (
-            payload.get("change_cause") == "controlled_trial_projection"
-        ):
-            raise ValueError(
-                "controlled trial projections require a dedicated trial-pair port"
-            )
-        if schema == _EXPLORATORY_INTEGRITY_SCHEMA and (
-            payload.get("producer_profile") == "advisory_trial_projection.v1"
-        ):
-            raise ValueError(
-                "controlled trial projections require a dedicated trial-pair port"
-            )
-        if schema == "ontology_build_manifest.v1" and (
-            str(payload.get("build_ref", "")).startswith(
-                "ontology-build:advisory-trial:"
-            )
-            or any(
-                child.get("artifact_kind") == "advisory_trial_build_inputs"
-                for child in payload.get("child_artifacts", ())
-            )
-        ):
-            raise ValueError(
-                "controlled trial projections require a dedicated trial-pair port"
-            )
 
 
-def _reject_advisory_suite_publication(prepared) -> None:
-    """Reserve the fixed controlled-suite pair for its private owner port."""
-
-    for item in prepared:
-        schema = item[4]
-        if schema == _ADVISORY_SUITE_REVIEW_SCHEMA:
-            raise ValueError(
-                "advisory suite reviews require a dedicated suite-review port"
-            )
-        if schema != "ontology_paired_obligation_suite.v1":
-            continue
-        payload = json.loads(item[5])
-        if payload.get("reviewer_ref") == _ADVISORY_SUITE_REVIEWER or str(
-            payload.get("decision_ref", "")
-        ).startswith(_ADVISORY_SUITE_DECISION_PREFIX):
-            raise ValueError(
-                "controlled advisory suites require a dedicated suite-review port"
-            )
 
 
 from contracts.tender_owner_adoption import TenderOwnerAdoptionProposalV1, TenderOwnerAdoptionV1, TenderOwnerRevocationV1
@@ -1051,18 +604,12 @@ for _owner_model in (TenderOwnerAdoptionProposalV1, TenderOwnerAdoptionV1, Tende
 def _reject_protected_publication(prepared) -> None:
     """Require protected artifact families to use their governed store ports."""
 
-    if any(item[4] in _ADVISORY_CONTEXT_SCHEMAS for item in prepared):
-        raise ValueError(
-            "advisory context artifacts require dedicated formation publication"
-        )
     for item in prepared:
         payload = json.loads(item[5])
         if item[4] in {'tender_owner_adoption.v1', 'tender_owner_revocation.v1'} or (
             item[4] == 'semantier.decision_record.v1' and payload.get('reasoner_identity') == 'policy:tender-owner-internal-advisory:v1'):
             raise ValueError('OWNER_ADOPTION_DEDICATED_PRODUCER_REQUIRED')
     _reject_context_publication(prepared)
-    _reject_trial_projection_publication(prepared)
-    _reject_advisory_suite_publication(prepared)
     if any(item[4] in _SEED_CAS_SCHEMAS for item in prepared):
         raise ValueError("ontology seed state/actions require append_seed_state CAS")
     if any(item[4] in _RUNTIME_CONTEXT_CAS_SCHEMAS for item in prepared):
@@ -1078,6 +625,18 @@ def _reject_protected_publication(prepared) -> None:
 
 
 class OntologyBuildStore:
+    @contextmanager
+    def _write_transaction(self):
+        if in_transaction(self._connection):
+            raise RuntimeError("write transaction cannot nest inside an active transaction")
+        begin_write(self._connection)
+        try:
+            yield
+            self._connection.commit()
+        except BaseException:
+            self._connection.rollback()
+            raise
+
     def reserve_learning_command(self, *, organization_id, workspace_id, actor_ref, request_id, request_hash):
         if enabled():require_tables(self._connection,'learning_review_command_requests')
         else:
@@ -1085,7 +644,7 @@ class OntologyBuildStore:
                         organization_id TEXT NOT NULL, workspace_id TEXT NOT NULL, actor_ref TEXT NOT NULL,
                         request_id TEXT NOT NULL, request_hash TEXT NOT NULL,
                         PRIMARY KEY(organization_id,workspace_id,actor_ref,request_id))""")
-        with self._advisory_publication_transaction():
+        with self._write_transaction():
             row = self._connection.execute(sql_query('SELECT request_hash FROM learning_review_command_requests '
                 'WHERE organization_id=? AND workspace_id=? AND actor_ref=? AND request_id=?','SELECT request_hash FROM learning_review_command_requests WHERE organization_id=%s AND workspace_id=%s AND actor_ref=%s AND request_id=%s'),
                 (organization_id,workspace_id,actor_ref,request_id)).fetchone()
@@ -1116,7 +675,7 @@ class OntologyBuildStore:
             self._connection.execute("""CREATE TABLE IF NOT EXISTS learning_review_presentation_requests (
                         workspace_id TEXT NOT NULL, actor_ref TEXT NOT NULL, request_id TEXT NOT NULL,
                         request_hash TEXT NOT NULL, PRIMARY KEY(workspace_id,actor_ref,request_id))""")
-        with self._advisory_publication_transaction():
+        with self._write_transaction():
             old = self._connection.execute(sql_query('SELECT request_hash FROM learning_review_presentation_requests '
                 'WHERE workspace_id=? AND actor_ref=? AND request_id=?','SELECT request_hash FROM learning_review_presentation_requests WHERE workspace_id=%s AND actor_ref=%s AND request_id=%s'), (workspace_id,actor_ref,request_id)).fetchone()
             if old and old[0] != request_hash:
@@ -1139,9 +698,6 @@ class OntologyBuildStore:
                 raise ValueError('read-only replay requires an explicit retained local snapshot')
             self._connection = sqlite3.connect(self._path.resolve().as_uri() + '?mode=ro', uri=True, factory=_WorkspaceConnection)
             try:
-                version = self._connection.execute('PRAGMA user_version').fetchone()[0]
-                if version != _ADVISORY_SUITE_ACTIVATION_VERSION:
-                    raise RuntimeError('unsupported read-only ontology build store user_version')
                 self._connection.execute('SELECT artifact_ref FROM ontology_build_artifacts LIMIT 0')
             except BaseException:
                 self._connection.close()
@@ -1168,14 +724,6 @@ class OntologyBuildStore:
             owner_pid INTEGER NOT NULL, attempt_token TEXT NOT NULL, checkpoint_json TEXT NOT NULL, checkpoint_hash TEXT NOT NULL,
             result_ref TEXT, result_hash TEXT, stop_disposition TEXT, started_at TEXT NOT NULL, updated_at TEXT NOT NULL,
             PRIMARY KEY(organization_id,workspace_id,actor_id,session_id,request_id))""")
-        user_version = int(
-            self._connection.execute("PRAGMA user_version").fetchone()[0]
-        )
-        if user_version not in (0, _ADVISORY_SUITE_ACTIVATION_VERSION):
-            self._connection.close()
-            raise RuntimeError(
-                f"unsupported ontology build store user_version {user_version}"
-            )
         self._connection.execute(
             """
             CREATE TABLE IF NOT EXISTS ontology_build_artifacts (
@@ -1456,181 +1004,13 @@ class OntologyBuildStore:
                 PRIMARY KEY (organization_id,workspace_id,session_ref,target_ref,target_hash,subject_hash,actor_ref)
             )
         """)
-        _ensure_advisory_publication_schema(self._connection)
         self._connection.commit()
-        try:
-            _activate_advisory_suite_publication(self._connection)
-        except BaseException:
-            self._connection.close()
-            raise
 
     @contextmanager
-    def _advisory_publication_transaction(self):
-        """Serialize fixed private ports without generic callback authorization."""
-        if in_transaction(self._connection):
-            raise RuntimeError(
-                "advisory publication cannot nest inside an active transaction"
-            )
-        begin_write(self._connection)
-        try:
-            yield
-            self._connection.commit()
-        except BaseException:
-            self._connection.rollback()
-            raise
 
-    @staticmethod
-    def _require_final_advisory_owner_access(
-        context: AdvisoryTrialOwnerContext,
-    ) -> None:
-        """Recheck actual actor/session after the final cross-owner capture."""
-        context.authority_resolver.require_current_actor(
-            actor_context=context.actor_context
-        )
-        if (
-            context.session_resolver.resolve(
-                actor_context=context.actor_context, session_ref=context.session_ref
-            )
-            != context.session_ref
-        ):
-            raise ValueError("ADVISORY_COMPILER_INPUT_SCOPE_MISMATCH")
 
-    def _publish_advisory_compiler_inputs(
-        self,
-        *,
-        context: AdvisoryTrialOwnerContext,
-        inputs: AdvisoryCompilerInputsV1,
-    ) -> AdvisoryCompilerInputsV1:
-        # Fixed behavioral import after store initialization; annotation imports
-        # remain TYPE_CHECKING-only and no caller can select the validator.
-        from services.runtime_learning_trial_service import (
-            _require_advisory_trial_owner_context,
-            _resolve_current_compiler_input_values,
-        )
 
-        _require_advisory_trial_owner_context(context)
-        if getattr(context, "build_store", None) is not self:
-            raise ValueError("ADVISORY_TRIAL_STORE_MISMATCH")
-        if in_transaction(self._connection):
-            raise RuntimeError(
-                "advisory publication cannot nest inside an active transaction"
-            )
-        _resolve_current_compiler_input_values(context=context, inputs=inputs)
-        inputs = AdvisoryCompilerInputsV1.model_validate(inputs.model_dump(mode="json"))
-        prepared = self._prepare(inputs)
-        pin = ArtifactPinV1(
-            artifact_kind="advisory_compiler_inputs",
-            artifact_ref=inputs.input_ref,
-            artifact_hash=inputs.input_hash,
-        )
-        with self._advisory_publication_transaction():
-            _resolve_current_compiler_input_values(context=context, inputs=inputs)
-            artifact_exists = self._connection.execute(
-                sql_query("SELECT 1 FROM ontology_build_artifacts WHERE artifact_ref = ?",'SELECT 1 FROM ontology_build_artifacts WHERE artifact_ref = %s'),
-                (inputs.input_ref,),
-            ).fetchone()
-            index_exists = self._connection.execute(
-                sql_query("SELECT 1 FROM advisory_trial_native_publication_index WHERE artifact_ref = ?",'SELECT 1 FROM advisory_trial_native_publication_index WHERE artifact_ref = %s'),
-                (inputs.input_ref,),
-            ).fetchone()
-            if artifact_exists is not None or index_exists is not None:
-                saved = self.get_published_advisory_compiler_inputs(
-                    organization_id=inputs.organization_id,
-                    workspace_id=inputs.workspace_id,
-                    pin=pin,
-                )
-                if canonical_json(saved.model_dump(mode="json")) != prepared[5]:
-                    raise ValueError("ADVISORY_COMPILER_INPUT_PAYLOAD_MISMATCH")
-            else:
-                self._insert_prepared((prepared,))
-                self._connection.execute(
-                    sql_query("""INSERT INTO advisory_trial_native_publication_index (
-                        organization_id, workspace_id, publication_kind,
-                        artifact_ref, artifact_hash, payload_hash,
-                        input_ref, input_hash, derivation_ref, derivation_hash,
-                        subject_ref, subject_hash
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",'INSERT INTO advisory_trial_native_publication_index (\n                        organization_id, workspace_id, publication_kind,\n                        artifact_ref, artifact_hash, payload_hash,\n                        input_ref, input_hash, derivation_ref, derivation_hash,\n                        subject_ref, subject_hash\n                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)'),
-                    self._advisory_compiler_input_index_values(inputs),
-                )
-                saved = self.get_published_advisory_compiler_inputs(
-                    organization_id=inputs.organization_id,
-                    workspace_id=inputs.workspace_id,
-                    pin=pin,
-                )
-            _resolve_current_compiler_input_values(context=context, inputs=inputs)
-            self._require_final_advisory_owner_access(context)
-        return saved
 
-    @staticmethod
-    def _advisory_compiler_input_index_values(
-        inputs: AdvisoryCompilerInputsV1,
-    ) -> tuple:
-        return (
-            inputs.organization_id,
-            inputs.workspace_id,
-            "compiler_inputs",
-            inputs.input_ref,
-            inputs.input_hash,
-            "sha256:" + content_hash(inputs.model_dump(mode="json")),
-            inputs.input_ref,
-            inputs.input_hash,
-            None,
-            None,
-            inputs.input_ref,
-            inputs.input_hash,
-        )
-
-    def get_published_advisory_compiler_inputs(
-        self,
-        *,
-        organization_id: str,
-        workspace_id: str,
-        pin: ArtifactPinV1,
-    ) -> AdvisoryCompilerInputsV1:
-        """Read exact durable publication proof; this is not an access grant."""
-        if (
-            not isinstance(pin, ArtifactPinV1)
-            or pin.artifact_kind != "advisory_compiler_inputs"
-        ):
-            raise ValueError("ADVISORY_COMPILER_INPUT_PIN_MISMATCH")
-        row = self._connection.execute(
-            sql_query("""SELECT organization_id, workspace_id, artifact_hash, schema_version, payload_json
-            FROM ontology_build_artifacts WHERE artifact_ref = ?""",'SELECT organization_id, workspace_id, artifact_hash, schema_version, payload_json\n            FROM ontology_build_artifacts WHERE artifact_ref = %s'),
-            (pin.artifact_ref,),
-        ).fetchone()
-        if row is None or row[:4] != (
-            organization_id,
-            workspace_id,
-            pin.artifact_hash,
-            _ADVISORY_INPUT_SCHEMA,
-        ):
-            raise ValueError("ADVISORY_COMPILER_INPUT_PUBLICATION_MISMATCH")
-        try:
-            inputs = AdvisoryCompilerInputsV1.model_validate_json(row[4])
-        except ValidationError as exc:
-            raise ValueError("ADVISORY_COMPILER_INPUT_PAYLOAD_MISMATCH") from exc
-        if (
-            inputs.organization_id,
-            inputs.workspace_id,
-            inputs.input_ref,
-            inputs.input_hash,
-        ) != (
-            organization_id,
-            workspace_id,
-            pin.artifact_ref,
-            pin.artifact_hash,
-        ) or canonical_json(inputs.model_dump(mode="json")) != row[4]:
-            raise ValueError("ADVISORY_COMPILER_INPUT_PAYLOAD_MISMATCH")
-        rows = self._connection.execute(
-            sql_query("""SELECT organization_id, workspace_id, publication_kind,
-                artifact_ref, artifact_hash, payload_hash, input_ref, input_hash,
-                derivation_ref, derivation_hash, subject_ref, subject_hash
-            FROM advisory_trial_native_publication_index WHERE artifact_ref = ?""",'SELECT organization_id, workspace_id, publication_kind,\n                artifact_ref, artifact_hash, payload_hash, input_ref, input_hash,\n                derivation_ref, derivation_hash, subject_ref, subject_hash\n            FROM advisory_trial_native_publication_index WHERE artifact_ref = %s'),
-            (pin.artifact_ref,),
-        ).fetchall()
-        if rows != [self._advisory_compiler_input_index_values(inputs)]:
-            raise ValueError("ADVISORY_COMPILER_INPUT_INDEX_MISMATCH")
-        return inputs
 
     @contextmanager
     def iter_source_first_build_inputs(
@@ -1671,35 +1051,6 @@ class OntologyBuildStore:
             cursor.close()
 
     @contextmanager
-    def iter_advisory_compiler_inputs(
-        self, *, organization_id: str, workspace_id: str
-    ) -> AbstractContextManager[Iterator[AdvisoryCompilerInputsV1]]:
-        """Stream exact scoped protected compiler-input witnesses."""
-
-        cursor = self._connection.execute(
-            sql_query("""SELECT artifact_ref, artifact_hash
-            FROM ontology_build_artifacts
-            WHERE organization_id = ? AND workspace_id = ? AND schema_version = ?
-            ORDER BY artifact_ref""",'SELECT artifact_ref, artifact_hash\n            FROM ontology_build_artifacts\n            WHERE organization_id = %s AND workspace_id = %s AND schema_version = %s\n            ORDER BY artifact_ref'),
-            (organization_id, workspace_id, _ADVISORY_INPUT_SCHEMA),
-        )
-
-        def values() -> Iterator[AdvisoryCompilerInputsV1]:
-            for artifact_ref, artifact_hash in cursor:
-                yield self.get_published_advisory_compiler_inputs(
-                    organization_id=organization_id,
-                    workspace_id=workspace_id,
-                    pin=ArtifactPinV1(
-                        artifact_kind="advisory_compiler_inputs",
-                        artifact_ref=artifact_ref,
-                        artifact_hash=artifact_hash,
-                    ),
-                )
-
-        try:
-            yield values()
-        finally:
-            cursor.close()
 
     @contextmanager
     def iter_paired_evaluator_bundles(
@@ -1777,1281 +1128,26 @@ class OntologyBuildStore:
         finally:
             cursor.close()
 
-    @staticmethod
-    def _advisory_observed_facts_index_values(
-        facts: ObservedFactsV1,
-        *,
-        input_graph_intent: ArtifactPinV1,
-        source_capture: ArtifactPinV1,
-    ) -> tuple:
-        return (
-            facts.organization_id,
-            facts.workspace_id,
-            "observed_facts",
-            facts.facts_ref,
-            facts.facts_hash,
-            "sha256:" + content_hash(facts.model_dump(mode="json")),
-            source_capture.artifact_ref,
-            source_capture.artifact_hash,
-            None,
-            None,
-            input_graph_intent.artifact_ref,
-            input_graph_intent.artifact_hash,
-        )
 
-    def get_published_advisory_observed_facts(
-        self,
-        *,
-        organization_id: str,
-        workspace_id: str,
-        pin: ArtifactPinV1,
-    ) -> tuple[ObservedFactsV1, ArtifactPinV1, ArtifactPinV1]:
-        """Read exact durable facts and witness pairs; this grants no access."""
 
-        if (
-            not isinstance(pin, ArtifactPinV1)
-            or pin.artifact_kind != "paired_observed_facts"
-        ):
-            raise ValueError("ADVISORY_OBSERVED_FACTS_PIN_MISMATCH")
-        pin = ArtifactPinV1.model_validate(pin.model_dump(mode="json"))
-        artifact = self._connection.execute(
-            sql_query("""SELECT organization_id, workspace_id, artifact_ref, artifact_hash,
-                schema_version, payload_json FROM ontology_build_artifacts
-                WHERE artifact_ref = ?""",'SELECT organization_id, workspace_id, artifact_ref, artifact_hash,\n                schema_version, payload_json FROM ontology_build_artifacts\n                WHERE artifact_ref = %s'),
-            (pin.artifact_ref,),
-        ).fetchone()
-        if artifact is None or artifact[:5] != (
-            organization_id,
-            workspace_id,
-            pin.artifact_ref,
-            pin.artifact_hash,
-            "paired_observed_facts.v1",
-        ):
-            raise ValueError("ADVISORY_OBSERVED_FACTS_PUBLICATION_MISMATCH")
-        try:
-            facts = ObservedFactsV1.model_validate_json(artifact[5])
-        except ValidationError as exc:
-            raise ValueError("ADVISORY_OBSERVED_FACTS_PAYLOAD_MISMATCH") from exc
-        if self._prepare(facts) != artifact:
-            raise ValueError("ADVISORY_OBSERVED_FACTS_PAYLOAD_MISMATCH")
-        rows = self._connection.execute(
-            sql_query(f"""SELECT {", ".join(_ADVISORY_INDEX_COLUMNS)}
-            FROM {_ADVISORY_PUBLICATION_INDEX} WHERE artifact_ref = ?""",f"SELECT {', '.join(_ADVISORY_INDEX_COLUMNS)}\n            FROM {_ADVISORY_PUBLICATION_INDEX} WHERE artifact_ref = %s"),
-            (pin.artifact_ref,),
-        ).fetchall()
-        if len(rows) != 1:
-            raise ValueError("ADVISORY_OBSERVED_FACTS_INDEX_MISMATCH")
-        row = rows[0]
-        graph_pin = ArtifactPinV1(
-            artifact_kind="graph_intent_brief",
-            artifact_ref=row[10],
-            artifact_hash=row[11],
-        )
-        source_pin = ArtifactPinV1(
-            artifact_kind="advisory_source_capture",
-            artifact_ref=row[6],
-            artifact_hash=row[7],
-        )
-        graph_suffix = graph_pin.artifact_ref.removeprefix("graph-intent-")
-        if (
-            source_pin.artifact_ref
-            != "advisory-source-capture:"
-            + source_pin.artifact_hash.removeprefix("sha256:")
-            or not graph_pin.artifact_ref.startswith("graph-intent-")
-            or len(graph_suffix) != 24
-            or any(character not in "0123456789abcdef" for character in graph_suffix)
-            or row
-            != self._advisory_observed_facts_index_values(
-                facts,
-                input_graph_intent=graph_pin,
-                source_capture=source_pin,
-            )
-        ):
-            raise ValueError("ADVISORY_OBSERVED_FACTS_INDEX_MISMATCH")
-        return facts, graph_pin, source_pin
 
-    def _publish_advisory_observed_facts(
-        self,
-        *,
-        context: AdvisoryTrialOwnerContext,
-        input_graph_intent: ArtifactPinV1,
-        case_id: ControlledTrialCaseId,
-        frozen_at: UtcDateTime,
-    ) -> ObservedFactsV1:
-        from services.runtime_learning_trial_service import (
-            _require_advisory_trial_owner_context,
-            _resolve_current_observed_facts_values,
-        )
 
-        _require_advisory_trial_owner_context(context)
-        if context.build_store is not self:
-            raise ValueError("ADVISORY_TRIAL_STORE_MISMATCH")
-        if in_transaction(self._connection):
-            raise RuntimeError(
-                "advisory publication cannot nest inside an active transaction"
-            )
 
-        facts, graph_pin, source_pin = _resolve_current_observed_facts_values(
-            context=context,
-            input_graph_intent=input_graph_intent,
-            case_id=case_id,
-            frozen_at=frozen_at,
-        )
-        prepared = self._prepare(facts)
-        facts_pin = ArtifactPinV1(
-            artifact_kind="paired_observed_facts",
-            artifact_ref=facts.facts_ref,
-            artifact_hash=facts.facts_hash,
-        )
-        scope = {
-            "organization_id": facts.organization_id,
-            "workspace_id": facts.workspace_id,
-        }
-        with self._advisory_publication_transaction():
-            locked = _resolve_current_observed_facts_values(
-                context=context,
-                input_graph_intent=graph_pin,
-                case_id=case_id,
-                frozen_at=frozen_at,
-            )
-            if locked != (facts, graph_pin, source_pin):
-                raise ValueError("ADVISORY_OBSERVED_FACTS_SOURCE_CHANGED")
-            artifact_exists = self._connection.execute(
-                sql_query("SELECT 1 FROM ontology_build_artifacts WHERE artifact_ref = ?",'SELECT 1 FROM ontology_build_artifacts WHERE artifact_ref = %s'),
-                (facts.facts_ref,),
-            ).fetchone()
-            association_exists = self._connection.execute(
-                sql_query(f"SELECT 1 FROM {_ADVISORY_PUBLICATION_INDEX} WHERE artifact_ref = ?",f'SELECT 1 FROM {_ADVISORY_PUBLICATION_INDEX} WHERE artifact_ref = %s'),
-                (facts.facts_ref,),
-            ).fetchone()
-            if artifact_exists is None and association_exists is None:
-                self._insert_prepared((prepared,))
-                self._connection.execute(
-                    f"INSERT INTO {_ADVISORY_PUBLICATION_INDEX} "
-                    f"({', '.join(_ADVISORY_INDEX_COLUMNS)}) "
-                    f"VALUES ({', '.join(sql_query('?','%s') for _ in _ADVISORY_INDEX_COLUMNS)})",
-                    self._advisory_observed_facts_index_values(
-                        facts,
-                        input_graph_intent=graph_pin,
-                        source_capture=source_pin,
-                    ),
-                )
-            elif artifact_exists is None or association_exists is None:
-                raise ValueError("ADVISORY_OBSERVED_FACTS_INDEX_INCOMPLETE")
-            saved, saved_graph, saved_source = (
-                self.get_published_advisory_observed_facts(**scope, pin=facts_pin)
-            )
-            if (
-                saved != facts
-                or saved_graph != graph_pin
-                or saved_source != source_pin
-                or self._prepare(saved) != prepared
-            ):
-                raise ValueError("ADVISORY_OBSERVED_FACTS_PUBLICATION_CONFLICT")
-            final = _resolve_current_observed_facts_values(
-                context=context,
-                input_graph_intent=saved_graph,
-                case_id=case_id,
-                frozen_at=saved.frozen_at,
-            )
-            if final != (saved, saved_graph, saved_source):
-                raise ValueError("ADVISORY_OBSERVED_FACTS_SOURCE_CHANGED")
-            self._require_final_advisory_owner_access(context)
-        return saved
 
-    def get_published_advisory_suite_review(
-        self,
-        *,
-        organization_id: str,
-        workspace_id: str,
-        decision: ArtifactPinV1,
-    ) -> tuple[AdvisoryPairedSuiteReviewV1, OntologyPairedObligationSuiteV1]:
-        """Read one exact protected receipt/suite pair; this grants no access."""
 
-        from services._runtime_context_advisory.paired_inputs import (
-            _suite_from_subject,
-        )
 
-        if (
-            not isinstance(decision, ArtifactPinV1)
-            or decision.artifact_kind != "advisory_paired_suite_review"
-            or not decision.artifact_ref.startswith(_ADVISORY_SUITE_DECISION_PREFIX)
-        ):
-            raise ValueError("ADVISORY_SUITE_DECISION_PIN_MISMATCH")
-        decision = ArtifactPinV1.model_validate(decision.model_dump(mode="json"))
-        receipt_row = self._connection.execute(
-            sql_query("""SELECT organization_id, workspace_id, artifact_ref, artifact_hash,
-                      schema_version, payload_json
-               FROM ontology_build_artifacts WHERE artifact_ref = ?""",'SELECT organization_id, workspace_id, artifact_ref, artifact_hash,\n                      schema_version, payload_json\n               FROM ontology_build_artifacts WHERE artifact_ref = %s'),
-            (decision.artifact_ref,),
-        ).fetchone()
-        if receipt_row is None or receipt_row[:5] != (
-            organization_id,
-            workspace_id,
-            decision.artifact_ref,
-            decision.artifact_hash,
-            _ADVISORY_SUITE_REVIEW_SCHEMA,
-        ):
-            raise ValueError("ADVISORY_SUITE_REVIEW_PUBLICATION_MISMATCH")
-        try:
-            receipt = AdvisoryPairedSuiteReviewV1.model_validate_json(receipt_row[5])
-        except ValidationError as exc:
-            raise ValueError("ADVISORY_SUITE_REVIEW_PAYLOAD_MISMATCH") from exc
-        if self._prepare(receipt) != receipt_row:
-            raise ValueError("ADVISORY_SUITE_REVIEW_PAYLOAD_MISMATCH")
-        suite = _suite_from_subject(receipt)
-        suite_row = self._connection.execute(
-            sql_query("""SELECT organization_id, workspace_id, artifact_ref, artifact_hash,
-                      schema_version, payload_json
-               FROM ontology_build_artifacts WHERE artifact_ref = ?""",'SELECT organization_id, workspace_id, artifact_ref, artifact_hash,\n                      schema_version, payload_json\n               FROM ontology_build_artifacts WHERE artifact_ref = %s'),
-            (suite.suite_ref,),
-        ).fetchone()
-        if suite_row is None or suite_row[:5] != (
-            organization_id,
-            workspace_id,
-            suite.suite_ref,
-            suite.suite_hash,
-            "ontology_paired_obligation_suite.v1",
-        ):
-            raise ValueError("ADVISORY_SUITE_PUBLICATION_MISMATCH")
-        try:
-            saved_suite = OntologyPairedObligationSuiteV1.model_validate_json(
-                suite_row[5]
-            )
-        except ValidationError as exc:
-            raise ValueError("ADVISORY_SUITE_PAYLOAD_MISMATCH") from exc
-        if saved_suite != suite or self._prepare(saved_suite) != suite_row:
-            raise ValueError("ADVISORY_SUITE_PAYLOAD_MISMATCH")
-        return receipt, saved_suite
 
-    def _publish_advisory_suite_review(
-        self,
-        *,
-        context: AdvisoryTrialOwnerContext,
-        compiler_inputs: ArtifactPinV1,
-        receipt: AdvisoryPairedSuiteReviewV1,
-        suite: OntologyPairedObligationSuiteV1,
-    ) -> tuple[AdvisoryPairedSuiteReviewV1, OntologyPairedObligationSuiteV1]:
-        from services.runtime_learning_trial_service import (
-            _require_advisory_trial_owner_context,
-            _resolve_current_suite_review_values,
-        )
 
-        _require_advisory_trial_owner_context(context)
-        if context.build_store is not self:
-            raise ValueError("ADVISORY_TRIAL_STORE_MISMATCH")
-        if in_transaction(self._connection):
-            raise RuntimeError(
-                "advisory publication cannot nest inside an active transaction"
-            )
-        if not isinstance(receipt, AdvisoryPairedSuiteReviewV1) or not isinstance(
-            suite, OntologyPairedObligationSuiteV1
-        ):
-            raise ValueError("ADVISORY_SUITE_PAYLOAD_MISMATCH")
-        receipt = AdvisoryPairedSuiteReviewV1.model_validate(
-            receipt.model_dump(mode="json")
-        )
-        suite = OntologyPairedObligationSuiteV1.model_validate(
-            suite.model_dump(mode="json")
-        )
-        competency = (
-            ArtifactPinV1(
-                artifact_kind="competency_contract",
-                artifact_ref=suite.competency_contract_ref,
-                artifact_hash=suite.competency_contract_hash,
-            )
-            if suite.competency_contract_ref is not None
-            else None
-        )
 
-        def resolve_expected():
-            return _resolve_current_suite_review_values(
-                context=context,
-                compiler_inputs=compiler_inputs,
-                cases=tuple(suite.cases),
-                reviewed_at=suite.reviewed_at,
-                competency=competency,
-            )
 
-        expected = resolve_expected()
-        if expected != (receipt, suite):
-            raise ValueError("ADVISORY_SUITE_PAYLOAD_MISMATCH")
-        prepared = (self._prepare(receipt), self._prepare(suite))
-        decision = ArtifactPinV1(
-            artifact_kind="advisory_paired_suite_review",
-            artifact_ref=receipt.decision_ref,
-            artifact_hash=receipt.decision_hash,
-        )
-        scope = {
-            "organization_id": receipt.organization_id,
-            "workspace_id": receipt.workspace_id,
-        }
-        refs = (receipt.decision_ref, suite.suite_ref)
-        with self._advisory_publication_transaction():
-            if resolve_expected() != expected:
-                raise ValueError("ADVISORY_SUITE_SOURCE_CHANGED")
-            rows = self._connection.execute(
-                sql_query("""SELECT artifact_ref FROM ontology_build_artifacts
-                   WHERE artifact_ref IN (?, ?)""",'SELECT artifact_ref FROM ontology_build_artifacts\n                   WHERE artifact_ref IN (%s, %s)'),
-                refs,
-            ).fetchall()
-            if not rows:
-                self._insert_prepared(prepared)
-            elif len(rows) != 2 or {row[0] for row in rows} != set(refs):
-                raise ValueError("ADVISORY_SUITE_PARTIAL_OR_CONFLICTING")
-            saved = self.get_published_advisory_suite_review(**scope, decision=decision)
-            if saved != expected or tuple(self._prepare(value) for value in saved) != (
-                prepared
-            ):
-                raise ValueError("ADVISORY_SUITE_PUBLICATION_CONFLICT")
-            if resolve_expected() != saved:
-                raise ValueError("ADVISORY_SUITE_SOURCE_CHANGED")
-            self._require_final_advisory_owner_access(context)
-        return saved
 
-    def _advisory_initial_index_rows(
-        self, inputs: AdvisoryCompilerInputsV1
-    ) -> list[tuple]:
-        # Query the exact invocation key, including foreign-scope rows so a
-        # corrupted association cannot turn an existing invocation into a miss.
-        return self._connection.execute(
-            sql_query("""SELECT organization_id, workspace_id, publication_kind,
-                artifact_ref, artifact_hash, payload_hash, input_ref, input_hash,
-                derivation_ref, derivation_hash, subject_ref, subject_hash
-            FROM advisory_trial_native_publication_index
-            WHERE input_ref = ? AND publication_kind IN
-                ('initial_candidate', 'initial_validation', 'initial_plan')""","SELECT organization_id, workspace_id, publication_kind,\n                artifact_ref, artifact_hash, payload_hash, input_ref, input_hash,\n                derivation_ref, derivation_hash, subject_ref, subject_hash\n            FROM advisory_trial_native_publication_index\n            WHERE input_ref = %s AND publication_kind IN\n                ('initial_candidate', 'initial_validation', 'initial_plan')"),
-            (inputs.input_ref,),
-        ).fetchall()
 
-    @staticmethod
-    def _advisory_initial_index_values(
-        inputs: AdvisoryCompilerInputsV1,
-        output: BaseModel,
-        publication_kind: str,
-        ref_field: str,
-        hash_field: str,
-    ) -> tuple:
-        ref, digest = getattr(output, ref_field), getattr(output, hash_field)
-        return (
-            inputs.organization_id,
-            inputs.workspace_id,
-            publication_kind,
-            ref,
-            digest,
-            "sha256:" + content_hash(output.model_dump(mode="json")),
-            inputs.input_ref,
-            inputs.input_hash,
-            None,
-            None,
-            ref,
-            digest,
-        )
 
-    def _read_advisory_native_artifact(
-        self,
-        *,
-        organization_id: str,
-        workspace_id: str,
-        pin: ArtifactPinV1,
-        contract_type: type[ContractT],
-    ) -> ContractT:
-        row = self._connection.execute(
-            sql_query("""SELECT organization_id, workspace_id, artifact_ref, artifact_hash,
-                schema_version, payload_json FROM ontology_build_artifacts
-                WHERE artifact_ref = ?""",'SELECT organization_id, workspace_id, artifact_ref, artifact_hash,\n                schema_version, payload_json FROM ontology_build_artifacts\n                WHERE artifact_ref = %s'),
-            (pin.artifact_ref,),
-        ).fetchone()
-        if row is None or row[:4] != (
-            organization_id,
-            workspace_id,
-            pin.artifact_ref,
-            pin.artifact_hash,
-        ):
-            raise ValueError("ADVISORY_INITIAL_ARTIFACT_MISMATCH")
-        value = contract_type.model_validate_json(row[5])
-        if self._prepare(value) != row:
-            raise ValueError("ADVISORY_INITIAL_PAYLOAD_MISMATCH")
-        return value
 
-    def get_advisory_initial_outputs(
-        self,
-        *,
-        organization_id: str,
-        workspace_id: str,
-        inputs: ArtifactPinV1,
-    ) -> tuple[
-        NormativeSemanticCandidateSetV1, ValidationContractV1, CompiledRulePlanV1
-    ]:
-        """Read exact storage proof, without claiming current access or source bytes."""
-        from services._runtime_context_advisory.compiler import (
-            _validate_stored_initial_output_values,
-        )
 
-        saved_input = self.get_published_advisory_compiler_inputs(
-            organization_id=organization_id,
-            workspace_id=workspace_id,
-            pin=inputs,
-        )
-        rows = self._advisory_initial_index_rows(saved_input)
-        if len(rows) != 3 or {row[2] for row in rows} != {
-            item[0] for item in _ADVISORY_INITIAL_OUTPUTS
-        }:
-            raise ValueError("ADVISORY_INITIAL_INDEX_INCOMPLETE")
-        by_kind = {row[2]: row for row in rows}
-        outputs = []
-        for (
-            publication_kind,
-            kind,
-            contract,
-            ref_field,
-            hash_field,
-        ) in _ADVISORY_INITIAL_OUTPUTS:
-            row = by_kind[publication_kind]
-            output = self._read_advisory_native_artifact(
-                organization_id=organization_id,
-                workspace_id=workspace_id,
-                pin=ArtifactPinV1(
-                    artifact_kind=kind, artifact_ref=row[3], artifact_hash=row[4]
-                ),
-                contract_type=contract,
-            )
-            expected = self._advisory_initial_index_values(
-                saved_input, output, publication_kind, ref_field, hash_field
-            )
-            all_rows = self._connection.execute(
-                sql_query(f"SELECT * FROM {_ADVISORY_PUBLICATION_INDEX} WHERE artifact_ref = ?",f'SELECT * FROM {_ADVISORY_PUBLICATION_INDEX} WHERE artifact_ref = %s'),
-                (row[3],),
-            ).fetchall()
-            if row != expected or all_rows != [expected]:
-                raise ValueError("ADVISORY_INITIAL_INDEX_MISMATCH")
-            outputs.append(output)
-        boundary = self._read_advisory_native_artifact(
-            organization_id=organization_id,
-            workspace_id=workspace_id,
-            pin=saved_input.boundary,
-            contract_type=CanonicalEvidenceBoundaryV1,
-        )
-        competency = self._read_advisory_native_artifact(
-            organization_id=organization_id,
-            workspace_id=workspace_id,
-            pin=saved_input.competency,
-            contract_type=CompetencyContractV1,
-        )
-        candidate, validation, plan = outputs
-        _validate_stored_initial_output_values(
-            inputs=saved_input,
-            boundary=boundary,
-            competency=competency,
-            candidate=candidate,
-            validation=validation,
-            plan=plan,
-        )
-        return candidate, validation, plan
 
-    def get_advisory_producing_inputs(
-        self,
-        *,
-        organization_id: str,
-        workspace_id: str,
-        output: ArtifactPinV1,
-    ) -> AdvisoryCompilerInputsV1:
-        """Resolve an exact initial or trial output through complete storage proof."""
-        if not isinstance(output, ArtifactPinV1):
-            raise ValueError("ADVISORY_INITIAL_OUTPUT_PIN_MISMATCH")
-        specification = next(
-            (
-                item
-                for item in _ADVISORY_INITIAL_OUTPUTS
-                if item[1] == output.artifact_kind
-            ),
-            None,
-        )
-        if specification is None:
-            raise ValueError("ADVISORY_INITIAL_OUTPUT_PIN_MISMATCH")
-        rows = self._connection.execute(
-            sql_query(f"SELECT * FROM {_ADVISORY_PUBLICATION_INDEX} WHERE artifact_ref = ?",f'SELECT * FROM {_ADVISORY_PUBLICATION_INDEX} WHERE artifact_ref = %s'),
-            (output.artifact_ref,),
-        ).fetchall()
-        if len(rows) == 1 and rows[0][2] in {"trial_candidate", "trial_plan"}:
-            row = rows[0]
-            if output.artifact_kind not in {
-                "normative_semantic_candidate_set",
-                "compiled_rule_plan",
-            }:
-                raise ValueError("ADVISORY_TRIAL_DERIVATION_PIN_MISMATCH")
-            expected_kind = (
-                "trial_candidate"
-                if output.artifact_kind == "normative_semantic_candidate_set"
-                else "trial_plan"
-            )
-            if row[:5] != (
-                organization_id,
-                workspace_id,
-                expected_kind,
-                output.artifact_ref,
-                output.artifact_hash,
-            ):
-                raise ValueError("ADVISORY_TRIAL_INDEX_MISMATCH")
-            values = self._read_advisory_trial_outputs(
-                organization_id=organization_id,
-                workspace_id=workspace_id,
-                pin=ArtifactPinV1(
-                    artifact_kind="advisory_trial_variant",
-                    artifact_ref=row[8],
-                    artifact_hash=row[9],
-                ),
-            )
-            value = values[0 if expected_kind == "trial_candidate" else 1]
-            if self._prepare(value)[2:4] != (output.artifact_ref, output.artifact_hash):
-                raise ValueError("ADVISORY_TRIAL_INDEX_MISMATCH")
-            return self.get_published_advisory_compiler_inputs(
-                organization_id=organization_id,
-                workspace_id=workspace_id,
-                pin=values[2].inputs,
-            )
-        if len(rows) != 1 or rows[0][:5] != (
-            organization_id,
-            workspace_id,
-            specification[0],
-            output.artifact_ref,
-            output.artifact_hash,
-        ):
-            raise ValueError("ADVISORY_INITIAL_INDEX_MISMATCH")
-        row = rows[0]
-        input_pin = ArtifactPinV1(
-            artifact_kind="advisory_compiler_inputs",
-            artifact_ref=row[6],
-            artifact_hash=row[7],
-        )
-        saved = self.get_published_advisory_compiler_inputs(
-            organization_id=organization_id,
-            workspace_id=workspace_id,
-            pin=input_pin,
-        )
-        outputs = self.get_advisory_initial_outputs(
-            organization_id=organization_id,
-            workspace_id=workspace_id,
-            inputs=input_pin,
-        )
-        value = outputs[_ADVISORY_INITIAL_OUTPUTS.index(specification)]
-        if (getattr(value, specification[3]), getattr(value, specification[4])) != (
-            output.artifact_ref,
-            output.artifact_hash,
-        ):
-            raise ValueError("ADVISORY_INITIAL_OUTPUT_PIN_MISMATCH")
-        return saved
 
-    def _advisory_trial_index_rows(
-        self, receipt: AdvisoryTrialVariantV1
-    ) -> list[tuple]:
-        # Include conflicting subject/ref associations even when the requested
-        # derivation key itself has no rows. Foreign scope is never a cache miss.
-        return self._connection.execute(
-            sql_query(f"""SELECT * FROM {_ADVISORY_PUBLICATION_INDEX}
-            WHERE derivation_ref = ? OR artifact_ref IN (?, ?)
-            OR (publication_kind = 'trial_derivation' AND subject_ref = ?)""",f"SELECT * FROM {_ADVISORY_PUBLICATION_INDEX}\n            WHERE derivation_ref = %s OR artifact_ref IN (%s, %s)\n            OR (publication_kind = 'trial_derivation' AND subject_ref = %s)"),
-            (
-                receipt.variant_ref,
-                receipt.variant_ref,
-                receipt.candidate.artifact_ref,
-                receipt.candidate.artifact_ref,
-            ),
-        ).fetchall()
 
-    @staticmethod
-    def _advisory_trial_index_values(
-        inputs: AdvisoryCompilerInputsV1,
-        receipt: AdvisoryTrialVariantV1,
-        output: BaseModel,
-        specification: tuple,
-    ) -> tuple:
-        ref, digest = (
-            getattr(output, specification[3]),
-            getattr(output, specification[4]),
-        )
-        subject = (
-            (receipt.candidate.artifact_ref, receipt.candidate.artifact_hash)
-            if specification[0] == "trial_derivation"
-            else (ref, digest)
-        )
-        return (
-            inputs.organization_id,
-            inputs.workspace_id,
-            specification[0],
-            ref,
-            digest,
-            "sha256:" + content_hash(output.model_dump(mode="json")),
-            inputs.input_ref,
-            inputs.input_hash,
-            receipt.variant_ref,
-            receipt.variant_hash,
-            *subject,
-        )
-
-    def _advisory_trial_source_values(
-        self,
-        *,
-        organization_id: str,
-        workspace_id: str,
-        receipt: AdvisoryTrialVariantV1,
-        _allow_repair: bool = True,
-    ) -> tuple[
-        AdvisoryCompilerInputsV1,
-        tuple[
-            NormativeSemanticCandidateSetV1, ValidationContractV1, CompiledRulePlanV1
-        ],
-        NormativeSemanticCandidateSetV1,
-        AdvisoryTrialVariantV1 | None,
-        CompetencyContractV1,
-    ]:
-        scope = dict(organization_id=organization_id, workspace_id=workspace_id)
-        if (receipt.organization_id, receipt.workspace_id) != (
-            organization_id,
-            workspace_id,
-        ):
-            raise ValueError("ADVISORY_TRIAL_SCOPE_MISMATCH")
-        inputs = self.get_published_advisory_compiler_inputs(
-            **scope, pin=receipt.inputs
-        )
-        initial = self.get_advisory_initial_outputs(**scope, inputs=receipt.inputs)
-        original = initial[0]
-        original_pin = ArtifactPinV1(
-            artifact_kind="normative_semantic_candidate_set",
-            artifact_ref=original.candidate_set_ref,
-            artifact_hash=original.candidate_set_hash,
-        )
-        prior = None
-        if receipt.variant == "ADD_MISSING_FRAME":
-            if not _allow_repair:
-                raise ValueError("repair predecessor is not the native omitted variant")
-            prior_pin = self._advisory_derivation_pin_for_candidate(
-                **scope, candidate=receipt.source
-            )
-            source, _prior_plan, prior = self._read_advisory_trial_outputs(
-                **scope, pin=prior_pin, _allow_repair=False
-            )
-            if (
-                prior.variant != "OMIT_EXCEPTION"
-                or prior.inputs != receipt.inputs
-                or prior.source != original_pin
-            ):
-                raise ValueError("repair predecessor is not the native omitted variant")
-        else:
-            if receipt.source != original_pin:
-                raise ValueError(
-                    "trial receipt source is not an initial native candidate"
-                )
-            source = original
-        competency = self._read_advisory_native_artifact(
-            **scope, pin=inputs.competency, contract_type=CompetencyContractV1
-        )
-        return inputs, initial, source, prior, competency
-
-    def _read_advisory_trial_outputs(
-        self,
-        *,
-        organization_id: str,
-        workspace_id: str,
-        pin: ArtifactPinV1,
-        _allow_repair: bool = True,
-    ) -> tuple[
-        NormativeSemanticCandidateSetV1, CompiledRulePlanV1, AdvisoryTrialVariantV1
-    ]:
-        from services._runtime_context_advisory.compiler import (
-            _validate_advisory_trial_output_values,
-        )
-
-        if (
-            not isinstance(pin, ArtifactPinV1)
-            or pin.artifact_kind != "advisory_trial_variant"
-        ):
-            raise ValueError("ADVISORY_TRIAL_DERIVATION_PIN_MISMATCH")
-        scope = dict(organization_id=organization_id, workspace_id=workspace_id)
-        receipt = self._read_advisory_native_artifact(
-            **scope, pin=pin, contract_type=AdvisoryTrialVariantV1
-        )
-        rows = self._advisory_trial_index_rows(receipt)
-        if len(rows) != 3 or {row[2] for row in rows} != {
-            item[0] for item in _ADVISORY_TRIAL_OUTPUTS
-        }:
-            raise ValueError("ADVISORY_TRIAL_INDEX_INCOMPLETE")
-        inputs, initial, source, prior, competency = self._advisory_trial_source_values(
-            **scope, receipt=receipt, _allow_repair=_allow_repair
-        )
-        by_kind = {row[2]: row for row in rows}
-        outputs = []
-        for specification in _ADVISORY_TRIAL_OUTPUTS:
-            row = by_kind[specification[0]]
-            value = self._read_advisory_native_artifact(
-                **scope,
-                pin=ArtifactPinV1(
-                    artifact_kind=specification[1],
-                    artifact_ref=row[3],
-                    artifact_hash=row[4],
-                ),
-                contract_type=specification[2],
-            )
-            expected = self._advisory_trial_index_values(
-                inputs, receipt, value, specification
-            )
-            all_rows = self._connection.execute(
-                sql_query(f"SELECT * FROM {_ADVISORY_PUBLICATION_INDEX} WHERE artifact_ref = ?",f'SELECT * FROM {_ADVISORY_PUBLICATION_INDEX} WHERE artifact_ref = %s'),
-                (row[3],),
-            ).fetchall()
-            if row != expected or all_rows != [expected]:
-                raise ValueError("ADVISORY_TRIAL_INDEX_MISMATCH")
-            outputs.append(value)
-        candidate, plan, saved = outputs
-        if saved != receipt:
-            raise ValueError("ADVISORY_TRIAL_DERIVATION_MISMATCH")
-        _validate_advisory_trial_output_values(
-            inputs=inputs,
-            source=source,
-            original=initial[0],
-            prior_receipt=prior,
-            validation=initial[1],
-            competency=competency,
-            candidate=candidate,
-            plan=plan,
-            receipt=receipt,
-        )
-        return candidate, plan, receipt
-
-    def get_published_advisory_trial_derivation(
-        self,
-        *,
-        organization_id: str,
-        workspace_id: str,
-        pin: ArtifactPinV1,
-    ) -> AdvisoryTrialVariantV1:
-        return self._read_advisory_trial_outputs(
-            organization_id=organization_id, workspace_id=workspace_id, pin=pin
-        )[2]
-
-    def _advisory_derivation_pin_for_candidate(
-        self,
-        *,
-        organization_id: str,
-        workspace_id: str,
-        candidate: ArtifactPinV1,
-    ) -> ArtifactPinV1:
-        if (
-            not isinstance(candidate, ArtifactPinV1)
-            or candidate.artifact_kind != "normative_semantic_candidate_set"
-        ):
-            raise ValueError("ADVISORY_TRIAL_CANDIDATE_PIN_MISMATCH")
-        rows = self._connection.execute(
-            sql_query(f"SELECT * FROM {_ADVISORY_PUBLICATION_INDEX} WHERE publication_kind = 'trial_derivation' AND subject_ref = ?",f"SELECT * FROM {_ADVISORY_PUBLICATION_INDEX} WHERE publication_kind = 'trial_derivation' AND subject_ref = %s"),
-            (candidate.artifact_ref,),
-        ).fetchall()
-        if (
-            len(rows) != 1
-            or rows[0][:2] != (organization_id, workspace_id)
-            or rows[0][10:] != (candidate.artifact_ref, candidate.artifact_hash)
-        ):
-            raise ValueError("ADVISORY_TRIAL_INDEX_MISMATCH")
-        return ArtifactPinV1(
-            artifact_kind="advisory_trial_variant",
-            artifact_ref=rows[0][3],
-            artifact_hash=rows[0][4],
-        )
-
-    def get_advisory_trial_derivation_for_candidate(
-        self,
-        *,
-        organization_id: str,
-        workspace_id: str,
-        candidate: ArtifactPinV1,
-    ) -> AdvisoryTrialVariantV1:
-        pin = self._advisory_derivation_pin_for_candidate(
-            organization_id=organization_id,
-            workspace_id=workspace_id,
-            candidate=candidate,
-        )
-        receipt = self.get_published_advisory_trial_derivation(
-            organization_id=organization_id, workspace_id=workspace_id, pin=pin
-        )
-        if receipt.candidate != candidate:
-            raise ValueError("ADVISORY_TRIAL_CANDIDATE_PIN_MISMATCH")
-        return receipt
-
-    def get_advisory_trial_plan_for_derivation(
-        self,
-        *,
-        organization_id: str,
-        workspace_id: str,
-        derivation: ArtifactPinV1,
-    ) -> CompiledRulePlanV1:
-        return self._read_advisory_trial_outputs(
-            organization_id=organization_id, workspace_id=workspace_id, pin=derivation
-        )[1]
-
-    def _publish_advisory_trial_derivation(
-        self,
-        *,
-        context: AdvisoryTrialOwnerContext,
-        derivation: AdvisoryTrialVariantV1,
-    ) -> AdvisoryTrialVariantV1:
-        from services.runtime_learning_trial_service import (
-            _compile_advisory_trial_values,
-            _require_advisory_trial_owner_context,
-            _resolve_current_compiler_input_values,
-        )
-        from services._runtime_context_advisory.compiler import (
-            _validated_live_value,
-            _validate_advisory_trial_output_values,
-            _validate_live_initial_output_values,
-        )
-
-        _require_advisory_trial_owner_context(context)
-        if context.build_store is not self:
-            raise ValueError("ADVISORY_TRIAL_STORE_MISMATCH")
-        if in_transaction(self._connection):
-            raise RuntimeError(
-                "advisory publication cannot nest inside an active transaction"
-            )
-        derivation = _validated_live_value(
-            derivation, AdvisoryTrialVariantV1, "derivation"
-        )
-        scope = dict(
-            organization_id=context.actor_context.organization_id,
-            workspace_id=context.actor_context.workspace_id,
-        )
-        inputs, initial, source, prior, competency = self._advisory_trial_source_values(
-            **scope, receipt=derivation
-        )
-        boundary, live_competency, _brief, capture = (
-            _resolve_current_compiler_input_values(context=context, inputs=inputs)
-        )
-        _validate_live_initial_output_values(
-            inputs=inputs,
-            boundary=boundary,
-            competency=live_competency,
-            source_capture=capture,
-            candidate=initial[0],
-            validation=initial[1],
-            plan=initial[2],
-        )
-        pin = ArtifactPinV1(
-            artifact_kind="advisory_trial_variant",
-            artifact_ref=derivation.variant_ref,
-            artifact_hash=derivation.variant_hash,
-        )
-        had_publication = (
-            bool(self._advisory_trial_index_rows(derivation))
-            or self._connection.execute(
-                sql_query("SELECT 1 FROM ontology_build_artifacts WHERE artifact_ref = ?",'SELECT 1 FROM ontology_build_artifacts WHERE artifact_ref = %s'),
-                (derivation.variant_ref,),
-            ).fetchone()
-            is not None
-        )
-        if had_publication:
-            proposed = self._read_advisory_trial_outputs(**scope, pin=pin)
-        else:
-            proposed = _compile_advisory_trial_values(
-                inputs=inputs,
-                source=source,
-                original=initial[0],
-                validation=initial[1],
-                competency=competency,
-                derivation=derivation,
-            )
-        if canonical_json(proposed[2].model_dump(mode="json")) != canonical_json(
-            derivation.model_dump(mode="json")
-        ):
-            raise ValueError("ADVISORY_TRIAL_DERIVATION_MISMATCH")
-        _validate_advisory_trial_output_values(
-            inputs=inputs,
-            source=source,
-            original=initial[0],
-            prior_receipt=prior,
-            validation=initial[1],
-            competency=competency,
-            candidate=proposed[0],
-            plan=proposed[1],
-            receipt=proposed[2],
-        )
-        prepared = tuple(self._prepare(value) for value in proposed)
-        with self._advisory_publication_transaction():
-            current = self._advisory_trial_source_values(**scope, receipt=derivation)
-            if current != (inputs, initial, source, prior, competency):
-                raise ValueError("ADVISORY_TRIAL_SOURCE_MISMATCH")
-            boundary, live_competency, _brief, capture = (
-                _resolve_current_compiler_input_values(context=context, inputs=inputs)
-            )
-            _validate_live_initial_output_values(
-                inputs=inputs,
-                boundary=boundary,
-                competency=live_competency,
-                source_capture=capture,
-                candidate=initial[0],
-                validation=initial[1],
-                plan=initial[2],
-            )
-            if (
-                self._advisory_trial_index_rows(derivation)
-                or self._connection.execute(
-                    sql_query("SELECT 1 FROM ontology_build_artifacts WHERE artifact_ref = ?",'SELECT 1 FROM ontology_build_artifacts WHERE artifact_ref = %s'),
-                    (derivation.variant_ref,),
-                ).fetchone()
-                is not None
-            ):
-                outputs = self._read_advisory_trial_outputs(**scope, pin=pin)
-                if tuple(self._prepare(value) for value in outputs) != prepared:
-                    raise ValueError("ADVISORY_TRIAL_PAYLOAD_MISMATCH")
-            else:
-                if had_publication:
-                    raise ValueError("ADVISORY_TRIAL_INDEX_INCOMPLETE")
-                for value in prepared:
-                    if (
-                        self._connection.execute(
-                            sql_query(f"SELECT 1 FROM {_ADVISORY_PUBLICATION_INDEX} WHERE artifact_ref = ?",f'SELECT 1 FROM {_ADVISORY_PUBLICATION_INDEX} WHERE artifact_ref = %s'),
-                            (value[2],),
-                        ).fetchone()
-                        is not None
-                    ):
-                        raise ValueError("ADVISORY_TRIAL_OUTPUT_ALREADY_ASSOCIATED")
-                _validate_advisory_trial_output_values(
-                    inputs=inputs,
-                    source=source,
-                    original=initial[0],
-                    prior_receipt=prior,
-                    validation=initial[1],
-                    competency=competency,
-                    candidate=proposed[0],
-                    plan=proposed[1],
-                    receipt=proposed[2],
-                )
-                self._insert_prepared(prepared)
-                for specification, output in zip(
-                    _ADVISORY_TRIAL_OUTPUTS, proposed, strict=True
-                ):
-                    self._connection.execute(
-                        sql_query(f"INSERT INTO {_ADVISORY_PUBLICATION_INDEX} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",f'INSERT INTO {_ADVISORY_PUBLICATION_INDEX} VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)'),
-                        self._advisory_trial_index_values(
-                            inputs, derivation, output, specification
-                        ),
-                    )
-                outputs = self._read_advisory_trial_outputs(**scope, pin=pin)
-            _resolve_current_compiler_input_values(context=context, inputs=inputs)
-            self._require_final_advisory_owner_access(context)
-        return outputs[2]
-
-    def _publish_advisory_trial_pair(
-        self,
-        *,
-        context: AdvisoryTrialOwnerContext,
-        baseline_inputs: AdvisoryTrialBuildInputsV1,
-        baseline_snapshot: ExploratoryGraphSnapshotV1,
-        baseline_integrity: ExploratoryGraphSnapshotIntegrityV1,
-        baseline_manifest: OntologyBuildManifestV1,
-        successor_inputs: AdvisoryTrialBuildInputsV1,
-        successor_snapshot: ExploratoryGraphSnapshotV1,
-        successor_integrity: ExploratoryGraphSnapshotIntegrityV1,
-        successor_manifest: OntologyBuildManifestV1,
-    ) -> PairedEvaluationSubjectV1:
-        from services.runtime_learning_trial_service import (
-            RuntimeLearningTrialService,
-            _authenticate_advisory_trial_pair_resources,
-            _require_advisory_trial_owner_context,
-            _resolve_context_only_pair_values,
-        )
-
-        _require_advisory_trial_owner_context(context)
-        if context.build_store is not self:
-            raise ValueError("ADVISORY_TRIAL_STORE_MISMATCH")
-        if in_transaction(self._connection):
-            raise RuntimeError(
-                "advisory publication cannot nest inside an active transaction"
-            )
-        supplied = (
-            baseline_inputs,
-            baseline_snapshot,
-            baseline_integrity,
-            baseline_manifest,
-            successor_inputs,
-            successor_snapshot,
-            successor_integrity,
-            successor_manifest,
-        )
-        supplied = tuple(
-            type(value).model_validate(value.model_dump(mode="json"))
-            for value in supplied
-        )
-        (
-            baseline_inputs,
-            baseline_snapshot,
-            baseline_integrity,
-            baseline_manifest,
-            successor_inputs,
-            successor_snapshot,
-            successor_integrity,
-            successor_manifest,
-        ) = supplied
-
-        def pin(kind, value, ref_field, hash_field):
-            return ArtifactPinV1(
-                artifact_kind=kind,
-                artifact_ref=getattr(value, ref_field),
-                artifact_hash=getattr(value, hash_field),
-            )
-
-        def resolve_expected():
-            producer = _authenticate_advisory_trial_pair_resources(
-                context.installed_resources
-            )
-            resolved = _resolve_context_only_pair_values(
-                context=context,
-                source_manifest=ArtifactPinV1(
-                    artifact_kind="ontology_build_manifest",
-                    artifact_ref=baseline_inputs.origin_manifest.artifact_ref,
-                    artifact_hash=baseline_inputs.origin_manifest.artifact_hash,
-                ),
-                baseline_candidate=baseline_inputs.candidate,
-                baseline_derivation=baseline_inputs.derivation,
-                baseline_plan=baseline_inputs.plan,
-                successor_candidate=successor_inputs.candidate,
-                successor_derivation=successor_inputs.derivation,
-                successor_plan=successor_inputs.plan,
-                validation=baseline_inputs.validation,
-                compiler_inputs=baseline_inputs.compiler_inputs,
-                producer_module_bytes=producer,
-            )
-            if (
-                baseline_inputs.recorded_at != successor_inputs.recorded_at
-                or baseline_inputs.validation != successor_inputs.validation
-                or baseline_inputs.compiler_inputs != successor_inputs.compiler_inputs
-            ):
-                raise ValueError("ADVISORY_TRIAL_PAIR_INPUT_MISMATCH")
-            expected = RuntimeLearningTrialService._project_context_only_pair_values(
-                origin_inputs=resolved.origin_inputs,
-                origin_manifest=resolved.origin_manifest,
-                origin_snapshot=resolved.origin_snapshot,
-                origin_integrity=resolved.origin_integrity,
-                source_capture=resolved.source_capture,
-                boundary=resolved.boundary,
-                assessment=resolved.assessment,
-                brief=resolved.brief,
-                competency=resolved.competency,
-                compiler_inputs=resolved.compiler_inputs,
-                original_candidate=resolved.original_candidate,
-                baseline_candidate=resolved.baseline_candidate,
-                baseline_derivation=resolved.baseline_derivation,
-                baseline_plan=resolved.baseline_plan,
-                successor_candidate=resolved.successor_candidate,
-                successor_derivation=resolved.successor_derivation,
-                successor_plan=resolved.successor_plan,
-                validation=resolved.validation,
-                producer_module_bytes=producer,
-                prepared_at=baseline_inputs.recorded_at,
-            )
-            if tuple(
-                canonical_json(value.model_dump(mode="json")) for value in expected[:8]
-            ) != tuple(
-                canonical_json(value.model_dump(mode="json")) for value in supplied
-            ):
-                raise ValueError("ADVISORY_TRIAL_PAIR_PAYLOAD_MISMATCH")
-            return expected
-
-        expected = resolve_expected()
-        prepared_artifacts = tuple(
-            self._prepare(value)
-            for value in (
-                expected[0],
-                expected[1],
-                expected[3],
-                expected[4],
-                expected[5],
-                expected[7],
-            )
-        )
-        prepared_integrities = tuple(
-            self._prepare(value) for value in (expected[2], expected[6])
-        )
-        expected_prepared = (*prepared_artifacts, *prepared_integrities)
-        refs = tuple(item[2] for item in expected_prepared)
-        if len(set(refs)) != 8:
-            raise ValueError("ADVISORY_TRIAL_PAIR_IDENTITY_CONFLICT")
-
-        def require_exact_state() -> bool:
-            rows = {
-                row[2]: row
-                for row in self._connection.execute(
-                    sql_query("""SELECT organization_id, workspace_id, artifact_ref,
-                              artifact_hash, schema_version, payload_json
-                       FROM ontology_build_artifacts
-                       WHERE artifact_ref IN (?, ?, ?, ?, ?, ?, ?, ?)""",'SELECT organization_id, workspace_id, artifact_ref,\n                              artifact_hash, schema_version, payload_json\n                       FROM ontology_build_artifacts\n                       WHERE artifact_ref IN (%s, %s, %s, %s, %s, %s, %s, %s)'),
-                    refs,
-                ).fetchall()
-            }
-            if not rows:
-                return False
-            if len(rows) != 8 or any(
-                rows.get(item[2]) != item for item in expected_prepared
-            ):
-                raise ValueError("ADVISORY_TRIAL_PAIR_PARTIAL_OR_CONFLICTING")
-            scope = dict(
-                organization_id=baseline_inputs.organization_id,
-                workspace_id=baseline_inputs.workspace_id,
-            )
-            for snapshot in (baseline_snapshot, successor_snapshot):
-                saved_snapshot, saved_integrity = (
-                    self.get_verified_exploratory_snapshot(
-                        **scope,
-                        pin=pin(
-                            "exploratory_graph_snapshot",
-                            snapshot,
-                            "snapshot_ref",
-                            "snapshot_hash",
-                        ),
-                    )
-                )
-                expected_integrity = (
-                    baseline_integrity
-                    if snapshot.snapshot_ref == baseline_snapshot.snapshot_ref
-                    else successor_integrity
-                )
-                if saved_snapshot != snapshot or saved_integrity != expected_integrity:
-                    raise ValueError("ADVISORY_TRIAL_PAIR_INTEGRITY_CONFLICT")
-            return True
-
-        with self._advisory_publication_transaction():
-            current = resolve_expected()
-            if tuple(current[:8]) != tuple(expected[:8]):
-                raise ValueError("ADVISORY_TRIAL_PAIR_SOURCE_CHANGED")
-            if not require_exact_state():
-                self._insert_snapshot_integrities(
-                    snapshots=(expected[1], expected[5]),
-                    integrities=(expected[2], expected[6]),
-                    prepared_artifacts=prepared_artifacts,
-                    prepared_integrities=prepared_integrities,
-                )
-                if not require_exact_state():
-                    raise ValueError("ADVISORY_TRIAL_PAIR_PUBLICATION_INCOMPLETE")
-            final_values = resolve_expected()
-            if tuple(final_values[:8]) != tuple(expected[:8]):
-                raise ValueError("ADVISORY_TRIAL_PAIR_SOURCE_CHANGED")
-            self._require_final_advisory_owner_access(context)
-        return expected[8]
-
-    def _compile_and_publish_advisory_initial(
-        self,
-        *,
-        context: AdvisoryTrialOwnerContext,
-        inputs: ArtifactPinV1,
-    ) -> tuple[
-        NormativeSemanticCandidateSetV1, ValidationContractV1, CompiledRulePlanV1
-    ]:
-        from services.runtime_learning_trial_service import (
-            _compile_advisory_initial_values,
-            _require_advisory_trial_owner_context,
-            _resolve_current_compiler_input_values,
-        )
-        from services._runtime_context_advisory.compiler import (
-            _validate_live_initial_output_values,
-        )
-
-        _require_advisory_trial_owner_context(context)
-        if context.build_store is not self:
-            raise ValueError("ADVISORY_TRIAL_STORE_MISMATCH")
-        if in_transaction(self._connection):
-            raise RuntimeError(
-                "advisory publication cannot nest inside an active transaction"
-            )
-        scope = {
-            "organization_id": context.actor_context.organization_id,
-            "workspace_id": context.actor_context.workspace_id,
-        }
-        saved_input = self.get_published_advisory_compiler_inputs(**scope, pin=inputs)
-        boundary, competency, _brief, source_capture = (
-            _resolve_current_compiler_input_values(context=context, inputs=saved_input)
-        )
-        had_publication = bool(self._advisory_initial_index_rows(saved_input))
-        if had_publication:
-            proposed = self.get_advisory_initial_outputs(**scope, inputs=inputs)
-        else:
-            proposed = _compile_advisory_initial_values(
-                inputs=saved_input,
-                boundary=boundary,
-                competency=competency,
-                source_capture=source_capture,
-            )
-        _validate_live_initial_output_values(
-            inputs=saved_input,
-            boundary=boundary,
-            competency=competency,
-            source_capture=source_capture,
-            candidate=proposed[0],
-            validation=proposed[1],
-            plan=proposed[2],
-        )
-        prepared = tuple(self._prepare(value) for value in proposed)
-        with self._advisory_publication_transaction():
-            current_input = self.get_published_advisory_compiler_inputs(
-                **scope, pin=inputs
-            )
-            if current_input != saved_input:
-                raise ValueError("ADVISORY_COMPILER_INPUT_PAYLOAD_MISMATCH")
-            boundary, competency, _brief, source_capture = (
-                _resolve_current_compiler_input_values(
-                    context=context, inputs=current_input
-                )
-            )
-            if self._advisory_initial_index_rows(current_input):
-                outputs = self.get_advisory_initial_outputs(**scope, inputs=inputs)
-                if tuple(self._prepare(value) for value in outputs) != prepared:
-                    raise ValueError("ADVISORY_INITIAL_PAYLOAD_MISMATCH")
-            else:
-                if had_publication:
-                    raise ValueError("ADVISORY_INITIAL_INDEX_INCOMPLETE")
-                for value in prepared:
-                    if (
-                        self._connection.execute(
-                            sql_query(f"SELECT 1 FROM {_ADVISORY_PUBLICATION_INDEX} WHERE artifact_ref = ?",f'SELECT 1 FROM {_ADVISORY_PUBLICATION_INDEX} WHERE artifact_ref = %s'),
-                            (value[2],),
-                        ).fetchone()
-                        is not None
-                    ):
-                        raise ValueError("ADVISORY_INITIAL_OUTPUT_ALREADY_ASSOCIATED")
-                _validate_live_initial_output_values(
-                    inputs=current_input,
-                    boundary=boundary,
-                    competency=competency,
-                    source_capture=source_capture,
-                    candidate=proposed[0],
-                    validation=proposed[1],
-                    plan=proposed[2],
-                )
-                self._insert_prepared(prepared)
-                for specification, value in zip(
-                    _ADVISORY_INITIAL_OUTPUTS, proposed, strict=True
-                ):
-                    self._connection.execute(
-                        sql_query(f"INSERT INTO {_ADVISORY_PUBLICATION_INDEX} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",f'INSERT INTO {_ADVISORY_PUBLICATION_INDEX} VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)'),
-                        self._advisory_initial_index_values(
-                            current_input,
-                            value,
-                            specification[0],
-                            specification[3],
-                            specification[4],
-                        ),
-                    )
-                outputs = self.get_advisory_initial_outputs(**scope, inputs=inputs)
-            _validate_live_initial_output_values(
-                inputs=current_input,
-                boundary=boundary,
-                competency=competency,
-                source_capture=source_capture,
-                candidate=outputs[0],
-                validation=outputs[1],
-                plan=outputs[2],
-            )
-            _resolve_current_compiler_input_values(
-                context=context, inputs=current_input
-            )
-            self._require_final_advisory_owner_access(context)
-        return outputs
 
     @contextmanager
     def _guard_readonly_workspace_callback(self, label: str):
@@ -3099,7 +1195,7 @@ class OntologyBuildStore:
             connection.set_authorizer(None)
 
     @contextmanager
-    def _guard_private_advisory_index(self):
+    def _guard_workspace_index(self):
         connection = self._connection
         if enabled():
             with connection.callback_guard(readonly=False):yield
@@ -3111,7 +1207,6 @@ class OntologyBuildStore:
             protected_target = any(
                 target in (arg1, arg2)
                 for target in (
-                    _ADVISORY_PUBLICATION_INDEX,
                     "ontology_build_artifacts",
                 )
             )
@@ -3144,14 +1239,12 @@ class OntologyBuildStore:
                 or connection._writable_blob_attempted
             ):
                 raise RuntimeError(
-                    "generic callbacks cannot write ontology build artifacts or "
-                    "private advisory publication index"
+                    "generic callbacks cannot write ontology build artifacts"
                 )
         except sqlite3.DatabaseError as exc:
             if denied:
                 raise RuntimeError(
-                    "generic callbacks cannot write ontology build artifacts or "
-                    "private advisory publication index"
+                    "generic callbacks cannot write ontology build artifacts"
                 ) from exc
             raise
         finally:
@@ -3220,12 +1313,6 @@ class OntologyBuildStore:
                 raise ValueError("INVALID_STATE")
             validated = type(artifact).model_validate(payload)
             if validated.model_dump(mode="json") != payload:
-                raise ValueError("HASH_MISMATCH")
-        elif schema_version in _ADVISORY_PROPOSAL_MODELS:
-            model = _ADVISORY_PROPOSAL_MODELS[schema_version]
-            if type(artifact) is not model:
-                raise ValueError("INVALID_STATE")
-            if model.model_validate(payload).model_dump(mode="json") != payload:
                 raise ValueError("HASH_MISMATCH")
         elif schema_version in _WORKSPACE_REGISTRY_SCHEMAS:
             _validate_registered_artifact(artifact)
@@ -3307,7 +1394,13 @@ class OntologyBuildStore:
                     decision=decision.pin(), actor_id=actor_context.actor_id, revoked_at=recorded_at)
                 self._insert_prepared(tuple(self._prepare(v) for v in (decision,result)))
             if prior is None:
-                self._connection.execute(sql_query('INSERT INTO workspace_operation_request_index VALUES (?,?,?,?,?,?,?,?)','INSERT INTO workspace_operation_request_index VALUES (%s,%s,%s,%s,%s,%s,%s,%s)'),
+                self._connection.execute(sql_query(
+                    'INSERT INTO workspace_operation_request_index '
+                    '(organization_id,workspace_id,actor_ref,operation,request_id,request_hash,receipt_ref,receipt_hash) '
+                    'VALUES (?,?,?,?,?,?,?,?)',
+                    'INSERT INTO workspace_operation_request_index '
+                    '(organization_id,workspace_id,actor_ref,operation,request_id,request_hash,receipt_ref,receipt_hash) '
+                    'VALUES (%s,%s,%s,%s,%s,%s,%s,%s)'),
                     (scope['organization_id'],scope['workspace_id'],actor_context.actor_id,operation,request_id,request_hash,
                      result.artifact_ref,result.artifact_hash))
             service._scope(actor_context, owner=True)
@@ -3529,7 +1622,13 @@ class OntologyBuildStore:
             prepared = (self._prepare(value),)
             _reject_protected_publication(prepared)
             self._insert_prepared(prepared)
-            self._connection.execute(sql_query("INSERT INTO workspace_operation_request_index VALUES (?,?,?,?,?,?,?,?)",'INSERT INTO workspace_operation_request_index VALUES (%s,%s,%s,%s,%s,%s,%s,%s)'),
+            self._connection.execute(sql_query(
+                "INSERT INTO workspace_operation_request_index "
+                "(organization_id,workspace_id,actor_ref,operation,request_id,request_hash,receipt_ref,receipt_hash) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                "INSERT INTO workspace_operation_request_index "
+                "(organization_id,workspace_id,actor_ref,operation,request_id,request_hash,receipt_ref,receipt_hash) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)"),
                 (scope[0], scope[1], scope[2], "HR_SCREEN", request_id, row["request_hash"], value.artifact_ref, value.artifact_hash))
             self._connection.execute(sql_query("UPDATE hr_screening_operations SET status=?,result_ref=?,result_hash=?,stop_disposition=?,updated_at=? "
                 "WHERE organization_id=? AND workspace_id=? AND actor_id=? AND session_id=? AND request_id=?",'UPDATE hr_screening_operations SET status=%s,result_ref=%s,result_hash=%s,stop_disposition=%s,updated_at=%s WHERE organization_id=%s AND workspace_id=%s AND actor_id=%s AND session_id=%s AND request_id=%s'),
@@ -3631,16 +1730,24 @@ class OntologyBuildStore:
         def indexes(connection):
             connection.execute(
                 sql_query(
-                    "INSERT INTO workspace_operation_request_index VALUES (?,?,?,?,?,?,?,?)",
-                    "INSERT INTO workspace_operation_request_index VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                    "INSERT INTO workspace_operation_request_index "
+                    "(organization_id,workspace_id,actor_ref,operation,request_id,request_hash,receipt_ref,receipt_hash) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    "INSERT INTO workspace_operation_request_index "
+                    "(organization_id,workspace_id,actor_ref,operation,request_id,request_hash,receipt_ref,receipt_hash) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
                 ),
                 (*command_scope, request_hash, review.review_ref, review.review_hash),
             )
             if review.predecessor_pin is None:
                 connection.execute(
                     sql_query(
-                        "INSERT INTO workspace_operation_request_index VALUES (?,?,?,?,?,?,?,?)",
-                        "INSERT INTO workspace_operation_request_index VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                        "INSERT INTO workspace_operation_request_index "
+                        "(organization_id,workspace_id,actor_ref,operation,request_id,request_hash,receipt_ref,receipt_hash) "
+                        "VALUES (?,?,?,?,?,?,?,?)",
+                        "INSERT INTO workspace_operation_request_index "
+                        "(organization_id,workspace_id,actor_ref,operation,request_id,request_hash,receipt_ref,receipt_hash) "
+                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
                     ),
                     (*head_scope, request_hash, review.review_ref, review.review_hash),
                 )
@@ -3707,8 +1814,8 @@ class OntologyBuildStore:
 
     def publish_tender_review(self, *, artifact, command, verify_before_commit):
         """Closed documentary publication: exact aliases and actor/subject CAS only."""
-        from contracts.tender_review import TenderReviewRecordV1, TenderReviewReportV1, TenderReviewReportV2
-        if type(artifact) not in (TenderReviewRecordV1, TenderReviewReportV1, TenderReviewReportV2):
+        from contracts.tender_review import TenderReviewRecordV1, TenderReviewReportV1, TenderReviewReportV2, TenderReviewReportV3
+        if type(artifact) not in (TenderReviewRecordV1, TenderReviewReportV1, TenderReviewReportV2, TenderReviewReportV3):
             raise TypeError("documentary artifact required")
         # Revalidate copies before any query/index mutation.
         artifact = type(artifact).model_validate(artifact.model_dump(mode="json"))
@@ -3761,16 +1868,44 @@ class OntologyBuildStore:
         def indexes(connection):
             for alias in aliases:
                 connection.execute(
-                    sql_query("INSERT INTO workspace_operation_request_index VALUES (?,?,?,?,?,?,?,?)",'INSERT INTO workspace_operation_request_index VALUES (%s,%s,%s,%s,%s,%s,%s,%s)'),
+                    sql_query(
+                        "INSERT INTO workspace_operation_request_index "
+                        "(organization_id,workspace_id,actor_ref,operation,request_id,request_hash,receipt_ref,receipt_hash) "
+                        "VALUES (?,?,?,?,?,?,?,?)",
+                        "INSERT INTO workspace_operation_request_index "
+                        "(organization_id,workspace_id,actor_ref,operation,request_id,request_hash,receipt_ref,receipt_hash) "
+                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)"),
                     (*scope, operation, alias, request_hash, artifact.pin().artifact_ref, artifact.pin().artifact_hash),
                 )
-            if head_key is not None:
+            if head_key is None:
+                return
+            expected = command.expected_head_pin
+            if expected is None:
+                columns = (
+                    "organization_id,workspace_id,session_ref,target_ref,target_hash,"
+                    "subject_hash,actor_ref,record_ref,record_hash"
+                )
                 connection.execute(
-                    sql_query("INSERT INTO tender_review_heads VALUES (?,?,?,?,?,?,?,?,?) "
-                    "ON CONFLICT(organization_id,workspace_id,session_ref,target_ref,target_hash,subject_hash,actor_ref) "
-                    "DO UPDATE SET record_ref=excluded.record_ref,record_hash=excluded.record_hash",'INSERT INTO tender_review_heads VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(organization_id,workspace_id,session_ref,target_ref,target_hash,subject_hash,actor_ref) DO UPDATE SET record_ref=excluded.record_ref,record_hash=excluded.record_hash'),
+                    sql_query(
+                        f"INSERT INTO tender_review_heads ({columns}) VALUES (?,?,?,?,?,?,?,?,?)",
+                        f"INSERT INTO tender_review_heads ({columns}) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    ),
                     (*head_key, artifact.record_ref, artifact.record_hash),
                 )
+                return
+            updated = connection.execute(
+                sql_query(
+                    "UPDATE tender_review_heads SET record_ref=?,record_hash=? WHERE organization_id=? "
+                    "AND workspace_id=? AND session_ref=? AND target_ref=? AND target_hash=? "
+                    "AND subject_hash=? AND actor_ref=? AND record_ref=? AND record_hash=?",
+                    "UPDATE tender_review_heads SET record_ref=%s,record_hash=%s WHERE organization_id=%s "
+                    "AND workspace_id=%s AND session_ref=%s AND target_ref=%s AND target_hash=%s "
+                    "AND subject_hash=%s AND actor_ref=%s AND record_ref=%s AND record_hash=%s",
+                ),
+                (artifact.record_ref, artifact.record_hash, *head_key, expected.artifact_ref, expected.artifact_hash),
+            )
+            if updated.rowcount != 1:
+                raise ValueError("STALE_REVIEW_HEAD")
 
         self.atomic_write(artifacts=(artifact,), validate_before_insert=validate, mutate_indexes=indexes,
                           verify_before_commit=lambda: verify_before_commit(replay=False))
@@ -3992,163 +2127,13 @@ class OntologyBuildStore:
             project_fence_scope=project_fence_scope,
         )
 
-    def _publish_advisory_context(
-        self,
-        *,
-        actor_context,
-        command,
-        formation,
-        receipt,
-        verify_before_commit,
-    ):
-        from contracts.runtime_context_reconstruction import AdvisoryContextCommandV1
-        from services.runtime_context_formation_service import (
-            _verify_advisory_triple,
-            _require_bound_advisory_access,
-            _revalidate,
-        )
-        from storage.runtime_working_context_store import RuntimeTaskContextStore
 
-        command = _revalidate(AdvisoryContextCommandV1, command)
-        _require_bound_advisory_access(
-            build_store=self,
-            actor_context=actor_context,
-            session_ref=command.session_ref,
-            pins=tuple(
-                pin
-                for pair in command.request.outcomes
-                for pin in (pair.episode, pair.assessment)
-            ),
-        )
-        triple = _verify_advisory_triple(
-            actor_context=actor_context,
-            command=command,
-            formation=formation,
-            receipt=receipt,
-        )
-        command, formation, receipt = triple
-        facade = RuntimeTaskContextStore(self)
-        winner = receipt
-        winner_formation = formation
 
-        def validate_before_insert(connection):
-            nonlocal winner, winner_formation
-            if connection is not self._connection:
-                raise ValueError("INVALID_STATE")
-            saved = facade.get_advisory_receipt_for_request(
-                actor_context=actor_context, command=command
-            )
-            if saved is None:
-                return True
-            winner = saved
-            winner_formation = facade.get_advisory_formation(
-                actor_context=actor_context, pin=saved.formation
-            )
-            return False
-
-        def mutate_indexes(connection):
-            connection.execute(
-                sql_query("INSERT INTO workspace_operation_request_index "
-                "(organization_id, workspace_id, actor_ref, operation, request_id, request_hash, receipt_ref, receipt_hash) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",'INSERT INTO workspace_operation_request_index (organization_id, workspace_id, actor_ref, operation, request_id, request_hash, receipt_ref, receipt_hash) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)'),
-                (
-                    command.organization_id,
-                    command.workspace_id,
-                    command.actor_id,
-                    command.operation,
-                    command.request.request_id,
-                    command.command_hash,
-                    receipt.receipt_ref,
-                    receipt.receipt_hash,
-                ),
-            )
-
-        def current_access():
-            _require_bound_advisory_access(
-                build_store=self,
-                actor_context=actor_context,
-                session_ref=command.session_ref,
-                pins=tuple(source.source for source in winner_formation.sources),
-            )
-            verify_before_commit()
-            _require_bound_advisory_access(
-                build_store=self,
-                actor_context=actor_context,
-                session_ref=command.session_ref,
-                pins=tuple(source.source for source in winner_formation.sources),
-            )
-
-        # Full retained verification/current-source reads can exceed SQLite's
-        # five-second default under two contending authentic first writers.
-        # Bound this operation's wait without changing generic UoW behavior.
-        previous_timeout = None if enabled() else self._connection.execute("PRAGMA busy_timeout").fetchone()[0]
-        if not enabled():self._connection.execute("PRAGMA busy_timeout=60000")
-        try:
-            self._atomic_write(
-                artifacts=triple,
-                validate_before_insert=validate_before_insert,
-                mutate_indexes=mutate_indexes,
-                verify_before_commit=current_access,
-                advisory_actor=actor_context,
-            )
-        finally:
-            if not enabled():self._connection.execute(f"PRAGMA busy_timeout={previous_timeout}")
-        return winner
-
-    def _validate_advisory_proposal(self, *, actor_context, command, proposal, receipt):
-        """Closed typed insertion authority; no callback or registration grants it."""
-        from services.ontology_repair_service import (
-            _proposal_evidence,
-            _verify_advisory_proposal_triple,
-        )
-
-        formation = _proposal_evidence(
-            actor_context=actor_context, command=command, store=self
-        )
-        triple = _verify_advisory_proposal_triple(
-            actor_context=actor_context,
-            command=command,
-            proposal=proposal,
-            receipt=receipt,
-            formation=formation,
-        )
-        return formation, triple
-
-    def _publish_advisory_proposal(
-        self, *, actor_context, command, proposal, receipt, verify_before_commit=None
-    ):
-        # Keep external reads bounded and outside the writer reservation. The
-        # same typed/current-owner checks run again on the reserved connection.
-        self._validate_advisory_proposal(
-            actor_context=actor_context,
-            command=command,
-            proposal=proposal,
-            receipt=receipt,
-        )
-        previous_timeout = None if enabled() else self._connection.execute("PRAGMA busy_timeout").fetchone()[0]
-        if not enabled():self._connection.execute("PRAGMA busy_timeout=60000")
-        try:
-            return self._atomic_write(
-                artifacts=(command, proposal, receipt),
-                validate_before_insert=None,
-                mutate_indexes=None,
-                verify_before_commit=verify_before_commit,
-                advisory_actor=actor_context,
-            )
-        finally:
-            if not enabled():self._connection.execute(f"PRAGMA busy_timeout={previous_timeout}")
 
     def _atomic_write(
-        self,
-        *,
-        artifacts,
-        validate_before_insert,
-        mutate_indexes,
-        verify_before_commit=None,
-        advisory_actor=None,
-        project_fence_scope=None,
-    ) -> AdvisoryNextProposalReceiptV1 | None:
-
+        self, *, artifacts, validate_before_insert, mutate_indexes,
+        verify_before_commit=None, project_fence_scope=None,
+    ) -> None:
         if in_transaction(self._connection):
             raise RuntimeError("atomic_write cannot nest inside an active transaction")
         if project_fence_scope is not None:
@@ -4162,72 +2147,21 @@ class OntologyBuildStore:
                 raise
         try:
             begin_write(self._connection)
-            if advisory_actor is not None and any(
-                getattr(value, "schema_version", None) in _ADVISORY_PROPOSAL_MODELS
-                for value in artifacts
-            ):
-                # This closed branch owns validation and index insertion. Caller
-                # callbacks never authorize a proposal or its request binding.
-                if (
-                    not isinstance(artifacts, tuple)
-                    or len(artifacts) != 3
-                    or validate_before_insert is not None
-                    or mutate_indexes is not None
-                ):
-                    raise ValueError("INVALID_STATE")
-                from services.ontology_repair_service import OntologyRepairService
-
-                result = OntologyRepairService()._publish_advisory_proposal(
-                    actor_context=advisory_actor,
-                    command=artifacts[0],
-                    proposal=artifacts[1],
-                    receipt=artifacts[2],
-                    store=self,
-                    verify_before_commit=verify_before_commit,
-                )
-                self._connection.commit()
-                return result
             with self._guard_readonly_workspace_callback("validate_before_insert"):
                 should_insert = validate_before_insert(self._connection)
             if not isinstance(should_insert, bool):
                 raise TypeError("validate_before_insert must return bool")
             if not should_insert:
-                if advisory_actor is not None:
-                    with self._guard_readonly_workspace_callback(
-                        "advisory verify_before_commit"
-                    ):
-                        verify_before_commit()
                 self._connection.commit()
                 return
-            if not isinstance(artifacts, tuple) or not all(
-                isinstance(artifact, BaseModel) for artifact in artifacts
-            ):
+            if not isinstance(artifacts, tuple) or not all(isinstance(item, BaseModel) for item in artifacts):
                 raise TypeError("artifacts must be a tuple of BaseModel instances")
-            prepared = tuple(self._prepare(artifact) for artifact in artifacts)
-            if advisory_actor is None:
-                _reject_protected_publication(prepared)
-            else:
-                from services.runtime_context_formation_service import (
-                    _verify_advisory_triple,
-                )
-
-                if len(artifacts) != 3:
-                    raise ValueError("INVALID_STATE")
-                _verify_advisory_triple(
-                    actor_context=advisory_actor,
-                    command=artifacts[0],
-                    formation=artifacts[1],
-                    receipt=artifacts[2],
-                )
+            prepared = tuple(self._prepare(item) for item in artifacts)
+            _reject_protected_publication(prepared)
             self._insert_prepared(prepared)
-            with self._guard_private_advisory_index():
+            with self._guard_workspace_index():
                 mutate_indexes(self._connection)
-                if advisory_actor is None and verify_before_commit is not None:
-                    verify_before_commit()
-            if advisory_actor is not None:
-                with self._guard_readonly_workspace_callback(
-                    "advisory verify_before_commit"
-                ):
+                if verify_before_commit is not None:
                     verify_before_commit()
             self._connection.commit()
         except BaseException:
@@ -4371,10 +2305,6 @@ class OntologyBuildStore:
         prepared_integrities = tuple(
             self._prepare(item) for item in snapshot_integrities
         )
-        _reject_trial_projection_publication(
-            (*prepared_artifacts, *prepared_integrities)
-        )
-        _reject_advisory_suite_publication((*prepared_artifacts, *prepared_integrities))
         if any(item[4] in _SEED_CAS_SCHEMAS for item in prepared_artifacts):
             raise ValueError(
                 "ontology seed state/actions require append_seed_state CAS"
@@ -4399,7 +2329,7 @@ class OntologyBuildStore:
                 prepared_integrities=prepared_integrities,
             )
             if verify_before_commit is not None:
-                with self._guard_private_advisory_index():
+                with self._guard_workspace_index():
                     verify_before_commit()
             self._connection.commit()
         except BaseException:
@@ -4738,6 +2668,21 @@ class OntologyBuildStore:
         ).fetchall()
         return tuple(ArtifactPinV1(artifact_kind='jd_review',artifact_ref=ref,artifact_hash=digest) for ref,digest in rows)
 
+    def list_session_continuation_pins(self, *, organization_id, workspace_id, session_id):
+        rows = self._connection.execute(sql_query(
+            """SELECT artifact_ref, artifact_hash FROM ontology_build_artifacts
+               WHERE organization_id=? AND workspace_id=? AND schema_version='semantic_continuation_basis.v1'
+                 AND json_extract(payload_json, '$.source_session_id')=?
+               ORDER BY recorded_at DESC, artifact_ref LIMIT 8""",
+            """SELECT artifact_ref, artifact_hash FROM ontology_build_artifacts
+               WHERE organization_id=%s AND workspace_id=%s AND schema_version='semantic_continuation_basis.v1'
+                 AND payload_json::jsonb->>'source_session_id'=%s
+               ORDER BY recorded_at DESC, artifact_ref LIMIT 8"""),
+            (organization_id, workspace_id, session_id),
+        ).fetchall()
+        return tuple(ArtifactPinV1(artifact_kind="semantic_continuation_basis", artifact_ref=ref, artifact_hash=digest)
+                     for ref, digest in rows)
+
     def list_artifact_pins(
         self, *, organization_id: str, workspace_id: str, schema_version: str
     ) -> tuple[ArtifactPinV1, ...]:
@@ -4987,8 +2932,6 @@ class OntologyBuildStore:
             self._prepare(item) for item in snapshot_integrities
         )
         _reject_context_publication(prepared[1:])
-        _reject_trial_projection_publication((*prepared[1:], *prepared_integrities))
-        _reject_advisory_suite_publication((*prepared[1:], *prepared_integrities))
         if any(item[4] in _RUNTIME_CONTEXT_CAS_SCHEMAS for item in prepared[1:]):
             raise ValueError("runtime context artifacts require append_context CAS")
         if any(item[4] in _RUNTIME_CONTEXT_AUTHORITY_SCHEMAS for item in prepared[1:]):

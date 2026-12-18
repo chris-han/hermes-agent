@@ -20,6 +20,7 @@ def migrate(dsn, *, app_role='semantier_app'):
         role = sql.Identifier(app_role)
         c.execute('REVOKE ALL ON SCHEMA semantier_filex FROM PUBLIC')
         c.execute(sql.SQL('GRANT USAGE ON SCHEMA semantier_filex TO {}').format(role))
+        c.execute(sql.SQL('REVOKE ALL ON semantier_filex.schema_version FROM {}').format(role))
         c.execute(sql.SQL('GRANT SELECT ON semantier_filex.schema_version TO {}').format(role))
         c.execute(sql.SQL('GRANT SELECT,INSERT,UPDATE,DELETE ON semantier_filex.bindings TO {}').format(role))
         c.execute(sql.SQL('REVOKE ALL ON semantier_filex.installation FROM {}').format(role))

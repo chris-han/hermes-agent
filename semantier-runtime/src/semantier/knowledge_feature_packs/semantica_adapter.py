@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -158,33 +159,38 @@ class _ChineseEntity:
 
 
 def _ensure_vendored_semantica_importable() -> None:
-    """Expose and verify the exact pinned checkout, failing on package shadowing."""
+    """Expose the pinned source from a checkout or a read-only Runtime image."""
 
     for parent in Path(__file__).resolve().parents:
         source_root = parent / "third_party" / "semantica"
         if (source_root / "semantica" / "semantic_extract" / "ner_extractor.py").is_file():
-            try:
-                actual_commit = subprocess.check_output(
-                    ["git", "-C", str(source_root), "rev-parse", "HEAD"],
-                    text=True,
-                    stderr=subprocess.PIPE,
-                ).strip()
-            except (OSError, subprocess.CalledProcessError) as exc:
-                raise RuntimeError("cannot verify pinned Semantica checkout") from exc
+            marker = source_root / ".semantier-image-revision"
+            image_source = source_root == Path("/app/third_party/semantica") and marker.is_file()
+            if image_source:
+                if (source_root.resolve() != source_root or marker.is_symlink()
+                        or not (os.statvfs(source_root).f_flag & os.ST_RDONLY)):
+                    raise RuntimeError("cannot verify read-only Semantica image source")
+                actual_commit = marker.read_text(encoding="ascii").strip()
+            else:
+                try:
+                    actual_commit = subprocess.check_output(
+                        ["git", "-C", str(source_root), "rev-parse", "HEAD"],
+                        text=True,
+                        stderr=subprocess.PIPE,
+                    ).strip()
+                    dirty = subprocess.check_output(
+                        ["git", "-C", str(source_root), "status", "--porcelain", "--untracked-files=no"],
+                        text=True,
+                        stderr=subprocess.PIPE,
+                    ).strip()
+                except (OSError, subprocess.CalledProcessError) as exc:
+                    raise RuntimeError("cannot verify Semantica checkout integrity") from exc
+                if dirty:
+                    raise RuntimeError("pinned Semantica checkout has modified tracked content")
             if actual_commit != SEMANTICA_COMMIT:
                 raise RuntimeError(
                     f"Semantica checkout mismatch: expected {SEMANTICA_COMMIT}, got {actual_commit}"
                 )
-            try:
-                dirty = subprocess.check_output(
-                    ["git", "-C", str(source_root), "status", "--porcelain", "--untracked-files=no"],
-                    text=True,
-                    stderr=subprocess.PIPE,
-                ).strip()
-            except (OSError, subprocess.CalledProcessError) as exc:
-                raise RuntimeError("cannot verify Semantica checkout integrity") from exc
-            if dirty:
-                raise RuntimeError("pinned Semantica checkout has modified tracked content")
             loaded = sys.modules.get("semantica")
             loaded_path = Path(getattr(loaded, "__file__", "")).resolve() if loaded else None
             if loaded_path is not None and not loaded_path.is_relative_to(source_root.resolve()):

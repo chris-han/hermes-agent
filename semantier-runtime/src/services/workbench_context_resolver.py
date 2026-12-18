@@ -290,8 +290,6 @@ class WorkbenchContextResolver:
         if selection.lifecycle == "RUNTIME":
             if len(runtime_target_entries) != 1:
                 runtime_start_reason = "RUNTIME_TARGET_REQUIRED"
-            elif snapshot is None:
-                runtime_start_reason = "DESIGN_SNAPSHOT_REQUIRED"
             else:
                 entry = runtime_target_entries[0]
                 if entry.preparation_pin is None:

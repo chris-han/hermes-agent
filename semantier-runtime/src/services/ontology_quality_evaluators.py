@@ -3,7 +3,8 @@ from hashlib import sha256
 from pathlib import Path
 
 from contracts.ontology_building import ArtifactPinV1
-from contracts.ontology_paired_evaluation import ArtifactPayloadPinV1
+from contracts.ontology_paired_evaluation import ArtifactPayloadPinV1, ObservedFactsV1
+from contracts.ontology_admission import RuntimeExecutionEpochV1
 from contracts.ontology_quality import QualityFindingV1, QualityRequirementResultV1, normative_evidence_pin
 from services.deterministic_rule_evaluator import SUPPORTED_OPERATORS
 from services.ontology_rule_plan_compiler import OntologyRulePlanCompiler
@@ -53,6 +54,23 @@ def _selected(*results):
 
 def _plan_pin(plan):
     return ArtifactPinV1(artifact_kind='compiled_rule_plan', artifact_ref=plan.plan_ref, artifact_hash=plan.plan_hash)
+
+
+def _quality_case_inputs(*, candidate, plan, test, evaluated_at):
+    observed_facts = ObservedFactsV1.create(
+        organization_id=plan.organization_id, workspace_id=plan.workspace_id,
+        facts=dict(test.observed_facts), evidence_refs=tuple(test.evidence_refs),
+        frozen_at=evaluated_at)
+    program_path = Path(__file__).with_name('deterministic_rule_evaluator.py')
+    epoch = RuntimeExecutionEpochV1.create(
+        organization_id=plan.organization_id, workspace_id=plan.workspace_id,
+        business_event_ref='quality-case:' + test.test_id,
+        plan_ref=plan.plan_ref, plan_version_hash=plan.plan_hash,
+        canonical_normative_ir_hash=candidate.canonical_source_ir_hash,
+        effective_policy_ref=plan.plan_ref, effective_policy_hash=plan.plan_hash,
+        runtime_program_hash='sha256:' + sha256(program_path.read_bytes()).hexdigest(),
+        intake_at=evaluated_at, business_effective_at=evaluated_at)
+    return epoch, observed_facts
 
 
 class LogicalQualityEvaluator:
@@ -364,7 +382,7 @@ class FitnessQualityEvaluator:
         return tuple(sorted(results, key=lambda a: a.instance_id))
 
     @staticmethod
-    def source_requirement_witnesses(*, validation, plan, bundles, assessments):
+    def source_requirement_witnesses(*, candidate, validation, plan, bundles, assessments):
         """Read actual retained per-frame traces; never substitute a final verdict."""
         from contracts.validation_contract import SourceRequirementAssessmentV1
         instances = {i.instance_id: i for i in validation.source_requirement_inventory.instances}
@@ -378,11 +396,44 @@ class FitnessQualityEvaluator:
                 case_ids.append(test.source_case_id or test.test_id)
                 expected = test.expected_instance_results[assessment.instance_id]
                 states = []
+                expected_epoch, expected_facts = _quality_case_inputs(
+                    candidate=candidate,
+                    plan=plan,
+                    test=test,
+                    evaluated_at=bundle.evaluated_at,
+                )
+                expected_plan_pin = ArtifactPinV1(
+                    artifact_kind="compiled_rule_plan",
+                    artifact_ref=plan.plan_ref,
+                    artifact_hash=plan.plan_hash,
+                )
+                expected_facts_pin = ArtifactPinV1(
+                    artifact_kind="paired_observed_facts",
+                    artifact_ref=expected_facts.facts_ref,
+                    artifact_hash=expected_facts.facts_hash,
+                )
+                case_bound = (
+                    bundle.plan == expected_plan_pin
+                    and bundle.execution_epoch == expected_epoch.pin()
+                    and bundle.observed_facts == expected_facts_pin
+                    and bundle.target_evidence_refs == test.evidence_refs
+                    and tuple(item.rule_id for item in bundle.rule_evaluations)
+                    == tuple(rule.rule_id for rule in plan.rules)
+                )
+                if not case_bound:
+                    failures.setdefault(test.test_id, []).append(
+                        "fitness:case-trace-binding-mismatch:" + assessment.instance_id
+                    )
+                    failures[test.test_id].append(
+                        "fitness:instance-witness:" + assessment.instance_id + ":NOT_RUN"
+                    )
+                    observations.append("NOT_RUN")
+                    continue
                 for ref in assessment.supporting_frame_refs:
                     if instances[assessment.instance_id].semantic_dimension == 'rule':
-                        states.extend(r.outcome for r in bundle.candidate_rule_evaluations if r.rule_id == ref)
+                        states.extend(r.outcome for r in bundle.rule_evaluations if r.rule_id == ref)
                     else:
-                        for rule in bundle.candidate_rule_evaluations:
+                        for rule in bundle.rule_evaluations:
                             group = next((g for r in plan.rules if r.rule_id == rule.rule_id
                                 for g in r.exception_groups or () if g.ir_node_ref == ref), None)
                             predicates = tuple(p for p in rule.exception_results if p.ir_node_ref == ref)
@@ -410,13 +461,14 @@ class FitnessQualityEvaluator:
             raise ValueError('quality-precedence-candidate-mismatch')
         if not bundles:
             raise ValueError('quality-precedence-cases-missing')
-        cls.verify_retained_cases(plan=plan, validation=validation, bundles=bundles, evaluated_at=bundles[0].evaluated_at)
-        cases = {b.execution_epoch_ref: b for b in bundles}
+        cls.verify_retained_cases(candidate=candidate, plan=plan, validation=validation,
+            bundles=bundles, evaluated_at=bundles[0].evaluated_at)
+        cases = {test.test_id: result for test, result in zip(validation.executable_tests, bundles, strict=True)}
         rules = {r.rule_id: r for r in plan.rules}
         relations = {r.ir_node_ref: r for r in plan.precedences or ()}
         for expected in expectations:
-            bundle = cases['quality-case:' + expected.test_id]
-            actual = next((r for r in bundle.candidate_rule_evaluations if r.rule_id == expected.rule_ref), None)
+            bundle = cases[expected.test_id]
+            actual = next((r for r in bundle.rule_evaluations if r.rule_id == expected.rule_ref), None)
             rule = rules.get(expected.rule_ref)
             if actual is None or rule is None or actual.outcome != expected.expected_rule_outcome:
                 raise ValueError('quality-precedence-rule-outcome-mismatch')
@@ -454,11 +506,11 @@ class FitnessQualityEvaluator:
         results = {a.result_ref: a for a in artifacts if isinstance(a, NormativeCompatibilityResultV1)}
         cores = {a.conflict_core_ref: a for a in artifacts if isinstance(a, ConflictCoreV1)}
         resolutions = [a for a in artifacts if isinstance(a, ConflictResolutionV1)]
-        contexts = {b.bundle_ref: b for b in bundles}
+        contexts = {b.evaluation_ref: b for b in bundles}
         rule_ids = {r.rule_id for r in plan.rules}
         for item in sets.values():
             bundle = contexts.get(item.context_ref)
-            if (bundle is None or item.context_hash != bundle.bundle_hash
+            if (bundle is None or item.context_hash != bundle.evaluation_hash
                 or (item.organization_id, item.workspace_id) != (plan.organization_id, plan.workspace_id)
                 or (item.compiled_rule_plan_ref, item.compiled_rule_plan_hash) != (plan.plan_ref, plan.plan_hash)
                 or item.formed_at != bundle.evaluated_at):
@@ -496,22 +548,25 @@ class FitnessQualityEvaluator:
                 raise ValueError('conflict-resolution-binding-mismatch')
 
     @staticmethod
-    def verify_retained_cases(*, plan, validation, bundles, evaluated_at):
+    def verify_retained_cases(*, candidate, plan, validation, bundles, evaluated_at):
         """Check the retained case bindings without evaluating current runtime code."""
         from eos.artifact_hashing import content_hash
         if len(bundles) != len(validation.executable_tests):
             raise ValueError('fitness retained case coverage mismatch')
         rule_ids = tuple(rule.rule_id for rule in plan.rules)
         for test, bundle in zip(validation.executable_tests, bundles, strict=True):
+            epoch, observed = _quality_case_inputs(
+                candidate=candidate, plan=plan, test=test, evaluated_at=evaluated_at)
             if ((bundle.organization_id, bundle.workspace_id) != (plan.organization_id, plan.workspace_id)
-                or (bundle.plan_ref, bundle.plan_hash) != (plan.plan_ref, plan.plan_hash)
+                or (bundle.plan.artifact_ref, bundle.plan.artifact_hash) != (plan.plan_ref, plan.plan_hash)
                 or bundle.evaluated_at != evaluated_at
-                or bundle.execution_epoch_ref != 'quality-case:' + test.test_id
-                or content_hash(bundle.observed_facts) != content_hash(test.observed_facts)
+                or bundle.execution_epoch != epoch.pin()
+                or bundle.observed_facts != ArtifactPinV1(
+                    artifact_kind='paired_observed_facts', artifact_ref=observed.facts_ref,
+                    artifact_hash=observed.facts_hash)
                 or bundle.target_evidence_refs != test.evidence_refs):
                 raise ValueError('fitness retained case binding mismatch')
-            if (bundle.all_rule_justifications is None
-                or tuple(item.rule_id for item in bundle.candidate_rule_evaluations) != rule_ids):
+            if tuple(item.rule_id for item in bundle.rule_evaluations) != rule_ids:
                 raise ValueError('fitness retained rule coverage mismatch')
 
     def evaluate(self, *, candidate, validation, plan, profile, evaluated_at, applicability_review=None):
@@ -569,22 +624,28 @@ class FitnessQualityEvaluator:
             return _selected(*(_result(**common, requirement_id=name, unavailable=unavailable,
                 extra_findings=missing_findings[name]) for name in self.REQUIREMENTS)), ()
         evaluator = DeterministicRuleEvaluator()
-        bundles = tuple(evaluator.evaluate(plan=plan, execution_epoch_ref='quality-case:' + test.test_id,
-            observed_facts=dict(test.observed_facts), target_evidence_refs=test.evidence_refs,
-            evaluated_at=evaluated_at, include_all_rules=True) for test in validation.executable_tests)
+        case_inputs = tuple(_quality_case_inputs(candidate=candidate, plan=plan, test=test,
+            evaluated_at=evaluated_at) for test in validation.executable_tests)
+        bundles = tuple(evaluator.evaluate_rules(plan=plan, execution_epoch=epoch,
+            observed_facts=observed, target_evidence_refs=test.evidence_refs,
+            evaluated_at=evaluated_at)
+            for test, (epoch, observed) in zip(validation.executable_tests, case_inputs, strict=True))
         instance_failures = {}
         if validation.source_requirement_inventory is not None:
             assessments, instance_failures = self.source_requirement_witnesses(
-                validation=validation, plan=plan, bundles=bundles, assessments=assessments)
+                candidate=candidate, validation=validation, plan=plan, bundles=bundles, assessments=assessments)
             common['source_requirement_assessments'] = assessments
         failures = {name: [] for name in self.REQUIREMENTS}
         measured = {name: [] for name in self.REQUIREMENTS}
+        verdict_unavailable = None
         retained_normative = []
         obligations = {item.obligation_id: item for item in validation.obligations}
         kinds = {frame.frame_kind for frame in candidate.frames}
         if 'relative_temporal_condition' in kinds:
             kinds.add('temporal_condition')
-        for test, bundle in zip(validation.executable_tests, bundles, strict=True):
+        for test, bundle, (_, observed) in zip(
+            validation.executable_tests, bundles, case_inputs, strict=True
+        ):
             intrinsic = evaluator.evaluate_rules_without_precedence(plan, test.observed_facts)
             applicable_failures = []
             expected = test.expected_rule_results
@@ -602,21 +663,24 @@ class FitnessQualityEvaluator:
                 if intrinsic[0].outcome != test.expected_result:
                     applicable_failures.append(f'fitness:{test.test_id}:intrinsic-outcome-mismatch')
             verdict_failures = []
-            actual = bundle.result
-            if test.result_rule_ref is not None:
-                # Compare the reviewed CQ target after exception/precedence evaluation.
-                # The legacy scalar remains authoritative for whole-plan tests.
-                actual = next((item.outcome for item in bundle.candidate_rule_evaluations
-                    if item.rule_id == test.result_rule_ref), None)
-            if actual != test.expected_result:
+            selected_rule_ref = test.result_rule_ref
+            if selected_rule_ref is None and len(plan.rules) == 1:
+                selected_rule_ref = plan.rules[0].rule_id
+            actual = next((item.outcome for item in bundle.rule_evaluations
+                if item.rule_id == selected_rule_ref), None) if selected_rule_ref else None
+            if actual is None:
+                verdict_unavailable = 'result_rule_binding_required'
+            elif actual != test.expected_result:
                 verdict_failures.append(f'fitness:{test.test_id}:expected-{test.expected_result}:actual-{actual}')
             if test.expected_compatibility is not None:
                 from services.normative_conflict_analysis import (
                     NormativeSetCompiler, NormativeCompatibilityEvaluator, ConflictResolver,
                 )
                 engine_hash = 'sha256:' + sha256(Path(__file__).with_name('normative_conflict_analysis.py').read_bytes()).hexdigest()
-                normative = NormativeSetCompiler().compile(candidate=candidate, plan=plan, evaluation=bundle,
-                    context_ref=bundle.bundle_ref, context_hash=bundle.bundle_hash, formed_at=evaluated_at)
+                normative = NormativeSetCompiler().compile(candidate=candidate, plan=plan,
+                    evaluation=bundle, observed_facts=observed,
+                    context_ref=bundle.evaluation_ref, context_hash=bundle.evaluation_hash,
+                    formed_at=evaluated_at)
                 compatibility_evaluator = NormativeCompatibilityEvaluator(
                     evaluator_ref='services/normative_conflict_analysis.py', evaluator_hash=engine_hash)
                 compatibility = compatibility_evaluator.evaluate(normative_set=normative, evaluated_at=evaluated_at)
@@ -625,12 +689,12 @@ class FitnessQualityEvaluator:
                 if compatibility.outcome == 'CONFLICT':
                     core = compatibility_evaluator.extract_core(normative_set=normative, result=compatibility)
                     resolution = ConflictResolver().resolve(core=core, plan=plan,
-                        observed_facts=test.observed_facts, resolved_at=evaluated_at)
+                        observed_facts=observed.facts, resolved_at=evaluated_at)
                     artifacts.extend((core, resolution))
                 retained_normative.extend(artifacts)
                 measured['conflict_detection'].extend(normative_evidence_pin(item) for item in artifacts)
-                measured['conflict_detection'].append(ArtifactPinV1(artifact_kind='runtime_semantic_evaluation_bundle',
-                    artifact_ref=bundle.bundle_ref, artifact_hash=bundle.bundle_hash))
+                measured['conflict_detection'].append(ArtifactPinV1(artifact_kind='runtime_rule_evaluation_set',
+                    artifact_ref=bundle.evaluation_ref, artifact_hash=bundle.evaluation_hash))
                 if compatibility.outcome != test.expected_compatibility:
                     failures['conflict_detection'].append('fitness:compatibility-mismatch:' + test.test_id)
                 if (core.member_rule_refs if core else ()) != test.expected_conflict_rule_refs:
@@ -668,8 +732,8 @@ class FitnessQualityEvaluator:
                 names.append('temporal_validity')
             if test.expected_result == 'UNKNOWN' or test.case_kind == 'ambiguity':
                 names.append('unknown_or_insufficient_evidence')
-            pin = ArtifactPinV1(artifact_kind='runtime_semantic_evaluation_bundle',
-                artifact_ref=bundle.bundle_ref, artifact_hash=bundle.bundle_hash)
+            pin = ArtifactPinV1(artifact_kind='runtime_rule_evaluation_set',
+                artifact_ref=bundle.evaluation_ref, artifact_hash=bundle.evaluation_hash)
             for name in names:
                 measured[name].append(pin)
                 errors = applicable_failures if name == 'applicability' else verdict_failures
@@ -692,7 +756,8 @@ class FitnessQualityEvaluator:
                 failures['precedence_resolution'].append('fitness:' + str(exc))
             measured['precedence_resolution'].append(applicability_review.pin())
         return _selected(*(_result(**common, requirement_id=name, failures=failures[name],
-            unavailable='missing_competency_cases' if not measured[name] else None,
+            unavailable=(verdict_unavailable if name == 'verdict' and verdict_unavailable else
+                'missing_competency_cases' if not measured[name] else None),
             evidence=tuple(measured[name]), extra_findings=missing_findings[name],
             not_applicable=excluded and name == 'conflict_detection',
             normative_evidence=tuple(sorted(retained_normative, key=lambda a: (a.schema_version, normative_evidence_pin(a).artifact_ref)))

@@ -5,14 +5,17 @@ from storage.hosted_postgres import sql_query,begin_write,in_transaction
 Read/replay/export never invokes parsing, retrieval, inference or activation.
 """
 import base64
+from pathlib import Path
 from datetime import datetime, timezone
 import json
+import re
 
 from contracts.ontology_building import ArtifactPinV1
 from contracts.ontology_workbench_context import LifecycleArtifactBindingSetV1
 from contracts.tender_review import (
     TenderReviewRecordCommandV1, TenderReviewReportCommandV1,
-    TenderReviewRecordV1, TenderReviewReportV1, TenderReviewReportV2, TenderCandidateReportCommandV1, GovernedFindingSubjectV1,
+    TenderReviewRecordV1, TenderReviewReportV1, TenderReviewReportV2, TenderReviewReportV3,
+    TenderCandidateReportCommandV1, GovernedFindingSubjectV1,
     TenderAdmittedAdvisoryResultV1,
 )
 from eos.artifact_hashing import content_hash, canonical_json
@@ -21,6 +24,34 @@ from services.workspace_artifact_preparation_service import WorkspaceArtifactPre
 from semantier.knowledge_feature_packs.evidence_selector_builder import evidence_ref_for_block, build_evidence_selectors
 from contracts.evidence_location import EvidenceRef
 from semantier.knowledge_feature_packs.evidence_resolver import resolve_evidence_ref
+
+
+# Source cues suggest a role for review. They confer no applicability or authority.
+_DECISION_INTENT_CUES = (
+    ("POTENTIAL_CONSTRAINT", re.compile(r"必须|不得(?!分)|投标无效|应当|\b(?:shall|must)\b", re.IGNORECASE)),
+    ("ASSUMPTION", re.compile(r"假设|假定|\bassum(?:e|ed|ption)\b", re.IGNORECASE)),
+    ("OBJECTIVE", re.compile(r"价格分|低价优先法|得\s*\d+(?:\.\d+)?\s*分|\bscor(?:e|es|ing)\b", re.IGNORECASE)),
+    ("PREFERENCE", re.compile(r"优先选择|优先考虑|倾向于|\bprefer(?:red|ence)?\b", re.IGNORECASE)),
+)
+
+
+def decision_intent_candidates(reference_materials):
+    """Project exact citation keys and suggested roles from available prepared design text."""
+    candidates = []
+    for material in reference_materials:
+        if material["access_state"] != "AVAILABLE":
+            continue
+        for citation in material["provisions"]:
+            if citation["preparation_purpose"] != "DESIGN_SOURCE":
+                continue
+            role = next((role for role, cue in _DECISION_INTENT_CUES if cue.search(citation["exact_quote"])), None)
+            if role is not None:
+                candidates.append({
+                    "preparation_hash": citation["preparation_pin"]["artifact_hash"],
+                    "evidence_ref": citation["subject"]["evidence_ref"],
+                    "role": role,
+                })
+    return candidates
 
 
 class TenderReviewService:
@@ -139,9 +170,16 @@ class TenderReviewService:
                                evidence=evidence.model_dump(mode="json", by_alias=True)))
         return result
 
-    def _reference_materials(self, ctx, target_pin):
+    def _reference_materials(self, ctx, target_pin, projection=None, design_source_set=None,
+                            *, bound_only=False):
         """Available files are not clause links. No parser, evaluation or adoption runs here."""
-        projection = self._artifacts.list(ctx=ctx)
+        if projection is None:
+            projection = self._artifacts.list(ctx=ctx)
+        bound_sources = {
+            (entry.artifact_pin, entry.preparation_pin)
+            for entry in (design_source_set.entries if design_source_set is not None else ())
+            if entry.state == "ACTIVE" and entry.preparation_pin is not None
+        }
         references = []
         for entry in projection.artifacts:
             artifact = entry.artifact
@@ -155,9 +193,16 @@ class TenderReviewService:
                        relationship="AVAILABLE_UNLINKED", provisions=[])
             for prep in prepared:
                 row["preparation_status"] = prep.outcome
+                prep_pin = ArtifactPinV1(artifact_kind="workspace_artifact_preparation", artifact_ref=prep.preparation_ref, artifact_hash=prep.preparation_hash)
+                is_bound_source = (pin, prep_pin) in bound_sources
+                if is_bound_source:
+                    row["relationship"] = "BOUND_DESIGN_SOURCE"
+                if bound_only and not is_bound_source:
+                    continue
                 if entry.access_state != "AVAILABLE" or prep.outcome != "READY" or prep.canonical_source_ir_pin is None:
                     continue
-                prep_pin = ArtifactPinV1(artifact_kind="workspace_artifact_preparation", artifact_ref=prep.preparation_ref, artifact_hash=prep.preparation_hash)
+                if design_source_set is not None and not is_bound_source:
+                    continue
                 try:
                     identity, document = (self._preparation.resolve_design_source(ctx=ctx, artifact_pin=pin, preparation_pin=prep_pin)
                         if prep.purpose == "DESIGN_SOURCE" else self._preparation.resolve_runtime_target(ctx=ctx, artifact_pin=pin, preparation_pin=prep_pin))
@@ -174,16 +219,29 @@ class TenderReviewService:
                             selection_origin="REVIEWER_SELECTED", applicability="UNKNOWN"))
                 except (FileNotFoundError, KeyError, ValueError, PermissionError):
                     row["preparation_status"] = "UNAVAILABLE"
+            if bound_only and row["relationship"] != "BOUND_DESIGN_SOURCE":
+                continue
             references.append(row)
         return references
 
-    def _validate_supporting_citations(self, ctx, citations):
+    def _validate_supporting_citations(self, ctx, citations, *, design_source_set=None,
+                                       target_artifact_pin=None, target_preparation_pin=None):
         # Resolve exact historical preparations, never substitute the current head.
         seen = set()
         for citation in citations or ():
             artifact = self._artifacts.resolve(ctx=ctx, artifact_pin=citation.artifact_pin)
             prep = self._preparation.resolve(ctx=ctx, artifact_pin=citation.artifact_pin,
                 preparation_pin=citation.preparation_pin, purpose=citation.preparation_purpose)
+            if design_source_set is not None:
+                if citation.preparation_purpose == "DESIGN_SOURCE":
+                    if not any(entry.state == "ACTIVE"
+                               and entry.artifact_pin == citation.artifact_pin
+                               and entry.preparation_pin == citation.preparation_pin
+                               for entry in design_source_set.entries):
+                        raise ValueError("SUPPORTING_CITATION_OUTSIDE_DESIGN_SOURCE_SET")
+                elif ((citation.artifact_pin, citation.preparation_pin)
+                      != (target_artifact_pin, target_preparation_pin)):
+                    raise ValueError("SUPPORTING_CITATION_OUTSIDE_REVIEW_SCOPE")
             identity, document = (self._preparation.resolve_design_source(ctx=ctx, artifact_pin=citation.artifact_pin, preparation_pin=citation.preparation_pin)
                 if citation.preparation_purpose == "DESIGN_SOURCE" else self._preparation.resolve_runtime_target(ctx=ctx, artifact_pin=citation.artifact_pin, preparation_pin=citation.preparation_pin))
             item = next((i for i in self._items(identity, document, prep) if i["subject"] == citation.subject.model_dump(mode="json")), None)
@@ -198,48 +256,74 @@ class TenderReviewService:
                 raise ValueError("DUPLICATE_SUPPORTING_CITATION")
             seen.add(key)
 
-    def _admitted_advisory_releases(self, ctx):
+    @staticmethod
+    def _admitted_advisory_release(store, scope, pin):
         from contracts.normative_schema import NormativeSchemaContractV1
         from contracts.ontology_certification import NormativeAuthorityDependencySetV1
         from services.ontology_admission_service import OntologyAdmissionService
 
-        scope = dict(organization_id=ctx.organization_id, workspace_id=ctx.workspace_id)
-        result = []
-        for pin in self._store.list_artifact_pins(**scope, schema_version="ontology_release_bundle.v1"):
-            release = ArtifactPinV1(artifact_kind="ontology_release_bundle",
-                artifact_ref=pin.artifact_ref, artifact_hash=pin.artifact_hash)
-            try:
-                _, _, build, _, _ = OntologyAdmissionService.resolve_admitted_release(
-                    store=self._store, **scope, release_pin=release, permit_experimental_advisory=True)
-            except ValueError:
-                continue
-            schema_pins = [p for p in build.child_artifacts if p.artifact_kind == "normative_schema_contract"]
-            if len(schema_pins) != 1:
-                continue
-            schema_pin = schema_pins[0]
-            schema = self._store.get(**scope, artifact_ref=schema_pin.artifact_ref,
-                                     contract_type=NormativeSchemaContractV1)
-            if schema is None or schema.schema_hash != schema_pin.artifact_hash or schema.source_scoped_eligibility_hash is None:
-                continue
-            pins = [p for p in build.child_artifacts if p.artifact_kind == "normative_authority_dependency_set"]
-            if len(pins) != 1:
-                continue
-            authority = self._store.get(**scope, artifact_ref=pins[0].artifact_ref,
-                                         contract_type=NormativeAuthorityDependencySetV1)
-            if authority is None or authority.set_hash != pins[0].artifact_hash:
-                continue
-            result.append(dict(pin=release.model_dump(mode="json"), jurisdiction=authority.jurisdiction,
-                rule_sections=sorted({section.stable_locator for dep in authority.dependencies
-                    for section in dep.sections if "rule_authority" in section.dependency_roles})))
-        return result
+        release = ArtifactPinV1(artifact_kind="ontology_release_bundle",
+            artifact_ref=pin.artifact_ref, artifact_hash=pin.artifact_hash)
+        try:
+            _, _, build, _, _ = OntologyAdmissionService.resolve_admitted_release(
+                store=store, **scope, release_pin=release, permit_experimental_advisory=True)
+        except ValueError:
+            return None
+        schema_pins = [p for p in build.child_artifacts if p.artifact_kind == "normative_schema_contract"]
+        if len(schema_pins) != 1:
+            return None
+        schema_pin = schema_pins[0]
+        schema = store.get(**scope, artifact_ref=schema_pin.artifact_ref,
+                           contract_type=NormativeSchemaContractV1)
+        if schema is None or schema.schema_hash != schema_pin.artifact_hash or schema.source_scoped_eligibility_hash is None:
+            return None
+        pins = [p for p in build.child_artifacts if p.artifact_kind == "normative_authority_dependency_set"]
+        if len(pins) != 1:
+            return None
+        authority = store.get(**scope, artifact_ref=pins[0].artifact_ref,
+                              contract_type=NormativeAuthorityDependencySetV1)
+        if authority is None or authority.set_hash != pins[0].artifact_hash:
+            return None
+        return dict(pin=release.model_dump(mode="json"), jurisdiction=authority.jurisdiction,
+            rule_sections=sorted({section.stable_locator for dep in authority.dependencies
+                for section in dep.sections if "rule_authority" in section.dependency_roles}))
 
-    def context(self, *, ctx, cursor_ref=None, journey_ref=None, episode_ref=None):
+    @classmethod
+    def included_law_pack(cls, store, scope):
+        descriptor = Path(__file__).resolve().parents[1] / "plugins/tender_journey/default-law-pack.json"
+        pack = json.loads(descriptor.read_bytes())
+        pin = ArtifactPinV1.model_validate(pack["release_pin"])
+        available = cls._admitted_advisory_release(store, scope, pin)
+        return {**pack, "status": "AVAILABLE" if available else "UNAVAILABLE",
+                "jurisdiction": available["jurisdiction"] if available else None,
+                "rule_sections": available["rule_sections"] if available else []}
+
+    @classmethod
+    def admitted_advisory_releases(cls, store, scope):
+        return [release for pin in store.list_artifact_pins(**scope, schema_version="ontology_release_bundle.v1")
+                if (release := cls._admitted_advisory_release(store, scope, pin)) is not None]
+
+    def context(self, *, ctx, cursor_ref=None, journey_ref=None, episode_ref=None, artifact_projection=None):
         cursor = self._cursor(ctx, cursor_ref)
-        result = dict(context_projection_version="tender_review_context_projection.v2", session_ref=self._session, cursor_ref=cursor.cursor_ref,
+        from services.tender_scoped_review import _design_source_set
+        design_source_set = _design_source_set(self, ctx, cursor)
+        if (artifact_projection is None
+                or artifact_projection.organization_id != ctx.organization_id
+                or artifact_projection.workspace_id != ctx.workspace_id
+                or artifact_projection.cursor_ref != cursor.cursor_ref
+                or artifact_projection.material_context_revision != cursor.revision
+                or artifact_projection.material_projection_hash != cursor.projection_basis_hash):
+            artifact_projection = self._artifacts.list(ctx=ctx)
+        result = dict(context_projection_version="tender_review_context_projection.v3", session_ref=self._session, cursor_ref=cursor.cursor_ref,
                       material_context_revision=cursor.revision, target_artifact_pin=None, preparation_pin=None,
-                      source_identity_ref=None, source_hash=None, canonical_source_ir_pin=None, document_name=None,
+                      source_scope_binding_set_pin=cursor.design_binding_set_pin.model_dump(mode="json"),
+                      source_scope_binding_set_revision=design_source_set.revision,
+                      source_identity_ref=None, source_hash=None, source_identity=None,
+                      canonical_source_ir_pin=None, document_name=None,
                       source_items=[], records=[], reports=[], automatic_status="NOT_SELECTED",
                       limitations=["AUTOMATION_LIVE_UNQUALIFIED", "LEGAL_CORRECTNESS_UNQUALIFIED", "HUMAN_VALUE_UNMEASURED"])
+        scope = dict(organization_id=ctx.organization_id, workspace_id=ctx.workspace_id)
+        result["included_law_pack"] = self.included_law_pack(self._store, scope)
         target = self._target(ctx, cursor)
         if target is None:
             result["status"] = "EMPTY"
@@ -247,20 +331,69 @@ class TenderReviewService:
         entry, preparation, identity, document, artifact = target
         result.update(status="READY", target_artifact_pin=entry.artifact_pin.model_dump(mode="json"),
                       preparation_pin=entry.preparation_pin.model_dump(mode="json"), source_identity_ref=identity.source_identity_ref,
-                      source_hash=identity.source_hash, source_version=identity.source_version, canonical_source_ir_pin=preparation.canonical_source_ir_pin.model_dump(mode="json"),
+                      source_hash=identity.source_hash, source_identity=identity.model_dump(mode="json", by_alias=True),
+                      source_version=identity.source_version, canonical_source_ir_pin=preparation.canonical_source_ir_pin.model_dump(mode="json"),
                       document_name=artifact.original_name, media_type=artifact.media_type, source_items=self._items(identity, document, preparation))
-        from services.tender_scoped_review import read as read_scoped
-        from contracts.tender_review import TenderScopedReviewContextV1
-        result['scoped_reviews'] = [read_scoped(self,ctx,TenderScopedReviewContextV1.model_validate_json(row[0]).pin()).model_dump(mode='json')
-            for row in self._rows(ctx,entry.artifact_pin,'tender_scoped_review_context.v1',100)]
-        result["reference_materials"] = self._reference_materials(ctx, entry.artifact_pin)
-        result["admitted_advisory_releases"] = self._admitted_advisory_releases(ctx)
+        from services.tender_scoped_review import read as read_scoped, source_item_scopes
+        from contracts.tender_review import TenderScopedReviewContextV1, TenderScopedReviewContextV2
+        source_item_scopes(identity, document, result["source_items"])
+        scoped_rows = [*self._rows(ctx, entry.artifact_pin, 'tender_scoped_review_context.v2', 100),
+                       *self._rows(ctx, entry.artifact_pin, 'tender_scoped_review_context.v1', 100)]
+        result['scoped_reviews'] = []
+        result['scoped_reviews_unavailable'] = []
+        for row in scoped_rows:
+            model = (TenderScopedReviewContextV2
+                     if json.loads(row[0]).get('schema_version') == 'tender_scoped_review_context.v2'
+                     else TenderScopedReviewContextV1)
+            saved = model.model_validate_json(row[0])
+            try:
+                result['scoped_reviews'].append(
+                    read_scoped(self, ctx, saved.pin()).model_dump(mode='json')
+                )
+            except (ValueError, KeyError, PermissionError) as exc:
+                result['scoped_reviews_unavailable'].append(dict(
+                    review_pin=saved.pin().model_dump(mode='json'),
+                    reason=str(exc),
+                ))
+        if any(review["preparation_pin"] == result["preparation_pin"] for review in result["scoped_reviews"]):
+            from agents.core_decision_context import read_document_decision_result
+
+            bases = []
+            for pin in self._store.list_session_continuation_pins(**scope, session_id=self._session):
+                try:
+                    saved_result = read_document_decision_result(
+                        ctx, store=self._store, session_id=self._session, basis_pin=pin,
+                        preparation_pin=entry.preparation_pin, formation_pin=None,
+                        continuation_cursor=(cursor.cursor_ref, cursor.revision),
+                    )
+                except (KeyError, ValueError):
+                    continue
+                row = dict(message_id=saved_result.message_id, basis=pin.model_dump(mode="json"))
+                if saved_result.continuation is not None:
+                    row["same_session_continuation"] = saved_result.continuation.model_dump(mode="json")
+                bases.append(row)
+            result["clause_decision_bases"] = sorted(bases, key=lambda basis: basis["message_id"], reverse=True)
+        result["available_materials"] = self._reference_materials(
+            ctx, entry.artifact_pin, artifact_projection
+        )
+        result["reference_materials"] = self._reference_materials(
+            ctx, entry.artifact_pin, artifact_projection, design_source_set,
+            bound_only=True,
+        )
+        result["decision_intent_candidates"] = decision_intent_candidates(result["reference_materials"])
+        result["admitted_advisory_releases"] = self.admitted_advisory_releases(self._store, scope)
         from contracts.tender_review import TenderPocReviewV1
         from services.tender_poc_review import read as read_poc
         result["poc_reviews"] = [read_poc(self, ctx, TenderPocReviewV1.model_validate_json(row[0]).pin()).model_dump(mode="json")
             for row in self._rows(ctx, entry.artifact_pin, "tender_poc_review.v1", 100)]
         from services.tender_professional_review import projection as professional_projection
-        result.update(professional_projection(self,ctx,[*result["poc_reviews"],*result["scoped_reviews"]]))
+        unavailable_scoped_refs = [
+            {"review_ref": item["review_pin"]["artifact_ref"]}
+            for item in result["scoped_reviews_unavailable"]
+        ]
+        result.update(professional_projection(
+            self, ctx, [*result["poc_reviews"], *result["scoped_reviews"], *unavailable_scoped_refs]
+        ))
         # Scoped model citations remain source occurrences, never governed findings.
         from contracts.tender_review import TenderScopedAdviceV1
         from services.tender_scoped_review import read as read_scoped_context
@@ -275,6 +408,11 @@ class TenderReviewService:
                 if position.occurrence and position.occurrence.evidence.evidence_ref in used - seen:
                     item = self._native_item(target, position.occurrence.evidence)
                     item['subject']['kind'] = 'SOURCE_OCCURRENCE'
+                    if scoped.target_artifact_pin == entry.artifact_pin and scoped.preparation_pin == entry.preparation_pin:
+                        paragraph = scoped.scope.model_copy(
+                            update={'start': position.position, 'end': position.position}
+                        )
+                        item['native_scope'] = paragraph.model_dump(mode='json')
                     result['source_items'].append(item)
                     seen.add(position.occurrence.evidence.evidence_ref)
 
@@ -282,7 +420,7 @@ class TenderReviewService:
         result.update(correction_projection(self,ctx,result["poc_reviews"]))
         from services.tender_documentary_candidate import read_authored_query
         result['authored_queries'] = []
-        for item in self._artifacts.list(ctx=ctx).artifacts:
+        for item in artifact_projection.artifacts:
             if item.artifact.media_type != 'text/plain' or item.access_state != 'AVAILABLE':
                 continue
             pin = ArtifactPinV1(artifact_kind='workspace_artifact', artifact_ref=item.artifact.artifact_ref, artifact_hash=item.artifact.artifact_hash)
@@ -295,6 +433,7 @@ class TenderReviewService:
         result["records"] = record_page["records"]
         result["records_continuation"] = record_page["continuation"]
         result["reports"] = self._list_reports(ctx, entry.artifact_pin)
+        result["document_decision_contributions"] = self._decision_contributions(scope, result["reports"])
         episode_pin = None
         if (journey_ref is None) != (episode_ref is None):
             raise ValueError("PAIRED_EPISODE_SELECTION_REQUIRED")
@@ -318,6 +457,10 @@ class TenderReviewService:
                     selected["machine_status"] = finding.decision_status
                     result["native_candidates"].append(selected)
         result["record_head_pins"] = [pin.model_dump(mode="json") for pin in self._task_heads(ctx, entry.artifact_pin, episode_pin=episode_pin)]
+        result["documentary_report_head_pins"] = [
+            pin.model_dump(mode="json")
+            for pin in self._task_heads(ctx, entry.artifact_pin, preparation_pin=entry.preparation_pin)
+        ]
         return result
 
     def _get(self, ctx, pin, model):
@@ -340,7 +483,9 @@ class TenderReviewService:
     def get_report(self, *, ctx, pin):
         self._scope(ctx)
         row = self._store._connection.execute(sql_query("SELECT schema_version FROM ontology_build_artifacts WHERE organization_id=? AND workspace_id=? AND artifact_ref=?",'SELECT schema_version FROM ontology_build_artifacts WHERE organization_id=%s AND workspace_id=%s AND artifact_ref=%s'), (ctx.organization_id, ctx.workspace_id, pin.artifact_ref)).fetchone()
-        model = TenderReviewReportV2 if row and row[0] == 'tender_review_report.v2' else TenderReviewReportV1
+        model = ({'tender_review_report.v3': TenderReviewReportV3,
+                  'tender_review_report.v2': TenderReviewReportV2}.get(row[0], TenderReviewReportV1)
+                 if row else TenderReviewReportV1)
         return self._get(ctx, pin, model)
 
     def _rows(self, ctx, target_pin, schema, limit, after="", *, preparation_pin=None):
@@ -397,10 +542,40 @@ class TenderReviewService:
 
     def _list_reports(self, ctx, target_pin):
         result = []
-        for model, schema in ((TenderReviewReportV1, 'tender_review_report.v1'), (TenderReviewReportV2, 'tender_review_report.v2')):
+        for model, schema in ((TenderReviewReportV1, 'tender_review_report.v1'),
+                              (TenderReviewReportV2, 'tender_review_report.v2'),
+                              (TenderReviewReportV3, 'tender_review_report.v3')):
             for row in self._rows(ctx, target_pin, schema, 100):
                 result.append(self.get_report(ctx=ctx, pin=model.model_validate_json(row[0]).pin()).model_dump(mode='json'))
         return result
+
+    def _decision_contributions(self, scope, reports):
+        from contracts.decision_trajectory_projection import (
+            ContinuationWorkingContextFormationV1, SemanticContinuationBasisV1,
+        )
+
+        contributions = {}
+        for report in reports:
+            selection = (report.get("document_decision") or {}).get("selection", {})
+            if "formation" not in selection:
+                continue
+            pin = ArtifactPinV1.model_validate(selection["formation"])
+            formation = self._store.get(
+                **scope, artifact_ref=pin.artifact_ref, contract_type=ContinuationWorkingContextFormationV1,
+            )
+            if formation is None or formation.pin() != pin:
+                continue
+            prefix = scope["workspace_id"] + ":"
+            links = []
+            for parent_pin in formation.parent_bases:
+                parent = self._store.get(
+                    **scope, artifact_ref=parent_pin.artifact_ref, contract_type=SemanticContinuationBasisV1,
+                )
+                if parent is not None and parent.pin() == parent_pin and parent.source_session_id.startswith(prefix):
+                    links.append(dict(session_key=parent.source_session_id.removeprefix(prefix),
+                                      basis=parent_pin.model_dump(mode="json")))
+            contributions[report["report_ref"]] = links
+        return contributions
 
     def _basis(self, ctx, target):
         entry, preparation, identity, _document, _artifact = target
@@ -410,6 +585,27 @@ class TenderReviewService:
                     source_identity_ref=identity.source_identity_ref, source_hash=identity.source_hash,
                     canonical_source_ir_pin=preparation.canonical_source_ir_pin.model_dump(mode="json"), recorded_by=ctx.user_id,
                     recorded_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
+
+    def _document_revision_link(self, *, ctx, command, target):
+        link = command.document_revision
+        if link is None:
+            return None
+        predecessor = self.get_report(ctx=ctx, pin=link.predecessor_report_pin)
+        proposal = self.get_record(ctx=ctx, pin=link.proposal_record_pin)
+        entry, _preparation, identity, _document, _artifact = target
+        if (predecessor.session_ref != self._session or predecessor.admitted_advisory is not None
+                or predecessor.episode_pin is not None or predecessor.target_artifact_pin == entry.artifact_pin
+                or (predecessor.target_artifact_pin, predecessor.preparation_pin) !=
+                    (proposal.target_artifact_pin, proposal.preparation_pin)
+                or proposal.pin() != link.proposal_record_pin
+                or proposal.status != "RECORDED" or proposal.action != "PROPOSE_CHANGE"
+                or not proposal.proposed_replacement.strip()
+                or link.proposal_record_pin not in predecessor.review_record_pins
+                or proposal not in predecessor.records):
+            raise ValueError("DOCUMENT_REVISION_PROPOSAL_BINDING_MISMATCH")
+        if predecessor.source_hash == identity.source_hash:
+            raise ValueError("DOCUMENT_REVISION_SUCCESSOR_NOT_CHANGED")
+        return link.model_dump(mode="json")
 
     def save_record(self, *, ctx, command):
         command = TenderReviewRecordCommandV1.model_validate(command.model_dump(mode="json"))
@@ -519,8 +715,10 @@ class TenderReviewService:
     def _evaluate_admitted_advisory(self, ctx, target, selection):
         from contracts.normative_schema import NormativeSchemaContractV1, NormativeSchemaProposalEvidenceV1
         from contracts.ontology_paired_evaluation import ObservedFactsV1
+        from contracts.ontology_admission import RuntimeExecutionEpochV1
         from contracts.tender_observed_facts_projection import TenderObservedFactsProjectionReceiptV1
         from services.deterministic_rule_evaluator import DeterministicRuleEvaluator
+        from services.tender_advisory_execution import tender_advisory_epoch, verify_tender_advisory_epoch
         from services.normative_schema_production_service import NormativeSchemaProductionService
         from services.ontology_admission_service import OntologyAdmissionService
         from services.tender_observed_facts_projection_service import TenderObservedFactsProjectionService
@@ -585,18 +783,47 @@ class TenderReviewService:
                     for ref, value in retained.facts.items()):
                 raise ValueError("ADVISORY_OBSERVED_FACT_TYPE_MISMATCH")
             facts = retained.facts
-        evaluated = DeterministicRuleEvaluator().evaluate(
-            plan=compiled, execution_epoch_ref=bundle.release_bundle_ref, observed_facts=facts,
-            target_evidence_refs=(selection.target_evidence_ref,), evaluated_at=datetime.now(timezone.utc),
-            include_all_rules=True)
-        outcomes = {item.outcome for item in evaluated.candidate_rule_evaluations}
-        return TenderAdmittedAdvisoryResultV1(release_pin=selection.release_pin, certified_execution_pin=ArtifactPinV1(
+            fact_evidence_refs = retained.evidence_refs
+        else:
+            fact_evidence_refs = ()
+        candidate_pin, = (pin for pin in build.child_artifacts
+                          if pin.artifact_kind == "normative_semantic_candidate_set")
+        from services.normative_semantic_production_service import NormativeSemanticProductionService
+        candidate = NormativeSemanticProductionService.read_persisted(
+            store=self._store, **scope, candidate_pin=candidate_pin)
+        epoch_inputs = dict(
+            plan=compiled, release_ref=bundle.release_bundle_ref,
+            canonical_source_ir_hash=candidate.canonical_source_ir_hash,
+        )
+        pin = selection.execution_epoch_pin
+        if pin is None:
+            epoch = tender_advisory_epoch(**epoch_inputs, evaluated_at=datetime.now(timezone.utc))
+        else:
+            epoch = self._store.get(**scope, artifact_ref=pin.artifact_ref,
+                                    contract_type=RuntimeExecutionEpochV1)
+            if epoch is None or epoch.pin() != pin:
+                raise ValueError("TENDER_ADVISORY_EPOCH_PIN_MISMATCH")
+            verify_tender_advisory_epoch(epoch, **epoch_inputs)
+
+        evaluated_at = epoch.business_effective_at
+        observed = ObservedFactsV1.create(organization_id=ctx.organization_id,
+            workspace_id=ctx.workspace_id, facts=facts,
+            evidence_refs=tuple(sorted(set(fact_evidence_refs) | {selection.target_evidence_ref})),
+            frozen_at=evaluated_at)
+        self._store.put_many((observed, epoch))
+        evaluated = DeterministicRuleEvaluator().evaluate_rules(
+            plan=compiled, execution_epoch=epoch, observed_facts=observed,
+            target_evidence_refs=(selection.target_evidence_ref,), evaluated_at=evaluated_at)
+        outcomes = {item.outcome for item in evaluated.rule_evaluations}
+        return TenderAdmittedAdvisoryResultV1(release_pin=selection.release_pin, execution_epoch_pin=epoch.pin(),
+            certified_execution_pin=ArtifactPinV1(
             artifact_kind="certified_semantic_execution_plan", artifact_ref=execution.execution_plan_ref,
             artifact_hash=execution.execution_plan_hash), compiled_plan_pin=ArtifactPinV1(
             artifact_kind="compiled_rule_plan", artifact_ref=compiled.plan_ref, artifact_hash=compiled.plan_hash),
             target_evidence=occurrence, legal_sections=tuple(context["legal_source_context"]["sections"]),
             facts_projection_pin=selection.facts_projection_pin, unknown_fact_refs=tuple(sorted(set(required) - facts.keys())),
-            rule_evaluations=tuple(item.model_dump(mode="json") for item in evaluated.candidate_rule_evaluations),
+            rule_evaluations=tuple(item.model_dump(mode="json") for item in evaluated.rule_evaluations),
+            justifications=evaluated.justifications,
             diagnostic_summary="MATCH" if "MATCH" in outcomes else "UNKNOWN" if "UNKNOWN" in outcomes else "NO_MATCH",
             authority_scope="EXPERIMENTAL_ARTICLE33_ADVISORY" if formal else "BOUNDED_INTERNAL_ADVISORY",
             platform_warning="ADVISORY_NOT_A_LEGAL_FINDING", **experimental).model_dump(mode="json")
@@ -604,13 +831,35 @@ class TenderReviewService:
     def save_report(self, *, ctx, command):
         candidate_command = isinstance(command, TenderCandidateReportCommandV1)
         command_model = TenderCandidateReportCommandV1 if candidate_command else TenderReviewReportCommandV1
-        report_model = TenderReviewReportV2 if candidate_command else TenderReviewReportV1
         command = command_model.model_validate(command.model_dump(mode="json"))
+        if candidate_command and command.document_revision is not None:
+            raise ValueError('DOCUMENT_REVISION_CANDIDATE_REPORT_UNSUPPORTED')
+        report_model = (TenderReviewReportV3 if command.document_revision is not None else
+                        TenderReviewReportV2 if candidate_command else TenderReviewReportV1)
         replay = self._replay(ctx, command, report_model)
         if replay is not None:
             return replay
         cursor = self._cursor(ctx)
-        target = self._target(ctx, cursor, command.target_artifact_pin, command.preparation_pin)
+        predecessor = (None if command.predecessor_report_pin is None
+                       else self.get_report(ctx=ctx, pin=command.predecessor_report_pin))
+        if predecessor is not None and predecessor.target_artifact_pin != command.target_artifact_pin:
+            raise ValueError("REPORT_INPUT_TASK_MISMATCH")
+        report_cursor = cursor
+        if command.historical_material_context_revision is not None:
+            if cursor.revision != command.expected_material_context_revision:
+                raise ValueError("STALE_MATERIAL_CONTEXT")
+            if command.historical_material_context_revision >= cursor.revision:
+                raise ValueError("HISTORICAL_REPORT_REVISION_REQUIRED")
+            if (predecessor.preparation_pin != command.preparation_pin
+                    or predecessor.episode_pin is not None or predecessor.admitted_advisory is not None):
+                raise ValueError("HISTORICAL_REPORT_PREDECESSOR_MISMATCH")
+            report_cursor = self._artifacts._cursors.get_revision(
+                ctx=ctx, cursor_ref=cursor.cursor_ref, revision=command.historical_material_context_revision,
+            )
+            if report_cursor.runtime_binding_set_pin == cursor.runtime_binding_set_pin:
+                raise ValueError("HISTORICAL_REPORT_TARGET_REQUIRED")
+        target = self._target(ctx, report_cursor, command.target_artifact_pin, command.preparation_pin)
+        document_revision = self._document_revision_link(ctx=ctx, command=command, target=target)
         records = tuple(self.get_record(ctx=ctx, pin=pin) for pin in command.review_record_pins)
         for record in records:
             if record.target_artifact_pin != command.target_artifact_pin or record.preparation_pin != command.preparation_pin:
@@ -637,10 +886,6 @@ class TenderReviewService:
         reviewed = {(record.subject.finding_pin.artifact_ref, record.subject.finding_pin.artifact_hash)
                     for record in records if isinstance(record.subject, GovernedFindingSubjectV1) and record.status == "RECORDED"}
         unreviewed = [pin for pin in inventory if (pin["artifact_ref"], pin["artifact_hash"]) not in reviewed]
-        if command.predecessor_report_pin is not None:
-            predecessor = self.get_report(ctx=ctx, pin=command.predecessor_report_pin)
-            if predecessor.target_artifact_pin != command.target_artifact_pin:
-                raise ValueError("REPORT_INPUT_TASK_MISMATCH")
         compliance = []
         if episode is not None:
             from pydantic import TypeAdapter
@@ -650,10 +895,28 @@ class TenderReviewService:
         from contracts.tender_legal_compliance import freeze_assessment_selection
         selections = [item.model_dump(mode="json") for item in freeze_assessment_selection(inventory=inventory, entries=compliance)]
         extra = {}
+        if document_revision is not None:
+            extra["document_revision"] = document_revision
+            extra["legal_verification_status"] = command.legal_verification_status
         if command.admitted_advisory is not None:
             if episode is not None or candidate_command or records:
                 raise ValueError("ADVISORY_REPORT_SCOPE_MISMATCH")
             extra["admitted_advisory"] = self._evaluate_admitted_advisory(ctx, target, command.admitted_advisory)
+        if command.document_decision is not None:
+            if episode is not None or candidate_command or command.admitted_advisory is not None:
+                raise ValueError("DOCUMENT_DECISION_REPORT_SCOPE_MISMATCH")
+            from agents.core_decision_context import read_document_decision_result
+
+            selection = command.document_decision
+            saved_result = read_document_decision_result(
+                ctx, store=self._store, session_id=self._session, basis_pin=selection.continuation_basis,
+                preparation_pin=command.preparation_pin, formation_pin=selection.formation,
+            )
+            extra["document_decision"] = dict(
+                selection=selection.model_dump(mode="json"), message_id=saved_result.message_id,
+                answer=saved_result.answer, evidence=[pin.model_dump(mode="json") for pin in saved_result.evidence],
+                unresolved_questions=list(saved_result.unresolved_questions),
+            )
         if candidate_command:
             if cursor.revision != command.expected_material_context_revision or cursor.cursor_ref != command.cursor_ref:
                 raise ValueError('STALE_MATERIAL_CONTEXT')
@@ -661,7 +924,32 @@ class TenderReviewService:
             prepared_candidate = prepare_candidate(self, ctx, command, target)
             packet = self._invoke_candidate_query(ctx, prepared_candidate[0].request)
             extra['documentary_candidates'] = [attach_candidate(command, prepared_candidate, packet).model_dump(mode='json')]
-        value = report_model.create(**self._basis(ctx, target), **extra, schema_version="tender_review_report.v2" if candidate_command else "tender_review_report.v1",
+        report_schema = ("tender_review_report.v3" if report_model is TenderReviewReportV3 else
+                         "tender_review_report.v2" if candidate_command else "tender_review_report.v1")
+        projection_schema = ("tender_review_report_projection.v3" if report_model is TenderReviewReportV3 else
+                             "tender_review_report_projection.v2" if candidate_command else "tender_review_report_projection.v1")
+        revision_limitations = {
+            "UNAVAILABLE_NO_ELIGIBLE_LAW_PACK": "LEGAL_AUTOMATION_UNAVAILABLE_NO_ELIGIBLE_LAW_PACK",
+            "UNSUPPORTED": "LEGAL_AUTOMATION_UNSUPPORTED",
+        }
+        if command.document_decision is not None:
+            coverage, analysis_limit = "DOCUMENT_DECISION_PROPOSED", "DOCUMENT_REVIEW_ADVISORY"
+        elif command.admitted_advisory is not None:
+            coverage, analysis_limit = "ADMITTED_SOURCE_SCOPED_ADVISORY", "BOUNDED_INTERNAL_ADVISORY"
+        elif episode is not None:
+            coverage, analysis_limit = "NATIVE_CANDIDATE_SCOPE_LIVE_UNQUALIFIED", "AUTOMATION_LIVE_UNQUALIFIED"
+        elif any(record.professional_assessment_pin for record in records):
+            coverage = "SOURCE_GROUNDED_ADVICE_RECORDED_NATIVE_INSPECTION_NOT_RUN"
+            analysis_limit = "MODEL_ADVICE_UNVERIFIED_NATIVE_INSPECTION_NOT_RUN"
+        else:
+            coverage, analysis_limit = "MANUAL_RECORDED_SCOPE_AUTOMATION_NOT_RUN", "AUTOMATION_NOT_RUN"
+        limitations = [analysis_limit, "LEGAL_CORRECTNESS_UNQUALIFIED", "HUMAN_VALUE_UNMEASURED",
+                       "INCOMPLETE_SOURCE_REVIEW_INVENTORY"]
+        if revision_limit := revision_limitations.get(command.legal_verification_status):
+            limitations.append(revision_limit)
+        if any(record.dev_preview_pin for record in records):
+            limitations.extend(("DEVELOPMENT / NOT LEGALLY CERTIFIED", "DEV_EVALUATION_UNKNOWN_IS_NOT_UNLAWFUL_CONDUCT"))
+        value = report_model.create(**self._basis(ctx, target), **extra, schema_version=report_schema,
                                             request_id=command.request_id, idempotency_key=command.idempotency_key,
                                             review_record_pins=[pin.model_dump(mode="json") for pin in command.review_record_pins],
                                             records=[record.model_dump(mode="json") for record in records],
@@ -675,16 +963,15 @@ class TenderReviewService:
                                                                                                   compliance_selection=selections,
                                                                                                   compliance_originals=self._compliance_originals(ctx=ctx, target=target, entries=compliance)),
                                             native_finding_inventory=inventory, unreviewed_finding_pins=unreviewed,
-                                            coverage="ADMITTED_SOURCE_SCOPED_ADVISORY" if command.admitted_advisory is not None else ("SOURCE_GROUNDED_ADVICE_RECORDED_NATIVE_INSPECTION_NOT_RUN" if any(r.professional_assessment_pin for r in records) else "MANUAL_RECORDED_SCOPE_AUTOMATION_NOT_RUN") if episode is None else "NATIVE_CANDIDATE_SCOPE_LIVE_UNQUALIFIED",
-                                            limitations=[("BOUNDED_INTERNAL_ADVISORY" if command.admitted_advisory is not None else "MODEL_ADVICE_UNVERIFIED_NATIVE_INSPECTION_NOT_RUN" if any(r.professional_assessment_pin for r in records) else "AUTOMATION_NOT_RUN") if episode is None else "AUTOMATION_LIVE_UNQUALIFIED", "LEGAL_CORRECTNESS_UNQUALIFIED", "HUMAN_VALUE_UNMEASURED", "INCOMPLETE_SOURCE_REVIEW_INVENTORY", *(["DEVELOPMENT / NOT LEGALLY CERTIFIED", "DEV_EVALUATION_UNKNOWN_IS_NOT_UNLAWFUL_CONDUCT"] if any(r.dev_preview_pin for r in records) else [])],
-                                            projection_version="tender_review_report_projection.v2" if candidate_command else "tender_review_report_projection.v1")
+                                            coverage=coverage, limitations=limitations,
+                                            projection_version=projection_schema)
 
         def verify(*, replay):
             current = self._cursor(ctx, cursor.cursor_ref)
             if not replay:
                 if current.revision != command.expected_material_context_revision:
                     raise ValueError("STALE_MATERIAL_CONTEXT")
-                self._target(ctx, current, command.target_artifact_pin, command.preparation_pin)
+                self._target(ctx, report_cursor, command.target_artifact_pin, command.preparation_pin)
                 for record in records:
                     if self._record_head(record) != record.pin():
                         raise ValueError("STALE_REVIEW_HEAD")

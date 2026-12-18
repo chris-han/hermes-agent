@@ -248,6 +248,10 @@ async def _read_knowledge_pack(request):
 
 
 def _install_knowledge_pack(store, *, organization_id, workspace_id, package):
+    from contracts.normative_semantics import NormativeSemanticCandidateSetV1
+    from contracts.ontology_admission import RuntimeExecutionEpochV1
+    from services.tender_advisory_execution import TENDER_ADVISORY_EVENT_PREFIX, tender_advisory_epoch
+
     pin_data = package.get("release_pin")
     if not isinstance(pin_data, dict) or set(pin_data) != {"artifact_kind", "artifact_ref", "artifact_hash"}:
         raise HTTPException(400, "INVALID_KNOWLEDGE_PACK_RELEASE")
@@ -269,6 +273,9 @@ def _install_knowledge_pack(store, *, organization_id, workspace_id, package):
             artifact = model.model_validate(entry["payload"])
         except ValidationError as exc:
             raise HTTPException(400, "INVALID_KNOWLEDGE_PACK_ARTIFACT") from exc
+        if (isinstance(artifact, RuntimeExecutionEpochV1)
+                and artifact.business_event_ref.startswith(TENDER_ADVISORY_EVENT_PREFIX)):
+            raise HTTPException(409, "TENDER_ADVISORY_EPOCH_SERVER_OWNED")
         canonical = artifact.model_dump(mode="json")
         if canonical != entry["payload"]:
             raise HTTPException(400, "KNOWLEDGE_PACK_ARTIFACT_HASH_MISMATCH")
@@ -294,12 +301,34 @@ def _install_knowledge_pack(store, *, organization_id, workspace_id, package):
             raise HTTPException(403, "KNOWLEDGE_PACK_TENANT_SCOPE_MISMATCH")
     store.put_many(tuple(imported))
     from services.ontology_admission_service import OntologyAdmissionService
-    bundle, decision, _, _, compiled = OntologyAdmissionService.resolve_admitted_release(
+
+    bundle, decision, build, _, compiled = OntologyAdmissionService.resolve_admitted_release(
         store=store, organization_id=org, workspace_id=workspace,
         release_pin=pin, permit_experimental_advisory=True,
     )
+    execution = {}
+    candidate_pins = [item for item in build.child_artifacts
+                      if item.artifact_kind == "normative_semantic_candidate_set"]
+    if candidate_pins:
+        candidate_pin, = candidate_pins
+        candidate = store.get(
+            organization_id=org, workspace_id=workspace, artifact_ref=candidate_pin.artifact_ref,
+            contract_type=NormativeSemanticCandidateSetV1,
+        )
+        compiled_candidate = (compiled.candidate_set_ref, compiled.candidate_set_hash)
+        if (candidate is None
+                or (candidate.candidate_set_ref, candidate.candidate_set_hash) != compiled_candidate
+                or (candidate_pin.artifact_ref, candidate_pin.artifact_hash) != compiled_candidate):
+            raise HTTPException(409, "TENDER_ADVISORY_CANDIDATE_PIN_MISMATCH")
+        epoch = tender_advisory_epoch(
+            plan=compiled, release_ref=bundle.release_bundle_ref,
+            canonical_source_ir_hash=candidate.canonical_source_ir_hash, evaluated_at=datetime.now(timezone.utc),
+        )
+        store.put_many((epoch,))
+        execution["execution_epoch"] = epoch.model_dump(mode="json")
     return {
         "schema_version": "tender_knowledge_pack_install.v1",
+        **execution,
         "release_pin": pin.model_dump(mode="json"),
         "package_hash": package["package_hash"],
         "admission_decision": decision.decision,
@@ -309,6 +338,31 @@ def _install_knowledge_pack(store, *, organization_id, workspace_id, package):
         "runtime": "shared-semantier-runtime",
         "verified": True,
     }
+
+
+def _signed_law_pack_scope(request, *, route_hint):
+    from storage.ontology_build_store import OntologyBuildStore, ontology_build_store_path
+
+    _query(request, ())
+    ctx = require_route_authorization(request, authorization_class=RouteAuthorizationClass.SELF_ONLY,
+                                       route_hint=route_hint)
+    if not ctx.organization_id or not ctx.workspace_id:
+        raise HTTPException(409, "WORKSPACE_ORGANIZATION_REQUIRED")
+    store = OntologyBuildStore(ontology_build_store_path(ctx.workspace_root))
+    scope = dict(organization_id=ctx.organization_id, workspace_id=ctx.workspace_id)
+    return store, scope
+
+
+@router.get("/api/tender-review/default-law-pack")
+def tender_default_law_pack(request: Request):
+    store, scope = _signed_law_pack_scope(request, route_hint="/api/tender-review/default-law-pack")
+    return TenderReviewService.included_law_pack(store, scope)
+
+
+@router.get("/api/tender-review/admitted-law-packs")
+def tender_admitted_law_packs(request: Request):
+    store, scope = _signed_law_pack_scope(request, route_hint="/api/tender-review/admitted-law-packs")
+    return {"items": TenderReviewService.admitted_advisory_releases(store, scope)}
 
 
 @router.get("/api/tender-review/published-packs/{release_ref}/download")
@@ -543,12 +597,18 @@ def get_poc_review(review_ref: str, request: Request):
 async def create_professional_review(request: Request):
     from agents.model_gateway.auth import csrf
     csrf(request)
-    from contracts.tender_review import TenderProfessionalEntryCommandV1, TenderScopedReviewCommandV1, TenderScopedProfessionalCommandV1
+    from contracts.tender_review import (
+        TenderDocumentDecisionContextCommandV1, TenderProfessionalEntryCommandV1,
+        TenderScopedReviewCommandV2, TenderScopedProfessionalCommandV1,
+    )
     from starlette.concurrency import run_in_threadpool
     command=(await _command(request,TenderProfessionalEntryCommandV1)).root
     def work():
         with _owner(request,cursor_ref=command.cursor_ref) as (ctx,service):
-            if isinstance(command,TenderScopedReviewCommandV1):
+            if isinstance(command,TenderDocumentDecisionContextCommandV1):
+                from services.tender_scoped_review import form_document_context
+                return form_document_context(service,ctx,command).model_dump(mode='json')
+            if isinstance(command,TenderScopedReviewCommandV2):
                 from services.tender_scoped_review import create
                 return create(service,ctx,command).model_dump(mode='json')
             from agents.tender_professional_model import generate
@@ -568,14 +628,16 @@ async def create_professional_review(request: Request):
 
 
 @router.get('/api/tender-review/professional-reviews/{response_ref}')
-def get_professional_review(response_ref: str,request: Request):
+def get_professional_review(response_ref: str, request: Request):
     from services.tender_professional_review import read_persisted
-    query=_query(request,('hash',),('hash',))
-    with _owner(request) as (ctx,service):
+    query = _query(request, ("hash",), ("hash",))
+    with _owner(request) as (ctx, service):
         if response_ref.startswith('tender-scoped-review-context:'):
             from services.tender_scoped_review import read
-            return read(service,ctx,_pin('tender_scoped_review_context',response_ref,query['hash'])).model_dump(mode='json')
-        return read_persisted(service,ctx,_pin('tender_professional_response',response_ref,query['hash'])).model_dump(mode='json')
+            pin = _pin("tender_scoped_review_context", response_ref, query["hash"])
+            return read(service, ctx, pin, historical=True).model_dump(mode="json")
+        pin = _pin("tender_professional_response", response_ref, query["hash"])
+        return read_persisted(service, ctx, pin, historical=True).model_dump(mode="json")
 
 
 @router.post('/api/tender-review/professional-corrections',status_code=201)
@@ -631,6 +693,59 @@ async def evaluate_dev_preview(request: Request):
     command = await _command(request, TenderDevPreviewCommandV1)
     with _owner(request, cursor_ref=command.cursor_ref) as (ctx, service):
         return TenderDevPreviewService(service).evaluate(ctx, command).model_dump(mode='json')
+
+
+@router.post("/api/tender-review/dev-scenario-comparison")
+async def compare_dev_scenarios(request: Request):
+    from agents.model_gateway.auth import csrf
+    from contracts.tender_dev_preview import TenderScenarioComparisonV1
+    from services.tender_dev_preview_service import TenderDevPreviewService
+    from services.tender_scenario_comparison import replay_comparison
+    from starlette.concurrency import run_in_threadpool
+
+    csrf(request)
+    command = await _command(request, TenderScenarioComparisonV1)
+
+    def work():
+        with _owner(request) as (ctx, service):
+            owner = TenderDevPreviewService(service)
+            return replay_comparison(owner, ctx, command, include_priority_options=True)[0]
+
+    return await run_in_threadpool(work)
+
+
+@router.get("/api/tender-review/dev-scenario-comparison")
+def saved_dev_scenarios(request: Request):
+    from services.tender_dev_preview_service import TenderDevPreviewService
+    from services.tender_scenario_comparison import list_comparisons, reopen_comparison
+
+    query = _query(request, ("comparison_ref", "hash"))
+    if query and set(query) != {"comparison_ref", "hash"}:
+        raise HTTPException(422, "EXACT_TENDER_COMPARISON_PIN_REQUIRED")
+    with _owner(request) as (ctx, service):
+        owner = TenderDevPreviewService(service)
+        if query:
+            pin = _pin("tender_scenario_comparison", query["comparison_ref"], query["hash"])
+            return reopen_comparison(owner, ctx, pin).model_dump(mode="json")
+        return list_comparisons(owner, ctx)
+
+
+@router.post("/api/tender-review/dev-scenario-comparison/save", status_code=201)
+async def save_dev_scenarios(request: Request):
+    from agents.model_gateway.auth import csrf
+    from contracts.tender_dev_preview import SaveTenderScenarioComparisonV1
+    from services.tender_dev_preview_service import TenderDevPreviewService
+    from services.tender_scenario_comparison import save_comparison
+    from starlette.concurrency import run_in_threadpool
+
+    csrf(request)
+    command = await _command(request, SaveTenderScenarioComparisonV1)
+
+    def work():
+        with _owner(request) as (ctx, service):
+            return save_comparison(TenderDevPreviewService(service), ctx, command).model_dump(mode="json")
+
+    return await run_in_threadpool(work)
 
 
 @router.get("/api/tender-review/dev-model-execution")

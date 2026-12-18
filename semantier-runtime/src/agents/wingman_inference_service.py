@@ -112,7 +112,8 @@ async def serve(path, admitted_gateway, private_gateway, *, core_execution=None,
                     return
                 if isinstance(packet, dict) and "kind" in packet:
                     from agents.hosted_core_execution import (
-                        KIND, MAIN_CHAT_KIND, WINGMAN_TOOL_KIND, handle_core_work, handle_main_chat,
+                        KIND, MAIN_INFERENCE_KIND, WINGMAN_TOOL_KIND, handle_core_work,
+                        handle_main_inference,
                         handle_wingman_tool_turn, main_chat_timeout,
                     )
 
@@ -132,8 +133,8 @@ async def serve(path, admitted_gateway, private_gateway, *, core_execution=None,
                             turn.cancel()
                             disconnected.cancel()
                             await asyncio.gather(turn, disconnected, return_exceptions=True)
-                    elif packet["kind"] == MAIN_CHAT_KIND and len(frame) <= 65536:
-                        phase = "main_chat_admission"
+                    elif packet["kind"] == MAIN_INFERENCE_KIND:
+                        phase = "main_inference"
                         deadline.reschedule(deadline.when() + main_chat_timeout(packet) - 90)
                         delta_bytes = 0
 
@@ -144,7 +145,7 @@ async def serve(path, admitted_gateway, private_gateway, *, core_execution=None,
                                 return
                             writer.write(json.dumps({"delta": text}).encode() + b"\n")
 
-                        turn = asyncio.create_task(handle_main_chat(
+                        turn = asyncio.create_task(handle_main_inference(
                             packet, on_delta=delta if packet.get("stream") is True else None,
                         ))
                         disconnected = asyncio.create_task(reader.read(1))

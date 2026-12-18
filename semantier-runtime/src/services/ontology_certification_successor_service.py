@@ -6,6 +6,7 @@ from datetime import datetime
 from hashlib import sha256
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Iterable
 
 from contracts.normative_schema import NormativeSchemaContractV1, SchemaAdequacyReportV1, SourceSearchCoverageManifestV1
@@ -34,7 +35,7 @@ from contracts.ontology_certification import (
 )
 from contracts.ontology_validation import (
     CompiledRulePlanV1,
-    RuntimeSemanticEvaluationBundleV1,
+    RuntimeRuleEvaluationSetV1,
 )
 from contracts.ontology_paired_evaluation import OntologyPairedObligationSuiteV1
 from contracts.ontology_quality import QualityEvaluationRunV1, QualityProfileV1
@@ -261,11 +262,191 @@ class OntologyCertificationSuccessorService:
                                     artifact_ref=result.set_ref, artifact_hash=result.set_hash))
         return store.get(**scope, artifact_ref=winner.artifact_ref, contract_type=NormativeAuthorityDependencySetV1)
 
+    def requalify_bounded_advisory(self, *, ctx, store, authority_resolver, source_registry,
+                                   release_pin, certification_pin, request_id, executed_at):
+        """Re-execute the certified inputs under the current compiler without loading the old plan."""
+        from contracts.knowledge_classification import RuntimeContextDTO
+        from contracts.ontology_admission import OntologyAdmissionDecisionV1, OntologyReleaseBundleV1
+        from contracts.ontology_validation import CompiledRulePlanV1, RuntimeRuleEvaluationSetV1
+        from contracts.source_validation_execution import SourceValidationExecutionV1
+        from contracts.validation_contract import ValidationContractV1
+        from services.ontology_a1_certification_evaluator import OntologyA1CertificationEvaluator
+        from services.ontology_admission_service import OntologyAdmissionService
+        from services.ontology_quality_evaluation_service import QualityEvaluationService
+
+        scope = dict(organization_id=ctx.organization_id, workspace_id=ctx.workspace_id)
+        actor = RuntimeContextDTO(**scope, actor_id=ctx.user_id)
+        authority_resolver.require_current_actor(actor_context=actor, authorization_class="TENANT_ADMIN")
+
+        def load(pin, model, ref, digest):
+            artifact = store.get(**scope, artifact_ref=pin.artifact_ref, contract_type=model)
+            if artifact is None or (getattr(artifact, ref), getattr(artifact, digest)) != (
+                pin.artifact_ref, pin.artifact_hash,
+            ):
+                raise ValueError("BOUNDED_ADVISORY_PREDECESSOR_PIN_MISMATCH")
+            return artifact
+
+        if release_pin.artifact_kind != "ontology_release_bundle" or certification_pin.artifact_kind != "ontology_certification_receipt.v1":
+            raise ValueError("BOUNDED_ADVISORY_PREDECESSOR_KIND_MISMATCH")
+        release = load(release_pin, OntologyReleaseBundleV1, "release_bundle_ref", "release_bundle_hash")
+        release_basis = release.model_dump(mode="json", include={
+            "build_ref", "build_hash", "admission_decision_ref", "admission_decision_hash",
+            "execution_plan_ref", "execution_plan_hash",
+        })
+        digest = content_hash(release_basis)
+        if (release.release_bundle_ref, release.release_bundle_hash) != ("ontology-release:" + digest, "sha256:" + digest):
+            raise ValueError("BOUNDED_ADVISORY_PREDECESSOR_PIN_MISMATCH")
+        decision = load(self._pin("ontology_admission_decision", release.admission_decision_ref, release.admission_decision_hash),
+                        OntologyAdmissionDecisionV1, "decision_ref", "decision_hash")
+        receipt = load(certification_pin, OntologyCertificationReceiptV1, "receipt_ref", "receipt_hash")
+        origin_pin = self._pin("ontology_build_manifest", receipt.origin_build_ref, receipt.origin_build_hash)
+        receipt, manifest = self.resolve_receipt(store=store, **scope, receipt_pin=certification_pin, origin_pin=origin_pin)
+        if (manifest is None or receipt.intent_exception_closure is None or release.activation_state != "NOT_ACTIVE"
+                or release.accepted_graph_release_ref is not None or release.governed_rule_artifact_refs
+                or decision.decision != "ADMIT_WITH_LIMITATIONS"
+                or decision.prohibited_runtime_uses != OntologyAdmissionService.EXPERIMENTAL_PROHIBITED_USES
+                or (release.build_ref, release.build_hash) != (manifest.build_ref, manifest.build_hash)
+                or (decision.build_ref, decision.build_hash) != (manifest.build_ref, manifest.build_hash)
+                or (decision.execution_plan_ref, decision.execution_plan_hash) != (release.execution_plan_ref, release.execution_plan_hash)):
+            raise ValueError("BOUNDED_ADVISORY_PREDECESSOR_REQUIRED")
+
+        def child(build, kind):
+            found = [pin for pin in build.child_artifacts if pin.artifact_kind == kind]
+            if len(found) != 1:
+                raise ValueError("BOUNDED_ADVISORY_INPUT_REQUIRED:" + kind)
+            return found[0]
+
+        prior = load(child(manifest, "source_validation_execution"), SourceValidationExecutionV1,
+                     "execution_ref", "execution_hash")
+        if (prior.authority_pin is None or prior.plan_pin is None or not prior.evaluation_pins
+                or child(manifest, "certified_semantic_execution_plan") != self._pin(
+                    "certified_semantic_execution_plan", release.execution_plan_ref, release.execution_plan_hash)
+                or any(child(manifest, kind) != self._pin(kind, pin.artifact_ref, pin.artifact_hash)
+                       for kind, pin in (("normative_semantic_candidate_set", prior.candidate_pin),
+                                         ("validation_contract", prior.validation_pin),
+                                         ("normative_authority_dependency_set", prior.authority_pin),
+                                         ("compiled_rule_plan", prior.plan_pin),
+                                         ("quality_evaluation_run", prior.run_pin), ("quality_profile", prior.profile_pin)))):
+            raise ValueError("BOUNDED_ADVISORY_PREDECESSOR_LINEAGE_MISMATCH")
+        request_id = "advisory-successor:" + content_hash({"predecessor": release_pin.model_dump(mode="json"),
+                                                             "certification": certification_pin.model_dump(mode="json"),
+                                                             "request_id": request_id})
+        authority_pin = child(manifest, "normative_authority_dependency_set")
+        candidate_pin = child(manifest, "normative_semantic_candidate_set")
+        run_receipt, quality = QualityEvaluationService().run_source_persisted(
+            ctx=ctx, authority_resolver=authority_resolver, store=store,
+            candidate_pin=candidate_pin,
+            review_pin=self._pin("source_validation_review_decision", prior.review_pin.artifact_ref, prior.review_pin.artifact_hash),
+            authority_pin=authority_pin, profile_pin=child(manifest, "quality_profile"),
+            request_id=request_id, executed_at=executed_at,
+        )
+        if run_receipt.plan_pin is None or not run_receipt.evaluation_pins:
+            raise ValueError("BOUNDED_ADVISORY_V2_EXECUTION_REQUIRED")
+        plan = load(run_receipt.plan_pin, CompiledRulePlanV1, "plan_ref", "plan_hash")
+        if plan.semantic_profile != "semantier_deterministic_v2":
+            raise ValueError("BOUNDED_ADVISORY_V2_EXECUTION_REQUIRED")
+        candidate = load(candidate_pin, NormativeSemanticCandidateSetV1, "candidate_set_ref", "candidate_set_hash")
+        validation = load(run_receipt.validation_pin, ValidationContractV1, "validation_contract_ref", "validation_contract_hash")
+        representative = load(run_receipt.evaluation_pins[0], RuntimeRuleEvaluationSetV1, "evaluation_ref", "evaluation_hash")
+        execution = OntologyA1CertificationEvaluator().execution_plan(
+            quality_evaluation=quality, validation=validation, candidate=candidate, plan=plan,
+            certified_at=run_receipt.executed_at, store=store,
+        )
+        store.put(execution)
+        origin = load(origin_pin, OntologyBuildManifestV1, "build_ref", "build_hash")
+        snapshot_pin = child(origin, "exploratory_graph_snapshot")
+        competency_pin = child(manifest, "competency_contract")
+        closure = receipt.intent_exception_closure.model_copy(update={"quality_run_hash": quality.run_hash})
+        command = OntologyCertificationCommandV1(
+            request_id=request_id, actor_ref="user:" + ctx.user_id,
+            origin_build_ref=origin.build_ref, origin_build_hash=origin.build_hash,
+            origin_snapshot_ref=snapshot_pin.artifact_ref, origin_snapshot_hash=snapshot_pin.artifact_hash,
+            reviewed_competency_contract_ref=competency_pin.artifact_ref,
+            reviewed_competency_contract_hash=competency_pin.artifact_hash,
+            authority_dependency_set_ref=authority_pin.artifact_ref, authority_dependency_set_hash=authority_pin.artifact_hash,
+            intent_exception_closure=closure,
+            experimental_product_execution_v1=self._pin("source_validation_execution", run_receipt.execution_ref, run_receipt.execution_hash),
+        )
+        return self.certify_persisted(
+            store=store, **scope, command=command,
+            execution_plan_pin=self._pin("certified_semantic_execution_plan", execution.execution_plan_ref, execution.execution_plan_hash),
+            schema_adequacy_pin=child(manifest, "schema_adequacy_report"),
+            representative_evaluation_pin=self._pin("runtime_rule_evaluation_set", representative.evaluation_ref, representative.evaluation_hash),
+            created_at=run_receipt.executed_at, authority_resolver=authority_resolver,
+            actor_context=actor, source_registry=source_registry, request_context=ctx,
+            _bounded_predecessor=manifest,
+        )
+
+    @staticmethod
+    def _read_prior_source_decision(owner, digest):
+        """Verify historical source-review provenance without executing its old plan."""
+        from contracts.source_scoped_schema_eligibility import SourceScopedSchemaEligibilityV1
+        from services.law_provision_witness_service import LawProvisionWitnessService
+        from services.source_scoped_schema_eligibility import SourceScopedSchemaEligibilityService
+
+        class ReviewEvidenceReader(LawProvisionWitnessService):
+            def _load(self, kind, artifact_hash):
+                if kind != 'source-local':
+                    return super()._load(kind, artifact_hash)
+                record = json.loads(self._path(kind, artifact_hash).read_bytes())
+                if (record.pop('content_hash', None) != artifact_hash
+                        or 'sha256:' + content_hash(record) != artifact_hash
+                        or record['schema_version'] != 'law_provision_source_local_qualification.v1'
+                        or record['outcome'] != 'PASS' or record['material_mismatches']
+                        or record['unresolved_coverage']):
+                    raise ValueError('retained source-local qualification mismatch')
+                witness_hash = record['witness']['witness_hash']
+                witness = super()._load('witnesses', witness_hash)
+                span = super()._load('spans', witness.span_hash)
+                if (record['span_hash'], record['complete_text_hash']) != (span.content_hash, span.complete_text_hash):
+                    raise ValueError('retained qualification span mismatch')
+                self.reconstruct(span)
+                from contracts.law_provision_witness import LawProvisionSourceLocalQualificationV1
+                return LawProvisionSourceLocalQualificationV1.model_validate_json(
+                    self._path(kind, artifact_hash).read_bytes())
+
+        witness = owner.witness
+        reader = ReviewEvidenceReader(
+            witness.root, source_identity=witness.source, document=witness.document,
+            graph_intent=witness.intent, profile_id=witness.profile_id,
+            profile_hash=witness.profile_hash, grounding_db_path=witness.grounding._db_path,
+        )
+        review_owner = SourceScopedSchemaEligibilityService(discovery_service=owner.discovery, assessment_owner=reader)
+        decision = review_owner._load(digest)
+        if decision.state != 'ELIGIBLE':
+            raise ValueError('retained eligibility decision required')
+        proposal = review_owner._load(decision.predecessor_hash)
+        if proposal.state != 'REVIEW_REQUIRED':
+            raise ValueError('retained direct eligibility proposal required')
+        assessment_review = reader._verify_review(
+            'source-local', proposal.pins['assessment_hash'], proposal.pins['assessment_review_ref'],
+        )
+        if decision.review_event_ref.startswith('dev-source-local-schema:'):
+            assurance_hash = 'sha256:' + decision.review_event_ref.removeprefix('dev-source-local-schema:')
+            review_owner._verify_development_assurance(proposal, assurance_hash)
+            if decision.review_event_hash != assurance_hash:
+                raise ValueError('retained development assurance hash mismatch')
+            assurance_at = review_owner._development_assurance_time(assurance_hash)
+        else:
+            review = review_owner._verify_independent_review(proposal, decision.review_event_ref)
+            if decision.review_event_hash != review['event_hash']:
+                raise ValueError('retained eligibility review hash mismatch')
+            assurance_at = datetime.fromisoformat(review['occurred_at'].replace('Z', '+00:00'))
+        payload = proposal.model_dump(mode='json', exclude={'content_hash'})
+        payload.update(state='ELIGIBLE', predecessor_hash=proposal.content_hash,
+            review_event_ref=decision.review_event_ref, review_event_hash=decision.review_event_hash,
+            produced_at=decision.produced_at)
+        if (SourceScopedSchemaEligibilityV1.create(payload) != decision
+                or assessment_review['event_hash'] != proposal.pins['assessment_review_hash']
+                or decision.produced_at < assurance_at):
+            raise ValueError('retained eligibility review chain mismatch')
+        return decision
+
     def certify_persisted(
         self, *, store: OntologyBuildStore, organization_id: str, workspace_id: str,
         command: OntologyCertificationCommandV1, execution_plan_pin: ArtifactPinV1,
         schema_adequacy_pin: ArtifactPinV1, representative_evaluation_pin: ArtifactPinV1,
-        created_at: datetime, paired_suite_pin: ArtifactPinV1 | None = None, eligibility_owner=None,
+        created_at: datetime, paired_suite_pin: ArtifactPinV1 | None = None, eligibility_owner=None, _bounded_predecessor=None,
         authority_resolver=None, actor_context=None, source_registry=None, request_context=None,
     ) -> tuple[OntologyBuildManifestV1, OntologyCertificationReceiptV1]:
         """Resolve an exact, tenant-scoped input chain before successor publication.
@@ -379,9 +560,10 @@ class OntologyCertificationSuccessorService:
                  (candidate.candidate_set_ref, candidate.candidate_set_hash))
             same(label + "_validation", (artifact.validation_contract_ref, artifact.validation_contract_hash),
                  (validation.validation_contract_ref, validation.validation_contract_hash))
-        evaluation = selected("representative_evaluation", representative_evaluation_pin, "runtime_semantic_evaluation_bundle",
-                              RuntimeSemanticEvaluationBundleV1, "bundle_hash")
-        same("evaluation_plan", (evaluation.plan_ref, evaluation.plan_hash), (compiled.plan_ref, compiled.plan_hash))
+        evaluation = selected("representative_evaluation", representative_evaluation_pin, "runtime_rule_evaluation_set",
+                              RuntimeRuleEvaluationSetV1, "evaluation_hash")
+        same("evaluation_plan", (evaluation.plan.artifact_ref, evaluation.plan.artifact_hash),
+             (compiled.plan_ref, compiled.plan_hash))
         paired = None if paired_suite_pin is None else selected(
             "paired_suite", paired_suite_pin, "ontology_paired_obligation_suite", OntologyPairedObligationSuiteV1, "suite_hash")
         if paired is not None:
@@ -404,7 +586,8 @@ class OntologyCertificationSuccessorService:
             schema=schema, schema_adequacy=adequacy, candidate=candidate, validation=validation,
             quality_evaluation=run, compiled_plan=compiled, execution_plan=execution,
             representative_evaluation=evaluation, paired_suite=paired, created_at=created_at,
-            eligibility_owner=eligibility_owner, authority_resolver=authority_resolver, actor_context=actor_context,
+            _bounded_predecessor=_bounded_predecessor, eligibility_owner=eligibility_owner, authority_resolver=authority_resolver,
+            actor_context=actor_context, request_context=request_context,
         )
 
     def resolve_receipt(
@@ -865,16 +1048,17 @@ class OntologyCertificationSuccessorService:
         quality_evaluation: QualityEvaluationRunV1,
         compiled_plan: CompiledRulePlanV1,
         execution_plan: CertifiedSemanticExecutionPlanV1,
-        representative_evaluation: RuntimeSemanticEvaluationBundleV1,
+        representative_evaluation: RuntimeRuleEvaluationSetV1,
         paired_suite: OntologyPairedObligationSuiteV1 | None = None,
         created_at: datetime,
-        eligibility_owner=None, authority_resolver=None, actor_context=None,
+        eligibility_owner=None, _bounded_predecessor=None, authority_resolver=None, actor_context=None, request_context=None,
     ) -> tuple[OntologyBuildManifestV1, OntologyCertificationReceiptV1]:
         if schema.teaching_candidate or candidate.teaching_candidate or compiled_plan.teaching_candidate:
             raise ValueError("TEACHING_CANDIDATE_NOT_CERTIFIABLE")
         formal_pin = command.experimental_formal_review
         experimental_sources = tuple(dep for dep in authority.dependencies if dep.experimental_review_hash)
         product_pin = command.experimental_product_execution_v1
+        full_experimental_intent = False
         if formal_pin is not None and product_pin is not None:
             raise ValueError("experimental assurance methods are mutually exclusive")
         if formal_pin is not None or product_pin is not None or experimental_sources:
@@ -885,11 +1069,22 @@ class OntologyCertificationSuccessorService:
             )
 
             scope = dict(organization_id=authority.organization_id, workspace_id=authority.workspace_id)
+            if product_pin is not None and eligibility_owner is not None and schema.source_scoped_eligibility_hash is not None:
+                from services.tender_experimental_scope import is_full_intent_assurance
+                scoped = eligibility_owner.replay(schema.source_scoped_eligibility_hash)
+                intent, = (pin for pin in origin_manifest.child_artifacts if pin.artifact_kind == "graph_intent_brief")
+                full_experimental_intent = is_full_intent_assurance(eligibility=scoped, authority=authority, origin_intent=intent)
+                if full_experimental_intent:
+                    from services.tender_experimental_scope import require_occurrence_assurance_scope
+                    require_occurrence_assurance_scope(request_context, **scope,
+                        source_hash=scoped.pins["proposal_source_binding"]["source_hash"],
+                        registration=scoped.pins["registration"])
+                    authority_resolver.require_current_actor(actor_context=actor_context, authorization_class="TENANT_ADMIN")
             if ((formal_pin is None and product_pin is None)
                     or len(experimental_sources) != 1 or len(authority.dependencies) != 1
                     or experimental_sources[0].source_content_hash != EXPERIMENTAL_TENDER_CAPTURE_SHA256
-                    or {section.stable_locator for section in experimental_sources[0].sections
-                        if "rule_authority" in section.dependency_roles} != {"article_033"}
+                    or (not full_experimental_intent and {section.stable_locator for section in experimental_sources[0].sections
+                        if "rule_authority" in section.dependency_roles} != {"article_033"})
                     or not experimental_tender_source_selected(**scope, source_id=experimental_sources[0].source_id)
                     or schema.source_scoped_eligibility_hash is None):
                 raise ValueError("experimental Article 33 certification requires the exact formal reference and source")
@@ -912,10 +1107,12 @@ class OntologyCertificationSuccessorService:
 
                 dependency, = experimental_sources
                 required_sections = {"article_002", "article_025", "article_033", "article_066", "article_067"}
-                if ((dependency.source_id == EXPERIMENTAL_TENDER_SOURCE
+                if not full_experimental_intent and (
+                    (dependency.source_id == EXPERIMENTAL_TENDER_SOURCE
                      and dependency.version_id != "legal_source_version_d25bd00f07f3436a8a58f0913e596271")
-                        or {section.stable_locator for section in dependency.sections} != required_sections
-                        or command.intent_exception_closure is None):
+                    or {section.stable_locator for section in dependency.sections} != required_sections
+                    or command.intent_exception_closure is None
+                ):
                     raise ValueError("experimental product assurance requires the admitted source and reviewed exception closure")
                 retained, replayed_run = QualityEvaluationService.read_source_execution(
                     store=store, **scope, execution_pin=product_pin)
@@ -931,7 +1128,7 @@ class OntologyCertificationSuccessorService:
                         or authority_pin is None
                         or (authority_pin.artifact_ref, authority_pin.artifact_hash) != (authority.set_ref, authority.set_hash)
                         or not any((pin.artifact_ref, pin.artifact_hash) ==
-                                   (representative_evaluation.bundle_ref, representative_evaluation.bundle_hash)
+                                   (representative_evaluation.evaluation_ref, representative_evaluation.evaluation_hash)
                                    for pin in retained.evaluation_pins)
                         or any(test.observed_facts is None for test in validation.executable_tests)
                         or {test.expected_result for test in validation.executable_tests} != {"MATCH", "NO_MATCH", "UNKNOWN"}):
@@ -980,11 +1177,22 @@ class OntologyCertificationSuccessorService:
                     self._pin("normative_semantic_correction_review", candidate.source_review_ref, candidate.source_review_hash),
                 )
             request = json.loads(proposal.input_text)
-            eligibility = eligibility_owner.replay(schema.source_scoped_eligibility_hash)
+            if _bounded_predecessor is None:
+                eligibility = eligibility_owner.replay(schema.source_scoped_eligibility_hash)
+            else:
+                unchanged_inputs = {
+                    schema_pin,
+                    self._artifact_pin(candidate, "normative_semantic_candidate_set", "candidate_set_ref", "candidate_set_hash"),
+                    self._artifact_pin(competency, "competency_contract", "competency_contract_ref", "competency_contract_hash"),
+                    self._artifact_pin(authority, "normative_authority_dependency_set", "set_ref", "set_hash"),
+                }
+                if not unchanged_inputs.issubset(set(_bounded_predecessor.child_artifacts)):
+                    raise ValueError("BOUNDED_ADVISORY_PREDECESSOR_SOURCE_CHANGED")
+                eligibility = self._read_prior_source_decision(eligibility_owner, schema.source_scoped_eligibility_hash)
             if (request["source_scoped_eligibility"] != eligibility.model_dump(mode="json")
                     or request["legal_source_context"]["authority"] != authority.model_dump(mode="json")):
                 raise ValueError("CERTIFICATION_SCOPED_ELIGIBILITY_CHAIN_MISMATCH")
-            if formal_pin is not None or product_pin is not None:
+            if (formal_pin is not None or product_pin is not None) and not full_experimental_intent:
                 relation = eligibility.pins["relation"]
                 if relation.get("relationTypeId", relation.get("relation_type_id")) != "tender.prohibits_below_cost_bid":
                     raise ValueError("experimental qualification is restricted to the Article 33 below-cost predicate")
@@ -1185,7 +1393,7 @@ class OntologyCertificationSuccessorService:
             self._artifact_pin(quality_evaluation, "quality_evaluation_run", "run_ref", "run_hash"),
             self._artifact_pin(compiled_plan, "compiled_rule_plan", "plan_ref", "plan_hash"),
             self._artifact_pin(execution_plan, "certified_semantic_execution_plan", "execution_plan_ref", "execution_plan_hash"),
-            self._artifact_pin(representative_evaluation, "runtime_semantic_evaluation_bundle", "bundle_ref", "bundle_hash"),
+            self._artifact_pin(representative_evaluation, "runtime_rule_evaluation_set", "evaluation_ref", "evaluation_hash"),
             self._artifact_pin(lineage, "candidate_graph_lineage_projection", "lineage_ref", "lineage_hash"),
             self._artifact_pin(diff, "candidate_graph_diff_projection", "diff_ref", "diff_hash"),
         ]
@@ -1231,7 +1439,8 @@ class OntologyCertificationSuccessorService:
             "closed_gap_ids": closed_gap_ids,
             "introduced_gap_ids": (),
             "target_assurance_profile": command.target_assurance_profile,
-            "certified_scope": ("experimental_article33_product_advisory" if product_pin is not None
+            "certified_scope": ("experimental_full_intent_tender_advisory" if full_experimental_intent
+                                else "experimental_article33_product_advisory" if product_pin is not None
                                 else "bounded_internal_tender_restriction_screening"),
             "prohibited_claims": (
                 "binding_legal_conclusion",

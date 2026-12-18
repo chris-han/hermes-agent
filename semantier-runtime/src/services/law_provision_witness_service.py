@@ -500,6 +500,8 @@ class LawProvisionWitnessService:
                              observed_semantics, coverage, unresolved_states, probe_plan,
                              cases, evaluated_at):
         from datetime import timedelta
+        from contracts.ontology_admission import RuntimeExecutionEpochV1
+        from contracts.ontology_paired_evaluation import ObservedFactsV1
         from services.deterministic_rule_evaluator import DeterministicRuleEvaluator
         import services.deterministic_rule_evaluator as evaluator_module
         import contracts.law_provision_witness as contract_module
@@ -551,13 +553,24 @@ class LawProvisionWitnessService:
             if not set(case.evidence_refs).issubset(evidence):
                 raise ValueError('source-local vector evidence outside complete provision')
             case_dimensions.update(case.required_semantic_dimensions)
-            result = DeterministicRuleEvaluator().evaluate(plan=probe_plan,
-                execution_epoch_ref='source-local:' + witness_hash[7:], observed_facts=case.observed_facts,
-                target_evidence_refs=case.evidence_refs, evaluated_at=evaluated_at, include_all_rules=True)
-            actual = {r.rule_id: r.outcome for r in result.candidate_rule_evaluations}
+            observed = ObservedFactsV1.create(organization_id=probe_plan.organization_id,
+                workspace_id=probe_plan.workspace_id, facts=case.observed_facts,
+                evidence_refs=case.evidence_refs, frozen_at=evaluated_at)
+            evaluator_path = Path(evaluator_module.__file__)
+            epoch = RuntimeExecutionEpochV1.create(organization_id=probe_plan.organization_id,
+                workspace_id=probe_plan.workspace_id, business_event_ref=witness_review_ref,
+                plan_ref=probe_plan.plan_ref, plan_version_hash=probe_plan.plan_hash,
+                canonical_normative_ir_hash=span.source_binding.canonical_source_ir_hash,
+                effective_policy_ref=probe_plan.plan_ref, effective_policy_hash=probe_plan.plan_hash,
+                runtime_program_hash='sha256:' + sha256(evaluator_path.read_bytes()).hexdigest(),
+                intake_at=evaluated_at, business_effective_at=evaluated_at)
+            result = DeterministicRuleEvaluator().evaluate_rules(plan=probe_plan,
+                execution_epoch=epoch, observed_facts=observed,
+                target_evidence_refs=case.evidence_refs, evaluated_at=evaluated_at)
+            actual = {r.rule_id: r.outcome for r in result.rule_evaluations}
             if len(rule_ids) > 1 and (case.expected_instance_results is None or set(case.expected_instance_results) != rule_ids):
                 raise ValueError('all source-local probe rules require explicit vector expectations')
-            if (result.result != case.expected_result or
+            if (len(rule_ids) == 1 and result.rule_evaluations[0].outcome != case.expected_result or
                 (case.expected_instance_results is not None and actual != case.expected_instance_results)):
                 mismatches.append('vector:' + case.case_id)
             results.append(result.model_dump(mode='json'))

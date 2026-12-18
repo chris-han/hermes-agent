@@ -60,7 +60,7 @@ class SemantierExecutionBoundaryProvider:
         from agents.cloud_mode import require_cloud_control
         require_cloud_control()
 
-    def resolve(self, request: ExecutionBoundaryRequest) -> ExecutionBoundary | None:
+    def resolve(self, request: ExecutionBoundaryRequest, *, admitted_main: bool = False) -> ExecutionBoundary | None:
         payload: dict[str, str] = {}
         if _trusted_internal(request):
             payload.update(_decode_internal_boundary_header(request.headers))
@@ -98,14 +98,20 @@ class SemantierExecutionBoundaryProvider:
         if not session_id:
             raise ValueError("session_id required for Semantier execution boundary")
 
-        from agents.wiki_task_runtime import wiki_profile_actor
-        from services.wiki_mutation_service import PROFILE_TOOLS, current_entitlement, validated_wiki_root
-        profile_actor = wiki_profile_actor(workspace_id, session_id)
-        if profile_actor is not None:
-            if not _trusted_internal(request) or profile_actor != user_id:
-                raise PermissionError("wiki profile requires trusted authenticated actor")
-            current_entitlement(user_id, workspace_id)
-            validated_wiki_root(workspace_id)
+        wiki_tools = None
+        # The protected worker verifies signed Main identity after Application
+        # admission. Only Application owns the Wiki profile lookup.
+        if not admitted_main:
+            from agents.wiki_task_runtime import wiki_profile_actor
+            from services.wiki_mutation_service import PROFILE_TOOLS, current_entitlement, validated_wiki_root
+
+            profile_actor = wiki_profile_actor(workspace_id, session_id)
+            if profile_actor is not None:
+                if not _trusted_internal(request) or profile_actor != user_id:
+                    raise PermissionError("wiki profile requires trusted authenticated actor")
+                current_entitlement(user_id, workspace_id)
+                validated_wiki_root(workspace_id)
+                wiki_tools = PROFILE_TOOLS
 
         workspace = workspace_root_path(workspace_id).resolve()
         session_segment = workspace_session_segment(workspace_id, session_id)
@@ -140,7 +146,7 @@ class SemantierExecutionBoundaryProvider:
             policy=BoundaryPolicy(
                 provider_fallback_enabled=False,
                 require_boundary=True,
-                allowed_tool_names=PROFILE_TOOLS if profile_actor is not None else None,
+                allowed_tool_names=wiki_tools,
                 allowed_read_roots=(
                     resolved_workspace,
                     resolved_uploads,
@@ -155,7 +161,7 @@ class SemantierExecutionBoundaryProvider:
             ),
             audit_metadata={
                 "authority_source": "semantier_authenticated_context",
-                **({"wiki_task_profile": "documentary-wiki.v1"} if profile_actor is not None else {}),
+                **({"wiki_task_profile": "documentary-wiki.v1"} if wiki_tools is not None else {}),
                 "transport": request.metadata.get("transport", "unknown"),
                 **{key: payload[key] for key in ("durable_request_id", "durable_request_hash", "durable_request_text") if key in payload},
             },

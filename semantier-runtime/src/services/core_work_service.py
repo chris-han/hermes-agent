@@ -2,14 +2,29 @@
 from contextlib import contextmanager
 import hashlib
 import json
+import os
 import re
 import secrets
 from datetime import datetime, timezone
 from agents import job_store
-from agents.durable_responsibility import DurableResponsibilityStore, ResponsibilityClaim, DurableResponsibilityError, StaleResponsibilityClaim, TERMINAL
+from agents.durable_responsibility import (
+    AGENT_CONTINUE,
+    EVENT,
+    READY,
+    WAIT_EXTERNAL,
+    DurableResponsibilityStore,
+    ResponsibilityClaim,
+    DurableResponsibilityError,
+    StaleResponsibilityClaim,
+    TERMINAL,
+)
+from storage import hosted_postgres as hosted
 
 _KIND='managed_work.v1'
 _ID = re.compile(r'^[A-Za-z0-9_.:-]{1,128}$')
+_SEALED_CATALOG_LEASE_SECONDS = 12 * 60
+_LAW_MAINTENANCE_SCHEMA = 'law_update_knowledge_admission.v1'
+_SHA256 = re.compile(r'^(?:sha256:)?[a-f0-9]{64}$')
 
 
 def canonical(value):
@@ -72,6 +87,136 @@ class CoreWorkService:
             row=job_store.bind_managed_work(context=context,work_id=row['id'],responsibility_id=responsibility.responsibility_id)
         return row,responsibility
 
+    @staticmethod
+    def _law_maintenance_input(value):
+        """Validate the lineage envelope without claiming domain-owner authority."""
+        if not isinstance(value, dict) or value.get('schema_ref') != _LAW_MAINTENANCE_SCHEMA:
+            return None
+        if set(value) != {'schema_ref', 'source', 'build', 'journey', 'completed_etl'}:
+            raise ValueError('invalid law maintenance lineage')
+        source, build, journey, etl = (
+            value['source'], value['build'], value['journey'], value['completed_etl']
+        )
+        if not isinstance(source, dict) or set(source) != {
+            'source_ref', 'version_ref', 'artifact_ref', 'artifact_sha256',
+            'capture_sha256', 'authority_dependency_ref', 'evidence_refs',
+        }:
+            raise ValueError('invalid legal source lineage')
+        if not isinstance(build, dict) or set(build) != {'build_ref', 'manifest_sha256'}:
+            raise ValueError('invalid Law Pack build lineage')
+        if not isinstance(journey, dict) or set(journey) != {'journey_ref', 'revision', 'phase'}:
+            raise ValueError('invalid qualification journey lineage')
+        if type(journey['revision']) is not int or journey['revision'] != 16 or not isinstance(journey['phase'], str):
+            raise ValueError('invalid qualification journey revision')
+        if not isinstance(etl, list) or len(etl) != 2:
+            raise ValueError('both retained China-law ETL work receipts are required')
+
+        def ref(raw):
+            return isinstance(raw, str) and 1 <= len(raw) <= 512 and raw.strip() == raw
+
+        def digest(raw):
+            return isinstance(raw, str) and _SHA256.fullmatch(raw.removeprefix('sha256:')) is not None
+
+        if not all(ref(source[k]) for k in ('source_ref', 'version_ref', 'artifact_ref', 'authority_dependency_ref')):
+            raise ValueError('legal source references required')
+        if not digest(source['artifact_sha256']) or not digest(source['capture_sha256']):
+            raise ValueError('legal source digests required')
+        evidence = source['evidence_refs']
+        if not isinstance(evidence, list) or not evidence or not all(ref(item) for item in evidence) or len(set(evidence)) != len(evidence):
+            raise ValueError('legal source evidence references required')
+        if not ref(build['build_ref']) or not digest(build['manifest_sha256']):
+            raise ValueError('Law Pack build pins required')
+        if not ref(journey['journey_ref']) or journey['phase'] != 'CERTIFYING_CONTEXT':
+            raise ValueError('qualification journey must be at CERTIFYING_CONTEXT')
+
+        seen = set()
+        for item in etl:
+            if not isinstance(item, dict) or set(item) != {
+                'work_ref', 'occurrence_ref', 'result_schema', 'checkpoint_version', 'evidence_refs'
+            }:
+                raise ValueError('invalid completed ETL work evidence')
+            if (not ref(item['work_ref']) or not ref(item['occurrence_ref'])
+                    or item['result_schema'] != 'china_law_etl_result.v1'
+                    or type(item['checkpoint_version']) is not int or item['checkpoint_version'] != 2):
+                raise ValueError('invalid completed ETL work pin')
+            if item['occurrence_ref'] in seen:
+                raise ValueError('duplicate completed ETL occurrence')
+            seen.add(item['occurrence_ref'])
+            pins = item['evidence_refs']
+            if (not isinstance(pins, list) or not pins
+                    or any(not isinstance(pin, dict) or set(pin) != {'kind', 'ref', 'sha256'}
+                           or not ref(pin['kind']) or not ref(pin['ref']) or not digest(pin['sha256'])
+                           for pin in pins)):
+                raise ValueError('completed ETL evidence pins required')
+        return journey
+
+    def _ensure_law_maintenance_execution(self, row, responsibility, journey):
+        """Bind the existing Work responsibility and park it on the native owner event."""
+        context = self.responsibilities.bind_execution(responsibility.responsibility_id)
+        correlation = f"{journey['journey_ref']}:revision:{journey['revision']}:{journey['phase']}"
+        pending = self.responsibilities.pending_waits(responsibility.responsibility_id)
+        if responsibility.lifecycle_state in {READY, 'RUNNING'} and not pending:
+            claim = self.responsibilities.claim(
+                responsibility_id=responsibility.responsibility_id,
+                owner_id='law-knowledge-maintenance-registration',
+                lease_seconds=5,
+            )
+            wait = self.responsibilities.register_wait(
+                claim,
+                kind=EVENT,
+                source_ref=journey['journey_ref'],
+                correlation_key=correlation,
+                lifecycle_state=WAIT_EXTERNAL,
+                continuation_disposition=AGENT_CONTINUE,
+            )
+            pending = [wait]
+        if (len(pending) != 1 or pending[0].kind != EVENT
+                or pending[0].source_ref != journey['journey_ref']
+                or pending[0].correlation_key != correlation):
+            raise DurableResponsibilityError('law maintenance wait lineage mismatch')
+        current = self.responsibilities.get(responsibility.responsibility_id)
+        if current is None or current.lifecycle_state != WAIT_EXTERNAL:
+            raise DurableResponsibilityError('law maintenance responsibility is not waiting')
+        return context, current, pending[0]
+
+    def _law_execution_projection(self, row, responsibility):
+        if self._law_maintenance_input(row.get('input')) is None:
+            return None
+        from agents.coordination_association import CoordinationAssociationStore, WorkRef
+
+        with self.responsibilities._connect() as conn:
+            basis = conn.execute(
+                hosted.sql_query(
+                    "SELECT checkpoint_hash FROM semantier_responsibility_checkpoints "
+                    "WHERE responsibility_id=? AND checkpoint_version=0",
+                    "SELECT checkpoint_hash FROM semantier_responsibility_checkpoints "
+                    "WHERE responsibility_id=%s AND checkpoint_version=0",
+                ),
+                (responsibility.responsibility_id,),
+            ).fetchone()
+        if basis is None:
+            return None
+        work_ref = WorkRef('workflow_instance', responsibility.workflow_instance_id, responsibility.workflow_id)
+        coordination_id = CoordinationAssociationStore.derive_context_id(
+            workspace_id=responsibility.workspace_id,
+            work_ref=work_ref,
+            goal_ref=responsibility.domain_ref,
+            goal_revision=str(basis['checkpoint_hash']),
+        )
+        context = CoordinationAssociationStore(self.responsibilities.db_path).get_context(coordination_id)
+        if (context is None or context.work_ref != work_ref
+                or context.goal_ref != row['id'] or context.workspace_id != responsibility.workspace_id):
+            return None
+        waits = self.responsibilities.pending_waits(responsibility.responsibility_id)
+        return {
+            'provider_id': 'core-work-knowledge-maintenance',
+            'workflow_id': 'law-update-knowledge-admission',
+            'workflow_version': 'v1',
+            'coordination_id': context.coordination_id,
+            'responsibility_id': responsibility.responsibility_id,
+            'wait_ref': waits[0].wait_id if len(waits) == 1 else None,
+        }
+
     def create(self, context, data):
         if not isinstance(data,dict) or set(data)!={'request_id','title','input'}:
             raise ValueError('expected request_id, title and input')
@@ -81,10 +226,13 @@ class CoreWorkService:
         text=canonical({'title':title,'input':data['input']})
         if len(text.encode())>32768: raise ValueError('work input too large')
         digest=hashlib.sha256(text.encode()).hexdigest()
+        journey = self._law_maintenance_input(data['input'])
         with lock(context,ident):
             row,created=job_store.claim_managed_work(context=context,work_id=ident,request_hash=digest,title=title,work_input=data['input'])
             self._cut('after_identity_commit')
             row,r=self._bind(context,row)
+            if journey is not None:
+                _, r, _ = self._ensure_law_maintenance_execution(row, r, journey)
             return self.project(row,r),created
 
     def project(self,row,r):
@@ -99,6 +247,8 @@ class CoreWorkService:
                 if event.get('event_type') == 'RESPONSIBILITY_CLAIMED' and event.get('payload', {}).get('lease_epoch') == reservation.get('lease_epoch'):
                     event['payload'].pop('owner_id', None)
         value={'kind':'managed', 'id':row['id'],'title':row['title'],'input':row['input'],'status':status,'checkpoint_version':r.checkpoint_version,'created_at':row['created_at'],'history':history, 'comments':row.get('comments', []), 'references':row.get('references', []), 'accountable_owner':row.get('accountable_owner'), 'responsible_executor':row.get('responsible_executor')}
+        if workflow_execution := self._law_execution_projection(row, r):
+            value['workflow_execution'] = workflow_execution
         if row.get('schedule'):
             value['schedule'] = {k:v for k,v in row['schedule'].items() if k not in {
                 'scope','requests','pending_action','winman_arming','winman_continuation_claim',
@@ -202,6 +352,7 @@ class CoreWorkService:
             or pending.get('data',{}).get('action')=='cancel'
             or (reserving and (s.get('paused') or pending))):
             raise DurableResponsibilityError('recurring schedule changed; refresh')
+        return parent
 
     def reserve_execution(self, context, work_id, *, run_id, schedule_version=None, skill=None, model_binding=None):
         """Reserve at most one native dispatch; lost reservations never redispatch."""
@@ -212,7 +363,7 @@ class CoreWorkService:
             schedule = row.get('schedule')
             if schedule and 'winman_reminder' in schedule:
                 raise DurableResponsibilityError('protected reminder requires its retained effect')
-            self._validate_series(context,row,reserving=True)
+            parent = self._validate_series(context,row,reserving=True)
             if schedule and (schedule_version != schedule['version'] or schedule['phase'] != 'WOKEN' or schedule.get('paused') or schedule.get('pending_action')):
                 raise DurableResponsibilityError('use the current scheduled-work action')
             if 'execution_reservation' in row:
@@ -224,6 +375,15 @@ class CoreWorkService:
                 from agents.weixin_pc_connection import WEIXIN_CLAIM_SECONDS
 
                 lease_seconds = WEIXIN_CLAIM_SECONDS
+            elif (os.environ.get("SEMANTIER_ENVIRONMENT") == "development"
+                  and row["input"].get("kind") == "china_law_catalog_etl.v1"
+                  and "historical" not in row["input"] and parent and parent["input"] == row["input"]
+                  and parent["schedule"].get("catalog_session")):
+                from agents.corework_execution import scheduler_owner
+
+                if scheduler_owner():
+                    # Bound the deterministic two-publisher acquisition and preparation as one native claim.
+                    lease_seconds = _SEALED_CATALOG_LEASE_SECONDS
             claim = self.responsibilities.claim(
                 responsibility_id=responsibility.responsibility_id, owner_id=owner, lease_seconds=lease_seconds,
             )

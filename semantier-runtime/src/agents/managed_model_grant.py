@@ -3,6 +3,8 @@
 from dataclasses import dataclass, field, replace
 import hashlib
 import json
+import os
+from pathlib import Path
 import re
 
 import httpx
@@ -151,13 +153,51 @@ def request_managed_model_grant(context, work_id):
 _SCOPE_FIELDS = ("user_id", "workspace_id", "workspace_slug", "organization_id")
 
 
-def _grant_socket():
+def _grant_socket() -> Path:
     from services.filex_mount_control import APPLICATION_SOCKET
 
+    configured = os.environ.get("SEMANTIER_MANAGED_MODEL_GRANT_SOCKET")
+    if configured:
+        path = Path(configured)
+        if not path.is_absolute():
+            raise ValueError("Managed model grant socket requires an absolute path")
+        return path
     return APPLICATION_SOCKET.with_name("managed-model.sock")
 
 
-def _current_grant(scope, work_id, session=None, *, require_native=False):
+def ordinary_core_chat_work(work):
+    return set(work) == {"instruction", "conversation_id", "turn_id"} and all(
+        isinstance(value, str) and value for value in work.values()
+    )
+
+
+def _core_chat_grant(context, work_id, work, session):
+    from agents.auth_db import is_session_revoked
+    from agents.auth_db_postgres import connection
+    from agents.auth_session import session_cookie_max_age, session_issue_time
+    from agents.model_gateway.task_authority import split_inference, task_invocation_scope
+    from services.core_conversation_service import CoreConversationService
+
+    if (not split_inference() or session is None
+            or not 0 <= session_issue_time() - session[1] < session_cookie_max_age()
+            or is_session_revoked(session[0])):
+        raise PermissionError("Current signed Core Chat session required")
+    conversation = CoreConversationService()._load(context, work["conversation_id"])
+    if not any(
+        turn["id"] == work["turn_id"] and turn["work_id"] == work_id
+        and turn["instruction"] == work["instruction"] and turn["state"] in {"accepted", "running"}
+        and not any(turn.get(key) for key in ("connector", "native_origin", "release_run_id"))
+        for turn in conversation["turns"]
+    ):
+        raise PermissionError("Managed model grant requires the retained Core Chat turn")
+    grant = resolve_managed_model_grant(context)
+    with connection() as db:
+        if not task_invocation_scope(db, context, account_id=grant.account_id):
+            raise PermissionError("Current canonical Core Chat payer required")
+    return grant
+
+
+def _current_grant(scope, work_id, session=None, *, require_native=False, core_chat_only=False):
     from agents.corework_execution import scheduler_storage
     from agents.wingman_delegation import (
         require_wingman_enabled, resolve_delegation_runtime,
@@ -169,9 +209,14 @@ def _current_grant(scope, work_id, session=None, *, require_native=False):
     context = live_context(scope, hosted=True)
     if any(getattr(context, key) != value for key, value in scope.items()):
         raise PermissionError("Managed model Workspace changed")
-    require_wingman_enabled(context)
     with scheduler_storage(context, workspace=True):
         work = CoreWorkService()._load(context, work_id)["input"]
+        if ordinary_core_chat_work(work):
+            grant = _core_chat_grant(context, work_id, work, session)
+            return {key: getattr(grant, key) for key in ("model", "account_id", "revision", "token")}
+        if core_chat_only:
+            raise PermissionError("Managed model grant requires ordinary Core Chat work")
+        require_wingman_enabled(context)
         if work.get("connector") != "weixin_pc":
             raise PermissionError("Managed model grant requires current WeChat work")
         binding = work.get("native_origin")
@@ -210,7 +255,7 @@ def configured_managed_model_owner():
     return owner
 
 
-async def listen_managed_model_grants():
+async def listen_managed_model_grants(*, core_chat_only=False):
     """Serve grants to the independent trusted worker, outside its task sandbox."""
     import asyncio
     import os
@@ -220,7 +265,7 @@ async def listen_managed_model_grants():
     from psycopg.errors import ConnectionTimeout
     from services.filex_mount_control import AGENT_UID, _peer_uid
 
-    owner = configured_managed_model_owner()
+    owner = None if core_chat_only else configured_managed_model_owner()
 
     async def serve(reader, writer):
         try:
@@ -241,19 +286,25 @@ async def listen_managed_model_grants():
                     or any(not isinstance(value, str) or not 0 < len(value) <= 256
                            for value in scope.values())):
                 return
-            require_native = any(scope[key] != value for key, value in owner.items())
+            require_native = owner is None or any(scope[key] != value for key, value in owner.items())
             # Keep the incumbent owner for detached work that has no signed Main session.
             if require_native and session is None:
                 return
             work_id = scope.pop("work_id")
             async with asyncio.timeout(_SIGNED_MAIN_GRANT_TIMEOUT if session is not None else 10):
                 try:
-                    grant = await asyncio.to_thread(_current_grant, scope, work_id, session, require_native=require_native)
+                    grant = await asyncio.to_thread(
+                        _current_grant, scope, work_id, session, require_native=require_native,
+                        core_chat_only=core_chat_only,
+                    )
                 except ConnectionTimeout:
                     if session is None:
                         raise
                     # Retry the read within the original deadline and revalidate the full scope.
-                    grant = await asyncio.to_thread(_current_grant, scope, work_id, session, require_native=require_native)
+                    grant = await asyncio.to_thread(
+                        _current_grant, scope, work_id, session, require_native=require_native,
+                        core_chat_only=core_chat_only,
+                    )
                 writer.write(json.dumps(grant).encode() + b"\n")
                 await writer.drain()
         except (ConnectionTimeout, HTTPException, KeyError, OSError, RuntimeError, ValueError):

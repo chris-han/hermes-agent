@@ -157,8 +157,8 @@ class SensitiveTermCandidateGraph(StrictContract):
         ]
         if dangling:
             raise ValueError(f"candidate edges have dangling references: {dangling}")
-        if bool(self.nodes) != bool(self.rules):
-            raise ValueError("candidate graph nodes and rules must both be populated or both be empty")
+        if self.rules and not self.nodes:
+            raise ValueError("candidate graph rules require nodes")
         return self
 
     def graph_hash(self) -> str:

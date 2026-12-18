@@ -1,13 +1,15 @@
 """Authenticated decision projections over explicit Core execution associations."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from agents.corework_execution import persistent_work_workspace, scheduler_storage
 from agents.coordination_association import CoordinationAssociationConflict, CoordinationAssociationStore
 from agents.durable_responsibility import DurableResponsibilityError, DurableResponsibilityStore
 from agents.route_policy import RouteAuthorizationClass
+from agents.task_process_boundary import scoped_runtime_credentials_protected
 from agents.webapi.deps import require_route_authorization
 from runtime_paths import workspace_hermes_home_path, workspace_root_path
 
@@ -25,16 +27,19 @@ class UserWaitSignal(BaseModel):
 
 
 @contextmanager
-def _owners(request: Request, route: str):
+def _owners(request: Request, route: str, *, observe: bool = False):
     ctx = require_route_authorization(
         request, authorization_class=RouteAuthorizationClass.TENANT_MEMBER, route_hint=route,
     )
     if (ctx.workspace_root.resolve() != workspace_root_path(ctx.workspace_id).resolve()
             or ctx.hermes_home.resolve() != workspace_hermes_home_path(ctx.workspace_id).resolve()):
         raise HTTPException(403, "Outside execution scope")
-    path = ctx.hermes_home / "state.db"
+    corework = observe and scoped_runtime_credentials_protected() and persistent_work_workspace(ctx)
+    path = (ctx.workspace_root if corework else ctx.hermes_home) / "state.db"
+    binding = scheduler_storage(ctx, workspace=True) if corework else nullcontext()
     try:
-        yield ctx, CoordinationAssociationStore(path), DurableResponsibilityStore(path)
+        with binding:
+            yield ctx, CoordinationAssociationStore(path), DurableResponsibilityStore(path)
     except PermissionError as exc:
         raise HTTPException(403, "Outside execution scope") from exc
     except KeyError as exc:
@@ -65,7 +70,7 @@ async def presentation_context(request: Request):
 
 @router.get("/api/executions")
 def execution_inventory(request: Request):
-    with _owners(request, "GET /api/executions") as (ctx, associations, responsibilities):
+    with _owners(request, "GET /api/executions", observe=True) as (ctx, associations, responsibilities):
         executions = []
         for context in associations.list_contexts(ctx.workspace_id):
             projection = associations.project(context.coordination_id)
@@ -83,7 +88,7 @@ def execution_inventory(request: Request):
 
 @router.get("/api/executions/decision")
 def execution_decision(request: Request, coordination_id: str = Query(min_length=1, max_length=200)):
-    with _owners(request, "GET /api/executions/decision") as (ctx, associations, responsibilities):
+    with _owners(request, "GET /api/executions/decision", observe=True) as (ctx, associations, responsibilities):
         context, projection = _context(associations, coordination_id, ctx.workspace_id)
         decisions = [responsibilities.decision_snapshot(
             rid, workspace_id=ctx.workspace_id, actor_ref=f"user:{ctx.user_id}",
