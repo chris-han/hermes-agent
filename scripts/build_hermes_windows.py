@@ -174,6 +174,9 @@ def stage_parent_composition(parent: Path, hermes: Path) -> Path:
                         url=f'https://huggingface.co/{model_repo}/resolve/{revision}/{name}')
                         for name, (size,digest) in assets.items()])
     (destination / 'composition.json').write_text(json.dumps(manifest, indent=2)+'\n', encoding='utf-8')
+    # Some parent resources match ignore patterns in Hermes. Stage the exact
+    # generated snapshot so its committed tree cannot omit manifest entries.
+    run('/usr/bin/git', '-C', str(hermes), 'add', '-f', '--', 'semantier-runtime')
     from scripts.bundles.parent_composition import verify as verify_parent_composition
     verified = verify_parent_composition(destination)
     if verified['parent_commit'] != commit:
