@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "parent_commit": "d88c9fd62fb7a0f93c2d68d5a77a9af56cca43d0",
+  "parent_commit": "3c3cbf3ec94f61a6e493714aec2fa9e85a07873f",
   "files": [
     {
       "path": "MODEL-NOTICE.txt",
@@ -3696,7 +3696,7 @@
     },
     {
       "path": "src/plugins/tender_journey/desktop/plugin.js",
-      "sha256": "72011837a081da031f59e8f6dddf8023599575a4dac4fb2d3941c9841763ae5e"
+      "sha256": "4a56ea5532fb603016e71273272ccccfce02b177a47558363cf620fe463edb31"
     },
     {
       "path": "src/plugins/tender_journey/plugin.yaml",

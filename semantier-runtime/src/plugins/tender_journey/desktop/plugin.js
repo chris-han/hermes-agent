@@ -1,9 +1,16 @@
 import { createElement as h, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import * as pluginSdk from '@hermes/plugin-sdk'
 import {
   Button, Input, Textarea, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
-  OfficeDocumentRendererSlot, useTheme,
+  useTheme,
   host, useValue, usePluginI18n, ROUTES_AREA, SIDEBAR_NAV_AREA, PALETTE_AREA
 } from '@hermes/plugin-sdk'
+
+// The shared document canvas is supplied by Workbench hosts that wire in the
+// Unified Renderer. Native Hermes Desktop hosts may not expose it yet, so keep
+// the plugin SDK capability optional and let the existing unavailable state
+// handle that host.
+const OfficeDocumentRendererSlot = pluginSdk.OfficeDocumentRendererSlot
 
 const LOCALES = {
   "en": {
