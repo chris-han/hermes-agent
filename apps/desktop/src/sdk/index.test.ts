@@ -1,3 +1,7 @@
+import { existsSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ackComposerInsert } from '@/app/chat/composer/focus'
@@ -22,7 +26,9 @@ vi.mock('@/store/gateway', async importOriginal => ({
 }))
 
 it('exposes the shared Office viewer only in the Semantier composition', () => {
-  if (process.env.SEMANTIER_DESKTOP_WORKSPACE_OFFICE === '1') {
+  const workspaceOfficeSource = resolve(dirname(fileURLToPath(import.meta.url)),
+    '../../../../../hermes-workspace/src/screens/source-evidence/office-document-renderer-slot.tsx')
+  if (existsSync(workspaceOfficeSource)) {
     expect(typeof OfficeDocumentRendererSlot).toBe('function')
   } else {
     expect(OfficeDocumentRendererSlot).toBeNull()

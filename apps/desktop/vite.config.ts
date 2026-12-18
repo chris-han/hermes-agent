@@ -134,7 +134,7 @@ const emojibaseAssets = () => ({
 
 const workspaceRoot = path.resolve(__dirname, '../../../hermes-workspace')
 const workspaceOfficeRoot = path.join(workspaceRoot, 'src/screens/source-evidence')
-const composeWorkspaceOffice = process.env.SEMANTIER_DESKTOP_WORKSPACE_OFFICE === '1'
+const composeWorkspaceOffice = fs.existsSync(path.join(workspaceOfficeRoot, 'office-document-renderer-slot.tsx'))
 const workspaceOfficeId = 'virtual:semantier-office-renderer'
 const workspaceOfficeRenderer = () => ({
   name: 'semantier:workspace-office-renderer',

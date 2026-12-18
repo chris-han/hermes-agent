@@ -1,7 +1,8 @@
-import { expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+import { expect, it, vi } from 'vitest'
 
 import { tenderPluginPath, tenderWorkspaceOperation, tenderWorkspaceRequest } from './semantier-tender-review'
 
@@ -31,7 +32,7 @@ it('routes Tender through the registered Cloud identity while deriving and reche
     expect(path).toBe('/api/sessions?limit=500')
     return Response.json({ sessions: [{ id: 'session_owned', title: 'Tender review' }] })
   })
-  const client = { identity: vi.fn(async () => identity), tender: cloud }
+  const client = { identity: vi.fn(async () => identity), readPreparedSourceDocument: vi.fn(), tender: cloud }
   const result = await tenderWorkspaceRequest({
     origin: 'https://cloud.semantier.cn/', path: tenderPluginPath + '/managed-session',
     isRegisteredOrigin: origin => origin === 'https://cloud.semantier.cn',
@@ -46,7 +47,7 @@ it('routes Tender through the registered Cloud identity while deriving and reche
 
 it('refuses unregistered origins and signed-out Cloud sessions before Tender reads', async () => {
   const client = vi.fn(() => ({
-    identity: vi.fn(async () => ({ authenticated: false })), tender: vi.fn()
+    identity: vi.fn(async () => ({ authenticated: false })), readPreparedSourceDocument: vi.fn(), tender: vi.fn()
   }))
   const request = (origin: string, isRegisteredOrigin: (value: string) => boolean) => tenderWorkspaceRequest({
     origin, path: tenderPluginPath + '/managed-session', isRegisteredOrigin, client, native: vi.fn()

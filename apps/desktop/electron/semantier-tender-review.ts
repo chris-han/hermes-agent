@@ -9,7 +9,8 @@ import type {
   TenderArtifactPin as ArtifactPin, JsonObject, TenderPreparationContext
 } from '../../shared/src/tender-advisory'
 
-import { assertWorkspaceScope, normalizeSemantierWorkspaceOrigin, type WorkspaceIdentity, type WorkspaceScope } from './semantier-workspace-client'
+import { readTenderPreparedSource } from './semantier-tender-prepared-source'
+import { assertWorkspaceScope, type createSemantierWorkspaceClient, normalizeSemantierWorkspaceOrigin, type WorkspaceIdentity, type WorkspaceScope } from './semantier-workspace-client'
 
 type TenderContext = TenderPreparationContext & { session_ref: string }
 type ScopedArtifact = { organization_id: string; workspace_id: string; session_ref: string }
@@ -70,6 +71,7 @@ export const tenderPluginPath = '/api/plugins/tender_journey'
 
 type TenderWorkspaceClient = {
   identity: () => Promise<WorkspaceIdentity>
+  readPreparedSourceDocument: ReturnType<typeof createSemantierWorkspaceClient>['readPreparedSourceDocument']
   tender: (path: string, scope: WorkspaceScope, session?: string, body?: Record<string, unknown>) => Promise<Response>
 }
 
@@ -106,7 +108,8 @@ export async function tenderWorkspaceRequest(input: {
   }
   const scope = { userId: identity.user.user_id, workspaceId: identity.workspace.id, organizationId: identity.organization_id }
   assertWorkspaceScope(identity, scope)
-  const result = await tenderWorkspaceOperation(input.path, method, input.body, {
+
+  const operations = {
     scope,
     authorize: async () => {
       const current = await client.identity()
@@ -115,7 +118,13 @@ export async function tenderWorkspaceRequest(input: {
     },
     cloud: (path, session, body) => client.tender(path, scope, session, body),
     native: input.native
-  })
+  }
+  const action = new URL(input.path, 'https://desktop.invalid').pathname
+  const result = action === tenderPluginPath + '/prepared-source' && method === 'POST'
+    ? await readTenderPreparedSource(input.path, input.body,
+      (address, verb) => tenderWorkspaceOperation(address, verb, undefined, operations), client, scope)
+    : await tenderWorkspaceOperation(input.path, method, input.body, operations)
+
   assertWorkspaceScope(await client.identity(), scope)
   return result
 }
