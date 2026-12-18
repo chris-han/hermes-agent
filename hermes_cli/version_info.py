@@ -80,8 +80,14 @@ def _resolve_repo_dir() -> Path | None:
     from hermes_constants import get_process_hermes_home
 
     candidate = get_process_hermes_home() / "hermes-agent"
-    if (candidate / ".git").exists():
-        return candidate
+    try:
+        if (candidate / ".git").exists():
+            return candidate
+    except OSError:
+        # The optional profile checkout may be outside this process's
+        # filesystem permissions (for example, a private mounted Hermes home).
+        # Version identity can safely fall back to the install stamp/unknown.
+        return None
     return None
 
 

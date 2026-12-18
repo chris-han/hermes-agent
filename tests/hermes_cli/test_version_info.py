@@ -153,6 +153,28 @@ def test_get_version_info_unknown_when_no_stamp_and_no_git(monkeypatch):
     assert info.source == "unknown"
 
 
+def test_resolve_repo_dir_ignores_inaccessible_optional_profile_checkout(tmp_path, monkeypatch):
+    import hermes_cli.version_info as version_info
+    import hermes_constants
+
+    install_root = tmp_path / "install"
+    install_root.mkdir()
+    profile_home = tmp_path / "private-home"
+    candidate_git = profile_home / "hermes-agent" / ".git"
+    monkeypatch.setattr(version_info, "__file__", str(install_root / "version_info.py"))
+    monkeypatch.setattr(hermes_constants, "get_process_hermes_home", lambda: profile_home)
+    original_exists = Path.exists
+
+    def exists(path):
+        if path == candidate_git:
+            raise PermissionError("private profile home")
+        return original_exists(path)
+
+    monkeypatch.setattr(Path, "exists", exists)
+
+    assert version_info._resolve_repo_dir() is None
+
+
 def test_get_version_info_derives_identity_from_reachable_release_tag(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
