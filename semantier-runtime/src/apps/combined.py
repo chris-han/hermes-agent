@@ -205,6 +205,9 @@ else:
 
         def create_app() -> FastAPI:
             runtime_app = FastAPI(title="Semantier Runtime", lifespan=lifespan)
+            runtime_app.state.separate_workspace_filesystem = (
+                os.environ.get("SEMANTIER_IDENTITY_SEPARATE_WORKSPACE_FILESYSTEM") == "1"
+            )
             from fastapi.responses import JSONResponse
             from storage.hosted_postgres import HostedStorageUnavailable
 
