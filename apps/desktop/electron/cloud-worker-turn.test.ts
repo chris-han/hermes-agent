@@ -11,18 +11,27 @@ import { cloudWorkerEnvironment, driveCloudWorkerTurn, launchCloudWorkerTurn } f
 
 it('keeps the Linux keyring session available without inheriting Cloud or database credentials', () => {
   const parent = {
-    PATH: '/usr/bin', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/session/bus', XDG_RUNTIME_DIR: '/session',
-    HERMES_DATABASE_URL: 'fixture-database', SEMANTIER_CLOUD_API_KEY: 'fixture-secret'
+    PATH: '/usr/bin',
+    DBUS_SESSION_BUS_ADDRESS: 'unix:path=/session/bus',
+    XDG_RUNTIME_DIR: '/session',
+    HERMES_DATABASE_URL: 'fixture-database',
+    SEMANTIER_CLOUD_API_KEY: 'fixture-secret'
   }
 
   expect(cloudWorkerEnvironment({ PATH: '/runtime/bin' }, parent, 'linux')).toEqual({
-    PATH: '/runtime/bin', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/session/bus', XDG_RUNTIME_DIR: '/session'
+    PATH: '/runtime/bin',
+    DBUS_SESSION_BUS_ADDRESS: 'unix:path=/session/bus',
+    XDG_RUNTIME_DIR: '/session'
   })
   expect(cloudWorkerEnvironment({}, parent, 'win32')).toEqual({ PATH: '/usr/bin' })
 })
 
 it('drives the private process pipe through the terminal Cloud receipt', async () => {
-  const child = spawn(process.execPath, ['-e', `
+  const child = spawn(
+    process.execPath,
+    [
+      '-e',
+      `
     const readline = require("node:readline");
     const input = readline.createInterface({ input: process.stdin });
     const send = frame => process.stdout.write(JSON.stringify(frame) + "\\n");
@@ -46,24 +55,30 @@ it('drives the private process pipe through the terminal Cloud receipt', async (
       }
     });
     send({ type: "hello", pid: process.pid });
-  `], { stdio: ['pipe', 'pipe', 'ignore'] })
+  `
+    ],
+    { stdio: ['pipe', 'pipe', 'ignore'] }
+  )
 
   const exited = once(child, 'exit')
   const relay = vi.fn().mockResolvedValue({ type: 'sessiondb.receipt', id: 'terminal', result: { status: 'terminal' } })
   const onEvent = vi.fn().mockResolvedValue(undefined)
 
   try {
-    await expect(driveCloudWorkerTurn({
-      stdout: child.stdout,
-      write: async frame => {
-        await new Promise<void>((resolve, reject) => child.stdin.write(JSON.stringify(frame) + '\n',
-          error => error ? reject(error) : resolve()))
-      },
-      verifyWorker: async hello => hello.pid === child.pid,
-      turn: { version: 1, text: 'continue' },
-      worker: { bootstrap: pid => ({ sessiondb_transport: 'cloud-owner', scope: { pid } }), relay },
-      onEvent
-    })).resolves.toEqual({ final_response: 'answer' })
+    await expect(
+      driveCloudWorkerTurn({
+        stdout: child.stdout,
+        write: async frame => {
+          await new Promise<void>((resolve, reject) =>
+            child.stdin.write(JSON.stringify(frame) + '\n', error => (error ? reject(error) : resolve()))
+          )
+        },
+        verifyWorker: async hello => hello.pid === child.pid,
+        turn: { version: 1, text: 'continue' },
+        worker: { bootstrap: pid => ({ sessiondb_transport: 'cloud-owner', scope: { pid } }), relay },
+        onEvent
+      })
+    ).resolves.toEqual({ final_response: 'answer' })
     expect(relay).toHaveBeenCalledWith({ type: 'sessiondb.persist', id: 'terminal', operation: 'execution.finish' })
     expect(onEvent).toHaveBeenCalledWith({ type: 'delta', text: 'answer' })
   } finally {
@@ -74,16 +89,28 @@ it('drives the private process pipe through the terminal Cloud receipt', async (
 
 it('refuses completion without a committed terminal receipt', async () => {
   async function* stdout() {
-    yield Buffer.from([
-      { type: 'hello', pid: 123 }, { type: 'ready', pid: 123 },
-      { type: 'result', result: { final_response: 'uncertain' } }, { type: 'finished' }
-    ].map(frame => JSON.stringify(frame) + '\n').join(''))
+    yield Buffer.from(
+      [
+        { type: 'hello', pid: 123 },
+        { type: 'ready', pid: 123 },
+        { type: 'result', result: { final_response: 'uncertain' } },
+        { type: 'finished' }
+      ]
+        .map(frame => JSON.stringify(frame) + '\n')
+        .join('')
+    )
   }
 
-  await expect(driveCloudWorkerTurn({
-    stdout: stdout(), write: async () => {}, verifyWorker: async () => true, turn: {},
-    worker: { bootstrap: () => ({}), relay: async () => ({}) }, onEvent: async () => {}
-  })).rejects.toThrow('Unexpected managed worker frame')
+  await expect(
+    driveCloudWorkerTurn({
+      stdout: stdout(),
+      write: async () => {},
+      verifyWorker: async () => true,
+      turn: {},
+      worker: { bootstrap: () => ({}), relay: async () => ({}) },
+      onEvent: async () => {}
+    })
+  ).rejects.toThrow('Unexpected managed worker frame')
 })
 
 it.skipIf(!process.env.PYTHON)('launches the managed worker module with private pipes', async () => {
@@ -92,7 +119,9 @@ it.skipIf(!process.env.PYTHON)('launches the managed worker module with private 
   try {
     await mkdir(join(cwd, 'agent'))
     await writeFile(join(cwd, 'agent', '__init__.py'), '')
-    await writeFile(join(cwd, 'agent', 'managed_worker.py'), `
+    await writeFile(
+      join(cwd, 'agent', 'managed_worker.py'),
+      `
 import json, os, sys
 def send(**frame):
     print(json.dumps(frame), flush=True)
@@ -106,16 +135,22 @@ assert json.loads(sys.stdin.readline()) == {"type": "finish"}
 send(type="sessiondb.persist", operation="execution.finish")
 assert json.loads(sys.stdin.readline())["result"]["status"] == "terminal"
 send(type="finished")
-`)
+`
+    )
 
-    await expect(launchCloudWorkerTurn({
-      python: process.env.PYTHON!, cwd, env: { ...process.env, PYTHONPATH: cwd }, turn: { version: 1 },
-      worker: {
-        bootstrap: pid => ({ sessiondb_transport: 'cloud-owner', scope: { pid } }),
-        relay: async () => ({ type: 'sessiondb.receipt', result: { status: 'terminal' } })
-      },
-      onEvent: async () => {}
-    })).resolves.toEqual({ final_response: 'local process' })
+    await expect(
+      launchCloudWorkerTurn({
+        python: process.env.PYTHON!,
+        cwd,
+        env: { ...process.env, PYTHONPATH: cwd },
+        turn: { version: 1 },
+        worker: {
+          bootstrap: pid => ({ sessiondb_transport: 'cloud-owner', scope: { pid } }),
+          relay: async () => ({ type: 'sessiondb.receipt', result: { status: 'terminal' } })
+        },
+        onEvent: async () => {}
+      })
+    ).resolves.toEqual({ final_response: 'local process' })
   } finally {
     await rm(cwd, { recursive: true, force: true })
   }
@@ -123,8 +158,11 @@ send(type="finished")
 
 it('retires only a proven unstarted assignment', async () => {
   async function* stdout(withReceipt: boolean) {
-    const frames = [{ type: 'hello', pid: 123 }, ...(withReceipt ? [{ type: 'sessiondb.persist' }] : []),
-      { type: 'error', reason: 'cloud_worker_not_started' }]
+    const frames = [
+      { type: 'hello', pid: 123 },
+      ...(withReceipt ? [{ type: 'sessiondb.persist' }] : []),
+      { type: 'error', reason: 'cloud_worker_not_started' }
+    ]
 
     yield Buffer.from(frames.map(frame => JSON.stringify(frame) + '\n').join(''))
   }
@@ -132,34 +170,56 @@ it('retires only a proven unstarted assignment', async () => {
   const retireUnstarted = vi.fn().mockResolvedValue(undefined)
 
   const options = {
-    write: async () => {}, verifyWorker: async () => true, turn: {},
-    worker: { bootstrap: () => ({}), relay: async () => ({}), retireUnstarted }, onEvent: async () => {}
+    write: async () => {},
+    verifyWorker: async () => true,
+    turn: {},
+    worker: { bootstrap: () => ({}), relay: async () => ({}), retireUnstarted },
+    onEvent: async () => {}
   }
 
   await expect(driveCloudWorkerTurn({ stdout: stdout(false), ...options })).rejects.toThrow('could not start')
   expect(retireUnstarted).toHaveBeenCalledTimes(1)
-  await expect(driveCloudWorkerTurn({ stdout: stdout(true), ...options })).rejects.toThrow('Unexpected managed worker frame')
+  await expect(driveCloudWorkerTurn({ stdout: stdout(true), ...options })).rejects.toThrow(
+    'Unexpected managed worker frame'
+  )
   expect(retireUnstarted).toHaveBeenCalledTimes(1)
 })
 
 it('drains the terminal receipt after an unhandled approval stops the turn', async () => {
   async function* stdout() {
-    yield Buffer.from([
-      { type: 'hello', pid: 123 }, { type: 'ready', pid: 123 }, { type: 'approval' },
-      { type: 'result', result: { final_response: '', interrupted: true } },
-      { type: 'sessiondb.persist', operation: 'execution.finish' }, { type: 'finished' }
-    ].map(frame => JSON.stringify(frame) + '\n').join(''))
+    yield Buffer.from(
+      [
+        { type: 'hello', pid: 123 },
+        { type: 'ready', pid: 123 },
+        { type: 'approval' },
+        { type: 'result', result: { final_response: '', interrupted: true } },
+        { type: 'sessiondb.persist', operation: 'execution.finish' },
+        { type: 'finished' }
+      ]
+        .map(frame => JSON.stringify(frame) + '\n')
+        .join('')
+    )
   }
 
   const write = vi.fn().mockResolvedValue(undefined)
 
-  await expect(driveCloudWorkerTurn({
-    stdout: stdout(), write, verifyWorker: async () => true, turn: {},
-    worker: { bootstrap: () => ({ version: 1 }), relay: async () => ({ result: { status: 'terminal' } }) },
-    onEvent: async () => {throw new Error('Interactive response needed.')}
-  })).rejects.toThrow('Interactive response needed.')
+  await expect(
+    driveCloudWorkerTurn({
+      stdout: stdout(),
+      write,
+      verifyWorker: async () => true,
+      turn: {},
+      worker: { bootstrap: () => ({ version: 1 }), relay: async () => ({ result: { status: 'terminal' } }) },
+      onEvent: async () => {
+        throw new Error('Interactive response needed.')
+      }
+    })
+  ).rejects.toThrow('Interactive response needed.')
   expect(write.mock.calls.map(call => call[0])).toEqual([
-    { version: 1 }, { type: 'stop' }, { type: 'finish' }, { result: { status: 'terminal' } }
+    { version: 1 },
+    { type: 'stop' },
+    { type: 'finish' },
+    { result: { status: 'terminal' } }
   ])
 })
 
@@ -169,24 +229,33 @@ it.skipIf(!process.env.PYTHON)('retires Cloud admission if Stop arrives before w
   try {
     await mkdir(join(cwd, 'agent'))
     await writeFile(join(cwd, 'agent', '__init__.py'), '')
-    await writeFile(join(cwd, 'agent', 'managed_worker.py'), `
+    await writeFile(
+      join(cwd, 'agent', 'managed_worker.py'),
+      `
 from pathlib import Path
 import json, os, time
 Path("started").touch()
 time.sleep(0.5)
 print(json.dumps({"type": "hello", "pid": os.getpid()}), flush=True)
-`)
+`
+    )
 
     const controller = new AbortController()
     const retireUnstarted = vi.fn().mockResolvedValue(undefined)
     const bootstrap = vi.fn()
     const relay = vi.fn()
-    const stopped = expect(launchCloudWorkerTurn({
-      python: process.env.PYTHON!, cwd, env: { ...process.env, PYTHONPATH: cwd },
-      signal: controller.signal, turn: { version: 1 },
-      worker: { bootstrap, relay, retireUnstarted },
-      onEvent: async () => {}
-    })).rejects.toThrow()
+
+    const stopped = expect(
+      launchCloudWorkerTurn({
+        python: process.env.PYTHON!,
+        cwd,
+        env: { ...process.env, PYTHONPATH: cwd },
+        signal: controller.signal,
+        turn: { version: 1 },
+        worker: { bootstrap, relay, retireUnstarted },
+        onEvent: async () => {}
+      })
+    ).rejects.toThrow()
 
     await vi.waitFor(() => access(join(cwd, 'started')))
     controller.abort()
@@ -199,44 +268,69 @@ print(json.dumps({"type": "hello", "pid": os.getpid()}), flush=True)
   }
 })
 
-it.skipIf(!process.env.PYTHON).each(['direct', 'via launcher'])('retires the production worker after a profile refusal (%s)', async mode => {
-  if (mode === 'via launcher' && process.platform === 'win32') {return}
-  const cwd = await mkdtemp(join(tmpdir(), 'cloud-worker-empty-profile-'))
-  const source = fileURLToPath(new URL('../../../', import.meta.url))
-  const executionId = 'cloud:' + 'a'.repeat(32)
-  const sessionId = 'workspace:session'
-  const retireUnstarted = vi.fn().mockResolvedValue(undefined)
-  const relay = vi.fn()
-
-  try {
-    let python = process.env.PYTHON!
-    if (mode === 'via launcher') {
-      python = join(cwd, 'python-launcher')
-      await writeFile(python, '#!/bin/sh\n"$FIXTURE_PYTHON" "$@"\n')
-      await chmod(python, 0o700)
+it.skipIf(!process.env.PYTHON).each(['direct', 'via launcher'])(
+  'retires the production worker after a profile refusal (%s)',
+  async mode => {
+    if (mode === 'via launcher' && process.platform === 'win32') {
+      return
     }
+    const cwd = await mkdtemp(join(tmpdir(), 'cloud-worker-empty-profile-'))
+    const source = fileURLToPath(new URL('../../../', import.meta.url))
+    const executionId = 'cloud:' + 'a'.repeat(32)
+    const sessionId = 'workspace:session'
+    const retireUnstarted = vi.fn().mockResolvedValue(undefined)
+    const relay = vi.fn()
 
-    await expect(launchCloudWorkerTurn({
-      python, cwd, env: { PATH: process.env.PATH, PYTHONPATH: source, HERMES_HOME: cwd, FIXTURE_PYTHON: process.env.PYTHON },
-      turn: {
-        version: 1, home: cwd, api_key: null, text: 'hello', route: executionId,
-        user_id: 'account', chat_id: sessionId, turn_author: null,
-        safe_mode: false, ignore_user_config: false
-      },
-      worker: {
-        bootstrap: pid => ({
-          sessiondb_transport: 'cloud-owner', request_identity: 'request',
-          scope: { session_id: sessionId, execution_id: executionId, epoch: 1, generation: 0, pid },
-          policy: { origin: 'https://cloud.example', model: 'model', account_id: 'payer', revision: 'revision', cwd }
-        }),
-        relay, retireUnstarted
-      },
-      onEvent: async () => {}
-    })).rejects.toThrow('The native profile could not start this Cloud turn.')
-    expect(relay).not.toHaveBeenCalled()
-    expect(retireUnstarted).toHaveBeenCalledTimes(1)
-    await expect(access(join(cwd, 'state.db'))).rejects.toMatchObject({ code: 'ENOENT' })
-  } finally {
-    await rm(cwd, { recursive: true, force: true })
+    try {
+      let python = process.env.PYTHON!
+
+      if (mode === 'via launcher') {
+        python = join(cwd, 'python-launcher')
+        await writeFile(python, '#!/bin/sh\n"$FIXTURE_PYTHON" "$@"\n')
+        await chmod(python, 0o700)
+      }
+
+      await expect(
+        launchCloudWorkerTurn({
+          python,
+          cwd,
+          env: { PATH: process.env.PATH, PYTHONPATH: source, HERMES_HOME: cwd, FIXTURE_PYTHON: process.env.PYTHON },
+          turn: {
+            version: 1,
+            home: cwd,
+            api_key: null,
+            text: 'hello',
+            route: executionId,
+            user_id: 'account',
+            chat_id: sessionId,
+            turn_author: null,
+            safe_mode: false,
+            ignore_user_config: false
+          },
+          worker: {
+            bootstrap: pid => ({
+              sessiondb_transport: 'cloud-owner',
+              request_identity: 'request',
+              scope: { session_id: sessionId, execution_id: executionId, epoch: 1, generation: 0, pid },
+              policy: {
+                origin: 'https://cloud.example',
+                model: 'model',
+                account_id: 'payer',
+                revision: 'revision',
+                cwd
+              }
+            }),
+            relay,
+            retireUnstarted
+          },
+          onEvent: async () => {}
+        })
+      ).rejects.toThrow('The native profile could not start this Cloud turn.')
+      expect(relay).not.toHaveBeenCalled()
+      expect(retireUnstarted).toHaveBeenCalledTimes(1)
+      await expect(access(join(cwd, 'state.db'))).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      await rm(cwd, { recursive: true, force: true })
+    }
   }
-})
+)

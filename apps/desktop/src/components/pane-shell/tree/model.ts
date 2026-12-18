@@ -244,7 +244,8 @@ export function constrainWorkspaceLanes(node: LayoutNode, side = false): LayoutN
       return node
     }
 
-    const weight = (start: number, end: number) => node.weights.slice(start, end).reduce((total, value) => total + value, 0)
+    const weight = (start: number, end: number) =>
+      node.weights.slice(start, end).reduce((total, value) => total + value, 0)
 
     return {
       ...node,
@@ -257,12 +258,12 @@ export function constrainWorkspaceLanes(node: LayoutNode, side = false): LayoutN
     }
   }
 
-  const orientation = (side || node.children.length > 3) ? 'column' : node.orientation
+  const orientation = side || node.children.length > 3 ? 'column' : node.orientation
   const children = node.children.map(child => constrainWorkspaceLanes(child, side))
 
   return orientation === node.orientation && children.every((child, index) => child === node.children[index])
     ? node
-    : normalize({ ...node, orientation, children }) ?? node
+    : (normalize({ ...node, orientation, children }) ?? node)
 }
 
 /** Remove a pane wherever it lives. Closing the ACTIVE tab leaves selection on

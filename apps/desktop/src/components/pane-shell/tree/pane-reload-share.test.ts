@@ -55,14 +55,20 @@ describe('tile split-share memory across a hard reload', () => {
 
   it('removes retired navigation from a saved layout without disturbing the live panes', async () => {
     const key = 'hermes.desktop.layoutTree.v2'
-    window.localStorage.setItem(key, JSON.stringify({
-      type: 'split', id: 'saved', orientation: 'row', weights: [1, 3, 1],
-      children: [
-        { type: 'group', id: 'left', panes: ['sessions', 'hermes-bots:pane'], active: 'hermes-bots:pane' },
-        { type: 'group', id: 'main', panes: ['workspace'], active: 'workspace' },
-        { type: 'group', id: 'retired', panes: ['hermes-bots:routines'], active: 'hermes-bots:routines' }
-      ]
-    }))
+    window.localStorage.setItem(
+      key,
+      JSON.stringify({
+        type: 'split',
+        id: 'saved',
+        orientation: 'row',
+        weights: [1, 3, 1],
+        children: [
+          { type: 'group', id: 'left', panes: ['sessions', 'hermes-bots:pane'], active: 'hermes-bots:pane' },
+          { type: 'group', id: 'main', panes: ['workspace'], active: 'workspace' },
+          { type: 'group', id: 'retired', panes: ['hermes-bots:routines'], active: 'hermes-bots:routines' }
+        ]
+      })
+    )
 
     const { model, tree } = await setup()
     const restored = tree.$layoutTree.get()!

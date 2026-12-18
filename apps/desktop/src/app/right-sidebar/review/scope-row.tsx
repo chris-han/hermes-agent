@@ -56,15 +56,15 @@ export function ReviewScopeRow() {
             value={scope}
           />
         ) : (
-        <TabDropdown
-          align="start"
-          items={options.map(option => ({
-            active: option.id === scope,
-            id: option.id,
-            label: option.label,
-            onSelect: () => selectScope(option.id)
-          }))}
-        />
+          <TabDropdown
+            align="start"
+            items={options.map(option => ({
+              active: option.id === scope,
+              id: option.id,
+              label: option.label,
+              onSelect: () => selectScope(option.id)
+            }))}
+          />
         )}
       </div>
     </div>

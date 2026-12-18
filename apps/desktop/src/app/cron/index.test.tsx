@@ -92,7 +92,11 @@ afterEach(() => {
 
 it('directs signed Workspace jobs to their owner without loading a native cron inventory', async () => {
   const previous = $connection.get()
-  $connection.set({ mode: 'remote', transport: 'semantier-workspace-http', baseUrl: 'https://workspace.example' } as never)
+  $connection.set({
+    mode: 'remote',
+    transport: 'semantier-workspace-http',
+    baseUrl: 'https://workspace.example'
+  } as never)
 
   try {
     await renderCron()

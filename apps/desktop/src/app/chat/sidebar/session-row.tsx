@@ -433,9 +433,7 @@ function SidebarSessionRowImpl({
         style={style}
         {...rest}
       >
-        {showsRunningArc(dotState) && (
-          <span aria-hidden="true" className="arc-border arc-row session-row-status-arc" />
-        )}
+        {showsRunningArc(dotState) && <span aria-hidden="true" className="arc-border arc-row session-row-status-arc" />}
         {/* #38072 finding 3: the row's body is a DIV, not a button — the
             reorder grabber (dnd-kit role="button" + tabIndex, kept for
             keyboard reorder, #83617) and the ⋯ trigger must be SIBLINGS of

@@ -16,7 +16,11 @@ export function SidebarPanelLabel({ children, className, dotClassName, ...props 
       data-slot="sidebar-panel-label"
       {...props}
     >
-      <span aria-hidden="true" className={cn('dither inline-block size-2 shrink-0 rounded-[1px]', dotClassName)} data-slot="sidebar-panel-label-mark" />
+      <span
+        aria-hidden="true"
+        className={cn('dither inline-block size-2 shrink-0 rounded-[1px]', dotClassName)}
+        data-slot="sidebar-panel-label-mark"
+      />
       <span className="min-w-0 truncate leading-none">{children}</span>
     </span>
   )

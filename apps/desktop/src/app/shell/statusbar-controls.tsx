@@ -105,12 +105,15 @@ export function StatusbarControls({ className, leftItems = [], items = [], ...pr
     !item.hidden && (item.lockedVisible || !item.toggleLabel || !hiddenIds.includes(item.id))
 
   const visibleLeft = leftItems.filter(visible)
+
   const footerGroups = [
     { id: 'personal', ids: ['account-menu'] },
     { id: 'execution', ids: ['gateway-switcher', 'approval-mode'] },
     { id: 'interface', ids: ['theme', 'hud', 'layout-menu'] }
   ]
+
   const groupedIds = new Set(footerGroups.flatMap(group => group.ids))
+
   const groups = [
     ...footerGroups.map(group => ({ id: group.id, items: visibleLeft.filter(item => group.ids.includes(item.id)) })),
     { id: 'additional', items: visibleLeft.filter(item => !groupedIds.has(item.id)) }
@@ -134,13 +137,15 @@ export function StatusbarControls({ className, leftItems = [], items = [], ...pr
               horizontal scrollbar across the bottom of the window. Items already
               `truncate` their labels, so clipping is the right behavior. */}
           <div className="flex min-w-0 items-stretch gap-0.5 overflow-x-clip">
-            {groupedFooter ? groups.map(group => (
-              <div data-footer-group={group.id} key={group.id}>
-                {group.items.map(item => <StatusbarItemView item={item} key={item.id} navigate={navigate} />)}
-              </div>
-            )) : visibleLeft.map(item => (
-              <StatusbarItemView item={item} key={`left:${item.id}`} navigate={navigate} />
-            ))}
+            {groupedFooter
+              ? groups.map(group => (
+                  <div data-footer-group={group.id} key={group.id}>
+                    {group.items.map(item => (
+                      <StatusbarItemView item={item} key={item.id} navigate={navigate} />
+                    ))}
+                  </div>
+                ))
+              : visibleLeft.map(item => <StatusbarItemView item={item} key={`left:${item.id}`} navigate={navigate} />)}
           </div>
           <div className="flex min-w-0 items-stretch gap-0.5 overflow-x-clip">
             {items
@@ -310,15 +315,28 @@ const StatusbarItemView = memo(function StatusbarItemView({
   const tooltipLabel = item.actionId ? <TipKeybindLabel actionId={item.actionId} text={item.title} /> : item.title
   const iconFace = item.icon && !item.label && !item.detail ? 'utility' : undefined
 
-  const detailTextClass = window.hermesDesktop?.semantierUi
-    ? 'text-(--ui-text-tertiary)'
-    : 'text-muted-foreground/80'
+  const detailTextClass = window.hermesDesktop?.semantierUi ? 'text-(--ui-text-tertiary)' : 'text-muted-foreground/80'
 
   const content = (
     <>
-      {item.icon && (asimov ? <span className="inline-grid size-3.5 shrink-0 place-items-center" data-slot="statusbar-glyph">{item.icon}</span> : item.icon)}
-      {item.label && <span className="truncate leading-none" data-slot="statusbar-label">{item.label}</span>}
-      {item.detail && <span className={cn('truncate leading-none', detailTextClass)} data-slot="statusbar-detail">{item.detail}</span>}
+      {item.icon &&
+        (asimov ? (
+          <span className="inline-grid size-3.5 shrink-0 place-items-center" data-slot="statusbar-glyph">
+            {item.icon}
+          </span>
+        ) : (
+          item.icon
+        ))}
+      {item.label && (
+        <span className="truncate leading-none" data-slot="statusbar-label">
+          {item.label}
+        </span>
+      )}
+      {item.detail && (
+        <span className={cn('truncate leading-none', detailTextClass)} data-slot="statusbar-detail">
+          {item.detail}
+        </span>
+      )}
     </>
   )
 
@@ -339,7 +357,9 @@ const StatusbarItemView = memo(function StatusbarItemView({
           type="button"
         >
           {content}
-          {asimov && item.label && <ChevronDown aria-hidden className="size-3 shrink-0" data-slot="statusbar-chevron" />}
+          {asimov && item.label && (
+            <ChevronDown aria-hidden className="size-3 shrink-0" data-slot="statusbar-chevron" />
+          )}
         </button>
       </DropdownMenuTrigger>
     )
@@ -422,7 +442,14 @@ const StatusbarItemView = memo(function StatusbarItemView({
   if (item.href || item.variant === 'link') {
     return (
       <Tip label={tooltipLabel}>
-        <a className={cn(STATUSBAR_ACTION_CLASS, item.className)} data-icon-face={iconFace} data-slot="statusbar-action" href={item.href} rel="noreferrer" target="_blank">
+        <a
+          className={cn(STATUSBAR_ACTION_CLASS, item.className)}
+          data-icon-face={iconFace}
+          data-slot="statusbar-action"
+          href={item.href}
+          rel="noreferrer"
+          target="_blank"
+        >
           {content}
         </a>
       </Tip>

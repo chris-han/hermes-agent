@@ -683,7 +683,7 @@ export function setFileBrowserOpen(open: boolean) {
       revealAsimovPaneOnNarrow(FILES_PANE_ID)
     } else {
       setTreePaneHidden(FILES_PANE_ID, true)
-      setNarrowPaneReveal(current => current?.id === FILES_PANE_ID ? null : current)
+      setNarrowPaneReveal(current => (current?.id === FILES_PANE_ID ? null : current))
     }
 
     return
@@ -736,18 +736,22 @@ function asimovRightTrack() {
   return index >= 0 ? row?.children[index + 1] : undefined
 }
 
-export const $asimovRightLaneOpen = computed([$layoutTree, $collapsedTreeSides, $hiddenTreePanes, $narrowViewport, $narrowPaneReveal], () => {
-  if ($narrowViewport.get()) {
-    const shown = $narrowPaneReveal.get()?.id
+export const $asimovRightLaneOpen = computed(
+  [$layoutTree, $collapsedTreeSides, $hiddenTreePanes, $narrowViewport, $narrowPaneReveal],
+  () => {
+    if ($narrowViewport.get()) {
+      const shown = $narrowPaneReveal.get()?.id
 
-    return !!shown && asimovPaneSide(shown) === 'right'
+      return !!shown && asimovPaneSide(shown) === 'right'
+    }
+
+    const track = asimovRightTrack()
+
+    return Boolean(
+      track && !$collapsedTreeSides.get().has('right') && allPaneIds(track).some(id => !$hiddenTreePanes.get().has(id))
+    )
   }
-
-  const track = asimovRightTrack()
-
-  return Boolean(track && !$collapsedTreeSides.get().has('right') &&
-    allPaneIds(track).some(id => !$hiddenTreePanes.get().has(id)))
-})
+)
 
 export function toggleAsimovRightLane() {
   if ($asimovRightLaneOpen.get()) {
@@ -782,7 +786,6 @@ export function toggleRightSide() {
 
     return
   }
-
 
   if (revealNarrowPane(FILE_BROWSER_PANE_ID, 'toggle')) {
     return

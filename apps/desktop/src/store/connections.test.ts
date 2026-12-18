@@ -191,7 +191,13 @@ describe('connection registry cache', () => {
 
   it('keeps the registered local source on an unconfigured installed startup', async () => {
     const local = registry.connections.find(connection => connection.id === 'local')!
-    list.mockResolvedValueOnce({ ...registry, connections: [local], primary: 'local', launchMode: 'primary', lastUsed: 'local' })
+    list.mockResolvedValueOnce({
+      ...registry,
+      connections: [local],
+      primary: 'local',
+      launchMode: 'primary',
+      lastUsed: 'local'
+    })
     $connection.set({ connectionId: 'local', mode: 'local', registryScoped: true })
 
     await initializeConnectionsRegistry()

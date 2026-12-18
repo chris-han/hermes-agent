@@ -390,8 +390,10 @@ export function watchPreviewTiles(): void {
 
       const overlay = $narrowPaneReveal.get()
 
-      if (overlay?.id.startsWith(`${PREVIEW_TILE_PREFIX}:url:`) &&
-        !treePanesWithPrefix(`${PREVIEW_TILE_PREFIX}:`).includes(overlay.id)) {
+      if (
+        overlay?.id.startsWith(`${PREVIEW_TILE_PREFIX}:url:`) &&
+        !treePanesWithPrefix(`${PREVIEW_TILE_PREFIX}:`).includes(overlay.id)
+      ) {
         setNarrowPaneReveal({ ...overlay, id: paneId })
       }
     })

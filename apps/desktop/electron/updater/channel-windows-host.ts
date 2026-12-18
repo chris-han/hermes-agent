@@ -202,7 +202,8 @@ async function preflightNativeDirectories(
   log?: (message: string) => void
 ): Promise<void> {
   const inspect = async (approved?: NativeRepairPlan) => {
-    const result = await runChannelPowerShell(String.raw`
+    const result = await runChannelPowerShell(
+      String.raw`
 $ErrorActionPreference='Stop'
 [Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
@@ -238,17 +239,32 @@ try {
  }
  @{ok=$false;reason=$reason;plan=$plan;receipt=$receipt}|ConvertTo-Json -Compress
 }
-`, JSON.stringify({ resources: resourcesPath, request, roots: repairableRoots, approved }))
+`,
+      JSON.stringify({ resources: resourcesPath, request, roots: repairableRoots, approved })
+    )
+
     return JSON.parse(result.stdout) as { ok: boolean; reason?: string; plan?: NativeRepairPlan; receipt?: string }
   }
 
   let outcome = await inspect()
-  if (!outcome.ok && outcome.plan && confirmRepair && await confirmRepair(outcome.reason ?? 'Windows directory permissions')) {
+
+  if (
+    !outcome.ok &&
+    outcome.plan &&
+    confirmRepair &&
+    (await confirmRepair(outcome.reason ?? 'Windows directory permissions'))
+  ) {
     outcome = await inspect(outcome.plan)
-    if (outcome.receipt) { log?.(`Original update directory DACL saved to ${outcome.receipt}`) }
+
+    if (outcome.receipt) {
+      log?.(`Original update directory DACL saved to ${outcome.receipt}`)
+    }
   }
+
   if (outcome.ok !== true) {
-    throw new Error(`${outcome.reason ?? 'Native continuity directory unavailable'}. Review the directory permissions before retrying the update.`)
+    throw new Error(
+      `${outcome.reason ?? 'Native continuity directory unavailable'}. Review the directory permissions before retrying the update.`
+    )
   }
 }
 
@@ -315,7 +331,11 @@ export function createNativeUriAppInstallerStrategy(
       }
 
       await (context.preflight ?? preflightNativeDirectories)(
-        context.resourcesPath, request, context.repairableRoots, context.confirmRepair, context.log
+        context.resourcesPath,
+        request,
+        context.repairableRoots,
+        context.confirmRepair,
+        context.log
       )
 
       return registerUpdateRelaunch(context.app, fromVersion, {
@@ -327,7 +347,7 @@ export function createNativeUriAppInstallerStrategy(
             1860,
             {
               schema: target.package.native!.schema,
-              ...(target.package.native!.packageBase ? {packageBase: target.package.native!.packageBase} : {}),
+              ...(target.package.native!.packageBase ? { packageBase: target.package.native!.packageBase } : {}),
               base: target.manifest.request.publicBase,
               graph,
               manifestSha256: target.manifestSha256,

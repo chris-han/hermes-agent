@@ -88,12 +88,14 @@ export const StatusbarSurface = memo(function StatusbarSurface({
   const demoLayout = useStore($chatOnboardingSolo)
   const freshDraftReady = useStore($freshDraftReady)
   const gatewayScope = `${activeConnectionId ?? ''}\0${activeGatewayProfile}`
+
   const { inferenceStatus, statusSnapshot } = useStatusSnapshot(
     gatewayState,
     actions.requestGateway,
     gatewayScope,
     currentProvider
   )
+
   const extraLeftItems = useStatusbarContributions('left')
   const extraRightItems = useStatusbarContributions('right')
 
@@ -200,7 +202,10 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
       <Route element={page(<ArtifactsView setStatusbarItemGroup={setStatusbarItemGroup} />)} path="artifacts" />
       <Route element={null} path="agents" />
       <Route element={null} path="command-center" />
-      <Route element={page(<CronView onOpenSession={(id, session) => actions.onResumeSession(id, session)} />)} path="cron" />
+      <Route
+        element={page(<CronView onOpenSession={(id, session) => actions.onResumeSession(id, session)} />)}
+        path="cron"
+      />
       <Route element={null} path="profiles" />
       <Route element={null} path="settings" />
       <Route element={null} path="starmap" />

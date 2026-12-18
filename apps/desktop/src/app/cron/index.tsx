@@ -325,7 +325,11 @@ export function CronView(props: CronViewProps) {
     <Panel closeLabel={t.cron.close} onClose={props.onClose}>
       <PanelHeader title={t.cron.title} />
       <PanelEmpty
-        action={<Button onClick={() => openExternalLink(jobsUrl)} size="sm">{copy.hostedJobsOpen}</Button>}
+        action={
+          <Button onClick={() => openExternalLink(jobsUrl)} size="sm">
+            {copy.hostedJobsOpen}
+          </Button>
+        }
         description={copy.hostedJobsDetail}
         icon="watch"
         title={copy.hostedJobsTitle}

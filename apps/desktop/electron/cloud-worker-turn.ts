@@ -7,27 +7,49 @@ import { hiddenWindowsChildOptions } from './windows-child-options'
 
 const MAX_FRAME_BYTES = 4 * 1024 * 1024
 const verifyWrappedWorker = promisify(execFile)
+
 const VERIFY_WORKER_SCRIPT = `
 import json, sys
 from gateway.session_worker_reservation import verify_worker_process
 verify_worker_process(int(sys.argv[1]), int(sys.argv[2]), json.loads(sys.argv[3]))
 `
+
 type Frame = Record<string, unknown>
 
-export function cloudWorkerEnvironment(runtime: NodeJS.ProcessEnv = {},
-  parent: NodeJS.ProcessEnv = process.env, platform = process.platform): NodeJS.ProcessEnv {
+export function cloudWorkerEnvironment(
+  runtime: NodeJS.ProcessEnv = {},
+  parent: NodeJS.ProcessEnv = process.env,
+  platform = process.platform
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
 
-  const keys = ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'TEMP', 'TMP', 'TMPDIR',
-    'APPDATA', 'LOCALAPPDATA', 'LANG', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'PYTHONPATH']
+  const keys = [
+    'PATH',
+    'HOME',
+    'USERPROFILE',
+    'SystemRoot',
+    'TEMP',
+    'TMP',
+    'TMPDIR',
+    'APPDATA',
+    'LOCALAPPDATA',
+    'LANG',
+    'SSL_CERT_FILE',
+    'SSL_CERT_DIR',
+    'PYTHONPATH'
+  ]
 
   // secret-tool resolves the existing protected device credential over the desktop session bus.
-  if (platform === 'linux') {keys.push('DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR')}
+  if (platform === 'linux') {
+    keys.push('DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR')
+  }
 
   for (const key of keys) {
     const value = runtime[key] ?? parent[key]
 
-    if (value !== undefined) {env[key] = value}
+    if (value !== undefined) {
+      env[key] = value
+    }
   }
 
   return env
@@ -53,7 +75,9 @@ async function* frames(chunks: AsyncIterable<Buffer>): AsyncGenerator<Frame> {
       parts.push(chunk.subarray(start, end))
       start = end
 
-      if (newline < 0) {continue}
+      if (newline < 0) {
+        continue
+      }
 
       const data: unknown = JSON.parse(Buffer.concat(parts, pendingBytes).toString('utf8'))
 
@@ -67,7 +91,9 @@ async function* frames(chunks: AsyncIterable<Buffer>): AsyncGenerator<Frame> {
     }
   }
 
-  if (pendingBytes) {throw new Error('Incomplete managed worker frame.')}
+  if (pendingBytes) {
+    throw new Error('Incomplete managed worker frame.')
+  }
 }
 
 interface CloudWorkerTurn {
@@ -84,8 +110,15 @@ interface CloudWorkerTurn {
   requestStop?: () => void
 }
 
-export async function driveCloudWorkerTurn({ stdout, write, verifyWorker, turn, worker, onEvent,
-  requestStop }: CloudWorkerTurn) {
+export async function driveCloudWorkerTurn({
+  stdout,
+  write,
+  verifyWorker,
+  turn,
+  worker,
+  onEvent,
+  requestStop
+}: CloudWorkerTurn) {
   let pid: number | undefined
   let ready = false
   let result: Frame | undefined
@@ -95,8 +128,13 @@ export async function driveCloudWorkerTurn({ stdout, write, verifyWorker, turn, 
 
   for await (const frame of frames(stdout)) {
     if (pid === undefined) {
-      if (frame.type !== 'hello' || typeof frame.pid !== 'number' || !Number.isSafeInteger(frame.pid) ||
-          frame.pid < 1 || !await verifyWorker(frame)) {
+      if (
+        frame.type !== 'hello' ||
+        typeof frame.pid !== 'number' ||
+        !Number.isSafeInteger(frame.pid) ||
+        frame.pid < 1 ||
+        !(await verifyWorker(frame))
+      ) {
         throw new Error('Managed worker process identity refused.')
       }
 
@@ -149,19 +187,29 @@ export async function driveCloudWorkerTurn({ stdout, write, verifyWorker, turn, 
     }
 
     if (result && terminalReceipt && frame.type === 'finished') {
-      if (eventFailure) {throw eventFailure.error}
+      if (eventFailure) {
+        throw eventFailure.error
+      }
 
       return result
     }
 
-    if (ready && !result && ['delta', 'tool.start', 'tool.complete', 'approval', 'clarify', 'prompt_settled'].includes(String(frame.type))) {
+    if (
+      ready &&
+      !result &&
+      ['delta', 'tool.start', 'tool.complete', 'approval', 'clarify', 'prompt_settled'].includes(String(frame.type))
+    ) {
       if (!eventFailure) {
         try {
           await onEvent(frame)
         } catch (error) {
           eventFailure = { error }
 
-          if (requestStop) {requestStop()} else {await write({ type: 'stop' })}
+          if (requestStop) {
+            requestStop()
+          } else {
+            await write({ type: 'stop' })
+          }
         }
       }
 
@@ -185,9 +233,16 @@ interface CloudWorkerLaunch extends Pick<CloudWorkerTurn, 'turn' | 'worker' | 'o
 export async function launchCloudWorkerTurn({ python, cwd, env, signal, ...turn }: CloudWorkerLaunch) {
   signal?.throwIfAborted()
 
-  const child = spawn(python, ['-P', '-u', '-m', 'agent.managed_worker'], hiddenWindowsChildOptions({
-    cwd, env, shell: false, stdio: ['pipe', 'pipe', 'ignore']
-  }))
+  const child = spawn(
+    python,
+    ['-P', '-u', '-m', 'agent.managed_worker'],
+    hiddenWindowsChildOptions({
+      cwd,
+      env,
+      shell: false,
+      stdio: ['pipe', 'pipe', 'ignore']
+    })
+  )
 
   const stdin = child.stdin!
   const stdout = child.stdout!
@@ -210,16 +265,20 @@ export async function launchCloudWorkerTurn({ python, cwd, env, signal, ...turn 
     }
 
     return new Promise<void>((resolve, reject) => {
-      stdin.write(line, error => error ? reject(error) : resolve())
+      stdin.write(line, error => (error ? reject(error) : resolve()))
     })
   }
 
   function stop() {
-    if (closed || stopTimer) {return}
+    if (closed || stopTimer) {
+      return
+    }
 
     stopTimer = setTimeout(() => child.kill('SIGKILL'), 30_000)
+
     if (!bootstrapAttempted) {
       child.kill()
+
       return
     }
 
@@ -234,24 +293,53 @@ export async function launchCloudWorkerTurn({ python, cwd, env, signal, ...turn 
 
   try {
     return await driveCloudWorkerTurn({
-      ...turn, stdout, write: frame => {
-        if (!bootstrapAttempted) {signal?.throwIfAborted()}
+      ...turn,
+      stdout,
+      write: frame => {
+        if (!bootstrapAttempted) {
+          signal?.throwIfAborted()
+        }
         bootstrapAttempted = true
+
         return write(frame)
-      }, requestStop: stop, verifyWorker: async hello => {
+      },
+      requestStop: stop,
+      verifyWorker: async hello => {
         signal?.throwIfAborted()
-        if (!child.pid || child.exitCode !== null || child.signalCode !== null) {return false}
-        if (hello.pid === child.pid) {return true}
+
+        if (!child.pid || child.exitCode !== null || child.signalCode !== null) {
+          return false
+        }
+
+        if (hello.pid === child.pid) {
+          return true
+        }
 
         const { type, pid, birth, ancestors } = hello
-        if (!Array.isArray(ancestors) || ancestors.length > 3 || !ancestors.every(Number.isSafeInteger) ||
-            typeof birth !== 'number' || !Number.isFinite(birth)) {return false}
+
+        if (
+          !Array.isArray(ancestors) ||
+          ancestors.length > 3 ||
+          !ancestors.every(Number.isSafeInteger) ||
+          typeof birth !== 'number' ||
+          !Number.isFinite(birth)
+        ) {
+          return false
+        }
 
         try {
-          await verifyWrappedWorker(python, [
-            '-P', '-c', VERIFY_WORKER_SCRIPT, String(process.pid), String(child.pid),
-            JSON.stringify({ type, pid, birth, ancestors })
-          ], hiddenWindowsChildOptions({ cwd, env, signal, timeout: 5000, maxBuffer: 16384 }))
+          await verifyWrappedWorker(
+            python,
+            [
+              '-P',
+              '-c',
+              VERIFY_WORKER_SCRIPT,
+              String(process.pid),
+              String(child.pid),
+              JSON.stringify({ type, pid, birth, ancestors })
+            ],
+            hiddenWindowsChildOptions({ cwd, env, signal, timeout: 5000, maxBuffer: 16384 })
+          )
         } catch {
           return false
         }
@@ -260,14 +348,18 @@ export async function launchCloudWorkerTurn({ python, cwd, env, signal, ...turn 
       }
     })
   } catch (error) {
-    if (!bootstrapAttempted) {await turn.worker.retireUnstarted?.()}
+    if (!bootstrapAttempted) {
+      await turn.worker.retireUnstarted?.()
+    }
     throw error
   } finally {
     signal?.removeEventListener('abort', stop)
     clearTimeout(stopTimer)
     stdin.end()
 
-    if (!closed) {child.kill('SIGKILL')}
+    if (!closed) {
+      child.kill('SIGKILL')
+    }
     await exited
   }
 }

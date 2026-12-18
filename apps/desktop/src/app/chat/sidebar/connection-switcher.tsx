@@ -26,7 +26,11 @@ import {
 } from '@/lib/connection-display'
 import { triggerHaptic } from '@/lib/haptics'
 import { Loader2 } from '@/lib/icons'
-import { authenticateWorkspace, DEFAULT_SEMANTIER_WORKSPACE_ORIGIN, ensureWorkspaceConnection } from '@/lib/semantier-workspace-connection'
+import {
+  authenticateWorkspace,
+  DEFAULT_SEMANTIER_WORKSPACE_ORIGIN,
+  ensureWorkspaceConnection
+} from '@/lib/semantier-workspace-connection'
 import { cn } from '@/lib/utils'
 import { $activeConnectionId, $connectionsRegistry, $pendingConnectionId, selectConnection } from '@/store/connections'
 import { closeFindBar } from '@/store/find-in-page'
@@ -66,7 +70,12 @@ export function ConnectionSwitcher({
   const [signingIn, setSigningIn] = useState(false)
   const signingInRef = useRef(false)
   const intent = useRef(0)
-  useEffect(() => () => { intent.current++ }, [])
+  useEffect(
+    () => () => {
+      intent.current++
+    },
+    []
+  )
   const [menuOpen, setMenuOpen] = useState(false)
   const connectionListRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
@@ -122,7 +131,9 @@ export function ConnectionSwitcher({
   }
 
   const chooseCloud = (connection?: DesktopRegistryConnection) => {
-    if (signingInRef.current) {return}
+    if (signingInRef.current) {
+      return
+    }
 
     const revision = ++intent.current
     const initialConnection = $activeConnectionId.get()
@@ -133,15 +144,21 @@ export function ConnectionSwitcher({
 
     void (async () => {
       try {
-        if (!await authenticateWorkspace(origin, isCurrent) || !isCurrent()) {return}
+        if (!(await authenticateWorkspace(origin, isCurrent)) || !isCurrent()) {
+          return
+        }
 
-        const target = connection ?? await ensureWorkspaceConnection(
-          origin, $connectionsRegistry.get()?.connections ?? [], cloudCopy.title
-        )
+        const target =
+          connection ??
+          (await ensureWorkspaceConnection(origin, $connectionsRegistry.get()?.connections ?? [], cloudCopy.title))
 
-        if (isCurrent()) {await selectConnection(target.id)}
+        if (isCurrent()) {
+          await selectConnection(target.id)
+        }
       } catch (error) {
-        if (isCurrent()) {notifyError(error, t.profiles.switchConnectionFailed(cloudCopy.title))}
+        if (isCurrent()) {
+          notifyError(error, t.profiles.switchConnectionFailed(cloudCopy.title))
+        }
       } finally {
         signingInRef.current = false
         setSigningIn(false)
@@ -200,7 +217,10 @@ export function ConnectionSwitcher({
     <div
       aria-busy={signingIn || pendingConnectionId !== null}
       aria-label={title}
-      className={cn('min-w-20 shrink overflow-hidden', compact ? (readiness ? 'h-full max-w-64' : 'h-full max-w-40') : 'max-w-72')}
+      className={cn(
+        'min-w-20 shrink overflow-hidden',
+        compact ? (readiness ? 'h-full max-w-64' : 'h-full max-w-40') : 'max-w-72'
+      )}
       data-slot="connection-switcher"
       role="group"
     >
@@ -221,10 +241,16 @@ export function ConnectionSwitcher({
               <TooltipContent boundary="viewport">{readiness}</TooltipContent>
             </Tooltip>
           </TooltipProvider>
-        ) : trigger}
+        ) : (
+          trigger
+        )}
         <DropdownMenuContent
           align="start"
-          className={cn('min-w-52 max-w-72', extraContent && 'max-h-[min(80vh,36rem)] overflow-y-auto', searchable && 'w-72 overflow-hidden p-0')}
+          className={cn(
+            'min-w-52 max-w-72',
+            extraContent && 'max-h-[min(80vh,36rem)] overflow-y-auto',
+            searchable && 'w-72 overflow-hidden p-0'
+          )}
           collisionPadding={8}
           onKeyDownCapture={event => {
             if (searchable && (event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase() === 'f') {
@@ -252,8 +278,7 @@ export function ConnectionSwitcher({
                   '[role="menuitemradio"]:not([data-disabled])'
                 )
 
-                const target =
-                  event.key === 'ArrowDown' ? results?.item(0) : results?.item((results?.length ?? 1) - 1)
+                const target = event.key === 'ArrowDown' ? results?.item(0) : results?.item((results?.length ?? 1) - 1)
 
                 if (target) {
                   event.preventDefault()
@@ -290,9 +315,7 @@ export function ConnectionSwitcher({
                   className={cn('min-w-0', searchable && dropdownMenuRow)}
                   disabled={Boolean(readiness && signingIn && connection.transport === 'semantier-workspace-http')}
                   key={connection.id}
-                  onSelect={readiness && connection.id === activeConnectionId
-                    ? () => choose(connection.id)
-                    : undefined}
+                  onSelect={readiness && connection.id === activeConnectionId ? () => choose(connection.id) : undefined}
                   value={connection.id}
                 >
                   <ConnectionLabel connection={connection} localLabel={readiness ? cloudCopy.thisDevice : undefined} />
@@ -309,9 +332,7 @@ export function ConnectionSwitcher({
           <DropdownMenuItem className={searchable ? dropdownMenuRow : undefined} onSelect={onConnect}>
             <ManageGatewaysLabel label={t.profiles.connectGateway} />
           </DropdownMenuItem>
-          {onDiagnostics && (
-            <DropdownMenuItem onSelect={onDiagnostics}>{cloudCopy.diagnostics}</DropdownMenuItem>
-          )}
+          {onDiagnostics && <DropdownMenuItem onSelect={onDiagnostics}>{cloudCopy.diagnostics}</DropdownMenuItem>}
           {extraContent && (
             <>
               <DropdownMenuSeparator />
@@ -354,11 +375,17 @@ function ConnectionSwitcherTrigger({
 }: ConnectionMenuProps & React.ComponentProps<'button'>) {
   const url = activeConnection?.url
 
-  const host = !environmentTone && showOrigin && activeConnection?.transport === 'semantier-workspace-http' && url && URL.canParse(url)
-    ? new URL(url).host
-    : undefined
+  const host =
+    !environmentTone &&
+    showOrigin &&
+    activeConnection?.transport === 'semantier-workspace-http' &&
+    url &&
+    URL.canParse(url)
+      ? new URL(url).host
+      : undefined
 
-  const label = activeConnection?.kind === 'local' ? localLabel ?? activeConnection.label : host ?? activeConnection?.label
+  const label =
+    activeConnection?.kind === 'local' ? (localLabel ?? activeConnection.label) : (host ?? activeConnection?.label)
 
   return (
     <Button
@@ -377,15 +404,26 @@ function ConnectionSwitcherTrigger({
       variant="ghost"
     >
       <span className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
-        {!footer && pending && !environmentTone && <Loader2 aria-hidden="true" className="size-3 shrink-0 animate-spin" />}
+        {!footer && pending && !environmentTone && (
+          <Loader2 aria-hidden="true" className="size-3 shrink-0 animate-spin" />
+        )}
         {activeConnection ? (
-          <ConnectionLabel connection={activeConnection} label={host} localLabel={localLabel} tone={footer && environmentTone === 'connecting' ? 'neutral' : environmentTone} />
+          <ConnectionLabel
+            connection={activeConnection}
+            label={host}
+            localLabel={localLabel}
+            tone={footer && environmentTone === 'connecting' ? 'neutral' : environmentTone}
+          />
         ) : (
           <span className="truncate">{title}</span>
         )}
       </span>
-      {!footer && readiness && !environmentTone && <span className="shrink-0 px-1 text-muted-foreground">{readiness}</span>}
-      <span className="inline-grid size-3 shrink-0 place-items-center" data-slot="statusbar-chevron"><Codicon aria-hidden="true" className="shrink-0 opacity-60" name="chevron-down" size={12} /></span>
+      {!footer && readiness && !environmentTone && (
+        <span className="shrink-0 px-1 text-muted-foreground">{readiness}</span>
+      )}
+      <span className="inline-grid size-3 shrink-0 place-items-center" data-slot="statusbar-chevron">
+        <Codicon aria-hidden="true" className="shrink-0 opacity-60" name="chevron-down" size={12} />
+      </span>
     </Button>
   )
 }
@@ -399,12 +437,33 @@ function ManageGatewaysLabel({ label }: { label: string }) {
   )
 }
 
-function ConnectionLabel({ connection, label, localLabel, tone }: { connection: DesktopRegistryConnection; label?: string; localLabel?: string; tone?: EnvironmentTone }) {
+function ConnectionLabel({
+  connection,
+  label,
+  localLabel,
+  tone
+}: {
+  connection: DesktopRegistryConnection
+  label?: string
+  localLabel?: string
+  tone?: EnvironmentTone
+}) {
   return (
-    <span className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden" title={tone ? undefined : connectionTooltip(connection)}>
+    <span
+      className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden"
+      title={tone ? undefined : connectionTooltip(connection)}
+    >
       <ConnectionGlyph connection={connection} />
-      <span className={cn('truncate', tone === 'connecting' && 'semantier-environment-connecting',
-        tone === 'warning' && 'text-(--ui-warning)', tone === 'error' && 'text-destructive')}>{connection.kind === 'local' ? localLabel ?? connection.label : label ?? connection.label}</span>
+      <span
+        className={cn(
+          'truncate',
+          tone === 'connecting' && 'semantier-environment-connecting',
+          tone === 'warning' && 'text-(--ui-warning)',
+          tone === 'error' && 'text-destructive'
+        )}
+      >
+        {connection.kind === 'local' ? (localLabel ?? connection.label) : (label ?? connection.label)}
+      </span>
     </span>
   )
 }

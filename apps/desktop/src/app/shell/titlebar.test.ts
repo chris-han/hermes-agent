@@ -29,7 +29,9 @@ describe('titlebarControlsPosition', () => {
   })
 
   it('uses the macOS fallback while the initial window state is unknown on macOS', () => {
-    expect(titlebarControlsPosition(undefined, false, true).left).toBe(TITLEBAR_FALLBACK_WINDOW_BUTTON_X + TITLEBAR_CONTROL_OFFSET_X)
+    expect(titlebarControlsPosition(undefined, false, true).left).toBe(
+      TITLEBAR_FALLBACK_WINDOW_BUTTON_X + TITLEBAR_CONTROL_OFFSET_X
+    )
   })
 })
 
@@ -64,7 +66,9 @@ describe('titlebarToolsRightCss', () => {
   })
 
   it('does not reserve hidden custom captions in fullscreen', () => {
-    expect(titlebarToolsRightCss(0, { customWindowControls: true, globalHeader: true, isFullscreen: true })).toBe('0.75rem')
+    expect(titlebarToolsRightCss(0, { customWindowControls: true, globalHeader: true, isFullscreen: true })).toBe(
+      '0.75rem'
+    )
   })
 
   it('matches the left edge inset on macOS fullscreen', () => {

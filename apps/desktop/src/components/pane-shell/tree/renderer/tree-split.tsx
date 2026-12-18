@@ -7,7 +7,14 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type PointerEvent as ReactPointerEvent, useCallback, useContext, useMemo, useRef, useSyncExternalStore } from 'react'
+import {
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useContext,
+  useMemo,
+  useRef,
+  useSyncExternalStore
+} from 'react'
 
 import { beginSashDrag, endSashDrag } from '@/components/pane-shell/geometry'
 import { useContributions } from '@/contrib/react/use-contributions'
@@ -145,7 +152,9 @@ export function TreeSplit({
   // (unregistered) or narrow-collapsed panes stay gone. Restores itself on exit
   // (render-only).
   const paneGone = (id: string) =>
-    !paneFor(id) || (!revealsHidden && hiddenPanes.has(id)) || (narrow && (Boolean(paneChrome(paneFor(id)).collapsible) || (asimov && asimovPaneSide(id) === 'right')))
+    !paneFor(id) ||
+    (!revealsHidden && hiddenPanes.has(id)) ||
+    (narrow && (Boolean(paneChrome(paneFor(id)).collapsible) || (asimov && asimovPaneSide(id) === 'right')))
 
   const trackCtx: TrackContext = { paneFor, paneGone, overrides }
 
@@ -684,7 +693,8 @@ export function TreeSplit({
     const minimized = isMinimized(child)
     const sideCollapsed = sideGone(i)
 
-    const headerCollapsed = asimov && !topEdge && rootRow && horizontal && !editMode && !narrow && (sideCollapsed || minimized)
+    const headerCollapsed =
+      asimov && !topEdge && rootRow && horizontal && !editMode && !narrow && (sideCollapsed || minimized)
     const collapsed = isCollapsed(child) || sideCollapsed || headerCollapsed
     const track = minimized || collapsed ? null : fixedTrackSize(child, axis, trackCtx)
     const sizing = minimized || collapsed ? null : sizingFor(child, track)

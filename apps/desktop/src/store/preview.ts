@@ -963,10 +963,13 @@ export function openPreview(
     viewKey
   )
 
-  if (requestedTabId && !visible.some(tab=>tab.id===requestedTabId)) { return undefined }
+  if (requestedTabId && !visible.some(tab => tab.id === requestedTabId)) {
+    return undefined
+  }
 
-  const existing = requestedTabId ? visible.find(tab=>tab.id===requestedTabId) :
-    target.kind === 'url'
+  const existing = requestedTabId
+    ? visible.find(tab => tab.id === requestedTabId)
+    : target.kind === 'url'
       ? browserReuse === 'matching-url'
         ? visible.find(tab => tab.target.kind === 'url' && tab.target.url === target.url)
         : browserTabFor(visible)
@@ -1031,7 +1034,9 @@ export function markPreviewTabMissing(tabIdOrUrl: string) {
  *  invites an address. */
 // Memory-only proof of the user's Browser command. Agent preview.open uses
 // openPreview directly and never advances this selection sequence.
-export function previewProfileScope(): string { return viewKey }
+export function previewProfileScope(): string {
+  return viewKey
+}
 let browserSelectionSequence = 0
 const browserSelections = new Map<string, number>()
 
@@ -1062,7 +1067,9 @@ export function openBrowserTab() {
 export function openBrowserAddress() {
   const id = openBrowserTab()
 
-  if (id) { $browserAddressFocus.set(id) }
+  if (id) {
+    $browserAddressFocus.set(id)
+  }
 }
 
 /** ⌘⇧L is a TOGGLE: show the Browser when it's away, fold it away when it's
@@ -1090,7 +1097,9 @@ export const $contextualBrowserPaneId = computed(
   (tabs, activeTab, tree, hidden) => {
     const selected = tabs.find(tab => tab.id === activeTab)
 
-    if (!tree || selected?.target.kind !== 'url') {return null}
+    if (!tree || selected?.target.kind !== 'url') {
+      return null
+    }
 
     const paneId = `${PREVIEW_TILE_PREFIX}:${selected.id}`
 
@@ -1099,31 +1108,32 @@ export const $contextualBrowserPaneId = computed(
 )
 
 /** Resolve the Browser group inside its physical rail, including the shared Inspector stack. */
-export const $contextualBrowserRail = computed(
-  [$contextualBrowserPaneId, $layoutTree],
-  paneId => {
-    if (!paneId) {
-      return null
-    }
-
-    const row = rootRow()
-    const workspaceIndex = row?.children.findIndex(child => allPaneIds(child).includes('workspace')) ?? -1
-    const browserIndex = row?.children.findIndex(child => allPaneIds(child).includes(paneId)) ?? -1
-    const track = row?.children[browserIndex]
-    const group = track && findGroupOfPane(track, paneId)
-
-    if (workspaceIndex < 0 || workspaceIndex === browserIndex || !group ||
-      (track?.type !== 'group' && !group.panes.includes('files'))) {
-      return null
-    }
-
-    return {
-      side: browserIndex < workspaceIndex ? 'left' : 'right',
-      groupId: group.id,
-      open: !group.minimized
-    } as const
+export const $contextualBrowserRail = computed([$contextualBrowserPaneId, $layoutTree], paneId => {
+  if (!paneId) {
+    return null
   }
-)
+
+  const row = rootRow()
+  const workspaceIndex = row?.children.findIndex(child => allPaneIds(child).includes('workspace')) ?? -1
+  const browserIndex = row?.children.findIndex(child => allPaneIds(child).includes(paneId)) ?? -1
+  const track = row?.children[browserIndex]
+  const group = track && findGroupOfPane(track, paneId)
+
+  if (
+    workspaceIndex < 0 ||
+    workspaceIndex === browserIndex ||
+    !group ||
+    (track?.type !== 'group' && !group.panes.includes('files'))
+  ) {
+    return null
+  }
+
+  return {
+    side: browserIndex < workspaceIndex ? 'left' : 'right',
+    groupId: group.id,
+    open: !group.minimized
+  } as const
+})
 
 /** Switch the contextual surface while the existing pane lifecycle keeps the
  * browser guest mounted. Native file/review and browser commands still own

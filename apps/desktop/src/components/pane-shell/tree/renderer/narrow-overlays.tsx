@@ -31,8 +31,17 @@ import { useWindowControlsOverlap } from '../../geometry'
 import { NO_PANE_GROUP } from '../../pane-visibility'
 import { allPaneIds, findGroupOfPane, type LayoutNode } from '../model'
 import {
-  $collapsedTreeSides, $hiddenTreePanes, $layoutTree, $narrowPaneReveal, $narrowViewport,
-  activateTreePane, asimovPaneSide, asimovWorkTabOrder, closeTabPane, isDefaultAsimovWorkGroup, setNarrowPaneReveal as setReveal
+  $collapsedTreeSides,
+  $hiddenTreePanes,
+  $layoutTree,
+  $narrowPaneReveal,
+  $narrowViewport,
+  activateTreePane,
+  asimovPaneSide,
+  asimovWorkTabOrder,
+  closeTabPane,
+  isDefaultAsimovWorkGroup,
+  setNarrowPaneReveal as setReveal
 } from '../store'
 
 import { AsimovWorkMenu } from './asimov-work-tabs'
@@ -100,17 +109,25 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
 
   const inspectorGroup = globalHeader && tree ? findGroupOfPane(tree, 'files') : null
 
-  const browserOwnsInspectorTrack = !!inspectorGroup && !inspectorGroup.minimized &&
-    inspectorGroup.active.startsWith(`${PREVIEW_TILE_PREFIX}:url:`) && !hiddenPanes.has(inspectorGroup.active)
+  const browserOwnsInspectorTrack =
+    !!inspectorGroup &&
+    !inspectorGroup.minimized &&
+    inspectorGroup.active.startsWith(`${PREVIEW_TILE_PREFIX}:url:`) &&
+    !hiddenPanes.has(inspectorGroup.active)
 
   const collapsibles = useMemo(
     // Solo adopts sidebar panes without their surrounding sidebar chrome.
     // Suppress every reveal path while those panes are intentionally hidden.
-    () => (solo ? [] : panes.filter(p =>
-      (paneChrome(p).collapsible || (globalHeader && asimovPaneSide(p.id) === 'right')) &&
-      inTree.has(p.id) && !hiddenPanes.has(p.id) &&
-      (globalHeader || !(browserOwnsInspectorTrack && p.id === 'files'))
-    )),
+    () =>
+      solo
+        ? []
+        : panes.filter(
+            p =>
+              (paneChrome(p).collapsible || (globalHeader && asimovPaneSide(p.id) === 'right')) &&
+              inTree.has(p.id) &&
+              !hiddenPanes.has(p.id) &&
+              (globalHeader || !(browserOwnsInspectorTrack && p.id === 'files'))
+          ),
     [solo, panes, inTree, hiddenPanes, browserOwnsInspectorTrack, globalHeader]
   )
 
@@ -182,7 +199,9 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
     (globalHeader ? asimovPaneSide(c.id) : null) ?? (paneChrome(c).placement === 'left' ? 'left' : 'right')
 
   const revealed = reveal ? collapsibles.find(p => p.id === reveal.id) : undefined
-  const sides = [...new Set(collapsibles.map(sideOf))].filter(side => !(globalHeader && (side === 'left' || collapsedSides.has(side))))
+  const sides = [...new Set(collapsibles.map(sideOf))].filter(
+    side => !(globalHeader && (side === 'left' || collapsedSides.has(side)))
+  )
 
   // Size the overlay the way the pane's zone is sized while docked: declared
   // width refined by the user's drag override (fixedTrackSize), so a pane the
@@ -212,8 +231,13 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
     return shown.length > 0 ? shown : [revealed]
   })()
 
-  const asimovWorkStrip = Boolean(isDefaultAsimovWorkGroup(inspectorGroup) && inspectorGroup && revealed && inspectorGroup.panes.includes(revealed.id) &&
-    asimovPaneSide(revealed.id) === 'right')
+  const asimovWorkStrip = Boolean(
+    isDefaultAsimovWorkGroup(inspectorGroup) &&
+    inspectorGroup &&
+    revealed &&
+    inspectorGroup.panes.includes(revealed.id) &&
+    asimovPaneSide(revealed.id) === 'right'
+  )
 
   const zonePaneIds = zonePanes.map(pane => pane.id)
   const hasSessions = zonePanes.some(pane => pane.id === 'sessions')
@@ -250,7 +274,8 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
             // Align the revealed panel with the workbench inset and frame.
             asimovSessionsOverlay && (sideOf(revealed) === 'left' ? 'left-2 border-l' : 'right-2 border-r'),
             asimovSessionsOverlay && 'top-2 bottom-0 border-t border-(--ui-stroke-secondary)',
-            asimovWorkStrip && 'top-2 right-2 bottom-0 border border-(--ui-stroke-secondary) rounded-(--dt-radius-rail) shadow-none'
+            asimovWorkStrip &&
+              'top-2 right-2 bottom-0 border border-(--ui-stroke-secondary) rounded-(--dt-radius-rail) shadow-none'
           )}
           data-asimov-work-card={asimovWorkStrip || undefined}
           // Floats OVER the layout, so under glass its surface must mask the
@@ -299,21 +324,25 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
               data-asimov-rail-header={asimovWorkStrip || asimovSessionsOverlay || undefined}
               data-sessions-rail-tabs={hasSessions || undefined}
               leading={asimovWorkStrip && <AsimovWorkMenu panes={zonePaneIds} />}
-              trailing={!asimovWorkStrip && globalHeader && hasSessions && (
-                <div className={cn('grid shrink-0 place-items-center', !asimovSessionsOverlay && 'size-9')}>
-                  <PaneStripGlyph
-                  expanded={!asimovSessionsOverlay}
-                  icon={<TitlebarIcon name="layout-sidebar-left" />}
-                  label={t.titlebar.hideSidebar}
-                  onSelect={() => {
-                    setReveal(null)
-                    requestAnimationFrame(() => {
-                      document.querySelector<HTMLElement>('[data-tour="sidebar-toggle"]')?.focus()
-                    })
-                  }}
-                  />
-                </div>
-              )}
+              trailing={
+                !asimovWorkStrip &&
+                globalHeader &&
+                hasSessions && (
+                  <div className={cn('grid shrink-0 place-items-center', !asimovSessionsOverlay && 'size-9')}>
+                    <PaneStripGlyph
+                      expanded={!asimovSessionsOverlay}
+                      icon={<TitlebarIcon name="layout-sidebar-left" />}
+                      label={t.titlebar.hideSidebar}
+                      onSelect={() => {
+                        setReveal(null)
+                        requestAnimationFrame(() => {
+                          document.querySelector<HTMLElement>('[data-tour="sidebar-toggle"]')?.focus()
+                        })
+                      }}
+                    />
+                  </div>
+                )
+              }
             >
               {(asimovWorkStrip ? asimovWorkTabOrder(zonePaneIds) : zonePaneIds).map(id => {
                 const pane = zonePanes.find(candidate => candidate.id === id)
@@ -361,7 +390,11 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
                 )
               })}
               {asimovWorkStrip && (
-                <PaneStripGlyph icon={<Codicon name="add" size="0.8125rem" />} label={t.zones.newTab} onSelect={() => newBrowserTab()} />
+                <PaneStripGlyph
+                  icon={<Codicon name="add" size="0.8125rem" />}
+                  label={t.zones.newTab}
+                  onSelect={() => newBrowserTab()}
+                />
               )}
             </PaneTabStrip>
           )}

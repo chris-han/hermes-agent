@@ -18,7 +18,7 @@ const repoStatus = vi.fn<(cwd: string) => Promise<null>>()
 const selectDesktopPaths = vi.hoisted(() => vi.fn<(options?: unknown) => Promise<string[]>>())
 
 vi.mock('@/lib/desktop-fs', async importOriginal => ({
-  ...await importOriginal<typeof DesktopFs>(),
+  ...(await importOriginal<typeof DesktopFs>()),
   selectDesktopPaths
 }))
 
@@ -86,7 +86,9 @@ describe('RightSidebarPane', () => {
 
     expect(change.parentElement?.textContent).toContain('repo')
     fireEvent.click(change)
-    await waitFor(() => expect(selectDesktopPaths).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: '/repo' })))
+    await waitFor(() =>
+      expect(selectDesktopPaths).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: '/repo' }))
+    )
     expect(changeSessionCwd).not.toHaveBeenCalled()
 
     fireEvent.click(change)

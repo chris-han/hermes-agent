@@ -1,10 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 
+import { getAgentProfileMarket, installAgentProfile } from '@/api/profiles'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useContributions } from '@/contrib/react/use-contributions'
-import { getAgentProfileMarket, installAgentProfile } from '@/api/profiles'
 import { getSkillHubSources, previewSkillHub, type ProfileScope, profileScopeKey, searchSkillsHub } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { useInventoryCopy } from '@/i18n/capability-inventory'
@@ -50,9 +50,11 @@ function ScopedMarketplace({
 }) {
   const { t } = useI18n()
   const c = useInventoryCopy()
+
   const lawPacks = useContributions(SIDEBAR_NAV_AREA)
     .map(contribution => contribution.data as Partial<SidebarNavContribution> | undefined)
     .find(entry => entry?.path === '/knowledge-law-packs')
+
   const [search, setSearch] = useState(query)
   const [source, setSource] = useState(() => readMarketplaceSource(profileScopeKey(profile)))
   const [url, setUrl] = useState('')
@@ -79,13 +81,16 @@ function ScopedMarketplace({
 
   const data = results
   const activeConnectionId = activeGatewayConnectionId() ?? 'local'
+
   const profileConnectionId =
     profile && typeof profile === 'object'
       ? (profile.connectionId ?? activeConnectionId)
       : typeof profile === 'string' && profile.includes('::')
         ? profile.slice(0, profile.indexOf('::'))
         : activeConnectionId
+
   const canInstallLocalProfile = profileConnectionId === 'local'
+
   const agentProfiles = useQuery({
     queryKey: ['agent-profile-market'],
     queryFn: getAgentProfileMarket
@@ -136,7 +141,9 @@ function ScopedMarketplace({
                 <Button
                   disabled={!canInstallLocalProfile || busy !== null}
                   onClick={() => {
-                    if (lock.current) return
+                    if (lock.current) {
+                      return
+                    }
                     lock.current = true
                     setBusy(agentProfile.id)
                     void installAgentProfile(agentProfile.id, profile)
@@ -156,13 +163,13 @@ function ScopedMarketplace({
                 </Button>
               }
               active={false}
+              description={agentProfile.description}
               enabled={false}
               key={agentProfile.id}
               meta={`Agent Profile · v${agentProfile.version}`}
               onSelect={() => {}}
               subtitle={`${agentProfile.author} · Preferred model: ${agentProfile.preferred_model}`}
               title={agentProfile.name}
-              description={agentProfile.description}
             />
           ))}
         </InventoryItems>

@@ -112,8 +112,12 @@ describe('the main placement floor in the renderer', () => {
       </AsimovIconContext.Provider>
     )
 
-    expect(document.querySelector('[data-tree-group="grp-left-physical"]')?.closest('[data-asimov-side-track="true"]')).toBeTruthy()
-    expect(document.querySelector('[data-tree-group="grp-right-physical"]')?.closest('[data-asimov-side-track="true"]')).toBeTruthy()
+    expect(
+      document.querySelector('[data-tree-group="grp-left-physical"]')?.closest('[data-asimov-side-track="true"]')
+    ).toBeTruthy()
+    expect(
+      document.querySelector('[data-tree-group="grp-right-physical"]')?.closest('[data-asimov-side-track="true"]')
+    ).toBeTruthy()
   })
 
   it('fully collapses a minimized Asimov root-row sessions lane without unmounting it', () => {

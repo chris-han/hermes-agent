@@ -44,11 +44,7 @@ function CommandInput({ className, right, ...props }: CommandInputProps) {
 
   if (variant === 'menu') {
     return (
-      <div
-        className={cn(menuSearchRowClass, 'mb-1 px-2')}
-        data-menu-search-row=""
-        data-slot="command-input-wrapper"
-      >
+      <div className={cn(menuSearchRowClass, 'mb-1 px-2')} data-menu-search-row="" data-slot="command-input-wrapper">
         <CommandPrimitive.Input
           className={cn(
             'h-4 w-full bg-transparent text-xs leading-none text-foreground outline-none placeholder:text-(--ui-text-tertiary) disabled:cursor-not-allowed disabled:opacity-50',

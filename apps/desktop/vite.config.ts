@@ -156,15 +156,21 @@ const workspaceOfficeRenderer = () => ({
     return id === workspaceOfficeId ? '\0' + workspaceOfficeId : null
   },
   load(id: string) {
-    if (id !== '\0' + workspaceOfficeId) { return null }
-    if (!composeWorkspaceOffice) { return 'export const OfficeDocumentRendererSlot = null' }
+    if (id !== '\0' + workspaceOfficeId) {
+      return null
+    }
+    if (!composeWorkspaceOffice) {
+      return 'export const OfficeDocumentRendererSlot = null'
+    }
     const source = path.join(workspaceOfficeRoot, 'office-document-renderer-slot.tsx')
     return 'export { OfficeDocumentRendererSlot } from ' + JSON.stringify(source.replaceAll('\\', '/'))
   }
 })
 
 async function workspacePdfAssets() {
-  if (!composeWorkspaceOffice) { return [] }
+  if (!composeWorkspaceOffice) {
+    return []
+  }
   const assetModule = pathToFileURL(path.join(workspaceRoot, 'scripts/pdf-renderer-assets.mjs'))
   const { pdfRendererAssetsPlugin } = await import(assetModule.href)
   return [pdfRendererAssetsPlugin(workspaceRoot)]

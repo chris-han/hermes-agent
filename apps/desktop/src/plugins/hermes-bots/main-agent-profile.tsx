@@ -8,7 +8,15 @@ import { EditProfileDialog } from './edit-profile-dialog'
 import { useBots } from './i18n'
 import type { RosterRow } from './types'
 
-export function MainAgentProfile({ collapsed, wingman, statusbar = false }: { collapsed: boolean; wingman: boolean; statusbar?: boolean }) {
+export function MainAgentProfile({
+  collapsed,
+  wingman,
+  statusbar = false
+}: {
+  collapsed: boolean
+  wingman: boolean
+  statusbar?: boolean
+}) {
   const mainOwner = useValue(host.state.focusedSessionOwner)
   const selected = useValue($selectedRosterKey)
   const opened = useValue($openBotChat)
@@ -21,8 +29,8 @@ export function MainAgentProfile({ collapsed, wingman, statusbar = false }: { co
     queryFn: async (): Promise<RosterRow | null> => {
       const routes = await host.profileRoutes()
 
-      const route = routes.find(candidate =>
-        candidate.connectionId === owner?.connectionId && candidate.profile === owner.profile
+      const route = routes.find(
+        candidate => candidate.connectionId === owner?.connectionId && candidate.profile === owner.profile
       )
 
       if (!route) {
@@ -35,35 +43,61 @@ export function MainAgentProfile({ collapsed, wingman, statusbar = false }: { co
 
       const profile = result.profiles?.find(candidate => candidate.name === (route.targetProfile || route.profile))
 
-      return profile ? {
-        ...profile,
-        name: route.profile,
-        connectionId: route.connectionId,
-        targetProfile: route.targetProfile,
-        route,
-        sourceScoped: true
-      } : null
+      return profile
+        ? {
+            ...profile,
+            name: route.profile,
+            connectionId: route.connectionId,
+            targetProfile: route.targetProfile,
+            route,
+            sourceScoped: true
+          }
+        : null
     }
   })
 
   return <ScopedAccountMenu bot={bot} collapsed={collapsed} onClose={() => void refetch()} statusbar={statusbar} />
 }
 
-function ScopedAccountMenu({ bot, collapsed, onClose, statusbar }: { bot?: RosterRow | null; collapsed: boolean; onClose: () => void; statusbar: boolean }) {
+function ScopedAccountMenu({
+  bot,
+  collapsed,
+  onClose,
+  statusbar
+}: {
+  bot?: RosterRow | null
+  collapsed: boolean
+  onClose: () => void
+  statusbar: boolean
+}) {
   const [editing, setEditing] = useState<string>()
   const b = useBots()
 
   return (
     <>
-      <SidebarAccountMenu collapsed={collapsed} onEditAgent={bot ? () => {
-        void ensureBotMetadata(bot)
-          .then(() => setEditing(botSelectionKey(bot)))
-          .catch(error => host.notifyError?.(error, b.bot.loadFailed))
-      } : undefined} statusbar={statusbar} />
-      {bot && editing === botSelectionKey(bot) && <EditProfileDialog bot={bot} onClose={() => {
-        setEditing(undefined)
-        onClose()
-      }} open />}
+      <SidebarAccountMenu
+        collapsed={collapsed}
+        onEditAgent={
+          bot
+            ? () => {
+                void ensureBotMetadata(bot)
+                  .then(() => setEditing(botSelectionKey(bot)))
+                  .catch(error => host.notifyError?.(error, b.bot.loadFailed))
+              }
+            : undefined
+        }
+        statusbar={statusbar}
+      />
+      {bot && editing === botSelectionKey(bot) && (
+        <EditProfileDialog
+          bot={bot}
+          onClose={() => {
+            setEditing(undefined)
+            onClose()
+          }}
+          open
+        />
+      )}
     </>
   )
 }

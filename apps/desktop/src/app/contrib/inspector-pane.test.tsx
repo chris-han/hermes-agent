@@ -9,11 +9,13 @@ const fixture = vi.hoisted(() => ({
   livePromptId: 30,
   timedParts: false,
   running: true,
-  getSessionMessages: vi.fn(),
+  getSessionMessages: vi.fn()
 }))
 
 vi.mock('@nanostores/react', () => ({ useStore: (read: () => unknown) => read() }))
-vi.mock('@/api/client', () => ({ $apiRequestScope: () => ({ connectionId: fixture.connectionId, profile: 'default' }) }))
+vi.mock('@/api/client', () => ({
+  $apiRequestScope: () => ({ connectionId: fixture.connectionId, profile: 'default' })
+}))
 vi.mock('@/components/pane-shell/tree/store', () => ({ $paneVisible: () => () => true }))
 vi.mock('@/hermes', () => ({ getLogs: vi.fn(), getSessionMessages: fixture.getSessionMessages }))
 vi.mock('@/store/session-focus', () => ({ $focusedStoredSessionId: () => fixture.sessionId }))
@@ -26,15 +28,19 @@ vi.mock('@/store/session-states', () => ({
     turnLive: fixture.running,
     messages: [
       { role: 'user', rowId: fixture.livePromptId, timestamp: 100, parts: [{ type: 'text', text: 'Live prompt' }] },
-      ...(fixture.timedParts ? [{
-        role: 'assistant',
-        parts: [
-          { type: 'tool-call', toolName: 'Read', timestamp: 101, completedAt: 103 },
-          { type: 'reasoning', text: 'Private reasoning', timestamp: 103, completedAt: 104 },
-        ],
-      }] : []),
-    ],
-  }),
+      ...(fixture.timedParts
+        ? [
+            {
+              role: 'assistant',
+              parts: [
+                { type: 'tool-call', toolName: 'Read', timestamp: 101, completedAt: 103 },
+                { type: 'reasoning', text: 'Private reasoning', timestamp: 103, completedAt: 104 }
+              ]
+            }
+          ]
+        : [])
+    ]
+  })
 }))
 
 afterEach(() => {
@@ -47,7 +53,13 @@ it('deduplicates by durable prompt and clears the selected turn across connectio
   fixture.getSessionMessages.mockImplementation(async () => ({
     session_id: fixture.sessionId,
     pagination: { order: 'latest' },
-    messages: [10, 20].map(id => ({ id, role: 'user', session_id: fixture.sessionId, content: 'Retained prompt', timestamp: 100 })),
+    messages: [10, 20].map(id => ({
+      id,
+      role: 'user',
+      session_id: fixture.sessionId,
+      content: 'Retained prompt',
+      timestamp: 100
+    }))
   }))
   const view = render(<InspectorPane />)
 
@@ -65,7 +77,11 @@ it('deduplicates by durable prompt and clears the selected turn across connectio
 
 it('shows separately labeled tool and model observations with a shared duration scale', async () => {
   fixture.timedParts = true
-  fixture.getSessionMessages.mockResolvedValue({ session_id: fixture.sessionId, pagination: { order: 'latest' }, messages: [] })
+  fixture.getSessionMessages.mockResolvedValue({
+    session_id: fixture.sessionId,
+    pagination: { order: 'latest' },
+    messages: []
+  })
   render(<InspectorPane />)
 
   const tool = await screen.findByLabelText('Activity 2: Tool, 2.000 s')
@@ -80,12 +96,17 @@ it('shows separately labeled tool and model observations with a shared duration 
 it('uses authoritative retained supplier and tool timing each time Inspector opens', async () => {
   fixture.running = false
   fixture.getSessionMessages.mockClear().mockResolvedValue({
-    session_id: fixture.sessionId, pagination: { order: 'latest' },
+    session_id: fixture.sessionId,
+    pagination: { order: 'latest' },
     messages: [{ role: 'user', session_id: fixture.sessionId, content: 'Retained', id: 100 }],
-    core_activity: { turnId: 'turn', state: 'uncertain', items: [
-      { kind: 'model_call', source: 'billing_wire_receipt', duration_ms: 1535.124, model: 'DeepSeek' },
-      { kind: 'tool_result', source: 'native_progress', duration_ms: 172, tool_name: 'terminal' },
-    ] },
+    core_activity: {
+      turnId: 'turn',
+      state: 'uncertain',
+      items: [
+        { kind: 'model_call', source: 'billing_wire_receipt', duration_ms: 1535.124, model: 'DeepSeek' },
+        { kind: 'tool_result', source: 'native_progress', duration_ms: 172, tool_name: 'terminal' }
+      ]
+    }
   })
   const first = render(<InspectorPane />)
   await screen.findByLabelText('Activity 2: Supplier, 1.535 s')
@@ -101,20 +122,27 @@ it('follows an empty signed Core conversation through live activity and completi
   fixture.running = false
 
   const snapshot = (state: string, items: unknown[]) => ({
-    session_id: fixture.sessionId, pagination: { order: 'latest' },
+    session_id: fixture.sessionId,
+    pagination: { order: 'latest' },
     core_history: true,
     messages: [{ role: 'user', session_id: fixture.sessionId, content: 'Core Chat', id: 100 }],
-    core_activity: { turnId: 'turn', state, items },
+    core_activity: { turnId: 'turn', state, items }
   })
 
   const measured = [
     { kind: 'model_call', source: 'billing_wire_receipt', duration_ms: 1751.736, model: 'DeepSeek' },
     { kind: 'tool_result', source: 'native_progress', duration_ms: 329, tool_name: 'terminal' },
-    { kind: 'model_call', source: 'billing_wire_receipt', duration_ms: 588.869, model: 'DeepSeek' },
+    { kind: 'model_call', source: 'billing_wire_receipt', duration_ms: 588.869, model: 'DeepSeek' }
   ]
 
-  fixture.getSessionMessages.mockReset()
-    .mockResolvedValueOnce({ session_id: fixture.sessionId, pagination: { order: 'latest' }, core_history: true, messages: [] })
+  fixture.getSessionMessages
+    .mockReset()
+    .mockResolvedValueOnce({
+      session_id: fixture.sessionId,
+      pagination: { order: 'latest' },
+      core_history: true,
+      messages: []
+    })
     .mockResolvedValueOnce(snapshot('running', measured.slice(0, 2)))
     .mockResolvedValue(snapshot('completed', measured))
   render(<InspectorPane />)

@@ -80,9 +80,8 @@ export function windowControlsRect(connection: ConnectionLike | null, viewportWi
 
   if (overlayWidth > 0) {
     const measuredHeight = connection?.nativeOverlayHeight
-    const height = Number.isFinite(measuredHeight) && measuredHeight! > 0
-      ? measuredHeight!
-      : CONTROLS_BAND_FALLBACK
+
+    const height = Number.isFinite(measuredHeight) && measuredHeight! > 0 ? measuredHeight! : CONTROLS_BAND_FALLBACK
 
     return { x: viewportWidth - overlayWidth, y: 0, width: overlayWidth, height }
   }
@@ -120,10 +119,12 @@ function rectKey(r: Rect | null) {
 function readControlsRect(): Rect | null {
   const connection = $connection.get()
   const nativeOverlayHeight = readNativeOverlayHeight()
+
   const next = windowControlsRect(
     connection ? { ...connection, nativeOverlayHeight } : null,
     typeof window === 'undefined' ? 0 : window.innerWidth
   )
+
   const key = rectKey(next)
 
   // Referentially stable snapshot for useSyncExternalStore.
@@ -158,7 +159,9 @@ function getNativeWindowControlsOverlay(): NativeWindowControlsOverlay | null {
     return null
   }
 
-  return (navigator as Navigator & { windowControlsOverlay?: NativeWindowControlsOverlay }).windowControlsOverlay ?? null
+  return (
+    (navigator as Navigator & { windowControlsOverlay?: NativeWindowControlsOverlay }).windowControlsOverlay ?? null
+  )
 }
 
 function readNativeOverlayHeight(): number | null {
@@ -265,14 +268,22 @@ export function publishWorkspaceGeometry(): () => void {
 
     const stage = el?.closest<HTMLElement>('[data-tree-group]')
     const leftTrack = stage?.parentElement?.previousElementSibling
+
     const leftCard = leftTrack?.matches('[data-asimov-side-track]')
       ? leftTrack.querySelector<HTMLElement>('[data-tree-group]')
       : null
+
     const stageEdge = stage?.getBoundingClientRect()
     const leftEdge = leftCard?.getBoundingClientRect()
+
     const seam =
-      stageEdge && leftEdge && leftEdge.width > 0 && leftEdge.height > 0 &&
-      stageEdge.left > leftEdge.right && stageEdge.top < leftEdge.bottom && leftEdge.top < stageEdge.bottom
+      stageEdge &&
+      leftEdge &&
+      leftEdge.width > 0 &&
+      leftEdge.height > 0 &&
+      stageEdge.left > leftEdge.right &&
+      stageEdge.top < leftEdge.bottom &&
+      leftEdge.top < stageEdge.bottom
         ? (leftEdge.right + stageEdge.left) / 2
         : null
 

@@ -130,8 +130,16 @@ describe('ConnectionSwitcher', () => {
   })
 
   it('shows the selected Workspace origin even when both saved labels are generic', () => {
-    const first = { ...connection('local-docker', 'Workspace'), transport: 'semantier-workspace-http' as const, url: 'https://127.0.0.1:9443' }
-    const second = { ...connection('cloud', 'Workspace'), transport: 'semantier-workspace-http' as const, url: 'https://cloud.semantier.cn' }
+    const first = {
+      ...connection('local-docker', 'Workspace'),
+      transport: 'semantier-workspace-http' as const,
+      url: 'https://127.0.0.1:9443'
+    }
+    const second = {
+      ...connection('cloud', 'Workspace'),
+      transport: 'semantier-workspace-http' as const,
+      url: 'https://cloud.semantier.cn'
+    }
     $connectionsRegistry.set(registry([first, second]))
     $activeConnectionId.set(first.id)
     render(<ConnectionSwitcher onConnect={onConnect} showOrigin />)
@@ -281,11 +289,12 @@ describe('ConnectionSwitcher', () => {
   })
 })
 
-
 describe('Semantier execution environment', () => {
   it('keeps the footer label stable and colors only abnormal environment states', () => {
     $connectionsRegistry.set(registry([connection('local', 'Local', 'local')]))
-    const view = render(<ConnectionSwitcher compact environmentTone="neutral" footer onConnect={onConnect} readiness="Ready" />)
+    const view = render(
+      <ConnectionSwitcher compact environmentTone="neutral" footer onConnect={onConnect} readiness="Ready" />
+    )
     const healthy = screen.getByRole('button', { name: 'Execution environment: This device · Ready' })
     const glyphMarkup = healthy.querySelector('[data-slot="connection-glyph"]')?.outerHTML
     const chevronMarkup = healthy.querySelector('[data-slot="statusbar-chevron"]')?.outerHTML
@@ -297,7 +306,9 @@ describe('Semantier execution environment', () => {
       ['warning', 'Needs setup'],
       ['error', 'Offline']
     ] as const) {
-      view.rerender(<ConnectionSwitcher compact environmentTone={tone} footer onConnect={onConnect} readiness={status} />)
+      view.rerender(
+        <ConnectionSwitcher compact environmentTone={tone} footer onConnect={onConnect} readiness={status} />
+      )
       const trigger = screen.getByRole('button', { name: `Execution environment: This device · ${status}` })
       const label = screen.getByText('This device', { exact: true })
 
@@ -314,7 +325,9 @@ describe('Semantier execution environment', () => {
 
   it('paints only the target text across native environment states', () => {
     $connectionsRegistry.set(registry([connection('local', 'Local', 'local')]))
-    const view = render(<ConnectionSwitcher compact environmentTone="neutral" onConnect={onConnect} readiness="Ready" />)
+    const view = render(
+      <ConnectionSwitcher compact environmentTone="neutral" onConnect={onConnect} readiness="Ready" />
+    )
     const healthy = screen.getByRole('button', { name: 'Execution environment: This device · Ready' })
     const glyph = healthy.querySelector('[data-slot="connection-glyph"]')!
     const glyphMarkup = glyph.outerHTML
@@ -324,7 +337,7 @@ describe('Semantier execution environment', () => {
       ['warning', 'Needs setup', 'text-(--ui-warning)'],
       ['error', 'Offline', 'text-destructive'],
       ['neutral', 'Checking inference', 'truncate'],
-      ['neutral', 'Ready', 'truncate'],
+      ['neutral', 'Ready', 'truncate']
     ] as const) {
       view.rerender(<ConnectionSwitcher compact environmentTone={tone} onConnect={onConnect} readiness={status} />)
       const trigger = screen.getByRole('button', { name: `Execution environment: This device · ${status}` })
@@ -354,21 +367,29 @@ describe('Semantier execution environment', () => {
     const save = vi.fn().mockResolvedValue({ connection: { id: 'cloud' } })
     vi.stubGlobal('hermesDesktop', {
       connections: { save },
-      workspace: { identity: vi.fn().mockResolvedValue(alreadySignedIn ? signedIdentity : { authenticated: false }), login }
+      workspace: {
+        identity: vi.fn().mockResolvedValue(alreadySignedIn ? signedIdentity : { authenticated: false }),
+        login
+      }
     })
 
     try {
       render(<ConnectionSwitcher onConnect={onConnect} readiness="Ready" />)
       fireEvent.pointerDown(screen.getByRole('button', { name: 'Execution environment: This device · Ready' }), {
-        button: 0, pointerType: 'mouse'
+        button: 0,
+        pointerType: 'mouse'
       })
       fireEvent.click(screen.getByRole('menuitem', { name: 'Semantier Cloud' }))
-      await waitFor(() => expect(screen.getByRole('group', { name: 'Execution environment' }).getAttribute('aria-busy')).toBe('false'))
+      await waitFor(() =>
+        expect(screen.getByRole('group', { name: 'Execution environment' }).getAttribute('aria-busy')).toBe('false')
+      )
       expect(login).toHaveBeenCalledTimes(alreadySignedIn ? 0 : 1)
       expect(save).toHaveBeenCalledTimes(cancel ? 0 : 1)
       expect(selectConnection).toHaveBeenCalledTimes(cancel ? 0 : 1)
 
-      if (!cancel) {expect(selectConnection).toHaveBeenCalledWith('cloud')}
+      if (!cancel) {
+        expect(selectConnection).toHaveBeenCalledWith('cloud')
+      }
       expect($activeConnectionId.get()).toBe('local')
     } finally {
       vi.unstubAllGlobals()

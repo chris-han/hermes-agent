@@ -55,10 +55,12 @@ describe('approval mode statusbar item', () => {
     })
   })
   it('blocks a second write when the failed selection cannot be reconciled', async () => {
-    const requestGateway = vi.fn()
+    const requestGateway = vi
+      .fn()
       .mockResolvedValueOnce({ value: 'smart' })
       .mockRejectedValueOnce(new Error('write lost'))
       .mockRejectedValueOnce(new Error('read lost'))
+
     render(<Harness profile="work" requestGateway={requestGateway} />)
 
     fireEvent.pointerDown(await screen.findByRole('button', { name: /smart/i }), { button: 0 })
@@ -69,5 +71,4 @@ describe('approval mode statusbar item', () => {
     expect(requestGateway).toHaveBeenLastCalledWith('config.get', { key: 'approvals.mode', profile: 'work' })
     expect($approvalModes.get().work).toBe('smart')
   })
-
 })

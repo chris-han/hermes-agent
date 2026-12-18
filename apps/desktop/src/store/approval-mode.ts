@@ -42,7 +42,10 @@ function normalizeApprovalMode(value: unknown): ApprovalMode {
     .trim()
     .toLowerCase() as ApprovalMode
 
-  if (!APPROVAL_MODES.has(normalized)) throw new Error('Gateway did not confirm an approval mode')
+  if (!APPROVAL_MODES.has(normalized)) {
+    throw new Error('Gateway did not confirm an approval mode')
+  }
+
   return normalized
 }
 

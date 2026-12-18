@@ -4,8 +4,17 @@ import { readTenderPreparedSource } from './semantier-tender-prepared-source'
 
 const address = '/api/plugins/tender_journey/prepared-source?session_ref=session'
 const scope = { userId: 'user', organizationId: 'org', workspaceId: 'workspace' }
-const basis = { material_context_revision: 1, source_identity_ref: 'governed-source:source', source_hash: 'sha256:sample' }
-const context = { ...basis, session_ref: 'workspace:session', document_name: 'tender.docx', media_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }
+const basis = {
+  material_context_revision: 1,
+  source_identity_ref: 'governed-source:source',
+  source_hash: 'sha256:sample'
+}
+const context = {
+  ...basis,
+  session_ref: 'workspace:session',
+  document_name: 'tender.docx',
+  media_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+}
 
 it('reads the source from the current signed review context', async () => {
   const tender = vi.fn().mockResolvedValue({ context })
@@ -28,12 +37,16 @@ it('reads the source from the current signed review context', async () => {
 it('refuses a stale revision before reading and discards bytes if the context changes', async () => {
   const tender = vi.fn().mockResolvedValue({ context })
   const client = { readPreparedSourceDocument: vi.fn().mockResolvedValue(Buffer.from('abc')) }
-  await expect(readTenderPreparedSource(address, { ...basis, material_context_revision: 0 }, tender, client, scope))
-    .rejects.toThrow('selected Tender document changed')
+  await expect(
+    readTenderPreparedSource(address, { ...basis, material_context_revision: 0 }, tender, client, scope)
+  ).rejects.toThrow('selected Tender document changed')
   expect(client.readPreparedSourceDocument).not.toHaveBeenCalled()
 
-  tender.mockResolvedValueOnce({ context }).mockResolvedValueOnce({ context: { ...context, material_context_revision: 2 } })
-  await expect(readTenderPreparedSource(address, basis, tender, client, scope))
-    .rejects.toThrow('selected Tender document changed')
+  tender
+    .mockResolvedValueOnce({ context })
+    .mockResolvedValueOnce({ context: { ...context, material_context_revision: 2 } })
+  await expect(readTenderPreparedSource(address, basis, tender, client, scope)).rejects.toThrow(
+    'selected Tender document changed'
+  )
   expect(client.readPreparedSourceDocument).toHaveBeenCalledTimes(1)
 })

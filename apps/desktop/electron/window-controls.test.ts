@@ -2,7 +2,12 @@ import assert from 'node:assert/strict'
 
 import { describe, test } from 'vitest'
 
-import { asimovTitlebarCssHeight, customWindowControlsEnabled, performWindowControl, registerWindowControlIpc } from './window-controls'
+import {
+  asimovTitlebarCssHeight,
+  customWindowControlsEnabled,
+  performWindowControl,
+  registerWindowControlIpc
+} from './window-controls'
 
 class FakeWindow {
   closed = false

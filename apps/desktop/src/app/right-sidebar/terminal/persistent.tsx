@@ -60,7 +60,13 @@ interface Rect {
 }
 
 const sameRect = (a: Rect | null, b: Rect) =>
-  !!a && a.hidden === b.hidden && a.asimovCard === b.asimovCard && a.top === b.top && a.left === b.left && a.width === b.width && a.height === b.height
+  !!a &&
+  a.hidden === b.hidden &&
+  a.asimovCard === b.asimovCard &&
+  a.top === b.top &&
+  a.left === b.left &&
+  a.width === b.width &&
+  a.height === b.height
 
 export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalProps) {
   const slot = useStore($slot)
@@ -130,7 +136,9 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
       const r = slot.getBoundingClientRect()
       // A docked Asimov card needs the exact fractional bounds to keep the
       // overlay inside its stroke. Other slots retain full-pixel coverage.
-      const asimovCard = Boolean(slot.closest("[data-asimov-layout='true'] [data-pane-host='terminal']:not([data-pane-overlay])"))
+      const asimovCard = Boolean(
+        slot.closest("[data-asimov-layout='true'] [data-pane-host='terminal']:not([data-pane-overlay])")
+      )
       const top = asimovCard ? r.top : Math.floor(r.top)
       const left = asimovCard ? r.left : Math.floor(r.left)
 
@@ -290,7 +298,12 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
   // booting xterm/node-pty at 0×0 starts the shell at 80×24 and spawns a visible
   // conhost on Windows. After that `mounted` latches: shells persist while hidden.
   return (
-    <div aria-hidden={!visible} data-asimov-terminal-card={rect?.asimovCard || undefined} data-persistent-terminal="" style={style}>
+    <div
+      aria-hidden={!visible}
+      data-asimov-terminal-card={rect?.asimovCard || undefined}
+      data-persistent-terminal=""
+      style={style}
+    >
       {mounted && <TerminalWorkspace onAddSelectionToChat={onAddSelectionToChat} />}
     </div>
   )
