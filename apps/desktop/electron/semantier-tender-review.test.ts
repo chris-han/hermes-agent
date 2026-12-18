@@ -1,4 +1,7 @@
 import { expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { tenderPluginPath, tenderWorkspaceOperation, tenderWorkspaceRequest } from './semantier-tender-review'
 
@@ -10,6 +13,15 @@ const artifact = {
 }
 
 const occurrence = 'evidence:' + 'b'.repeat(64)
+
+it('keeps Tender UI requests within the scoped plugin path after shared sign-in', () => {
+  const plugin = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)),
+    '../../../semantier-runtime/src/plugins/tender_journey/desktop/plugin.js'), 'utf8')
+
+  expect(plugin).toContain("const operation = '/api/plugins/tender_journey' + path")
+  expect(plugin).toContain("managed && session ? operation + '?session_ref='")
+  expect(plugin).toContain('if (token === generation.current) setBusy(false)')
+})
 
 it('routes Tender through the registered Cloud identity while deriving and rechecking its Workspace scope', async () => {
   const identity = { authenticated: true, organization_id: scope.organizationId,

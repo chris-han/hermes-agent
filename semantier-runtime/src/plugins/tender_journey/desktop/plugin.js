@@ -1201,8 +1201,9 @@ function TenderPage({ view: initialView = 'review' }) {
   const model = data?.models.find(m => m.model_pin.artifact_ref === modelRef)
   const api = (path, options = {}) => {
     if (!cloudOrigin) return Promise.reject(new Error('Select Semantier Cloud in Core Chat to open Tender Workbench.'))
+    const operation = '/api/plugins/tender_journey' + path
     return window.hermesDesktop.workspace.tenderReview(cloudOrigin,
-      managed && session ? path + '?session_ref=' + encodeURIComponent(session) : path,
+      managed && session ? operation + '?session_ref=' + encodeURIComponent(session) : operation,
       options.method || 'GET', options.body)
   }
   const request = api
@@ -1259,17 +1260,30 @@ function TenderPage({ view: initialView = 'review' }) {
     if (!cloudOrigin) return
     return window.hermesDesktop.workspace.onIdentityChanged(origin => {
       if (new URL(origin).origin !== cloudOrigin) return
-      ++generation.current
+      const token = ++generation.current
       clearReview()
       setManaged(false)
       setConnection(null)
-      void window.hermesDesktop.workspace.identity(cloudOrigin).then(async identity => {
-        if (!identity.authenticated) return
-        const value = await window.hermesDesktop.workspace.tenderReview(
-          cloudOrigin, '/api/plugins/tender_journey/managed-session', 'GET')
-        setManaged(true)
-        setConnection(value)
-      }).catch(error => setError(String(error.message || error)))
+      setBusy(true)
+      void (async () => {
+        try {
+          const identity = await window.hermesDesktop.workspace.identity(cloudOrigin)
+          if (!identity.authenticated) return
+          const value = await window.hermesDesktop.workspace.tenderReview(
+            cloudOrigin, '/api/plugins/tender_journey/managed-session', 'GET')
+          if (token === generation.current) {
+            setManaged(true)
+            setConnection(value)
+          }
+        } catch (error) {
+          if (token === generation.current) setError(String(error.message || error))
+        } finally {
+          // The identity event invalidates any in-flight `perform` operation.
+          // Its finally block intentionally cannot clear busy after the token
+          // changes, so this refresh must release the UI itself.
+          if (token === generation.current) setBusy(false)
+        }
+      })()
     })
   }, [cloudOrigin])
 
