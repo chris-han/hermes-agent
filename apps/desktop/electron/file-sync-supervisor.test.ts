@@ -2,7 +2,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
 import { FileSyncSupervisor } from './file-sync-supervisor'
 
@@ -77,6 +77,37 @@ it('keeps a durable A folder owner across pause, restart and fresh B pairing', a
   await supervisor.enable('https://cloud.example', folder)
   await supervisor.pause()
 })
+it('passes configured CA locations to the scoped FileX child', async () => {
+  const { folder, supervisor } = await setup()
+  const run = supervisor.options.run!
+  const environments: NodeJS.ProcessEnv[] = []
+
+  supervisor.options.run = (...args) => {
+    environments.push(args[1])
+    return run(...args)
+  }
+
+  vi.stubEnv('SSL_CERT_FILE', '/configured/roots.pem')
+  vi.stubEnv('SSL_CERT_DIR', '/configured/certs')
+  vi.stubEnv('UNRELATED_FILEX_TEST_SETTING', 'outside the child allowlist')
+
+  try {
+    await supervisor.enable('https://cloud.example', folder)
+    expect(environments.length).toBeGreaterThan(0)
+    for (const environment of environments) {
+      expect(environment).toMatchObject({
+        FILEX_URL: 'https://cloud.example/api/file-sync/engine',
+        SSL_CERT_FILE: '/configured/roots.pem',
+        SSL_CERT_DIR: '/configured/certs'
+      })
+      expect(environment).not.toHaveProperty('UNRELATED_FILEX_TEST_SETTING')
+    }
+  } finally {
+    vi.unstubAllEnvs()
+    await supervisor.pause()
+  }
+})
+
 it('refuses overlapping and symlink aliases for a foreign account', async () => {
   const { root, folder, supervisor, switchTo } = await setup()
   await supervisor.enable('https://cloud.example', folder)
