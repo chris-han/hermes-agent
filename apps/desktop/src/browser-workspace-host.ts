@@ -277,8 +277,10 @@ export function createBrowserWorkspaceHost(): RendererHost {
 
       if (scope) {assertWorkspaceScope(await readIdentity(), scope)}
       const method = request.method || (request.body || request.upload ? 'POST' : 'GET')
+
       const path = request.path === '/api/system/plugins' && method === 'GET' && !request.body && !request.upload
         ? '/api/semantier-proxy/system/plugins' : workspaceApiPath(request.path)
+
       const requested = new URL(request.path, window.location.origin)
 
       if (requested.pathname === '/api/profiles/sessions/sidebar') {

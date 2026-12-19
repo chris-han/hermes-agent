@@ -38,6 +38,7 @@ function currentCatalogCoverage(items: CatalogSeries[], scope: WorkspaceScope) {
   for (const series of items) {
     for (const occurrence of [series, ...(series.occurrences ?? [])]) {
       const result = occurrence.result
+
       if (result?.schema_version !== 'china_law_catalog_result.v1') { continue }
 
       for (const row of result.catalogs) {
@@ -55,6 +56,7 @@ function currentCatalogCoverage(items: CatalogSeries[], scope: WorkspaceScope) {
 
       for (const work of result.revision_work ?? []) {
         const { artifact_kind, artifact_ref, artifact_hash } = work.observation_pin
+
         if (result.catalogs.some(({ observation_pin: source }) => source.artifact_kind === artifact_kind &&
             source.artifact_ref === artifact_ref && source.artifact_hash === artifact_hash)) {
           revisions.set(work.work_id, work)
@@ -94,18 +96,21 @@ export async function tenderWorkspaceRequest(input: {
       !['GET', 'POST'].includes(method)) {
     throw new Error('Unsupported Tender Workbench operation.')
   }
+
   if (!input.isRegisteredOrigin(origin)) {
     throw new Error('Select a registered Semantier Cloud account in Core Chat first.')
   }
 
   const client = input.client(origin)
   const identity = await client.identity()
+
   if (!identity.authenticated || !identity.user?.user_id || !identity.user.workspace_id ||
       !identity.workspace?.id || identity.user.workspace_id !== identity.workspace.id || !identity.organization_id) {
     throw Object.assign(new Error('Sign in to Semantier Cloud from Core Chat to open Tender Workbench.'), {
       code: 'SEMANTIER_CLOUD_AUTH_REQUIRED'
     })
   }
+
   const scope = { userId: identity.user.user_id, workspaceId: identity.workspace.id, organizationId: identity.organization_id }
   assertWorkspaceScope(identity, scope)
 
@@ -114,18 +119,22 @@ export async function tenderWorkspaceRequest(input: {
     authorize: async () => {
       const current = await client.identity()
       assertWorkspaceScope(current, scope)
+
       return current.dataset_type
     },
     cloud: (path, session, body) => client.tender(path, scope, session, body),
     native: input.native
   }
+
   const action = new URL(input.path, 'https://desktop.invalid').pathname
+
   const result = action === tenderPluginPath + '/prepared-source' && method === 'POST'
     ? await readTenderPreparedSource(input.path, input.body,
       (address, verb) => tenderWorkspaceOperation(address, verb, undefined, operations), client, scope)
     : await tenderWorkspaceOperation(input.path, method, input.body, operations)
 
   assertWorkspaceScope(await client.identity(), scope)
+
   return result
 }
 
@@ -170,6 +179,7 @@ export async function tenderWorkspaceOperation(
 
   if (action === '/admitted-law-packs' && method === 'GET' && !url.search && body === undefined) {
     const { items } = object(await (await cloud(review + '/admitted-law-packs')).json())
+
     if (!Array.isArray(items)) {
       throw new Error('Workspace returned an invalid Law Pack inventory.')
     }
@@ -208,6 +218,7 @@ export async function tenderWorkspaceOperation(
     (await cloud(review + path, session, value)).json() as Promise<T>
 
   const canonicalSession = scope.workspaceId + ':' + session
+
   const verifyScope = (value: ScopedArtifact) => {
     if (value.organization_id !== scope.organizationId || value.workspace_id !== scope.workspaceId ||
         value.session_ref !== canonicalSession) {
@@ -244,9 +255,11 @@ export async function tenderWorkspaceOperation(
     const value = await read<TenderContext & { prior_documentary_proposals: JsonObject[] }>(
       '/context?include_prior_proposals=1'
     )
+
     if (value.session_ref !== canonicalSession || !Array.isArray(value.prior_documentary_proposals)) {
       throw new Error('The prior proposals could not be read for this Tender review session.')
     }
+
     await authorize()
 
     return { items: value.prior_documentary_proposals }
@@ -257,9 +270,11 @@ export async function tenderWorkspaceOperation(
     if (!development) { throw new Error('Tender scenario comparison requires a signed DEVELOPMENT workspace.') }
     const base = '/dev-scenario-comparison'
     const exact = action === '/reopen-comparison' ? pin(body, ['tender_scenario_comparison']) : undefined
+
     const target = exact ? base + '?' + new URLSearchParams({
       comparison_ref: exact.artifact_ref, hash: exact.artifact_hash,
     }) : action === '/save-comparison' ? base + '/save' : base
+
     const comparison = await read<JsonObject>(target, action === '/save-comparison' ? object(body) : undefined)
 
     await authorize()
@@ -278,6 +293,7 @@ export async function tenderWorkspaceOperation(
 
   if (action === '/scenario-history' && method === 'GET') {
     const previews = development ? await read<ScopedScenario[]>('/dev-previews') : []
+
     if (!Array.isArray(previews)) { throw new Error('Workspace returned an invalid Tender scenario history.') }
     previews.forEach(verifyScope)
     await authorize()
@@ -304,17 +320,21 @@ export async function tenderWorkspaceOperation(
     const { release_pin, package: packageData, target_evidence_ref } = readTenderPackExecution(body)
     const revisionInput = object(body).document_revision
     let documentRevision
+
     if (revisionInput !== undefined) {
       const link = object(revisionInput)
+
       if (link.schema_version !== 'tender_document_revision_link.v1') {
         throw new Error('Select an exact Tender document revision.')
       }
+
       documentRevision = {
         schema_version: link.schema_version,
         predecessor_report_pin: pin(link.predecessor_report_pin, ['tender_review_report']),
         proposal_record_pin: pin(link.proposal_record_pin, ['tender_review_record'])
       }
     }
+
     const admission = await read<JsonObject>('/published-packs/import', packageData)
 
     const evaluation = await native('native-pack-evaluate', {
@@ -359,6 +379,7 @@ export async function tenderWorkspaceOperation(
         report.legal_verification_status !== 'EVALUATED')) {
       throw new Error('The saved report does not retain the selected Tender revision.')
     }
+
     if (!isDeepStrictEqual(execution_epoch_pin, report.admitted_advisory?.execution_epoch_pin) ||
         !isDeepStrictEqual(evaluation.rule_evaluations, report.admitted_advisory?.rule_evaluations) ||
         !isDeepStrictEqual(evaluation.justifications, report.admitted_advisory?.justifications)) {
@@ -379,6 +400,7 @@ export async function tenderWorkspaceOperation(
     if (subject.kind !== 'SOURCE_OCCURRENCE') {
       throw new Error('A documentary review requires exact source evidence.')
     }
+
     if (proposal) {
       if (typeof input.proposed_replacement !== 'string' || !input.proposed_replacement.trim()) {
         throw new Error('A documentary change requires proposed text.')
@@ -409,10 +431,12 @@ export async function tenderWorkspaceOperation(
 
   if (action === '/report') {
     const recordPin = pin(body, ['tender_review_record'])
+
     const record = await reopen(recordPin, ['tender_review_record']) as ScopedArtifact & {
       target_artifact_pin: ArtifactPin
       preparation_pin: ArtifactPin
     }
+
     const current = await context()
 
     if (!current.target_artifact_pin || !current.preparation_pin ||
@@ -423,7 +447,9 @@ export async function tenderWorkspaceOperation(
 
     const operation = 'native-tender-record-report:' + recordPin.artifact_hash.slice(7) +
       ':' + current.material_context_revision
+
     await authorize()
+
     const report = await read<ScopedArtifact>('/reports', {
       request_id: operation,
       idempotency_key: operation,
@@ -434,6 +460,7 @@ export async function tenderWorkspaceOperation(
       predecessor_report_pin: null,
       expected_material_context_revision: current.material_context_revision
     })
+
     verifyScope(report)
     await authorize()
 
@@ -447,12 +474,16 @@ export async function tenderWorkspaceOperation(
       const query = new URLSearchParams({ preview_ref: scenario.artifact_ref, hash: scenario.artifact_hash })
       const value = await read<ScopedScenario>('/dev-previews?' + query)
       verifyScope(value)
+
       if (value.preview_ref !== scenario.artifact_ref || value.preview_hash !== scenario.artifact_hash) {
         throw new Error('The reopened Tender scenario does not match the selected version.')
       }
+
       await authorize()
+
       return value
     }
+
     const value = await reopen(body)
     await authorize()
 

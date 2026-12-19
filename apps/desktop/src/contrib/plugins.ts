@@ -19,6 +19,7 @@ import { pluginActive, publishPlugin } from './plugins-store'
 import { watchRuntimePlugins } from './runtime-loader'
 
 const modules = import.meta.glob<{ default: HermesPlugin }>('../plugins/*/plugin.{js,ts,tsx}', { eager: true })
+
 const nativeTender = import.meta.glob<{ default: HermesPlugin }>(
   '../../../../semantier-runtime/src/plugins/tender_journey/desktop/plugin.js'
 )
@@ -51,6 +52,7 @@ export function discoverBundledPlugins(): void {
         )
       )
     : undefined
+
   // The SELF-MAINTAINING disk door (fs-watched hot reloads, slow folder
   // reconciliation) — the runtime loader pipeline's real, shipping consumer.
   watchRuntimePlugins(nativeBundledReady)

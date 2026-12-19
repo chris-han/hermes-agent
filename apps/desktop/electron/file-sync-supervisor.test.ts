@@ -84,6 +84,7 @@ it('passes configured CA locations to the scoped FileX child', async () => {
 
   supervisor.options.run = (...args) => {
     environments.push(args[1])
+
     return run(...args)
   }
 
@@ -94,6 +95,7 @@ it('passes configured CA locations to the scoped FileX child', async () => {
   try {
     await supervisor.enable('https://cloud.example', folder)
     expect(environments.length).toBeGreaterThan(0)
+
     for (const environment of environments) {
       expect(environment).toMatchObject({
         FILEX_URL: 'https://cloud.example/api/file-sync/engine',
@@ -260,6 +262,7 @@ it('selects the active paired folder only for its signed workspace', async () =>
   const owner = { userId: 'a', workspaceId: 'wa' }
 
   await supervisor.enable(origin, folder)
+
   try {
     expect(await supervisor.activeWorkspaceFolder(origin, owner)).toBe(await fs.realpath(folder))
     expect(await supervisor.activeWorkspaceFolder(origin, { userId: 'b', workspaceId: 'wb' })).toBeUndefined()
