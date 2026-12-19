@@ -379,6 +379,25 @@ export class HermesGateway extends JsonRpcGatewayClient {
       return result as T
     }
 
+    if (method === 'plugins.manage' && params.action === 'list') {
+      if (!connection.connectionId) { throw new Error('The Cloud inventory requires an explicit connection owner.') }
+      const { plugins } = await hermesApiAs<{ plugins: Array<{
+        id: string; version?: string; description: string; sourceLabel: string; enabled: boolean; tools: string[]
+      }> }>({ connectionId: connection.connectionId, profile: 'default' }, { path: '/api/system/plugins' })
+      this.requireConnectionGeneration(generation)
+
+      return { plugins: plugins.map(plugin => ({
+        key: plugin.id,
+        name: plugin.id,
+        version: plugin.version ?? '',
+        description: plugin.description,
+        source: plugin.sourceLabel,
+        status: plugin.enabled ? 'enabled' : 'disabled',
+        managed: true,
+        tools: plugin.enabled ? plugin.tools : []
+      })) } as T
+    }
+
     if (method === 'billing.state') {
       const schema = params.schema_version
 

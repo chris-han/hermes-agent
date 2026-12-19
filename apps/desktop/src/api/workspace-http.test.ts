@@ -524,3 +524,26 @@ it('assigns explicit WeChat work from Main through the server-owned Wingman bind
     gateway.close()
   }
 })
+
+it('uses signed Cloud inventory for the plugin list and refuses plugin mutations', async () => {
+  const api = vi.fn().mockResolvedValue({ plugins: [
+    { id: 'tender_journey', version: '0.4.9', enabled: true, tools: ['tender_journey_resolve'] },
+    { id: 'disabled_plugin', enabled: false, tools: ['inactive_tool'] }
+  ] })
+  Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: {
+    api, workspace: { identity: vi.fn().mockResolvedValue(identity) }
+  } })
+  const gateway = new HermesGateway()
+  await gateway.connectWorkspace('https://cloud.example', scope, 'cloud-inventory')
+  await expect(gateway.request('plugins.manage', { action: 'list' })).resolves.toMatchObject({ plugins: [
+    { key: 'tender_journey', version: '0.4.9', managed: true, status: 'enabled', tools: ['tender_journey_resolve'] },
+    { key: 'disabled_plugin', managed: true, status: 'disabled', tools: [] }
+  ] })
+  expect(api).toHaveBeenCalledWith(expect.objectContaining({
+    connectionId: 'cloud-inventory', workspaceScope: scope, profile: 'default', path: '/api/system/plugins'
+  }))
+  await expect(gateway.request('plugins.manage', { action: 'toggle', name: 'tender_journey' }))
+    .rejects.toMatchObject({ code: -32601 })
+  expect(api).toHaveBeenCalledTimes(1)
+  gateway.close()
+})

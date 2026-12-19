@@ -799,6 +799,9 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
       return result
     },
+    async pluginInventory() {
+      return (await request('/api/semantier-proxy/system/plugins')).json()
+    },
     async sessions(): Promise<{ sessions: Array<{ id?: string; key?: string; title?: string }> }> {
       return (await request('/api/sessions')).json()
     },
@@ -1083,6 +1086,9 @@ export async function workspaceDesktopRead(
 
     if (pathname === '/api/config') {return client.composerConfig()}
   }
+
+  // The signed inventory belongs to the Workspace, independent of the selected agent profile.
+  if (pathname === '/api/system/plugins' && !url.search) {return client.pluginInventory()}
 
   if (pathname === '/api/model/auxiliary' && (!profile || profile === 'default')) {
     return client.auxiliaryModels()

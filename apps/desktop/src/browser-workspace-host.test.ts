@@ -254,3 +254,25 @@ it('keeps the renderer connection owner distinct for signed users in the same wo
   expect(second.workspaceScope?.workspaceId).toBe(first.workspaceScope?.workspaceId)
   expect(second.connectionId).not.toBe(first.connectionId)
 })
+
+it('reads the existing signed Runtime inventory and drops a response after a Workspace switch', async () => {
+  let current = identity
+  const inventory = { plugins: [{ id: 'tender_journey', version: '0.4.9' }] }
+  const fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const { pathname } = new URL(String(input))
+    if (pathname === '/auth/context') {return Response.json(current)}
+    if (pathname === '/api/semantier-proxy/system/plugins') {return Response.json(inventory)}
+    throw new Error(`Unexpected request ${pathname}`)
+  })
+  vi.stubGlobal('fetch', fetch)
+  const host = createBrowserWorkspaceHost()
+  const connection = await host.getConnection()
+  const request = { path: '/api/system/plugins', workspaceScope: connection.workspaceScope }
+  await expect(host.api(request)).resolves.toEqual(inventory)
+
+  fetch.mockImplementationOnce(async () => Response.json(current)).mockImplementationOnce(async () => {
+    current = { ...identity, organization_id: 'org-b' }
+    return Response.json(inventory)
+  })
+  await expect(host.api(request)).rejects.toThrow('account or workspace changed')
+})

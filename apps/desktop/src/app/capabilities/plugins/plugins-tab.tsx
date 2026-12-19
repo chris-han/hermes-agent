@@ -17,6 +17,7 @@ import { pluginSettingsRouteHref, SETTINGS_PLUGINS_AREA } from '@/contrib/settin
 import type { ProfileScope } from '@/hermes'
 import { profileScopeKey } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { connectionScopeSuffix } from '@/lib/connection-scoped'
 import { DESKTOP_PLUGIN_TOOLSETS } from '@/lib/desktop-toolsets'
 import { triggerHaptic } from '@/lib/haptics'
 import { FolderOpen, Loader2, Monitor, Package, RefreshCw, Trash2 } from '@/lib/icons'
@@ -263,11 +264,11 @@ function PackageRow({
   const [desktopBusy, setDesktopBusy] = useState(false)
   const desktopOn = desktop ? desktop.status !== 'disabled' : false
   const agentOn = agent?.status === 'enabled'
-  const agentToggleable = Boolean(agent?.key)
+  const agentToggleable = Boolean(agent?.key) && !agent?.managed
   // Only what lives under the profile's plugins dir ("user", or "git" when it
   // was cloned there) can be uninstalled here: bundled plugins are refused by
   // the backend and entrypoint (pip-installed) ones go with their package.
-  const agentRemovable = agent?.source === 'user' || agent?.source === 'git'
+  const agentRemovable = !agent?.managed && (agent?.source === 'user' || agent?.source === 'git')
   const unavailableServers = agent?.servers?.filter(server => server.state !== 'connected') ?? []
   // A STANDALONE desktop plugin (a folder in <HERMES_HOME>/desktop-plugins with
   // no agent package behind it) is deleted by Electron. A unified package's
@@ -352,6 +353,11 @@ function PackageRow({
               ))}
               {desktop?.status === 'error' && <Pill tone="primary">{d.failed}</Pill>}
             </div>
+            {!!agent?.tools?.length && (
+              <div className="mt-0.5 break-words text-[length:var(--conversation-caption-font-size)] text-(--ui-text-secondary)">
+                {agent.tools.join(', ')}
+              </div>
+            )}
             {(desktop?.status === 'error' ? desktop.error : pkg.description) && (
               <div
                 className={cn(
@@ -457,7 +463,7 @@ function PackageRow({
         <HalfCell label={p.halfAgentIn(scopeLabel)}>
           {agent ? (
             <>
-              {agent.update_available && (
+              {!agent.managed && agent.update_available && (
                 <Button
                   className="h-5 px-1.5 text-[0.65rem]"
                   disabled={busy}
@@ -476,6 +482,8 @@ function PackageRow({
                   disabled={busy}
                   onCheckedChange={on => onAgentToggle(agent, on)}
                 />
+              ) : agent.managed ? (
+                <Switch aria-label={`${p.halfAgent}: ${pkg.name}`} checked={agentOn} disabled />
               ) : (
                 <Tip label={p.legacyBackend}>
                   <span>
@@ -541,6 +549,10 @@ export const PluginsTab = memo(function PluginsTab({
   const ownerKey = profileScopeKey(profile)
   const connectionId = profile && typeof profile === 'object' ? profile.connectionId : null
   const profileName = profileParam(profile)
+  const connection = useStore($connection)
+  const cloudScope = connection?.transport === 'semantier-workspace-http' &&
+    (!connectionId || connectionId === connection.connectionId) ? connectionScopeSuffix(connection, false) : ''
+  const inventoryOwner = (connectionId ?? '') + cloudScope
 
   const send: GatewayRequest = useCallback(
     (method, params, timeout) => {
@@ -554,8 +566,8 @@ export const PluginsTab = memo(function PluginsTab({
   )
 
   const requestGateway = useMemo(
-    () => Object.assign(send, { capabilityOwner: connectionId ?? '' }),
-    [send, connectionId]
+    () => Object.assign(send, { capabilityOwner: inventoryOwner }),
+    [send, inventoryOwner]
   )
 
   const desktopRecords = useStore($pluginRecords)
@@ -563,8 +575,8 @@ export const PluginsTab = memo(function PluginsTab({
   const loadedOwner = useStore($agentPluginsOwner)
 
   const agentRows = useMemo(
-    () => (loadedOwner === `${connectionId ?? ''}::${profileName ?? ''}` ? allAgentRows : []),
-    [loadedOwner, connectionId, profileName, allAgentRows]
+    () => (loadedOwner === `${inventoryOwner}::${profileName ?? ''}` ? allAgentRows : []),
+    [loadedOwner, inventoryOwner, profileName, allAgentRows]
   )
 
   const status = useStore($agentPluginsStatus)

@@ -7,11 +7,13 @@ import { $pluginRecords } from '@/contrib/plugins-store'
 import { type ProfileScope, profileScopeKey, searchSkillsHub } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { useInventoryCopy } from '@/i18n/capability-inventory'
+import { connectionScopeSuffix } from '@/lib/connection-scoped'
 import { isDesktopToolsetVisible } from '@/lib/desktop-toolsets'
 import type { PluginCatalogEntry } from '@/lib/plugin-catalog'
 import { type AgentPluginRow, isDesktopRelevantPlugin } from '@/store/agent-plugins'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import { normalizeProfileKey } from '@/store/profile'
+import { $connection } from '@/store/session'
 import type { SkillInfo, ToolsetInfo } from '@/types/hermes'
 
 import { toolNames, toolsetDisplayLabel } from '../settings/helpers'
@@ -68,9 +70,12 @@ export function CapabilitySearchResults({
 
   const profileName = normalizeProfileKey(profile && typeof profile === 'object' ? profile.profile : profile)
   const desktop = useStore($pluginRecords)
+  const connection = useStore($connection)
+  const cloudScope = connection?.transport === 'semantier-workspace-http' && connectionId === connection.connectionId
+    ? connectionScopeSuffix(connection, false) : ''
 
   const plugins = useQuery({
-    queryKey: ['capability-search-plugins', scopeKey],
+    queryKey: ['capability-search-plugins', scopeKey, cloudScope],
     queryFn: () =>
       requestGatewayForAgent<{ plugins?: AgentPluginRow[] }>(connectionId, profileName, 'plugins.manage', {
         action: 'list',

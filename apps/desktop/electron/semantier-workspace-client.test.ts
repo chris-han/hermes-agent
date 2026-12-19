@@ -596,3 +596,15 @@ it('does not retry a rejected Cloud assignment', async () => {
     'e'.repeat(32), 'f'.repeat(43), '/owned/local', 'submission-1')).rejects.toMatchObject({ statusCode: 409 })
   expect(transport).toHaveBeenCalledTimes(1)
 })
+
+it('uses the existing read-only Runtime inventory for the selected Workspace', async () => {
+  const inventory = { plugins: [{ id: 'tender_journey', version: '0.4.9' }] }
+  const fetch = vi.fn().mockImplementation(async () => Response.json(inventory))
+  const client = createSemantierWorkspaceClient('https://cloud.example', fetch)
+
+  await expect(workspaceDesktopRead(client, '/api/system/plugins', 'winman-a')).resolves.toEqual(inventory)
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(
+    'https://cloud.example/api/semantier-proxy/system/plugins',
+    expect.objectContaining({ method: 'GET', credentials: 'include', redirect: 'error' })
+  )
+})

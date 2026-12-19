@@ -83,7 +83,8 @@ export function mergePluginPackages(
   }
 
   for (const record of desktopRecords) {
-    const pkg = desktopPackageName(record)
+    const managedBundled = record.kind === 'bundled' && byKey.get(record.id)?.agent?.managed
+    const pkg = desktopPackageName(record) ?? (managedBundled ? record.id : null)
 
     if (pkg) {
       const existing = byKey.get(pkg)
