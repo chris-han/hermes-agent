@@ -361,6 +361,39 @@ export async function tenderWorkspaceOperation(
     return recorded
   }
 
+  if (action === '/report') {
+    const recordPin = pin(body, ['tender_review_record'])
+    const record = await reopen(recordPin, ['tender_review_record']) as ScopedArtifact & {
+      target_artifact_pin: ArtifactPin
+      preparation_pin: ArtifactPin
+    }
+    const current = await context()
+
+    if (!current.target_artifact_pin || !current.preparation_pin ||
+        !isDeepStrictEqual(record.target_artifact_pin, current.target_artifact_pin) ||
+        !isDeepStrictEqual(record.preparation_pin, current.preparation_pin)) {
+      throw new Error('The review record does not belong to the current prepared Tender document.')
+    }
+
+    const operation = 'native-tender-record-report:' + recordPin.artifact_hash.slice(7) +
+      ':' + current.material_context_revision
+    await authorize()
+    const report = await read<ScopedArtifact>('/reports', {
+      request_id: operation,
+      idempotency_key: operation,
+      target_artifact_pin: current.target_artifact_pin,
+      preparation_pin: current.preparation_pin,
+      review_record_pins: [recordPin],
+      episode_pin: null,
+      predecessor_report_pin: null,
+      expected_material_context_revision: current.material_context_revision
+    })
+    verifyScope(report)
+    await authorize()
+
+    return report
+  }
+
   if (action === '/reopen') {
     if (object(body).artifact_kind === 'tender_dev_preview') {
       if (!development) { throw new Error('Tender scenario replay requires a signed DEVELOPMENT workspace.') }

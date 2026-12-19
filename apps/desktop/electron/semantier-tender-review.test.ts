@@ -16,11 +16,14 @@ const artifact = {
 const occurrence = 'evidence:' + 'b'.repeat(64)
 
 it('keeps Tender UI requests within the scoped plugin path after shared sign-in', () => {
-  const plugin = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)),
-    '../../../semantier-runtime/src/plugins/tender_journey/desktop/plugin.js'), 'utf8')
+  const pluginDir = resolve(dirname(fileURLToPath(import.meta.url)),
+    '../../../semantier-runtime/src/plugins/tender_journey/desktop')
+  const plugin = readFileSync(resolve(pluginDir, 'plugin.js'), 'utf8')
+  const request = readFileSync(resolve(pluginDir, 'use-tender-api.js'), 'utf8')
 
-  expect(plugin).toContain("const operation = '/api/plugins/tender_journey' + path")
-  expect(plugin).toContain("managed && session ? operation + '?session_ref='")
+  expect(plugin).toContain('useTenderApi(cloudOrigin, managed, session)')
+  expect(request).toContain("new URL('/api/plugins/tender_journey' + path, cloudOrigin)")
+  expect(request).toContain("if (managed && session) operation.searchParams.set('session_ref', session)")
   expect(plugin).toContain('if (token === generation.current) setBusy(false)')
 })
 
@@ -292,5 +295,46 @@ it('submits an exact-source documentary proposal through the signed review owner
     expected_head_pin: head, proposed_replacement: 'Make the reference explicit.', user_note: '',
     action: 'PROPOSE_CHANGE', status: 'RECORDED', requested_material: '',
   })
+  expect(owners.native).not.toHaveBeenCalled()
+})
+
+it.each([false, true])('freezes a scoped documentary record only on the current target (changed=%s)', async (changed) => {
+  const record = { ...artifact, artifact_kind: 'tender_review_record' }
+  const target = { ...artifact, artifact_kind: 'workspace_artifact' }
+  const preparation = { ...artifact, artifact_kind: 'workspace_artifact_preparation' }
+  const scopeFields = {
+    organization_id: scope.organizationId,
+    workspace_id: scope.workspaceId,
+    session_ref: 'workspace-owned:session_owned'
+  }
+  const context = {
+    ...scopeFields, target_artifact_pin: target, preparation_pin: preparation, material_context_revision: 8
+  }
+  const report = { ...scopeFields, report_ref: 'tender-review-report:test' }
+  const cloud = vi.fn(async (route: string) => {
+    if (route.startsWith('/api/tender-review/records/')) {
+      return Response.json({
+        ...context, target_artifact_pin: changed ? { ...target, artifact_ref: 'artifact:changed' } : target
+      })
+    }
+    if (route === '/api/tender-review/context') { return Response.json(context) }
+    expect(route).toBe('/api/tender-review/reports')
+    return Response.json(report)
+  })
+  const owners = { scope, cloud, native: vi.fn(), authorize: vi.fn(async () => 'DEVELOPMENT') }
+  const request = tenderWorkspaceOperation(tenderPluginPath + '/report' + suffix, 'POST', record, owners)
+
+  if (changed) {
+    await expect(request).rejects.toThrow('current prepared Tender document')
+    expect(cloud).toHaveBeenCalledTimes(2)
+  } else {
+    const operation = 'native-tender-record-report:' + record.artifact_hash.slice(7) + ':8'
+    await expect(request).resolves.toEqual(report)
+    expect(cloud).toHaveBeenLastCalledWith('/api/tender-review/reports', 'session_owned', {
+      request_id: operation, idempotency_key: operation,
+      target_artifact_pin: target, preparation_pin: preparation, review_record_pins: [record],
+      episode_pin: null, predecessor_report_pin: null, expected_material_context_revision: 8
+    })
+  }
   expect(owners.native).not.toHaveBeenCalled()
 })
