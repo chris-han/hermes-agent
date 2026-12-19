@@ -194,7 +194,10 @@ def stage_distribution_assets(repo: Path, cache: Path) -> None:
     plugin_files = {
         "sensevoice_stt": ("__init__.py", "provider.py", "plugin.yaml"),
         # The native review UI and transport are distinct from the hosted agent toolset.
-        "tender_journey": ("dashboard/manifest.json", "dashboard/plugin_api.py", "desktop/plugin.js"),
+        "tender_journey": (
+            "dashboard/manifest.json", "dashboard/plugin_api.py", "desktop/plugin.js",
+            "desktop/use-tender-api.js",
+        ),
     }
     for plugin, files in plugin_files.items():
         destination_plugin = repo / "plugins" / plugin

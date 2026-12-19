@@ -558,6 +558,34 @@ def _dashboard_plugin_entry(data: dict[str, Any], name: str, dashboard_dir: Path
     }
 
 
+def _source_dev_tender_dashboard() -> Optional[dict[str, Any]]:
+    """Expose the pinned product API to the Desktop source launcher."""
+    if not os.getenv("HERMES_DESKTOP_DEV_SERVER"):
+        return None
+    parent = Path(__file__).resolve().parent.parent / "semantier-runtime"
+    relative = Path("src/plugins/tender_journey/dashboard")
+    if not (parent / "composition.json").is_file():
+        return None
+
+    from scripts.bundles.parent_composition import verify
+
+    try:
+        bound = {entry["path"] for entry in verify(parent)["files"]}
+        if any(
+            (relative / name).as_posix() not in bound
+            for name in ("manifest.json", "plugin_api.py")
+        ):
+            raise ValueError("Tender dashboard files are outside the parent composition")
+        dashboard = parent / relative
+        manifest = json.loads((dashboard / "manifest.json").read_text(encoding="utf-8-sig"))
+        if manifest.get("name") != "tender_journey" or manifest.get("api") != "plugin_api.py":
+            raise ValueError("Unexpected embedded Tender dashboard entry")
+        return _dashboard_plugin_entry(manifest, "tender_journey", dashboard, "bundled")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        _log.warning("Embedded Tender dashboard unavailable: %s", error)
+        return None
+
+
 def _discover_dashboard_plugins() -> list:
     """Scan ``<plugins root>/*/dashboard/manifest.json`` across user, bundled and (opt-in)
     project plugin sources — same three sources as ``hermes_cli.plugins``."""
@@ -589,6 +617,10 @@ def _discover_dashboard_plugins() -> list:
             except Exception as exc:
                 _log.warning("Bad dashboard plugin manifest %s: %s", manifest_file, exc)
                 continue
+    if "tender_journey" not in seen_names:
+        embedded_tender = _source_dev_tender_dashboard()
+        if embedded_tender is not None:
+            plugins.append(embedded_tender)
     return plugins
 
 

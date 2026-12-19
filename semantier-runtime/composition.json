@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "parent_commit": "9145cfe3d4f0cdd8b9723758920604c68a13fcb2",
+  "parent_commit": "68cc5a70df89f6ae8cad9cbba9acf99213d21758",
   "files": [
     {
       "path": "MODEL-NOTICE.txt",
@@ -228,7 +228,7 @@
     },
     {
       "path": "pyproject.toml",
-      "sha256": "d1dca75ef893b5ac5ee7957fb3cb8a83179cca9320cc6153da69aab072d2099c"
+      "sha256": "c5c5e3246d08d3d31c97861f80987455320c0c51d757d5cdd3111eef31b0d016"
     },
     {
       "path": "src/agents/__init__.py",
@@ -317,6 +317,10 @@
     {
       "path": "src/agents/coordination_association.py",
       "sha256": "b585c1dd5848a6b9d1b66d99822da9c9f20238a8479ddac18f7f0d45b85176d6"
+    },
+    {
+      "path": "src/agents/core_cli.py",
+      "sha256": "c8b8553c86dd8a49e1636e1e898dcf3f434a04b482fa57b07837c53a9b02b0cf"
     },
     {
       "path": "src/agents/core_decision_context.py",
@@ -1292,7 +1296,7 @@
     },
     {
       "path": "src/agents/webapi/workflow_learning_routes.py",
-      "sha256": "18602ffa5af6a2906db95d00baf3bb7feb6134e1ea405b66ff990dabfd04b0cf"
+      "sha256": "69127daf1823e95c2ec360f933da268a9330716aa42a93f6b582f16c623ce3bf"
     },
     {
       "path": "src/agents/webapi/workshop_classroom_routes.py",
@@ -2429,6 +2433,10 @@
     {
       "path": "src/contracts/workflow_execution.py",
       "sha256": "795d9ed9a194962b14506afa1d795b44c4c50ab38aaa60e160ca20e7673b5b00"
+    },
+    {
+      "path": "src/contracts/workflow_learning.py",
+      "sha256": "529bf17a856eaba31be414b9bb7e7de8bfb8281c3f893a46da59f921a010ad5f"
     },
     {
       "path": "src/contracts/workshop_meeting_intent.py",
@@ -3688,7 +3696,7 @@
     },
     {
       "path": "src/plugins/tender_journey/dashboard/plugin_api.py",
-      "sha256": "59bdb3452f1a564d4fa45c7abea38bd6600c02365fb13a8d9976ce25da062bcb"
+      "sha256": "f23cbfabc9bd3ccd183b6ce062f2b756b1d617f63e78ce4389334614388e86fa"
     },
     {
       "path": "src/plugins/tender_journey/default-law-pack.json",
@@ -3696,7 +3704,11 @@
     },
     {
       "path": "src/plugins/tender_journey/desktop/plugin.js",
-      "sha256": "a59a73926e4765faf88143b2a849bc4d44598fed34d7b845d66c6b53d03e7ef9"
+      "sha256": "21a99484244267ac89340158e5c4b920f6c6bea77296562aad9490d98a42d350"
+    },
+    {
+      "path": "src/plugins/tender_journey/desktop/use-tender-api.js",
+      "sha256": "175df3490426d18d55067a7642ad702af97feae803bbf46e84899ef075e6221d"
     },
     {
       "path": "src/plugins/tender_journey/plugin.yaml",
@@ -6601,6 +6613,10 @@
     {
       "path": "src/services/workflow_definition_delta_adapter.py",
       "sha256": "a883cede509c04c75fa8f1a7712db151f5204af0ff73eb43cee46cb14c5d2928"
+    },
+    {
+      "path": "src/services/workflow_learning_application.py",
+      "sha256": "d8ac0ed6ef5f6bd63fc476ae752ff4ae8cbed74f61844a9eb9c3050b2e50723a"
     },
     {
       "path": "src/services/working_context_projection_service.py",

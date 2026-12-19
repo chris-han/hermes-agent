@@ -85,9 +85,8 @@ class VerifyDownloadedPack(Command):
 
 @router.post('/native-pack-verify')
 def verify_downloaded_pack(command: VerifyDownloadedPack):
-    release_pin = command.release_pin.model_dump(mode='json')
     try:
-        verify_published_tender_pack(command.package, release_pin)
+        verify_published_tender_pack(command.package, command.release_pin)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
     return {'package_hash': command.package['package_hash']}
