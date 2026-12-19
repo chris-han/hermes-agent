@@ -37,3 +37,26 @@ it('refuses a stale revision before reading and discards bytes if the context ch
     .rejects.toThrow('selected Tender document changed')
   expect(client.readPreparedSourceDocument).toHaveBeenCalledTimes(1)
 })
+
+it('uses the selected report pin for historical source bytes and rejects a substituted report', async () => {
+  const reportPin = {
+    artifact_kind: 'tender_review_report',
+    artifact_ref: 'tender-review-report:original',
+    artifact_hash: 'sha256:' + 'a'.repeat(64)
+  }
+  const historic = { ...context, report_pin: reportPin }
+  const tender = vi.fn().mockResolvedValue(historic)
+  const client = { readPreparedSourceDocument: vi.fn().mockResolvedValue(Buffer.from('abc')) }
+  const request = { source_identity_ref: basis.source_identity_ref, source_hash: basis.source_hash, report_pin: reportPin }
+  await expect(readTenderPreparedSource(address, request, tender, client, scope)).resolves.toMatchObject({ content_base64: 'YWJj' })
+  expect(tender.mock.calls).toEqual(Array(2).fill([
+    '/api/plugins/tender_journey/report-source?session_ref=session', 'POST', reportPin
+  ]))
+
+  tender.mockResolvedValueOnce(historic).mockResolvedValueOnce({
+    ...historic, report_pin: { ...reportPin, artifact_hash: 'sha256:' + 'b'.repeat(64) }
+  })
+  await expect(readTenderPreparedSource(address, request, tender, client, scope))
+    .rejects.toThrow('selected Tender document changed')
+  expect(client.readPreparedSourceDocument).toHaveBeenCalledTimes(2)
+})

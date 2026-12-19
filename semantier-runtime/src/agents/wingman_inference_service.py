@@ -35,7 +35,7 @@ def _peer_uid(writer):
     return struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
 
 
-async def dispatch(packet, *, scheduled=False, on_delta=None, timeout=92):
+async def dispatch(packet, *, scheduled=False, on_delta=None, timeout=92, on_tender_action=None):
     path = os.environ.get(SOCKET_ENV)
     if not path:
         raise RuntimeError("independent Wingman worker is unavailable")
@@ -52,10 +52,25 @@ async def dispatch(packet, *, scheduled=False, on_delta=None, timeout=92):
                         raise RuntimeError("scheduled Wingman worker protocol unavailable")
                 writer.write(packet + b"\n")
                 await writer.drain()
+                next_tender_call = 1
                 while result := await reader.readline():
-                    if on_delta is not None:
+                    if on_delta is not None or on_tender_action is not None:
                         frame = json.loads(result)
-                        if isinstance(frame, dict) and set(frame) == {"delta"}:
+                        if isinstance(frame, dict) and set(frame) == {"tender_action", "id"}:
+                            if (on_tender_action is None or len(result) > 65536
+                                    or type(frame["id"]) is not int or frame["id"] != next_tender_call
+                                    or not isinstance(frame["tender_action"], dict)):
+                                raise ValueError("invalid protected Tender action frame")
+                            value = await on_tender_action(frame["tender_action"])
+                            reply = json.dumps({"tender_result": value, "id": next_tender_call},
+                                               ensure_ascii=False).encode()
+                            if len(reply) >= _PACKET_LIMIT:
+                                raise ValueError("protected Tender action result is too large")
+                            writer.write(reply + b"\n")
+                            await writer.drain()
+                            next_tender_call += 1
+                            continue
+                        if on_delta is not None and isinstance(frame, dict) and set(frame) == {"delta"}:
                             if not isinstance(frame["delta"], str) or len(frame["delta"]) > 16384:
                                 raise ValueError("invalid hosted Main delta")
                             on_delta(frame["delta"])
@@ -68,6 +83,47 @@ async def dispatch(packet, *, scheduled=False, on_delta=None, timeout=92):
         raise
     except (OSError, TimeoutError):
         raise RuntimeError("independent Wingman worker is unavailable") from None
+
+
+class _SelectedTenderChannel:
+    """A single bounded request at a time on this admitted worker connection."""
+
+    def __init__(self, reader, writer):
+        self.reader, self.writer = reader, writer
+        self.sequence = 0
+        self.pending = None
+        self.lock = asyncio.Lock()
+
+    async def invoke(self, arguments):
+        async with self.lock:
+            self.sequence += 1
+            encoded = json.dumps({"tender_action": arguments, "id": self.sequence},
+                                 ensure_ascii=False).encode()
+            if len(encoded) > 65535:
+                return {"error": "SELECTED_TENDER_ACTION_TOO_LARGE"}
+            self.pending = asyncio.get_running_loop().create_future()
+            try:
+                self.writer.write(encoded + b"\n")
+                await self.writer.drain()
+                return await self.pending
+            finally:
+                self.pending = None
+
+    async def receive(self):
+        try:
+            while line := await self.reader.readline():
+                if not line.endswith(b"\n") or len(line) > _PACKET_LIMIT:
+                    return
+                value = json.loads(line)
+                if (not isinstance(value, dict) or set(value) != {"tender_result", "id"}
+                        or type(value["id"]) is not int or value["id"] != self.sequence
+                        or self.pending is None or self.pending.done()
+                        or not isinstance(value["tender_result"], dict)):
+                    return
+                self.pending.set_result(value["tender_result"])
+        finally:
+            if self.pending is not None and not self.pending.done():
+                self.pending.set_exception(ConnectionError("protected Tender owner disconnected"))
 
 
 async def serve(path, admitted_gateway, private_gateway, *, core_execution=None, recover_weixin=None,
@@ -145,10 +201,18 @@ async def serve(path, admitted_gateway, private_gateway, *, core_execution=None,
                                 return
                             writer.write(json.dumps({"delta": text}).encode() + b"\n")
 
+                        options = packet.get("options")
+                        tender_channel = (
+                            _SelectedTenderChannel(reader, writer)
+                            if isinstance(options, dict) and options.get("selected_tender") is True else None
+                        )
                         turn = asyncio.create_task(handle_main_inference(
                             packet, on_delta=delta if packet.get("stream") is True else None,
+                            **({"on_tender_action": tender_channel.invoke} if tender_channel else {}),
                         ))
-                        disconnected = asyncio.create_task(reader.read(1))
+                        disconnected = asyncio.create_task(
+                            tender_channel.receive() if tender_channel else reader.read(1)
+                        )
                         try:
                             done, _ = await asyncio.wait((turn, disconnected), return_when=asyncio.FIRST_COMPLETED)
                             if disconnected in done:

@@ -189,7 +189,7 @@ def main_chat_timeout(packet):
     return 90
 
 
-def _main_session_grant(context, session_id, expected_model):
+def _main_session_grant(context, session_id, expected_model, *, include_history=False):
     from agent.secret_scope import build_profile_secret_scope
     from agents.chat_execution_transport import protected_workspace_session_grant
     from agents.sessiondb_dev_selector import open_workspace_session_db
@@ -223,7 +223,26 @@ def _main_session_grant(context, session_id, expected_model):
         return {
             **route, "approval_mode": approval_mode,
             **{key: pointer[key] for key in ("key_env", "account_id", "capability_revision")},
+            **({"history": db.get_messages_as_conversation(session_id),
+                "profile_name": session.get("profile_name")} if include_history else {}),
         }
+
+
+async def hosted_main_profile_options(profile_name, route, approval_mode):
+    if bool(profile_name) != (approval_mode is None):
+        raise PermissionError("hosted Workspace approval scope changed")
+    options = {"main_approval_mode": approval_mode}
+    if profile_name == "knowledge-formation":
+        from agents.webapi.agent_profile_market import published_profile_instructions
+
+        instructions = await asyncio.to_thread(published_profile_instructions, profile_name)
+        if instructions:
+            options["profile_instructions"] = instructions
+        if route["model"] == KNOWLEDGE_FORMATION_MODEL:
+            # Eight native iterations and one final summary share one send limit.
+            options["max_model_requests"] = 9
+            route = {**route, "enable_thinking": False}
+    return route, options
 
 
 def _signed_main_context(packet):
@@ -241,7 +260,7 @@ def _signed_main_context(packet):
 
 async def dispatch_main_chat(request, context, session_id, request_id, message, *, expected_model, on_delta=None,
                              decision_context=None, workbench_context=None, branch_selection=None,
-                             workbench_suggestions=False):
+                             workbench_suggestions=False, tender_journey_selection=None, tender_presend_revision=None):
     """Own SessionDB on Runtime and dispatch only admitted computation to the worker."""
     from agents.chat_execution_transport import run_scoped_workspace_turn
     from agents.sessiondb_dev_inference import _PACKET_LIMIT
@@ -250,8 +269,17 @@ async def dispatch_main_chat(request, context, session_id, request_id, message, 
     token = request.cookies.get(VT_SESSION_COOKIE)
     if not token:
         raise HTTPException(401, "Current hosted execution session required")
+    presend = tender_presend_revision is not None
+    if presend and (tender_journey_selection is None or not expected_model or on_delta is not None
+                    or decision_context is not None or workbench_context is not None or branch_selection is not None
+                    or workbench_suggestions or message.lstrip().startswith("/")
+                    or os.environ.get("SEMANTIER_ENVIRONMENT") != "development"):
+        raise HTTPException(400, "Tender pre-send requires a selected DEVELOPMENT turn")
     try:
-        grant = await asyncio.to_thread(_main_session_grant, context, session_id, expected_model)
+        grant = await asyncio.to_thread(
+            _main_session_grant, context, session_id, expected_model,
+            **({"include_history": True} if presend else {}),
+        )
     except PermissionError:
         raise HTTPException(403, "Hosted Workspace model grant unavailable") from None
 
@@ -277,11 +305,37 @@ async def dispatch_main_chat(request, context, session_id, request_id, message, 
         )
         source_context = resolved_context.payload
 
+    tender_turn = None
+    if tender_journey_selection is not None:
+        if resolved_context is not None or workbench_context is not None or branch_selection is not None:
+            raise HTTPException(400, "Tender correction requires its own protected hosted turn")
+        from agents.protected_tender_turn import SelectedTenderTurn
+        from agents.tender_journey_tool_api import TenderJourneyToolAPI
+        from services.runtime_errors import RuntimeContextError
+
+        api = TenderJourneyToolAPI(context=context, session_ref=session_id)
+        try:
+            selected_head = await api.read_selected(
+                journey_id=tender_journey_selection.journey_id,
+                **({"expected_revision": tender_presend_revision} if presend else {}),
+            )
+        except (KeyError, PermissionError, RuntimeContextError):
+            raise HTTPException(403, "Tender journey is not selected in this signed session") from None
+        except ValueError:
+            raise HTTPException(409, "Selected Tender journey revision changed") from None
+        tender_turn = SelectedTenderTurn(api, journey_id=selected_head.journey_id,
+                                         revision=selected_head.revision, request_id=request_id)
+        source_context = json.dumps({"selected_tender_journey": selected_head.journey_id,
+                                     "revision": selected_head.revision}, separators=(",", ":"))
+
     suggestion_prompt = None
     if workbench_suggestions:
         from prompts.loader import load_repo_prompt
 
         suggestion_prompt = load_repo_prompt("chat/workbench-suggestions.md", allowed_namespace="chat").text
+
+    async def refuse_presend_action(_arguments):
+        return {"error": "TENDER_PRESEND_ACTION_REFUSED"}
 
     async def infer(selected, prompt, history, task_context, options, delta):
         answer_stream = None
@@ -293,7 +347,16 @@ async def dispatch_main_chat(request, context, session_id, request_id, message, 
             if delta is not None:
                 answer_stream = AnswerStream(delta)
                 delta = answer_stream.push
-        if source_context is not None:
+        if tender_turn is not None:
+            try:
+                await tender_turn.api.read_selected(journey_id=tender_turn.journey_id, expected_revision=tender_turn.revision)
+            except (KeyError, PermissionError, ValueError, RuntimeContextError):
+                raise HTTPException(409, "Selected Tender journey changed before dispatch") from None
+            prompt = f"{prompt}\n\n{source_context}"
+            options = {**options, "selected_tender": True}
+            if presend:
+                options["max_model_requests"] = 0
+        elif source_context is not None:
             prompt = f"{prompt}\n\n{source_context}"
             options = {**options, "decision_advice": True}
             if focused_continuation:
@@ -316,18 +379,44 @@ async def dispatch_main_chat(request, context, session_id, request_id, message, 
         packet = json.dumps(payload, ensure_ascii=False).encode()
         if len(packet) >= _PACKET_LIMIT:
             raise HTTPException(413, "Hosted Workspace history is too large")
+        tender_action = None
+        if tender_turn is not None:
+            tender_action = refuse_presend_action if presend else tender_turn.invoke
         try:
             reply = json.loads(await dispatch(packet, on_delta=delta, timeout=main_chat_timeout({
                 "message": message, "grant": grant, "stream": delta is not None,
-            }) + 2))
+            }) + 2, **({"on_tender_action": tender_action} if tender_action is not None else {})))
         except (OSError, RuntimeError, ValueError):
             raise HTTPException(503, "Hosted Workspace execution unavailable") from None
+        if presend:
+            from agents.protected_tender_turn import TOOL
+
+            receipt = reply.get("receipt") if isinstance(reply, dict) else None
+            if (not isinstance(receipt, dict) or reply.get("status") != "presend"
+                    or reply.get("session") != session_id
+                    or receipt.get("tool_names") != [TOOL]
+                    or type(receipt.get("provider_requests")) is not int or receipt["provider_requests"] != 0
+                    or any(not re.fullmatch(r"[0-9a-f]{64}", str(receipt.get(field)))
+                           for field in ("request_body_sha256", "messages_hash", "tools_hash"))
+                    or any(receipt.get(field) != selected[field]
+                           for field in ("model", "account_id", "capability_revision"))):
+                raise HTTPException(503, "Hosted Tender pre-send receipt unavailable")
+            return {**reply, "journey_id": tender_turn.journey_id, "revision": tender_turn.revision}
         if (not isinstance(reply, dict) or reply.get("status") != "completed"
                 or not isinstance(reply.get("response"), str) or not isinstance(reply.get("usage"), dict)):
             raise HTTPException(503, "Hosted Workspace execution unavailable")
         if answer_stream is not None:
             answer_stream.finish()
         return reply["response"], reply["usage"]
+
+    if presend:
+        from agents.model_gateway.selection import protected_workspace_inference_url
+
+        route = {**{key: grant[key] for key in ("model", "api_key", "account_id", "capability_revision")},
+                 "base_url": protected_workspace_inference_url() + "/v1"}
+        route, options = await hosted_main_profile_options(grant["profile_name"], route, grant["approval_mode"])
+        task_context = {"task_id": request_id, "root_run_id": request_id, "run_id": request_id}
+        return await infer(route, message, grant["history"], task_context, options, None)
 
     result = await run_scoped_workspace_turn(
         context, session_id, message, request_id, expected_model=expected_model, on_delta=on_delta,
@@ -373,11 +462,11 @@ async def dispatch_main_chat(request, context, session_id, request_id, message, 
     return result
 
 
-async def handle_main_inference(packet, *, on_delta=None):
+async def handle_main_inference(packet, *, on_delta=None, on_tender_action=None):
     """Execute an admitted Main turn without opening a session store."""
     from dataclasses import replace
     from agents.hermes_boundary_provider import SemantierExecutionBoundaryProvider
-    from agents.hosted_terminal import run_hosted_agent_turn
+    from agents.hosted_terminal import HostedPresendStopped, run_hosted_agent_turn
     from gateway.execution_boundary import ExecutionBoundaryRequest
 
     try:
@@ -398,17 +487,30 @@ async def handle_main_inference(packet, *, on_delta=None):
                 or boundary.paths.hermes_home is None
                 or boundary.paths.hermes_home.resolve() != context.hermes_home.resolve()):
             raise PermissionError("scoped Workspace execution boundary mismatch")
+        from agents.protected_tender_turn import TOOL
+
+        selected_tender = type(packet["options"]) is dict and packet["options"].get("selected_tender") is True
+        if selected_tender != (on_tender_action is not None):
+            raise PermissionError("Selected Tender tool transport was not admitted")
         boundary = replace(boundary, policy=replace(
-            boundary.policy, allowed_tool_names=("terminal",), provider_fallback_enabled=False,
+            boundary.policy, allowed_tool_names=(TOOL,) if selected_tender else ("terminal",),
+            provider_fallback_enabled=False,
         ))
         runs = boundary.paths.runs_root
         if runs not in boundary.policy.allowed_write_roots or runs.resolve() != runs:
             raise PermissionError("invalid hosted Workspace run root")
         runs.mkdir(parents=True, exist_ok=True)
-        allowed = {"main_approval_mode", "max_model_requests", "profile_instructions", "decision_advice"}
-        options = packet["options"]
+        allowed = {"main_approval_mode", "max_model_requests", "profile_instructions", "decision_advice", "selected_tender"}
+        options = dict(packet["options"]) if isinstance(packet["options"], dict) else packet["options"]
         if (not isinstance(options, dict) or set(options) - allowed
-                or ("decision_advice" in options and options["decision_advice"] is not True)):
+                or ("decision_advice" in options and options["decision_advice"] is not True)
+                or ("selected_tender" in options and not selected_tender)
+                or (selected_tender and options.get("decision_advice"))):
+            return {"status": "denied"}
+        options.pop("selected_tender", None)
+        max_requests = options.get("max_model_requests")
+        presend = selected_tender and type(max_requests) is int and max_requests == 0
+        if presend and packet["stream"] is not False:
             return {"status": "denied"}
         cancelled = asyncio.Event()
         loop = asyncio.get_running_loop()
@@ -423,19 +525,34 @@ async def handle_main_inference(packet, *, on_delta=None):
 
             # Runtime and the worker can reach protected Inference at different addresses.
             route = {**route, "base_url": protected_workspace_inference_url() + "/v1"}
+        def call_selected(arguments):
+            if presend:
+                raise PermissionError("pre-send cannot execute a Tender action")
+            if cancelled.is_set():
+                raise InterruptedError("Selected Tender turn cancelled")
+            return asyncio.run_coroutine_threadsafe(on_tender_action(arguments), loop).result()
+
         owner = asyncio.create_task(asyncio.to_thread(
             run_hosted_agent_turn, boundary, route=route, message=packet["message"],
             history=packet["history"], cancelled=cancelled, task_context=packet["task_context"],
             on_delta=delta if on_delta else None,
-            filex_session=packet["token"] if os.environ.get("SEMANTIER_FILEX_HOSTED_VFS") == "1" else None,
+            filex_session=packet["token"] if not selected_tender and os.environ.get("SEMANTIER_FILEX_HOSTED_VFS") == "1" else None,
+            **({"selected_tender_action": call_selected} if selected_tender else {}),
+            **({"capture_presend": True} if presend else {}),
             **options,
         ))
         try:
             response, usage = await asyncio.shield(owner)
+        except HostedPresendStopped as stop:
+            if not presend:
+                return {"status": "denied"}
+            return {"status": "presend", "session": packet["session"], "receipt": stop.receipt}
         except asyncio.CancelledError:
             cancelled.set()
             await asyncio.gather(owner, return_exceptions=True)
             raise
+        if presend:
+            return {"status": "denied"}
         return {"status": "completed", "response": response, "usage": usage}
     except (PermissionError, ValueError, KeyError, TypeError, HTTPException):
         return {"status": "denied"}

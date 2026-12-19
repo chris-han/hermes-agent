@@ -8,6 +8,9 @@ from typing import Any
 from contracts.billing import DASHSCOPE_REPORTING_TOTALS_V4_MODELS
 
 CONTEXTGRAPH_AUXILIARY_TASK = "contextgraph_ai_ground"
+OPENAI_RESPONSES = 'openai_responses'
+OPENAI_RESPONSES_SOL_MODEL = 'openai/gpt-6.1-sol'
+OPENAI_RESPONSES_USAGE_PINS = ('native-usage.v6', 'provider-inclusion.v6')
 
 PERMISSIONS = frozenset({'model:invoke', 'usage:read_self', 'usage:read_org', 'billing:read',
                          'billing:manage', 'provider_credentials:manage', 'budgets:manage'})
@@ -93,12 +96,18 @@ class Deployment:
                     ('dashscope','native-usage.v2','provider-inclusion.v2'),
                     ('dashscope','native-usage.v4','provider-inclusion.v4'),
                     ('openai','native-usage.v3','provider-inclusion.v3'),
-                ('openai','native-usage.v5','provider-inclusion.v5')}:
+                    ('openai','native-usage.v5','provider-inclusion.v5'),
+                    ('openai', *OPENAI_RESPONSES_USAGE_PINS)}:
                 raise ValueError('unsupported deployment normalization pair')
         if self.normalizer_version=='native-usage.v4' and self.provider_model_id not in DASHSCOPE_REPORTING_TOTALS_V4_MODELS:
             raise ValueError('v4 normalization requires a qualified DashScope model')
         if self.normalizer_version == 'native-usage.v5' and self.provider_model_id != 'openai/gpt-6.2-sol':
             raise ValueError('v5 normalization requires GPT-6.2-Sol')
+        if (self.normalizer_version == OPENAI_RESPONSES_USAGE_PINS[0]
+                and (self.provider_model_id != OPENAI_RESPONSES_SOL_MODEL
+                     or self.model_version != 'gpt-6.1-sol' or self.version_status != 'PINNED'
+                     or set(self.capabilities) - {'chat', 'tools', 'reasoning'})):
+            raise ValueError('Responses requires the pinned nonstreaming GPT-6.1 Sol deployment')
         if self.tokens_per_minute is not None and (type(self.tokens_per_minute) is not int or not 1 <= self.tokens_per_minute <= 1000000):
             raise ValueError('tokens_per_minute must be an integer in 1..1000000')
         for identifier in (self.deployment_id,self.alias,self.revision,self.account_id,self.provider,self.protocol,self.native_model_id):

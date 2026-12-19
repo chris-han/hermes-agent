@@ -1,4 +1,6 @@
 import type { WorkspaceScope } from './workspace-session'
+import { tenderArtifactPin } from './tender-advisory'
+import type { TenderArtifactPin } from './tender-advisory'
 
 type TenderContext = {
   session_ref: string
@@ -7,12 +9,13 @@ type TenderContext = {
   source_hash: string
   document_name: string
   media_type: string
+  report_pin?: TenderArtifactPin
 }
 
 export async function readTenderPreparedSource(
   address: string,
   body: unknown,
-  tender: (address: string, verb: string) => Promise<unknown>,
+  tender: (address: string, verb: string, body?: unknown) => Promise<unknown>,
   readContent: (scope: WorkspaceScope, session: string, source: {
     sourceIdentityRef: string
     sourceHash: string
@@ -22,14 +25,22 @@ export async function readTenderPreparedSource(
 ) {
   const session = new URL(address, 'https://desktop.invalid').searchParams.get('session_ref') ?? ''
   const expected = body as Partial<TenderContext> | null
-  const contextAddress = '/api/plugins/tender_journey/context?' + new URLSearchParams({ session_ref: session })
+  const query = new URLSearchParams({ session_ref: session })
+  const reportPin = expected?.report_pin && tenderArtifactPin(expected.report_pin, ['tender_review_report'])
 
   const readBoundContext = async () => {
-    const { context } = await tender(contextAddress, 'GET') as { context: TenderContext }
+    const context = reportPin
+      ? await tender('/api/plugins/tender_journey/report-source?' + query, 'POST', reportPin) as TenderContext
+      : (await tender('/api/plugins/tender_journey/context?' + query, 'GET') as { context: TenderContext }).context
+    const bound = reportPin
+      ? context.report_pin?.artifact_ref === reportPin.artifact_ref &&
+        context.report_pin?.artifact_hash === reportPin.artifact_hash &&
+        context.report_pin?.artifact_kind === reportPin.artifact_kind
+      : expected?.material_context_revision === context.material_context_revision
 
     if (context.session_ref !== scope.workspaceId + ':' + session ||
         !context.source_identity_ref || !context.source_hash || !context.document_name || !context.media_type ||
-        !expected || expected.material_context_revision !== context.material_context_revision ||
+        !bound || !expected ||
         expected.source_identity_ref !== context.source_identity_ref || expected.source_hash !== context.source_hash) {
       throw new Error('The selected Tender document changed. Reopen the current source.')
     }

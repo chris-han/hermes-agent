@@ -3695,7 +3695,7 @@ def _main_arming_authority(request, message):
 
 async def _run_scoped_workspace_text_turn(
     ctx, session_id, body, request_metadata, *, composer=False, on_delta=None, arming_issuer=None, request=None,
-    workbench_context_json=None,
+    workbench_context_json=None, tender_journey_selection=None,
 ):
     from agents.chat_execution_transport import run_scoped_workspace_turn
     from agents.task_process_boundary import scoped_runtime_credentials_protected
@@ -3807,6 +3807,8 @@ async def _run_scoped_workspace_text_turn(
             ):
                 raise HTTPException(400, "Invalid Workbench branch selection")
             fields.add("interaction_branch")
+        if tender_journey_selection is not None:
+            fields.add("tender_journey_context")
     if (set(body) - fields or not request_metadata
             or len(body["message"]) > 12000):
         raise HTTPException(400, "Scoped Workspace chat requires bounded text and request identity")
@@ -3824,6 +3826,11 @@ async def _run_scoped_workspace_text_turn(
         not hosted or body["message"].lstrip().startswith("/")
     ):
         raise HTTPException(400, "Workbench selection requires protected hosted Chat")
+    if tender_journey_selection is not None and (
+        not hosted or body["message"].lstrip().startswith("/")
+        or decision_context is not None or workbench_context_json is not None or branch_selection is not None
+    ):
+        raise HTTPException(400, "Tender correction requires its own protected hosted turn")
     if hosted:
         from agents.hosted_core_execution import dispatch_main_chat
 
@@ -3833,7 +3840,9 @@ async def _run_scoped_workspace_text_turn(
             **({"decision_context": decision_context} if decision_context is not None else {}),
             **({"workbench_context": workbench_context_json} if workbench_context_json is not None else {}),
             **({"branch_selection": branch_selection} if branch_selection is not None else {}),
-            **({"workbench_suggestions": True} if workbench_page and not body["message"].lstrip().startswith("/") else {}),
+            **({"workbench_suggestions": True} if workbench_page and tender_journey_selection is None
+               and not body["message"].lstrip().startswith("/") else {}),
+            **({"tender_journey_selection": tender_journey_selection} if tender_journey_selection is not None else {}),
         )
         return internal, data
     try:
@@ -3847,6 +3856,36 @@ async def _run_scoped_workspace_text_turn(
     except Exception:
         raise HTTPException(503, "Scoped Workspace chat unavailable") from None
     return internal, data
+
+
+async def _tender_presend(ctx, session_id, request, body):
+    from agents.hosted_core_execution import dispatch_main_chat
+    from agents.task_process_boundary import scoped_runtime_credentials_protected
+    from contracts.tender_journey import TenderJourneyChatSelectionV1
+
+    if (os.environ.get("SEMANTIER_HOSTED_CORE_EXECUTION") != "1"
+            or os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") != "1"
+            or not _scoped_workspace_text_turn_enabled()
+            or not scoped_runtime_credentials_protected()):
+        raise HTTPException(503, "Protected DEVELOPMENT Tender pre-send unavailable")
+    message, model, revision = (body.get(key) for key in ("message", "model", "tender_presend_revision"))
+    if (set(body) - {"message", "model", "requestIdentity", "requestHash", "tender_journey_context",
+                    "tender_presend_revision"}
+            or not isinstance(message, str) or not message.strip() or len(message) > 12000
+            or message.lstrip().startswith("/") or not isinstance(model, str) or not 0 < len(model) <= 200
+            or type(revision) is not int or revision < 0):
+        raise HTTPException(400, "Invalid selected Tender pre-send request")
+    try:
+        selection = TenderJourneyChatSelectionV1.model_validate(body.get("tender_journey_context"))
+        identity = durable_request_metadata(body.get("requestIdentity"), message, body.get("requestHash"))
+        if selection.transition_id is not None or not identity or is_release_smoke_request(identity["durable_request_id"]):
+            raise ValueError("current Tender selection and request identity required")
+    except ValueError as exc:
+        raise HTTPException(400, "Invalid selected Tender pre-send request") from exc
+    return await dispatch_main_chat(
+        request, ctx, _scoped_pg_session_id(ctx, session_id), identity["durable_request_id"], message,
+        expected_model=model, tender_journey_selection=selection, tender_presend_revision=revision,
+    )
 
 
 @router.post("/api/sessions/{session_id}/chat")
@@ -3865,6 +3904,9 @@ async def api_session_chat(session_id: str, request: Request) -> Any:
         body = {}
     if not isinstance(body, dict):
         body = {}
+
+    if "tender_presend_revision" in body:
+        return await _tender_presend(ctx, session_id, request, body)
 
     if "decision_context" in body and (
         not _scoped_workspace_text_turn_enabled() or "tool_action" in body
@@ -4057,6 +4099,7 @@ async def api_session_chat(session_id: str, request: Request) -> Any:
 
 async def _stream_scoped_workspace_turn(
     ctx, session_id, body, request_metadata, *, arming_issuer=None, request=None, workbench_context_json=None,
+    tender_journey_selection=None,
 ):
     import asyncio
     from starlette.responses import StreamingResponse
@@ -4069,6 +4112,7 @@ async def _stream_scoped_workspace_turn(
                 ctx, session_id, body, request_metadata, composer=True,
                 on_delta=lambda text: events.put_nowait(("delta", text)),
                 **({"workbench_context_json": workbench_context_json} if workbench_context_json is not None else {}),
+                **({"tender_journey_selection": tender_journey_selection} if tender_journey_selection is not None else {}),
                 **({"request": request} if request is not None else {}),
                 **({"arming_issuer": arming_issuer} if arming_issuer is not None else {}))
             events.put_nowait(("complete", data))
@@ -4130,12 +4174,11 @@ async def api_session_chat_stream(session_id: str, request: Request) -> Response
         body = {}
     if not isinstance(body, dict):
         body = {}
+    if "tender_presend_revision" in body:
+        raise HTTPException(400, "Tender pre-send requires nonstream session Chat")
     if "decision_context" in body:
         raise HTTPException(400, "Decision Context requires nonstream session Chat")
 
-    tender_context_json = await _resolve_tender_journey_context_hint(
-        ctx, session_id, body.get("tender_journey_context")
-    )
     workbench_context_json = _resolve_workbench_context_hint(
         ctx, body.get("knowledge_workbench_context")
     )
@@ -4159,10 +4202,23 @@ async def api_session_chat_stream(session_id: str, request: Request) -> Response
     if (os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") == "1"
             and _scoped_workspace_text_turn_enabled()):
         _require_scoped_followup_desktop(request, ctx, raw_message)
+        tender_selection = None
+        if "tender_journey_context" in body:
+            from contracts.tender_journey import TenderJourneyChatSelectionV1
+            try:
+                tender_selection = TenderJourneyChatSelectionV1.model_validate(body["tender_journey_context"])
+            except ValueError as exc:
+                raise HTTPException(400, "INVALID_TENDER_JOURNEY_SELECTION") from exc
+            if tender_selection.transition_id is not None:
+                raise HTTPException(400, "Historical Tender episodes are not active correction selections")
         return await _stream_scoped_workspace_turn(
             ctx, session_id, body, request_metadata, arming_issuer=arming_issuer, request=request,
             workbench_context_json=workbench_context_json,
+            **({"tender_journey_selection": tender_selection} if tender_selection is not None else {}),
         )
+    tender_context_json = await _resolve_tender_journey_context_hint(
+        ctx, session_id, body.get("tender_journey_context")
+    )
     if arming_issuer is not None:
         raise HTTPException(503, "Signed scheduled Wingman work unavailable")
 

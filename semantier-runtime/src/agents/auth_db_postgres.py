@@ -302,6 +302,35 @@ def install_split_password_verifiers(c):
     _install_split_password_storage(c)
 
 
+def require_split_password_storage(c):
+    """Check the installed verifier custody objects without reading user records."""
+    row = c.execute("""
+        SELECT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_trigger AS t
+            JOIN pg_catalog.pg_attribute AS payload
+              ON payload.attrelid = t.tgrelid
+              AND payload.attname = 'payload_json' AND NOT payload.attisdropped
+            WHERE t.tgrelid = pg_catalog.to_regclass('semantier_identity.users')
+              AND t.tgname = 'extract_password_verifier' AND NOT t.tgisinternal
+              AND t.tgtype = 23 AND t.tgenabled IN ('O', 'A')
+              AND t.tgattr::text = payload.attnum::text
+              AND t.tgfoid = pg_catalog.to_regprocedure('semantier_identity.extract_password_verifier()')
+        ) AND EXISTS (
+            SELECT 1 FROM pg_catalog.pg_constraint AS v
+            WHERE v.conrelid = pg_catalog.to_regclass('semantier_identity.users')
+              AND v.conname = 'split_user_payload_has_no_password'
+              AND v.contype = 'c' AND v.convalidated
+        ) AND EXISTS (
+            SELECT 1 FROM pg_catalog.pg_attribute AS v
+            WHERE v.attrelid = pg_catalog.to_regclass('semantier_identity.users')
+              AND v.attname = 'password_verifier' AND NOT v.attisdropped
+              AND v.atttypid = 'pg_catalog.text'::pg_catalog.regtype
+        ) AS ready
+    """).fetchone()
+    if not row or row["ready"] is not True:
+        raise RuntimeError("split Identity password storage is incomplete; canonical Identity schema required")
+
+
 def _install_split_password_storage(c, *, retained=False):
     store_verifier = sql.SQL("NEW.password_verifier := user_payload->>'password_hash';")
     if retained:
@@ -1010,6 +1039,52 @@ def provision_personal_signup(user, *, insert_user=True):
             if existing is None:
                 allocate_signup_storage(c,user)
     return user
+
+
+def personal_signup_repair_supported():
+    """Report whether this login principal owns the complete signup repair seam.
+
+    A read-only scoped Application may authenticate an existing canonical user,
+    but must not borrow Identity/Billing write authority to repair that user's
+    account. Check the required grants before login attempts the atomic repair.
+    """
+    requirements = (
+        ('semantier_identity.users', 'SELECT'),
+        ('semantier_identity.users', 'UPDATE'),
+        ('semantier_identity.organizations', 'SELECT'),
+        ('semantier_identity.organizations', 'UPDATE'),
+        ('semantier_identity.organizations', 'INSERT'),
+        ('semantier_identity.gateway_projection_intents', 'SELECT'),
+        ('semantier_identity.gateway_projection_intents', 'UPDATE'),
+        ('semantier_identity.gateway_projection_intents', 'INSERT'),
+        ('semantier_billing.accounts', 'SELECT'),
+        ('semantier_billing.accounts', 'UPDATE'),
+        ('semantier_billing.accounts', 'INSERT'),
+        ('semantier_billing.financial_policy_events', 'SELECT'),
+        ('semantier_billing.financial_policy_events', 'INSERT'),
+        ('semantier_gateway.grants', 'INSERT'),
+        ('semantier_gateway.account_scopes', 'SELECT'),
+        ('semantier_gateway.account_scopes', 'INSERT'),
+        ('semantier_gateway.account_access', 'SELECT'),
+        ('semantier_gateway.account_access', 'INSERT'),
+    )
+    if (os.environ.get('SEMANTIER_ENVIRONMENT') == 'development'
+            and os.environ.get('SEMANTIER_COMMERCE_ENVIRONMENT') == 'DEVELOPMENT'):
+        requirements += (('semantier_billing.commerce_account_bindings', 'INSERT'),)
+    with connection() as c:
+        permissions = c.execute(
+            "SELECT COALESCE(bool_and(COALESCE(has_table_privilege("
+            "current_user, to_regclass(table_name), privilege), false)), false) "
+            "AS has_required_permissions "
+            "FROM unnest(%s::text[], %s::text[]) AS required(table_name, privilege)",
+            ([table for table, _ in requirements], [privilege for _, privilege in requirements]),
+        ).fetchone()['has_required_permissions']
+        workspace_owner = c.execute(
+            "SELECT COALESCE(has_function_privilege(current_user, "
+            "to_regprocedure('semantier_identity.provision_workspace_storage(text,text)'), "
+            "'EXECUTE'), false) AS has_workspace_owner"
+        ).fetchone()['has_workspace_owner']
+    return bool(permissions and workspace_owner)
 
 
 def import_sqlite(path, *, source_store_id=None):

@@ -11,7 +11,7 @@ from decimal import Decimal
 import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
-from contracts.model_gateway import canonical_hash, validate_chat, task_context
+from contracts.model_gateway import OPENAI_RESPONSES, OPENAI_RESPONSES_USAGE_PINS, canonical_hash, validate_chat, task_context
 from billing.native_evidence import final_native_observation
 from billing.visibility import customer_projection
 
@@ -221,7 +221,8 @@ class GatewayService:
     async def request_reservation(self, deployment, body, profile, *, basis=None, require_supplier_price=False):
         """Reserve bounded priced exposure before either admission path."""
         from billing.offer_catalog import WINGMAN_DOCUMENT_ALIAS, managed_route
-        require_supplier_price = require_supplier_price or getattr(deployment, 'alias', None) == WINGMAN_DOCUMENT_ALIAS
+        require_supplier_price = (require_supplier_price or getattr(deployment, 'alias', None) == WINGMAN_DOCUMENT_ALIAS
+                                  or getattr(deployment, 'normalizer_version', None) == OPENAI_RESPONSES_USAGE_PINS[0])
         if not (require_supplier_price or deployment.funding == 'CUSTOMER_CLOUD' or
                 getattr(self, 'offer_catalog_enabled', False) and managed_route(deployment)
                 and deployment.funding == 'SEMANTIER_CREDITS'):
@@ -297,6 +298,9 @@ class GatewayService:
             d,physical_binding,profile=await self.resolve(actor,body['model'],with_profile=True,account_id=account_id)
         else:
             d,physical_binding,profile=await self.resolve(actor,body['model'],with_profile=True)
+        if physical_binding and physical_binding.get('native_protocol') == OPENAI_RESPONSES:
+            from agents.model_gateway.capabilities import validate_sol_responses_request
+            validate_sol_responses_request(body)
         if _routing_decision is not None:
             from agents.model_gateway.routing import validate_choice
             await validate_choice(self, actor, d, _routing_decision, body)

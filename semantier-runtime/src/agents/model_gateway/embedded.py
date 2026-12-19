@@ -8,7 +8,9 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi import HTTPException
-from contracts.model_gateway import canonical_hash, native_fingerprint
+from contracts.model_gateway import (
+    OPENAI_RESPONSES, OPENAI_RESPONSES_SOL_MODEL, OPENAI_RESPONSES_USAGE_PINS, canonical_hash, native_fingerprint,
+)
 from agents.model_gateway.account_sync_store import AccountSyncStore
 from agents.model_gateway.embedded_registry import EmbeddedRegistry,PLATFORM_OWNER
 from agents.model_gateway.proxy_capture import AttemptCapture, CaptureTransport, _attempt
@@ -202,7 +204,14 @@ class EmbeddedClient:
             raise HTTPException(409,'physical model changed; rebind required')
         if row['model_info'].get('blocked'):raise HTTPException(403,'physical model is blocked')
         self.supplier_secret(deployment,row)
-        return {**row,'physical_binding':extract_physical_binding(row['litellm_params'],deployment.provider)}
+        responses = deployment.normalizer_version == OPENAI_RESPONSES_USAGE_PINS[0]
+        if responses and (self.env.get('SEMANTIER_ENVIRONMENT') != 'development'
+                          or row['litellm_params'].get('model') != OPENAI_RESPONSES_SOL_MODEL
+                          or row['model_info'].get('model_version') != deployment.model_version):
+            raise HTTPException(409, 'exact DEVELOPMENT Sol Responses binding required')
+        return {**row, 'physical_binding': extract_physical_binding(
+            row['litellm_params'], deployment.provider, native_protocol=OPENAI_RESPONSES if responses else None,
+        )}
 
     async def operation(self, method, path, body=None, params=None, *, organization_id=None, actor_user_id=None):
         if (method,path)==('GET','/public/providers/fields'):
@@ -297,8 +306,11 @@ class EmbeddedClient:
         token=_attempt.set(attempt)
         try:
             provider_args={'api_version':params['api_version']} if deployment.provider=='azure' else {'aws_region_name':params['aws_region_name']} if deployment.provider=='bedrock' else {}
-            result=await litellm.acompletion(**request,model=params['model'],api_base=params['api_base'],
-                api_key=secret,num_retries=0,timeout=params['timeout'],client=client,caching=False,**provider_args)
+            if row['physical_binding'].get('native_protocol') == OPENAI_RESPONSES:
+                result = await _sol_responses(client, request, attempt_id)
+            else:
+                result=await litellm.acompletion(**request,model=params['model'],api_base=params['api_base'],
+                    api_key=secret,num_retries=0,timeout=params['timeout'],client=client,caching=False,**provider_args)
             if body.get('stream'):
                 return httpx.Response(200,stream=SDKStream(result,client,attempt),headers={'content-type':'text/event-stream'})
             wire=result.model_dump_json(exclude_none=True).encode()
@@ -313,6 +325,36 @@ class EmbeddedClient:
             raise HTTPException(502,{'code':'cloud_supplier_execution_unavailable','recovery':'review_provider'}) from None
         finally:
             _attempt.reset(token)
+
+
+async def _sol_responses(client, request, attempt_id):
+    """Use the SDK converter and the existing capture-bound OpenAI client."""
+    from datetime import datetime, timezone
+    from litellm.completion_extras.litellm_responses_transformation.transformation import (
+        LiteLLMResponsesTransformationHandler,
+    )
+    from litellm.litellm_core_utils.litellm_logging import Logging
+    from litellm.types.llms.openai import ResponsesAPIResponse
+    from litellm.types.utils import ModelResponse
+    from agents.model_gateway.capabilities import validate_sol_responses_request
+
+    validate_sol_responses_request(request)
+    model = OPENAI_RESPONSES_SOL_MODEL.removeprefix('openai/')
+    messages = request['messages']
+    optional = {key: value for key, value in request.items() if key not in ('messages', 'stream') and value is not None}
+    optional.setdefault('reasoning_effort', 'medium')
+    logging = Logging(model=model, messages=messages, stream=False, call_type='responses',
+                      start_time=datetime.now(timezone.utc), litellm_call_id=attempt_id, function_id=attempt_id)
+    conversion = LiteLLMResponsesTransformationHandler()
+    wire = conversion.transform_request(model, messages, optional, {}, {}, logging)
+    del wire['litellm_logging_obj'], wire['client']
+    native = await client.responses.create(**wire, store=False, include=['reasoning.encrypted_content'])
+    if native.model != model or native.status not in ('completed', 'incomplete'):
+        raise ValueError('exact terminal GPT-6.1 Sol response required')
+    return conversion.transform_response(
+        model, ResponsesAPIResponse.model_validate(native.model_dump()), ModelResponse(), logging,
+        wire, messages, optional, {}, None,
+    )
 
 
 def account_readiness(connection, *, user_id, organization_id, row, billing_schema):

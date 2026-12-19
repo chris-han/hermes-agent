@@ -122,7 +122,7 @@ export async function tenderWorkspaceRequest(input: {
   const action = new URL(input.path, 'https://desktop.invalid').pathname
   const result = action === tenderPluginPath + '/prepared-source' && method === 'POST'
     ? await readTenderPreparedSource(input.path, input.body,
-      (address, verb) => tenderWorkspaceOperation(address, verb, undefined, operations), client, scope)
+      (address, verb, body) => tenderWorkspaceOperation(address, verb, body, operations), client, scope)
     : await tenderWorkspaceOperation(input.path, method, input.body, operations)
 
   assertWorkspaceScope(await client.identity(), scope)
@@ -238,6 +238,29 @@ export async function tenderWorkspaceOperation(
     await authorize()
 
     return { scope: signedScope, session_ref: session, context: value, models: [], previews: [] }
+  }
+
+  if (action === '/prior-reports' && method === 'GET') {
+    const value = await read<TenderContext & { prior_reports: JsonObject[] }>('/context?include_prior_reports=1')
+    if (value.session_ref !== canonicalSession || !Array.isArray(value.prior_reports)) {
+      throw new Error('The prior reports could not be read for this Tender review session.')
+    }
+    await authorize()
+    return { items: value.prior_reports }
+  }
+
+  if (action === '/report-source' && method === 'POST') {
+    const exact = pin(body, ['tender_review_report'])
+    const query = new URLSearchParams({ hash: exact.artifact_hash, include_source: '1' })
+    const value = await read<ScopedArtifact & { report_pin: ArtifactPin }>(
+      '/reports/' + encodeURIComponent(exact.artifact_ref) + '?' + query
+    )
+    verifyScope(value)
+    if (!isDeepStrictEqual(pin(value.report_pin, ['tender_review_report']), exact)) {
+      throw new Error('The Tender source does not belong to the selected report.')
+    }
+    await authorize()
+    return value
   }
 
   if (action === '/prior-proposals' && method === 'GET') {

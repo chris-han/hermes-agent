@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -169,31 +170,78 @@ def _bind_hosted_model(boundary, route, task_context):
     )
 
 
+class HostedPresendStopped(Exception):
+    """The admitted request reached the zero-request fence."""
+
+    def __init__(self, receipt):
+        super().__init__("hosted pre-send stopped")
+        self.receipt = receipt
+
+
 class HostedModelSendFence:
     """Share send admission across every client Hermes builds for one turn."""
 
-    def __init__(self, route, cancelled, *, max_requests=None):
+    def __init__(self, route, cancelled, *, max_requests=None, capture_presend=False):
+        if capture_presend and max_requests != 0:
+            raise ValueError("pre-send capture requires a zero-request fence")
         self.endpoint = httpx.URL(route["base_url"] + "/chat/completions")
         self.account_id = route["account_id"]
+        self.model = route["model"]
         self.revision = route["capability_revision"]
         self.thinking_disabled = route.get("enable_thinking") is False
         self.cancelled = cancelled
         self.max_requests = max_requests
+        self.capture_presend = capture_presend
+        self.presend_receipt = None
         self.sent = set()
         self.lock = threading.Lock()
         self.refused = False
 
     def admit(self, request):
+        try:
+            body = json.loads(request.read())
+        except (UnicodeError, ValueError) as exc:
+            self.stop()
+            raise httpx.RequestError("hosted model send refused", request=request) from exc
         key = request.headers.get("Idempotency-Key")
         with self.lock:
             if (self.cancelled.is_set() or self.refused or not key or key in self.sent
-                    or (self.max_requests is not None and len(self.sent) >= self.max_requests)
                     or request.method != "POST" or request.url != self.endpoint
+                    or not isinstance(body, dict) or body.get("model") != self.model
                     or request.headers.get("X-Semantier-Account-Id") != self.account_id
                     or request.headers.get("X-Semantier-Capability-Revision") != self.revision):
                 self.refused = True
                 raise httpx.RequestError("hosted model send refused", request=request)
+            if self.max_requests is not None and len(self.sent) >= self.max_requests:
+                self.refused = True
+                if self.capture_presend:
+                    self.presend_receipt = self._capture_presend(request, body)
+                raise httpx.RequestError("hosted model send refused", request=request)
             self.sent.add(key)
+        return body
+
+    def _capture_presend(self, request, body):
+        from agents.protected_tender_turn import TOOL
+        from eos.artifact_hashing import content_hash
+
+        tools = body.get("tools")
+        messages = body.get("messages")
+        if not isinstance(messages, list) or not isinstance(tools, list) or len(tools) != 1:
+            return None
+        tool = tools[0]
+        function = tool.get("function") if isinstance(tool, dict) else None
+        if not isinstance(function, dict) or function.get("name") != TOOL:
+            return None
+        return {
+            "model": self.model,
+            "account_id": self.account_id,
+            "capability_revision": self.revision,
+            "request_body_sha256": hashlib.sha256(request.content).hexdigest(),
+            "messages_hash": content_hash(messages),
+            "tools_hash": content_hash(tools),
+            "tool_names": [TOOL],
+            "provider_requests": 0,
+        }
 
     def stop(self):
         with self.lock:
@@ -218,11 +266,10 @@ class HostedModelSendFence:
 
         class Transport(httpx.HTTPTransport):
             def handle_request(self, request):
-                fence.admit(request)
+                body = fence.admit(request)
                 try:
                     if fence.thinking_disabled:
                         # The selected Gateway profile owns the thinking control.
-                        body = json.loads(request.read())
                         body.pop("reasoning_effort", None)
                         body["enable_thinking"] = False
                         headers = request.headers.copy()
@@ -313,24 +360,32 @@ def _project_main_approval_mode(mode):
 
 def run_hosted_agent_turn(boundary, *, route, message, history, cancelled, task_context=None,
                           on_delta=None, filex_session=None, profile_instructions=None,
-                          max_model_requests=None, on_phase=None, main_approval_mode=None, decision_advice=False):
+                          max_model_requests=None, on_phase=None, main_approval_mode=None, decision_advice=False,
+                          selected_tender_action=None, capture_presend=False):
     """Run the pinned Hermes tool loop inside an already admitted turn scope."""
     from agent.secret_scope import reset_secret_scope, set_secret_scope
     from hermes_cli.plugins_discovery import suppress_plugin_discovery
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     from run_agent import AIAgent
 
+    from agents.protected_tender_turn import TOOL, bind_tool
+
+    expected_boundary = (TOOL,) if selected_tender_action is not None else ("terminal",)
     if (not boundary.policy.require_boundary
             or boundary.audit_metadata.get("authority_source") != "semantier_authenticated_context"
-            or boundary.policy.allowed_tool_names != ("terminal",)):
-        raise PermissionError("admitted hosted terminal turn required")
+            or boundary.policy.allowed_tool_names != expected_boundary
+            or (selected_tender_action is not None and decision_advice)
+            or (capture_presend and selected_tender_action is None)):
+        raise PermissionError("admitted hosted turn capability required")
     if cancelled.is_set():
         raise InterruptedError("hosted turn cancelled")
     _notify_hosted_phase(on_phase, "agent_initializing")
     agent_type = AIAgent
     fence = None
     if os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") == "1":
-        fence = HostedModelSendFence(route, cancelled, max_requests=max_model_requests)
+        fence = HostedModelSendFence(
+            route, cancelled, max_requests=max_model_requests, capture_presend=capture_presend,
+        )
 
         class ProtectedHostedAgent(AIAgent):
             def _create_openai_client(self, client_kwargs, *, reason, shared):
@@ -363,15 +418,17 @@ def run_hosted_agent_turn(boundary, *, route, message, history, cancelled, task_
         home_token = set_hermes_home_override(home)
         secrets = set_secret_scope({})
         try:
-            with (suppress_plugin_discovery(), bind_hosted_terminal(
-                      boundary, cancelled=cancelled, filex_session=filex_session),
+            with (suppress_plugin_discovery(),
+                  bind_execution_boundary(boundary) if selected_tender_action is not None else
+                  bind_hosted_terminal(boundary, cancelled=cancelled, filex_session=filex_session),
+                  bind_tool(selected_tender_action) if selected_tender_action is not None else nullcontext(),
                   _bind_hosted_model(boundary, route, task_context)):
                 if main_approval_mode is not None:
                     _project_main_approval_mode(main_approval_mode)
                 agent = agent_type(
                     base_url=route["base_url"], api_key=route["api_key"], model=route["model"],
                     provider="custom", api_mode="chat_completions",
-                    enabled_toolsets=[] if decision_advice else ["terminal"],
+                    enabled_toolsets=[] if decision_advice else list(expected_boundary),
                     session_id=boundary.session_id, cwd=str(boundary.paths.runs_root),
                     max_iterations=8, run_budget_seconds=180 if max_model_requests is not None else 90,
                     skip_context_files=True,
@@ -388,7 +445,7 @@ def run_hosted_agent_turn(boundary, *, route, message, history, cancelled, task_
                         agent._auto_recovery_cycles = 0
                         agent._semantier_auxiliary_snapshot = {}
                     tools = {tool["function"]["name"] for tool in agent.tools}
-                    expected_tools = set() if decision_advice else {"terminal"}
+                    expected_tools = set() if decision_advice else set(expected_boundary)
                     if tools != expected_tools or agent._session_db is not None:
                         raise PermissionError("unexpected hosted agent capabilities")
                     if cancelled.is_set():
@@ -398,6 +455,8 @@ def run_hosted_agent_turn(boundary, *, route, message, history, cancelled, task_
                     _notify_hosted_phase(on_phase, "conversation_done")
                     if cancelled.is_set() or result.get("interrupted"):
                         raise InterruptedError("hosted turn cancelled")
+                    if capture_presend and fence.presend_receipt is not None:
+                        raise HostedPresendStopped(fence.presend_receipt)
                     text = result.get("final_response")
                     if (result.get("error") or (fence is not None and fence.refused)
                             or not isinstance(text, str) or not text.strip()):

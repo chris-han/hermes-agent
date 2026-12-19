@@ -394,25 +394,14 @@ async def _run_scoped_workspace_turn(context, session_id, message, request_id, c
                             "account_id": pointer["account_id"],
                         }
 
-                        main_approval_mode = hosted_grant["approval_mode"]
-                        if bool(session.get("profile_name")) != (main_approval_mode is None):
-                            raise PermissionError("hosted Workspace approval scope changed")
-                        instructions = None
-                        max_model_requests = None
-                        lease_seconds = 120
-                        if session.get("profile_name") == "knowledge-formation":
-                            from agents.hosted_core_execution import KNOWLEDGE_FORMATION_MODEL, KNOWLEDGE_FORMATION_STREAM_TIMEOUT
-                            from agents.webapi.agent_profile_market import published_profile_instructions
+                        from agents.hosted_core_execution import KNOWLEDGE_FORMATION_STREAM_TIMEOUT, hosted_main_profile_options
 
-                            instructions = await asyncio.to_thread(
-                                published_profile_instructions, session["profile_name"],
-                            )
-                            if hosted_route["model"] == KNOWLEDGE_FORMATION_MODEL:
-                                # Eight native iterations and one final summary share one send limit.
-                                max_model_requests = 9
-                                hosted_route["enable_thinking"] = False
-                                if on_delta is not None:
-                                    lease_seconds = KNOWLEDGE_FORMATION_STREAM_TIMEOUT + 30
+                        hosted_route, hosted_options = await hosted_main_profile_options(
+                            session.get("profile_name"), hosted_route, hosted_grant["approval_mode"],
+                        )
+                        lease_seconds = 120
+                        if "max_model_requests" in hosted_options and on_delta is not None:
+                            lease_seconds = KNOWLEDGE_FORMATION_STREAM_TIMEOUT + 30
 
                         if goal_command is not None:
                             if session.get("profile_name"):
@@ -423,11 +412,7 @@ async def _run_scoped_workspace_turn(context, session_id, message, request_id, c
                             return await hosted_inference(selected, prompt, history, {
                                 "task_id": guard.effect_id, "root_run_id": guard.effect_id,
                                 "run_id": guard.attempt_id,
-                            }, {
-                                "main_approval_mode": main_approval_mode,
-                                **({"max_model_requests": max_model_requests} if max_model_requests is not None else {}),
-                                **({"profile_instructions": instructions} if instructions else {}),
-                            }, on_delta if goal_command is None else None)
+                            }, hosted_options, on_delta if goal_command is None else None)
 
                         async def call_goal(selected, _session_id, _message, history):
                             return await run_hosted_main_goal(

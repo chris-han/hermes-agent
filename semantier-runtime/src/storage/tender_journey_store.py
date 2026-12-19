@@ -292,11 +292,18 @@ class TenderJourneyStore:
         return head
 
     def _write_session_binding(self, *, organization_id, workspace_id, actor_ref, session_ref, journey_id):
+        # The PostgreSQL primary key includes the native source store in pooled schemas.
         self._connection.execute(
-            hosted.sql_query("INSERT INTO tender_journey_session_binding "
-            "(organization_id,workspace_id,actor_ref,session_ref,journey_id) VALUES (?,?,?,?,?) "
-            "ON CONFLICT(organization_id,workspace_id,actor_ref,session_ref) "
-            "DO UPDATE SET journey_id=excluded.journey_id", 'INSERT INTO tender_journey_session_binding (organization_id,workspace_id,actor_ref,session_ref,journey_id) VALUES (%s,%s,%s,%s,%s) ON CONFLICT(organization_id,workspace_id,actor_ref,session_ref) DO UPDATE SET journey_id=excluded.journey_id'),
+            hosted.sql_query(
+                "INSERT INTO tender_journey_session_binding "
+                "(organization_id,workspace_id,actor_ref,session_ref,journey_id) VALUES (?,?,?,?,?) "
+                "ON CONFLICT(organization_id,workspace_id,actor_ref,session_ref) "
+                "DO UPDATE SET journey_id=excluded.journey_id",
+                "INSERT INTO tender_journey_session_binding "
+                "(organization_id,workspace_id,actor_ref,session_ref,journey_id) VALUES (%s,%s,%s,%s,%s) "
+                "ON CONFLICT ON CONSTRAINT tender_journey_session_binding_pkey "
+                "DO UPDATE SET journey_id=excluded.journey_id",
+            ),
             (organization_id, workspace_id, actor_ref, session_ref, journey_id),
         )
 

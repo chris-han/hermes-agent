@@ -1872,8 +1872,11 @@ def register_password_user(*, login_name: str, password: str, model_preference: 
             provision_personal_signup(user)
         else:
             insert_password_user(user)
-    # Filesystem preparation is repairable after the SQL authority commits.
-    ensure_workspace_paths(user["workspace_id"])
+    # Protected Identity deployments with a separate Workspace filesystem must
+    # leave path creation to that filesystem's owner. SQL identity and Workspace
+    # binding have already committed and remain repairable by their owners.
+    if os.environ.get("SEMANTIER_IDENTITY_SEPARATE_WORKSPACE_FILESYSTEM") != "1":
+        ensure_workspace_paths(user["workspace_id"])
     return user
 
 

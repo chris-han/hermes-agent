@@ -262,7 +262,7 @@ def main() -> int:
             if shutdown:
                 break
             env = pending.pop(role)
-            if role == "inference":
+            if role in {"application", "inference"}:
                 # Resolve the sole TLS-terminating peer in the canonical Compose
                 # network. Docker may assign it a new address across deployments.
                 env["FORWARDED_ALLOW_IPS"] = socket.gethostbyname("caddy")

@@ -406,8 +406,8 @@ async def _command(request, model):
 
 @router.get("/api/tender-review/context")
 def context(request: Request):
-    query = _query(request, ("cursor_ref", "journey_ref", "episode_ref", "include_prior_proposals"))
-    if "include_prior_proposals" in query and query["include_prior_proposals"] != "1":
+    query = _query(request, ("cursor_ref", "journey_ref", "episode_ref", "include_prior_proposals", "include_prior_reports"))
+    if any(key in query and query[key] != "1" for key in ("include_prior_proposals", "include_prior_reports")):
         raise HTTPException(400, "INVALID_QUERY")
     if "episode_ref" in query and "journey_ref" not in query:
         raise HTTPException(400, "PAIRED_EPISODE_SELECTION_REQUIRED")
@@ -427,7 +427,8 @@ def context(request: Request):
                 episode_ref = head.latest_transition_id
         result = service.context(ctx=ctx, cursor_ref=query.get("cursor_ref"), artifact_projection=artifact_projection,
             journey_ref=query.get("journey_ref") if episode_ref else None, episode_ref=episode_ref,
-            include_prior_proposals=query.get("include_prior_proposals") == "1")
+            include_prior_proposals=query.get("include_prior_proposals") == "1",
+            include_prior_reports=query.get("include_prior_reports") == "1")
         if journey is not None:
             result["native_journey"] = journey
         result["owner_adoptions"] = _adoption_entries(service)
@@ -486,9 +487,13 @@ async def save_candidate_report(request: Request):
 
 @router.get("/api/tender-review/reports/{report_ref}")
 def report(report_ref: str, request: Request):
-    query = _query(request, ("hash",), ("hash",))
+    query = _query(request, ("hash", "include_source"), ("hash",))
+    if "include_source" in query and query["include_source"] != "1":
+        raise HTTPException(400, "INVALID_QUERY")
     pin = _pin("tender_review_report", report_ref, query["hash"])
     with _owner(request) as (ctx, service):
+        if "include_source" in query:
+            return service.report_source(ctx=ctx, pin=pin)
         return service.get_report(ctx=ctx, pin=pin).model_dump(mode="json")
 
 

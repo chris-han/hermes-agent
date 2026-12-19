@@ -13,6 +13,7 @@ from agents.governed_tool_context import resolve_authenticated_tool_context
 from contracts.tender_journey import (
     TenderJourneyBuildContextRequestV1,
     TenderJourneyPrepareAuthorityRequestV1,
+    TenderJourneyProjectionV1,
     TenderJourneyProduceNormativeSchemaRequestV1,
     TenderJourneyProduceNormativeSemanticsRequestV1,
     TenderJourneyProposeValidationCasesRequestV1,
@@ -79,6 +80,7 @@ class JourneyPrepareArtifactRequest(_Closed):
 
 _ARTIFACT_ACTIONS = ("preflight", "list_uploads", "list_artifacts", "import_upload", "prepare_artifact")
 
+_SELECTED_TENDER_ACTIONS = ("propose_validation_cases", "review_validation_cases", "validate_source_semantics")
 
 _ACTION_MODELS = {
     "assess_requirements": AssessRequirementsV1,
@@ -147,6 +149,16 @@ def _episode_url(journey_id: str, transition_id: str, session_ref: str) -> str:
         "episodeRef": transition_id, "episodeSessionRef": session_ref, "view": "evidence"})
 
 
+def _selected_action_schemas(suggested):
+    owned = {"expected_revision", "command_id", "idempotency_key"}
+    schemas = _schemas(tuple(action for action in suggested if action in _SELECTED_TENDER_ACTIONS))
+    for schema in schemas.values():
+        for field in owned:
+            schema.get("properties", {}).pop(field, None)
+        schema["required"] = [field for field in schema.get("required", ()) if field not in owned]
+    return schemas
+
+
 class TenderJourneyToolAPI:
     def __init__(self, *, context: RequestContext, session_ref: str):
         if not isinstance(context, RequestContext) or not context.authenticated or not context.organization_id:
@@ -156,12 +168,61 @@ class TenderJourneyToolAPI:
         self._context = context
         self._session_ref = session_ref
 
+    async def read_selected(self, *, journey_id: str, expected_revision: int | None = None) -> TenderJourneyProjectionV1:
+        """Read the signed session's exact current selection without creating or rebinding it."""
+        return await asyncio.to_thread(self._read_selected, journey_id, expected_revision)
+
+    def _read_selected(self, journey_id: str, expected_revision: int | None) -> TenderJourneyProjectionV1:
+        from agents.webapi.ontology_workbench_context_routes import _workbench_owner_context
+
+        ctx = self._context
+        with ExitStack() as stack:
+            owners = _workbench_owner_context(ctx=ctx, session_locator=self._session_ref, channel="chat")
+            stack.callback(owners.source_registry.close)
+            stack.callback(owners.build_store.close)
+            service = TenderJourneyService(ctx.workspace_root)
+            stack.callback(service.close)
+            head = service.read_for_session(
+                organization_id=ctx.organization_id, workspace_id=ctx.workspace_id,
+                actor_ref=f"user:{ctx.user_id}", session_ref=owners.session_ref,
+                journey_id=journey_id,
+            )
+            if expected_revision is not None and head.revision != expected_revision:
+                raise ValueError("STALE_JOURNEY_REVISION")
+            return service.project(head)
+
     async def invoke(self, *, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
         # Synchronous owners may invoke async providers via asyncio.run(). Keep
         # their entire SQLite lifetime on one worker, preserving turn context.
         return await asyncio.to_thread(self._invoke, operation=operation, payload=payload)
 
-    def _invoke(self, *, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+    async def invoke_selected(
+        self, *, journey_id: str, expected_revision: int,
+        action: str | None = None, arguments: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Application-owned dispatch for a selected protected turn, not a generic tool grant."""
+        if type(expected_revision) is not int or expected_revision < 0:
+            raise ValueError("SELECTED_TENDER_REVISION_REQUIRED")
+        if action is None:
+            if arguments:
+                raise ValueError("SELECTED_TENDER_ARGUMENTS_NOT_ALLOWED")
+            operation, payload = "resolve", {"journey_id": journey_id}
+        else:
+            if action not in _SELECTED_TENDER_ACTIONS:
+                raise PermissionError("SELECTED_TENDER_ACTION_NOT_ALLOWED")
+            call_arguments = dict(arguments or {})
+            if "expected_revision" in call_arguments:
+                raise ValueError("SERVER_OWNED_JOURNEY_FIELDS")
+            operation = "action"
+            payload = {"action": action, "journey_id": journey_id, "arguments": {
+                **call_arguments, "expected_revision": expected_revision,
+            }}
+        return await asyncio.to_thread(
+            self._invoke, operation=operation, payload=payload, selected_revision=expected_revision,
+        )
+
+    def _invoke(self, *, operation: str, payload: dict[str, Any],
+                selected_revision: int | None = None) -> dict[str, Any]:
         # The same production owner factory verifies DB-backed actor and session
         # membership for both Web and Chat. Caller payloads cannot supply either.
         from agents.webapi.ontology_workbench_context_routes import _workbench_owner_context
@@ -176,6 +237,9 @@ class TenderJourneyToolAPI:
             if request.action == "create" and request.journey_id is not None:
                 raise ValueError("CREATE_JOURNEY_ID_IS_SERVER_OWNED")
             body = _ACTION_MODELS[request.action].model_validate(request.arguments)
+            if (selected_revision is not None and request.action == "propose_validation_cases"
+                    and body.correction is None):
+                raise PermissionError("SELECTED_TENDER_REQUIRES_CORRECTION")
         else:
             raise ValueError("JOURNEY_TOOL_OPERATION_UNSUPPORTED")
         ctx = self._context
@@ -193,13 +257,16 @@ class TenderJourneyToolAPI:
             if operation == "action" and request.action == "create":
                 head = service.create_for_session(**binding, command_id=body.command_id)
             else:
-                if (operation == "action" and request.action == "propose_validation_cases"
-                        and body.correction is not None):
+                if (selected_revision is not None
+                        or (operation == "action" and request.action == "propose_validation_cases"
+                            and body.correction is not None)):
                     if request.journey_id is None:
                         raise ValueError("JOURNEY_ID_REQUIRED_FOR_VALIDATION_CASE_CORRECTION")
                     # Correction may not change what journey the signed session is bound to.
                     head = service.read_for_session(**binding, journey_id=request.journey_id)
                     choices = ()
+                    if selected_revision is not None and head.revision != selected_revision:
+                        raise ValueError("STALE_JOURNEY_REVISION")
                 else:
                     head, choices = service.resolve_for_session(**binding, journey_id=request.journey_id)
                 if head is None:
@@ -408,7 +475,11 @@ class TenderJourneyToolAPI:
                     and item.to_phase == "REVIEW_RESULTS" and item.operation_receipt is not None
                     and item.operation_receipt.role == "inspection_result"],
                 "latest_transition": transition.model_dump(mode="json") if transition else None,
-                "action_schemas": _schemas((*suggested, *lifecycle, *_ARTIFACT_ACTIONS, "assess_requirements", "read_requirements", "review_requirement", "read_intent", "read_episode", "create")),
+                "action_schemas": (
+                    _selected_action_schemas(suggested) if selected_revision is not None else
+                    _schemas((*suggested, *lifecycle, *_ARTIFACT_ACTIONS, "assess_requirements",
+                              "read_requirements", "review_requirement", "read_intent", "read_episode", "create"))
+                ),
             }
 
     @staticmethod

@@ -102,6 +102,9 @@ const LOCALES = {
     "savedReportReopened": "Exact saved report reopened.",
     docxDownload: hash => `DOCX download requested. Verified content: ${hash}`,
     "reportHistory": "Saved report history",
+    "loadPriorReports": "Show reports for earlier document versions",
+    "noPriorReports": "No saved reports for earlier document versions in this session.",
+    "openPriorReport": "Open earlier report ",
     "proposedCorrection": "Proposed change",
     "documentaryChangeText": "Proposed text for the selected occurrence",
     "submitDocumentaryChange": "Save proposed change",
@@ -394,6 +397,9 @@ const LOCALES = {
     "savedReportReopened": "已重新打开指定的报告。",
     docxDownload: hash => `已请求下载 DOCX。已验证内容：${hash}`,
     "reportHistory": "已保存的报告历史",
+    "loadPriorReports": "查看早期文档版本的报告",
+    "noPriorReports": "此会话没有早期文档版本的已保存报告。",
+    "openPriorReport": "打开早期报告 ",
     "proposedCorrection": "建议修改",
     "documentaryChangeText": "所选原文位置的建议文本",
     "submitDocumentaryChange": "保存修改建议",
@@ -1096,7 +1102,7 @@ function TenderDocumentCanvas({ context, item, session, request, scopeKey, onEvi
   const {
     source_identity_ref: sourceIdentityRef, source_hash: sourceHash,
     source_identity: source, media_type: mediaType, document_name: documentName,
-    material_context_revision: revision,
+    material_context_revision: revision, report_pin: reportPin,
   } = context
   const contentUrl = '/prepared-source?session_ref=' + encodeURIComponent(session)
   const presentation = useMemo(() => source ? {
@@ -1118,6 +1124,7 @@ function TenderDocumentCanvas({ context, item, session, request, scopeKey, onEvi
         material_context_revision: revision,
         source_identity_ref: sourceIdentityRef,
         source_hash: sourceHash,
+        ...(reportPin && { report_pin: reportPin }),
       },
     })
     signal.throwIfAborted()
@@ -1126,7 +1133,7 @@ function TenderDocumentCanvas({ context, item, session, request, scopeKey, onEvi
     }
     const bytes = Uint8Array.from(atob(result.content_base64), character => character.charCodeAt(0))
     return { kind: 'ready', blob: new Blob([bytes], { type: mediaType }), filename: documentName, mediaType }
-  }, [request, contentUrl, revision, sourceIdentityRef, sourceHash, mediaType, documentName, t])
+  }, [request, contentUrl, revision, reportPin, sourceIdentityRef, sourceHash, mediaType, documentName, t])
   const reportResolution = useCallback(status => {
     setResolution(status)
     if (status) onEvidenceReady()
@@ -1135,7 +1142,7 @@ function TenderDocumentCanvas({ context, item, session, request, scopeKey, onEvi
   const evidenceRef = item?.subject.evidence_ref
   return h('div', { style: { minWidth: 0 } }, h(OfficeDocumentRendererSlot, {
     presentation, viewerConfig: officeViewerConfig, loadDocumentBytes,
-    authorizationScopeKey: JSON.stringify([scopeKey, session, revision]),
+    authorizationScopeKey: JSON.stringify([scopeKey, session, revision, reportPin]),
     zh: t('documentCanvasLanguage') === 'zh', theme: renderedMode,
     pdfAssetBaseUrl: '/', sameOriginViolation: false,
     selectedEvidenceRef: evidenceRef, selectedAnchorRef: evidenceRef,
@@ -1195,6 +1202,8 @@ function TenderPage({ view: initialView = 'review' }) {
   const clauseReviewRequests = useRef([])
   const clauseRequest = useRef(null)
   const [report, setReport] = useState(null)
+  const [priorReports, setPriorReports] = useState(null)
+  const [reportSource, setReportSource] = useState(null)
   const [publishedPack, setPublishedPack] = useState(null)
   const [includedReadback, setIncludedReadback] = useState(null)
   const [admittedReadback, setAdmittedReadback] = useState(null)
@@ -1214,14 +1223,18 @@ function TenderPage({ view: initialView = 'review' }) {
   const reportAdvisory = report?.admitted_advisory
   const reportRelease = reportAdvisory?.release_pin
   const citedTarget = reportAdvisory?.target_evidence
-  const citedSourceMatches = Boolean(context && citedTarget?.resolved_location &&
+  const historicalSource = report && reportSource?.report_pin?.artifact_hash === report.report_hash ? reportSource : null
+  const displayedSource = historicalSource ?? context
+  const hasCitedOccurrence = Boolean(citedTarget?.resolved_location &&
     citedTarget.evidence?.evidenceRef && citedTarget.evidence.evidenceRef === citedTarget.subject?.evidence_ref &&
     citedTarget.evidence?.sourceIdentityRef === report.source_identity_ref &&
-    report.source_identity_ref === context.source_identity_ref && report.source_hash === context.source_hash &&
+    citedTarget.evidence?.selector?.exactQuote === citedTarget.exact_quote)
+  const citedSourceMatches = Boolean(displayedSource && hasCitedOccurrence &&
+    report.source_identity_ref === displayedSource.source_identity_ref && report.source_hash === displayedSource.source_hash &&
     ['target_artifact_pin', 'preparation_pin', 'canonical_source_ir_pin'].every(key => report[key] &&
-      report[key].artifact_kind === context[key]?.artifact_kind &&
-      report[key].artifact_ref === context[key]?.artifact_ref &&
-      report[key].artifact_hash === context[key]?.artifact_hash))
+      report[key].artifact_kind === displayedSource[key]?.artifact_kind &&
+      report[key].artifact_ref === displayedSource[key]?.artifact_ref &&
+      report[key].artifact_hash === displayedSource[key]?.artifact_hash))
   const otherIncludedVersion = reportRelease && includedPack?.status === 'AVAILABLE' &&
     (includedPack.release_pin.artifact_hash !== reportRelease.artifact_hash ||
       includedPack.release_pin.artifact_ref !== reportRelease.artifact_ref)
@@ -1254,6 +1267,7 @@ function TenderPage({ view: initialView = 'review' }) {
     setReviewRole('author')
     setRevisionBasis(null); setPriorProposals(null); setQuestions({})
     setRecord(null); setReport(null); setNote(''); setModelRef(''); setFacts('{}'); setBasis('')
+    setPriorReports(null); setReportSource(null)
     setPublishedPack(null); setPublishedReleaseRef(''); setNativeExecution(null); setIncludedReadback(null); setAdmittedReadback(null)
     setKind('MANUAL_SOURCE_OBSERVATIONS'); setDisposition('LEAVE_UNRESOLVED'); setRequestedMaterial('')
     setSearch(''); setStatus('')
@@ -1384,7 +1398,7 @@ function TenderPage({ view: initialView = 'review' }) {
   async function refresh() {
     await perform(async live => {
       const value = await api('/context')
-      if (live()) { setData(value); setItem(null); setRecord(null); setReport(null); setEvaluation(null); setScenarioBaseline(null); setDecisionIntent([]); setNote('') }
+      if (live()) { setData(value); setItem(null); setRecord(null); setReport(null); setPriorReports(null); setReportSource(null); setEvaluation(null); setScenarioBaseline(null); setDecisionIntent([]); setNote('') }
     })
   }
   const action = (label, onClick, disabled = false, variant = 'default') => h(Button, {
@@ -1536,6 +1550,21 @@ function TenderPage({ view: initialView = 'review' }) {
   }))
   const priorProposalScope = JSON.stringify([context?.session_ref, context?.material_context_revision])
   const priorProposalItems = priorProposals?.scope === priorProposalScope ? priorProposals.items : null
+  const priorReportItems = priorReports?.scope === priorProposalScope ? priorReports.items : null
+  const loadPriorReports = () => perform(async live => {
+    const { items } = await api('/prior-reports')
+    if (live()) setPriorReports({ scope: priorProposalScope, items })
+  })
+  const openCitedOriginal = () => {
+    if (citedSourceMatches) return focusPane(sourcePane)
+    return perform(async live => {
+      const source = await api('/report-source', { method: 'POST', body: pin('tender_review_report', report, 'report') })
+      if (live()) {
+        setReportSource(source)
+        focusPane(sourcePane)
+      }
+    })
+  }
   const loadPriorProposals = () => perform(async live => {
     const { items } = await api('/prior-proposals')
     if (live()) setPriorProposals({ scope: priorProposalScope, items })
@@ -1978,9 +2007,9 @@ function TenderPage({ view: initialView = 'review' }) {
               setProposalText('')
               proposalRequest.current = null
             }, busy),
-          managed && session && context.source_identity_ref &&
+          managed && session && displayedSource?.source_identity_ref && (!reportAdvisory || citedSourceMatches) &&
             h(TenderDocumentCanvas, {
-              context, item: reportAdvisory ? (citedSourceMatches ? citedTarget : null) : item,
+              context: displayedSource, item: reportAdvisory ? (citedSourceMatches ? citedTarget : null) : item,
               session, request: api,
               onEvidenceReady: restorePageScroll,
               scopeKey: [connectionId, gateway, profile], t,
@@ -2216,8 +2245,8 @@ function TenderPage({ view: initialView = 'review' }) {
         otherIncludedVersion && h('p', null, t('packVersionImpactUnknown')),
         reportAdvisory && h('div', { style: stack },
           h('blockquote', { style: quoteStyle }, citedTarget.exact_quote),
-          citedSourceMatches
-            ? action(t('openCitedTenderOriginal'), () => focusPane(sourcePane), false, 'outline')
+          (citedSourceMatches || (managed && hasCitedOccurrence && !historicalSource))
+            ? action(t('openCitedTenderOriginal'), openCitedOriginal, false, 'outline')
             : h('p', { role: 'status' }, t('reportSourceUnavailable')),
           h('details', null, h('summary', null, t('registeredLaw')),
             ...reportAdvisory.legal_sections.map(section => h('figure', { key: section.stable_locator },
@@ -2260,7 +2289,15 @@ function TenderPage({ view: initialView = 'review' }) {
           action(r.recorded_at + ' · ' + r.report_ref.slice(-12), () => perform(async live => {
             const value = await api('/reopen', { method: 'POST', body: pin('tender_review_report', r, 'report') })
             if (live()) { setReport(value); setStatus(['historicalReport']) }
-          }))))),
+          })))),
+        managed && action(t('loadPriorReports'), loadPriorReports, false, 'outline'),
+        priorReportItems?.length === 0 && h('p', { role: 'status' }, t('noPriorReports')),
+        ...(priorReportItems ?? []).map(({ report_pin, recorded_at }) => h('div', { key: report_pin.artifact_ref },
+          action(t('openPriorReport') + recorded_at + ' · ' + report_pin.artifact_ref.slice(-12),
+            () => perform(async live => {
+              const value = await api('/reopen', { method: 'POST', body: report_pin })
+              if (live()) { setReport(value); setReportSource(null); setStatus(['historicalReport']) }
+            }))))),
       h('details', null, h('summary', null, t('savedScenarios')),
         activeScenarioHistory?.failed && h('p', { role: 'status' }, t('scenarioHistoryUnavailable')),
         ...previews.filter(saved => saved.weighted_scenario).map(saved =>

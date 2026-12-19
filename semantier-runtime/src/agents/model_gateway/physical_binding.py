@@ -4,17 +4,18 @@ import json
 import re
 from urllib.parse import parse_qsl,unquote,urlsplit
 import httpx
+from contracts.model_gateway import OPENAI_RESPONSES
 
 _FIELDS=('api_base','api_version','aws_region_name','aws_bedrock_runtime_endpoint')
 _PREFIXES={'azure':'azure/','bedrock':'bedrock/','ark':'volcengine/','dashscope':'dashscope/','openai':'openai/'}
-
-
-def extract_physical_binding(params,provider):
+def extract_physical_binding(params, provider, *, native_protocol=None):
     model=params.get('model')
     prefix=_PREFIXES.get(provider)
     if not prefix or not isinstance(model,str) or not model.startswith(prefix) or not model[len(prefix):]:
         raise ValueError('unsupported native physical model binding')
     binding={'provider_model_id':model,**{key:params.get(key) for key in _FIELDS}}
+    if native_protocol is not None:
+        binding['native_protocol'] = native_protocol
     if any(value is not None and (not isinstance(value,str) or not value or len(value)>2048) for value in binding.values()):
         raise ValueError('unresolved native physical binding')
     _target(binding,provider)
@@ -56,6 +57,9 @@ def _model(binding,provider):
 
 def _target(binding,provider):
     _model(binding,provider)
+    protocol = binding.get('native_protocol')
+    if protocol is not None and (provider != 'openai' or protocol != OPENAI_RESPONSES):
+        raise ValueError('unsupported native physical protocol')
     base=binding.get('api_base')
     if provider=='azure':
         if not base or not binding.get('api_version'):
@@ -113,8 +117,9 @@ def verify_native_request(binding,provider,request:httpx.Request):
             if not scope or scope.group(1)!=binding['aws_region_name'] or scope.group(2)!='bedrock':
                 raise ValueError('Bedrock signed region changed after admission')
     else:
-        if path!=base+'/chat/completions' or actual.query:
-            raise ValueError('native chat endpoint changed after admission')
+        suffix = '/responses' if binding.get('native_protocol') == OPENAI_RESPONSES else '/chat/completions'
+        if path != base + suffix or actual.query:
+            raise ValueError('native model endpoint changed after admission')
         try:
             body=json.loads(request.content)
         except (ValueError,httpx.RequestNotRead) as exc:

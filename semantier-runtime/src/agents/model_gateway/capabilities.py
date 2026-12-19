@@ -5,7 +5,7 @@ from copy import deepcopy
 from functools import lru_cache
 from types import SimpleNamespace
 from fastapi import HTTPException
-from contracts.model_gateway import canonical_hash
+from contracts.model_gateway import OPENAI_RESPONSES, OPENAI_RESPONSES_USAGE_PINS, canonical_hash
 
 CAPABILITIES = {'tools':'supports_function_calling', 'vision':'supports_vision',
     'reasoning':'supports_reasoning', 'stream':'supports_streaming',
@@ -43,6 +43,8 @@ def project_profile(deployment, native):
               'capability_profile', 'capabilities', 'revision', 'config_fingerprint',
               'account_id', 'currency', 'funding')
     declared = {key: getattr(deployment, key) for key in fields}
+    if getattr(deployment, 'normalizer_version', None) == OPENAI_RESPONSES_USAGE_PINS[0]:
+        declared['native_protocol'] = OPENAI_RESPONSES
     names = ('context_window', 'max_input_tokens', 'max_output_tokens',
              *CAPABILITIES.values(), 'supported_openai_params')
     info = {key: value for key, value in (native.get('model_info') or {}).items() if key in names}
@@ -95,6 +97,10 @@ def _project_profile(deployment, native):
         'transport':'semantier-cloud', 'protocol':deployment.protocol,
         'deployment_revision':deployment.revision, **limits, 'max_input_tokens':input_limit, 'capabilities':caps,
         'request_parameters':{'output':'max_tokens', 'reasoning_controls':list(override.get('reasoning_controls') or [])}, 'sources':sources}
+    if getattr(deployment, 'native_protocol', None) == OPENAI_RESPONSES:
+        core['native_protocol'] = OPENAI_RESPONSES
+        if caps['reasoning'] is True:
+            core['request_parameters']['reasoning_controls'] = ['reasoning_effort']
     revision = canonical_hash({'profile':core,'binding':deployment.config_fingerprint})
     return {**core, 'account_id':deployment.account_id,'currency':deployment.currency,'funding':deployment.funding, 'revision':revision, 'resolved_at':datetime.now(timezone.utc).isoformat(),
         'access':'authorized', 'configured':True, 'readiness':'checked_at_dispatch',
@@ -133,6 +139,19 @@ def validate_profile_request(body, profile, expected_revision=None):
         upper_bound = prompt_bound + cap
         if upper_bound > context:
             raise HTTPException(422, 'request exceeds conservative context budget')
+
+
+def validate_sol_responses_request(body):
+    allowed = {'model', 'messages', 'max_tokens', 'max_completion_tokens', 'stream',
+               'tools', 'tool_choice', 'parallel_tool_calls', 'reasoning_effort'}
+    tools = body.get('tools', [])
+    if (any(key not in allowed and value is not None for key, value in body.items())
+            or body.get('stream')
+            or body.get('reasoning_effort', 'medium') not in {'low', 'medium', 'high', 'xhigh'}
+            or not isinstance(tools, list)
+            or any(not isinstance(tool, dict) or tool.get('type') != 'function'
+                   for tool in tools)):
+        raise HTTPException(422, 'unsupported GPT-6.1 Sol Responses request')
 
 
 def task_token_reservation_bound(body,profile):

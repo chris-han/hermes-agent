@@ -447,6 +447,29 @@ export async function tenderWorkspaceOperation(
     return { scope: signedScope, session_ref: session, context: value, models: [], previews: [], document_clause_start: true }
   }
 
+  if (action === '/prior-reports' && method === 'GET') {
+    const value = await read<TenderContext & { prior_reports: JsonObject[] }>('/context?include_prior_reports=1')
+    if (value.session_ref !== canonicalSession || !Array.isArray(value.prior_reports)) {
+      throw new Error('The prior reports could not be read for this Tender review session.')
+    }
+    await authorize()
+    return { items: value.prior_reports }
+  }
+
+  if (action === '/report-source' && method === 'POST') {
+    const exact = pin(body, ['tender_review_report'])
+    const query = new URLSearchParams({ hash: exact.artifact_hash, include_source: '1' })
+    const value = await read<ScopedArtifact & { report_pin: ArtifactPin }>(
+      '/reports/' + encodeURIComponent(exact.artifact_ref) + '?' + query
+    )
+    verifyScope(value)
+    if (!platform.equal(pin(value.report_pin, ['tender_review_report']), exact)) {
+      throw new Error('The Tender source does not belong to the selected report.')
+    }
+    await authorize()
+    return value
+  }
+
   if ((action === '/saved-comparisons' && method === 'GET') ||
       (['/save-comparison', '/reopen-comparison'].includes(action) && method === 'POST')) {
     if (!development) { throw new Error('Tender scenario comparison requires a signed DEVELOPMENT workspace.') }

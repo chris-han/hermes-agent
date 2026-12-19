@@ -303,7 +303,8 @@ class TenderReviewService:
         return [release for pin in store.list_artifact_pins(**scope, schema_version="ontology_release_bundle.v1")
                 if (release := cls._admitted_advisory_release(store, scope, pin)) is not None]
 
-    def context(self, *, ctx, cursor_ref=None, journey_ref=None, episode_ref=None, artifact_projection=None, include_prior_proposals=False):
+    def context(self, *, ctx, cursor_ref=None, journey_ref=None, episode_ref=None, artifact_projection=None,
+                include_prior_proposals=False, include_prior_reports=False):
         cursor = self._cursor(ctx, cursor_ref)
         from services.tender_scoped_review import _design_source_set
         design_source_set = _design_source_set(self, ctx, cursor)
@@ -324,6 +325,8 @@ class TenderReviewService:
                       limitations=["AUTOMATION_LIVE_UNQUALIFIED", "LEGAL_CORRECTNESS_UNQUALIFIED", "HUMAN_VALUE_UNMEASURED"])
         scope = dict(organization_id=ctx.organization_id, workspace_id=ctx.workspace_id)
         result["included_law_pack"] = self.included_law_pack(self._store, scope)
+        if include_prior_reports:
+            result["prior_reports"] = []
         target = self._target(ctx, cursor)
         if target is None:
             result["status"] = "EMPTY"
@@ -435,6 +438,8 @@ class TenderReviewService:
         result["reports"] = self._list_reports(ctx, entry.artifact_pin)
         if include_prior_proposals:
             result["prior_documentary_proposals"] = self._prior_documentary_proposals(ctx, entry.artifact_pin, identity.source_hash)
+        if include_prior_reports:
+            result["prior_reports"] = self._list_reports(ctx, entry.artifact_pin, prior_targets=True)
         result["document_decision_contributions"] = self._decision_contributions(scope, result["reports"])
         episode_pin = None
         if (journey_ref is None) != (episode_ref is None):
@@ -489,6 +494,29 @@ class TenderReviewService:
                   'tender_review_report.v2': TenderReviewReportV2}.get(row[0], TenderReviewReportV1)
                  if row else TenderReviewReportV1)
         return self._get(ctx, pin, model)
+
+    def report_source(self, *, ctx, pin):
+        report = self.get_report(ctx=ctx, pin=pin)
+        artifact = self._artifacts.resolve(ctx=ctx, artifact_pin=report.target_artifact_pin)
+        preparation = self._preparation.resolve(
+            ctx=ctx, artifact_pin=report.target_artifact_pin, preparation_pin=report.preparation_pin,
+            purpose="RUNTIME_TARGET",
+        )
+        identity, _ = self._preparation.resolve_runtime_target(
+            ctx=ctx, artifact_pin=report.target_artifact_pin, preparation_pin=report.preparation_pin,
+        )
+        if (identity.source_identity_ref != report.source_identity_ref or identity.source_hash != report.source_hash
+                or preparation.canonical_source_ir_pin != report.canonical_source_ir_pin):
+            raise ValueError("REPORT_SOURCE_PIN_MISMATCH")
+        return dict(
+            organization_id=report.organization_id, workspace_id=report.workspace_id, session_ref=report.session_ref,
+            report_pin=pin.model_dump(mode="json"), source_identity=identity.model_dump(mode="json", by_alias=True),
+            source_identity_ref=report.source_identity_ref, source_hash=report.source_hash,
+            target_artifact_pin=report.target_artifact_pin.model_dump(mode="json"),
+            preparation_pin=report.preparation_pin.model_dump(mode="json"),
+            canonical_source_ir_pin=report.canonical_source_ir_pin.model_dump(mode="json"),
+            document_name=artifact.original_name, media_type=artifact.media_type,
+        )
 
     def _rows(self, ctx, target_pin, schema, limit, after="", *, preparation_pin=None, prior_targets=False):
         self._scope(ctx)
@@ -552,13 +580,20 @@ class TenderReviewService:
             next_cursor = base64.urlsafe_b64encode(canonical_json(dict(scope=binding, after=records[-1].record_ref)).encode()).decode()
         return dict(records=[record.model_dump(mode="json") for record in records], continuation=next_cursor)
 
-    def _list_reports(self, ctx, target_pin):
+    def _list_reports(self, ctx, target_pin, *, prior_targets=False):
         result = []
         for model, schema in ((TenderReviewReportV1, 'tender_review_report.v1'),
                               (TenderReviewReportV2, 'tender_review_report.v2'),
                               (TenderReviewReportV3, 'tender_review_report.v3')):
-            for row in self._rows(ctx, target_pin, schema, 100):
-                result.append(self.get_report(ctx=ctx, pin=model.model_validate_json(row[0]).pin()).model_dump(mode='json'))
+            for row in self._rows(ctx, target_pin, schema, 100, prior_targets=prior_targets):
+                report = self.get_report(ctx=ctx, pin=model.model_validate_json(row[0]).pin())
+                if prior_targets:
+                    result.append(dict(report_pin=report.pin().model_dump(mode="json"),
+                                       recorded_at=report.model_dump(mode="json", include={"recorded_at"})["recorded_at"]))
+                else:
+                    result.append(report.model_dump(mode="json"))
+        if prior_targets:
+            result.sort(key=lambda item: (item["recorded_at"], item["report_pin"]["artifact_ref"]), reverse=True)
         return result
 
     def _prior_documentary_proposals(self, ctx, target_pin, source_hash):

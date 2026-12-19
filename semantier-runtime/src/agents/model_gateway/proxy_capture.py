@@ -11,6 +11,7 @@ import zlib
 from urllib.parse import urlsplit
 
 import httpx
+from agents.model_gateway.physical_binding import OPENAI_RESPONSES
 from agents.model_gateway.tool_stream_diagnostics import trace_for
 
 
@@ -128,6 +129,33 @@ def native_usage(wire: bytes, content_type: str):
     return usage, bool(usage)
 
 
+def _responses_receipt(wire, content_type):
+    """Read provider usage only from the native Responses terminal object."""
+    if 'text/event-stream' in content_type:
+        frames = wire.decode('utf-8').replace('\r\n', '\n').split('\n\n')
+        response = None
+        for frame in frames[:-1]:
+            data = '\n'.join(line[5:].lstrip() for line in frame.splitlines() if line.startswith('data:'))
+            if not data or data == '[DONE]':
+                continue
+            event = json.loads(data)
+            tag = event.get('type')
+            if tag not in ('response.completed', 'response.incomplete', 'response.failed'):
+                continue
+            body = event.get('response')
+            if response is not None or not isinstance(body, dict) or tag != f"response.{body.get('status')}":
+                raise ValueError('ambiguous Responses terminal event')
+            response = body
+    else:
+        response = json.loads(wire)
+    if not isinstance(response, dict) or response.get('object') != 'response':
+        return None, False, None
+    usage = response.get('usage')
+    usage = usage if isinstance(usage, dict) else None
+    complete = bool(usage) and response.get('status') in ('completed', 'incomplete')
+    return usage, complete, response.get('model')
+
+
 class ReceiptStream(httpx.AsyncByteStream):
     def __init__(self, original, *, store, attempt, provider, content_type, status, request_id, content_encoding=''):
         self.original = original
@@ -177,13 +205,21 @@ class ReceiptStream(httpx.AsyncByteStream):
                         raise ValueError('incomplete or multiple encoded native bodies')
                 decoded_digest = hashlib.sha256(wire).hexdigest()
                 failure = 'invalid_native_payload'
-                usage, complete = native_usage(wire, self.content_type)
-                if 'text/event-stream' in self.content_type:
+                binding = self.attempt.physical_binding or {}
+                responses = self.provider == 'openai' and binding.get('native_protocol') == OPENAI_RESPONSES
+                if responses:
+                    usage, complete, response_model = _responses_receipt(wire, self.content_type)
+                    complete = complete and binding['provider_model_id'] == f'openai/{response_model}'
+                else:
+                    usage, complete = native_usage(wire, self.content_type)
+                if not responses and 'text/event-stream' in self.content_type:
                     models = [json.loads(line[5:].strip()).get('model')
                               for line in wire.decode('utf-8').splitlines()
                               if line.startswith('data:') and line[5:].strip() not in ('', '[DONE]')]
                     response_model = next((m for m in reversed(models) if isinstance(m,str)), None)
-                elif 'amazon.eventstream' not in self.content_type:
+                elif ('amazon.eventstream' not in self.content_type
+                      and 'text/event-stream' not in self.content_type
+                      and (not responses or self.status >= 400)):
                     payload = json.loads(wire)
                     response_model = payload.get('model')
                     error = payload.get('error', payload)

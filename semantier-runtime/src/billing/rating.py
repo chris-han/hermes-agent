@@ -95,6 +95,49 @@ def _normalize_reporting_totals_v4(provider: str, raw: dict) -> NormalizedUsage:
                    inclusion_rules_version='provider-inclusion.v4')
 
 
+def _normalize_openai_responses(raw):
+    """Normalize the native text-only Responses counters as disjoint quantities."""
+    if not isinstance(raw, dict):
+        raise ValueError('native Responses usage must be an object')
+    detail_fields = {
+        'input_tokens_details': {'cached_tokens', 'cache_write_tokens'},
+        'output_tokens_details': {'reasoning_tokens'},
+    }
+    unsupported = set(raw) - {'input_tokens', 'output_tokens', 'total_tokens', *detail_fields}
+    details = {}
+    for key, known in detail_fields.items():
+        value = raw.get(key)
+        if value is not None and not isinstance(value, dict):
+            raise ValueError('native token details must be objects or null')
+        value = {} if value is None else value
+        unsupported.update(f'{key}.{field}' for field in set(value) - known)
+        details[key] = {field: _counter(value[field]) for field in known if field in value}
+    input_details = details['input_tokens_details']
+    output_details = details['output_tokens_details']
+    if 'cache_write_tokens' in input_details and input_details['cache_write_tokens'] is None:
+        raise ValueError('reported cache_write_tokens requires an integer')
+    cache_read = input_details.get('cached_tokens')
+    cache_write = input_details.get('cache_write_tokens', 0)
+    usage = _normalize_usage_v1('azure', {
+        'prompt_tokens': raw.get('input_tokens'),
+        'completion_tokens': raw.get('output_tokens'),
+        **({'total_tokens': raw['total_tokens']} if raw.get('total_tokens') is not None else {}),
+        'prompt_tokens_details': {'cached_tokens': cache_read or 0, 'cache_creation_tokens': cache_write},
+        'completion_tokens_details': output_details,
+    })
+    missing = list(usage.missing_fields)
+    if raw.get('total_tokens') is None:
+        missing.append('total_tokens')
+    if cache_read is None:
+        missing.append('input_tokens_details.cached_tokens')
+    unsupported.update(usage.unsupported_fields)
+    return replace(usage, provider='openai',
+                   completeness='PARTIAL' if (missing or unsupported) and usage.completeness != 'MISSING'
+                   else usage.completeness,
+                   missing_fields=tuple(missing), unsupported_fields=tuple(sorted(unsupported)),
+                   normalizer_version='native-usage.v6', inclusion_rules_version='provider-inclusion.v6')
+
+
 def normalize_usage(provider: str, raw: dict, *, normalizer_version='native-usage.v1',
                     inclusion_rules_version='provider-inclusion.v1') -> NormalizedUsage:
     """Fixed replay dispatch; the v1 interpretation and defaults remain frozen."""
@@ -103,6 +146,10 @@ def normalize_usage(provider: str, raw: dict, *, normalizer_version='native-usag
         return _normalize_usage_v1(provider, raw)
     if versions == ('native-usage.v4', 'provider-inclusion.v4'):
         return _normalize_reporting_totals_v4(provider, raw)
+    if versions == ('native-usage.v6', 'provider-inclusion.v6'):
+        if provider != 'openai':
+            raise ValueError('v6 requires OpenAI Responses usage')
+        return _normalize_openai_responses(raw)
     openai_cache_writes = versions == ('native-usage.v5', 'provider-inclusion.v5')
     if versions == ('native-usage.v3', 'provider-inclusion.v3') or openai_cache_writes:
         if provider!='openai' or not isinstance(raw,dict):
