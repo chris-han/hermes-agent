@@ -338,3 +338,34 @@ it.each([false, true])('freezes a scoped documentary record only on the current 
   }
   expect(owners.native).not.toHaveBeenCalled()
 })
+
+it('records the scoped reviewer assessment without accepting a substituted action or proposal', async () => {
+  const response = {
+    organization_id: scope.organizationId,
+    workspace_id: scope.workspaceId,
+    session_ref: 'workspace-owned:session_owned'
+  }
+  const owners = { scope, cloud: vi.fn(async () => Response.json(response)),
+    native: vi.fn(), authorize: vi.fn(async () => 'DEVELOPMENT') }
+  const input = {
+    request_id: 'reviewer-assessment', cursor_ref: 'cursor:test', expected_material_context_revision: 8,
+    target_artifact_pin: { ...artifact, artifact_kind: 'workspace_artifact' },
+    preparation_pin: { ...artifact, artifact_kind: 'workspace_artifact_preparation' },
+    expected_head_pin: null, subject: { kind: 'SOURCE_OCCURRENCE', evidence_ref: occurrence },
+    action: 'LEAVE_UNRESOLVED', user_note: 'The reviewed occurrence has revised wording.',
+    proposed_replacement: 'Do not propagate this', requested_material: 'Unrequested'
+  }
+  const submit = (value: unknown) =>
+    tenderWorkspaceOperation(tenderPluginPath + '/save-review-record' + suffix, 'POST', value, owners)
+
+  await expect(submit({ ...input, action: 'PROPOSE_CHANGE' })).rejects.toThrow('supported disposition')
+  await expect(submit({ ...input, action: 'REQUEST_MATERIAL', requested_material: ' ' })).rejects.toThrow('supported disposition')
+  expect(owners.cloud).not.toHaveBeenCalled()
+
+  await expect(submit(input)).resolves.toEqual(response)
+  expect(owners.cloud).toHaveBeenCalledExactlyOnceWith('/api/tender-review/records', 'session_owned', {
+    ...input, idempotency_key: input.request_id,
+    status: 'RECORDED', proposed_replacement: '', requested_material: ''
+  })
+  expect(owners.native).not.toHaveBeenCalled()
+})

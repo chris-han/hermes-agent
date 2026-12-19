@@ -336,13 +336,24 @@ export async function tenderWorkspaceOperation(
     return { report, native_execution: {...evaluation, parity: 'MATCH'} }
   }
 
-  if (action === '/propose-documentary-change' && method === 'POST') {
+  if (action === '/propose-documentary-change' || action === '/save-review-record') {
     const input = object(body)
     const subject = object(input.subject)
+    const proposal = action === '/propose-documentary-change'
+    const disposition = proposal ? 'PROPOSE_CHANGE' : input.action
 
-    if (subject.kind !== 'SOURCE_OCCURRENCE' || typeof input.proposed_replacement !== 'string'
-        || !input.proposed_replacement.trim()) {
-      throw new Error('A documentary change requires exact source evidence and proposed text.')
+    if (subject.kind !== 'SOURCE_OCCURRENCE') {
+      throw new Error('A documentary review requires exact source evidence.')
+    }
+    if (proposal) {
+      if (typeof input.proposed_replacement !== 'string' || !input.proposed_replacement.trim()) {
+        throw new Error('A documentary change requires proposed text.')
+      }
+    } else if (typeof disposition !== 'string' || !['RECORD_CONCERN', 'LEAVE_UNRESOLVED', 'REQUEST_MATERIAL'].includes(disposition) ||
+        typeof input.user_note !== 'string' || !input.user_note.trim() ||
+        (disposition === 'REQUEST_MATERIAL' &&
+          (typeof input.requested_material !== 'string' || !input.requested_material.trim()))) {
+      throw new Error('A documentary assessment requires a supported disposition and note.')
     }
 
     const recorded = await read<ScopedArtifact>('/records', {
@@ -351,8 +362,9 @@ export async function tenderWorkspaceOperation(
       cursor_ref: input.cursor_ref, target_artifact_pin: pin(input.target_artifact_pin, ['workspace_artifact']),
       preparation_pin: pin(input.preparation_pin, ['workspace_artifact_preparation']),
       subject, expected_head_pin: input.expected_head_pin === null ? null : pin(input.expected_head_pin, ['tender_review_record']),
-      status: 'RECORDED', action: 'PROPOSE_CHANGE', user_note: input.user_note,
-      proposed_replacement: input.proposed_replacement, requested_material: ''
+      status: 'RECORDED', action: disposition, user_note: input.user_note,
+      proposed_replacement: proposal ? input.proposed_replacement : '',
+      requested_material: disposition === 'REQUEST_MATERIAL' ? input.requested_material : ''
     })
 
     verifyScope(recorded)
