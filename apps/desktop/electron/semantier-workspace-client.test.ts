@@ -623,3 +623,29 @@ it('uses the existing read-only Runtime inventory for the selected Workspace', a
     expect.objectContaining({ method: 'GET', credentials: 'include', redirect: 'error' })
   )
 })
+
+it('projects signed SessionDB tool pairs for Inspector without changing the ordinary transcript', async () => {
+  const sessionId = 'session_a15'
+  const messages = [
+    { messageId: '21', role: 'assistant', text: '', content: [
+      { type: 'toolCall', id: 'call-1', name: 'read_file', arguments: {} },
+    ] },
+    { messageId: '22', role: 'toolResult', text: 'retained result', toolCallId: 'call-1' },
+  ]
+  const transport = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ sessionId, messages }))
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+  const path = `/api/sessions/${sessionId}/messages?order=latest`
+
+  await expect(workspaceDesktopRead(client, path)).resolves.toMatchObject({
+    messages: [
+      { role: 'assistant', content: '' },
+      { role: 'toolResult', content: 'retained result', toolCallId: 'call-1' },
+    ],
+  })
+  await expect(workspaceDesktopRead(client, path + '&inspect_activity=1')).resolves.toMatchObject({
+    messages: [
+      { session_id: sessionId, tool_calls: [{ id: 'call-1', function: { name: 'read_file', arguments: '{}' } }] },
+      { session_id: sessionId, role: 'tool', tool_call_id: 'call-1', content: 'retained result' },
+    ],
+  })
+})

@@ -203,6 +203,7 @@ export interface WorkspaceMessage {
   messageId: string
   role: string
   linkedAttemptId?: string
+  toolCallId?: string
   text?: string
   content?: unknown
   metadata?: Record<string, unknown>
@@ -1178,7 +1179,24 @@ export async function workspaceDesktopRead(
 
     if (match[2]) {
       const history = await client.history(sessionId)
-      const messages = workspaceTranscript(history).map(row => ({ ...row, session_id: history.sessionId }))
+      const inspectActivity = url.searchParams.get('inspect_activity') === '1'
+      const messages = workspaceTranscript(history).map((row, index) => {
+        const scoped = { ...row, session_id: history.sessionId }
+        if (!inspectActivity) {return scoped}
+        if (row.role === 'toolResult' && row.toolCallId) {
+          return { ...scoped, role: 'tool', tool_call_id: row.toolCallId }
+        }
+        // The signed Workspace history encodes retained calls in assistant content parts.
+        const parts = history.messages[index].content
+        if (row.role !== 'assistant' || !Array.isArray(parts)) {return scoped}
+        const toolCalls = parts.flatMap(part => (
+          part?.type === 'toolCall' && typeof part.id === 'string' && typeof part.name === 'string'
+            ? [{ id: part.id, function: { name: part.name, arguments: JSON.stringify(part.arguments) } }]
+            : []
+        ))
+
+        return toolCalls.length ? { ...scoped, tool_calls: toolCalls } : scoped
+      })
       const offset = Number(url.searchParams.get('offset') ?? 0)
       const limit = Number(url.searchParams.get('limit') ?? 200)
 
@@ -1191,7 +1209,6 @@ export async function workspaceDesktopRead(
         // The signed Core history projection ties its user row to the exact turn.
         // Caller-assigned Core conversation IDs need not start with conversation_.
         const linkedCoreTurn = !sessionId.startsWith('session_') && !!turnId && prompt?.messageId === turnId + ':user'
-        const inspectActivity = url.searchParams.get('inspect_activity') === '1'
         const awaitingCoreHistory = page.length === 0 && /^conversation_[A-Za-z0-9_-]{1,87}$/.test(sessionId)
         const coreHistory = inspectActivity && (linkedCoreTurn || awaitingCoreHistory)
         const coreActivity = inspectActivity && linkedCoreTurn
