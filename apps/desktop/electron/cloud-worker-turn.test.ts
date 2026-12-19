@@ -181,6 +181,7 @@ print(json.dumps({"type": "hello", "pid": os.getpid()}), flush=True)
     const retireUnstarted = vi.fn().mockResolvedValue(undefined)
     const bootstrap = vi.fn()
     const relay = vi.fn()
+
     const stopped = expect(launchCloudWorkerTurn({
       python: process.env.PYTHON!, cwd, env: { ...process.env, PYTHONPATH: cwd },
       signal: controller.signal, turn: { version: 1 },
@@ -210,6 +211,7 @@ it.skipIf(!process.env.PYTHON).each(['direct', 'via launcher'])('retires the pro
 
   try {
     let python = process.env.PYTHON!
+
     if (mode === 'via launcher') {
       python = join(cwd, 'python-launcher')
       await writeFile(python, '#!/bin/sh\n"$FIXTURE_PYTHON" "$@"\n')

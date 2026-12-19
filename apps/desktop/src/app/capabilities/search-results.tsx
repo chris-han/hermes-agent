@@ -71,6 +71,7 @@ export function CapabilitySearchResults({
   const profileName = normalizeProfileKey(profile && typeof profile === 'object' ? profile.profile : profile)
   const desktop = useStore($pluginRecords)
   const connection = useStore($connection)
+
   const cloudScope = connection?.transport === 'semantier-workspace-http' && connectionId === connection.connectionId
     ? connectionScopeSuffix(connection, false) : ''
 

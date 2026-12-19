@@ -210,6 +210,7 @@ export function useWeixinWork({gateway, requestOwner, sessionId, ownerConnection
       const identity = await workspaceApi.identity(origin)
 
       if (activeKey.current !== key) { return }
+
       if (!identity.authenticated || !identity.protected_weixin_pc_qr) {
         setNotice({key, text: 'Personal Weixin connection is unavailable for this Cloud account.'})
       } else if (identity.user?.weixin_pc_connection === 'online') {

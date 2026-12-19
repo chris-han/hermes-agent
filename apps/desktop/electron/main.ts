@@ -757,6 +757,7 @@ if (SEMANTIER_MANAGED_RUNTIME) {
 const NATIVE_DIRECTORY_RESOURCES = app.isPackaged && SEMANTIER_MANAGED_RUNTIME
   ? process.resourcesPath
   : undefined
+
 const IDENTITY_APP_NAME: string | null = applyDesktopIdentity(app, PRODUCT_IDENTITY, process.env, NATIVE_DIRECTORY_RESOURCES)
 const USER_DATA_OVERRIDE: string | undefined = process.env.HERMES_DESKTOP_USER_DATA_DIR
 
@@ -1342,6 +1343,7 @@ const NATIVE_OWNED_HOME = process.platform === 'win32' && NATIVE_DIRECTORY_RESOU
   !process.env.HERMES_HOME && !USER_DATA_OVERRIDE &&
   /^(?:-[a-z0-9][a-z0-9_-]{0,63})?$/i.test(process.env.HERMES_DATA_DIR_SUFFIX ?? '') &&
   HERMES_HOME === platformDefaultHermesHome(app.getPath('home'))
+
 if (NATIVE_OWNED_HOME) {
   ensureDesktopOwnedDirectory(HERMES_HOME, NATIVE_DIRECTORY_RESOURCES)
 }
@@ -3748,6 +3750,7 @@ function createNativePackagedStrategy(
         ],
         confirmRepair: async reason => {
           const zh = app.getLocale().toLowerCase().startsWith('zh')
+
           const { response } = await dialog.showMessageBox({
             type: 'warning',
             message: zh ? '修复应用更新目录权限？' : 'Repair application directory permissions?',
@@ -3758,6 +3761,7 @@ function createNativePackagedStrategy(
             defaultId: 0,
             cancelId: 0
           })
+
           return response === 1
         }
       })
@@ -12409,6 +12413,7 @@ async function startHermes(requestedProfile?: string) {
   // preference instead of splitting routing identity from the launch
   // argument. An explicit profile-scoped caller names both.
   const startupPreferenceProfile = readActiveDesktopProfile()
+
   let { argvProfile: activeProfile, routingProfile: primaryProfile } = requestedProfile
     ? { argvProfile: requestedProfile, routingProfile: requestedProfile }
     : resolveLaunchProfile(() => startupPreferenceProfile)
@@ -12545,6 +12550,7 @@ async function startHermes(requestedProfile?: string) {
     // After explicit local setup, resolve profile ownership before spawning.
     if (startupProfileDeferred) {
       const originalProfile = readActiveDesktopProfile()
+
       if (originalProfile !== startupPreferenceProfile) {
         throw new Error('Startup profile changed while waiting for setup. Retry the selected profile.')
       }
@@ -12552,19 +12558,25 @@ async function startHermes(requestedProfile?: string) {
       const prepared = await prepareStartupProfile(localBackend, () =>
         backendConnectionState.assertCurrentAttempt(connectionAttempt), requestedProfile
       )
+
       backendConnectionState.assertCurrentAttempt(connectionAttempt)
+
       if (prepared !== 'prepared') {
         throw new Error('Local startup profile could not be resolved after setup.')
       }
+
       startupProfileDeferred = false
       ;({ argvProfile: activeProfile, routingProfile: primaryProfile } = resolveLaunchProfile(readActiveDesktopProfile))
       primaryProfilePin.pin(primaryProfile)
       setActiveGatewayProfile(primaryProfile)
       const args = ['gateway', 'ensure', '--json']
+
       if (activeProfile) { args.unshift('--profile', activeProfile) }
+
       if (JSON.stringify(localBackend.args.slice(-backendArgs.length)) !== JSON.stringify(backendArgs)) {
         throw new Error('Local runtime did not retain its startup arguments.')
       }
+
       localBackend = { ...localBackend, args: [...localBackend.args.slice(0, -backendArgs.length), ...args] }
     }
 
@@ -16287,11 +16299,13 @@ ipcMain.handle('hermes:profile-marketplace:install', async (_event, identifier: 
   const match = typeof identifier === 'string'
     ? /^chris-han\/semantier-skills\/profiles\/([a-z0-9][a-z0-9-]*)$/.exec(identifier)
     : null
+
   if (!match) {
     throw new Error('Invalid Agent Profile Market identifier')
   }
 
   const archive = await stageAgentProfileArchive(identifier, electronNet.fetch)
+
   try {
     const backend = await ensureRuntime(await resolveHermesBackend([]), () => undefined)
     const runtime = await ticketRuntimeFor(backend)
@@ -16304,10 +16318,12 @@ ipcMain.handle('hermes:profile-marketplace:install', async (_event, identifier: 
         shell: false,
         stdio: ['ignore', 'ignore', 'pipe']
       })
+
       let stderr = ''
       child.stderr?.setEncoding('utf8')
       child.stderr?.on('data', chunk => {
         stderr += String(chunk)
+
         if (stderr.length > 8192) {
           stderr = stderr.slice(-8192)
         }
@@ -16321,6 +16337,7 @@ ipcMain.handle('hermes:profile-marketplace:install', async (_event, identifier: 
         }
       })
     })
+
     return { name: match[1], ok: true }
   } finally {
     await removeStagedAgentProfileArchive(archive)
@@ -18790,8 +18807,10 @@ async function prepareStartupProfile(backend?: ResolvedHermesBackend, assertOwne
   let expectedProfile = readActiveDesktopProfile()
   const preference = desktopProfilePreferences.readStartup()
   const expectedDefault = JSON.stringify(preference.defaultRoute)
+
   const assertPreferenceUnchanged = () => {
     assertOwned()
+
     if (readActiveDesktopProfile() !== expectedProfile ||
       JSON.stringify(desktopProfilePreferences.readStartup().defaultRoute) !== expectedDefault) {
       throw new Error('Startup profile changed while local runtime was being prepared. Retry the selected profile.')
@@ -18807,6 +18826,7 @@ async function prepareStartupProfile(backend?: ResolvedHermesBackend, assertOwne
     resolve: async (profile, explicit) => {
       const selected = backend ?? await resolveHermesBackend([])
       assertPreferenceUnchanged()
+
       if (selected.bootstrap) { return null }
 
       return resolveDesktopStartupProfile(selected, HERMES_HOME, profile, explicit)

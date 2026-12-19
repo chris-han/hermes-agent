@@ -465,6 +465,7 @@ it('searches all five tabs together from the shared search field', async () => {
   for (const name of ['Skills', 'Tools', 'Plugins', 'Connectors', 'Skill Marketplace']) {
     expect(screen.getByRole('region', { name })).toBeTruthy()
   }
+
   fireEvent.click(screen.getByRole('button', { name: 'Web Search' }))
   expect(screen.queryByRole('region', { name: 'Search all skills and tools…' })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Back to search results' }))
@@ -475,6 +476,7 @@ it('searches all five tabs together from the shared search field', async () => {
 it('hides full-page capability tabs in the Semantier shell but retains them when embedded', async () => {
   const originalBridge = window.hermesDesktop
   window.hermesDesktop = { ...originalBridge, semantierUi: true }
+
   const renderView = async (embedded = false) => {
     let result: ReturnType<typeof render>
     await act(async () => {
@@ -486,6 +488,7 @@ it('hides full-page capability tabs in the Semantier shell but retains them when
         </QueryClientProvider>
       )
     })
+
     return result!
   }
 

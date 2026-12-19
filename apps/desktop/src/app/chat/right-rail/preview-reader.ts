@@ -203,6 +203,7 @@ async function readLivePreviewPage(tab: PreviewTab, reader: PageReader, opts: Pr
   const binding = identity ? {profile_id:who.profile ?? previewProfileScope(),user_selection:browserUserSelection(tab.id) ?? 0,session_id:who.runtimeId ?? who.sessionId ?? '',window_id:previewWindowId,tab_id:tab.id,guest_id:identity.guest_id,page_epoch:identity.page_epoch} : undefined
 
   const status = opts.expected_binding && bindingStatus(opts.expected_binding, opts.refresh_binding, sessionId)
+
   if (status) { throw new Error(status) }
 
   if (opts.require_live && !page.url) { throw new Error('PANE_UNAVAILABLE') }
@@ -214,27 +215,34 @@ async function readRefreshingPreviewPage(
   tab: PreviewTab, reader: PageReader, opts: PreviewReadOptions, expected: PreviewBinding, owner?: PreviewOwner
 ) {
   const deadline = Date.now() + PREVIEW_READ_LOAD_TIMEOUT_MS
+
   const waitForPage = async () => {
     for (;;) {
       // Accept a new page epoch only inside the already verified owner, tab and guest.
       const status = bindingStatus(expected, true, owner, true)
+
       if (status) { throw new Error(status) }
       const identity = identities.get(tab.id)!()
+
       if (!identity.loading) { return identity }
+
       if (Date.now() >= deadline) { throw new Error('PAGE_LOADING') }
       await new Promise(resolve => setTimeout(resolve, 100))
     }
   }
 
   const before = await waitForPage()
+
   try {
     return await readLivePreviewPage(tab, reader, opts, owner)
   } catch (error) {
     const after = identities.get(tab.id)?.()
+
     if (!after || after.guest_id !== before.guest_id ||
       (!after.loading && after.page_epoch === before.page_epoch)) { throw error }
 
     await waitForPage()
+
     return await readLivePreviewPage(tab, reader, opts, owner)
   }
 }
@@ -267,6 +275,7 @@ export async function readActivePreview(
   const expected = opts.expected_binding
   const canRefresh = opts.require_live && opts.refresh_binding && expected
   const status = expected && bindingStatus(expected, opts.refresh_binding, sessionId, Boolean(canRefresh))
+
   if (status) { throw new Error(status) }
 
   const reader = readers.get(tab.id)
