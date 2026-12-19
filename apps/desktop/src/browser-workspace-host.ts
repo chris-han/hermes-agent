@@ -291,7 +291,7 @@ export function createBrowserWorkspaceHost(): RendererHost {
           throw Object.assign(new Error('This Workspace session list is outside the active Workspace profile.'), { statusCode: 404 })
         }
 
-        const inventory = await json<{ sessions?: unknown[] }>(workspaceApiPath('/api/sessions'))
+        const inventory = await json<{ sessions?: unknown[] }>(workspaceApiPath('/api/sessions?owner=sessiondb'))
 
         if (!Array.isArray(inventory.sessions)) {throw new Error('Workspace Main returned an invalid session inventory.')}
 

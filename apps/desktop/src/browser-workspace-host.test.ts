@@ -74,12 +74,14 @@ it('discards a BFF response when the signed Workspace identity changes in flight
   )
 })
 
-it('reads SessionDB sidebar inventory even when Task Runtime is enabled', async () => {
+it('reads the SessionDB owner inventory instead of Core conversations when Task Runtime is enabled', async () => {
   vi.stubEnv('VITE_TASK_RUNTIME', '1')
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-    const { pathname } = new URL(String(input))
+    const url = new URL(String(input))
+    const { pathname } = url
     if (pathname === '/auth/context') {return Response.json(identity)}
     if (pathname === '/api/semantier-proxy/api/sessions') {
+      expect(url.searchParams.get('owner')).toBe('sessiondb')
       return Response.json({ sessions: [{ key: 'work-a', title: 'SessionDB conversation' }] })
     }
     throw new Error(`Unexpected request ${pathname}`)
