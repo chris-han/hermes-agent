@@ -86,6 +86,7 @@ it('requires the actual completed SSE terminal and rejects failed or uncertain o
 
 it.each([
   'conversation_' + 'a'.repeat(32), 'conversation_uiactivity24112c46681796830551226',
+  'corechat_retained_job',
 ])('reads activity only for the exact signed Core history turn in %s', async (sessionId) => {
   const transport = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(Response.json({ sessionId, messages: [{ messageId: 'run:user', linkedAttemptId: 'run', role: 'user' }] }))
@@ -97,6 +98,20 @@ it.each([
   expect(transport.mock.calls[1][0]).toBe('https://cloud.example/api/conversation-history/' + sessionId + '/turns/run/inspection')
   transport.mockResolvedValueOnce(Response.json({ conversation_id: 'foreign', turn_id: 'run', observations: { items: [] } }))
   await expect(client.coreActivity(sessionId, 'run')).resolves.toBeUndefined()
+})
+
+it.each([
+  { sessionId: 'session_native', messageId: 'run:user' },
+  { sessionId: 'corechat_retained_job', messageId: 'another-turn:user' }
+])('does not attach Core evidence to an unbound or native history row', async ({ sessionId, messageId }) => {
+  const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({
+    sessionId, messages: [{ messageId, linkedAttemptId: 'run', role: 'user' }]
+  }))
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+
+  const page = await workspaceDesktopRead(client, `/api/sessions/${sessionId}/messages?order=latest&inspect_activity=1`)
+  expect(page).not.toHaveProperty('core_activity')
+  expect(transport).toHaveBeenCalledTimes(1)
 })
 
 it.each(['Wingman', 'Custom Wing'])('projects the server-selected Bot label %s and canonical chat', async displayName => {

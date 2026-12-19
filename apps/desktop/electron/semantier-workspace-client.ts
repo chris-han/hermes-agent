@@ -1002,7 +1002,8 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       return result
     },
     async coreActivity(sessionKey: string, turnId: string): Promise<unknown> {
-      if (!/^conversation_[A-Za-z0-9_-]{1,87}$/.test(sessionKey) || !/^[A-Za-z0-9_-]{1,100}$/.test(turnId)) {return}
+      const coreId = /^[A-Za-z0-9_-]{1,100}$/
+      if (sessionKey.startsWith('session_') || !coreId.test(sessionKey) || !coreId.test(turnId)) {return}
 
       const value = await (await request(
         '/api/conversation-history/' + sessionKey + '/turns/' + turnId + '/inspection'
@@ -1187,9 +1188,13 @@ export async function workspaceDesktopRead(
         const page = messages.slice(-limit)
         const prompt = page.findLast(row => row.role === 'user')
         const turnId = prompt?.linkedAttemptId
-        const coreHistory = url.searchParams.get('inspect_activity') === '1' && /^conversation_[A-Za-z0-9_-]{1,87}$/.test(sessionId)
-
-        const coreActivity = coreHistory && turnId && prompt?.messageId === turnId + ':user'
+        // The signed Core history projection ties its user row to the exact turn.
+        // Caller-assigned Core conversation IDs need not start with conversation_.
+        const linkedCoreTurn = !sessionId.startsWith('session_') && !!turnId && prompt?.messageId === turnId + ':user'
+        const inspectActivity = url.searchParams.get('inspect_activity') === '1'
+        const awaitingCoreHistory = page.length === 0 && /^conversation_[A-Za-z0-9_-]{1,87}$/.test(sessionId)
+        const coreHistory = inspectActivity && (linkedCoreTurn || awaitingCoreHistory)
+        const coreActivity = inspectActivity && linkedCoreTurn
           ? await client.coreActivity(sessionId, turnId).catch(() => undefined)
           : undefined
 
