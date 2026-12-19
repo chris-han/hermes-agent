@@ -802,6 +802,24 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     async sessions(): Promise<{ sessions: Array<{ id?: string; key?: string; title?: string }> }> {
       return (await request('/api/sessions')).json()
     },
+    async retainedSession(sessionKey: string) {
+      const query = new URLSearchParams({ sessionKey, owner: 'sessiondb' })
+      const result = await (await request(`/api/session-status?${query}`)).json()
+      const payload = result?.payload
+      const row = payload?.sessions?.find((entry: { key: string }) => entry.key === sessionKey)
+
+      if (result?.ok !== true || payload?.sessionKey !== sessionKey || !row) {
+        throw Object.assign(new Error('Session not found in the signed Workspace.'), { statusCode: 404 })
+      }
+
+      return {
+        id: sessionKey,
+        title: typeof row.label === 'string' ? row.label : sessionKey,
+        profile: 'default',
+        last_active: typeof row.updatedAt === 'number' ? row.updatedAt / 1000 : undefined,
+        is_active: payload.status === 'active' || payload.status === 'running',
+      }
+    },
     async nativeContext(sessionId: string): Promise<WorkspaceMainContext | null> {
       return (await request(`/api/winman/context/${encodeURIComponent(sessionId)}`)).json()
     },
@@ -1179,6 +1197,8 @@ export async function workspaceDesktopRead(
 
       return { session_id: history.sessionId, messages, total: messages.length }
     }
+
+    if (sessionId.startsWith('session_')) { return client.retainedSession(sessionId) }
 
     const row = (await list()).find(item => item.id === sessionId)
 

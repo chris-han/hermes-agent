@@ -8,18 +8,27 @@ it('refuses insecure remote origins and URL credentials', () => {
   }
 })
 
-it('opens the exact signed Workspace session exposed to Tender', async () => {
-  const transport = vi.fn<typeof fetch>().mockImplementation(async () =>
-    Response.json({ sessions: [{ id: 'session_owned', title: 'Tender review' }] })
-  )
+it('opens the exact signed SessionDB session and refuses a different owner projection', async () => {
+  const transport = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({
+    ok: true,
+    payload: {
+      sessionKey: 'session_owned', status: 'idle',
+      sessions: [{ key: 'session_owned', label: 'Tender review', updatedAt: 1700000000000 }],
+    },
+  }))
   const client = createSemantierWorkspaceClient('https://cloud.example', transport)
 
   await expect(workspaceDesktopRead(client, '/api/sessions/session_owned')).resolves.toMatchObject({
     id: 'session_owned',
     title: 'Tender review',
-    profile: 'default'
+    profile: 'default',
+    last_active: 1700000000,
   })
   await expect(workspaceDesktopRead(client, '/api/sessions/session_foreign')).rejects.toMatchObject({ statusCode: 404 })
+  expect(transport.mock.calls.map(([url]) => url)).toEqual([
+    'https://cloud.example/api/session-status?sessionKey=session_owned&owner=sessiondb',
+    'https://cloud.example/api/session-status?sessionKey=session_foreign&owner=sessiondb',
+  ])
 })
 
 it('does not adopt a foreign history placeholder as the requested session', async () => {
