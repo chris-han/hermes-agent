@@ -1,1 +1,0 @@
-Meeting reminder: the agreed meeting starts at {start_time} ({timezone}).
