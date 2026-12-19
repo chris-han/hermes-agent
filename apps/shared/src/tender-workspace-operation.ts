@@ -200,7 +200,7 @@ export async function tenderWorkspaceOperation(
     }
     const clause = parent.source_items?.map(object).find(item =>
       platform.equal(item.subject, selection.subject) && item.native_scope)
-    if (!clause) { throw new Error('Select an exact prepared DOCX paragraph.') }
+    if (!clause) { throw new Error('Select an exact prepared document occurrence.') }
 
     const document = object(parent)
     const nativeScope = object(clause.native_scope)
@@ -210,7 +210,7 @@ export async function tenderWorkspaceOperation(
     if (typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(requestId)) {
       throw new Error('Invalid clause conversation request identity.')
     }
-    const label = 'Review paragraph ' + nativeScope.start
+    const label = (nativeScope.kind === 'PDF_PAGE_RANGE' ? 'Review page ' : 'Review paragraph ') + nativeScope.start
     const created = object(await (await cloud('/api/sessions', undefined, {
       friendlyId: 'session_desktop_' + requestId, label
     })).json())
@@ -255,9 +255,11 @@ export async function tenderWorkspaceOperation(
       throw new Error('The exact document preparation is unavailable in the new conversation.')
     }
     const anchor = object(await (await cloud(review + '/professional-reviews', child, {
-      schema_version: 'tender_scoped_review_command.v1', mode: 'SOURCE_CONTEXT_ONLY',
+      schema_version: 'tender_scoped_review_command.v2', mode: 'SOURCE_CONTEXT_ONLY',
       request_id: requestId, cursor_ref: bound.cursor_ref,
       expected_material_context_revision: bound.material_context_revision,
+      expected_source_scope_binding_set_pin: pin(bound.source_scope_binding_set_pin, ['lifecycle_artifact_binding_set']),
+      expected_source_scope_binding_set_revision: bound.source_scope_binding_set_revision,
       target_artifact_pin: target, preparation_pin: preparation, intent: label, scope: nativeScope,
       source_identity_ref: document.source_identity_ref, source_hash: document.source_hash,
       source_version: document.source_version, canonical_source_ir_pin: document.canonical_source_ir_pin
@@ -299,6 +301,8 @@ export async function tenderWorkspaceOperation(
     }
     const child = await readClauseContext(selection.session_key, current)
     const document = object(current)
+    const scopeKind = document.media_type === 'application/pdf' ? 'PDF_PAGE_RANGE' : 'DOCX_BODY_PARAGRAPH_RANGE'
+    const assertionPrefix = scopeKind === 'PDF_PAGE_RANGE' ? 'page:' : 'paragraph:'
     const preparation = pin(current.preparation_pin, ['workspace_artifact_preparation'])
     const target = pin(current.target_artifact_pin, ['workspace_artifact'])
     const requested = object(selection.document_scope)
@@ -316,7 +320,7 @@ export async function tenderWorkspaceOperation(
     const anchored = Array.isArray(child.scoped_reviews) && child.scoped_reviews.map(object).some(anchor => {
       const range = object(anchor.scope)
       return platform.equal(anchor.preparation_pin, preparation) &&
-        range.kind === 'DOCX_BODY_PARAGRAPH_RANGE' &&
+        range.kind === scopeKind &&
         typeof range.start === 'number' && typeof range.end === 'number' &&
         range.start >= reviewStart && range.end <= reviewEnd
     })
@@ -335,7 +339,7 @@ export async function tenderWorkspaceOperation(
       source_identity_ref: document.source_identity_ref, source_hash: document.source_hash,
       source_version: document.source_version, canonical_source_ir_pin: document.canonical_source_ir_pin,
       intent: 'Review exact prepared document occurrences',
-      scope: { kind: 'DOCX_BODY_PARAGRAPH_RANGE', start, end }
+      scope: { kind: scopeKind, start, end }
     }))
     if (graph.state !== 'ADMITTED' || !platform.equal(object(graph.world).source_graph, preparation) ||
         !Array.isArray(graph.assertions)) {
@@ -344,7 +348,7 @@ export async function tenderWorkspaceOperation(
     const contextGraph = pin({ artifact_kind: 'context_graph', artifact_ref: graph.artifact_ref,
       artifact_hash: graph.artifact_hash }, ['context_graph'])
     const selectedIds = new Set(Array.from({ length: reviewEnd - reviewStart + 1 },
-      (_, index) => 'paragraph:' + (reviewStart + index)))
+      (_, index) => assertionPrefix + (reviewStart + index)))
     const assertions = graph.assertions.map(object).map(assertion => assertion.assertion_id)
       .filter(id => typeof id === 'string' && selectedIds.has(id))
     if (!assertions.length) { throw new Error('No admitted occurrences match the clause range.') }
