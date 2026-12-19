@@ -51,9 +51,11 @@ export function useApprovalModeStatusbarItem(profile: string, requestGateway: Ap
 
   useEffect(() => {
     setChecked(undefined)
+
     if (!connected) {
       return
     }
+
     let active = true
     void syncApprovalModeForProfile(requestGateway, profile).then(
       () => {
@@ -67,6 +69,7 @@ export function useApprovalModeStatusbarItem(profile: string, requestGateway: Ap
         }
       }
     )
+
     return () => { active = false }
   }, [connected, connectionId, profile, requestGateway])
 
@@ -87,12 +90,14 @@ export function useApprovalModeStatusbarItem(profile: string, requestGateway: Ap
             if (!mode || saving) {
               return
             }
+
             setSaving(true)
             void setApprovalModeForProfile(requestGateway, profile, value as ApprovalMode)
               .catch(error => {
                 if (error instanceof ApprovalModeUnconfirmedError) {
                   setChecked(current => current && current === checked ? { ...current, ok: false } : current)
                 }
+
                 notifyError(error, copy.title)
               })
               .finally(() => setSaving(false))

@@ -18,6 +18,7 @@ const occurrence = 'evidence:' + 'b'.repeat(64)
 it('keeps Tender UI requests within the scoped plugin path after shared sign-in', () => {
   const pluginDir = resolve(dirname(fileURLToPath(import.meta.url)),
     '../../../semantier-runtime/src/plugins/tender_journey/desktop')
+
   const plugin = readFileSync(resolve(pluginDir, 'plugin.js'), 'utf8')
   const request = readFileSync(resolve(pluginDir, 'use-tender-api.js'), 'utf8')
 
@@ -30,12 +31,16 @@ it('keeps Tender UI requests within the scoped plugin path after shared sign-in'
 it('routes Tender through the registered Cloud identity while deriving and rechecking its Workspace scope', async () => {
   const identity = { authenticated: true, organization_id: scope.organizationId,
     user: { user_id: scope.userId, workspace_id: scope.workspaceId }, workspace: { id: scope.workspaceId }, dataset_type: 'DEVELOPMENT' }
+
   const cloud = vi.fn(async (path: string, receivedScope: typeof scope) => {
     expect(receivedScope).toEqual(scope)
     expect(path).toBe('/api/sessions?limit=500')
+
     return Response.json({ sessions: [{ id: 'session_owned', title: 'Tender review' }] })
   })
+
   const client = { identity: vi.fn(async () => identity), readPreparedSourceDocument: vi.fn(), tender: cloud }
+
   const result = await tenderWorkspaceRequest({
     origin: 'https://cloud.semantier.cn/', path: tenderPluginPath + '/managed-session',
     isRegisteredOrigin: origin => origin === 'https://cloud.semantier.cn',
@@ -52,6 +57,7 @@ it('refuses unregistered origins and signed-out Cloud sessions before Tender rea
   const client = vi.fn(() => ({
     identity: vi.fn(async () => ({ authenticated: false })), readPreparedSourceDocument: vi.fn(), tender: vi.fn()
   }))
+
   const request = (origin: string, isRegisteredOrigin: (value: string) => boolean) => tenderWorkspaceRequest({
     origin, path: tenderPluginPath + '/managed-session', isRegisteredOrigin, client, native: vi.fn()
   })
@@ -74,6 +80,7 @@ it.each([null, 'evidence', 'justification', 'revision'])('checks signed Workspac
     schema_version: 'runtime_justification.v1', result: 'UNKNOWN', reason_code: 'missing_inputs',
     rule_refs: ['rule:exact'], ir_node_refs: [], competency_refs: [], source_evidence_refs: [occurrence]
   }]
+
   const hostedJustifications = difference === 'justification'
     ? [{ ...justifications[0], reason_code: 'different_reason' }]
     : justifications
@@ -93,6 +100,7 @@ it.each([null, 'evidence', 'justification', 'revision'])('checks signed Workspac
     predecessor_report_pin: { ...artifact, artifact_kind: 'tender_review_report' },
     proposal_record_pin: { ...artifact, artifact_kind: 'tender_review_record' },
   } : undefined
+
   const admission = { verified: true }
   const authorize = vi.fn(async () => {})
 
@@ -124,6 +132,7 @@ it.each([null, 'evidence', 'justification', 'revision'])('checks signed Workspac
     if (documentRevision) {
       expect(body).toMatchObject({ document_revision: documentRevision, legal_verification_status: 'EVALUATED' })
     }
+
     return Response.json({ organization_id: scope.organizationId, workspace_id: scope.workspaceId,
       session_ref: 'workspace-owned:session_owned',
       ...(documentRevision ? { document_revision: documentRevision, legal_verification_status: 'EVALUATED' } : {}),
@@ -145,6 +154,7 @@ it.each([null, 'evidence', 'justification', 'revision'])('checks signed Workspac
   } else {
     await expect(execution).resolves.toMatchObject({ native_execution: { parity: 'MATCH', rule_outcomes: outcomes } })
   }
+
   expect(native).toHaveBeenCalledExactlyOnceWith('native-pack-evaluate', {
     admission, package: { package_hash: 'digest' }, release_pin: artifact, target_evidence_ref: occurrence,
     scope: { workspace_id: scope.workspaceId, organization_id: scope.organizationId }
@@ -165,6 +175,7 @@ it('requires the signed account before forwarding a protected Tender request', a
 
 it('reads Tender’s included Law Pack in signed scope without a review session', async () => {
   const dependency = { release_pin: artifact, version: '2.0.0', status: 'AVAILABLE' }
+
   const owners = { scope, authorize: vi.fn(async () => {}),
     cloud: vi.fn(async () => Response.json(dependency)), native: vi.fn() }
 
@@ -212,6 +223,7 @@ it('saves and reopens a comparison through the scoped Workspace owner', async ()
   const exact = { ...artifact, artifact_kind: 'tender_scenario_comparison', artifact_ref: 'tender-scenario-comparison:exact' }
   const cloud = vi.fn(async () => Response.json({ comparison_hash: exact.artifact_hash }))
   const owners = { scope, authorize: vi.fn(async () => 'DEVELOPMENT'), cloud, native: vi.fn() }
+
   const invoke = (action: string, method: string, body?: unknown) =>
     tenderWorkspaceOperation(tenderPluginPath + action + suffix, method, body, owners)
 
@@ -233,13 +245,18 @@ it('reads and reopens exact scenarios only in the signed DEVELOPMENT workspace',
     session_ref: 'workspace-owned:session_owned', preview_ref: 'tender-dev-preview:scenario',
     preview_hash: 'sha256:' + 'c'.repeat(64),
   }
+
   const scenario = { artifact_kind: 'tender_dev_preview', artifact_ref: preview.preview_ref, artifact_hash: preview.preview_hash }
+
   const cloud = vi.fn(async (path: string) => {
     if (path === '/api/tender-review/context') { return Response.json({ session_ref: preview.session_ref }) }
+
     if (path === '/api/tender-review/dev-previews') { return Response.json([preview]) }
     expect(path).toBe('/api/tender-review/dev-previews?preview_ref=tender-dev-preview%3Ascenario&hash=sha256%3A' + 'c'.repeat(64))
+
     return Response.json(preview)
   })
+
   const owners = { scope, authorize: vi.fn(async () => 'DEVELOPMENT'), cloud, native: vi.fn() }
   const read = () => tenderWorkspaceOperation(tenderPluginPath + '/scenario-history' + suffix, 'GET', undefined, owners)
   const reopen = () => tenderWorkspaceOperation(tenderPluginPath + '/reopen' + suffix, 'POST', scenario, owners)
@@ -259,12 +276,15 @@ it('reads catalog observations through the signed managed Workspace without a Te
     organization_id: scope.organizationId, workspace_id: scope.workspaceId,
     observation_pin: artifact
   }
+
   const newer = {...observation, attempted_at: '2026-12-10T00:01:00Z'}
   const review = {work_id: 'revision:exact', observation_pin: artifact}
+
   const series = () => Response.json({ items: [{ occurrences: [
     {result: { schema_version: 'china_law_catalog_result.v1', catalogs: [newer] }},
     {result: { schema_version: 'china_law_catalog_result.v1', catalogs: [observation], revision_work: [review] }}
   ] }] })
+
   const owners = { scope, authorize: vi.fn(async () => {}), cloud: vi.fn(async () => series()), native: vi.fn() }
   const read = () => tenderWorkspaceOperation(tenderPluginPath + '/catalog-coverage', 'GET', undefined, owners)
 
@@ -282,17 +302,21 @@ it('submits an exact-source documentary proposal through the signed review owner
   const preparation = { ...artifact, artifact_kind: 'workspace_artifact_preparation' }
   const head = { ...artifact, artifact_kind: 'tender_review_record' }
   const subject = { kind: 'SOURCE_OCCURRENCE', evidence_ref: occurrence }
+
   const response = {
     organization_id: scope.organizationId, workspace_id: scope.workspaceId, session_ref: 'workspace-owned:session_owned',
   }
+
   const owners = { scope, authorize: vi.fn(async () => 'DEVELOPMENT'),
     cloud: vi.fn(async () => Response.json(response)), native: vi.fn() }
+
   const input = {
     subject, request_id: 'request:test', cursor_ref: 'cursor:test', expected_material_context_revision: 4,
     target_artifact_pin: target, preparation_pin: preparation, expected_head_pin: head,
     proposed_replacement: 'Make the reference explicit.', user_note: '', action: 'NO_CONCERN_RAISED_IN_SCOPE',
     professional_assessment_pin: artifact,
   }
+
   const submit = (value: unknown) =>
     tenderWorkspaceOperation(tenderPluginPath + '/propose-documentary-change' + suffix, 'POST', value, owners)
 
@@ -312,25 +336,32 @@ it.each([false, true])('freezes a scoped documentary record only on the current 
   const record = { ...artifact, artifact_kind: 'tender_review_record' }
   const target = { ...artifact, artifact_kind: 'workspace_artifact' }
   const preparation = { ...artifact, artifact_kind: 'workspace_artifact_preparation' }
+
   const scopeFields = {
     organization_id: scope.organizationId,
     workspace_id: scope.workspaceId,
     session_ref: 'workspace-owned:session_owned'
   }
+
   const context = {
     ...scopeFields, target_artifact_pin: target, preparation_pin: preparation, material_context_revision: 8
   }
+
   const report = { ...scopeFields, report_ref: 'tender-review-report:test' }
+
   const cloud = vi.fn(async (route: string) => {
     if (route.startsWith('/api/tender-review/records/')) {
       return Response.json({
         ...context, target_artifact_pin: changed ? { ...target, artifact_ref: 'artifact:changed' } : target
       })
     }
+
     if (route === '/api/tender-review/context') { return Response.json(context) }
     expect(route).toBe('/api/tender-review/reports')
+
     return Response.json(report)
   })
+
   const owners = { scope, cloud, native: vi.fn(), authorize: vi.fn(async () => 'DEVELOPMENT') }
   const request = tenderWorkspaceOperation(tenderPluginPath + '/report' + suffix, 'POST', record, owners)
 
@@ -346,6 +377,7 @@ it.each([false, true])('freezes a scoped documentary record only on the current 
       episode_pin: null, predecessor_report_pin: null, expected_material_context_revision: 8
     })
   }
+
   expect(owners.native).not.toHaveBeenCalled()
 })
 
@@ -355,8 +387,10 @@ it('records the scoped reviewer assessment without accepting a substituted actio
     workspace_id: scope.workspaceId,
     session_ref: 'workspace-owned:session_owned'
   }
+
   const owners = { scope, cloud: vi.fn(async () => Response.json(response)),
     native: vi.fn(), authorize: vi.fn(async () => 'DEVELOPMENT') }
+
   const input = {
     request_id: 'reviewer-assessment', cursor_ref: 'cursor:test', expected_material_context_revision: 8,
     target_artifact_pin: { ...artifact, artifact_kind: 'workspace_artifact' },
@@ -365,6 +399,7 @@ it('records the scoped reviewer assessment without accepting a substituted actio
     action: 'LEAVE_UNRESOLVED', user_note: 'The reviewed occurrence has revised wording.',
     proposed_replacement: 'Do not propagate this', requested_material: 'Unrequested'
   }
+
   const submit = (value: unknown) =>
     tenderWorkspaceOperation(tenderPluginPath + '/save-review-record' + suffix, 'POST', value, owners)
 
