@@ -3,23 +3,24 @@
 from __future__ import annotations
 
 import argparse
-import glob
 from importlib.metadata import PackageNotFoundError, version
 import importlib.util
 import json
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
-
-def _repo_root(value: str | None) -> Path:
-    root = Path(value).resolve() if value else Path.cwd().resolve()
-    if not (root / "docs/document-governance.yaml").is_file():
-        raise ValueError("SEMANTIER_REPOSITORY_REQUIRED")
-    return root
+from services.core_local_application import (
+    _allowed_documents,
+    _path_for,
+    _registry,
+    _repo_root,
+    project_plan_operation,
+    read_local_decision,
+    record_local_decision,
+)
 
 
 def _alignment(root: Path):
@@ -33,40 +34,6 @@ def _alignment(root: Path):
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
-
-
-def _registry(root: Path) -> dict[str, Any]:
-    import yaml
-
-    value = yaml.safe_load((root / "docs/document-governance.yaml").read_text(encoding="utf-8"))
-    if not isinstance(value, dict) or not isinstance(value.get("documents"), dict):
-        raise ValueError("DOCUMENT_GOVERNANCE_REGISTRY_INVALID")
-    return value
-
-
-def _allowed_documents(root: Path) -> dict[str, str]:
-    documents = {key: str(spec["path"]) for key, spec in _registry(root)["documents"].items()}
-    documents["canonical-semantic-categories"] = "canonical/00-semantic-categories.md"
-    documents["knowledge-relation-taxonomy"] = "src/catalogs/knowledge_relation_taxonomy.v1.json"
-    return documents
-
-
-def _path_for(root: Path, ref: str) -> Path:
-    docs = _allowed_documents(root)
-    if ref in docs:
-        rel = docs[ref]
-    elif ref == "AGENTS.md" or (
-        ref.startswith("docs/plans/")
-        and ref.endswith(".md")
-        and ".." not in Path(ref).parts
-    ):
-        rel = ref
-    else:
-        raise ValueError("GOVERNED_KNOWLEDGE_REFERENCE_NOT_FOUND")
-    path = (root / rel).resolve()
-    if root not in path.parents or not path.is_file():
-        raise ValueError("GOVERNED_KNOWLEDGE_REFERENCE_NOT_FOUND")
-    return path
 
 
 def _json(value: Any) -> None:
@@ -209,6 +176,7 @@ def command_capabilities(_: argparse.Namespace) -> int:
             "knowledge.search",
             "knowledge.concept",
             "knowledge.show",
+            "knowledge.artifact",
             "knowledge.taxonomy",
             "knowledge.impacted",
             "knowledge.validate",
@@ -233,46 +201,14 @@ def command_capabilities(_: argparse.Namespace) -> int:
     return 0
 
 
-def _livingware_operator(explicit: str | None) -> Path:
-    if explicit:
-        candidate = Path(explicit).expanduser().resolve()
-        if candidate.is_file() and candidate.name == "dependency_operator.py":
-            return candidate
-        raise ValueError("LIVINGWARE_DEPENDENCY_OPERATOR_NOT_FOUND")
-    codex_home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
-    pattern = str(codex_home / "plugins/cache/livingware-engineer/livingware-engineer/*/skills/writing-plans/scripts/dependency_operator.py")
-    candidates = [Path(item) for item in glob.glob(pattern) if Path(item).is_file()]
-    if not candidates:
-        raise ValueError("LIVINGWARE_DEPENDENCY_OPERATOR_NOT_FOUND")
-    # Installed cache versions sort lexically poorly; compare numeric release
-    # components while accepting future compatible installed versions.
-    def version(path: Path) -> tuple[int, ...]:
-        release = path.parents[3].name
-        numbers = re.match(r"^(\d+(?:\.\d+)*)", release)
-        return tuple(int(part) for part in numbers.group(1).split(".")) if numbers else (0,)
-    return max(candidates, key=version)
-
-
 def command_operations(args: argparse.Namespace) -> int:
-    root = _repo_root(args.root)
-    plan = _path_for(root, args.plan)
-    operator = _livingware_operator(args.operator)
-    command = [sys.executable, str(operator), args.operation, str(plan)]
-    if args.before:
-        before = _path_for(root, args.before)
-        command.extend(["--before", str(before)])
-    if args.package:
-        command.extend(["--package", args.package])
-    completed = subprocess.run(command, check=False, capture_output=True, text=True)
-    if completed.stdout.strip():
-        try:
-            print(json.dumps(json.loads(completed.stdout), ensure_ascii=False, sort_keys=True, indent=2))
-        except json.JSONDecodeError:
-            _json({"error": "LIVINGWARE_OPERATOR_INVALID_OUTPUT", "detail": completed.stdout[-1000:]})
-            return 2
-    elif completed.stderr.strip():
-        _json({"error": "LIVINGWARE_OPERATOR_FAILED", "detail": completed.stderr[-1000:]})
-    return completed.returncode
+    status, result = project_plan_operation(
+        repo_root=_repo_root(args.root), operation=args.operation, plan_ref=args.plan,
+        before_ref=args.before, package=args.package, operator_path=args.operator,
+    )
+    if result is not None:
+        _json(result)
+    return status
 
 
 def _kernel_store(args: argparse.Namespace):
@@ -283,41 +219,44 @@ def _kernel_store(args: argparse.Namespace):
     if not args.organization or not args.workspace:
         raise ValueError("ORGANIZATION_AND_WORKSPACE_REQUIRED")
     path = ontology_build_store_path(args.workspace_root)
+    endpoint = getattr(args, "sqlite_rpc_endpoint", None)
+    if endpoint is not None:
+        return OntologyBuildStore(
+            path, local_rpc_endpoint=endpoint,
+            local_rpc_credential=os.environ.get("SEMANTIER_SQLITE_RPC_AUTH"),
+        ), endpoint
     return OntologyBuildStore(path), path
+
+
+def command_knowledge_artifact(args: argparse.Namespace) -> int:
+    from contracts.ontology_building import ArtifactPinV1
+    from services.core_knowledge_application import read_knowledge_artifact
+
+    pin = ArtifactPinV1.model_validate_json(args.pin.read_text(encoding="utf-8"))
+    store, _ = _kernel_store(args)
+    try:
+        _json(read_knowledge_artifact(
+            store=store, organization_id=args.organization, workspace_id=args.workspace, pin=pin,
+        ))
+        return 0
+    finally:
+        store.close()
 
 
 def command_decision(args: argparse.Namespace) -> int:
     from contracts.ontology_building import ArtifactPinV1
     from contracts.semantic_kernel import DecisionRecord
+
     store, path = _kernel_store(args)
     try:
+        scope = {"store": store, "organization_id": args.organization, "workspace_id": args.workspace}
         if args.operation == "record":
-            value = DecisionRecord.model_validate(json.loads(Path(args.input).read_text(encoding="utf-8")))
-            if (value.organization_id, value.workspace_id) != (args.organization, args.workspace):
-                raise ValueError("FORBIDDEN_SCOPE")
-            if value.purpose not in {"INFERENCE", "EVALUATION", "REVIEW"}:
-                raise ValueError("STANDALONE_AUTHORITY_BEARING_DECISION_FORBIDDEN")
-            if value.authorization is not None:
-                raise ValueError("ORDINARY_DECISION_MUST_NOT_CARRY_AUTHORIZATION")
-            for pin in (value.context, value.ontology, *value.evidence):
-                if store.get(organization_id=args.organization, workspace_id=args.workspace,
-                             artifact_ref=pin.artifact_ref, contract_type={
-                                 "context_graph": __import__("contracts.semantic_kernel", fromlist=["ContextGraph"]).ContextGraph,
-                                 "ontology": __import__("contracts.semantic_kernel", fromlist=["Ontology"]).Ontology,
-                                 "evidence": __import__("contracts.semantic_kernel", fromlist=["Evidence"]).Evidence,
-                             }[pin.artifact_kind]) is None:
-                    raise ValueError("DECISION_INPUT_PIN_NOT_FOUND")
-            store.put(value)
-            _json({"stored": True, "pin": value.pin().model_dump(mode="json"), "store": str(path), "purpose": value.purpose})
+            value = DecisionRecord.model_validate_json(Path(args.input).read_text(encoding="utf-8"))
+            pin = record_local_decision(**scope, value=value)
+            _json({"stored": True, "pin": pin, "store": str(path), "purpose": value.purpose})
         else:
             pin = ArtifactPinV1.model_validate_json(Path(args.pin).read_text(encoding="utf-8"))
-            if pin.artifact_kind != "decision_record":
-                raise ValueError("DECISION_RECORD_PIN_REQUIRED")
-            value = store.get(organization_id=args.organization, workspace_id=args.workspace,
-                              artifact_ref=pin.artifact_ref, contract_type=DecisionRecord)
-            if value is None or value.pin() != pin:
-                raise ValueError("DECISION_RECORD_NOT_FOUND_OR_HASH_MISMATCH")
-            _json(value.model_dump(mode="json"))
+            _json(read_local_decision(**scope, pin=pin))
         return 0
     finally:
         store.close()
@@ -412,6 +351,14 @@ def build_parser() -> argparse.ArgumentParser:
     show.add_argument("--lines", type=int, default=120)
     show.set_defaults(run=command_show)
 
+    artifact = commands.add_parser("artifact", help="Read an exact scoped Core knowledge artifact")
+    artifact.add_argument("--organization", required=True)
+    artifact.add_argument("--workspace", required=True)
+    artifact.add_argument("--workspace-root", required=True, type=Path)
+    artifact.add_argument("--pin", required=True, type=Path)
+    artifact.add_argument("--sqlite-rpc-endpoint", help="Explicit local-only SQLite RPC Store endpoint")
+    artifact.set_defaults(run=command_knowledge_artifact)
+
     taxonomy = commands.add_parser("taxonomy", help="Inspect the authoritative relation taxonomy")
     taxonomy.add_argument("--families-only", action="store_true")
     taxonomy.add_argument("--relation-type")
@@ -478,6 +425,13 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         _json({"error": str(exc)})
         return 2
+    except Exception as exc:
+        if getattr(args, "sqlite_rpc_endpoint", None) is not None:
+            from sqlite_rpc.errors import SqliteRpcError
+            if isinstance(exc, SqliteRpcError):
+                _json({"error": type(exc).__name__, "detail": str(exc)})
+                return 2
+        raise
 
 
 if __name__ == "__main__":

@@ -88,6 +88,10 @@ const LOCALES = {
     "saveCombinedClauseReview": "Save proposed combined review",
     sourceParagraph: position => `Paragraph ${position}`,
     "reportLawPackVersion": "Law Pack version used by this report",
+    "openCitedTenderOriginal": "Open cited Tender original",
+    "returnToCitingReport": "Return to citing report",
+    "reportSourceUnavailable": "The prepared document does not match the source pinned by this report.",
+    "registeredLaw": "Registered law",
     currentIncludedPackVersion: version => `Law Pack currently included in this workspace · v${version}`,
     "packVersionImpactUnknown": "This report remains pinned to its original version. The effect of using the included pack for this case has not been assessed.",
     "frozenReport": "Frozen report: current selections do not rebind its source or review snapshot.",
@@ -372,6 +376,10 @@ const LOCALES = {
     "saveCombinedClauseReview": "保存合并审阅建议",
     sourceParagraph: position => `第 ${position} 段`,
     "reportLawPackVersion": "此报告所用的法律知识包版本",
+    "openCitedTenderOriginal": "查看报告引用的招标原文",
+    "returnToCitingReport": "返回引用报告",
+    "reportSourceUnavailable": "已准备的文件与此报告固定的原文不匹配。",
+    "registeredLaw": "已登记法规",
     currentIncludedPackVersion: version => `当前工作区随附的法律知识包 · v${version}`,
     "packVersionImpactUnknown": "此报告仍使用原版本。使用当前随附知识包对本案的影响尚未评估。",
     "frozenReport": "报告已冻结。当前选择不会改变其来源或审阅快照。",
@@ -1181,9 +1189,21 @@ function TenderPage({ view: initialView = 'review' }) {
   const [error, setError] = useState('')
   const [status, setStatus] = useState('')
   const generation = useRef(0)
+  const sourcePane = useRef(null)
+  const reportPane = useRef(null)
   const context = data?.context
   const includedPack = context?.included_law_pack ?? includedReadback
-  const reportRelease = report?.admitted_advisory?.release_pin
+  const reportAdvisory = report?.admitted_advisory
+  const reportRelease = reportAdvisory?.release_pin
+  const citedTarget = reportAdvisory?.target_evidence
+  const citedSourceMatches = Boolean(context && citedTarget?.resolved_location &&
+    citedTarget.evidence?.evidenceRef && citedTarget.evidence.evidenceRef === citedTarget.subject?.evidence_ref &&
+    citedTarget.evidence?.sourceIdentityRef === report.source_identity_ref &&
+    report.source_identity_ref === context.source_identity_ref && report.source_hash === context.source_hash &&
+    ['target_artifact_pin', 'preparation_pin', 'canonical_source_ir_pin'].every(key => report[key] &&
+      report[key].artifact_kind === context[key]?.artifact_kind &&
+      report[key].artifact_ref === context[key]?.artifact_ref &&
+      report[key].artifact_hash === context[key]?.artifact_hash))
   const otherIncludedVersion = reportRelease && includedPack?.status === 'AVAILABLE' &&
     (includedPack.release_pin.artifact_hash !== reportRelease.artifact_hash ||
       includedPack.release_pin.artifact_ref !== reportRelease.artifact_ref)
@@ -1200,7 +1220,12 @@ function TenderPage({ view: initialView = 'review' }) {
   const verifiedPackage = selectedRelease && publishedPack?.release_pin.artifact_hash === selectedRelease.pin.artifact_hash
     ? publishedPack : null
   const model = data?.models.find(m => m.model_pin.artifact_ref === modelRef)
-  const request = useTenderApi(cloudOrigin, managed, session)
+  const api = useTenderApi(cloudOrigin, managed, session)
+
+  function focusPane(pane) {
+    pane.current?.scrollIntoView({ block: 'nearest' })
+    pane.current?.focus({ preventScroll: true })
+  }
 
   function clearReview() {
     setDecisionIntent([])
@@ -1340,7 +1365,7 @@ function TenderPage({ view: initialView = 'review' }) {
   async function openManagedReviewSession(selected, live) {
     const selectedScope = connection?.scope
     const stillOwnsSession = async () => {
-      const { scope, sessions } = await request('/managed-session')
+      const { scope, sessions } = await api('/managed-session')
       return scope?.user_id === selectedScope?.user_id
         && scope?.organization_id === selectedScope?.organization_id
         && scope?.workspace_id === selectedScope?.workspace_id
@@ -1596,31 +1621,31 @@ function TenderPage({ view: initialView = 'review' }) {
     if ((!managed && !connection) || data || view !== 'law-packs') return
     let current = true
     setAdmittedReadback(null)
-    request('/admitted-law-packs')
+    api('/admitted-law-packs')
       .then(value => { if (current) setAdmittedReadback(value) })
       .catch(() => { if (current) setAdmittedReadback({}) })
-    request('/default-law-pack')
+    api('/default-law-pack')
       .then(pack => { if (current) setIncludedReadback(pack) })
       .catch(() => { if (current) setIncludedReadback({ status: 'UNAVAILABLE' }) })
     return () => { current = false }
-  }, [managed, connection, data, view, request])
+  }, [managed, connection, data, view, api])
   useEffect(() => {
     if (!managed || !data || view !== 'review' || data.session_ref !== session) return
     let current = true
     setScenarioHistory(null)
-    request('/scenario-history?session_ref=' + encodeURIComponent(session))
+    api('/scenario-history')
       .then(previews => { if (current) setScenarioHistory({ session, previews }) })
       .catch(() => { if (current) setScenarioHistory({ session, failed: true }) })
     return () => { current = false }
-  }, [data, managed, request, session, view])
+  }, [data, managed, api, session, view])
   useEffect(() => {
     if (!data || view !== 'overview') return
     let current = true
-    request('/catalog-coverage')
+    api('/catalog-coverage')
       .then(value => { if (current) setCatalogReadback(value) })
       .catch(() => { if (current) setCatalogReadback(null) })
     return () => { current = false }
-  }, [data, managed, view, request])
+  }, [data, managed, view, api])
   const catalogTime = (label, iso) => h('p', null, t(label), ' ',
     iso ? h('time', { dateTime: iso }, iso) : t('unknownCoverage'))
   const catalogLink = (url, label) => url?.startsWith('https://')
@@ -1836,7 +1861,7 @@ function TenderPage({ view: initialView = 'review' }) {
           }
         })))),
       h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,300px),1fr))', gap: 24, alignItems: 'start' } },
-        h('section', { id: 'knowledge-documents', style: stack },
+        h('section', { id: 'knowledge-documents', ref: sourcePane, tabIndex: -1, style: stack },
           h('h2', { style: { margin: 0, fontSize: 16 } }, t('documentSource')),
           view === 'review' && select(t('reviewRole'), reviewRole,
             [['author', t('selfReview')], ['reviewer', t('professionalReview')]],
@@ -1847,9 +1872,11 @@ function TenderPage({ view: initialView = 'review' }) {
             }, busy),
           managed && session && context.source_identity_ref &&
             h(TenderDocumentCanvas, {
-              context, item, session, request,
+              context, item: reportAdvisory ? (citedSourceMatches ? citedTarget : null) : item,
+              session, request: api,
               scopeKey: [connectionId, gateway, profile], t,
             }),
+          citedSourceMatches && action(t('returnToCitingReport'), () => focusPane(reportPane), false, 'outline'),
           scopedClauseSources.length > 0 && h('section', { style: stack, 'data-testid': 'tender-scoped-clause-sources' },
             h('h3', null, t('scopedClauseSources')),
             ...scopedClauseSources.map(review => h('div', { key: review.review_ref, style: stack },
@@ -2037,7 +2064,7 @@ function TenderPage({ view: initialView = 'review' }) {
             })
           }
         }))),
-      report && h('section', { style: stack, 'data-testid': 'native-tender-report' },
+      report && h('section', { ref: reportPane, tabIndex: -1, style: stack, 'data-testid': 'native-tender-report' },
         h('h2', { style: { margin: 0, fontSize: 16 } }, t(sourceGroundedReport ? 'sourceGroundedReport' : report.document_decision ? 'proposedDocumentDecision' : 'annotatedDocx')),
         h('p', null, t('frozenReport')),
         sourceGroundedReport && h('p', null, t('sourceGroundedReportLimit')),
@@ -2078,6 +2105,15 @@ function TenderPage({ view: initialView = 'review' }) {
           otherIncludedVersion && h('dt', null, t('currentIncludedPackVersion', otherIncludedVersion.version)),
           otherIncludedVersion && h('dd', { style: { margin: 0 } }, h('code', { style: quoteStyle }, otherIncludedVersion.release_pin.artifact_hash))),
         otherIncludedVersion && h('p', null, t('packVersionImpactUnknown')),
+        reportAdvisory && h('div', { style: stack },
+          h('blockquote', { style: quoteStyle }, citedTarget.exact_quote),
+          citedSourceMatches
+            ? action(t('openCitedTenderOriginal'), () => focusPane(sourcePane), false, 'outline')
+            : h('p', { role: 'status' }, t('reportSourceUnavailable')),
+          h('details', null, h('summary', null, t('registeredLaw')),
+            ...reportAdvisory.legal_sections.map(section => h('figure', { key: section.stable_locator },
+              h('figcaption', null, section.stable_locator),
+              h('blockquote', { style: quoteStyle }, section.text))))),
         ...report.records.map(r => h('section', { key: r.record_ref, style: stack },
           h('blockquote', { style: quoteStyle }, r.exact_quote),
           r.user_note && h('p', { style: quoteStyle }, r.user_note),

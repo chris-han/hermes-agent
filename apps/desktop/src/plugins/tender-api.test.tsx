@@ -32,4 +32,13 @@ it('keeps Tender read requests stable across renders and binds the current revie
   })
   expect(tenderReview).toHaveBeenLastCalledWith('https://cloud.semantier.cn',
     '/api/plugins/tender_journey/context?session_ref=session-two', 'GET', undefined)
+
+  const sourceRequest = { material_context_revision: 2 }
+  await act(async () => {
+    await result.current('/prepared-source?session_ref=session-one', {
+      method: 'POST', body: sourceRequest,
+    })
+  })
+  expect(tenderReview).toHaveBeenLastCalledWith('https://cloud.semantier.cn',
+    '/api/plugins/tender_journey/prepared-source?session_ref=session-two', 'POST', sourceRequest)
 })

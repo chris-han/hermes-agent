@@ -691,8 +691,18 @@ class OntologyBuildStore:
         return self.learning_review_state(organization_id=organization_id,workspace_id=workspace_id,
             actor_ref=actor_ref,notice_id=notice_id)
 
-    def __init__(self, path: Path, *, read_only: bool = False) -> None:
+    def __init__(
+        self, path: Path, *, read_only: bool = False,
+        local_rpc_endpoint: str | None = None, local_rpc_credential: str | None = None,
+    ) -> None:
         self._path = Path(path)
+        self._local_rpc = local_rpc_endpoint is not None
+        if self._local_rpc:
+            if read_only or enabled():
+                raise ValueError("ONTOLOGY_SQLITE_RPC_REQUIRES_LOCAL_CORE_STORE")
+            from storage.ontology_sqlite_rpc_connection import connect_local_ontology
+            self._connection = connect_local_ontology(local_rpc_endpoint, local_rpc_credential)
+            return
         if read_only:
             if enabled():
                 raise ValueError('read-only replay requires an explicit retained local snapshot')
@@ -1152,6 +1162,8 @@ class OntologyBuildStore:
     @contextmanager
     def _guard_readonly_workspace_callback(self, label: str):
         """Keep validation and advisory supplementary verification read-only."""
+        if self._local_rpc:
+            raise RuntimeError("NATIVE_ONTOLOGY_CALLBACK_CONNECTION_REQUIRED")
         connection = self._connection
         if enabled():
             if not in_transaction(connection):raise RuntimeError(f"{label} requires an owned transaction")
@@ -1196,6 +1208,8 @@ class OntologyBuildStore:
 
     @contextmanager
     def _guard_workspace_index(self):
+        if self._local_rpc:
+            raise RuntimeError("NATIVE_ONTOLOGY_CALLBACK_CONNECTION_REQUIRED")
         connection = self._connection
         if enabled():
             with connection.callback_guard(readonly=False):yield
@@ -1425,8 +1439,18 @@ class OntologyBuildStore:
         try:
             self._insert_prepared(prepared)
             self._connection.commit()
-        except BaseException:
-            self._connection.rollback()
+        except BaseException as error:
+            if self._local_rpc:
+                from sqlite_rpc.errors import SqliteRpcError, UncertainCommit
+                if isinstance(error, UncertainCommit):
+                    self._connection.close()
+                    raise
+                try:
+                    self._connection.rollback()
+                except SqliteRpcError:
+                    self._connection.close()
+            else:
+                self._connection.rollback()
             raise
 
     def hr_interpretation_head(self, value):

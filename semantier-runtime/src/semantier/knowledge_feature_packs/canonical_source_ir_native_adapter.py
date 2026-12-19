@@ -3,13 +3,16 @@ import hashlib,io,zipfile
 from pathlib import Path
 from typing import Any
 from contracts.canonical_source_ir import CanonicalSourceDocument,ParserTrace,SourceBlock,SourceLocator,SourceMap,SourceMapping,Transformation,content_hash,source_block_identity
-from plugins.document_extraction.parsers import ooxml,pymupdf_native
 DOCX="application/vnd.openxmlformats-officedocument.wordprocessingml.document";PDF="application/pdf"
 def _sha(d:bytes):return "sha256:"+hashlib.sha256(d).hexdigest()
 def adapt_source_bytes(data:bytes,*,source_identity_ref:str,media_type:str,adapter_version:str="semantier.canonical_source_ir.native.docx.v2")->CanonicalSourceDocument:
  if media_type not in {DOCX,PDF}:raise ValueError("UNSUPPORTED_SOURCE_MEDIA_TYPE")
+ # Reading existing evidence never loads a managed document parser.
+ if media_type==DOCX:
+  from plugins.document_extraction.parsers import ooxml as parser
+ else:
+  from plugins.document_extraction.parsers import pymupdf_native as parser
  digest=_sha(data);blocks=[];maps=[];assets=[]
- parser=ooxml if media_type==DOCX else pymupdf_native
  parsed=parser.parse_bytes_bound(data,artifact_ref=source_identity_ref,source_sha256=digest,media_type=media_type,byte_length=len(data),execution_scope_ref="canonical-source-ir")
  if media_type==DOCX:
   with zipfile.ZipFile(io.BytesIO(data)) as z:

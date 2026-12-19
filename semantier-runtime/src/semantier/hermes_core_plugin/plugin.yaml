@@ -1,0 +1,6 @@
+name: semantier-core-local
+version: 0.1.0
+description: Explicitly scoped, standalone Semantier Core tool access for local Hermes profiles.
+kind: standalone
+provides_tools:
+  - semantier_core_local

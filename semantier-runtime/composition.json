@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "parent_commit": "68cc5a70df89f6ae8cad9cbba9acf99213d21758",
+  "parent_commit": "db5dda389ab30d3caa76ec957d21a3df3eca86fa",
   "files": [
     {
       "path": "MODEL-NOTICE.txt",
@@ -320,7 +320,7 @@
     },
     {
       "path": "src/agents/core_cli.py",
-      "sha256": "c8b8553c86dd8a49e1636e1e898dcf3f434a04b482fa57b07837c53a9b02b0cf"
+      "sha256": "74e44f5df16723e63cf40b564879dafdb27a6cb477651a64f8fdb55e8b9db34e"
     },
     {
       "path": "src/agents/core_decision_context.py",
@@ -3704,11 +3704,11 @@
     },
     {
       "path": "src/plugins/tender_journey/desktop/plugin.js",
-      "sha256": "21a99484244267ac89340158e5c4b920f6c6bea77296562aad9490d98a42d350"
+      "sha256": "7093449dde0d522129b742c1d629ff9f9f8f5463a4370b3f12bb89094e1df0a2"
     },
     {
       "path": "src/plugins/tender_journey/desktop/use-tender-api.js",
-      "sha256": "175df3490426d18d55067a7642ad702af97feae803bbf46e84899ef075e6221d"
+      "sha256": "8ae67cb879bcec27800e92e8fe9f4981b592b37946c32c437779313dcb0bd04a"
     },
     {
       "path": "src/plugins/tender_journey/plugin.yaml",
@@ -5175,6 +5175,14 @@
       "sha256": "875ce3712466cd6fee9f021c4ee292f8363389c4624086438015c80f5df60deb"
     },
     {
+      "path": "src/semantier/hermes_core_plugin/__init__.py",
+      "sha256": "72e8d6d2dfde8aa0306fca4740abf8c5d54ffe8d85ee450c8be40876e068df60"
+    },
+    {
+      "path": "src/semantier/hermes_core_plugin/plugin.yaml",
+      "sha256": "c117fe89c5c0c910f30617a0d44ac9050892ebfa3bead33f8d13e0f7a1e42efd"
+    },
+    {
       "path": "src/semantier/institutional_drift_monitor/__init__.py",
       "sha256": "ab75bfc51d77fcd0a4b52200e4575899c9f912262435f924ce3c6660222fa6c2"
     },
@@ -5216,7 +5224,7 @@
     },
     {
       "path": "src/semantier/knowledge_feature_packs/canonical_source_ir_native_adapter.py",
-      "sha256": "85d218e6d4afc4e0f2bbe71d17e91c5968733c6022133bc8b778fa528e2af90c"
+      "sha256": "dc60c6fff8524d58a747ddd0450baee7c025f50d584b30b17f2bc548304a4d8c"
     },
     {
       "path": "src/semantier/knowledge_feature_packs/evidence_resolver.py",
@@ -5557,6 +5565,14 @@
     {
       "path": "src/services/core_feishu_transport.py",
       "sha256": "1d3ed1b99db47ad3ecaf57987f799707c09105846315193555a28ed46db63d65"
+    },
+    {
+      "path": "src/services/core_knowledge_application.py",
+      "sha256": "a3a74903d808f2998735ef56e29da6600f34d809cae8cf8d99a1e63ec8e9ce1c"
+    },
+    {
+      "path": "src/services/core_local_application.py",
+      "sha256": "0bea705d1dfd45275e3381a33f980b27bcdf134d91d9792d3e933b683f084b1f"
     },
     {
       "path": "src/services/core_meeting_board_service.py",
@@ -6928,11 +6944,15 @@
     },
     {
       "path": "src/storage/ontology_build_store.py",
-      "sha256": "4bba8009f366808cc36a39a7c451a4b123d27aff6486154dae013f742e502be6"
+      "sha256": "a87861db252e5c0b4f1235a28a327e1751afdf00b623781b26f51389a17762e2"
     },
     {
       "path": "src/storage/ontology_postgres_connection.py",
       "sha256": "969f36f37fb6c8e3bbc6c2c6532f01fd793916adb23a96ce7e055bb3ba765303"
+    },
+    {
+      "path": "src/storage/ontology_sqlite_rpc_connection.py",
+      "sha256": "59d71b088f49fce47a3d183e44d5957b94dfca3d7e1734b05248f8a1c0f07da1"
     },
     {
       "path": "src/storage/policy_rule_candidate_store.py",
