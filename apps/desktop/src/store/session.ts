@@ -14,6 +14,7 @@ import {
 import { isMessagingSource } from '@/lib/session-source'
 import type { TileSessionFocusStamp } from '@/lib/session-timer-since'
 import { persistBoolean, persistString, readJson, storedBoolean, storedString, writeJson } from '@/lib/storage'
+import { getRendererHost } from '@/renderer-host'
 import type { SessionInfo, UsageStats } from '@/types/hermes'
 
 import { $removedSessionIds, isSessionRemovalPending, tombstoneRowIds } from './session-removal'
@@ -1470,6 +1471,19 @@ export function clearComposerSelectionOwner(): void {
 
 export const setConnection = (next: Updater<HermesConnection | null>) => {
   updateAtom($connection, next)
+  const connection = $connection.get()
+
+  // Every activation path must update Electron's sender route alongside the
+  // renderer descriptor. Profile activation can publish a connection without
+  // passing through useGatewayBoot's publication callback.
+  if (connection) {
+    getRendererHost()?.setActiveConnectionRoute?.({
+      connectionId: connection.connectionId ?? null,
+      profile: connection.profile,
+      registryScoped: connection.registryScoped === true
+    })
+  }
+
   // Repoint connection-scoped persistence (pins, manual session order,
   // remembered navigation) at the new backend's storage scope before any
   // consumer reconciles against it. A null descriptor (reconnect blip)

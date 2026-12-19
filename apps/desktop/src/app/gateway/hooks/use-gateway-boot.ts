@@ -281,15 +281,13 @@ export function useGatewayBoot({
 
       callbacksRef.current.onConnectionReady(next)
       setConnection(next)
-      desktop?.setActiveConnectionRoute?.(
-        next
-          ? {
-              connectionId: next.connectionId ?? null,
-              profile: next.profile,
-              registryScoped: next.registryScoped === true
-            }
-          : null
-      )
+
+      // Descriptor publication synchronizes concrete routes in setConnection.
+      // Boot still clears the main-process route when no connection is active.
+      if (!next) {
+        desktop?.setActiveConnectionRoute?.(null)
+      }
+
     }
 
     if (!desktopCandidate) {

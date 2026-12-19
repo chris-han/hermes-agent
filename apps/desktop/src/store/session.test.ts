@@ -86,6 +86,42 @@ import {
 
 const session = (over: Partial<SessionInfo>): SessionInfo => makeSessionInfo({ id: 'live', ...over })
 
+describe('native active connection route', () => {
+  it('publishes registry activation from the shared connection setter', () => {
+    const previous = Object.getOwnPropertyDescriptor(window, 'hermesDesktop')
+    const setActiveConnectionRoute = vi.fn()
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { setActiveConnectionRoute }
+    })
+
+    try {
+      setConnection({
+        baseUrl: 'https://workspace.example',
+        connectionId: 'semantier-cloud',
+        mode: 'remote',
+        profile: 'default',
+        registryScoped: true
+      } as never)
+
+      expect(setActiveConnectionRoute).toHaveBeenCalledOnce()
+      expect(setActiveConnectionRoute).toHaveBeenCalledWith({
+        connectionId: 'semantier-cloud',
+        profile: 'default',
+        registryScoped: true
+      })
+    } finally {
+      setConnection({ baseUrl: '', connectionId: 'local', mode: 'local', profile: 'default' } as never)
+
+      if (previous) {
+        Object.defineProperty(window, 'hermesDesktop', previous)
+      } else {
+        Reflect.deleteProperty(window, 'hermesDesktop')
+      }
+    }
+  })
+})
+
 describe('composer model persistence scope', () => {
   const local = { baseUrl: '', connectionId: 'local', mode: 'local' } as never
 
