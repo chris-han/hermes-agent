@@ -1,0 +1,1 @@
+Meeting confirmed: {title}, {start_time} – {end_time} ({timezone}). Wingman will remind you fifteen minutes before it starts.

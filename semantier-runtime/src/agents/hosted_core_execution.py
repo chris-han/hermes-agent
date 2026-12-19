@@ -100,17 +100,45 @@ def handle_core_work(packet, execution):
         return {"status": "denied"}
 
     from agents.corework_execution import scheduler_storage
-    from agents.task_api import validate_task_context
+    from agents.model_gateway.task_authority import split_inference
+    from agents.task_api import validate_task_context, validate_task_identity
+
+    split_submit = packet['operation'] == 'submit' and split_inference()
 
     def resolve_context():
         payload = decode_vt_session_token(packet["token"])
         if payload is None:
             raise PermissionError("Current signed execution session required")
-        context = validate_task_context(_context_from_identity_payload(payload, check_session=True), hosted=True)
+        context = _context_from_identity_payload(payload, check_session=True)
+        if split_submit:
+            validate_task_identity(context)
+        else:
+            context = validate_task_context(context, hosted=True)
         if (context.user_id, context.organization_id, context.workspace_id) != (
             packet["user"], packet["organization"], packet["workspace"],
         ):
             raise PermissionError("Hosted execution scope changed")
+        if split_submit:
+            from agents.managed_model_grant import ordinary_core_chat_work
+            from services.core_work_service import CoreWorkService
+
+            with scheduler_storage(context, workspace=True):
+                work = CoreWorkService()._load(context, packet["work"])["input"]
+            if ordinary_core_chat_work(work):
+                from agents.auth_db_postgres import connection
+                from agents.sessiondb_dev_selector import _registered_active_workspace_scope
+
+                home = context.hermes_home.resolve()
+                if context.workspace_root.resolve() != home:
+                    raise PermissionError("Hosted execution workspace binding changed")
+                with connection() as identity:
+                    _registered_active_workspace_scope(
+                        identity, user_id=context.user_id, workspace_id=context.workspace_id,
+                        organization_id=context.organization_id, home=home,
+                    )
+                # The Application grant binds this exact turn and payer before reservation.
+                return context
+            return validate_task_context(context, hosted=True)
         return context
 
     try:

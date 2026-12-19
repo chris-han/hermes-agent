@@ -1,0 +1,56 @@
+{
+  "form_knowledge_candidate": {
+    "name": "form_knowledge_candidate",
+    "description": "Persist a non-authoritative semantic-first candidate from an authenticated session upload. Preserves exact source anchors and unresolved interpretation without GraphIntent, approval, admission, or activation.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "request_id": {"type": "string", "minLength": 1},
+        "upload_ref": {"type": "string", "minLength": 1},
+        "upload_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      },
+      "required": ["request_id", "upload_ref", "upload_hash"],
+      "additionalProperties": false
+    }
+  },
+  "read_knowledge_candidate": {
+    "name": "read_knowledge_candidate",
+    "description": "Cold-read an exact semantic knowledge candidate in the authenticated workspace.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "candidate_ref": {"type": "string", "pattern": "^semantic-knowledge-candidate:[0-9a-f]{64}$"},
+        "candidate_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      },
+      "required": ["candidate_ref", "candidate_hash"],
+      "additionalProperties": false
+    }
+  },
+  "persist_formed_knowledge_candidate": {
+    "name": "persist_formed_knowledge_candidate",
+    "description": "Persist model-formed non-authoritative semantic statements against only the exact source blocks of an existing source candidate. Conditions, exceptions, and unresolved dependencies remain explicit draft content; this does not approve, admit, activate, or create GraphIntent.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "source_candidate_ref": {"type": "string", "pattern": "^semantic-knowledge-candidate:[0-9a-f]{64}$"},
+        "source_candidate_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "semantic_statements": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "text": {"type": "string", "minLength": 1},
+              "source_block_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}}
+            },
+            "required": ["text", "source_block_ids"],
+            "additionalProperties": false
+          }
+        },
+        "unresolved_uncertainties": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+      },
+      "required": ["source_candidate_ref", "source_candidate_hash", "semantic_statements", "unresolved_uncertainties"],
+      "additionalProperties": false
+    }
+  }
+}

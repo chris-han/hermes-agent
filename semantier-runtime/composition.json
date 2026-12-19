@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "parent_commit": "02a74b1bfafa8fae674b52194eca0b076cb2a4ad",
+  "parent_commit": "18b8e9a2701e52fd6ea86f42157f9454dce2a84e",
   "files": [
     {
       "path": "MODEL-NOTICE.txt",
@@ -464,7 +464,7 @@
     },
     {
       "path": "src/agents/hosted_core_execution.py",
-      "sha256": "6e5865cfd8f465c0012b810cddd67bdab371518bb348d8225a8a3f7e2c4998bb"
+      "sha256": "d1d9baa2cdf1accff6c1c71a43b0b80ac390e419bca122c0943ea3e11c2ecf6c"
     },
     {
       "path": "src/agents/hosted_main_goal.py",
@@ -912,7 +912,7 @@
     },
     {
       "path": "src/agents/task_api.py",
-      "sha256": "fc3dd768022381064054380a83e0aa37f967401050d2d59320aa979f0094cb2f"
+      "sha256": "4acca95680332e4c1638f4e439e9eb6b78ca61611c9ec48632c3f107266a4727"
     },
     {
       "path": "src/agents/task_bootstrap.py",
@@ -5592,7 +5592,7 @@
     },
     {
       "path": "src/services/core_work_execution_service.py",
-      "sha256": "11cd023b7afdce6d941d658185c3a89ca6450aa3540fd102c4a3794492437f5b"
+      "sha256": "69dc6b47a1780295407a38fe0be6bc0bcfe3afaa6dfc18b0aaf0342943c6394a"
     },
     {
       "path": "src/services/core_work_service.py",

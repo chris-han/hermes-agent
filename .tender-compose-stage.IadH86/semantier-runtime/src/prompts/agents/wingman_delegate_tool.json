@@ -1,0 +1,10 @@
+{
+  "name": "winman_delegate",
+  "description": "Delegate the user's bounded meeting coordination goal to their persistent Wingman agent. The server binds the current original conversation, owner and request identity. Returns a native admission receipt, not a completed meeting. Reuse the same instruction when recovering the same request. Do not use for recursive delegation or claim completion from a queued receipt.",
+  "parameters": {
+    "type": "object",
+    "properties": {"instruction": {"type": "string", "minLength": 1, "maxLength": 12000}},
+    "required": ["instruction"],
+    "additionalProperties": false
+  }
+}

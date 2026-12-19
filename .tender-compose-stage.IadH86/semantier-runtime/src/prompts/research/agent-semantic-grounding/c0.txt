@@ -1,0 +1,3 @@
+{scope}. The source policy says {clauses} The order in which the clauses take precedence is {priority}. A lower clause applies only when the clauses ahead of it do not apply. An unknown observation means the packet has no definite answer. If completing the unknowns could change which action is correct, return semantic UNKNOWN. If all completions agree, select that action. Here is the source packet with its original observation meanings and provenance.
+
+{packet}

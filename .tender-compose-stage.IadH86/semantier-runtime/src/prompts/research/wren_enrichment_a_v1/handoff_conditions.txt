@@ -1,0 +1,1 @@
+Preserve all source ambiguity and conflicts visible in current actor artifacts; no previous transcript is substituted for source facts.

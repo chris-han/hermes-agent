@@ -25,7 +25,7 @@ def context(request):
     return validate_task_context(ctx, hosted=scoped_runtime_credentials_protected())
 
 
-def validate_task_context(ctx, *, hosted=False):
+def validate_task_identity(ctx):
     if not ctx.authenticated:
         raise HTTPException(
             503 if ctx.auth_invalid_reason == "context_unavailable" else 401,
@@ -39,6 +39,10 @@ def validate_task_context(ctx, *, hosted=False):
         LearningTraceEvidenceService.public_scope(ctx)
     except PermissionError as exc:
         raise HTTPException(403, "Current workspace authority required") from exc
+
+
+def validate_task_context(ctx, *, hosted=False):
+    validate_task_identity(ctx)
     from agents.auth_db_postgres import connection
     from agents.model_gateway.task_authority import split_inference, task_invocation_scope
 

@@ -1,0 +1,11 @@
+Task scope
+{scope}
+
+Decision obligations in priority order
+{clauses}
+Order: {priority}
+Dependency: determine whether higher clauses apply before selecting lower clauses.
+UNKNOWN obligation: preserve uncertainty if the possible completions disagree on the winning action. Select the action if all completions agree.
+
+Exact observation binding table
+{packet}

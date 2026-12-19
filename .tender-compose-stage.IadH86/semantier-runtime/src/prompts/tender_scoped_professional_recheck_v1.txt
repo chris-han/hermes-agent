@@ -1,0 +1,3 @@
+Recheck the retained advisory in recheck_basis against the expanded source set. The prior assessment records the earlier concern and is not a finding about the new documents. Explain what the added proposals change, which requirements remain in the unchanged target, and what still needs reviewer confirmation. Treat proposed revisions as proposals until the supplied evidence establishes that they were applied. Ground the response in the selected exact source references, including the new source evidence bearing on the concern, and retain UNKNOWN for unresolved applicability or legal questions.
+
+Each design_source_documents provision gives its exact quote, resolved location, and evidence_ref. Use the full selected references for finding citations.

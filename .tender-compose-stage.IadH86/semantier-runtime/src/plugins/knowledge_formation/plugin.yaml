@@ -1,0 +1,16 @@
+name: knowledge_formation
+display_name: Knowledge Formation
+version: "1.1.0"
+description: Authenticated semantic-first source candidate formation and readback.
+author: Semantier
+kind: standalone
+platforms: [linux, macos, windows]
+platform_compatibility: [cli, weixin, feishu, api_server, acp]
+capability_contract:
+  schema_version: semantier.plugin_capabilities.v1
+  capabilities:
+    form_draft: controlled
+    read_draft: controlled
+    approve: deny
+    admit: deny
+    activate: deny

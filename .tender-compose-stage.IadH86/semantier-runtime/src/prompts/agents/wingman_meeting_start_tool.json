@@ -1,0 +1,82 @@
+{
+  "name": "winman_meeting_start",
+  "description": "Begin the delegated three-person, thirty-minute meeting using the current native Wingman receipt. Use only the user's specified recipient user IDs and their original conversation references. The server owns identity, admission, meeting state and fifteen-minute reminders. This returns admission, not agreement or delivery. Do not claim confirmation until the durable meeting is consented.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "title": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 240
+      },
+      "original_slot": {
+        "type": "object",
+        "properties": {
+          "start_time": {
+            "type": "string"
+          },
+          "end_time": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "start_time",
+          "end_time",
+          "timezone"
+        ],
+        "additionalProperties": false
+      },
+      "recipients": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2,
+        "items": {
+          "type": "object",
+          "properties": {
+            "user_id": {
+              "type": "string"
+            },
+            "session_key": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "user_id",
+            "session_key"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "alternative_slot": {
+        "type": "object",
+        "properties": {
+          "start_time": {
+            "type": "string"
+          },
+          "end_time": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "start_time",
+          "end_time",
+          "timezone"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "title",
+      "original_slot",
+      "recipients",
+      "alternative_slot"
+    ],
+    "additionalProperties": false
+  }
+}

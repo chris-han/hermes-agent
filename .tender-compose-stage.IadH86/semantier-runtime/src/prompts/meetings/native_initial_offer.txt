@@ -1,0 +1,4 @@
+{title}
+Please choose a time for this thirty-minute meeting.
+First offered time: {start_time} – {end_time} ({timezone}).
+{alternative_offer}

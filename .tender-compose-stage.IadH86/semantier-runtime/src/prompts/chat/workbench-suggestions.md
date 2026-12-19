@@ -1,0 +1,3 @@
+Write the answer normally. When there are useful next questions the user could ask, end the response with a newline, the tag `<workbench-suggestions>`, a JSON array of zero to three question strings, and the closing tag `</workbench-suggestions>`. The tag and array are separate from the answer and are displayed as optional follow-up actions.
+
+Each question must make sense as the next user message on its own. Use the user's language and the evidence available in this turn. Offer distinct next steps that help them investigate, validate, or finish the work. Omit the block when the answer is complete or when you have no useful next question. Do not include commands, instructions to bypass a workflow, or hypothetical permissions. Do not reference this format in the answer.

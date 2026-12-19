@@ -932,10 +932,10 @@ class ManagedWorkExecutionService:
             submitted_at = instant(row["created_at"]).isoformat()
             instruction += "\n\n" + anchor.text.format(submitted_at_utc=submitted_at)
         grant = None
-        hosted_core_chat = (
-            self._hosted_model_for_owner is not None and split_inference() and ordinary_core_chat_work(work)
-        )
+        hosted_core_chat = split_inference() and ordinary_core_chat_work(work)
         if hosted_core_chat:
+            if self._hosted_model_for_owner is None:
+                raise PermissionError("Protected Core Chat model grant unavailable")
             tasks = context.workspace_root / "tasks"
             if (tasks.resolve() != tasks or not tasks.is_dir() or not os.access(tasks, os.W_OK | os.X_OK)):
                 raise PermissionError("Current managed task workspace unavailable")
