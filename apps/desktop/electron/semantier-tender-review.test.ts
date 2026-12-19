@@ -61,7 +61,7 @@ it('refuses unregistered origins and signed-out Cloud sessions before Tender rea
   await expect(request('https://cloud.semantier.cn', () => true)).rejects.toMatchObject({ code: 'SEMANTIER_CLOUD_AUTH_REQUIRED' })
 })
 
-it.each([null, 'evidence', 'justification'])('checks complete rule evidence in signed Workspace scope (difference: %s)', async (difference) => {
+it.each([null, 'evidence', 'justification', 'revision'])('checks signed Workspace rule evidence and revision pins (%s)', async (difference) => {
   const target = { target_artifact_pin: { artifact_ref: 'target' }, preparation_pin: { artifact_ref: 'prepared' } }
   const outcomes = [{ rule_id: 'rule:exact', outcome: 'UNKNOWN' }]
   const evaluations = [{ ...outcomes[0], predicate_results: [{ evidence_refs: [occurrence] }] }]
@@ -88,6 +88,11 @@ it.each([null, 'evidence', 'justification'])('checks complete rule evidence in s
     artifact_hash: 'sha256:' + 'e'.repeat(64)
   }
 
+  const documentRevision = difference === 'revision' ? {
+    schema_version: 'tender_document_revision_link.v1',
+    predecessor_report_pin: { ...artifact, artifact_kind: 'tender_review_report' },
+    proposal_record_pin: { ...artifact, artifact_kind: 'tender_review_record' },
+  } : undefined
   const admission = { verified: true }
   const authorize = vi.fn(async () => {})
 
@@ -116,8 +121,12 @@ it.each([null, 'evidence', 'justification'])('checks complete rule evidence in s
         facts_projection_pin: factsProjection
       } })
 
+    if (documentRevision) {
+      expect(body).toMatchObject({ document_revision: documentRevision, legal_verification_status: 'EVALUATED' })
+    }
     return Response.json({ organization_id: scope.organizationId, workspace_id: scope.workspaceId,
       session_ref: 'workspace-owned:session_owned',
+      ...(documentRevision ? { document_revision: documentRevision, legal_verification_status: 'EVALUATED' } : {}),
       admitted_advisory: {
         rule_evaluations: hostedEvaluations, justifications: hostedJustifications, execution_epoch_pin: executionEpoch
       } })
@@ -128,9 +137,10 @@ it.each([null, 'evidence', 'justification'])('checks complete rule evidence in s
   expect(managed).toMatchObject({sessions: [{key: 'session_owned'}]})
 
   const execution = tenderWorkspaceOperation(tenderPluginPath + '/execute-published-pack' + suffix, 'POST',
-    { package: { package_hash: 'digest' }, release_pin: artifact, target_evidence_ref: occurrence }, owners)
+    { package: { package_hash: 'digest' }, release_pin: artifact, target_evidence_ref: occurrence,
+      ...(documentRevision ? { document_revision: documentRevision } : {}) }, owners)
 
-  if (difference) {
+  if (difference && difference !== 'revision') {
     await expect(execution).rejects.toThrow('NATIVE_TENDER_EXECUTION_PARITY_FAILED')
   } else {
     await expect(execution).resolves.toMatchObject({ native_execution: { parity: 'MATCH', rule_outcomes: outcomes } })

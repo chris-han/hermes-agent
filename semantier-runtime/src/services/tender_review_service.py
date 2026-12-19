@@ -303,7 +303,7 @@ class TenderReviewService:
         return [release for pin in store.list_artifact_pins(**scope, schema_version="ontology_release_bundle.v1")
                 if (release := cls._admitted_advisory_release(store, scope, pin)) is not None]
 
-    def context(self, *, ctx, cursor_ref=None, journey_ref=None, episode_ref=None, artifact_projection=None):
+    def context(self, *, ctx, cursor_ref=None, journey_ref=None, episode_ref=None, artifact_projection=None, include_prior_proposals=False):
         cursor = self._cursor(ctx, cursor_ref)
         from services.tender_scoped_review import _design_source_set
         design_source_set = _design_source_set(self, ctx, cursor)
@@ -433,6 +433,8 @@ class TenderReviewService:
         result["records"] = record_page["records"]
         result["records_continuation"] = record_page["continuation"]
         result["reports"] = self._list_reports(ctx, entry.artifact_pin)
+        if include_prior_proposals:
+            result["prior_documentary_proposals"] = self._prior_documentary_proposals(ctx, entry.artifact_pin, identity.source_hash)
         result["document_decision_contributions"] = self._decision_contributions(scope, result["reports"])
         episode_pin = None
         if (journey_ref is None) != (episode_ref is None):
@@ -488,11 +490,15 @@ class TenderReviewService:
                  if row else TenderReviewReportV1)
         return self._get(ctx, pin, model)
 
-    def _rows(self, ctx, target_pin, schema, limit, after="", *, preparation_pin=None):
+    def _rows(self, ctx, target_pin, schema, limit, after="", *, preparation_pin=None, prior_targets=False):
         self._scope(ctx)
         args = (ctx.organization_id, ctx.workspace_id, schema, self._session, ctx.user_id,
                 target_pin.artifact_ref, target_pin.artifact_hash)
-        if preparation_pin is None:
+        if prior_targets:
+            tail = sql_query("ORDER BY recorded_at DESC, artifact_ref DESC LIMIT ?",
+                             "ORDER BY recorded_at DESC, artifact_ref DESC LIMIT %s")
+            args += (limit,)
+        elif preparation_pin is None:
             tail = sql_query("AND artifact_ref>? ORDER BY artifact_ref LIMIT ?",
                              "AND artifact_ref>%s ORDER BY artifact_ref LIMIT %s")
             args += (after, limit)
@@ -508,14 +514,20 @@ class TenderReviewService:
                 "ORDER BY recorded_at DESC, artifact_ref DESC LIMIT %s",
             )
             args += (preparation_pin.artifact_ref, preparation_pin.artifact_hash, limit)
+        target = sql_query(
+            "json_extract(payload_json,'$.target_artifact_pin.artifact_ref')=? "
+            "AND json_extract(payload_json,'$.target_artifact_pin.artifact_hash')=?",
+            "(payload_json::jsonb #>> '{target_artifact_pin,artifact_ref}')=%s "
+            "AND (payload_json::jsonb #>> '{target_artifact_pin,artifact_hash}')=%s",
+        )
+        if prior_targets:
+            target = "NOT (" + target + ")"
         return self._store._connection.execute(
             sql_query("SELECT payload_json FROM ontology_build_artifacts WHERE organization_id=? AND workspace_id=? AND schema_version=? "
-            "AND json_extract(payload_json,'$.session_ref')=? AND json_extract(payload_json,'$.recorded_by')=? "
-            "AND json_extract(payload_json,'$.target_artifact_pin.artifact_ref')=? AND json_extract(payload_json,'$.target_artifact_pin.artifact_hash')=? ",
+            "AND json_extract(payload_json,'$.session_ref')=? AND json_extract(payload_json,'$.recorded_by')=? ",
             "SELECT payload_json FROM ontology_build_artifacts WHERE organization_id=%s AND workspace_id=%s AND schema_version=%s "
-            "AND (payload_json::jsonb #>> '{session_ref}')=%s AND (payload_json::jsonb #>> '{recorded_by}')=%s "
-            "AND (payload_json::jsonb #>> '{target_artifact_pin,artifact_ref}')=%s AND (payload_json::jsonb #>> '{target_artifact_pin,artifact_hash}')=%s ")
-            + tail, args,
+            "AND (payload_json::jsonb #>> '{session_ref}')=%s AND (payload_json::jsonb #>> '{recorded_by}')=%s ")
+            + "AND " + target + " " + tail, args,
         ).fetchall()
 
     def list_records(self, *, ctx, target_pin, limit=100, continuation=None):
@@ -548,6 +560,30 @@ class TenderReviewService:
             for row in self._rows(ctx, target_pin, schema, 100):
                 result.append(self.get_report(ctx=ctx, pin=model.model_validate_json(row[0]).pin()).model_dump(mode='json'))
         return result
+
+    def _prior_documentary_proposals(self, ctx, target_pin, source_hash):
+        proposals = []
+        for row in self._rows(ctx, target_pin, "tender_review_report.v1", 100, prior_targets=True):
+            candidate = TenderReviewReportV1.model_validate_json(row[0])
+            if candidate.episode_pin is not None or candidate.admitted_advisory is not None or candidate.source_hash == source_hash:
+                continue
+            report = self.get_report(ctx=ctx, pin=candidate.pin())
+            for record in report.records:
+                if (record.status != "RECORDED" or record.action != "PROPOSE_CHANGE"
+                        or not record.proposed_replacement.strip()
+                        or (record.target_artifact_pin, record.preparation_pin) !=
+                           (report.target_artifact_pin, report.preparation_pin)
+                        or record.pin() not in report.review_record_pins):
+                    continue
+                proposals.append(dict(
+                    predecessor_report_pin=report.pin().model_dump(mode="json"),
+                    proposal_record_pin=record.pin().model_dump(mode="json"),
+                    source_hash=report.source_hash,
+                    recorded_at=report.model_dump(mode="json")["recorded_at"],
+                    original_quote=record.exact_quote,
+                    proposed_replacement=record.proposed_replacement,
+                ))
+        return proposals
 
     def _decision_contributions(self, scope, reports):
         from contracts.decision_trajectory_projection import (

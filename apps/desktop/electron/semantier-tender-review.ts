@@ -240,6 +240,18 @@ export async function tenderWorkspaceOperation(
     return { scope: signedScope, session_ref: session, context: value, models: [], previews: [] }
   }
 
+  if (action === '/prior-proposals' && method === 'GET') {
+    const value = await read<TenderContext & { prior_documentary_proposals: JsonObject[] }>(
+      '/context?include_prior_proposals=1'
+    )
+    if (value.session_ref !== canonicalSession || !Array.isArray(value.prior_documentary_proposals)) {
+      throw new Error('The prior proposals could not be read for this Tender review session.')
+    }
+    await authorize()
+
+    return { items: value.prior_documentary_proposals }
+  }
+
   if ((action === '/saved-comparisons' && method === 'GET') ||
       (['/save-comparison', '/reopen-comparison'].includes(action) && method === 'POST')) {
     if (!development) { throw new Error('Tender scenario comparison requires a signed DEVELOPMENT workspace.') }
@@ -290,6 +302,19 @@ export async function tenderWorkspaceOperation(
 
   if (action === '/execute-published-pack') {
     const { release_pin, package: packageData, target_evidence_ref } = readTenderPackExecution(body)
+    const revisionInput = object(body).document_revision
+    let documentRevision
+    if (revisionInput !== undefined) {
+      const link = object(revisionInput)
+      if (link.schema_version !== 'tender_document_revision_link.v1') {
+        throw new Error('Select an exact Tender document revision.')
+      }
+      documentRevision = {
+        schema_version: link.schema_version,
+        predecessor_report_pin: pin(link.predecessor_report_pin, ['tender_review_report']),
+        proposal_record_pin: pin(link.proposal_record_pin, ['tender_review_record'])
+      }
+    }
     const admission = await read<JsonObject>('/published-packs/import', packageData)
 
     const evaluation = await native('native-pack-evaluate', {
@@ -316,15 +341,24 @@ export async function tenderWorkspaceOperation(
     await authorize()
 
     const report = await read<ScopedArtifact & {
+      document_revision?: typeof documentRevision
+      legal_verification_status?: string
       admitted_advisory: {
         rule_evaluations: JsonObject[]
         justifications: JsonObject[]
         execution_epoch_pin: ArtifactPin
       }
-    }>('/reports', command)
+    }>('/reports', {
+      ...command,
+      ...(documentRevision ? { document_revision: documentRevision, legal_verification_status: 'EVALUATED' } : {})
+    })
 
     verifyScope(report)
 
+    if (documentRevision && (!isDeepStrictEqual(documentRevision, report.document_revision) ||
+        report.legal_verification_status !== 'EVALUATED')) {
+      throw new Error('The saved report does not retain the selected Tender revision.')
+    }
     if (!isDeepStrictEqual(execution_epoch_pin, report.admitted_advisory?.execution_epoch_pin) ||
         !isDeepStrictEqual(evaluation.rule_evaluations, report.admitted_advisory?.rule_evaluations) ||
         !isDeepStrictEqual(evaluation.justifications, report.admitted_advisory?.justifications)) {

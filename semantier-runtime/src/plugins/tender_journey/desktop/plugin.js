@@ -22,6 +22,10 @@ const LOCALES = {
     revisedWording: "Selected revised wording",
     importSuccessor: "Edit a copy externally, then import the revised DOCX and select the revised clause.",
     recheckRevision: "Recheck selected revision and save report",
+    loadPriorProposals: "Find prior document proposals",
+    noPriorProposals: "No prior proposal is available for this review.",
+    resumePriorProposal: "Continue from this proposal",
+    priorProposalChanged: "The selected proposal no longer matches this review.",
     saveManualRevisionReport: "Save manual revision report",
     noEligibleLawPack: "No eligible Law Pack is available. This report records the selected review and states that legal automation was unavailable.",
     askAboutClause: "Ask Semantier about this clause",
@@ -310,6 +314,10 @@ const LOCALES = {
     revisedWording: "所选修订文本",
     importSuccessor: "请在外部编辑副本，导入修订后的 DOCX，然后选择修订条款。",
     recheckRevision: "复核所选修订并保存报告",
+    loadPriorProposals: "查找原文修改建议",
+    noPriorProposals: "此审阅没有可用的原文修改建议。",
+    resumePriorProposal: "从此建议继续",
+    priorProposalChanged: "所选修改建议与当前审阅不再匹配。",
     saveManualRevisionReport: "保存人工修订复核报告",
     noEligibleLawPack: "当前没有符合条件的法律知识包。此报告记录本次审阅，并注明法律自动化暂不可用。",
     askAboutClause: "向 Semantier 询问此条款",
@@ -1166,6 +1174,7 @@ function TenderPage({ view: initialView = 'review' }) {
   const [proposalText, setProposalText] = useState('')
   const [reviewRole, setReviewRole] = useState('author')
   const [revisionBasis, setRevisionBasis] = useState(null)
+  const [priorProposals, setPriorProposals] = useState(null)
   const [questions, setQuestions] = useState({})
   const focusedQuestionSend = useRef(new Set())
   const questionKey = item && contextQuestionKey(session, data?.context, item)
@@ -1233,7 +1242,7 @@ function TenderPage({ view: initialView = 'review' }) {
     setData(null); setCatalogReadback(null); setScenarioHistory(null); setConnection(null); setSession(''); setItem(null); setEvaluation(null)
     setProposalText(''); proposalRequest.current = null
     setReviewRole('author')
-    setRevisionBasis(null); setQuestions({})
+    setRevisionBasis(null); setPriorProposals(null); setQuestions({})
     setRecord(null); setReport(null); setNote(''); setModelRef(''); setFacts('{}'); setBasis('')
     setPublishedPack(null); setPublishedReleaseRef(''); setNativeExecution(null); setIncludedReadback(null); setAdmittedReadback(null)
     setKind('MANUAL_SOURCE_OBSERVATIONS'); setDisposition('LEAVE_UNRESOLVED'); setRequestedMaterial('')
@@ -1464,6 +1473,34 @@ function TenderPage({ view: initialView = 'review' }) {
   const updateQuestion = update => setQuestions(current => ({
     ...current, [questionKey]: { ...current[questionKey], ...update },
   }))
+  const priorProposalScope = JSON.stringify([context?.session_ref, context?.material_context_revision])
+  const priorProposalItems = priorProposals?.scope === priorProposalScope ? priorProposals.items : null
+  const loadPriorProposals = () => perform(async live => {
+    const { items } = await api('/prior-proposals')
+    if (live()) setPriorProposals({ scope: priorProposalScope, items })
+  })
+  const resumePriorProposal = selected => perform(async live => {
+    const predecessor = await api('/reopen', { method: 'POST', body: selected.predecessor_report_pin })
+    if (!live()) return
+    const proposal = predecessor.records.find(row =>
+      row.record_ref === selected.proposal_record_pin.artifact_ref &&
+      row.record_hash === selected.proposal_record_pin.artifact_hash)
+    if (predecessor.session_ref !== context.session_ref || predecessor.source_hash !== selected.source_hash ||
+        predecessor.source_hash === context.source_hash || predecessor.admitted_advisory || predecessor.episode_pin ||
+        proposal?.action !== 'PROPOSE_CHANGE' || proposal.status !== 'RECORDED' || !proposal.proposed_replacement.trim()) {
+      throw Error(t('priorProposalChanged'))
+    }
+    setRevisionBasis({
+      session, sourceHash: predecessor.source_hash, quote: proposal.exact_quote,
+      link: {
+        schema_version: 'tender_document_revision_link.v1',
+        predecessor_report_pin: pin('tender_review_report', predecessor, 'report'),
+        proposal_record_pin: pin('tender_review_record', proposal, 'record')
+      }
+    })
+    setReport(predecessor)
+    setPriorProposals(null)
+  })
   const hasRevisionBasis = revisionBasis?.session === session
   const isRevision = hasRevisionBasis && revisionBasis.sourceHash !== context?.source_hash
   const currentRevisionReview = Boolean(item && record?.status === 'RECORDED'
@@ -1776,6 +1813,16 @@ function TenderPage({ view: initialView = 'review' }) {
             if (live()) { setData(value); setItem(null); setEvaluation(null); setScenarioBaseline(null); setDecisionIntent([]); setRecord(null); setReport(null); setNativeExecution(null); setProposalText(''); proposalRequest.current = null; setNote(''); setStatus(['docxImported']) }
           })
         } })),
+      managed && view === 'review' && context?.status === 'READY' &&
+        (!hasRevisionBasis || isRevision) && context.material_context_revision > 0 && h('section', { style: stack },
+          action(t('loadPriorProposals'), loadPriorProposals, false, 'outline'),
+          priorProposalItems?.length === 0 && h('p', { role: 'status' }, t('noPriorProposals')),
+          ...(priorProposalItems ?? []).map(proposal => h('div', {
+            key: proposal.predecessor_report_pin.artifact_ref + ':' + proposal.proposal_record_pin.artifact_ref,
+          },
+          h('time', { dateTime: proposal.recorded_at }, proposal.recorded_at),
+          h('blockquote', { style: quoteStyle }, proposal.proposed_replacement),
+          action(t('resumePriorProposal'), () => resumePriorProposal(proposal), false, 'outline')))),
       hasRevisionBasis && !isRevision && h('p', { role: 'status' }, t('importSuccessor')),
       h('section', { id: 'knowledge-law-packs', style: stack, 'data-testid': 'native-tender-published-pack' },
         h('h2', { style: { margin: 0, fontSize: 16 } }, t('publishedTenderLawKnowledgePack')),

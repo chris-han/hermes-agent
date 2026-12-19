@@ -406,7 +406,9 @@ async def _command(request, model):
 
 @router.get("/api/tender-review/context")
 def context(request: Request):
-    query = _query(request, ("cursor_ref", "journey_ref", "episode_ref"))
+    query = _query(request, ("cursor_ref", "journey_ref", "episode_ref", "include_prior_proposals"))
+    if "include_prior_proposals" in query and query["include_prior_proposals"] != "1":
+        raise HTTPException(400, "INVALID_QUERY")
     if "episode_ref" in query and "journey_ref" not in query:
         raise HTTPException(400, "PAIRED_EPISODE_SELECTION_REQUIRED")
     with _owner(request, cursor_ref=query.get("cursor_ref"), native="journey_ref" in query, adoption=True) as (ctx, service):
@@ -424,7 +426,8 @@ def context(request: Request):
             if episode_ref is None and head.current_phase == "REVIEW_RESULTS":
                 episode_ref = head.latest_transition_id
         result = service.context(ctx=ctx, cursor_ref=query.get("cursor_ref"), artifact_projection=artifact_projection,
-            journey_ref=query.get("journey_ref") if episode_ref else None, episode_ref=episode_ref)
+            journey_ref=query.get("journey_ref") if episode_ref else None, episode_ref=episode_ref,
+            include_prior_proposals=query.get("include_prior_proposals") == "1")
         if journey is not None:
             result["native_journey"] = journey
         result["owner_adoptions"] = _adoption_entries(service)

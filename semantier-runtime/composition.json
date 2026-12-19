@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "parent_commit": "db5dda389ab30d3caa76ec957d21a3df3eca86fa",
+  "parent_commit": "02a74b1bfafa8fae674b52194eca0b076cb2a4ad",
   "files": [
     {
       "path": "MODEL-NOTICE.txt",
@@ -1276,7 +1276,7 @@
     },
     {
       "path": "src/agents/webapi/tender_review_routes.py",
-      "sha256": "3c2aa081734396dbabd434055ee05585ce1ade8071c64f959779fb506c962bb0"
+      "sha256": "af6ab25132044c8f00c45efb1dbb1ea93619a02f8a39ec470807fc566289340f"
     },
     {
       "path": "src/agents/webapi/tutor_invocation.py",
@@ -3704,7 +3704,7 @@
     },
     {
       "path": "src/plugins/tender_journey/desktop/plugin.js",
-      "sha256": "7093449dde0d522129b742c1d629ff9f9f8f5463a4370b3f12bb89094e1df0a2"
+      "sha256": "72cc77e792a3d9e0fbfe9a4a3d71fa5bd1cf76f29ef2e3d6df18d709e56c2333"
     },
     {
       "path": "src/plugins/tender_journey/desktop/use-tender-api.js",
@@ -6560,7 +6560,7 @@
     },
     {
       "path": "src/services/tender_review_service.py",
-      "sha256": "391fa6368138867852367f738baa0d58088ceb7f32bb39b38ca416f580f4d28a"
+      "sha256": "004260141cb1c5a483a16604ab9d590dae7599ae43c9ac3405a0ff905a9d2ffe"
     },
     {
       "path": "src/services/tender_scenario_comparison.py",
