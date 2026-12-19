@@ -59,6 +59,7 @@ describe('approval mode statusbar item', () => {
       .mockResolvedValueOnce({ value: 'smart' })
       .mockRejectedValueOnce(new Error('write lost'))
       .mockRejectedValueOnce(new Error('read lost'))
+
     render(<Harness profile="work" requestGateway={requestGateway} />)
 
     fireEvent.pointerDown(await screen.findByRole('button', { name: /smart/i }), { button: 0 })

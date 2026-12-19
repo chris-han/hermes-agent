@@ -229,6 +229,7 @@ export class FileSyncSupervisor {
     const status = await this.statusFor(normalizeSemantierWorkspaceOrigin(origin), identity)
 
     if (generation !== this.generation) {throw new Error('The account changed. Reconnect File Sync.')}
+
     if (!status.folder || !['Syncing', 'Synced'].includes(status.state)) {return}
 
     const folder = await this.localFolder(status.folder)

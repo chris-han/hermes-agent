@@ -13,6 +13,7 @@ afterEach(() => {
 
 function RouteReadout() {
   const { pathname, search } = useLocation()
+
   return <output>{pathname}{search}</output>
 }
 
