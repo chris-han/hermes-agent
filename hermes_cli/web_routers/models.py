@@ -94,7 +94,10 @@ def get_model_info(profile: Optional[str] = None):
     override) plus models.dev capabilities when available."""
     try:
         scoped_config = _load_config_scoped(profile)
-        model_cfg = scoped_config.get("model", "")
+        with _config_profile_scope(profile):
+            from hermes_cli.runtime_provider import _get_model_config
+
+            model_cfg = _get_model_config(config=scoped_config)
         model_name, provider = _main_model_fields(model_cfg)
         base_url = model_cfg.get("base_url", "") if isinstance(model_cfg, dict) else ""
         if provider == 'semantier-cloud' and not base_url:
@@ -299,6 +302,9 @@ def get_auxiliary_models(profile: Optional[str] = None):
     with http_failure("GET /api/model/auxiliary failed", 500, detail="Failed to read auxiliary config"):
         with _profile_scope(profile):
             cfg = load_config()
+            from hermes_cli.runtime_provider import _get_model_config
+
+            main_model_cfg = _get_model_config(config=cfg)
             # Inside the scope on purpose: plugin discovery and the resolver key on the same
             # context-local home, so profile B's rows come from B's plugins and B's config.
             plugin_tasks = _plugin_aux_tasks()
@@ -331,7 +337,7 @@ def get_auxiliary_models(profile: Optional[str] = None):
                if entry["key"] in effective else {}),
         } for entry in plugin_tasks)
 
-        model, provider = _main_model_fields(cfg.get("model", {}))
+        model, provider = _main_model_fields(main_model_cfg)
         return {"tasks": tasks, "main": {"provider": str(provider or ""), "model": str(model or "")}}
 
 

@@ -8,6 +8,7 @@ endpoint reported a started action.
 from __future__ import annotations
 
 import subprocess
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -95,3 +96,23 @@ def test_targeted_nopasswd_sudoers_still_elevates(unprivileged, system_scope_ins
     plain = runtime_command(tmp_path, ["gateway", "restart"])
     assert argv == ["sudo", "-n", *plain]
     assert probes == [["sudo", "-n", "true"], ["sudo", "-n", "-l", "--", *plain]]
+
+
+def test_source_venv_gateway_action_reuses_the_running_interpreter(monkeypatch, tmp_path):
+    """A source DEV gateway cannot restart through an unselected PM store Python."""
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "venv"))
+    monkeypatch.setattr(sys, "base_prefix", str(tmp_path / "python"))
+    monkeypatch.setenv("HERMES_DESKTOP_DEV_SERVER", "http://127.0.0.1:5174")
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "venv" / "bin" / "python"))
+
+    argv = _spawn(tmp_path, ["-p", "default", "gateway", "restart"], sudo_ok=True)
+
+    assert argv == [
+        str(tmp_path / "venv" / "bin" / "python"),
+        "-m",
+        "hermes_cli.main",
+        "-p",
+        "default",
+        "gateway",
+        "restart",
+    ]

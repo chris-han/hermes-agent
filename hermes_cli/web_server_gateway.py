@@ -491,7 +491,15 @@ def _spawn_hermes_action(
         _atomic_bytes(_ACTION_LOG_DIR / f"{name}.action_id", action_id.encode("ascii"))
 
     from hermes_cli._launchers import runtime_command
-    cmd = runtime_command(PROJECT_ROOT, subcommand)
+    # The normal unpackaged Desktop DEV server runs Hermes from the shared
+    # development venv. Its project checkout has no PM environment record, so
+    # the install-bound launcher selects the store Python and refuses before
+    # restarting. Keep the source DEV restart on the exact interpreter that
+    # booted this Gateway; installed launches continue through PM.
+    if os.environ.get("HERMES_DESKTOP_DEV_SERVER") and sys.prefix != sys.base_prefix:
+        cmd = [sys.executable, "-m", "hermes_cli.main", *subcommand]
+    else:
+        cmd = runtime_command(PROJECT_ROOT, subcommand)
     if _action_targets_system_gateway(subcommand):
         # A system-scope lifecycle verb spawned as the dashboard's own user can only ever write
         # "System gateway <verb> requires root" into this log, so the button never worked on a

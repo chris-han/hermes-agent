@@ -40,6 +40,19 @@ from agent.auxiliary_client import (
 )
 
 
+def test_auxiliary_main_identity_uses_the_readonly_model_config_path(monkeypatch):
+    import agent.auxiliary_client as auxiliary
+    from hermes_cli import runtime_provider
+
+    monkeypatch.setattr(auxiliary, "_runtime_main_value", lambda _field: None)
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: {"model": None})
+    values = {"HERMES_INFERENCE_MODEL": "qwen3.5-plus", "HERMES_INFERENCE_PROVIDER": "Alibaba"}
+    monkeypatch.setattr(runtime_provider, "get_secret_str", lambda key, default="": values.get(key, default))
+
+    assert auxiliary._read_main_field("model", readonly=True) == "qwen3.5-plus"
+    assert auxiliary._read_main_field("provider", readonly=True, lower=True) == "alibaba"
+
+
 def _jwt_with_claims(claims: dict) -> str:
     header = base64.urlsafe_b64encode(b'{"alg":"none","typ":"JWT"}').decode().rstrip("=")
     payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")

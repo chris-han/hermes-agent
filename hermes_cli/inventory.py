@@ -47,7 +47,9 @@ def load_picker_context() -> ConfigContext:
     from hermes_cli.cloud_device_client import without_unavailable_cloud_default
 
     cfg = without_unavailable_cloud_default(load_config())
-    model_cfg = cfg.get("model", {})
+    from hermes_cli.runtime_provider import _get_model_config
+
+    model_cfg = _get_model_config(config=cfg)
     if isinstance(model_cfg, dict):
         # YAML parses unquoted scalars as int (`provider: 2070`); keep strings so picker/options
         # paths never call `.strip()` on an int.

@@ -498,14 +498,23 @@ def _auto_detect_local_model(base_url: str) -> str:
     return ""
 
 
-def _get_model_config() -> dict[str, Any]:
+def _get_model_config(config: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """``model`` config section with ``model`` accepted as an alias for ``default``, a dict
-    ``default`` split into model/provider, and a local single-model server auto-detected."""
-    config = load_config()
+    ``default`` split into model/provider, and a local single-model server auto-detected.
+
+    The local Desktop Gateway uses the protected launcher-provided inference environment as its
+    main-model default only when no model is saved. Hosted Core and task runtimes keep their
+    authenticated Workspace/session model binding and never inherit a process-wide model.
+    """
+    config = load_config() if config is None else config
     model_cfg = config.get("model")
-    if isinstance(model_cfg, str) and model_cfg.strip():
-        return {"default": model_cfg.strip()}
-    if not isinstance(model_cfg, dict):
+    if isinstance(model_cfg, str):
+        if model_cfg.strip():
+            return {"default": model_cfg.strip()}
+        model_cfg = {}
+    elif model_cfg is None:
+        model_cfg = {}
+    elif not isinstance(model_cfg, dict):
         return {}
     cfg = dict(model_cfg)
     if not cfg.get("default") and cfg.get("model"):
@@ -518,6 +527,21 @@ def _get_model_config() -> dict[str, Any]:
         if cfg_provider and not cfg.get("provider"):
             cfg["provider"] = cfg_provider
         _default = cfg_model
+    if not str(_default or "").strip() and _FROZEN_RUNTIME_CONFIG.get() is None:
+        import os
+
+        if (os.environ.get("SEMANTIER_HOSTED_CORE_EXECUTION") != "1"
+                and os.environ.get("SEMANTIER_RUNTIME_MODE") != "tasks"):
+            env_model = (get_secret_str("HERMES_INFERENCE_MODEL", "")
+                         or get_secret_str("HERMES_MODEL", "")).strip()
+            if env_model:
+                cfg["default"] = env_model
+                env_provider = get_secret_str("HERMES_INFERENCE_PROVIDER", "").strip()
+                if env_provider:
+                    cfg["provider"] = env_provider.lower()
+                elif not cfg.get("provider") and "/" in env_model:
+                    cfg["provider"] = env_model.split("/", 1)[0].lower()
+                _default = env_model
     base_url = (cfg.get("base_url") or "").strip()
     if not str(_default or "").strip() and base_url and base_url_hostname(base_url) in ("localhost", "127.0.0.1"):
         detected = _auto_detect_local_model(base_url)

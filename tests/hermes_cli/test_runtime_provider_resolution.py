@@ -8,6 +8,42 @@ import pytest
 from hermes_cli import runtime_provider as rp
 
 
+def test_local_inference_environment_fills_only_a_missing_model(monkeypatch):
+    monkeypatch.delenv("SEMANTIER_HOSTED_CORE_EXECUTION", raising=False)
+    monkeypatch.delenv("SEMANTIER_RUNTIME_MODE", raising=False)
+    values = {
+        "HERMES_INFERENCE_MODEL": "qwen3.5-plus",
+        "HERMES_INFERENCE_PROVIDER": "Alibaba",
+    }
+    monkeypatch.setattr(rp, "get_secret_str", lambda key, default="": values.get(key, default))
+
+    assert rp._get_model_config(config={"model": None}) == {
+        "default": "qwen3.5-plus",
+        "provider": "alibaba",
+    }
+    assert rp._get_model_config(config={"model": {"default": "saved-model", "provider": "saved"}}) == {
+        "default": "saved-model",
+        "provider": "saved",
+    }
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        {"SEMANTIER_HOSTED_CORE_EXECUTION": "1"},
+        {"SEMANTIER_RUNTIME_MODE": "tasks"},
+    ],
+)
+def test_hosted_and_task_runtimes_do_not_inherit_local_inference_defaults(monkeypatch, environment):
+    monkeypatch.delenv("SEMANTIER_HOSTED_CORE_EXECUTION", raising=False)
+    monkeypatch.delenv("SEMANTIER_RUNTIME_MODE", raising=False)
+    for key, value in environment.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(rp, "get_secret_str", lambda *_args, **_kwargs: pytest.fail("local default read"))
+
+    assert rp._get_model_config(config={"model": None}) == {}
+
+
 def test_configured_api_key_provider_without_key_fails_closed(monkeypatch):
     """A saved provider must not resolve as another authenticated provider."""
     monkeypatch.setattr(

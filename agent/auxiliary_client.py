@@ -2453,7 +2453,12 @@ def _read_main_field(field: str, *, readonly: bool, lower: bool = False) -> str:
     with contextlib.suppress(Exception):
         from hermes_cli import config as _cfg_mod
         cfg = (_cfg_mod.load_config_readonly if readonly else _cfg_mod.load_config)()
-        model_cfg = cfg.get("model", {})
+        if field in {"model", "provider"}:
+            from hermes_cli.runtime_provider import _get_model_config
+
+            model_cfg = _get_model_config(config=cfg)
+        else:
+            model_cfg = cfg.get("model", {})
         if field == "model" and isinstance(model_cfg, str) and model_cfg.strip():
             return model_cfg.strip()
         if isinstance(model_cfg, dict):
