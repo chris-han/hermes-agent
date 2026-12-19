@@ -1090,7 +1090,7 @@ const officeViewerConfig = {
   pinnedVersion: '@file-viewer/react@2.3.0 + @file-viewer/preset-office@2.3.3',
 }
 
-function TenderDocumentCanvas({ context, item, session, request, scopeKey, t }) {
+function TenderDocumentCanvas({ context, item, session, request, scopeKey, onEvidenceReady, t }) {
   const { renderedMode } = useTheme()
   const [resolution, setResolution] = useState(null)
   const {
@@ -1127,6 +1127,10 @@ function TenderDocumentCanvas({ context, item, session, request, scopeKey, t }) 
     const bytes = Uint8Array.from(atob(result.content_base64), character => character.charCodeAt(0))
     return { kind: 'ready', blob: new Blob([bytes], { type: mediaType }), filename: documentName, mediaType }
   }, [request, contentUrl, revision, sourceIdentityRef, sourceHash, mediaType, documentName, t])
+  const reportResolution = useCallback(status => {
+    setResolution(status)
+    if (status) onEvidenceReady()
+  }, [onEvidenceReady])
   if (!OfficeDocumentRendererSlot || !source) return h('p', { role: 'status' }, t('documentCanvasUnavailable'))
   const evidenceRef = item?.subject.evidence_ref
   return h('div', { style: { minWidth: 0 } }, h(OfficeDocumentRendererSlot, {
@@ -1136,12 +1140,14 @@ function TenderDocumentCanvas({ context, item, session, request, scopeKey, t }) 
     pdfAssetBaseUrl: '/', sameOriginViolation: false,
     selectedEvidenceRef: evidenceRef, selectedAnchorRef: evidenceRef,
     selectedText: item?.exact_quote, presentationLocation: item?.resolved_location,
-    onResolutionStatusChange: setResolution,
+    onResolutionStatusChange: reportResolution,
   }), h('div', { role: 'status' }, resolution))
 }
 
 const contextQuestionKey = (session, context, item) =>
   JSON.stringify([session, context?.source_hash, item.subject.evidence_ref])
+
+let pendingReviewReturn = null
 
 function TenderPage({ view: initialView = 'review' }) {
   const [view, setView] = useState(initialView)
@@ -1198,6 +1204,9 @@ function TenderPage({ view: initialView = 'review' }) {
   const [error, setError] = useState('')
   const [status, setStatus] = useState('')
   const generation = useRef(0)
+  const page = useRef(null)
+  const returnPosition = useRef(null)
+  const evidencePane = useRef(null)
   const sourcePane = useRef(null)
   const reportPane = useRef(null)
   const context = data?.context
@@ -1237,6 +1246,7 @@ function TenderPage({ view: initialView = 'review' }) {
   }
 
   function clearReview() {
+    returnPosition.current = null
     setDecisionIntent([])
     setScenarioBaseline(null)
     setData(null); setCatalogReadback(null); setScenarioHistory(null); setConnection(null); setSession(''); setItem(null); setEvaluation(null)
@@ -1277,12 +1287,54 @@ function TenderPage({ view: initialView = 'review' }) {
       const origin = new URL(cloud.url).origin
       if (live()) setCloudOrigin(origin)
       const identity = await window.hermesDesktop.workspace.identity(origin)
-      if (!identity.authenticated) return
+      if (!identity.authenticated || !live()) return
       const value = await window.hermesDesktop.workspace.tenderReview(origin, '/api/plugins/tender_journey/managed-session', 'GET')
-      if (live()) { setManaged(true); setConnection(value) }
+      if (!live()) return
+      setManaged(true)
+      setConnection(value)
+      const saved = pendingReviewReturn
+      if (initialView !== 'review' || !saved) return
+      pendingReviewReturn = null
+      if (saved.origin !== origin || saved.scope.user_id !== value.scope?.user_id
+        || saved.scope.organization_id !== value.scope?.organization_id
+        || saved.scope.workspace_id !== value.scope?.workspace_id
+        || !value.sessions.some(row => row.key === saved.session)) return
+      const query = new URLSearchParams({ session_ref: saved.session })
+      const restored = await window.hermesDesktop.workspace.tenderReview(
+        origin, '/api/plugins/tender_journey/context?' + query, 'GET')
+      if (!live() || restored.context.session_ref !== saved.sessionRef
+        || restored.scope?.user_id !== saved.scope.user_id
+        || restored.scope?.organization_id !== saved.scope.organization_id
+        || restored.scope?.workspace_id !== saved.scope.workspace_id) return
+      setSession(saved.session)
+      setData(restored)
+      if (restored.context.material_context_revision !== saved.materialRevision
+        || restored.context.source_hash !== saved.sourceHash) return
+      const selected = restored.context.source_items.find(row => sameSubject(row.subject, saved.subject))
+      if (!selected) return
+      setSearch(saved.search)
+      chooseItem(selected, restored.context)
+      setQuestions({ [contextQuestionKey(saved.session, restored.context, selected)]: saved.question })
+      returnPosition.current = saved.evidenceTop
     })
     return () => { ++generation.current }
   }, [connectionId, gateway, profile])
+
+  useEffect(() => {
+    if (!item || returnPosition.current === null) return
+    const selected = sourcePane.current?.querySelector('[data-testid="native-tender-sources"] [aria-pressed="true"]')
+    const focusTarget = selected || sourcePane.current
+    focusTarget?.focus({ preventScroll: true })
+  }, [item])
+
+  const restorePageScroll = useCallback(() => {
+    if (returnPosition.current !== null && page.current && evidencePane.current) {
+      // Keep the clause at the same viewport position after Flyfish reveals its range.
+      const evidenceTop = evidencePane.current.getBoundingClientRect().top - page.current.getBoundingClientRect().top
+      page.current.scrollTop += evidenceTop - returnPosition.current
+      returnPosition.current = null
+    }
+  }, [])
 
   useEffect(() => {
     if (!cloudOrigin) return
@@ -1315,12 +1367,13 @@ function TenderPage({ view: initialView = 'review' }) {
     })
   }, [cloudOrigin])
 
-  function chooseItem(value) {
+  function chooseItem(value, sourceContext = context) {
+    returnPosition.current = null
     setScenarioBaseline(null)
     setProposalText(''); proposalRequest.current = null
     setDecisionIntent([])
     setItem(value); setEvaluation(null); setReport(null); setFacts('{}'); setBasis(''); setKind('MANUAL_SOURCE_OBSERVATIONS')
-    const latest = context.records.filter(r => sameSubject(r.subject, value.subject))
+    const latest = sourceContext.records.filter(r => sameSubject(r.subject, value.subject))
       .sort((a, b) => b.recorded_at.localeCompare(a.recorded_at))[0] || null
     setRecord(latest); setNote(latest?.user_note || ''); setDisposition(latest?.action || 'LEAVE_UNRESOLVED'); setRequestedMaterial(latest?.requested_material || '')
     if (latest?.dev_preview_snapshot) {
@@ -1403,7 +1456,15 @@ function TenderPage({ view: initialView = 'review' }) {
     if (!await openManagedReviewSession(selected, live) && live()) setStatus(['scenarioChatUnavailable'])
   })
   const handoffToChat = (text, addedStatus) => perform(async live => {
+    const saved = managed && item && connection?.scope && addedStatus === 'questionForChat' ? {
+      origin: cloudOrigin, scope: connection.scope, session, sessionRef: context.session_ref,
+      materialRevision: context.material_context_revision, sourceHash: context.source_hash,
+      subject: item.subject, search, question,
+      evidenceTop: evidencePane.current.getBoundingClientRect().top - page.current.getBoundingClientRect().top
+    } : null
+    if (saved) pendingReviewReturn = saved
     if (managed && !await openManagedReviewSession(session, live)) {
+      if (saved && pendingReviewReturn === saved) pendingReviewReturn = null
       if (live()) setStatus(['scenarioChatUnavailable'])
       return
     }
@@ -1730,7 +1791,7 @@ function TenderPage({ view: initialView = 'review' }) {
           h('code', null, row.observation_pin.artifact_hash))))),
     h(Button, { type: 'button', variant: 'secondary', onClick: () => setView('review') }, t('review')))
 
-  return h('main', { 'data-testid': 'native-tender-page', style: { ...stack, padding: 'clamp(8px, 4%, 24px)', height: '100%', overflow: 'auto', overflowWrap: 'anywhere', alignContent: 'start' } },
+  return h('main', { ref: page, 'data-testid': 'native-tender-page', style: { ...stack, padding: 'clamp(8px, 4%, 24px)', height: '100%', overflow: 'auto', overflowWrap: 'anywhere', alignContent: 'start' } },
     h('header', { style: stack },
       h('h1', { style: { margin: 0, fontSize: 22, fontWeight: 600 } }, view === 'overview' ? t('assets') : view === 'documents' ? t('documents') : view === 'law-packs' ? t('packs') : t('tenderLawReview')),
       knowledgeNavigation,
@@ -1921,6 +1982,7 @@ function TenderPage({ view: initialView = 'review' }) {
             h(TenderDocumentCanvas, {
               context, item: reportAdvisory ? (citedSourceMatches ? citedTarget : null) : item,
               session, request: api,
+              onEvidenceReady: restorePageScroll,
               scopeKey: [connectionId, gateway, profile], t,
             }),
           citedSourceMatches && action(t('returnToCitingReport'), () => focusPane(reportPane), false, 'outline'),
@@ -1940,7 +2002,7 @@ function TenderPage({ view: initialView = 'review' }) {
               style: { textAlign: 'left', whiteSpace: 'normal', overflowWrap: 'anywhere', minWidth: 0, justifyContent: 'flex-start' },
               onClick: () => chooseItem(i), 'aria-pressed': sameSubject(item?.subject, i.subject) }, i.exact_quote))),
           h('small', null, t('showingUpToMatchingSourceOccurrences')),
-          item && h('section', { style: stack, 'data-testid': 'native-tender-document-evidence' },
+          item && h('section', { ref: evidencePane, style: stack, 'data-testid': 'native-tender-document-evidence' },
             h('h3', { style: { margin: 0 } }, t('selectedOriginalClause')),
             h('blockquote', { style: quoteStyle }, item.exact_quote),
             managed && view === 'review' && h('div', { style: stack },
@@ -1948,7 +2010,7 @@ function TenderPage({ view: initialView = 'review' }) {
                 () => updateQuestion({ open: true }), false, 'outline'),
               question?.open && h('div', { style: stack },
                 field(t('questionForChat'), h(Textarea, {
-                  autoFocus: true, value: question.text ?? '', maxLength: 2000, disabled: busy,
+                  autoFocus: returnPosition.current === null, value: question.text ?? '', maxLength: 2000, disabled: busy,
                   onChange: event => updateQuestion({ text: event.target.value }),
                 })),
                 continuation && action(t('sendReviewFollowup'), sendReviewFollowup,
