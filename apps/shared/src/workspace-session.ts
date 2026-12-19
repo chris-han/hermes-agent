@@ -121,8 +121,10 @@ export function createWorkspaceSessionReads(
     },
     async history(sessionKey: string, afterId?: string): Promise<WorkspaceHistory> {
       if (afterId !== undefined && !/^\d+$/.test(afterId)) { throw new Error('Invalid message cursor.') }
+
       const nativeHistory = async (): Promise<WorkspaceHistory> => {
         const nativeQuery = afterId === undefined ? '' : '?after_id=' + encodeURIComponent(afterId)
+
         const snapshot = await (await request(
           '/api/sessions/' + encodeURIComponent(sessionKey) + '/messages' + nativeQuery
         )).json()

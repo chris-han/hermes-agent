@@ -530,6 +530,7 @@ it('uses signed Cloud inventory for the plugin list and refuses plugin mutations
     { id: 'tender_journey', version: '0.4.9', enabled: true, tools: ['tender_journey_resolve'] },
     { id: 'disabled_plugin', enabled: false, tools: ['inactive_tool'] }
   ] })
+
   Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: {
     api, workspace: { identity: vi.fn().mockResolvedValue(identity) }
   } })

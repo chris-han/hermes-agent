@@ -105,12 +105,15 @@ export function StatusbarControls({ className, leftItems = [], items = [], ...pr
     !item.hidden && (item.lockedVisible || !item.toggleLabel || !hiddenIds.includes(item.id))
 
   const visibleLeft = leftItems.filter(visible)
+
   const footerGroups = [
     { id: 'personal', ids: ['account-menu'] },
     { id: 'execution', ids: ['gateway-switcher', 'approval-mode'] },
     { id: 'interface', ids: ['theme', 'hud', 'layout-menu'] }
   ]
+
   const groupedIds = new Set(footerGroups.flatMap(group => group.ids))
+
   const groups = [
     ...footerGroups.map(group => ({ id: group.id, items: visibleLeft.filter(item => group.ids.includes(item.id)) })),
     { id: 'additional', items: visibleLeft.filter(item => !groupedIds.has(item.id)) }

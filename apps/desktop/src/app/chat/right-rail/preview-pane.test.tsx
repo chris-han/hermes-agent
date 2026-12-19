@@ -987,6 +987,7 @@ describe('PreviewPane guest link handoff', () => {
     cleanup()
     closeRightRail()
     setAlwaysExternalLinks(initialExternalPreference)
+
     if (initialHermesDesktop) {
       desktopWindow.hermesDesktop = initialHermesDesktop
     } else {

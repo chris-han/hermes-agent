@@ -550,8 +550,10 @@ export const PluginsTab = memo(function PluginsTab({
   const connectionId = profile && typeof profile === 'object' ? profile.connectionId : null
   const profileName = profileParam(profile)
   const connection = useStore($connection)
+
   const cloudScope = connection?.transport === 'semantier-workspace-http' &&
     (!connectionId || connectionId === connection.connectionId) ? connectionScopeSuffix(connection, false) : ''
+
   const inventoryOwner = (connectionId ?? '') + cloudScope
 
   const send: GatewayRequest = useCallback(

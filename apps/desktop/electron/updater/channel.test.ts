@@ -1029,6 +1029,7 @@ test('native graph resolution reads only metadata and preserves the legacy head 
             eligibility: async () => ({ supported: true, reason: 'native-uri-unassociated-package' }),
             preflight: async (_resources, request) => {
               expect(request.credentialScope).toBe(path.join(directory, 'original-home', 'profiles', 'work'))
+
               if (rejectDirectory) { throw new Error('Inherited directory writer') }
               calls.push('directory-preflight')
             },

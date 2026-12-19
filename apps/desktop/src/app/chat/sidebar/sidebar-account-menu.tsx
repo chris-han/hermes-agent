@@ -132,6 +132,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
   const hasAvatar = Boolean((photo && photo !== failedImage) || user?.name?.trim())
 
   const scope = workspaceAccountScope(identity)
+
   const accountTooltip = identity?.authenticated ? name
     : identityCheck === 'checking' ? copy.checking
     : identityCheck === 'unavailable' ? (zh ? '账户状态不可用' : 'Account unavailable')

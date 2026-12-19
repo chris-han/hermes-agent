@@ -12,8 +12,10 @@ it('keeps Tender read requests stable across renders and binds the current revie
   const tenderReview = vi.fn(async () => ({ status: 'AVAILABLE' }))
   vi.stubGlobal('window', { hermesDesktop: { workspace: { tenderReview } } })
   const props = { cloudOrigin: 'https://cloud.semantier.cn', managed: true, session: 'session-one' }
+
   const { result, rerender } = renderHook(({ cloudOrigin, managed, session }) =>
     useTenderApi(cloudOrigin, managed, session), { initialProps: props })
+
   const firstRequest = result.current
 
   rerender(props)
