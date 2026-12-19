@@ -7,6 +7,11 @@ type DesktopApi = Window['hermesDesktop']
 export type WorkspaceCapabilityTab = 'skills' | 'toolsets' | 'plugins' | 'marketplace'
 
 export interface WorkspaceViews {
+  /** Only installed by the opt-in DEVELOPMENT Workspace preview, never as identity authority. */
+  operationsPreview?: {
+    path: string
+    workspaces: readonly { id: string; title: string }[]
+  }
   scheduledWorkView?: ComponentType
   organizationSettingsView?: ComponentType
   accountSettingsView?: ComponentType

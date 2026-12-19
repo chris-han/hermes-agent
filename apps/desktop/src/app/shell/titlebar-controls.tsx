@@ -7,6 +7,7 @@ import { CONTEXT_SPLIT_KIT, SplitSubmenu } from '@/app/chat/sidebar/split-submen
 import { useSidebarNavigation } from '@/app/chat/sidebar/use-sidebar-navigation'
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { AsimovIconMenu } from '@/components/asimov/asimov-icon-menu'
+import { AsimovSelect } from '@/components/asimov/asimov-select'
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { OrganizationBrand } from '@/components/organization-brand'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
@@ -359,6 +360,11 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   }
 
   if (globalHeader) {
+    const preview = getRendererHost()?.operationsPreview
+    const activePreview = preview?.path === location.pathname ? preview : undefined
+    const simulated = activePreview?.workspaces.find(workspace =>
+      workspace.id === new URLSearchParams(location.search).get('workspace')
+    ) ?? activePreview?.workspaces[0]
     const resetLabel = locale === 'zh' ? '重置布局' : locale === 'zh-hant' ? '重設版面' : 'Reset layout'
 
     return (
@@ -397,7 +403,18 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
         {/* The flex allocation is drag chrome; only actual controls opt out. */}
         <div className="flex h-full min-w-0 flex-1 items-center gap-2">
           <div className={cn("w-[min(260px,19vw)] min-w-16 shrink", semantierUi && "max-[850px]:w-10 max-[850px]:min-w-0")}>
-            <AsimovProjectSelector />
+            {activePreview && simulated ? (
+              <AsimovSelect label={locale.startsWith('zh') ? '模拟工作区' : 'Simulated Workspace'}
+                placement="adjacent" value={simulated.id}
+                options={activePreview.workspaces.map(workspace => ({ value: workspace.id, label: workspace.title }))}
+                onValueChange={value => {
+                  if (!activePreview.workspaces.some(workspace => workspace.id === value)) return
+                  const search = new URLSearchParams(location.search)
+                  for (const key of ['task', 'filter', 'q', 'project', 'scope']) search.delete(key)
+                  search.set('workspace', value)
+                  navigate({ pathname: location.pathname, search: '?' + search.toString() }, { replace: true })
+                }} />
+            ) : <AsimovProjectSelector />}
           </div>
           <div className="flex h-full min-w-0 flex-1 items-center gap-2">
             <Slot area="titleBar.center" />
@@ -543,6 +560,20 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const navigationCopy = semantierWorkspaceCopy(locale)
   const semantierUi = getRendererHost()?.semantierUi === true
   const pathOf = (item: (typeof destinations)[number]) => routePathname(item.value)
+  const previewPath = getRendererHost()?.operationsPreview?.path
+  const previewActive = previewPath === pathname
+  const previewDestinations = previewActive ? ([
+    ['tasks', locale.startsWith('zh') ? '任务' : 'Tasks'],
+    ['schedules', locale.startsWith('zh') ? '排程' : 'Schedules'],
+    ['execution-history', locale.startsWith('zh') ? '执行历史' : 'Execution History'],
+  ].map(([key, label]) => {
+    const query = new URLSearchParams(search)
+    if (key === 'tasks') query.delete('destination')
+    else query.set('destination', key)
+    return { value: pathname + (query.size ? `?${query.toString()}` : ''), label, id: `operations-preview:${key}` }
+  })) : []
+  const previewSeparator = (items: readonly { id: string }[], index: number) =>
+    items[0]?.id === 'operations-preview:tasks' && index === 1
   const workPaths = new Set([CRON_ROUTE, ARTIFACTS_ROUTE, '/kanban', '/dashboard'])
   const capabilityPaths = new Set([CAPABILITIES_ROUTE, WEBHOOKS_ROUTE])
   const knowledgePaths = new Set(['/knowledge-assets', '/knowledge-documents', '/knowledge-law-packs', '/knowledge-base', '/ontology-workbench2'])
@@ -561,6 +592,11 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const isDestinationActive = (item: (typeof destinations)[number]) => {
     const path = pathOf(item)
 
+    if (previewActive && item.id.startsWith('operations-preview:')) {
+      const requested = new URLSearchParams(search).get('destination')
+      const active = requested === 'schedules' || requested === 'execution-history' ? requested : 'tasks'
+      return item.id === `operations-preview:${active}`
+    }
     if (semantierUi && path === CAPABILITIES_ROUTE) {
       const activeTab = new URLSearchParams(search).get('tab') || 'skills'
       const targetTab = new URLSearchParams(item.value.split('?')[1] ?? '').get('tab')
@@ -572,11 +608,14 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   }
 
   const otherDestinations = destinations.filter(item =>
-    !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(pathOf(item))
+    !(previewActive && pathOf(item) === previewPath) && !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(pathOf(item))
   )
 
   const groups = [
-    {
+    previewActive ? {
+      label: locale.startsWith('zh') ? '运营' : 'Operations',
+      items: previewDestinations,
+    } : {
       label: navigationCopy.navigationWork,
       items: destinations.filter(item => workPaths.has(pathOf(item))).map(item =>
         semantierUi && pathOf(item) === CRON_ROUTE ? { ...item, label: navigationCopy.navigationScheduledJobs } : item
@@ -622,9 +661,12 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
                 <Fragment key={group.label}>
                   {index > 0 && <DropdownMenuSeparator />}
                   <DropdownMenuLabel>{group.label}</DropdownMenuLabel>
-                  {group.items.map(option => (
-                    <DropdownMenuItem aria-current={isDestinationActive(option) ? 'page' : undefined}
-                      key={option.value} onSelect={() => navigateTo(option.value)}>{option.label}</DropdownMenuItem>
+                  {group.items.map((option, index) => (
+                    <Fragment key={option.value}>
+                      {previewSeparator(group.items, index) && <DropdownMenuSeparator />}
+                      <DropdownMenuItem aria-current={isDestinationActive(option) ? 'page' : undefined}
+                        onSelect={() => navigateTo(option.value)}>{option.label}</DropdownMenuItem>
+                    </Fragment>
                   ))}
                 </Fragment>
               ))}
@@ -639,7 +681,11 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
         return <DropdownMenu key={group.label}>
         <DropdownMenuTrigger asChild><Button aria-current={active ? 'page' : undefined} aria-haspopup="menu" className={cn(titlebarButtonClass, 'text-(--ui-text-secondary)', active && ['text-foreground', activeFunctionalTabClass])} size="sm" variant="ghost"><span data-slot="line-tab-label">{group.label}</span></Button></DropdownMenuTrigger>
         <DropdownMenuContent align="start">
-          {group.items.map(option => <DropdownMenuItem aria-current={isDestinationActive(option) ? 'page' : undefined} key={option.value} onSelect={() => navigateTo(option.value)}>{option.label}</DropdownMenuItem>)}
+          {group.items.map((option, index) => <Fragment key={option.value}>
+            {previewSeparator(group.items, index) && <DropdownMenuSeparator />}
+            <DropdownMenuItem aria-current={isDestinationActive(option) ? 'page' : undefined}
+              onSelect={() => navigateTo(option.value)}>{option.label}</DropdownMenuItem>
+          </Fragment>)}
         </DropdownMenuContent>
       </DropdownMenu>
       })}
