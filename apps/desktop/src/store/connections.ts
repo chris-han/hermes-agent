@@ -381,9 +381,37 @@ export async function selectConnection(connectionId: string, options: SelectConn
   const currentProfile = normalizeProfileKey($activeGatewayProfile.get())
   const explicitProfile = String(options.profile ?? '').trim()
 
-  const targetProfile = normalizeProfileKey(
+  let targetProfile = normalizeProfileKey(
     explicitProfile || ($lastProfileByConnection.get()[connectionId] ?? 'default')
   )
+
+  let repairedMissingLocalPreference = false
+
+  // The local profile preference is renderer state and can outlive a removed
+  // local profile. Resolve that preference against the local Runtime's
+  // authoritative profile list before opening it; never reinterpret an
+  // explicit profile choice or silently substitute a different remote
+  // workspace.
+  if (targetConnection.kind === 'local' && !explicitProfile && targetProfile !== 'default') {
+    const response = await withTimeout(
+      getProfiles({ connectionId }),
+      SOURCE_SWITCH_DIAL_TIMEOUT_MS,
+      `Timed out reading profiles on "${targetConnection.label}".`
+    )
+
+    const available = response.profiles ?? []
+
+    if (!available.some(profile => profile.name === targetProfile)) {
+      const localDefault = available.find(profile => profile.is_default) ?? available.find(profile => profile.name === 'default')
+
+      if (!localDefault) {
+        throw new Error(`The remembered profile "${targetProfile}" is unavailable on "${targetConnection.label}", and no default profile is available.`)
+      }
+
+      targetProfile = localDefault.name
+      repairedMissingLocalPreference = true
+    }
+  }
 
   const targetKey = `${connectionId}::${targetProfile}`
 
@@ -538,6 +566,13 @@ export async function selectConnection(connectionId: string, options: SelectConn
 
       if (!targetIsActive()) {
         throw new Error(`Connection "${targetConnection.label}" did not become active.`)
+      }
+
+      // The primary local descriptor may intentionally omit its profile.
+      // Persist the recovered, verified route explicitly so the stale local
+      // preference does not strand the next environment return.
+      if (repairedMissingLocalPreference) {
+        $lastProfileByConnection.set({ ...$lastProfileByConnection.get(), [connectionId]: targetProfile })
       }
     } finally {
       // Lower the barrier the moment the commit settles — before the

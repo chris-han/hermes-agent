@@ -373,6 +373,7 @@ describe('selectConnection', () => {
 
   it('restores the last profile used on each source', async () => {
     setConnectionsRegistry(registry)
+    api.mockResolvedValueOnce({ profiles: [{ name: 'research' }] })
     $connection.set({ connectionId: 'local', mode: 'local', profile: 'research', registryScoped: true })
     $activeGatewayProfile.set('research')
     $connection.set({ connectionId: 'homelab', mode: 'remote', registryScoped: true })
@@ -381,6 +382,39 @@ describe('selectConnection', () => {
     await selectConnection('local')
 
     expect(ensureGatewayAgent).toHaveBeenCalledWith('local', 'research', expect.anything())
+  })
+
+  it('recovers a stale remembered local profile using the verified local default', async () => {
+    setConnectionsRegistry(registry)
+
+    // Persist the local route as it would have been observed before that
+    // profile was removed, then move away so the stored preference is used.
+    $activeGatewayProfile.set('knowledge-formation')
+    $connection.set({ connectionId: 'local', mode: 'local', profile: 'knowledge-formation', registryScoped: true })
+    $activeGatewayProfile.set('default')
+    $connection.set({ connectionId: 'homelab', mode: 'remote', profile: 'default', registryScoped: true })
+
+    api.mockResolvedValueOnce({ profiles: [{ name: 'default', is_default: true }] })
+    await selectConnection('local')
+
+    expect(api).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'local', path: '/api/profiles' }))
+    expect(openGatewayAgent).toHaveBeenCalledWith('local', 'default')
+    expect(ensureGatewayAgent).toHaveBeenCalledWith('local', 'default', expect.anything())
+    expect(JSON.parse(localStorage.getItem('hermes.desktop.lastProfileByConnection') || '{}').local).toBe('default')
+  })
+
+  it('keeps an explicit local profile choice when the remembered route is stale', async () => {
+    setConnectionsRegistry(registry)
+    $activeGatewayProfile.set('knowledge-formation')
+    $connection.set({ connectionId: 'local', mode: 'local', profile: 'knowledge-formation', registryScoped: true })
+    $activeGatewayProfile.set('default')
+    $connection.set({ connectionId: 'homelab', mode: 'remote', profile: 'default', registryScoped: true })
+
+    await selectConnection('local', { profile: 'custom' })
+
+    expect(api).not.toHaveBeenCalled()
+    expect(openGatewayAgent).toHaveBeenCalledWith('local', 'custom')
+    expect(ensureGatewayAgent).toHaveBeenCalledWith('local', 'custom', expect.anything())
   })
 
   it('does not remember a migrated v1 routing alias as a backend profile', async () => {
@@ -1008,6 +1042,7 @@ describe('selectConnection', () => {
     // The pair is remembered while the primary local descriptor is honest
     // about its profile (boot publication).
     setConnectionsRegistry(registry)
+    api.mockResolvedValueOnce({ profiles: [{ name: 'mac' }] })
     $connection.set({ connectionId: 'local', mode: 'local', profile: 'mac', registryScoped: true })
     $activeGatewayProfile.set('mac')
 
