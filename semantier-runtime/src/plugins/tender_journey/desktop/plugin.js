@@ -5,6 +5,7 @@ import {
   useTheme,
   host, useValue, usePluginI18n, ROUTES_AREA, SIDEBAR_NAV_AREA, PALETTE_AREA
 } from '@hermes/plugin-sdk'
+import { useTenderApi } from './use-tender-api.js'
 
 // The shared document canvas is supplied by Workbench hosts that wire in the
 // Unified Renderer. Native Hermes Desktop hosts may not expose it yet, so keep
@@ -1199,14 +1200,7 @@ function TenderPage({ view: initialView = 'review' }) {
   const verifiedPackage = selectedRelease && publishedPack?.release_pin.artifact_hash === selectedRelease.pin.artifact_hash
     ? publishedPack : null
   const model = data?.models.find(m => m.model_pin.artifact_ref === modelRef)
-  const api = (path, options = {}) => {
-    if (!cloudOrigin) return Promise.reject(new Error('Select Semantier Cloud in Core Chat to open Tender Workbench.'))
-    const operation = '/api/plugins/tender_journey' + path
-    return window.hermesDesktop.workspace.tenderReview(cloudOrigin,
-      managed && session ? operation + '?session_ref=' + encodeURIComponent(session) : operation,
-      options.method || 'GET', options.body)
-  }
-  const request = api
+  const request = useTenderApi(cloudOrigin, managed, session)
 
   function clearReview() {
     setDecisionIntent([])
