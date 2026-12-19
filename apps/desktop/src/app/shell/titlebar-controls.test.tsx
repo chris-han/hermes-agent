@@ -4,9 +4,11 @@ import { useEffect } from 'react'
 import { MemoryRouter, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { createBrowserWorkspaceHost } from '@/browser-workspace-host'
 import { registry } from '@/contrib/registry'
 import { I18nProvider } from '@/i18n'
 import { AsimovIconContext } from '@/lib/icons'
+import { installRendererHost } from '@/renderer-host'
 import { setTitlebarAppActionsSide } from '@/store/titlebar-app-actions'
 
 import { ROUTES_AREA, SIDEBAR_NAV_AREA } from '../routes'
@@ -116,8 +118,8 @@ describe('TitlebarControls fixed clusters', () => {
   })
 
   it('keeps Knowledge and Applications distinct with contributed routes', async () => {
-    const originalBridge = window.hermesDesktop
-    window.hermesDesktop = { ...originalBridge, semantierUi: true }
+    const uninstallHost = installRendererHost(createBrowserWorkspaceHost())
+
     const disposeNav = registry.registerMany([
       { area: SIDEBAR_NAV_AREA, id: 'asset-nav', data: { path: '/knowledge-assets', label: 'My Assets' } },
       { area: SIDEBAR_NAV_AREA, id: 'tender-nav', data: { path: '/tender-law-review', label: 'Tender Review' } }
@@ -138,7 +140,7 @@ describe('TitlebarControls fixed clusters', () => {
       expect(within(menu).queryByRole('menuitem', { name: 'My Assets' })).toBeNull()
     } finally {
       disposeNav()
-      window.hermesDesktop = originalBridge
+      uninstallHost()
     }
   })
 

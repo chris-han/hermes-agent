@@ -28,6 +28,7 @@ import { AsimovIconContext, Moon, Sun, Translate } from '@/lib/icons'
 import { formatModifierToken } from '@/lib/keybinds/combo'
 import { isWindowsPlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
+import { getRendererHost, supportsNativeRuntimeControl } from '@/renderer-host'
 import { recordAction } from '@/store/desktop-metrics'
 import { toggleHud } from '@/store/hud'
 import { $interfaceMode, setInterfaceMode, shownInMode, type Tiered } from '@/store/interface-mode'
@@ -191,6 +192,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   const paneContributions = useContributions('panes')
   const hiddenTreePanes = useStore($hiddenTreePanes)
   const pageOwnsTitlebar = titleBarLeft.length + titleBarRight.length > 0
+
   const defaultRailWidth = useMemo(() => {
     const row = rootRow()
     const workspaceIndex = row?.children.findIndex(child => allPaneIds(child).includes('workspace')) ?? -1
@@ -206,6 +208,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
       paneGone: id => !paneContributions.some(pane => pane.id === id) || hiddenTreePanes.has(id),
       overrides: {}
     })
+
     const resolvedWidth = declaredWidth ? resolveCssPx(document.documentElement, declaredWidth, true) : null
 
     return resolvedWidth ?? ASIMOV_DEFAULT_RAIL_GEOMETRY.fallbackTrackWidth
@@ -282,7 +285,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
       actionId: 'nav.settings',
       icon: <TitlebarIcon name="settings-gear" />,
       id: 'settings',
-      label: window.hermesDesktop?.semantierUi ? semantierWorkspaceCopy(locale).configurationCenter : t.titlebar.openSettings,
+      label: getRendererHost()?.semantierUi ? semantierWorkspaceCopy(locale).configurationCenter : t.titlebar.openSettings,
       onSelect: () => {
         triggerHaptic('open')
         onOpenSettings()
@@ -327,7 +330,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   ]
 
   const view = appViewForPath(location.pathname)
-  const semantierUi = window.hermesDesktop?.semantierUi === true
+  const semantierUi = getRendererHost()?.semantierUi === true
   const globalHeader = asimov && !isOverlayView(view)
 
   useEffect(() => {
@@ -347,7 +350,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   }
 
   const browserTool: TitlebarTool = {
-    hidden: view !== 'chat',
+    hidden: view !== 'chat' || !supportsNativeRuntimeControl(),
     icon: <TitlebarIcon name="globe" />,
     id: 'browser',
     label: t.titlebar.openBrowserPane,
@@ -538,11 +541,11 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const destinations = items.flatMap(item => item.route ? [{ value: item.route, label: t.sidebar.nav[item.id] ?? item.label, id: item.id }] : [])
 
   const navigationCopy = semantierWorkspaceCopy(locale)
-  const semantierUi = window.hermesDesktop?.semantierUi === true
+  const semantierUi = getRendererHost()?.semantierUi === true
   const pathOf = (item: (typeof destinations)[number]) => routePathname(item.value)
-  const workPaths = new Set([CRON_ROUTE, ARTIFACTS_ROUTE, '/kanban'])
+  const workPaths = new Set([CRON_ROUTE, ARTIFACTS_ROUTE, '/kanban', '/dashboard'])
   const capabilityPaths = new Set([CAPABILITIES_ROUTE, WEBHOOKS_ROUTE])
-  const knowledgePaths = new Set(['/knowledge-assets', '/knowledge-documents', '/knowledge-law-packs'])
+  const knowledgePaths = new Set(['/knowledge-assets', '/knowledge-documents', '/knowledge-law-packs', '/knowledge-base', '/ontology-workbench2'])
 
   const capabilityDestinations = semantierUi
     ? [
@@ -571,6 +574,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const otherDestinations = destinations.filter(item =>
     !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(pathOf(item))
   )
+
   const groups = [
     {
       label: navigationCopy.navigationWork,

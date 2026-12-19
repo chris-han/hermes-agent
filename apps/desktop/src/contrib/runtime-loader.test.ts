@@ -6,6 +6,7 @@ import type * as HermesModule from '@/hermes'
 import { emitGatewayEvent } from './events'
 import { $pluginRecords, publishPlugin, setPluginEnabled } from './plugins-store'
 import {
+  $diskPluginsScanPending,
   discoverRuntimePlugins,
   loadRuntimePlugin,
   uninstallDiskPlugin,
@@ -219,9 +220,18 @@ describe('watchRuntimePlugins dir watch (#66899)', () => {
     readDir.mockResolvedValue({ entries: [] })
     watchDirectory.mockResolvedValue({ id: 'watch-1' })
 
-    watchRuntimePlugins()
+    let finishBundledLoad = () => {}
+    const bundledReady = new Promise<void>(resolve => {
+      finishBundledLoad = resolve
+    })
+
+    watchRuntimePlugins(bundledReady)
+    expect($diskPluginsScanPending.get()).toBe(true)
+    expect(desktopPluginsRoot).not.toHaveBeenCalled()
+    finishBundledLoad()
     // Drain the async scan + startDirWatches chains.
     await vi.waitFor(() => expect(watchDirectory).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect($diskPluginsScanPending.get()).toBe(false))
 
     expect(watchDirectory).toHaveBeenCalledWith('/local/.hermes/desktop-plugins')
     expect(watchDirectory).not.toHaveBeenCalledWith('/remote/box/.hermes/desktop-plugins')
@@ -1014,6 +1024,76 @@ describe('loader hardening: hangs, leaks, duplicate ids, stale incarnations', ()
     } finally {
       unloadRuntimePlugin('after-hang')
       delete counters.__afterHangRegister
+      restore()
+    }
+  })
+
+  it('does not register or reactivate a module after its host generation is invalidated', async () => {
+    const restore = withBlobReroute()
+    counters.__lateGenerationRegister = 0
+    let current = true
+
+    try {
+      const pending = loadRuntimePlugin(
+        `await new Promise(resolve => setTimeout(resolve, 20))
+         export default { id: 'late-generation', register() { globalThis.__lateGenerationRegister++ } }`,
+        'late-generation',
+        { isCurrentGeneration: () => current }
+      )
+
+      current = false
+      await expect(pending).resolves.toBeNull()
+      expect($pluginRecords.get()['late-generation']).toBeUndefined()
+      expect(counters.__lateGenerationRegister).toBe(0)
+
+      current = true
+
+      const id = await loadRuntimePlugin(
+        `export default { id: 'late-generation-toggle', defaultEnabled: false, register() { globalThis.__lateGenerationRegister++ } }`,
+        'late-generation-toggle',
+        { isCurrentGeneration: () => current }
+      )
+
+      expect(id).toBe('late-generation-toggle')
+      current = false
+      await setPluginEnabled('late-generation-toggle', true)
+      expect(counters.__lateGenerationRegister).toBe(0)
+      expect($pluginRecords.get()['late-generation-toggle']).toMatchObject({ status: 'disabled' })
+    } finally {
+      unloadRuntimePlugin('late-generation')
+      unloadRuntimePlugin('late-generation-toggle')
+      delete counters.__lateGenerationRegister
+      restore()
+    }
+  })
+
+  it('does not overwrite the current plugin record when an older import fails', async () => {
+    const restore = withBlobReroute()
+    let current = true
+    const id = 'generation-import-failure'
+    let releaseImport = () => {}
+    vi.stubGlobal(
+      '__previousPluginImport',
+      new Promise<void>(resolve => {
+        releaseImport = resolve
+      })
+    )
+
+    try {
+      const stale = loadRuntimePlugin(
+        `await globalThis.__previousPluginImport
+         throw new Error('Previous session denied the module')`,
+        id,
+        { isCurrentGeneration: () => current }
+      )
+      current = false
+      await expect(loadRuntimePlugin(`export default { id: '${id}', register() {} }`, id)).resolves.toBe(id)
+      releaseImport()
+      await expect(stale).resolves.toBeNull()
+      expect($pluginRecords.get()[id]).toMatchObject({ status: 'loaded' })
+    } finally {
+      releaseImport()
+      unloadRuntimePlugin(id)
       restore()
     }
   })

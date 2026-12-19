@@ -2,9 +2,10 @@
  * Runtime plugin loader — plugins as CODE, not registry edits, loaded after
  * build time. The pipeline every non-bundled plugin takes:
  *
- *   source (plain ESM js) -> import allowlist (`@hermes/plugin-sdk` / `react*`
- *   only) -> bare-specifier rewrite to live shim blobs (see sdk/runtime.ts)
- *   -> blob `import()` -> validate default HermesPlugin -> register(ctx)
+ *   Local source: validate the import allowlist, rewrite supported imports to
+ *   live SDK/React shims and blob-import. Approved browser publications: use
+ *   their same-origin URL plus release digest/SRI import-map entry; the HTML
+ *   import map resolves the same SDK and React entry chunks.
  *
  * Loading the same plugin id again disposes the previous registrations first
  * (agent rewrites a plugin file -> clean reload) — everything taken out
@@ -26,17 +27,21 @@
  * can. That's acceptable for local sources (disk files can already run code),
  * and for catalog installs the trust comes from admission (human review of
  * an exact pinned SHA + the static lint in hermes_cli/plugin_validate_desktop.py),
- * not from this loader. The import allowlist below is the one runtime tripwire:
- * a plugin cannot pull a second stage from a URL. A remote source (https +
- * allowlist) must NOT reuse this pipeline as-is: it needs a real boundary
- * (iframe/worker + CSP + capability gating) before it can land.
+ * not from this loader. Local source imports are limited to the SDK/React
+ * allowlist. Callers of the published-module path must first resolve the
+ * current authorized inventory descriptor and release digest; CSP/SRI protects
+ * module bytes while server APIs remain the authority boundary. This path is
+ * for first-party trusted code, not a sandbox for arbitrary remote code.
  */
 
 import { atom } from 'nanostores'
 
 import { isReadFileErrorResult } from '@/lib/desktop-fs'
+import { generationQualifiedModuleUrl, installModuleIntegrity } from '@/sdk/import-map-integrity'
 import { installPluginSdk, sdkImportMap } from '@/sdk/runtime'
 import { notifyError } from '@/store/notifications'
+
+import type { WorkspaceScope } from '../../../shared/src/workspace-session'
 
 import { trackGatewayEventDisposers } from './events'
 import { createPluginContext, type HermesPlugin } from './plugin'
@@ -55,6 +60,22 @@ interface LoadOptions {
   /** Agent package whose desktop half this is (unified packages). */
   packageName?: string
   packageOrigin?: PackageMarker['origin']
+  /** Authorized same-origin published ESM URL. Electron/local plugins keep the
+   *  existing blob path; browser publication uses the URL plus release digest. */
+  moduleUrl?: string
+  /** Release-owned SHA-256 hex digest paired with moduleUrl. */
+  moduleSha256?: string
+  /** Published package id must agree with the evaluated module's SDK id. */
+  expectedPluginId?: string
+  /** Confirm signed browser authority after the asynchronous import. */
+  authorizeRegistration?: () => Promise<boolean>
+  workspaceScope?: WorkspaceScope
+  workspaceRoutePaths?: ReadonlySet<string>
+  /** Opaque per-authenticated-host-generation nonce; prevents a prior denied
+   *  module result in the browser's document cache from crossing a scope. */
+  moduleGeneration?: string
+  /** Fences an import and its persisted activation handle after host-scope changes. */
+  isCurrentGeneration?: () => boolean
 }
 
 /** Live runtime plugins: id -> disposers (unload/reload support). */
@@ -64,6 +85,13 @@ const loaded = new Map<string, (() => void)[]>()
  *  host, a gateway that is not up) would otherwise hang `import()` forever —
  *  and, through the disk scan's sequential loop, every plugin listed after it. */
 const IMPORT_TIMEOUT_MS = 10_000
+
+const SUPPORTED_PLUGIN_IMPORTS = new Set([
+  '@hermes/plugin-sdk',
+  'react',
+  'react/jsx-runtime',
+  'react/jsx-dev-runtime'
+])
 
 // Matches the specifier of a static `from '…'`, a side-effect `import '…'`, or
 // a dynamic `import('…')`. Deliberately loose — a sentence ending in `from`, a
@@ -337,7 +365,6 @@ function rewriteSpecifiers(source: string): string {
  *  the admission lint must never be able to wave through — the loader is the
  *  last tripwire for catalog installs. */
 function unsupportedImports(source: string): string[] {
-  const map = sdkImportMap()
   const unsupported = new Set<string>()
   const ranges = codeRanges(source)
 
@@ -349,7 +376,7 @@ function unsupportedImports(source: string): string[] {
       continue
     }
 
-    if (!map[spec]) {
+    if (!SUPPORTED_PLUGIN_IMPORTS.has(spec)) {
       unsupported.add(spec)
     }
   }
@@ -395,14 +422,19 @@ export async function loadRuntimePlugin(
       )
     }
 
-    const url = URL.createObjectURL(new Blob([rewriteSpecifiers(source)], { type: 'text/javascript' }))
+    const moduleUrl = options.moduleUrl
+      ? installModuleIntegrity(
+          generationQualifiedModuleUrl(options.moduleUrl, options.moduleGeneration ?? ''),
+          options.moduleSha256 ?? ''
+        )
+      : URL.createObjectURL(new Blob([rewriteSpecifiers(source)], { type: 'text/javascript' }))
 
     let mod: { default?: HermesPlugin }
     let deadline: ReturnType<typeof setTimeout> | undefined
 
     try {
       mod = await Promise.race([
-        import(/* @vite-ignore */ url) as Promise<{ default?: HermesPlugin }>,
+        import(/* @vite-ignore */ moduleUrl) as Promise<{ default?: HermesPlugin }>,
         new Promise<never>((_, reject) => {
           deadline = setTimeout(
             () =>
@@ -415,13 +447,28 @@ export async function loadRuntimePlugin(
       ])
     } finally {
       clearTimeout(deadline)
-      URL.revokeObjectURL(url)
+
+      if (!options.moduleUrl) {
+        URL.revokeObjectURL(moduleUrl)
+      }
+    }
+
+    if (options.authorizeRegistration && !(await options.authorizeRegistration())) {
+      return null
+    }
+
+    if (options.isCurrentGeneration && !options.isCurrentGeneration()) {
+      return null
     }
 
     const plugin = mod.default
 
     if (!plugin?.id || typeof plugin.register !== 'function') {
       throw new Error(`${origin} has no valid default HermesPlugin export`)
+    }
+
+    if (options.expectedPluginId && plugin.id !== options.expectedPluginId) {
+      throw new Error(`${origin} declared a different plugin id`)
     }
 
     // A disk/runtime copy of a plugin that now ships BUNDLED (e.g. a
@@ -482,6 +529,10 @@ export async function loadRuntimePlugin(
     }
 
     const activate = () => {
+      if (options.isCurrentGeneration && !options.isCurrentGeneration()) {
+        return
+      }
+
       // Reload = dispose the previous incarnation, then register fresh.
       unloadRuntimePlugin(plugin.id)
       const disposers: (() => void)[] = []
@@ -490,10 +541,23 @@ export async function loadRuntimePlugin(
 
       let result: unknown
 
+      const authorize = async () => {
+        if (loaded.get(plugin.id) !== disposers) {return false}
+        const allowed = await options.authorizeRegistration?.()
+
+        return allowed === true && loaded.get(plugin.id) === disposers
+      }
+
+      const transport = options.workspaceScope && {
+        scope: options.workspaceScope,
+        authorize,
+        workspaceRoutePaths: options.workspaceRoutePaths
+      }
+
       try {
         result = trackGatewayEventDisposers(
           dispose => disposers.push(dispose),
-          () => plugin.register(createPluginContext(plugin.id, dispose => disposers.push(dispose)))
+          () => plugin.register(createPluginContext(plugin.id, dispose => disposers.push(dispose), transport))
         )
       } catch (error) {
         failRegistration(error)
@@ -526,6 +590,10 @@ export async function loadRuntimePlugin(
 
     return plugin.id
   } catch (error) {
+    if (options.isCurrentGeneration && !options.isCurrentGeneration()) {
+      return null
+    }
+
     console.error(`[plugins] runtime load failed (${origin})`, error)
     notifyError(error, `Plugin "${origin}" failed to load`)
     publishPlugin({
@@ -1022,7 +1090,7 @@ export const $diskPluginsScanPending = atom(false)
 
 /** Start the self-maintaining disk door: initial scan, per-file hot reload,
  *  fs-watched folder reconciliation (poll fallback on older shells). Idempotent. */
-export function watchRuntimePlugins(): void {
+export function watchRuntimePlugins(nativeBundledReady: Promise<unknown> = Promise.resolve()): void {
   const desktop = window.hermesDesktop
 
   if (watching || !desktop) {
@@ -1094,8 +1162,10 @@ export function watchRuntimePlugins(): void {
     return all
   }
 
-  void scanDiskPlugins().then(() => $diskPluginsScanPending.set(false))
-  void startDirWatches().then(watched => {
+  // Keep bundled contributions ahead of any disk shadow and keep route
+  // restoration waiting until both native discovery steps settle.
+  void nativeBundledReady.then(() => scanDiskPlugins()).finally(() => $diskPluginsScanPending.set(false))
+  void nativeBundledReady.then(startDirWatches).then(watched => {
     if (watched) {
       return
     }

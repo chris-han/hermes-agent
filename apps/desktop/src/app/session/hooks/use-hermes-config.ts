@@ -5,6 +5,7 @@ import { getHermesConfig, getHermesConfigDefaults } from '@/hermes'
 import { BUILTIN_PERSONALITIES, normalizePersonalityValue, personalityNamesFromConfig } from '@/lib/chat-runtime'
 import { composerServiceTier } from '@/lib/model-status-label'
 import { normalize } from '@/lib/text'
+import { supportsNativeRuntimeControl } from '@/renderer-host'
 import { $busyInputConfig, busyInputOwnerKey, normalizeBusyInputMode } from '@/store/busy-input-mode'
 import { setDisplayTimestampsFromConfig } from '@/store/display-timestamps'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -67,6 +68,10 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
 
   const refreshHermesConfig = useCallback(
     async (force = false, shouldPublish: () => boolean = () => true) => {
+      if (!supportsNativeRuntimeControl()) {
+        return
+      }
+
       if (force) {
         profileRefreshEpochRef.current += 1
       }

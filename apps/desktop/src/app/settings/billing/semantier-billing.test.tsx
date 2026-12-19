@@ -1,7 +1,9 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { createBrowserWorkspaceHost } from '@/browser-workspace-host'
 import { fmtDateTime } from '@/lib/time'
+import { installRendererHost } from '@/renderer-host'
 import { openCloudPortal } from '@/store/cloud-sign-in'
 import { $previewTabs, closeRightRail } from '@/store/preview'
 
@@ -91,4 +93,23 @@ it('rejects unsafe portal destinations and retains explicit external navigation'
   }
 
   expect($previewTabs.get()).toHaveLength(0)
+})
+
+it('opens the Workspace account task in a browser tab without desktop entry state', () => {
+  const uninstall = installRendererHost(createBrowserWorkspaceHost())
+  const open = vi.spyOn(window, 'open').mockReturnValue(null)
+
+  try {
+    render(<SemantierBilling state={state} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Orders' }))
+    expect(open).toHaveBeenCalledWith(
+      'https://billing.example/billing/orders?organization_id=org-a&account_id=account-a',
+      '_blank',
+      'noopener,noreferrer'
+    )
+    expect($previewTabs.get()).toHaveLength(0)
+  } finally {
+    open.mockRestore()
+    uninstall()
+  }
 })

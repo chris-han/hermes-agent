@@ -36,6 +36,7 @@ import {
 } from '@/components/pane-shell/tree/store'
 import { $workspaceOwnerLabels, workspaceOwnerTitle } from '@/components/pane-shell/workspace-scope'
 import { SidebarProvider } from '@/components/ui/sidebar'
+import { useBrowserPublishedPlugins } from '@/contrib/browser-plugins'
 import { discoverBundledPlugins } from '@/contrib/plugins'
 import { Slot } from '@/contrib/react/slot'
 import { registry } from '@/contrib/registry'
@@ -119,7 +120,7 @@ import { AppContextMenu } from '../context-menu/app-context-menu'
 import { HudShell } from '../hud/hud-shell'
 import { $terminalTakeover, setTerminalTakeover } from '../right-sidebar/store'
 import { terminalPaletteToggle } from '../right-sidebar/terminal/reveal-focus'
-import { appViewForPath, isOverlayView } from '../routes'
+import { appViewForPath, isOverlayView, routeSessionId } from '../routes'
 import { $workspaceIsPage, WORKSPACE_PAGE_HEADER_AREA } from '../routes'
 import { Butterbar } from '../shell/butterbar'
 import { TermsButterbar } from '../shell/terms-butterbar'
@@ -462,7 +463,11 @@ declareDefaultTree(DEFAULT_TREE, BASIC_TREE, ASIMOV_DEFAULT_TREE)
 // Bundled plugins load AFTER core, so a same-id contribution from a plugin
 // deliberately overrides the core default (last writer wins). Third-party
 // runtime plugins will flow through the same discovery seam.
-discoverBundledPlugins()
+// Browser plugins arrive through signed Workspace publication. The bundled
+// set may use native preload services even during its first render.
+if (typeof window !== 'undefined' && typeof window.hermesDesktop !== 'undefined') {
+  discoverBundledPlugins()
+}
 
 // Plugin panes join the tree by their `placement` hint the moment they
 // register — incl. runtime plugins arriving seconds after boot. The FIRST
@@ -803,9 +808,12 @@ registerPaneCloser('files', () =>
 export function ContribController() {
   const asimov = useContext(AsimovIconContext)
   const { pathname } = useLocation()
+  const discoveringBrowserRoutes = useBrowserPublishedPlugins(pathname)
   const globalHeader = asimov && !isOverlayView(appViewForPath(pathname))
   const sidebarOpen = useStore($sidebarOpen)
   const statusbarVisible = useStore($statusbarVisible)
+
+  if (discoveringBrowserRoutes && routeSessionId(pathname)) {return null}
 
   // HUD mode is the SAME app with its frame removed: the wiring (gateway,
   // sessions, streams, submit) mounts identically, and only the shell around

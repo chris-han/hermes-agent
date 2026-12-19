@@ -14,6 +14,7 @@
 
 import type { ReadableAtom } from 'nanostores'
 
+import { routePathname, ROUTES_AREA, SIDEBAR_NAV_AREA } from '@/app/routes'
 import { pluginRest, type PluginRestOptions, pluginSocket } from '@/hermes'
 import { createPluginI18n, type PluginI18n } from '@/i18n'
 import {
@@ -27,6 +28,8 @@ import { readKey, writeKey } from '@/lib/storage'
 import { dispatchPluginNativeNotification, type PluginNativeNotificationInput } from '@/store/native-notifications'
 import { $petActive } from '@/store/pet'
 import { clearPetMessages, type PetSayOptions, sayPetMessage } from '@/store/pet-plugin-messages'
+
+import type { WorkspaceScope } from '../../../shared/src/workspace-session'
 
 import { type GatewayEventListener, onGatewayEvent } from './events'
 import { $pluginRecords } from './plugins-store'
@@ -345,9 +348,20 @@ function createPluginLifetime(track: (dispose: () => void) => () => void) {
 
 /** Build the scoped context handed to a plugin's `register`. `onDispose`
  *  receives every registration's disposer (the loader's unload/reload hook). */
-export function createPluginContext(pluginId: string, onDispose?: (dispose: () => void) => void): PluginContext {
+export function createPluginContext(
+  pluginId: string,
+  onDispose?: (dispose: () => void) => void,
+  transport?: { scope: WorkspaceScope; authorize: () => Promise<boolean>; workspaceRoutePaths?: ReadonlySet<string> }
+): PluginContext {
   const source = `plugin:${pluginId}`
   const scope = (c: PluginContribution): Contribution => ({ ...c, id: `${pluginId}:${c.id}`, source })
+
+  const canRegister = (c: PluginContribution) => {
+    if (!transport?.workspaceRoutePaths || (c.area !== ROUTES_AREA && c.area !== SIDEBAR_NAV_AREA)) {return true}
+    const { path } = (c.data ?? {}) as { path?: unknown }
+
+    return typeof path !== 'string' || !transport.workspaceRoutePaths.has(routePathname(path))
+  }
 
   const track = (dispose: () => void) => {
     onDispose?.(dispose)
@@ -357,13 +371,20 @@ export function createPluginContext(pluginId: string, onDispose?: (dispose: () =
 
   return {
     source,
-    register: c => track(registry.register(scope(c))),
-    registerMany: cs => track(registry.registerMany(cs.map(scope))),
+    register: c => canRegister(c) ? track(registry.register(scope(c))) : () => {},
+    registerMany: cs => track(registry.registerMany(cs.filter(canRegister).map(scope))),
     registerSettingsPage: page => track(registry.register(scope(settingsPageContribution(page)))),
     onDispose: fn => void track(fn),
     onEvent: (type, listener) => track(onGatewayEvent(type, listener)),
     ...createPluginLifetime(track),
-    rest: <T>(path: string, opts?: PluginRestOptions) => pluginRest<T>(pluginId, path, opts),
+    rest: async <T>(path: string, opts?: PluginRestOptions) => {
+      if (transport && !(await transport.authorize())) {throw new Error('This plugin scope has ended.')}
+      const result = await pluginRest<T>(pluginId, path, opts, transport?.scope)
+
+      if (transport && !(await transport.authorize())) {throw new Error('This plugin scope has ended.')}
+
+      return result
+    },
     socket: (path, onMessage) => track(pluginSocket(pluginId, path, onMessage)),
     os: createPluginOs(pluginId),
     pet: createPluginPet(pluginId, track),

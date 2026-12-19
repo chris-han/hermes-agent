@@ -10,11 +10,13 @@ import {
 import { map, type MapStore } from 'nanostores'
 
 import type { HermesApiRequest } from '@/global'
+import { getRendererHost } from '@/renderer-host'
 
-import { assertWorkspaceScope, WORKSPACE_USER_STOP_ERROR, type WorkspaceMainContext, workspaceTranscript, type WorkspaceWeixinApproval } from '../../electron/semantier-workspace-client'
-import type { WorkspaceScope } from '../../electron/semantier-workspace-ipc'
+import { assertWorkspaceScope, WORKSPACE_USER_STOP_ERROR, type WorkspaceScope, workspaceTranscript } from '../../../shared/src/workspace-session'
+import type { WorkspaceMainContext, WorkspaceWeixinApproval } from '../../electron/semantier-workspace-client'
 
 import { CANONICAL_GATEWAY_PROTOCOL, CanonicalDesktopProtocol, canonicalProfile, canonicalSessionKey, recordCanonicalOwner, splitRewindSubmit } from './canonical-protocol'
+import { WeixinAssignmentPreparationError } from './weixin-assignment-error'
 
 /** A local user withdrew its retry intent; this is not a server completion receipt. */
 export class WorkspaceRequestStopped extends Error {
@@ -149,12 +151,16 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     try {
       for (const [sessionId, previous] of this.workspaceSnapshots) {
-        const bridge = window.hermesDesktop.workspace!
+        const bridge = getRendererHost()?.workspace
+
+        if (!bridge) { throw new Error('Workspace session transport is unavailable.') }
         const incremental = previous.profile === 'default' && previous.cursor !== undefined && Date.now() - previous.fullReadAt < 60_000
 
         const snapshot = previous.profile === 'default'
           ? await bridge.history(connection.origin, connection.scope, sessionId, ...(incremental ? [previous.cursor!] : []))
-          : await bridge.nativeHistory(connection.origin, connection.scope, sessionId)
+          : bridge.nativeHistory
+            ? await bridge.nativeHistory(connection.origin, connection.scope, sessionId)
+            : (() => { throw new Error('Native Workspace history is unavailable.') })()
 
         this.requireConnectionGeneration(generation)
         const messages = JSON.stringify(snapshot.messages)
@@ -218,7 +224,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     if (same && this.workspaceState === 'open') {
       const generation = this.connectionGeneration
-      const identity = await window.hermesDesktop.workspace!.identity(origin)
+      const identity = await getRendererHost()?.workspace?.identity(origin)
+
+      if (!identity) { throw new Error('Workspace session transport is unavailable.') }
       this.requireConnectionGeneration(generation)
       assertWorkspaceScope(identity, scope)
 
@@ -241,7 +249,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.setWorkspaceState('connecting')
 
     try {
-      const identity = await window.hermesDesktop.workspace!.identity(origin)
+      const workspace = getRendererHost()?.workspace
+
+      if (!workspace) { throw new Error('Workspace session transport is unavailable.') }
+      const identity = await workspace.identity(origin)
       this.requireConnectionGeneration(generation)
       assertWorkspaceScope(identity, scope)
 
@@ -279,7 +290,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
   private async requestWorkspace<T>(method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
     const connection = this.workspaceConnection!
     const generation = this.connectionGeneration
-    const bridge = window.hermesDesktop.workspace!
+    const bridge = getRendererHost()?.workspace
+
+    if (!bridge) { throw new Error('Workspace session transport is unavailable.') }
     signal?.throwIfAborted()
     const sessionId = String(params.session_id || params.session_key || '')
 
@@ -291,31 +304,40 @@ export class HermesGateway extends JsonRpcGatewayClient {
       const turnId = String(params.turn_id || '')
 
       if (method === 'weixin.work.create') {
-        if (!bridge.nativeContext || !bridge.createWeixinWork || !sessionId) {
-          throw new Error('WeChat task assignment requires the current Cloud Wingman conversation.')
+        if (!bridge.nativeContext || !bridge.createWeixinWork || !sessionId ||
+            ((params.profile || connection.profile || 'default') === 'default' && (!bridge.ensureWingmanChat || !bridge.bindNativeContext))) {
+          throw new WeixinAssignmentPreparationError('WeChat task assignment requires the current Cloud Wingman conversation.')
         }
 
         let wingmanSessionId = sessionId
         let context: WorkspaceMainContext | null
 
-        if ((params.profile || connection.profile || 'default') === 'default') {
-          const wingman = await bridge.ensureWingmanChat(connection.origin, connection.scope)
+        try {
+          if ((params.profile || connection.profile || 'default') === 'default') {
+            const ensureWingmanChat = bridge.ensureWingmanChat
+            const bindNativeContext = bridge.bindNativeContext
+
+            if (!ensureWingmanChat || !bindNativeContext) { throw new Error('Cloud Wingman task assignment is unavailable.') }
+            const wingman = await ensureWingmanChat(connection.origin, connection.scope)
+            this.requireConnectionGeneration(generation)
+            signal?.throwIfAborted()
+            const canonical = wingman.profile.canonical_session
+
+            if (!canonical?.id) { throw new Error('The canonical Wingman conversation is unavailable.') }
+            wingmanSessionId = canonical.resolved_id || canonical.id
+            context = await bindNativeContext(connection.origin, connection.scope, wingmanSessionId, sessionId)
+          } else {
+            context = await bridge.nativeContext(connection.origin, connection.scope, sessionId)
+          }
+
           this.requireConnectionGeneration(generation)
           signal?.throwIfAborted()
-          const canonical = wingman.profile.canonical_session
 
-          if (!canonical?.id) { throw new Error('The canonical Wingman conversation is unavailable.') }
-          wingmanSessionId = canonical.resolved_id || canonical.id
-          context = await bridge.bindNativeContext(connection.origin, connection.scope, wingmanSessionId, sessionId)
-        } else {
-          context = await bridge.nativeContext(connection.origin, connection.scope, sessionId)
+          if (!context) { throw new Error('Open Wingman from the original Main conversation first.') }
+          this.rememberWorkspaceOriginal(wingmanSessionId, context)
+        } catch (cause) {
+          throw new WeixinAssignmentPreparationError('The Cloud Wingman conversation is unavailable.', { cause })
         }
-
-        this.requireConnectionGeneration(generation)
-        signal?.throwIfAborted()
-
-        if (!context) { throw new Error('Open Wingman from the original Main conversation first.') }
-        this.rememberWorkspaceOriginal(wingmanSessionId, context)
 
         const result = await bridge.createWeixinWork(connection.origin, connection.scope, conversationId, turnId,
           'WeChat task', String(params.text || ''), {sessionId: wingmanSessionId, bindingId: context.binding_id})
@@ -326,6 +348,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       }
 
       if (method === 'weixin.work.resume' || method === 'weixin.work.cancel') {
+        if (!bridge.updateWeixinWork) { throw new Error('Workspace WeChat task updates are unavailable.') }
         const action = method === 'weixin.work.resume' ? 'resume' : 'cancel'
         const result = await bridge.updateWeixinWork(connection.origin, connection.scope, conversationId, turnId, action)
 
@@ -335,6 +358,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       }
 
       if (method === 'weixin.work.approve') {
+        if (!bridge.approveWeixin) { throw new Error('Workspace WeChat approvals are unavailable.') }
         await bridge.approveWeixin(connection.origin, connection.scope, conversationId, turnId,
           params.proposal as WorkspaceWeixinApproval)
         this.requireConnectionGeneration(generation)
@@ -342,9 +366,13 @@ export class HermesGateway extends JsonRpcGatewayClient {
         return undefined as T
       }
 
+      const read = method === 'weixin.work.read' ? bridge.weixinWork : bridge.weixinWorkQr
+
+      if (!read) { throw new Error('Workspace WeChat task reads are unavailable.') }
+
       const result = method === 'weixin.work.read'
-        ? await bridge.weixinWork(connection.origin, connection.scope, conversationId, turnId)
-        : await bridge.weixinWorkQr(connection.origin, connection.scope, conversationId, turnId)
+        ? await bridge.weixinWork!(connection.origin, connection.scope, conversationId, turnId)
+        : await bridge.weixinWorkQr!(connection.origin, connection.scope, conversationId, turnId)
 
       this.requireConnectionGeneration(generation)
 
@@ -436,6 +464,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
         throw new Error('This Native profile is unavailable in the current workspace.')
       }
 
+      if (!bridge.ensureWingmanChat) { throw new Error('Native profile creation is unavailable in this host.') }
       const result = await bridge.ensureWingmanChat(connection.origin, connection.scope)
       this.requireConnectionGeneration(generation)
 
@@ -504,6 +533,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     if (method === 'session.resume' || method === 'session.activate') {
       if ((params.profile || connection.profile || 'default') !== 'default') {
+        if (!bridge.nativeHistory) { throw new Error('Native Workspace history is unavailable.') }
         const snapshot = await bridge.nativeHistory(connection.origin, connection.scope, sessionId)
         this.requireConnectionGeneration(generation)
         signal?.throwIfAborted()
@@ -525,8 +555,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
       signal?.throwIfAborted()
       this.rememberWorkspaceSnapshot(sessionId, 'default', history.messages, history.nextCursor)
 
+      const running = workspacePendingRequests.has(pendingKey)
+
       return { resumed: history.sessionId, session_id: history.sessionId, session_key: history.sessionId,
-        message_count: history.messages.length, messages: workspaceTranscript(history) } as T
+        message_count: history.messages.length, messages: workspaceTranscript(history), running,
+        workspace_turn_settled: !running && history.messages.at(-1)?.role === 'assistant' } as T
     }
 
     if (method === 'prompt.cancel' && (params.profile || connection.profile || 'default') !== 'default') {
@@ -587,6 +620,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
         const identity = String(params.submission_id || params.request_id || '')
 
         if (!identity) { throw new Error('A retained request identity is required to send a Cloud message.') }
+
+        if (!bridge.send) { throw new Error('Cloud Workspace message streaming is unavailable in this host.') }
         const snapshot = await bridge.send(connection.origin, connection.scope, sessionId, String(params.text || ''), identity)
         this.requireConnectionGeneration(generation)
         // IPC requires the completed server stream before returning real history.
@@ -1159,7 +1194,10 @@ export function hermesApiAs<T>(owner: ResolvedOwner, request: HermesApiRequest):
 
   const marker = tagged.connectionId ? workspaceReadScopes.get(tagged.connectionId) : undefined
   const workspaceScope = marker?.scope
-  const response = window.hermesDesktop.api<T>({ ...tagged, ...(workspaceScope ? { workspaceScope } : {}) })
+  const host = getRendererHost()
+
+  if (!host) { throw new Error('Renderer API transport is unavailable.') }
+  const response = host.api<T>({ ...tagged, ...(workspaceScope ? { workspaceScope } : {}) })
 
   if (!workspaceScope) { return response }
 
@@ -1235,7 +1273,10 @@ export function hermesApi<T>(request: HermesApiRequest): Promise<T> {
   const tagged = { ...connectionScoped(), ...request }
   const marker = tagged.connectionId ? workspaceReadScopes.get(tagged.connectionId) : undefined
   const workspaceScope = marker?.scope
-  const response = window.hermesDesktop.api<T>({ ...tagged, ...(workspaceScope ? { workspaceScope } : {}) })
+  const host = getRendererHost()
+
+  if (!host) { throw new Error('Renderer API transport is unavailable.') }
+  const response = host.api<T>({ ...tagged, ...(workspaceScope ? { workspaceScope } : {}) })
 
   if (!workspaceScope) { return response }
 

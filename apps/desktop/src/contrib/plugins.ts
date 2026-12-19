@@ -18,9 +18,9 @@ import { createPluginContext, type HermesPlugin } from './plugin'
 import { pluginActive, publishPlugin } from './plugins-store'
 import { watchRuntimePlugins } from './runtime-loader'
 
-const modules = import.meta.glob<{ default: HermesPlugin }>(
-  ['../plugins/*/plugin.{js,ts,tsx}', '../../../../semantier-runtime/src/plugins/tender_journey/desktop/plugin.js'],
-  { eager: true }
+const modules = import.meta.glob<{ default: HermesPlugin }>('../plugins/*/plugin.{js,ts,tsx}', { eager: true })
+const nativeTender = import.meta.glob<{ default: HermesPlugin }>(
+  '../../../../semantier-runtime/src/plugins/tender_journey/desktop/plugin.js'
 )
 
 // One-shot init guard. Contributions themselves register by id (re-registering
@@ -37,55 +37,70 @@ export function discoverBundledPlugins(): void {
   loaded = true
 
   for (const [path, mod] of Object.entries(modules)) {
-    const plugin = mod.default
+    registerBundledPlugin(path, mod)
+  }
 
-    if (!plugin?.id || typeof plugin.register !== 'function') {
-      console.warn(`[plugins] ${path} has no valid default HermesPlugin export — skipped`)
-
-      continue
-    }
-
-    // Same inventory + live-toggle contract as runtime plugins: each bundled
-    // plugin publishes a record with activate/deactivate handles, and a
-    // persisted disable survives boots by skipping registration here.
-    const record = {
-      id: plugin.id,
-      name: plugin.name ?? plugin.id,
-      description: plugin.description,
-      kind: 'bundled' as const
-    }
-
-    let disposers: (() => void)[] = []
-
-    const activate = () => {
-      disposers.forEach(dispose => dispose())
-      disposers = []
-
-      try {
-        trackGatewayEventDisposers(
-          dispose => disposers.push(dispose),
-          () => plugin.register(createPluginContext(plugin.id, dispose => disposers.push(dispose)))
+  // Browser discovery obtains Tender from the signed Runtime publication.
+  const nativeBundledReady = typeof window.hermesDesktop !== 'undefined'
+    ? Promise.all(
+        Object.entries(nativeTender).map(([path, load]) =>
+          load().then(
+            mod => registerBundledPlugin(path, mod),
+            error => console.error(`[plugins] ${path} failed to load`, error)
+          )
         )
-        publishPlugin({ ...record, status: 'loaded' })
-      } catch (error) {
-        console.error(`[plugins] ${plugin.id} failed to register`, error)
-        publishPlugin({ ...record, status: 'error', error: error instanceof Error ? error.message : String(error) })
-      }
-    }
+      )
+    : undefined
+  // The SELF-MAINTAINING disk door (fs-watched hot reloads, slow folder
+  // reconciliation) — the runtime loader pipeline's real, shipping consumer.
+  watchRuntimePlugins(nativeBundledReady)
+}
 
-    const deactivate = () => {
-      disposers.forEach(dispose => dispose())
-      disposers = []
-    }
+function registerBundledPlugin(path: string, mod: { default: HermesPlugin }): void {
+  const plugin = mod.default
 
-    publishPlugin({ ...record, status: 'disabled' }, { activate, deactivate })
+  if (!plugin?.id || typeof plugin.register !== 'function') {
+    console.warn(`[plugins] ${path} has no valid default HermesPlugin export — skipped`)
 
-    if (pluginActive(plugin.id, plugin.defaultEnabled ?? true)) {
-      activate()
+    return
+  }
+
+  // Same inventory + live-toggle contract as runtime plugins: each bundled
+  // plugin publishes a record with activate/deactivate handles, and a
+  // persisted disable survives boots by skipping registration here.
+  const record = {
+    id: plugin.id,
+    name: plugin.name ?? plugin.id,
+    description: plugin.description,
+    kind: 'bundled' as const
+  }
+
+  let disposers: (() => void)[] = []
+
+  const activate = () => {
+    disposers.forEach(dispose => dispose())
+    disposers = []
+
+    try {
+      trackGatewayEventDisposers(
+        dispose => disposers.push(dispose),
+        () => plugin.register(createPluginContext(plugin.id, dispose => disposers.push(dispose)))
+      )
+      publishPlugin({ ...record, status: 'loaded' })
+    } catch (error) {
+      console.error(`[plugins] ${plugin.id} failed to register`, error)
+      publishPlugin({ ...record, status: 'error', error: error instanceof Error ? error.message : String(error) })
     }
   }
 
-  // The SELF-MAINTAINING disk door (fs-watched hot reloads, slow folder
-  // reconciliation) — the runtime loader pipeline's real, shipping consumer.
-  watchRuntimePlugins()
+  const deactivate = () => {
+    disposers.forEach(dispose => dispose())
+    disposers = []
+  }
+
+  publishPlugin({ ...record, status: 'disabled' }, { activate, deactivate })
+
+  if (pluginActive(plugin.id, plugin.defaultEnabled ?? true)) {
+    activate()
+  }
 }

@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { $terminalFontFamily, setTerminalFontFamilyFromConfig } from '@/app/right-sidebar/terminal/terminal-font'
 import { getHermesConfig } from '@/hermes'
 import { persistString } from '@/lib/storage'
+import { supportsNativeRuntimeControl } from '@/renderer-host'
 import { $showReasoning, setShowReasoningFromConfig } from '@/store/reasoning-disclosure'
 import {
   $currentCwd,
@@ -30,6 +31,7 @@ vi.mock('@/hermes', () => ({
   setApiRequestProfile: vi.fn(),
   getHermesConfigDefaults: vi.fn().mockResolvedValue({})
 }))
+vi.mock('@/renderer-host', () => ({ supportsNativeRuntimeControl: vi.fn(() => true) }))
 
 const WORKSPACE_CWD_KEY = 'hermes.desktop.workspace-cwd'
 
@@ -38,6 +40,7 @@ const mockConfig = (config: Record<string, unknown>) =>
 
 describe('useHermesConfig refreshHermesConfig', () => {
   beforeEach(() => {
+    vi.mocked(supportsNativeRuntimeControl).mockReturnValue(true)
     // Reset atoms and localStorage between tests
     setShowReasoningFromConfig(undefined)
     setShowToolActivityFromConfig(undefined)
@@ -48,6 +51,17 @@ describe('useHermesConfig refreshHermesConfig', () => {
     setDefaultReasoningEffort('')
     setTerminalFontFamilyFromConfig('')
     persistString(WORKSPACE_CWD_KEY, null)
+  })
+
+  it('skips native Runtime config reads in the Workspace browser host', async () => {
+    vi.mocked(supportsNativeRuntimeControl).mockReturnValue(false)
+    const { result } = renderHook(() => useHermesConfig({ activeSessionIdRef: { current: null } }))
+
+    await act(async () => {
+      await result.current.refreshHermesConfig()
+    })
+
+    expect(getHermesConfig).not.toHaveBeenCalled()
   })
 
   // #49664: the Reasoning Blocks toggle wrote config but the renderer never

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 
 import { ArrowUpRight } from '@/lib/icons'
 import { IS_MAC } from '@/lib/keybinds/combo'
+import { supportsNativeRuntimeControl } from '@/renderer-host'
 import { $alwaysExternalLinks } from '@/store/external-links'
 
 import { resolveBrandIcon } from './brand-icon'
@@ -217,8 +218,18 @@ export function useLinkTitle(url?: null | string): string {
 }
 
 export function openExternalLink(href: string): void {
-  if (href) {
+  if (!href) {return}
+
+  if (supportsNativeRuntimeControl()) {
     void window.hermesDesktop?.openExternal?.(href)
+
+    return
+  }
+
+  const target = parseUrl(href)
+
+  if (target && ['https:', 'http:', 'mailto:', 'tel:'].includes(target.protocol) && !target.username && !target.password) {
+    window.open(target.href, '_blank', 'noopener,noreferrer')
   }
 }
 
@@ -265,6 +276,7 @@ export function openLink(href: string, options: { native?: boolean } = {}): void
   }
 
   if (
+    !supportsNativeRuntimeControl() ||
     options.native ||
     $alwaysExternalLinks.get() ||
     isConnectorAuthorizationLink(target) ||

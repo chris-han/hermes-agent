@@ -50,6 +50,7 @@ import type { WorkspaceMode } from '@/contrib/types'
 import { deleteProfile, getLogs, getStatus, hermesApi, type HermesGateway } from '@/hermes'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { completeMcpDesktopOAuth } from '@/lib/mcp-dashboard-oauth'
+import { getRendererHost } from '@/renderer-host'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import {
   $gateway,
@@ -663,11 +664,18 @@ export const host = {
     return completeMcpDesktopOAuth({ ...options, profile })
   },
 
-  /** Navigate the app router (hash routes, e.g. '/command-center?section=system'). */
+  /** Navigate the current host's app router. */
   navigate: (path: string) => {
     const to = path.startsWith('#') ? path.slice(1) : path
 
-    window.location.hash = `#${to}`
+    const navigate = getRendererHost()?.navigate
+
+    if (navigate) {
+      navigate(to)
+    } else {
+      window.location.hash = `#${to}`
+    }
+
     // The router follows the hash and fronts the workspace pane on a route
     // CHANGE (wiring's `syncWorkspaceRoute` effect). Re-issuing the current
     // route — palette/statusbar/hotkey while already on the page with a tile

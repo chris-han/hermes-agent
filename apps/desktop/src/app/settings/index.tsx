@@ -30,6 +30,7 @@ import {
 import { isEditableTarget } from '@/lib/keybinds/combo'
 import { typeToFocusChar } from '@/lib/keybinds/composer-focus-keys'
 import { cn } from '@/lib/utils'
+import { getRendererHost, supportsNativeRuntimeControl } from '@/renderer-host'
 import { $commandPaletteOpen, openCommandPalettePage } from '@/store/command-palette'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
@@ -90,8 +91,10 @@ const SETTINGS_VIEWS: readonly SettingsViewId[] = [
   'about'
 ]
 
+const WORKSPACE_SETTINGS_VIEWS = [...SETTINGS_VIEWS, 'organization'] as const
+
 const SETTINGS_NAV_ORDER = [
-  'vault', 'providers', 'config:model', 'billing',
+  'vault', 'organization', 'providers', 'config:model', 'billing',
   'agent-configuration', 'config:workspace', 'file-sync', 'sessions', 'config:chat', 'config:memory', 'config:voice',
   'config:appearance', 'notifications', 'keybinds',
   'config:safety', 'config:browser', 'gateway', 'keys', 'config:advanced', 'plugins'
@@ -137,7 +140,11 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
     }
   }, [navigate, search])
 
-  const [activeView] = useRouteEnumParam('tab', SETTINGS_VIEWS, 'config:model' as SettingsViewId)
+  const host = getRendererHost()
+  const OrganizationSettings = host?.organizationSettingsView
+  const WorkspaceProviders = host?.providerSettingsView
+  const WorkspaceAccount = host?.accountSettingsView ?? CloudAccountSettings
+  const [activeView] = useRouteEnumParam('tab', OrganizationSettings ? WORKSPACE_SETTINGS_VIEWS : SETTINGS_VIEWS, 'config:model' as SettingsViewId)
 
   useEffect(() => recordFeatureUse(settingsArea(activeView)), [activeView])
   const params = new URLSearchParams(search)
@@ -185,7 +192,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
   const [keysView] = useRouteEnumParam<KeysView>('kview', KEYS_VIEWS, 'tools')
   const [billingView] = useRouteEnumParam<BillingSubView>('bview', BILLING_VIEWS, 'overview')
   const billingState = useBillingState()
-  const subscriptionState = useSubscriptionState()
+  const subscriptionState = useSubscriptionState(supportsNativeRuntimeControl())
   const billingPresentation = deriveBillingView(billingState.data, subscriptionState.data)
   const canViewPlans = billingPresentation.status === 'normal' && Boolean(billingPresentation.plan?.action)
 
@@ -291,6 +298,13 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
             label: t.settings.nav.notifications,
             onSelect: () => setActiveView('notifications')
           },
+          ...(OrganizationSettings ? [{
+            active: activeView === 'organization',
+            icon: Settings2,
+            id: 'organization',
+            label: semantierWorkspaceCopy(locale).organizationSettings,
+            onSelect: () => setActiveView('organization')
+          }] : []),
           {
             active: activeView === 'billing',
             children: [
@@ -320,7 +334,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
           },
           {
             active: activeView === 'providers',
-            children: [
+            children: WorkspaceProviders ? undefined : [
               {
                 active: activeView === 'providers' && providerView === 'accounts',
                 icon: codiconIcon('account'),
@@ -441,6 +455,8 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
       locale,
       navigate,
       activeView,
+      OrganizationSettings,
+      WorkspaceProviders,
       serviceCopy.advancedRuntime,
       serviceCopy.title,
       billingView,
@@ -556,6 +572,8 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
       onMainModelChanged={onMainModelChanged}
       subpage={subpage}
     />
+  ) : activeView === 'providers' && WorkspaceProviders ? (
+    <WorkspaceProviders advanced={providerView !== 'accounts'} key={providerView} />
   ) : activeView === 'providers' ? (
     <ProvidersSettings
       key={scopeProfile}
@@ -567,6 +585,8 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
     />
   ) : activeView === 'keys' ? (
     <KeysSettings view={keysView} />
+  ) : activeView === 'organization' && OrganizationSettings ? (
+    <OrganizationSettings />
   ) : activeView === 'billing' ? (
     <BillingSettings onPortalOpen={onClose} />
   ) : activeView === 'plugins' ? (
@@ -579,7 +599,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
     />
   ) : activeView === 'vault' ? (
     subpage === 'cloud-account'
-      ? <CloudAccountSettings />
+      ? <WorkspaceAccount />
       : <VaultSettings key={vaultOwnerKey(activeConnectionId, scopeProfile)} subpage={subpage} />
   ) : (
     <SessionsSettings subpage={subpage} />

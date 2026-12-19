@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { ROUTES_AREA, SIDEBAR_NAV_AREA } from '@/app/routes'
 import { dispatchPluginNativeNotification } from '@/store/native-notifications'
 
 import { emitGatewayEvent } from './events'
 import { createPluginContext } from './plugin'
+import { registry } from './registry'
 
 vi.mock('@/store/native-notifications', () => ({ dispatchPluginNativeNotification: vi.fn() }))
 
@@ -122,4 +124,33 @@ describe('createPluginContext.os', () => {
       delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
     }
   })
+})
+
+
+it('reserves trusted Workspace routes and navigation when a published plugin registers', () => {
+  const pluginId = 'test-workspace-route'
+
+  const context = createPluginContext(pluginId, undefined, {
+    scope: { userId: 'user', organizationId: 'org', workspaceId: 'workspace' },
+    authorize: async () => true,
+    workspaceRoutePaths: new Set(['/knowledge-assets'])
+  })
+
+  const removeReserved = context.register({
+    area: ROUTES_AREA, id: 'reserved', data: { path: '/knowledge-assets' }, render: () => null
+  })
+
+  const removeRemaining = context.registerMany([
+    { area: SIDEBAR_NAV_AREA, id: 'reserved-nav', data: { path: '/knowledge-assets?section=overview' } },
+    { area: ROUTES_AREA, id: 'tender', data: { path: '/tender-law-review' }, render: () => null }
+  ])
+
+  try {
+    expect(registry.getArea(ROUTES_AREA).filter(c => c.source === `plugin:${pluginId}`).map(c => c.id))
+      .toEqual([`${pluginId}:tender`])
+    expect(registry.getArea(SIDEBAR_NAV_AREA).some(c => c.source === `plugin:${pluginId}`)).toBe(false)
+  } finally {
+    removeRemaining()
+    removeReserved()
+  }
 })

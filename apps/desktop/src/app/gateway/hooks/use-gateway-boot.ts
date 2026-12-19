@@ -28,6 +28,7 @@ import { resolveDesktopGatewayWsUrl } from '@/lib/gateway-ws-url'
 import { queryClient } from '@/lib/query-client'
 import { refreshModelsOnConnectionReady } from '@/lib/startup-model-discovery'
 import { BACKEND_BOOT_WAIT_TIMEOUT_MS, RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
+import { getRendererHost } from '@/renderer-host'
 import {
   $desktopBoot,
   applyDesktopBootProgress,
@@ -262,7 +263,7 @@ export function useGatewayBoot({
 
   useEffect(() => {
     let cancelled = false
-    const desktop = window.hermesDesktop
+    const desktopCandidate = getRendererHost()
 
     // Window-state IPC (fullscreen / traffic-light position) that lands while
     // no connection is published — mid-boot, or between a dropped primary and
@@ -291,12 +292,14 @@ export function useGatewayBoot({
       )
     }
 
-    if (!desktop) {
+    if (!desktopCandidate) {
       failDesktopBoot('Desktop IPC bridge is unavailable.')
       setSessionsLoading(false)
 
       return () => void (cancelled = true)
     }
+
+    const desktop: NonNullable<typeof desktopCandidate> = desktopCandidate
 
     // Store-driven switches (Sessions switcher → selectConnection) commit
     // through beginGatewaySwitch(), which runs this window's machine-context
@@ -466,11 +469,13 @@ export function useGatewayBoot({
         // "Starting Hermes…". The probe is a no-op for a healthy or local backend.
         // Bounded like the two awaits below: a wedged revalidation (#93454) is
         // the specific hang this loop must survive, not just a rejection.
-        await withTimeout(
-          desktop.revalidateConnection?.() ?? Promise.resolve(),
-          RECONNECT_ATTEMPT_TIMEOUT_MS,
-          'Timed out revalidating the gateway connection'
-        ).catch(() => undefined)
+        if (desktop.revalidateConnection) {
+          await withTimeout(
+            desktop.revalidateConnection(),
+            RECONNECT_ATTEMPT_TIMEOUT_MS,
+            'Timed out revalidating the gateway connection'
+          ).catch(() => undefined)
+        }
 
         // Reconnect the socket's own route, not main's mutable foreground route.
         // Profile-less resolution remains intentional for boot/connection apply.
@@ -1619,7 +1624,7 @@ export function useGatewayBoot({
         // connecting with a dead ticket. Auth rejection asks for sign-in. This
         // await is bounded like the reconnect path (#93454) so a wedged mint
         // reaches the recovery affordance instead of hanging "Starting Hermes…".
-        const wsUrl = await withTimeout(
+        const wsUrl = conn.transport === 'semantier-workspace-http' ? '' : await withTimeout(
           resolveDesktopGatewayWsUrl(desktop, conn),
           RECONNECT_ATTEMPT_TIMEOUT_MS,
           'Timed out minting the gateway WebSocket URL'
@@ -1632,7 +1637,10 @@ export function useGatewayBoot({
           stage = 'dialing'
         }
 
-        if (conn.mode === 'remote') {
+        if (conn.transport === 'semantier-workspace-http') {
+          if (!conn.workspaceScope) { throw new Error('Semantier Workspace identity is missing.') }
+          await gateway.connectWorkspace(conn.baseUrl, conn.workspaceScope, conn.connectionId, conn.profile)
+        } else if (conn.mode === 'remote') {
           // REMOTE keeps the single dial: a remote dial failure must stay a
           // retryable boot failure (stage 'dialing') so the bounded boot-retry
           // loop below re-runs the whole handshake — including a fresh

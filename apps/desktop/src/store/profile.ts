@@ -15,6 +15,7 @@ import {
   storedStringRecord
 } from '@/lib/storage'
 import { withTimeout } from '@/lib/with-timeout'
+import { supportsNativeRuntimeControl } from '@/renderer-host'
 import { registryConnectionKind } from '@/store/connection-registry-state'
 import {
   $gateway,
@@ -107,6 +108,13 @@ export function invalidateProfileListFetches(): void {
 let refreshInFlight: Promise<ProfileInfo[]> | null = null
 
 export function refreshProfiles(): Promise<ProfileInfo[]> {
+  if (!supportsNativeRuntimeControl()) {
+    setActiveProfile('default')
+    $profiles.set(NO_PROFILES)
+
+    return Promise.resolve([])
+  }
+
   if (refreshInFlight) {
     return refreshInFlight
   }
@@ -247,6 +255,12 @@ interface ActiveProfileResponse {
 // Pull the running backend's current profile + the available profile list.
 // Best-effort: failures (backend not up yet) leave the prior values intact.
 export async function refreshActiveProfile(): Promise<void> {
+  if (!supportsNativeRuntimeControl()) {
+    setActiveProfile('default')
+
+    return
+  }
+
   const epoch = profileListEpoch
 
   try {

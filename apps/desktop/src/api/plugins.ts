@@ -2,6 +2,9 @@ import { reconnectBackoffDelayMs } from '@hermes/shared'
 
 import type { HermesConnection } from '@/global'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
+import { getRendererHost } from '@/renderer-host'
+
+import type { WorkspaceScope } from '../../../shared/src/workspace-session'
 
 import { getApiRequestConnection, getApiRequestProfile, hermesApi, profileScoped } from './client'
 
@@ -69,15 +72,27 @@ function pluginPathSuffix(caller: string, path: string): string {
  *  plugin's API or a core route through it. Profile-aware like every desktop
  *  REST call. Broader reach (core endpoints, another namespace) is the future
  *  declared-capability seam; today the namespace IS the boundary. */
-export async function pluginRest<T>(pluginId: string, path: string, opts: PluginRestOptions = {}): Promise<T> {
-  if (!window.hermesDesktop?.api) {
-    throw new Error('Semantier Agent bridge unavailable')
+export async function pluginRest<T>(
+  pluginId: string, path: string, opts: PluginRestOptions = {}, scope?: WorkspaceScope
+): Promise<T> {
+  const suffix = pluginPathSuffix('pluginRest', path)
+  const address = `/api/plugins/${pluginId}${suffix}`
+
+  if (typeof window.hermesDesktop === 'undefined') {
+    const host = getRendererHost()
+    const workspace = host?.workspace
+
+    if (pluginId !== 'tender_journey' || !workspace || !scope || opts.upload) {
+      throw new Error('The active browser host does not support this plugin operation.')
+    }
+
+    const { browserTenderOperation } = await import('./browser-tender')
+
+    return browserTenderOperation(address, opts, scope, () => workspace.identity(window.location.origin)) as Promise<T>
   }
 
-  const suffix = pluginPathSuffix('pluginRest', path)
-
   return hermesApi<T>({
-    path: `/api/plugins/${pluginId}${suffix}`,
+    path: address,
     method: opts.method,
     body: opts.body,
     upload: opts.upload,

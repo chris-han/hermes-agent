@@ -33,6 +33,7 @@ import { FileTypeIcon } from '@/components/ui/file-type-icon'
 import { ToolIcon } from '@/components/ui/tool-icon'
 import { translateNow } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
+import { supportsNativeRuntimeControl } from '@/renderer-host'
 import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from '@/store/layout'
 import {
   $browserPages,
@@ -347,7 +348,7 @@ export function watchPreviewTiles(): void {
   let browserCheckQueued = false
 
   const ensureBrowser = () => {
-    if (browserCheckQueued) {
+    if (!supportsNativeRuntimeControl() || browserCheckQueued) {
       return
     }
 

@@ -3,7 +3,10 @@ import { resolveGatewayWsUrl } from '@hermes/shared'
 import type { HermesConnection } from '@/global'
 
 export function resolveDesktopGatewayWsUrl(
-  desktop: Window['hermesDesktop'],
+  desktop: {
+    getGatewayWsUrl?: Window['hermesDesktop']['getGatewayWsUrl']
+    getGatewayWsUrlFor?: Window['hermesDesktop']['getGatewayWsUrlFor']
+  },
   connection: HermesConnection
 ): Promise<string> {
   // Only a registry-scoped descriptor may use the *For bridge (see

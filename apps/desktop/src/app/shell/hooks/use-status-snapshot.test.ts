@@ -7,6 +7,7 @@ import { NotificationStack } from '@/components/notifications'
 import type * as HermesApi from '@/hermes'
 import { getStatus } from '@/hermes'
 import { I18nProvider, type Locale, TRANSLATIONS, type Translations } from '@/i18n'
+import { supportsNativeRuntimeControl } from '@/renderer-host'
 import { $freeTierStatus } from '@/store/free-tier'
 import { $setupReadyTick, notifySetupReady } from '@/store/live-sync'
 import { clearNotifications } from '@/store/notifications'
@@ -20,6 +21,7 @@ vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<typeof HermesApi>()),
   getStatus: vi.fn()
 }))
+vi.mock('@/renderer-host', () => ({ supportsNativeRuntimeControl: vi.fn(() => true) }))
 
 type GatewayRequester = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
 
@@ -36,6 +38,7 @@ MotionGlobalConfig.skipAnimations = true
 
 beforeEach(() => {
   vi.useFakeTimers()
+  vi.mocked(supportsNativeRuntimeControl).mockReturnValue(true)
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   vi.mocked(getStatus)
     .mockReset()
@@ -52,6 +55,18 @@ afterEach(() => {
 })
 
 describe('useStatusSnapshot', () => {
+  it('skips native Runtime status and readiness reads in the Workspace browser host', async () => {
+    vi.mocked(supportsNativeRuntimeControl).mockReturnValue(false)
+    const requestGateway = vi.fn().mockResolvedValue({}) as unknown as GatewayRequester
+
+    renderHook(() => useStatusSnapshot('open', requestGateway))
+    await flushAsync()
+
+    expect(getStatus).not.toHaveBeenCalled()
+
+    expect(requestGateway).not.toHaveBeenCalled()
+  })
+
   it.each(Object.entries(TRANSLATIONS) as [Locale, Translations][])(
     'localizes and deduplicates shared-profile warnings in %s',
     async (locale: Locale, copy: Translations): Promise<void> => {
@@ -164,6 +179,7 @@ describe('useStatusSnapshot', () => {
     const status = deferred<{ version: string }>()
 
     vi.mocked(getStatus).mockImplementation(() => status.promise as never)
+
     const requestGateway = vi.fn(
       async (method: string) =>
         (method === 'setup.runtime_check' ? { ok: true } : { provider_configured: true }) as never
