@@ -951,6 +951,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       const query = new URLSearchParams({ sessionKey })
 
       if (afterId !== undefined) { query.set('afterId', afterId) }
+      if (sessionKey.startsWith('session_')) { query.set('owner', 'sessiondb') }
       let result: WorkspaceHistory
 
       try {

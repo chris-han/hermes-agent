@@ -127,6 +127,22 @@ it('uses server-owned keyset cursors without changing conversation identity', as
   expect(transport).toHaveBeenCalledTimes(1)
 })
 
+it('addresses retained SessionDB history explicitly and preserves the Core history owner', async () => {
+  const transport = vi.fn<typeof fetch>().mockImplementation(async input => {
+    const url = new URL(String(input))
+    return Response.json({ sessionId: url.searchParams.get('sessionKey'), messages: [] })
+  })
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+
+  await client.history('session_original', '218')
+  await client.history('conversation_original')
+
+  expect(transport.mock.calls.map(([url]) => url)).toEqual([
+    'https://cloud.example/api/history?sessionKey=session_original&afterId=218&owner=sessiondb',
+    'https://cloud.example/api/history?sessionKey=conversation_original',
+  ])
+})
+
 it('ensures only the server canonical Chat with an empty JSON request and no POST retry', async () => {
   const response={bot_id:'bot_a',native_profile_id:'/owned/winman-a',profile:{name:'winman-a',path:'/owned/winman-a',canonical_session:{id:'canonical-a'}}}
   const transport=vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(response)).mockRejectedValueOnce(new TypeError('lost response'))
