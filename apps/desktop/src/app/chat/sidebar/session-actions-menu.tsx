@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import type * as React from 'react'
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 
 import { openSession } from '@/app/open-session'
 import {
@@ -31,6 +31,7 @@ import { ArchiveOff } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { PROFILE_SWATCHES } from '@/lib/profile-color'
 import { exportSession } from '@/lib/session-export'
+import { getRendererHost } from '@/renderer-host'
 import { activeGateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
 import {
@@ -266,9 +267,13 @@ function useSessionActions({
   surface = 'row',
   tabPaneId
 }: SessionActions) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const r = t.sidebar.row
   const [renameOpen, setRenameOpen] = useState(false)
+  const [delegateOpen, setDelegateOpen] = useState(false)
+  const delegationHost = getRendererHost()
+  const DelegateChat = delegationHost?.operationsChatDelegationView
+  const canDelegate = DelegateChat && renameable && !archived && /^(?:session_[0-9a-f]{12}|branch_[0-9a-f]{24})$/.test(sessionId)
   // The rename item opens a Dialog. When a menu closes, Radix restores focus to
   // its trigger — for a sidebar row that trigger is the row's own <button>, so
   // focus lands there instead of the dialog's input: Space then activates the
@@ -294,6 +299,14 @@ function useSessionActions({
   // OPEN — where else this session can go. A tab surface IS a tab already,
   // so it only offers the window hop (and its own Close, below).
   const openItems: ActionItemSpec[] = [
+    ...(canDelegate ? [spec({
+      icon: 'tasklist',
+      label: locale.startsWith('zh') ? '委派任务' : 'Delegate task',
+      onSelect: () => {
+        suppressCloseFocusRef.current = true
+        setDelegateOpen(true)
+      }
+    })] : []),
     ...(surface === 'row' && !alreadyTabbed
       ? [
           spec({
@@ -630,7 +643,23 @@ function useSessionActions({
     />
   )
 
-  return { deleteDialog, onCloseAutoFocus, renameDialog, renderItems }
+  const delegateDialog = DelegateChat && canDelegate && delegateOpen ? (
+    <Suspense fallback={null}>
+      <DelegateChat
+        onClose={() => setDelegateOpen(false)}
+        openWork={(id, revision) => {
+          const path = delegationHost?.operationsPreview?.path
+          if (!path || !delegationHost?.navigate) {return}
+          const query = new URLSearchParams({ view: 'kanban', work: id, 'work-version': String(revision) })
+          setDelegateOpen(false)
+          delegationHost.navigate(path + '?' + query)
+        }}
+        sessionId={sessionId}
+      />
+    </Suspense>
+  ) : null
+
+  return { delegateDialog, deleteDialog, onCloseAutoFocus, renameDialog, renderItems }
 }
 
 interface DeleteSessionDialogProps {
@@ -671,7 +700,7 @@ interface SessionActionsMenuProps
 
 export function SessionActionsMenu({ children, align = 'end', sideOffset = 6, ...actions }: SessionActionsMenuProps) {
   const { t } = useI18n()
-  const { deleteDialog, onCloseAutoFocus, renameDialog, renderItems } = useSessionActions(actions)
+  const { delegateDialog, deleteDialog, onCloseAutoFocus, renameDialog, renderItems } = useSessionActions(actions)
 
   return (
     <>
@@ -687,6 +716,7 @@ export function SessionActionsMenu({ children, align = 'end', sideOffset = 6, ..
       </ActionsMenu>
       {renameDialog}
       {deleteDialog}
+      {delegateDialog}
     </>
   )
 }
@@ -697,7 +727,7 @@ interface SessionContextMenuProps extends SessionActions {
 
 export function SessionContextMenu({ children, ...actions }: SessionContextMenuProps) {
   const { t } = useI18n()
-  const { deleteDialog, onCloseAutoFocus, renameDialog, renderItems } = useSessionActions(actions)
+  const { delegateDialog, deleteDialog, onCloseAutoFocus, renameDialog, renderItems } = useSessionActions(actions)
 
   return (
     <>
@@ -711,6 +741,7 @@ export function SessionContextMenu({ children, ...actions }: SessionContextMenuP
       </ActionsContextMenu>
       {renameDialog}
       {deleteDialog}
+      {delegateDialog}
     </>
   )
 }
