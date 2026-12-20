@@ -847,7 +847,7 @@ export function ContribController() {
       <ContribWiring globalHeader={globalHeader}>
         <AppContextMenu />
         <div
-          className="flex h-screen min-h-0 w-screen flex-col bg-(--ui-bg-chrome) text-(--ui-text-primary)"
+          className="flex h-screen min-h-0 w-screen flex-col text-(--ui-text-primary)"
           data-asimov-header={globalHeader || undefined}
           // Window-glass hook: this div and the sidebar-wrapper above it are
           // the app shell's two full-window opaque painters; the

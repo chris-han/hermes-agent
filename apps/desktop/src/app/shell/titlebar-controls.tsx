@@ -371,7 +371,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
 
     return (
       <header
-        className="fixed inset-x-0 top-0 z-60 flex cursor-grab select-none items-center bg-(--ui-app-shell-background) pl-(--titlebar-controls-left) pr-(--titlebar-tools-right) [-webkit-app-region:drag]"
+        className="fixed inset-x-0 top-0 z-60 flex cursor-grab select-none items-center pl-(--titlebar-controls-left) pr-(--titlebar-tools-right) [-webkit-app-region:drag]"
         data-asimov-global-header=""
         data-semantier-compact-header={semantierUi ? "" : undefined}
         style={{

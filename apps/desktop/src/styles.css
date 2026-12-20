@@ -4530,11 +4530,23 @@ html[data-hud-window] [data-slot='popover-content'] {
   background-clip: border-box;
 }
 
-/* The global status band is shell chrome, not a recessed workbench rail. */
+/* The header, exposed shell surround, and status band have one continuous
+   application surface. The workbench panels paint their own separate surfaces. */
+[data-contrib-shell] {
+  background: var(--ui-bg-chrome);
+}
+
+:root[data-hermes-design='asimov'] :is(
+  [data-contrib-shell][data-asimov-header='true'],
+  [data-asimov-global-header],
+  [data-slot='statusbar']
+) {
+  background: var(--ui-app-shell-background);
+}
+
 :root[data-hermes-design='asimov'] [data-slot='statusbar'] {
   height: var(--ui-app-statusbar-h);
   align-items: center;
-  background: var(--ui-app-shell-background);
 }
 
 /* Global footer uses neutral controls, with semantic warning/error color
