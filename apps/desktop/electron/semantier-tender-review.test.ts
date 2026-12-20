@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { expect, it, vi } from 'vitest'
 
 import { tenderPluginPath, tenderWorkspaceOperation, tenderWorkspaceRequest } from './semantier-tender-review'
+import { tenderWorkspaceOperation as sharedTenderWorkspaceOperation } from '../../shared/src/tender-workspace-operation'
 
 const scope = {userId: 'oa-test', workspaceId: 'workspace-owned', organizationId: 'organization-owned'}
 const suffix = '?session_ref=session_owned'
@@ -14,6 +15,42 @@ const artifact = {
 }
 
 const occurrence = 'evidence:' + 'b'.repeat(64)
+
+it('passes the exact PDF page assertion into the signed clause conversation', async () => {
+  const preparation = { ...artifact, artifact_kind: 'workspace_artifact_preparation' }
+  const pdf = { ...artifact, artifact_kind: 'workspace_artifact' }
+  const child = 'session_page'
+  const context = {
+    session_ref: scope.workspaceId + ':session_owned', material_context_revision: 3,
+    target_artifact_pin: pdf, preparation_pin: preparation, media_type: 'application/pdf'
+  }
+  const graph = { ...artifact, state: 'ADMITTED', world: { source_graph: preparation },
+    assertions: [{ assertion_id: 'page:42' }, { assertion_id: 'page:43' }] }
+  const cloud = vi.fn(async (path: string, session?: string, body?: Record<string, unknown>) => {
+    if (path.endsWith('/context')) {
+      return Response.json(session === child ? { ...context, session_ref: scope.workspaceId + ':' + child,
+        scoped_reviews: [{ preparation_pin: preparation, scope: { kind: 'PDF_PAGE_RANGE', start: 43, end: 43 } }]
+      } : context)
+    }
+    if (path.endsWith('/professional-reviews')) {
+      expect(body?.scope).toEqual({ kind: 'PDF_PAGE_RANGE', start: 42, end: 43 })
+      return Response.json(graph)
+    }
+    expect(path).toBe('/api/sessions/' + child + '/chat')
+    expect(body?.decision_context).toMatchObject({ assertion_ids: ['page:43'] })
+    return Response.json({ session_id: child, message: 'Evidence needed',
+      continuation_basis: { ...artifact, artifact_kind: 'semantic_continuation_basis' } })
+  })
+  const result = await sharedTenderWorkspaceOperation(tenderPluginPath + '/review-clause-conversation' + suffix, 'POST', {
+    session_key: child, material_context_revision: 3, document_scope: { start: 42, end: 43 },
+    review_start: 43, review_end: 43, message: 'Check the requirement', request_id: 'a'.repeat(36)
+  }, { scope, authorize: async () => 'DEVELOPMENT', cloud }, {
+    equal: (left, right) => JSON.stringify(left) === JSON.stringify(right),
+    newRequestId: () => 'a'.repeat(36),
+    readExport: async () => { throw new Error('Unexpected export') }
+  })
+  expect(result).toMatchObject({ message: 'Evidence needed' })
+})
 
 it('keeps Tender UI requests within the scoped plugin path after shared sign-in', () => {
   const pluginDir = resolve(dirname(fileURLToPath(import.meta.url)),
