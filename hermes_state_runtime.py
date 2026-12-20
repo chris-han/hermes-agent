@@ -498,15 +498,28 @@ def _secret_digest(secret):
 
 def register_worker_execution(db, *, epoch: int, execution_id: str, session_id: str,
                               generation: int, kind: str, adoption_secret: str, require_idle: bool = False) -> dict:
+    return db._execute_write(worker_registration(
+        epoch=epoch, execution_id=execution_id, session_id=session_id, generation=generation,
+        kind=kind, adoption_secret=adoption_secret, require_idle=require_idle,
+    ))
+
+
+def worker_registration(*, epoch, execution_id, session_id, generation, kind, adoption_secret,
+                        require_idle=False, authorize_new=None):
+    """Validate once and return the write for the transaction that owns registration."""
     for value in (execution_id, session_id):
         _text(value)
     if kind not in ('cron', 'child', 'compute', 'kanban'):
         raise RuntimeStoreError('invalid_params')
     digest = _secret_digest(adoption_secret)
-    return db._execute_write(lambda conn: _register_worker_on_connection(
-        conn, epoch=epoch, execution_id=execution_id, session_id=session_id,
-        generation=generation, kind=kind, digest=digest, require_idle=require_idle,
-    ))
+
+    def write(conn):
+        return _register_worker_on_connection(
+            conn, epoch=epoch, execution_id=execution_id, session_id=session_id, generation=generation,
+            kind=kind, digest=digest, require_idle=require_idle, authorize_new=authorize_new,
+        )
+
+    return write
 
 
 def _register_worker_on_connection(conn, *, epoch, execution_id, session_id, generation,
@@ -535,6 +548,32 @@ def _register_worker_on_connection(conn, *, epoch, execution_id, session_id, gen
     return _worker_public(_worker_assignment(conn, execution_id, session_id, generation))
 
 
+def prepare_cloud_worker(db, conn, *, session_id, user_id, project_launch):
+    """Resolve Cloud policy inside the same write as registration.
+
+    Check the live turn only for a new execution. A retry may own that turn.
+    """
+    def require_idle_turn(conn):
+        from hermes_state_errors import SessionActiveWriteGuardError, SessionTurnLeaseLostError
+        try:
+            db._guard_on_conn(conn, session_id)
+        except (SessionActiveWriteGuardError, SessionTurnLeaseLostError) as exc:
+            raise RuntimeStoreError('session_busy') from exc
+
+    if not is_postgres(conn):
+        raise RuntimeStoreError('cloud_sessiondb_required')
+    db._lock_conversation(conn, session_id)
+    conn.execute("""INSERT INTO runtime_epoch(singleton,epoch,instance_id)
+        VALUES(1,1,'cloud-sessiondb') ON CONFLICT ON CONSTRAINT runtime_epoch_pkey DO NOTHING""")
+    epoch = conn.execute('SELECT epoch FROM runtime_epoch WHERE singleton=1').fetchone()[0]
+    session = _session(conn, session_id)
+    if session['user_id'] != user_id or session['source'] != 'api_server' or session['profile_name']:
+        raise RuntimeStoreError('permission_denied')
+    launch = project_launch(dict(session)) if project_launch is not None else None
+    generation = session['runtime_generation']
+    return epoch, generation, launch, require_idle_turn
+
+
 def admit_cloud_worker_execution(db, *, execution_id: str, session_id: str, adoption_secret: str,
                                  user_id: str, project_launch=None) -> dict:
     """Issue an assignment for an authorized Cloud caller in the current store epoch.
@@ -547,25 +586,10 @@ def admit_cloud_worker_execution(db, *, execution_id: str, session_id: str, adop
         _text(value)
     digest = _secret_digest(adoption_secret)
 
-    def require_idle_turn(conn):
-        from hermes_state_errors import SessionActiveWriteGuardError, SessionTurnLeaseLostError
-        try:
-            db._guard_on_conn(conn, session_id)
-        except (SessionActiveWriteGuardError, SessionTurnLeaseLostError) as exc:
-            raise RuntimeStoreError('session_busy') from exc
-
     def write(conn):
-        if not is_postgres(conn):
-            raise RuntimeStoreError('cloud_sessiondb_required')
-        db._lock_conversation(conn, session_id)
-        conn.execute("""INSERT INTO runtime_epoch(singleton,epoch,instance_id)
-            VALUES(1,1,'cloud-sessiondb') ON CONFLICT ON CONSTRAINT runtime_epoch_pkey DO NOTHING""")
-        epoch = conn.execute('SELECT epoch FROM runtime_epoch WHERE singleton=1').fetchone()[0]
-        session = _session(conn, session_id)
-        if session['user_id'] != user_id or session['source'] != 'api_server' or session['profile_name']:
-            raise RuntimeStoreError('permission_denied')
-        launch = project_launch(dict(session)) if project_launch is not None else None
-        generation = session['runtime_generation']
+        epoch, generation, launch, require_idle_turn = prepare_cloud_worker(
+            db, conn, session_id=session_id, user_id=user_id, project_launch=project_launch,
+        )
         assignment = _register_worker_on_connection(
             conn, epoch=epoch, execution_id=execution_id, session_id=session_id,
             generation=generation, kind='compute', digest=digest, require_idle=True,
@@ -772,20 +796,27 @@ def _worker_finish(db, conn, session_id, payload, *, execution_id):
 def read_cloud_worker_completion(db, *, execution_id: str, session_id: str, user_id: str) -> dict | None:
     """Read only the compact terminal result for the current session owner."""
     with db._read_ctx() as conn:
-        session = _session(conn, session_id)
-        if session['user_id'] != user_id:
-            raise RuntimeStoreError('permission_denied')
-        row = conn.execute("""
-            SELECT e.status,r.result_json FROM worker_executions e
-            LEFT JOIN worker_receipts r ON r.execution_id=e.execution_id AND r.sequence=e.last_sequence
-            WHERE e.execution_id=%s AND e.session_id=%s
-        """, (execution_id, session_id)).fetchone()
-        if row is None:
-            return None
-        receipt = json.loads(row['result_json']) if row['status'] == 'terminal' and row['result_json'] else {}
-        if not isinstance(receipt.get('completion'), dict):
-            raise RuntimeStoreError('cloud_turn_not_recoverable')
-        return receipt['completion']
+        return cloud_completion_on_connection(
+            conn, execution_id=execution_id, session_id=session_id, user_id=user_id,
+        )
+
+
+def cloud_completion_on_connection(conn, *, execution_id, session_id, user_id):
+    """Read the authorized terminal proof on the caller's scoped transaction."""
+    session = _session(conn, session_id)
+    if session['user_id'] != user_id:
+        raise RuntimeStoreError('permission_denied')
+    row = conn.execute("""
+        SELECT e.status,r.result_json FROM worker_executions e
+        LEFT JOIN worker_receipts r ON r.execution_id=e.execution_id AND r.sequence=e.last_sequence
+        WHERE e.execution_id=%s AND e.session_id=%s
+    """, (execution_id, session_id)).fetchone()
+    if row is None:
+        return None
+    receipt = json.loads(row['result_json']) if row['status'] == 'terminal' and row['result_json'] else {}
+    if not isinstance(receipt.get('completion'), dict):
+        raise RuntimeStoreError('cloud_turn_not_recoverable')
+    return receipt['completion']
 
 
 def mutate_worker_execution(db, *, epoch, execution_id, session_id, generation,
@@ -795,11 +826,19 @@ def mutate_worker_execution(db, *, epoch, execution_id, session_id, generation,
     Transports that accept a producer credential pass their verified claim here.
     Trusted in-process callers already own the assignment.
     """
+    handlers = worker_operation_handlers(execution_id)
+    return apply_worker_receipt(db, epoch=epoch, execution_id=execution_id, session_id=session_id,
+                                generation=generation, sequence=sequence, operation=operation,
+                                payload=payload, handlers=handlers, adoption_secret=adoption_secret)
+
+
+def worker_operation_handlers(execution_id):
+    """Bind the existing receipt handlers to one execution, including Cloud proof validation."""
     from hermes_state_worker_context import (worker_context, worker_prompt, worker_row_role, worker_sidecars,
                                              worker_tail_role, worker_tool_names)
     from hermes_state_worker_compression import WORKER_COMPRESSION_HANDLERS
     from hermes_state_worker_lifecycle import WORKER_LIFECYCLE_HANDLERS
-    handlers = {
+    return {
         **WORKER_LIFECYCLE_HANDLERS,
         **WORKER_COMPRESSION_HANDLERS,
         'session.context': worker_context,
@@ -815,9 +854,6 @@ def mutate_worker_execution(db, *, epoch, execution_id, session_id, generation,
         **{name: (lambda db, conn, sid, p, op=name: _worker_turn(db, conn, sid, p, op))
            for name in ('turn.acquire', 'turn.renew', 'turn.release')},
     }
-    return apply_worker_receipt(db, epoch=epoch, execution_id=execution_id, session_id=session_id,
-                                generation=generation, sequence=sequence, operation=operation,
-                                payload=payload, handlers=handlers, adoption_secret=adoption_secret)
 
 
 def apply_worker_receipt(db, *, epoch, execution_id, session_id, generation, sequence,

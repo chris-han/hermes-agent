@@ -141,6 +141,12 @@ class SessionScope:
         """Physical relation owner. The schema digest remains the scope key."""
         return 'hermes_pooled' if self.pooled else self.schema
 
+
+def sessiondb_connection(dsn, scope: SessionScope, *, profile, row_factory=dict_row):
+    """Lease a login-checked connection. The caller still owns scope and transaction checks."""
+    return _SESSIONDB_POOL_REGISTRY.connection(dsn, scope, profile=profile, row_factory=row_factory)
+
+
 def postgres_scope_schema_sql(*, pooled=False):
     """Pinned native DDL for the migration owner and guarded signup allocator.
 
@@ -305,7 +311,7 @@ class PostgreSQLSessionDB(PostgreSQLMaintenanceMixin,PostgreSQLMutationsMixin,Po
             raise RuntimeError('Session store closed')
         if self.read_only and not read_only:
             raise PermissionError('Read-only session store')
-        with _SESSIONDB_POOL_REGISTRY.connection(
+        with sessiondb_connection(
                 self._dsn, self.scope, profile=self._pool_profile(), row_factory=dict_row) as conn:
             conn.hermes_scope=self.scope
             conn.hermes_storage_schema=self._storage_schema

@@ -99,7 +99,6 @@ export function StatusbarControls({ className, leftItems = [], items = [], ...pr
   const asimov = useContext(AsimovIconContext)
   const clientVersion = asimov ? items.find(item => item.id === 'version-client' && !item.hidden) : undefined
   const hiddenIds = useStore($statusbarHiddenIds)
-  const groupedFooter = asimov && window.hermesDesktop?.semantierUi
 
   const visible = (item: StatusbarItem) =>
     !item.hidden && (item.lockedVisible || !item.toggleLabel || !hiddenIds.includes(item.id))
@@ -121,9 +120,8 @@ export function StatusbarControls({ className, leftItems = [], items = [], ...pr
       <ContextMenuTrigger asChild>
         <footer
           className={cn(
-            'flex shrink-0 justify-between gap-2 py-0 text-(--ui-text-tertiary) [-webkit-app-region:no-drag]',
-            asimov ? 'px-2' : 'h-5 items-stretch bg-(--ui-sidebar-surface-background) px-1',
-            asimov && window.hermesDesktop?.semantierUi && 'mb-1',
+            'flex h-5 shrink-0 items-stretch justify-between gap-2 bg-(--ui-sidebar-surface-background) px-1 py-0 text-(--ui-text-tertiary) [-webkit-app-region:no-drag]',
+            asimov && 'mb-1 h-6 bg-(--ui-bg-chrome) px-2',
             className
           )}
           data-slot="statusbar"
@@ -134,7 +132,7 @@ export function StatusbarControls({ className, leftItems = [], items = [], ...pr
               horizontal scrollbar across the bottom of the window. Items already
               `truncate` their labels, so clipping is the right behavior. */}
           <div className="flex min-w-0 items-stretch gap-0.5 overflow-x-clip">
-            {groupedFooter ? groups.map(group => (
+            {asimov ? groups.map(group => (
               <div data-footer-group={group.id} key={group.id}>
                 {group.items.map(item => <StatusbarItemView item={item} key={item.id} navigate={navigate} />)}
               </div>
@@ -310,7 +308,7 @@ const StatusbarItemView = memo(function StatusbarItemView({
   const tooltipLabel = item.actionId ? <TipKeybindLabel actionId={item.actionId} text={item.title} /> : item.title
   const iconFace = item.icon && !item.label && !item.detail ? 'utility' : undefined
 
-  const detailTextClass = window.hermesDesktop?.semantierUi
+  const detailTextClass = asimov
     ? 'text-(--ui-text-tertiary)'
     : 'text-muted-foreground/80'
 

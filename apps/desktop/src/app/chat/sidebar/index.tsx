@@ -363,9 +363,9 @@ export function ChatSidebar({
   const { pathname } = useLocation()
   const interfaceMode = useStore($interfaceMode)
   const showsAdvancedChrome = useStore($showsAdvancedChrome)
+  // The shared renderer owns the same Sessions rail with or without an Electron preload.
   const asimov = useContext(AsimovIconContext)
   const semantierUi = Boolean(getRendererHost()?.semantierUi)
-  const showSemantierSidebarTabs = asimov && semantierUi
   const navItems = useSidebarNavigation(interfaceMode)
 
   const panesFlipped = useStore($panesFlipped)
@@ -1478,10 +1478,8 @@ export function ChatSidebar({
     showSessionSections || asimov ? (
       <SearchField
         aria-label={s.searchAria}
-        containerClassName={asimov ? (showSemantierSidebarTabs ? 'h-7 flex-1' : 'h-8 flex-1') : undefined}
-        inputClassName={
-          asimov ? (showSemantierSidebarTabs ? 'h-full text-xs' : 'h-full text-sm') : undefined
-        }
+        containerClassName={asimov ? 'h-7 flex-1' : undefined}
+        inputClassName={asimov ? 'h-full text-xs' : undefined}
         inputRef={searchInputRef}
         onChange={setSearchQuery}
         placeholder={s.searchPlaceholder}
@@ -1489,8 +1487,16 @@ export function ChatSidebar({
       />
     ) : null
 
-  const hasNewSessionAction = navItems.some(item => item.id === 'new-session')
   const newSessionItem = navItems.find(item => item.id === 'new-session')
+  const hasNewSessionAction = Boolean(newSessionItem)
+
+  // A drag creates a split and suppresses the click. Both paths clear the profile.
+  const dragNewSession = (event: React.PointerEvent<HTMLButtonElement>) => {
+    startNewSessionDrag(placement => {
+      $newChatProfile.set(null)
+      onNewSessionSplit(placement.dir, { anchor: placement.anchor, before: placement.before })
+    }, event)
+  }
 
   const navigateSidebarItem = (item: SidebarNavItem) => {
     if (item.id === 'new-session') {
@@ -1518,48 +1524,54 @@ export function ChatSidebar({
         'opacity-100'
       )}
       collapsible="none"
-      data-asimov-sessions-rail={showSemantierSidebarTabs ? 'true' : undefined}
+      data-asimov-sessions-rail={asimov ? 'true' : undefined}
       data-tip-region=""
       data-tour="sessions-sidebar"
     >
-      <SidebarContent className={cn('gap-0 overflow-hidden bg-transparent px-2.5', asimov && (showSemantierSidebarTabs ? 'px-3' : 'px-2'))}>
+      <SidebarContent className={cn('gap-0 overflow-hidden bg-transparent px-2.5', asimov && 'px-3')}>
         <div
-          className={showSemantierSidebarTabs ? 'semantier-sidebar-sessions-body' : 'contents'}
+          className={asimov ? 'semantier-sidebar-sessions-body' : 'contents'}
         >
-        <SidebarGroup className={cn('shrink-0 p-0 pb-2 pt-[calc(var(--titlebar-height)+0.375rem)]', asimov && (showSemantierSidebarTabs ? 'pt-0' : 'pt-2'))}>
+        <SidebarGroup className={cn('shrink-0 p-0 pb-2 pt-[calc(var(--titlebar-height)+0.375rem)]', asimov && 'pt-0')}>
           <SidebarGroupContent>
             {!asimov && (
               <div className="px-2 pb-2" data-sidebar-organization-brand="">
                 <OrganizationBrand compact />
               </div>
             )}
-            {showSemantierSidebarTabs && sessionSearch && (
+            {asimov && sessionSearch && (
               <div className="semantier-session-search-row">
                 {sessionSearch}
                 {newSessionItem && (
-                  <Tip
-                    label={newSessionItem.keybindActionId ? (
-                      <TipKeybindLabel actionId={newSessionItem.keybindActionId} text={s.nav['new-session']} />
-                    ) : s.nav['new-session']}
-                  >
-                    <Button
-                      aria-label={s.nav['new-session']}
-                      onClick={() => {
-                        navigateSidebarItem(newSessionItem)
-                      }}
-                      size="icon-xs"
-                      type="button"
-                      variant="outline"
+                  <ContextMenu>
+                    <Tip
+                      label={newSessionItem.keybindActionId ? (
+                        <TipKeybindLabel actionId={newSessionItem.keybindActionId} text={s.nav['new-session']} />
+                      ) : s.nav['new-session']}
                     >
-                      <Codicon name="add" size="0.75rem" />
-                    </Button>
-                  </Tip>
+                      <ContextMenuTrigger asChild>
+                        <button
+                          aria-label={s.nav['new-session']}
+                          className="semantier-session-create"
+                          data-shape="square-create"
+                          data-tour="sidebar-nav-new-session"
+                          onClick={() => navigateSidebarItem(newSessionItem)}
+                          onPointerDown={dragNewSession}
+                          type="button"
+                        >
+                          <Codicon name="add" size="0.75rem" />
+                        </button>
+                      </ContextMenuTrigger>
+                    </Tip>
+                    <ContextMenuContent aria-label={s.nav['new-session']}>
+                      <SplitSubmenu kit={CONTEXT_SPLIT_KIT} label={s.row.openInSplit} onSplit={dir => onNewSessionSplit(dir)} />
+                    </ContextMenuContent>
+                  </ContextMenu>
                 )}
               </div>
             )}
             <SidebarMenu className="gap-px">
-              {asimov && !showSemantierSidebarTabs && !hasNewSessionAction && sessionSearch && <SidebarMenuItem>{sessionSearch}</SidebarMenuItem>}
-              {navItems.filter(item => (!asimov || !item.route) && (!showSemantierSidebarTabs || item.id !== 'new-session')).map(item => {
+              {navItems.filter(item => !asimov || (!item.route && item.id !== 'new-session')).map(item => {
                 const isInteractive = Boolean(item.action) || Boolean(item.route)
 
                 const active =
@@ -1575,7 +1587,6 @@ export function ChatSidebar({
                 const button = (
                   <SidebarMenuButton
                     aria-disabled={!isInteractive}
-                    aria-label={asimov && isNewSession ? s.nav['new-session'] : undefined}
                     className={cn(
                       // no-drag: these rows sit directly under the titlebar's
                       // [-webkit-app-region:drag] strips (app-shell.tsx), with only
@@ -1585,8 +1596,7 @@ export function ChatSidebar({
                       // top rows. Same carve-out as USER_BUBBLE_BASE_CLASS in
                       // thread.tsx.
                       'flex h-7 w-full justify-start gap-2 rounded-md border border-transparent px-2 text-left text-[0.8125rem] font-medium text-(--ui-text-secondary) transition-colors duration-100 ease-out [-webkit-app-region:no-drag] hover:bg-(--ui-control-hover-background) hover:text-foreground hover:transition-none',
-                      asimov && isNewSession && 'size-8 shrink-0 justify-center rounded-[3px] bg-primary p-0 text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground',
-                      active && !(asimov && isNewSession) &&
+                      active &&
                         'border-(--ui-stroke-tertiary) bg-(--ui-control-active-background) text-foreground shadow-none hover:border-(--ui-stroke-tertiary)!',
                       !isInteractive &&
                         'cursor-default hover:border-transparent hover:bg-transparent hover:text-inherit'
@@ -1597,25 +1607,7 @@ export function ChatSidebar({
                     onClick={() => {
                       navigateSidebarItem(item)
                     }}
-                    onPointerDown={event => {
-                      // The "New session" row is a drag source too: drag it onto
-                      // a chat zone's tab strip / edge / center to create the
-                      // session exactly there (stack / split). The pointer drag
-                      // session owns the gesture — a sub-threshold release falls
-                      // through to the onClick above (ordinary new session), and
-                      // an engaged drag suppresses that click so it never
-                      // double-creates. The create callback sets $newChatProfile
-                      // itself (the suppressed click can't), so a dragged new
-                      // session lands in the same profile a click would.
-                      if (!isNewSession) {
-                        return
-                      }
-
-                      startNewSessionDrag(placement => {
-                        $newChatProfile.set(null)
-                        onNewSessionSplit(placement.dir, { anchor: placement.anchor, before: placement.before })
-                      }, event)
-                    }}
+                    onPointerDown={isNewSession ? dragNewSession : undefined}
                     tooltip={
                       item.keybindActionId
                         ? {
@@ -1627,11 +1619,7 @@ export function ChatSidebar({
                     }
                     type="button"
                   >
-                    {asimov && isNewSession ? (
-                      <Codicon name="add" size="0.875rem" />
-                    ) : (
-                      <item.icon className="size-4 shrink-0 text-[color-mix(in_srgb,currentColor_72%,transparent)]" />
-                    )}
+                    <item.icon className="size-4 shrink-0 text-[color-mix(in_srgb,currentColor_72%,transparent)]" />
                     {/* Shrink-to-fit, not flex-1: the label carries the row's
                         `data-tour` handle, and anything anchored to it should
                         land at the end of the WORD, not out at the sidebar's
@@ -1641,10 +1629,10 @@ export function ChatSidebar({
                         `flex-1` looked like it was for.
                         Its own `sidebar-nav-` namespace: the overlay nav owns
                         `nav-<id>`, and both are on screen with Settings open. */}
-                    <span className={asimov && isNewSession ? 'sr-only' : 'min-w-0 truncate'} data-tip-arrow-only="" data-tour={`sidebar-nav-${item.id}`}>
+                    <span className="min-w-0 truncate" data-tip-arrow-only="" data-tour={`sidebar-nav-${item.id}`}>
                       {s.nav[item.id] ?? item.label}
                     </span>
-                    {isNewSession && !asimov && (
+                    {isNewSession && (
                       <KbdGroup
                         className={cn('ml-auto opacity-55', newSessionKbdFlash && 'opacity-100!')}
                         keys={newSessionKbd}
@@ -1657,11 +1645,7 @@ export function ChatSidebar({
                 // New session + route-backed pages can open in a split —
                 // right-click for the directional "Open in split" submenu.
                 return (
-                  <SidebarMenuItem
-                    className={asimov && isNewSession ? 'flex min-w-0 items-center gap-1.5' : undefined}
-                    key={item.id}
-                  >
-                    {asimov && isNewSession && sessionSearch}
+                  <SidebarMenuItem key={item.id}>
                     {isNewSession || item.route ? (
                       <ContextMenu>
                         <ContextMenuTrigger asChild>{button}</ContextMenuTrigger>
