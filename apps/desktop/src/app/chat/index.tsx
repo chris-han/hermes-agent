@@ -25,6 +25,7 @@ import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
+import { getRendererHost } from '@/renderer-host'
 import { migrateSessionDraft } from '@/store/composer'
 import { migrateQueuedPrompts, parkQueuedPrompts } from '@/store/composer-queue'
 import { $introSplash } from '@/store/intro-splash'
@@ -538,6 +539,8 @@ const ChatViewContent = memo(function ChatViewContent({
   )
 
   const storedId = useStore(view.$storedId)
+  const host = getRendererHost()
+  const OperationsChatResults = host?.operationsChatResultsView
 
   const weixin = useWeixinWork({
     gateway, requestOwner: requestModelOptionsForOwner, sessionId: storedId || activeSessionId,
@@ -788,6 +791,22 @@ const ChatViewContent = memo(function ChatViewContent({
         />
       )}
 
+      {isPrimary && OperationsChatResults && storedId && !routeSessionMismatch && (
+        <Suspense fallback={null}>
+          <OperationsChatResults
+            key={storedId}
+            openWork={(id, revision) => {
+              const path = host?.operationsPreview?.path
+              const query = new URLSearchParams({ view: 'kanban', work: id, 'work-version': String(revision) })
+
+              if (path) {
+                host?.navigate?.(path + '?' + query)
+              }
+            }}
+            sessionId={storedId}
+          />
+        </Suspense>
+      )}
       {/* Mounted for the primary AND every tile, each scoped to its own session
           so a tiled/background session's blocking prompt surfaces instead of
           stalling to timeout. */}

@@ -15,6 +15,7 @@ export interface WorkspaceViews {
     cockpitChatPath?: string
   }
   operationsChatDelegationView?: ComponentType<{ sessionId: string; onClose: () => void; openWork: (id: string, revision: number) => void }>
+  operationsChatResultsView?: ComponentType<{ sessionId: string; openWork: (id: string, revision: number) => void }>
   scheduledWorkView?: ComponentType
   organizationSettingsView?: ComponentType
   accountSettingsView?: ComponentType
