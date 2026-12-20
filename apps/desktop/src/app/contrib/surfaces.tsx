@@ -97,7 +97,10 @@ export const SidebarSurface = memo(function SidebarSurface({
     return <div className="h-full min-h-0 min-w-0 overflow-hidden" data-slot="operations-preview-rail" ref={setOperationsPreviewRail} />
   }
 
-  return <ChatSidebar currentView={currentView} {...latestActions} />
+  const Pane = getRendererHost()?.workspaceTaskPanes?.Pane
+  const sidebar = <ChatSidebar currentView={currentView} {...latestActions} />
+
+  return Pane ? <Pane side="sidebar">{sidebar}</Pane> : sidebar
 })
 
 export const TerminalSurface = memo(function TerminalSurface() {

@@ -1,4 +1,4 @@
-import type { ComponentType } from 'react'
+import type { ComponentType, ReactNode } from 'react'
 
 import type { DesktopWorkspaceApi } from '../electron/semantier-workspace-ipc'
 
@@ -7,6 +7,16 @@ type DesktopApi = Window['hermesDesktop']
 export type WorkspaceCapabilityTab = 'skills' | 'toolsets' | 'plugins' | 'marketplace'
 
 export interface WorkspaceViews {
+  /** Only explicitly installed applications belong in the Applications menu. */
+  workspaceTaskPanes?: {
+    Pane: ComponentType<{ side: 'sidebar' | 'inspector'; children: ReactNode }>
+    Title: ComponentType<{ fallback: string }>
+    bind: (reveal: ((side: 'canvas' | 'inspector') => void) | null) => void
+  }
+  workspaceNavigation?: {
+    applicationPaths: readonly string[]
+    sidebarTitle: ComponentType<{ fallback: string }>
+  }
   /** Only installed by the opt-in DEVELOPMENT Workspace Workbench, never as identity authority. */
   operationsPreview?: {
     mode?: 'signed-read'

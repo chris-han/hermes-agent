@@ -54,7 +54,9 @@ export function OperationsPreviewOrSessionsTitle() {
   const { t, locale } = useI18n()
 
   if (!location) {
-    return t.common.sessionsTab
+    const SidebarTitle = getRendererHost()?.workspaceNavigation?.sidebarTitle ?? getRendererHost()?.workspaceTaskPanes?.Title
+
+    return SidebarTitle ? <SidebarTitle fallback={t.common.sessionsTab} /> : t.common.sessionsTab
   }
 
   const destination = new URLSearchParams(location.search).get('destination')

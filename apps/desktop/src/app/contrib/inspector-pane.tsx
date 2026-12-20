@@ -187,7 +187,10 @@ function InspectorDisclosureSummary({ label, className }: { label: string; class
 }
 
 export function InspectorPane() {
-  return getRendererHost()?.operationsPreview ? <PreviewAwareInspectorPane /> : <SessionInspectorPane />
+  const Pane = getRendererHost()?.workspaceTaskPanes?.Pane
+  const inspector = getRendererHost()?.operationsPreview ? <PreviewAwareInspectorPane /> : <SessionInspectorPane />
+
+  return Pane ? <Pane side="inspector">{inspector}</Pane> : inspector
 }
 
 function PreviewAwareInspectorPane() {

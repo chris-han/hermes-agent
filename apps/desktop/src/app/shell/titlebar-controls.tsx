@@ -361,9 +361,9 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
 
   if (globalHeader) {
     const preview = getRendererHost()?.operationsPreview
-    const activePreview = preview?.path === location.pathname || preview?.cockpitChatPath === location.pathname ? preview : undefined
+    const activePreview = getRendererHost()?.workspaceNavigation || preview?.path === location.pathname || preview?.cockpitChatPath === location.pathname ? preview : undefined
 
-    const nativeWorkspace = activePreview?.mode === 'signed-read' ? activePreview.workspaces[0] : undefined
+    const nativeWorkspace = activePreview?.mode === 'signed-read' || activePreview?.workspaces.length === 1 ? activePreview.workspaces[0] : undefined
 
     const simulated = activePreview?.mode === 'signed-read' ? undefined : activePreview?.workspaces.find(workspace =>
       workspace.id === new URLSearchParams(location.search).get('workspace')
@@ -639,6 +639,8 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
     pathOf(item) !== previewPath && pathOf(item) !== cockpitChatPath && !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(pathOf(item))
   )
 
+  const applications = getRendererHost()?.workspaceNavigation?.applicationPaths
+
   const groups = [
     previewPath ? {
       label: locale.startsWith('zh') ? '运营' : 'Operations',
@@ -653,7 +655,9 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
     ...(semantierUi
       ? [
           { label: navigationCopy.navigationKnowledge, items: otherDestinations.filter(item => knowledgePaths.has(pathOf(item))) },
-          { label: navigationCopy.navigationApplications, items: otherDestinations.filter(item => !knowledgePaths.has(pathOf(item))) }
+          { label: navigationCopy.navigationApplications, items: otherDestinations.filter(item =>
+              applications ? applications.includes(pathOf(item)) : !knowledgePaths.has(pathOf(item))
+            ) }
         ]
       : [{ label: navigationCopy.navigationMore, items: otherDestinations }])
   ].filter(group => group.items.length)

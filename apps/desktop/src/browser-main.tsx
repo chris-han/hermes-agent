@@ -14,7 +14,7 @@ import { $operationsPreviewChatRail, $operationsPreviewInspectorRail, $operation
 import { ROUTES_AREA, SIDEBAR_NAV_AREA } from './app/routes'
 import { createBrowserWorkspaceHost } from './browser-workspace-host'
 import { RootErrorBoundary } from './components/error-boundary'
-import { $narrowPaneReveal, OPERATIONS_PREVIEW_CHAT_PANE, revealTreePane, setNarrowPaneReveal } from './components/pane-shell/tree/store'
+import { $narrowPaneReveal, $narrowViewport, OPERATIONS_PREVIEW_CHAT_PANE, revealTreePane, setNarrowPaneReveal } from './components/pane-shell/tree/store'
 import { registry } from './contrib/registry'
 import { getRendererHost, installRendererHost, type WorkspaceViews } from './renderer-host'
 import { DesktopRendererProviders } from './renderer-root'
@@ -88,6 +88,31 @@ export function mountBrowserRenderer(
     }
   ]))
 
+  views.workspaceTaskPanes?.bind(side => {
+    if (side === 'inspector') {
+      revealTreePane('inspector')
+      revealAsimovPaneOnNarrow('inspector')
+    } else if ($narrowViewport.get()) {
+      setNarrowPaneReveal(null)
+    }
+  })
+
+  const openSource = (event: MouseEvent) => {
+    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {return}
+    const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[data-workspace-source-link]') : null
+
+    if (!link || !/^https?:$/.test(link.protocol)) {return}
+    const id = openPreview({ kind: 'url', label: link.textContent || 'Browser', source: link.href, url: link.href })
+
+    if (!id) {return}
+    const pane = PREVIEW_TILE_PREFIX + ':' + id
+    event.preventDefault()
+    event.stopPropagation()
+    revealTreePane(pane)
+    revealAsimovPaneOnNarrow(pane)
+  }
+
+  target.addEventListener('click', openSource, true)
   const root = createRoot(target)
 
   root.render(
@@ -101,6 +126,8 @@ export function mountBrowserRenderer(
   )
 
   return () => {
+    target.removeEventListener('click', openSource, true)
+    views.workspaceTaskPanes?.bind(null)
     root.unmount()
     // The next signed Workspace mounts here in the same document.
     const connectionId = $connection.get()?.connectionId
