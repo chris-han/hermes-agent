@@ -2,6 +2,8 @@ import { contrastRatio } from '@hermes/shared/color'
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { createBrowserWorkspaceHost } from '@/browser-workspace-host'
+import { installRendererHost } from '@/renderer-host'
 import { $activeGatewayProfile } from '@/store/profile'
 
 import { __resetBackendSkinSync, ingestBackendSkin } from './backend-sync'
@@ -27,6 +29,20 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('Semantier desktop appearance', () => {
+  it('offers the Semantier theme list on the Workspace host without an Electron preload', () => {
+    const uninstall = installRendererHost(createBrowserWorkspaceHost())
+
+    try {
+      render(<ThemeProvider><Probe /></ThemeProvider>)
+      const names = theme.availableThemes.map(item => item.name)
+      expect(names).toContain('semantier')
+      expect(names).toContain('mono')
+      expect(names).not.toContain('nous')
+    } finally {
+      uninstall()
+    }
+  })
+
   it('starts with Semantier and keeps it through a stock backend connection', () => {
     render(
       <ThemeProvider>

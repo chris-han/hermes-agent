@@ -155,12 +155,12 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
 
   const iconClass =
     goal.last_verdict === 'blocked'
-      ? 'text-red-500'
+      ? 'text-(--asimov-blocked-fg)'
       : visibleState === 'done'
-        ? 'text-muted-foreground/70'
+        ? 'text-(--asimov-success-fg)'
         : visibleState === 'active'
-          ? 'text-emerald-500'
-          : 'text-amber-500'
+          ? 'text-(--asimov-info-fg)'
+          : 'text-(--asimov-pending-fg)'
 
   const stateLabel =
     goal.last_verdict === 'blocked'
@@ -492,7 +492,7 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
               <textarea
                 aria-label={ctrl.criterionLabel}
                 autoFocus
-                className="w-full rounded-md border border-(--ui-stroke-secondary) bg-transparent p-2 text-xs text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-1 focus:ring-primary"
+                className="w-full rounded-md border border-(--ui-stroke-secondary) bg-transparent p-2 text-xs text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-1 focus:ring-(--asimov-control-border-focus)"
                 disabled={isBusy}
                 onChange={e => setNewCriterionText(e.target.value)}
                 placeholder={ctrl.addCriterionPlaceholder}
@@ -501,7 +501,7 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
               />
             </div>
             {addCriterionError && (
-              <div className="text-xs text-destructive" role="alert">
+              <div className="text-xs text-(--asimov-danger-fg)" role="alert">
                 {addCriterionError}
               </div>
             )}

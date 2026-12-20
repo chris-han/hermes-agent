@@ -50,6 +50,7 @@ import { rollbackSentence } from '@/lib/update-copy'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { resolveVersionStatus } from '@/lib/version-status'
+import { getRendererHost } from '@/renderer-host'
 import type { ApprovalModeRequester } from '@/store/approval-mode'
 import { copyFilePath, revealFile, shouldOfferLocalReveal } from '@/store/file-actions'
 import { $freeTierSignInOpen, $freeTierStatus, FREE_TIER_MODEL } from '@/store/free-tier'
@@ -191,6 +192,8 @@ export function useStatusbarItems({
   const terminalShowing = useStore($paneVisible('terminal'))
   const sessionsShowing = useStore($paneVisible('sessions'))
   const asimov = useContext(AsimovIconContext)
+  // The shared shell owns these controls. Account and HUD still require the native bridge.
+  const sharedFooter = asimov && getRendererHost()?.semantierUi === true
   const profileRailVisible = useStore($profileRailVisible)
   const primaryBusy = useStore($busy)
   // Draft / primary composer atom — used only while the focused surface is the
@@ -434,7 +437,7 @@ export function useStatusbarItems({
     lockedVisible: true,
     onSelect: () => setMode(nextThemeMode),
     title: t.settings.modeOptions[nextThemeMode].label,
-    hidden: !semantierUi || !asimov,
+    hidden: !sharedFooter,
     variant: 'action'
   }
 
@@ -469,7 +472,7 @@ export function useStatusbarItems({
       </>
     ),
     title: t.titlebar.layoutEditor,
-    hidden: !semantierUi || !asimov,
+    hidden: !sharedFooter,
     variant: 'menu'
   }
 
@@ -629,7 +632,7 @@ export function useStatusbarItems({
       },
       {
         ...approvalModeItem,
-        hidden: !semantierUi || !asimov || gatewayState !== 'open',
+        hidden: !sharedFooter || gatewayState !== 'open',
         toggleLabel: copy.toggleApprovalMode
       },
       themeStatusbarItem,
@@ -816,6 +819,7 @@ export function useStatusbarItems({
       projectName,
       sessionsShowing,
       semantierUi,
+      sharedFooter,
       settingsLabel,
       themeStatusbarItem,
       layoutStatusbarItem,
@@ -883,7 +887,7 @@ export function useStatusbarItems({
       },
       {
         ...approvalModeItem,
-        hidden: gatewayState !== 'open' || (semantierUi && asimov),
+        hidden: gatewayState !== 'open' || sharedFooter,
         toggleLabel: copy.toggleApprovalMode
       },
       {
@@ -918,7 +922,7 @@ export function useStatusbarItems({
       sessionStartedAt,
       gatewayState,
       terminalShowing,
-      semantierUi,
+      sharedFooter,
       tokensPerSecond,
       turnStartedAt
     ]

@@ -98,7 +98,12 @@ export const SessionControlHeartbeatSection = memo(function SessionControlHeartb
       ? ` · ${isDue ? ctrl.heartbeatDueWaitingForIdle : ctrl.heartbeatNext(formatHeartbeatCountdown(nextDueTimestamp, now))}`
       : ''
 
-  const iconClass = heartbeat.status === 'paused' ? 'text-red-500' : isDue ? 'text-amber-500' : 'text-emerald-500'
+  const iconClass =
+    heartbeat.status === 'paused'
+      ? 'text-(--asimov-pending-fg)'
+      : isDue
+        ? 'text-(--asimov-warning-fg)'
+        : 'text-(--asimov-info-fg)'
 
   const headerLabel = `${stateLabel} · ${intervalLabel}${nextRunLabel}`
 

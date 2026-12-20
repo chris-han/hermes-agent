@@ -10,6 +10,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
 import { Zap, ZapFilled } from '@/lib/icons'
+import { getRendererHost } from '@/renderer-host'
 import {
   $approvalModes,
   type ApprovalMode,
@@ -31,7 +32,9 @@ export function useApprovalModeStatusbarItem(profile: string, requestGateway: Ap
   const pendingLabel = locale === 'zh' ? '读取审批模式…' : 'Checking approval mode…'
   const unavailableLabel = locale === 'zh' ? '审批模式不可用' : 'Approval mode unavailable'
 
-  const offLabel = window.hermesDesktop?.semantierUi
+  const semantierUi = getRendererHost()?.semantierUi === true
+
+  const offLabel = semantierUi
     ? locale === 'zh' ? '全自动' : locale === 'zh-hant' ? '全自動' : locale === 'en' ? 'Full Auto' : copy.off
     : copy.off
 
@@ -51,9 +54,11 @@ export function useApprovalModeStatusbarItem(profile: string, requestGateway: Ap
 
   useEffect(() => {
     setChecked(undefined)
+
     if (!connected) {
       return
     }
+
     let active = true
     void syncApprovalModeForProfile(requestGateway, profile).then(
       () => {
@@ -67,12 +72,13 @@ export function useApprovalModeStatusbarItem(profile: string, requestGateway: Ap
         }
       }
     )
+
     return () => { active = false }
   }, [connected, connectionId, profile, requestGateway])
 
   return {
-    className: !window.hermesDesktop?.semantierUi && mode === 'off' ? 'bg-(--chrome-action-hover) text-foreground' : undefined,
-    icon: window.hermesDesktop?.semantierUi ? <Zap className="size-3.5" /> : mode === 'off' ? <ZapFilled className="size-3.5" /> : <Zap className="size-3.5 opacity-70" />,
+    className: !semantierUi && mode === 'off' ? 'bg-(--chrome-action-hover) text-foreground' : undefined,
+    icon: semantierUi ? <Zap className="size-3.5" /> : mode === 'off' ? <ZapFilled className="size-3.5" /> : <Zap className="size-3.5 opacity-70" />,
     id: 'approval-mode',
     label: mode ? labels[mode] : currentRead ? unavailableLabel : pendingLabel,
     disabled: !mode || saving,
@@ -87,12 +93,14 @@ export function useApprovalModeStatusbarItem(profile: string, requestGateway: Ap
             if (!mode || saving) {
               return
             }
+
             setSaving(true)
             void setApprovalModeForProfile(requestGateway, profile, value as ApprovalMode)
               .catch(error => {
                 if (error instanceof ApprovalModeUnconfirmedError) {
                   setChecked(current => current && current === checked ? { ...current, ok: false } : current)
                 }
+
                 notifyError(error, copy.title)
               })
               .finally(() => setSaving(false))

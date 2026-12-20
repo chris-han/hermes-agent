@@ -52,10 +52,10 @@ export const SessionControlLoopSection = memo(function SessionControlLoopSection
 
   const iconClass =
     loop.status === 'done'
-      ? 'text-muted-foreground/70'
+      ? 'text-(--asimov-success-fg)'
       : loop.status === 'paused' || loop.deferred_by_goal
-        ? 'text-amber-500'
-        : 'text-emerald-500'
+        ? 'text-(--asimov-pending-fg)'
+        : 'text-(--asimov-info-fg)'
 
   const handleAction = useCallback(
     async (action: SessionControlAction, args?: SessionControlActionArgs): Promise<boolean> => {

@@ -11,10 +11,8 @@ export const GHOST_ICON_BTN = cn(
   'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
 )
 
-// Send/voice-conversation primary: solid foreground-on-background circle
-// (reads as black-on-white in light mode, white-on-black in dark mode) to
-// match the reference composer's high-contrast CTA. Keeps the pill itself
-// neutral and lets the action visually dominate the row.
+// Send/Stop uses the inverse theme pair. The voice split applies the solid
+// action pair at its shared CSS owner, retaining the same control footprint.
 export const PRIMARY_ICON_BTN = cn(
   'size-(--composer-control-primary-size,var(--composer-control-size)) shrink-0 rounded-full p-0',
   'bg-foreground text-background hover:bg-foreground/90',
@@ -22,4 +20,5 @@ export const PRIMARY_ICON_BTN = cn(
 )
 
 /** A toggle that is currently ON — dictation, spoken replies, the wake word. */
-export const ACTIVE_ICON_BTN = 'bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary'
+export const ACTIVE_ICON_BTN =
+  'bg-(--ui-control-active-background) text-(--theme-primary-text) hover:bg-(--ui-control-hover-background) hover:text-(--theme-primary-text)'
