@@ -60,7 +60,7 @@ export function annotateInPage(doc: Document): AnnotateInPage {
   const blue = '#2F80ED'
   const fill = 'rgba(47, 128, 237, 0.14)'
   const markerSize = 22
-  const stroke = '2px'
+  const stroke = 2
 
   const cssKeys = [
     'color',
@@ -390,6 +390,44 @@ export function annotateInPage(doc: Document): AnnotateInPage {
       top: `${rect.y}px`,
       width: `${Math.max(1, rect.width)}px`
     })
+
+    const marker = el.firstElementChild as HTMLElement | null
+
+    if (!marker || !win) {
+      return
+    }
+
+    // Prefer the gutter. Near viewport edges use another free side, keeping
+    // the badge inside the crop even when the selection spans the viewport.
+    const right = rect.x + rect.width
+    const bottom = rect.y + rect.height
+
+    if (right <= 0 || bottom <= 0 || rect.x >= win.innerWidth || rect.y >= win.innerHeight) {
+      style(marker, { display: 'none' })
+
+      return
+    }
+
+    let x = rect.x
+    let y = rect.y
+
+    if (rect.x >= markerSize) {
+      x -= markerSize
+    } else if (right + markerSize <= win.innerWidth) {
+      x = right
+    } else if (rect.y >= markerSize) {
+      y -= markerSize
+    } else if (bottom + markerSize <= win.innerHeight) {
+      y = bottom
+    } else {
+      x = right - markerSize
+    }
+
+    style(marker, {
+      display: 'flex',
+      left: `${Math.max(0, Math.min(x, win.innerWidth - markerSize)) - rect.x - stroke}px`,
+      top: `${Math.max(0, Math.min(y, win.innerHeight - markerSize)) - rect.y - stroke}px`
+    })
   }
 
   const relocate = () => {
@@ -442,7 +480,7 @@ export function annotateInPage(doc: Document): AnnotateInPage {
   const paintOutline = (el: HTMLElement, heavy: boolean) => {
     style(el, {
       background: heavy ? fill : 'transparent',
-      border: `${stroke} solid ${blue}`,
+      border: `${stroke}px solid ${blue}`,
       'border-radius': '4px',
       'box-shadow': 'none',
       'box-sizing': 'border-box',
@@ -468,12 +506,11 @@ export function annotateInPage(doc: Document): AnnotateInPage {
       'font-weight': '700',
       height: `${markerSize}px`,
       'justify-content': 'center',
-      left: `${-markerSize / 2}px`,
+      'box-sizing': 'border-box',
       'letter-spacing': '0',
       'line-height': '1',
       'pointer-events': 'none',
       position: 'absolute',
-      top: `${-markerSize / 2}px`,
       width: `${markerSize}px`,
       'z-index': '2'
     })
@@ -736,8 +773,8 @@ export function annotateInPage(doc: Document): AnnotateInPage {
       const wrap = doc.createElement('div')
       wrap.setAttribute('data-annotate-pin', String(pin.number))
       paintOutline(wrap, true)
-      place(wrap, el ? box(el) : toView(page))
       wrap.appendChild(makeMarker(pin.number))
+      place(wrap, el ? box(el) : toView(page))
       pinsLayer.appendChild(wrap)
       livePins.push({ el, number: pin.number, page, wrap })
     }

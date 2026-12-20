@@ -209,6 +209,13 @@ describe('annotateFlushPrompt batching', () => {
     at(5, 'body>main>section.faq>li')
   ])
 
+  it('omits batching advice when all six targets are independent', () => {
+    const items = ['brand', 'hero', 'description', 'cta', 'feature', 'footer'].map((id, i) => at(i + 1, '#' + id))
+    const prompt = annotateFlushPrompt(packageAnnotateStack(items))
+    expect(prompt).not.toContain('pieces of work')
+    expect(prompt.match(/^Comment [0-9]+$/gm)).toHaveLength(6)
+  })
+
   it('heads each region so a long batch is fewer pieces of work than comments', () => {
     const prompt = annotateFlushPrompt(batch, 'http://localhost:5173/')
 

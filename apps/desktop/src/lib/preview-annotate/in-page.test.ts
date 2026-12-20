@@ -32,6 +32,44 @@ describe('annotateInPage overlay', () => {
     expect(api.getMarkerNumbers()).toEqual([1, 2])
   })
 
+  it('keeps both draft and saved badges outside the text in a 22px gutter', () => {
+    const api = annotateInPage(document)
+    api.install()
+    const rect = { x: 22, y: 22, width: 150, height: 22 }
+    api.showDraft(rect, 1)
+    api.showPins([{ kind: 'area', number: 1, rect }])
+    const shadow = document.querySelector('hermes-annotate')!.shadowRoot!
+    const marks = shadow.querySelectorAll<HTMLElement>('[data-annotate-marker]')
+    expect(marks).toHaveLength(2)
+
+    for (const mark of marks) {
+      const left = rect.x + 2 + parseFloat(mark.style.left)
+      expect(left).toBeGreaterThanOrEqual(0)
+      expect(left + parseFloat(mark.style.width)).toBeLessThanOrEqual(rect.x)
+    }
+
+    api.teardown()
+  })
+
+  it('uses free sides at viewport edges and hides offscreen markers', () => {
+    const api = annotateInPage(document)
+    api.install()
+    const shadow = document.querySelector('hermes-annotate')!.shadowRoot!
+
+    function badge(x: number, y: number, width: number) {
+      api.hideDraft()
+      api.showDraft({ x, y, width, height: 20 }, 1)
+
+      return shadow.querySelector<HTMLElement>('[data-annotate-marker]')!.style
+    }
+
+    expect(badge(0, 0, 80).left).toBe('78px')
+    expect(badge(0, 40, window.innerWidth).top).toBe('-24px')
+    expect(badge(0, 0, window.innerWidth).top).toBe('18px')
+    expect(badge(20, -30, 100).display).toBe('none')
+    api.teardown()
+  })
+
   it('keeps a pin glued to its element after the element moves', () => {
     const word = document.createElement('span')
     word.id = 'target-word'
