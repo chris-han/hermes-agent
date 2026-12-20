@@ -7,9 +7,18 @@ import { getRendererHost } from '@/renderer-host'
 // The opt-in browser preview contributes content to the existing collapsible
 // sidebar. Its route still owns the task model, selection, and handlers.
 export const $operationsPreviewRail = atom<HTMLDivElement | null>(null)
+export const $operationsPreviewInspectorRail = atom<HTMLDivElement | null>(null)
 
 export const setOperationsPreviewRail = (node: HTMLDivElement | null) => {
   $operationsPreviewRail.set(node)
+}
+
+const setOperationsPreviewInspectorRail = (node: HTMLDivElement | null) => {
+  $operationsPreviewInspectorRail.set(node)
+}
+
+export function OperationsPreviewInspectorSlot() {
+  return <div className="h-full min-h-0 min-w-0 overflow-hidden" data-slot="operations-preview-inspector" ref={setOperationsPreviewInspectorRail} />
 }
 
 export function useOperationsPreviewLocation() {

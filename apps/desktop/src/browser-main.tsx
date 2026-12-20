@@ -7,14 +7,16 @@ import { BrowserRouter, useLocation, useNavigate } from 'react-router'
 
 import { forgetWorkspaceReadScope } from './api/client'
 import App from './app'
-import { $operationsPreviewRail } from './app/contrib/operations-preview-rail'
+import { $operationsPreviewInspectorRail, $operationsPreviewRail } from './app/contrib/operations-preview-rail'
 import { ROUTES_AREA, SIDEBAR_NAV_AREA } from './app/routes'
 import { createBrowserWorkspaceHost } from './browser-workspace-host'
 import { RootErrorBoundary } from './components/error-boundary'
+import { revealTreePane } from './components/pane-shell/tree/store'
 import { registry } from './contrib/registry'
 import { getRendererHost, installRendererHost, type WorkspaceViews } from './renderer-host'
 import { DesktopRendererProviders } from './renderer-root'
 import { wipeSessionListsForGatewaySwitch } from './store/gateway-switch'
+import { revealAsimovPaneOnNarrow } from './store/layout'
 import { $connection } from './store/session'
 
 export { useContributions } from './contrib/react/use-contributions'
@@ -23,7 +25,9 @@ export interface BrowserWorkspaceRouteProps {
   search: string
   navigate: (to: string, replace?: boolean) => void
   onSearchChange: (search: string, replace: boolean) => void
+  operationsPreviewInspectorRail?: HTMLElement | null
   operationsPreviewRail?: HTMLElement | null
+  revealOperationsPreviewInspector?: () => void
 }
 
 interface BrowserWorkspaceRoute {
@@ -100,16 +104,25 @@ function BrowserApp({ bindNavigation }: { bindNavigation: (navigate?: (to: strin
   return <App />
 }
 
+function revealOperationsPreviewInspector() {
+  revealTreePane('inspector')
+  revealAsimovPaneOnNarrow('inspector')
+}
+
 function WorkspaceRoute({ View }: { View: ComponentType<BrowserWorkspaceRouteProps> }) {
   const { pathname, search } = useLocation()
   const navigate = useNavigate()
   const operationsPreviewRail = useStore($operationsPreviewRail)
+  const operationsPreviewInspectorRail = useStore($operationsPreviewInspectorRail)
+  const isOperationsPreview = getRendererHost()?.operationsPreview?.path === pathname
 
   return (
     <View
       navigate={(to, replace) => navigate(to, { replace })}
       onSearchChange={(next, replace) => navigate({ pathname, search: next }, { replace })}
-      operationsPreviewRail={getRendererHost()?.operationsPreview?.path === pathname ? operationsPreviewRail : null}
+      operationsPreviewInspectorRail={isOperationsPreview ? operationsPreviewInspectorRail : null}
+      operationsPreviewRail={isOperationsPreview ? operationsPreviewRail : null}
+      revealOperationsPreviewInspector={isOperationsPreview ? revealOperationsPreviewInspector : undefined}
       search={search}
     />
   )

@@ -5,11 +5,14 @@ import { $apiRequestScope } from '@/api/client'
 import { $paneVisible } from '@/components/pane-shell/tree/store'
 import { getLogs, getSessionMessages, type ProfileScope } from '@/hermes'
 import type { ChatMessage } from '@/lib/chat-messages'
+import { getRendererHost } from '@/renderer-host'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { assertSessionOwnerResolved } from '@/store/session-owner-resolution'
 import { profileScopeForSessionOwner } from '@/store/session-request-router'
 import { $focusedSessionState, knownOwnerForSession } from '@/store/session-states'
 import type { SessionMessage, SessionMessagesResponse } from '@/types/hermes'
+
+import { OperationsPreviewInspectorSlot, useOperationsPreviewLocation } from './operations-preview-rail'
 
 const PAGE_SIZE = 64
 
@@ -184,6 +187,16 @@ function InspectorDisclosureSummary({ label, className }: { label: string; class
 }
 
 export function InspectorPane() {
+  return getRendererHost()?.operationsPreview ? <PreviewAwareInspectorPane /> : <SessionInspectorPane />
+}
+
+function PreviewAwareInspectorPane() {
+  const preview = useOperationsPreviewLocation()
+
+  return preview ? <OperationsPreviewInspectorSlot /> : <SessionInspectorPane />
+}
+
+function SessionInspectorPane() {
   const sessionId = useStore($focusedStoredSessionId)
   const live = useStore($focusedSessionState)
   const running = live?.storedSessionId === sessionId && live?.turnLive
