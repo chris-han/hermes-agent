@@ -7,8 +7,9 @@ type DesktopApi = Window['hermesDesktop']
 export type WorkspaceCapabilityTab = 'skills' | 'toolsets' | 'plugins' | 'marketplace'
 
 export interface WorkspaceViews {
-  /** Only installed by the opt-in DEVELOPMENT Workspace preview, never as identity authority. */
+  /** Only installed by the opt-in DEVELOPMENT Workspace Workbench, never as identity authority. */
   operationsPreview?: {
+    mode?: 'signed-read'
     path: string
     workspaces: readonly { id: string; title: string }[]
     cockpitChatPath?: string

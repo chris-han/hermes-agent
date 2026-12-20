@@ -146,7 +146,8 @@ function WorkspaceRoute({ View }: { View: ComponentType<BrowserWorkspaceRoutePro
   const operationsPreviewInspectorRail = useStore($operationsPreviewInspectorRail)
   const operationsPreviewChatRail = useStore($operationsPreviewChatRail)
   const operationsPreview = getRendererHost()?.operationsPreview
-  const isOperationsPreview = operationsPreview?.path === pathname
+  const isOperationsWorkbench = operationsPreview?.path === pathname
+  const isOperationsPreview = isOperationsWorkbench && operationsPreview?.mode !== 'signed-read'
   const isCockpitPreview = operationsPreview?.cockpitChatPath === pathname
   const removePreviewChat = useRef<(() => void) | null>(null)
   const stopChatFocusReturn = useRef<(() => void) | null>(null)
@@ -212,11 +213,11 @@ function WorkspaceRoute({ View }: { View: ComponentType<BrowserWorkspaceRoutePro
       onSearchChange={(next, replace) => navigate({ pathname, search: next }, { replace })}
       openOperationsPreviewFile={isOperationsPreview || isCockpitPreview ? openOperationsPreviewFile : undefined}
       operationsPreviewChatRail={isOperationsPreview ? operationsPreviewChatRail : null}
-      operationsPreviewInspectorRail={isOperationsPreview ? operationsPreviewInspectorRail : null}
-      operationsPreviewRail={isOperationsPreview ? operationsPreviewRail : null}
+      operationsPreviewInspectorRail={isOperationsWorkbench ? operationsPreviewInspectorRail : null}
+      operationsPreviewRail={isOperationsWorkbench ? operationsPreviewRail : null}
       OperationsTaskComposer={isOperationsPreview ? OperationsPreviewChatComposer : undefined}
       revealOperationsPreviewChat={isOperationsPreview ? revealOperationsPreviewChat : undefined}
-      revealOperationsPreviewInspector={isOperationsPreview ? revealOperationsPreviewInspector : undefined}
+      revealOperationsPreviewInspector={isOperationsWorkbench ? revealOperationsPreviewInspector : undefined}
       search={search}
     />
   )
