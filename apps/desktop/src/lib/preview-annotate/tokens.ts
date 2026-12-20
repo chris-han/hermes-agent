@@ -12,7 +12,7 @@ export const ANNOTATE_BLUE_FILL = 'rgba(47, 128, 237, 0.14)'
 export const ANNOTATE_BLUE_RING = 'rgba(47, 128, 237, 0.35)'
 export const ANNOTATE_MARKER_SIZE = 22
 export const ANNOTATE_OUTLINE_WIDTH = '2px'
-export const ANNOTATE_CROP_PAD = 12
+export const ANNOTATE_CROP_PAD = ANNOTATE_MARKER_SIZE + 2
 
 /** Host comment pill sits on the guest page, so it uses real colors like the pin. */
 export const ANNOTATE_PILL_BG = '#2A2A2A'

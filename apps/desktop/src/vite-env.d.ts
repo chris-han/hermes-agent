@@ -32,3 +32,12 @@ declare module 'virtual:semantier-office-renderer' {
   // The standalone Desktop composition does not include the Semantier viewer.
   export const OfficeDocumentRendererSlot: ComponentType<Record<string, unknown>> | null
 }
+
+// The parent composition supplies this JavaScript hook to the Desktop renderer.
+declare module '*/semantier-runtime/src/plugins/tender_journey/desktop/use-tender-api.js' {
+  export function useTenderApi(
+    cloudOrigin: string,
+    managed: boolean,
+    session: string
+  ): (path: string, options?: { method?: string; body?: unknown }) => Promise<unknown>
+}

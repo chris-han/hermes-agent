@@ -12,8 +12,12 @@ async function expectReadyDefaultProfile(page: Page) {
 
   const active = await page.evaluate(() => {
     const desktop = (window as Window & {
-      hermesDesktop: { profile: { get: () => Promise<{ profile: string }> } }
+      hermesDesktop?: { profile: { get: () => Promise<{ profile: string }> } }
     }).hermesDesktop
+
+    if (!desktop) {
+      throw new Error('Desktop preload bridge is unavailable in the smoke fixture.')
+    }
 
     return desktop.profile.get()
   })

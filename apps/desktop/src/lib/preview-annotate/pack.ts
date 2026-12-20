@@ -128,7 +128,7 @@ export function annotateFlushPrompt(items: readonly ComposerReadyAnnotation[], p
 
   return [
     `I left ${count} comments${where} in the in-app browser. Address them and keep the scope narrow.`,
-    batchGuidance(groups.length, count),
+    ...(groups.length < count ? [batchGuidance(groups.length, count)] : []),
     '',
     ...sections
   ]

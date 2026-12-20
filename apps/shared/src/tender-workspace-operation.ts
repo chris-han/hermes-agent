@@ -10,6 +10,7 @@ import type { WorkspaceScope } from './workspace-session'
 type TenderContext = TenderPreparationContext & {
   session_ref: string
   cursor_ref: string
+  source_scope_binding_set_pin: ArtifactPin
   source_items?: unknown[]
   record_head_pins?: unknown[]
   documentary_report_head_pins?: unknown[]

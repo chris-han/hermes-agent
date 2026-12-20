@@ -37,7 +37,7 @@ describe('preview annotate host', () => {
       height: 16 + ANNOTATE_CROP_PAD * 2,
       width: 40 + ANNOTATE_CROP_PAD * 2,
       x: 0,
-      y: 20 - ANNOTATE_CROP_PAD
+      y: 0
     })
   })
 

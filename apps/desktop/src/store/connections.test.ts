@@ -2,8 +2,9 @@ import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
-import type { DesktopConnectionsRegistry } from '@/global'
+import type { DesktopConnectionsRegistry, HermesApiRequest } from '@/global'
 import { BACKEND_BOOT_WAIT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '@/lib/with-timeout'
+import type { ProfileInfo, ProfilesResponse } from '@/types/hermes'
 
 import { deferred } from '../test/deferred'
 
@@ -107,7 +108,18 @@ const registry: DesktopConnectionsRegistry = {
 }
 
 const list = vi.fn(async () => registry)
-const api = vi.fn(async () => ({ profiles: [] }))
+const api = vi.fn(async (_request: HermesApiRequest): Promise<ProfilesResponse> => ({ profiles: [] }))
+
+const profileInfo = (name: string, is_default = false): ProfileInfo => ({
+  has_env: false,
+  is_default,
+  model: null,
+  name,
+  path: `/profiles/${name}`,
+  provider: null,
+  skill_count: 0
+})
+
 const setLastUsed = vi.fn(async (id: string) => ({ ok: true, registry: { ...registry, lastUsed: id } }))
 
 beforeEach(() => {
@@ -373,7 +385,7 @@ describe('selectConnection', () => {
 
   it('restores the last profile used on each source', async () => {
     setConnectionsRegistry(registry)
-    api.mockResolvedValueOnce({ profiles: [{ name: 'research' }] })
+    api.mockResolvedValueOnce({ profiles: [profileInfo('research')] })
     $connection.set({ connectionId: 'local', mode: 'local', profile: 'research', registryScoped: true })
     $activeGatewayProfile.set('research')
     $connection.set({ connectionId: 'homelab', mode: 'remote', registryScoped: true })
@@ -394,7 +406,7 @@ describe('selectConnection', () => {
     $activeGatewayProfile.set('default')
     $connection.set({ connectionId: 'homelab', mode: 'remote', profile: 'default', registryScoped: true })
 
-    api.mockResolvedValueOnce({ profiles: [{ name: 'default', is_default: true }] })
+    api.mockResolvedValueOnce({ profiles: [profileInfo('default', true)] })
     await selectConnection('local')
 
     expect(api).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'local', path: '/api/profiles' }))
@@ -512,7 +524,7 @@ describe('selectConnection', () => {
       // Auth is refreshed externally; the very next click must work with the
       // same module and warm socket, without a cached failed readiness result.
       await selectConnection('homelab', { profile: 'scout' })
-      expect(api.mock.calls.map(call => (call as unknown[])[0])).toEqual(
+      expect(api.mock.calls.map(([request]) => request)).toEqual(
         Array.from({ length: 3 }, () =>
           expect.objectContaining({ connectionId: 'homelab', profile: 'scout', path: '/api/profiles' })
         )
@@ -1042,7 +1054,7 @@ describe('selectConnection', () => {
     // The pair is remembered while the primary local descriptor is honest
     // about its profile (boot publication).
     setConnectionsRegistry(registry)
-    api.mockResolvedValueOnce({ profiles: [{ name: 'mac' }] })
+    api.mockResolvedValueOnce({ profiles: [profileInfo('mac')] })
     $connection.set({ connectionId: 'local', mode: 'local', profile: 'mac', registryScoped: true })
     $activeGatewayProfile.set('mac')
 
