@@ -78,13 +78,17 @@ describe('Semantier desktop appearance', () => {
       const root = window.document.documentElement
       expect(root.dataset.hermesDesign).toBe('asimov')
       expect(root.style.getPropertyValue('--dt-primary-solid')).toBe('#e8c92d')
-      expect(root.style.getPropertyValue('--dt-primary-solid-foreground')).toBe('#1a2028')
+      expect(root.style.getPropertyValue('--dt-primary-solid-foreground')).toBe(BUILTIN_THEMES.semantier.colors.primaryForeground)
       expect(root.style.getPropertyValue('--dt-font-sans')).toMatch(/^"Source Sans 3", "Noto Sans SC"/)
       expect(root.style.getPropertyValue('--dt-font-mono')).toMatch(/^"JetBrains Mono", "Noto Sans SC"/)
     }
 
     act(() => theme.setTheme('mono'))
-    expect(window.document.documentElement.dataset.hermesDesign).toBeUndefined()
+    const root = window.document.documentElement
+    expect(root.dataset.hermesDesign).toBe('asimov')
+    expect(root.dataset.hermesTheme).toBe('mono')
+    expect(root.style.getPropertyValue('--theme-background-seed')).toBe(BUILTIN_THEMES.mono.colors.background)
+    expect(root.style.getPropertyValue('--asimov-tab-indicator')).toBe(root.style.getPropertyValue('--theme-primary'))
   })
 
   it('keeps content, actions, destructive fills and focus readable on every shipped palette', () => {
