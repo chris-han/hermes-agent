@@ -39,7 +39,7 @@ describe('ThemeProvider ← backend skin sync', () => {
       act(() => theme.setMode(mode))
       expect(cssVar('--theme-primary')).toBe('#e8c92d')
       expect(cssVar('--dt-primary-solid')).toBe('#e8c92d')
-      expect(cssVar('--dt-primary-solid-foreground')).toBe('#1a2028')
+      expect(cssVar('--dt-primary-solid-foreground')).toBe('#1a1b1e')
     }
   })
 
@@ -278,7 +278,7 @@ describe('ThemeProvider customCSS injection', () => {
     )
 
     act(() =>
-      ingestBackendSkin({ ...bloomberg('#ff9f0a'), customCSS: '.chat-input { font-size: 16px; }' }, { apply: true })
+      ingestBackendSkin({ ...bloomberg('#ff9f0a'), customCSS: '.chat-input { display: none; pointer-events: none; font-size: 16px; }' }, { apply: true })
     )
 
     expect(customStyleEl()?.textContent).toBe('.chat-input { font-size: 16px; }')
@@ -342,7 +342,7 @@ describe('ThemeProvider customCSS injection', () => {
     )
 
     // The user's CSS lands…
-    expect(customStyleEl()?.textContent).toBe('.status-bar { background: black; }')
+    expect(customStyleEl()?.textContent).toBe('.status-bar { background-color: black; }')
     // …but the palette policy still holds: the backend theme is never
     // registered under a built-in name, so the painted background is the
     // desktop's built-in mono, not the user YAML's #ff00ff.

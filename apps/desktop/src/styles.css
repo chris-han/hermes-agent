@@ -4027,7 +4027,7 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 /* Semantier native Asimov adapter. The preset owns palette seeds; this shared
    owner binds desktop roles without changing routes or per-profile preferences.
-   Optional imported themes retain their own presentation. */
+   Electron and Workspace share the same structure for every palette. */
 :root[data-hermes-design='asimov'] {
   --ui-bg-chrome: var(--theme-background-seed);
   --ui-bg-sidebar: var(--theme-sidebar-seed);
@@ -4130,7 +4130,18 @@ html[data-hud-window] [data-slot='popover-content'] {
   --dt-radius-rail: 8px;
 }
 
-:root.dark[data-hermes-design='asimov'] {
+:root[data-hermes-palette='custom'] {
+  --ui-text-tertiary: var(--theme-muted-foreground);
+  --asimov-control-border: var(--dt-border);
+  --asimov-control-border-hover: var(--dt-ring);
+  --asimov-disabled-fg: var(--theme-muted-foreground);
+  --asimov-attention-e3-surface: var(--dt-primary-solid);
+  --asimov-attention-e3-fg: var(--dt-primary-solid-foreground);
+  --ui-intelligence: var(--theme-primary-text);
+  --ui-intelligence-foreground: var(--dt-primary-foreground);
+}
+
+:root.dark[data-hermes-palette='semantier'] {
   --ui-chat-surface-background: #111214;
   --ui-intelligence: #a2bc9d;
   --ui-intelligence-foreground: #1a1b1e;

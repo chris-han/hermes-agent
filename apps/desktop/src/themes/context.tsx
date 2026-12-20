@@ -331,6 +331,32 @@ function applyTypographyKnobs(root: HTMLElement, typo: Partial<DesktopThemeTypog
   }
 }
 
+// A skin may style existing controls, never move, hide or disable them.
+const visualProperty = /^(?:color|background-color|border(?:-(?:top|right|bottom|left))?-(?:color|radius)|box-shadow|outline-color|fill|stroke|font-(?:family|size|weight|style)|letter-spacing|line-height|text-decoration-color)$/
+
+function appearanceCSS(source?: string): string {
+  if (!source?.trim()) {return ''}
+  const sheet = new CSSStyleSheet()
+  sheet.replaceSync(source)
+  const rules: string[] = []
+
+  for (const rule of Array.from(sheet.cssRules)) {
+    if (!(rule instanceof CSSStyleRule)) {continue}
+    const declarations: string[] = []
+
+    for (const property of Array.from(rule.style)) {
+      if (!visualProperty.test(property)) {continue}
+      const value = rule.style.getPropertyValue(property)
+
+      if (value && !/url\s*\(/i.test(value)) {declarations.push(`${property}: ${value};`)}
+    }
+
+    if (declarations.length) {rules.push(`${rule.selectorText} { ${declarations.join(' ')} }`)}
+  }
+
+  return rules.join('\n')
+}
+
 function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily = $chatFontFamily.get()) {
   if (typeof document === 'undefined') {
     return
@@ -343,19 +369,16 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
   const isDark = rendered === 'dark'
   const midground = c.midground ?? c.ring
   const skinName = theme.name.endsWith(`-${mode}`) ? theme.name.slice(0, -mode.length - 1) : theme.name
-  const asimov = (theme.accentOf ?? skinName) === 'semantier'
-  const actionInk = asimov || skinName === 'nous'
+  const semantierPalette = (theme.accentOf ?? skinName) === 'semantier'
+  const actionInk = semantierPalette || skinName === 'nous'
   const solidForeground = actionInk ? c.primaryForeground : PRIMARY_SOLID_FOREGROUND
 
   root.style.setProperty('color-scheme', rendered)
   root.dataset.hermesTheme = skinName
 
-  if (asimov) {
-    root.dataset.hermesDesign = 'asimov'
-  } else {
-    delete root.dataset.hermesDesign
-    root.style.removeProperty('--asimov-tab-indicator')
-  }
+  // Both hosts keep the same pane, preview and component contracts across skins.
+  root.dataset.hermesDesign = 'asimov'
+  root.dataset.hermesPalette = semantierPalette ? 'semantier' : 'custom'
 
   root.dataset.hermesMode = rendered
   root.classList.toggle('dark', isDark)
@@ -370,7 +393,7 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
   const seeds: Record<string, string> = {
     '--theme-foreground': c.foreground,
     '--theme-primary': c.primary,
-    ...(asimov && { '--asimov-tab-indicator': ACTION_YELLOW }),
+    '--asimov-tab-indicator': semantierPalette ? ACTION_YELLOW : c.primary,
     '--theme-primary-text': actionInk ? midground : c.primary,
     '--theme-muted-foreground': c.mutedForeground,
     '--theme-secondary': c.secondary,
@@ -416,7 +439,7 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
     // instead of clashing with it. A green accent barely moves it (see
     // `harmonize`); a blue one turns the sidebar's finished dots teal rather
     // than leaving eight emerald spots fighting the theme.
-    '--ui-success': asimov ? (isDark ? '#c2c7ce' : '#43474e') : harmonize('#10b981', midground, 0.25),
+    '--ui-success': semantierPalette ? (isDark ? '#c2c7ce' : '#43474e') : harmonize('#10b981', midground, 0.25),
     '--dt-font-sans': resolveChatFontFamily(chatFontFamily, typo.fontSans),
     '--dt-font-mono': typo.fontMono,
     '--noise-opacity-mul': isDark ? 'calc(0.04 / 0.21)' : 'calc(0.34 / 0.21)'
@@ -428,7 +451,7 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
 
   applyTypographyKnobs(root, typo)
 
-  const chromeBg = asimov ? c.background : chromeBackground(c.background, isDark)
+  const chromeBg = semantierPalette ? c.background : chromeBackground(c.background, isDark)
 
   window.hermesDesktop?.setTitleBarTheme?.({
     background: chromeBg,
@@ -460,7 +483,7 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
   // <style> tag to keep the DOM clean and avoid stale rules on switch.
   const cssId = 'hermes-desktop-custom-css'
   let cssEl = document.getElementById(cssId) as HTMLStyleElement | null
-  const customCSS = theme.customCSS?.trim()
+  const customCSS = appearanceCSS(theme.customCSS)
 
   if (!customCSS) {
     if (cssEl) {
@@ -741,7 +764,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   return (
     <ThemeContext.Provider value={value}>
-      <AsimovIconContext.Provider value={(paintedTheme.accentOf ?? paintedName) === 'semantier'}>
+      <AsimovIconContext.Provider value={true}>
         {children}
       </AsimovIconContext.Provider>
     </ThemeContext.Provider>
