@@ -8,6 +8,16 @@ import { getRendererHost } from '@/renderer-host'
 // sidebar. Its route still owns the task model, selection, and handlers.
 export const $operationsPreviewRail = atom<HTMLDivElement | null>(null)
 export const $operationsPreviewInspectorRail = atom<HTMLDivElement | null>(null)
+export const $operationsPreviewChatRail = atom<HTMLDivElement | null>(null)
+export const $operationsPreviewChatMenuAction = atom<(() => void) | null>(null)
+
+export function bindOperationsPreviewChatMenu(open: () => void) {
+  $operationsPreviewChatMenuAction.set(open)
+
+  return () => {
+    if ($operationsPreviewChatMenuAction.get() === open) {$operationsPreviewChatMenuAction.set(null)}
+  }
+}
 
 export const setOperationsPreviewRail = (node: HTMLDivElement | null) => {
   $operationsPreviewRail.set(node)
@@ -19,6 +29,18 @@ const setOperationsPreviewInspectorRail = (node: HTMLDivElement | null) => {
 
 export function OperationsPreviewInspectorSlot() {
   return <div className="h-full min-h-0 min-w-0 overflow-hidden" data-slot="operations-preview-inspector" ref={setOperationsPreviewInspectorRail} />
+}
+
+const setOperationsPreviewChatRail = (node: HTMLDivElement | null) => {
+  $operationsPreviewChatRail.set(node)
+}
+
+export function OperationsPreviewChatSlot() {
+  return <div className="h-full min-h-0 min-w-0 overflow-hidden" data-slot="operations-preview-chat" ref={setOperationsPreviewChatRail} />
+}
+
+export function OperationsPreviewChatTitle() {
+  return useI18n().locale === 'zh' ? '聊天' : 'Chat'
 }
 
 export function useOperationsPreviewLocation() {

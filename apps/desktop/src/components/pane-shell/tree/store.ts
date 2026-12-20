@@ -60,6 +60,7 @@ let asimovDefaultTree: LayoutNode | undefined
 let asimovDefaultInitialized = modeLayout.has(LAYOUT_KEYS.tree)
 
 export const ASIMOV_WORK_TOOLS = ['files', 'terminal', 'review', 'inspector'] as const
+export const OPERATIONS_PREVIEW_CHAT_PANE = 'operations-preview-task-chat'
 
 export function asimovDefaultLayout() {
   return usesAsimovPaneLayout() ? asimovDefaultTree : undefined
@@ -85,7 +86,11 @@ export function isAsimovWorkTool(id: string): id is (typeof ASIMOV_WORK_TOOLS)[n
 }
 
 export function asimovWorkTabOrder(shown: readonly string[]) {
-  return [...shown.filter(isAsimovWorkTool), ...shown.filter(id => !isAsimovWorkTool(id))]
+  return [
+    ...shown.filter(isAsimovWorkTool),
+    ...shown.filter(id => id === OPERATIONS_PREVIEW_CHAT_PANE),
+    ...shown.filter(id => !isAsimovWorkTool(id) && id !== OPERATIONS_PREVIEW_CHAT_PANE)
+  ]
 }
 
 function persist(tree: LayoutNode | null) {

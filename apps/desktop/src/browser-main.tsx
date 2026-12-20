@@ -1,17 +1,17 @@
 import './styles.css'
 
 import { useStore } from '@nanostores/react'
-import { type ComponentType, useLayoutEffect } from 'react'
+import { type ComponentType, useCallback, useLayoutEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, useLocation, useNavigate } from 'react-router'
 
 import { forgetWorkspaceReadScope } from './api/client'
 import App from './app'
-import { $operationsPreviewInspectorRail, $operationsPreviewRail } from './app/contrib/operations-preview-rail'
+import { $operationsPreviewChatRail, $operationsPreviewInspectorRail, $operationsPreviewRail, bindOperationsPreviewChatMenu, OperationsPreviewChatSlot, OperationsPreviewChatTitle } from './app/contrib/operations-preview-rail'
 import { ROUTES_AREA, SIDEBAR_NAV_AREA } from './app/routes'
 import { createBrowserWorkspaceHost } from './browser-workspace-host'
 import { RootErrorBoundary } from './components/error-boundary'
-import { revealTreePane } from './components/pane-shell/tree/store'
+import { $narrowPaneReveal, OPERATIONS_PREVIEW_CHAT_PANE, revealTreePane, setNarrowPaneReveal } from './components/pane-shell/tree/store'
 import { registry } from './contrib/registry'
 import { getRendererHost, installRendererHost, type WorkspaceViews } from './renderer-host'
 import { DesktopRendererProviders } from './renderer-root'
@@ -28,6 +28,10 @@ export interface BrowserWorkspaceRouteProps {
   navigate: (to: string, replace?: boolean) => void
   onSearchChange: (search: string, replace: boolean) => void
   operationsPreviewInspectorRail?: HTMLElement | null
+  operationsPreviewChatRail?: HTMLElement | null
+  revealOperationsPreviewChat?: () => void
+  dismissOperationsPreviewChat?: () => void
+  bindOperationsPreviewChatMenu?: (open: () => void) => () => void
   operationsPreviewRail?: HTMLElement | null
   openOperationsPreviewFile?: (file: OperationsPreviewFile) => (() => void) | undefined
   revealOperationsPreviewInspector?: () => void
@@ -138,17 +142,77 @@ function WorkspaceRoute({ View }: { View: ComponentType<BrowserWorkspaceRoutePro
   const navigate = useNavigate()
   const operationsPreviewRail = useStore($operationsPreviewRail)
   const operationsPreviewInspectorRail = useStore($operationsPreviewInspectorRail)
+  const operationsPreviewChatRail = useStore($operationsPreviewChatRail)
   const operationsPreview = getRendererHost()?.operationsPreview
   const isOperationsPreview = operationsPreview?.path === pathname
   const isCockpitPreview = operationsPreview?.cockpitChatPath === pathname
+  const removePreviewChat = useRef<(() => void) | null>(null)
+  const stopChatFocusReturn = useRef<(() => void) | null>(null)
+
+  const dismissOperationsPreviewChat = useCallback(() => {
+    stopChatFocusReturn.current?.()
+    stopChatFocusReturn.current = null
+    setNarrowPaneReveal(current => current?.id === OPERATIONS_PREVIEW_CHAT_PANE ? null : current)
+    removePreviewChat.current?.()
+    removePreviewChat.current = null
+  }, [])
+
+  useLayoutEffect(() => dismissOperationsPreviewChat, [dismissOperationsPreviewChat, isOperationsPreview])
+
+  const revealOperationsPreviewChat = useCallback(() => {
+    if (!isOperationsPreview) {return}
+    const opener = document.activeElement
+    stopChatFocusReturn.current?.()
+    stopChatFocusReturn.current = null
+
+    if (!removePreviewChat.current) {
+      // Adopt a tab in the same global stack as Inspector, never a right-hand split.
+      revealTreePane('inspector')
+      removePreviewChat.current = registry.register({
+        id: OPERATIONS_PREVIEW_CHAT_PANE,
+        area: 'panes',
+        title: 'Chat',
+        data: {
+          placement: 'right', collapsible: true, dock: { pane: 'inspector', pos: 'center' },
+          tabTitle: () => <OperationsPreviewChatTitle />
+        },
+        render: () => <OperationsPreviewChatSlot />
+      })
+    }
+
+    revealTreePane(OPERATIONS_PREVIEW_CHAT_PANE)
+
+    if (revealAsimovPaneOnNarrow(OPERATIONS_PREVIEW_CHAT_PANE) && opener instanceof HTMLElement) {
+      stopChatFocusReturn.current = $narrowPaneReveal.listen(next => {
+        if (next?.id === OPERATIONS_PREVIEW_CHAT_PANE) {return}
+        stopChatFocusReturn.current?.()
+        stopChatFocusReturn.current = null
+
+        if (!next) {
+          window.requestAnimationFrame(() => {
+            const focused = document.activeElement
+
+            if (!$narrowPaneReveal.get() && opener.isConnected &&
+                (!focused || focused === document.body || focused.closest('[data-slot="operations-preview-chat"]'))) {
+              opener.focus({ preventScroll: true })
+            }
+          })
+        }
+      })
+    }
+  }, [isOperationsPreview])
 
   return (
     <View
+      bindOperationsPreviewChatMenu={isOperationsPreview ? bindOperationsPreviewChatMenu : undefined}
+      dismissOperationsPreviewChat={isOperationsPreview ? dismissOperationsPreviewChat : undefined}
       navigate={(to, replace) => navigate(to, { replace })}
       onSearchChange={(next, replace) => navigate({ pathname, search: next }, { replace })}
       openOperationsPreviewFile={isOperationsPreview || isCockpitPreview ? openOperationsPreviewFile : undefined}
+      operationsPreviewChatRail={isOperationsPreview ? operationsPreviewChatRail : null}
       operationsPreviewInspectorRail={isOperationsPreview ? operationsPreviewInspectorRail : null}
       operationsPreviewRail={isOperationsPreview ? operationsPreviewRail : null}
+      revealOperationsPreviewChat={isOperationsPreview ? revealOperationsPreviewChat : undefined}
       revealOperationsPreviewInspector={isOperationsPreview ? revealOperationsPreviewInspector : undefined}
       search={search}
     />
