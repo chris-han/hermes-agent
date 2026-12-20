@@ -8,6 +8,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { cn } from '@/lib/utils'
 
 export type OperationsPreviewChatComposerProps = {
+  disabled?: boolean
   value: string
   onChange: (value: string) => void
   onSend: (value: string) => void
@@ -17,11 +18,10 @@ export type OperationsPreviewChatComposerProps = {
   voiceUnavailable: string
 }
 
-// This rehearsal reuses the native Composer surface but has no live Chat or
-// Voice session. The configuration slot explains that boundary, without a mic
-// permission prompt, changing profile settings, or simulated engine toggles.
+// Use the native Composer surface in the global Chat rail. This browser host
+// has no voice configuration authority; the slot explains that limitation.
 export function OperationsPreviewChatComposer({
-  inputLabel, onChange, onSend, placeholder, value, voiceLabel, voiceUnavailable
+  disabled, inputLabel, onChange, onSend, placeholder, value, voiceLabel, voiceUnavailable
 }: OperationsPreviewChatComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null)
   const voiceDescription = useId()
@@ -57,6 +57,7 @@ export function OperationsPreviewChatComposer({
                   aria-keyshortcuts="Enter"
                   aria-label={inputLabel}
                   className={cn(COMPOSER_INPUT, 'block w-full resize-none rounded-md [field-sizing:content] placeholder:text-(--ui-text-tertiary) focus-visible:bg-(--dt-muted)')}
+                  disabled={disabled}
                   enterKeyHint="send"
                   onChange={event => onChange(event.currentTarget.value)}
                   onKeyDown={event => {

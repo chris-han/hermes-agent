@@ -363,7 +363,9 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
     const preview = getRendererHost()?.operationsPreview
     const activePreview = preview?.path === location.pathname || preview?.cockpitChatPath === location.pathname ? preview : undefined
 
-    const simulated = activePreview?.workspaces.find(workspace =>
+    const nativeWorkspace = activePreview?.mode === 'signed-read' ? activePreview.workspaces[0] : undefined
+
+    const simulated = activePreview?.mode === 'signed-read' ? undefined : activePreview?.workspaces.find(workspace =>
       workspace.id === new URLSearchParams(location.search).get('workspace')
     ) ?? activePreview?.workspaces[0]
 
@@ -405,7 +407,15 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
         {/* The flex allocation is drag chrome; only actual controls opt out. */}
         <div className="flex h-full min-w-0 flex-1 items-center gap-2">
           <div className={cn("w-[min(260px,19vw)] min-w-16 shrink", semantierUi && "max-[850px]:w-10 max-[850px]:min-w-0")}>
-            {activePreview && simulated ? (
+            {nativeWorkspace ? (
+              <AsimovSelect
+                label={locale.startsWith('zh') ? '工作区' : 'Workspace'}
+                onValueChange={() => {}}
+                options={[{ value: nativeWorkspace.id, label: nativeWorkspace.title }]}
+                placement="adjacent"
+                value={nativeWorkspace.id}
+              />
+            ) : activePreview && simulated ? (
               <AsimovSelect
                 label={locale.startsWith('zh') ? '模拟工作区' : 'Simulated Workspace'}
                 onValueChange={value => {

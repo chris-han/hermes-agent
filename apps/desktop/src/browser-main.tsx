@@ -1,9 +1,11 @@
 import './styles.css'
 
 import { useStore } from '@nanostores/react'
-import { type ComponentType, useCallback, useLayoutEffect, useRef } from 'react'
+import { type ComponentType, useCallback, useLayoutEffect, useMemo, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, useLocation, useNavigate } from 'react-router'
+
+import type { WorkspaceHistory } from '../../shared/src/workspace-session'
 
 import { forgetWorkspaceReadScope } from './api/client'
 import App from './app'
@@ -31,12 +33,18 @@ export interface BrowserWorkspaceRouteProps {
   operationsPreviewInspectorRail?: HTMLElement | null
   operationsPreviewChatRail?: HTMLElement | null
   OperationsTaskComposer?: typeof OperationsPreviewChatComposer
+  operationsTaskChat?: OperationsTaskChat
   revealOperationsPreviewChat?: () => void
   dismissOperationsPreviewChat?: () => void
   bindOperationsPreviewChatMenu?: (open: () => void) => () => void
   operationsPreviewRail?: HTMLElement | null
   openOperationsPreviewFile?: (file: OperationsPreviewFile) => (() => void) | undefined
   revealOperationsPreviewInspector?: () => void
+}
+
+type OperationsTaskChat = {
+  history: (sessionId: string, signal: AbortSignal) => Promise<WorkspaceHistory>
+  send: (sessionId: string, text: string, requestIdentity: string, signal: AbortSignal) => Promise<WorkspaceHistory>
 }
 
 type OperationsPreviewFile = { ref: string; label: string; markdown: string }
@@ -51,7 +59,10 @@ interface BrowserWorkspaceRoute {
 /** Mount the canonical Desktop renderer inside the ordinary authenticated Workspace browser route. */
 export function mountBrowserRenderer(
   target: HTMLElement,
-  { routes = [], ...views }: WorkspaceViews & { routes?: readonly BrowserWorkspaceRoute[] } = {}
+  { routes = [], signedWorkspaceScope, ...views }: WorkspaceViews & {
+    routes?: readonly BrowserWorkspaceRoute[]
+    signedWorkspaceScope?: string
+  } = {}
 ): () => void {
   let navigateFromPlugin: ((to: string) => void) | undefined
 
@@ -68,7 +79,7 @@ export function mountBrowserRenderer(
       id: `workspace-host-page:${path}`,
       title: label,
       data: { path },
-      render: () => <WorkspaceRoute View={View} />
+      render: () => <WorkspaceRoute signedWorkspaceScope={signedWorkspaceScope} View={View} />
     },
     {
       area: SIDEBAR_NAV_AREA,
@@ -139,7 +150,10 @@ function openOperationsPreviewFile(file: OperationsPreviewFile) {
   return () => closeRightRailTab(id)
 }
 
-function WorkspaceRoute({ View }: { View: ComponentType<BrowserWorkspaceRouteProps> }) {
+function WorkspaceRoute({ View, signedWorkspaceScope }: {
+  View: ComponentType<BrowserWorkspaceRouteProps>
+  signedWorkspaceScope?: string
+}) {
   const { pathname, search } = useLocation()
   const navigate = useNavigate()
   const operationsPreviewRail = useStore($operationsPreviewRail)
@@ -148,6 +162,66 @@ function WorkspaceRoute({ View }: { View: ComponentType<BrowserWorkspaceRoutePro
   const operationsPreview = getRendererHost()?.operationsPreview
   const isOperationsWorkbench = operationsPreview?.path === pathname
   const isOperationsPreview = isOperationsWorkbench && operationsPreview?.mode !== 'signed-read'
+
+  const operationsTaskChat = useMemo<OperationsTaskChat | undefined>(() => {
+    const host = getRendererHost()
+    const port = host?.workspace
+    const send = port?.send
+
+    if (!isOperationsWorkbench || operationsPreview?.mode !== 'signed-read' ||
+        !signedWorkspaceScope || !host || !port || !send) {return}
+
+    const ensureActive = (sessionId: string, signal: AbortSignal) => {
+      signal.throwIfAborted()
+
+      if (host !== getRendererHost() || !/^[A-Za-z0-9_.:-]{1,128}$/.test(sessionId)) {
+        throw new Error('The original signed Chat is no longer available.')
+      }
+    }
+
+    const resolveOwner = async (sessionId: string, signal: AbortSignal) => {
+      ensureActive(sessionId, signal)
+      // Operations can be the first route opened. Resolve the same signed
+      // Main transport without mounting or creating another Chat session.
+      const connection = await host.getConnection()
+      ensureActive(sessionId, signal)
+      const scope = connection.workspaceScope
+
+      if (connection.transport !== 'semantier-workspace-http' || connection.profile !== 'default' ||
+          !scope || JSON.stringify([scope.userId, scope.workspaceId, scope.organizationId]) !== signedWorkspaceScope) {
+        throw new Error('The signed Workspace changed.')
+      }
+
+      return { origin: connection.baseUrl, scope }
+    }
+
+    return {
+      async history(sessionId, signal) {
+        const { origin, scope } = await resolveOwner(sessionId, signal)
+        const retained = await port.history(origin, scope, sessionId)
+        ensureActive(sessionId, signal)
+
+        if (retained.sessionId !== sessionId) {throw new Error('The signed Chat changed.')}
+
+        return retained
+      },
+      async send(sessionId, text, requestIdentity, signal) {
+        const { origin, scope } = await resolveOwner(sessionId, signal)
+        // Share the ordinary Main history, send owner, and in-flight stream lock.
+        // No session creation, profile override, or secondary provider route.
+        const retained = await send(origin, scope, sessionId, text, requestIdentity)
+        ensureActive(sessionId, signal)
+        const rows = retained.messages.filter(row => row.role === 'user' && row.metadata?.durable_request_id === requestIdentity)
+
+        if (retained.sessionId !== sessionId || rows.length !== 1) {
+          throw new Error('The original Chat did not confirm this message.')
+        }
+
+        return retained
+      }
+    }
+  }, [isOperationsWorkbench, operationsPreview?.mode, signedWorkspaceScope])
+
   const isCockpitPreview = operationsPreview?.cockpitChatPath === pathname
   const removePreviewChat = useRef<(() => void) | null>(null)
   const stopChatFocusReturn = useRef<(() => void) | null>(null)
@@ -160,10 +234,10 @@ function WorkspaceRoute({ View }: { View: ComponentType<BrowserWorkspaceRoutePro
     removePreviewChat.current = null
   }, [])
 
-  useLayoutEffect(() => dismissOperationsPreviewChat, [dismissOperationsPreviewChat, isOperationsPreview])
+  useLayoutEffect(() => dismissOperationsPreviewChat, [dismissOperationsPreviewChat, isOperationsWorkbench])
 
   const revealOperationsPreviewChat = useCallback(() => {
-    if (!isOperationsPreview) {return}
+    if (!isOperationsWorkbench) {return}
     const opener = document.activeElement
     stopChatFocusReturn.current?.()
     stopChatFocusReturn.current = null
@@ -203,20 +277,21 @@ function WorkspaceRoute({ View }: { View: ComponentType<BrowserWorkspaceRoutePro
         }
       })
     }
-  }, [isOperationsPreview])
+  }, [isOperationsWorkbench])
 
   return (
     <View
-      bindOperationsPreviewChatMenu={isOperationsPreview ? bindOperationsPreviewChatMenu : undefined}
-      dismissOperationsPreviewChat={isOperationsPreview ? dismissOperationsPreviewChat : undefined}
+      bindOperationsPreviewChatMenu={isOperationsWorkbench ? bindOperationsPreviewChatMenu : undefined}
+      dismissOperationsPreviewChat={isOperationsWorkbench ? dismissOperationsPreviewChat : undefined}
       navigate={(to, replace) => navigate(to, { replace })}
       onSearchChange={(next, replace) => navigate({ pathname, search: next }, { replace })}
       openOperationsPreviewFile={isOperationsPreview || isCockpitPreview ? openOperationsPreviewFile : undefined}
-      operationsPreviewChatRail={isOperationsPreview ? operationsPreviewChatRail : null}
+      operationsPreviewChatRail={isOperationsWorkbench ? operationsPreviewChatRail : null}
       operationsPreviewInspectorRail={isOperationsWorkbench ? operationsPreviewInspectorRail : null}
       operationsPreviewRail={isOperationsWorkbench ? operationsPreviewRail : null}
-      OperationsTaskComposer={isOperationsPreview ? OperationsPreviewChatComposer : undefined}
-      revealOperationsPreviewChat={isOperationsPreview ? revealOperationsPreviewChat : undefined}
+      operationsTaskChat={operationsTaskChat}
+      OperationsTaskComposer={isOperationsWorkbench ? OperationsPreviewChatComposer : undefined}
+      revealOperationsPreviewChat={isOperationsWorkbench ? revealOperationsPreviewChat : undefined}
       revealOperationsPreviewInspector={isOperationsWorkbench ? revealOperationsPreviewInspector : undefined}
       search={search}
     />
