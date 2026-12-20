@@ -290,7 +290,32 @@ export async function tenderWorkspaceOperation(
 
   if (action === '/clause-decision-bases' && method === 'POST') {
     const current = await context()
-    return { bases: await readClauseBases(object(body).session_key, current) }
+    const input = object(body)
+    const bases = await readClauseBases(input.session_key, current)
+    if (input.basis_pin === undefined) {
+      return { bases }
+    }
+    const selected = pin(input.basis_pin, ['semantic_continuation_basis'])
+    const record = bases.find(entry => platform.equal(entry.basis, selected))
+    const id = record?.message_id
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) {
+      throw new Error('The exact retained clause result is unavailable.')
+    }
+    // Read one message, not a transcript or the latest result. The Tender
+    // context already verified this basis against the native message boundary.
+    const response = object(await (await cloud('/api/sessions/' + input.session_key +
+      '/messages?after_id=' + (id - 1) + '&limit=1&order=oldest', input.session_key as string)).json())
+    const rows = Array.isArray(response.messages) ? response.messages : []
+    const row = rows.length === 1 ? object(rows[0]) : {}
+    const content = row.content
+    const block = Array.isArray(content) && content.length === 1 ? object(content[0]) : null
+    const message = typeof content === 'string' ? content : block?.type === 'text' ? block.text : null
+    if (String(row.message_id) !== String(id) || row.role !== 'assistant' ||
+        typeof message !== 'string' || !message.trim()) {
+      throw new Error('The exact retained clause result is unavailable.')
+    }
+    await authorize()
+    return { result: { basis: selected, message_id: id, message } }
   }
 
   if (action === '/review-clause-conversation' && method === 'POST') {
@@ -316,6 +341,15 @@ export async function tenderWorkspaceOperation(
         !Number.isInteger(reviewStart) || !Number.isInteger(reviewEnd) ||
         reviewStart < start || reviewEnd > end || reviewStart > reviewEnd) {
       throw new Error('Select a clause range inside the bounded document range.')
+    }
+    const additional = selection.supporting_original_positions ?? []
+    if (!Array.isArray(additional) || additional.length > 8 ||
+        new Set(additional).size !== additional.length) {
+      throw new Error('Select up to eight distinct supporting original occurrences.')
+    }
+    if (additional.some(position => typeof position !== 'number' || !Number.isSafeInteger(position) ||
+        position < start || position > end || (position >= reviewStart && position <= reviewEnd))) {
+      throw new Error('Select supporting original occurrences within the document range and outside the clause range.')
     }
     const anchored = Array.isArray(child.scoped_reviews) && child.scoped_reviews.map(object).some(anchor => {
       const range = object(anchor.scope)
@@ -382,9 +416,12 @@ export async function tenderWorkspaceOperation(
     const selectedIds = new Set(Array.from({ length: reviewEnd - reviewStart + 1 },
       (_, index) => assertionPrefix + (reviewStart + index)))
     const admitted = graph.assertions.map(object).map(assertion => assertion.assertion_id)
-    const assertions = admitted.filter(id => typeof id === 'string' && selectedIds.has(id))
+    const requiredOriginal = additional.map(position => assertionPrefix + position)
+    const assertions = admitted.filter(id => typeof id === 'string' &&
+      (selectedIds.has(id) || requiredOriginal.includes(id)))
     const sourceAssertions = admitted.filter(id => typeof id === 'string' && id.startsWith('support:'))
-    if (!assertions.length || sourceAssertions.length !== supporting.length) {
+    if (!assertions.some(id => selectedIds.has(id as string)) ||
+        requiredOriginal.some(id => !assertions.includes(id)) || sourceAssertions.length !== supporting.length) {
       throw new Error('The admitted document graph does not match the selected evidence.')
     }
     const bounds = supporting.length ? {
