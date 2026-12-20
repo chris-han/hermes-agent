@@ -562,16 +562,20 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const pathOf = (item: (typeof destinations)[number]) => routePathname(item.value)
   const previewPath = getRendererHost()?.operationsPreview?.path
   const previewActive = previewPath === pathname
-  const previewDestinations = previewActive ? ([
+  const previewSearch = useRef('')
+
+  useEffect(() => {
+    if (previewActive) previewSearch.current = search
+    else if (!previewPath) previewSearch.current = ''
+  }, [previewActive, previewPath, search])
+
+  const previewDestinations = previewPath ? ([
     ['tasks', locale.startsWith('zh') ? '任务' : 'Tasks'],
     ['schedules', locale.startsWith('zh') ? '排程' : 'Schedules'],
     ['execution-history', locale.startsWith('zh') ? '执行历史' : 'Execution History'],
-  ].map(([key, label]) => {
-    const query = new URLSearchParams(search)
-    if (key === 'tasks') query.delete('destination')
-    else query.set('destination', key)
-    return { value: pathname + (query.size ? `?${query.toString()}` : ''), label, id: `operations-preview:${key}` }
-  })) : []
+  ].map(([key, label]) => ({
+    value: previewPath + (key === 'tasks' ? '' : `?destination=${key}`), label, id: `operations-preview:${key}`
+  }))) : []
   const previewSeparator = (items: readonly { id: string }[], index: number) =>
     items[0]?.id === 'operations-preview:tasks' && index === 1
   const workPaths = new Set([CRON_ROUTE, ARTIFACTS_ROUTE, '/kanban', '/dashboard'])
@@ -608,11 +612,11 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   }
 
   const otherDestinations = destinations.filter(item =>
-    !(previewActive && pathOf(item) === previewPath) && !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(pathOf(item))
+    pathOf(item) !== previewPath && !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(pathOf(item))
   )
 
   const groups = [
-    previewActive ? {
+    previewPath ? {
       label: locale.startsWith('zh') ? '运营' : 'Operations',
       items: previewDestinations,
     } : {
@@ -639,6 +643,15 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
 
     if (action) {
       recordAction(action, 'click')
+    }
+
+    if (previewPath && routePathname(next) === previewPath) {
+      const query = new URLSearchParams(previewActive ? search : previewSearch.current)
+      const target = new URLSearchParams(next.split('?')[1]).get('destination')
+      if (target) query.set('destination', target)
+      else query.delete('destination')
+      navigateToWorkspacePage(navigate, previewPath + (query.size ? `?${query.toString()}` : ''))
+      return
     }
 
     navigateToWorkspacePage(navigate, next === NEW_CHAT_ROUTE ? chatPath.current : next)
