@@ -1223,24 +1223,6 @@ body:has([data-compact-sessions-header], [data-narrow-sessions-header]) [data-ti
   border-color: var(--asimov-control-border-hover);
 }
 
-[data-asimov-sessions-rail='true'] .semantier-session-create {
-  display: inline-flex;
-  width: 24px;
-  height: 24px;
-  flex: 0 0 24px;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid transparent;
-  border-radius: var(--dt-radius-create, 6px);
-  background: var(--theme-primary);
-  color: var(--dt-primary-foreground, #111);
-}
-
-[data-asimov-sessions-rail='true'] .semantier-session-create:focus-visible {
-  outline: 2px solid var(--ui-focus-ring, var(--ring));
-  outline-offset: 2px;
-}
-
 /* Pure-CSS edge fade for a scroller (FadeScroll). From each edge inward the
    mask is `pad` of fully hidden content, then `size` of gradient up to fully
    visible. The pad is for the scroller's own padding, so the gradient starts
@@ -4128,7 +4110,6 @@ html[data-hud-window] [data-slot='popover-content'] {
   --dt-radius-control: 4px;
   --dt-radius-inset: 2px;
   --dt-radius-popup: 4px;
-  --dt-radius-create: 6px;
   --dt-radius-content: 4px;
   --dt-radius-panel: 4px;
   --dt-radius-rail: 8px;
@@ -4190,9 +4171,6 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 /* Role-based radii replace the scalar only for the native Asimov theme.
    Standard controls use the canonical 4px radius; binary/circular geometry stays distinct. */
-:root[data-hermes-design='asimov'] [data-shape='square-create'] {
-  border-radius: var(--dt-radius-create);
-}
 :root[data-hermes-design='asimov'] [data-slot='segmented-control'] {
   border-radius: var(--dt-radius-control);
 }
@@ -4204,7 +4182,7 @@ html[data-hud-window] [data-slot='popover-content'] {
 }
 :root[data-hermes-design='asimov']
   :is(
-    [data-slot='button']:not([data-size='grip'], [data-shape='square-create']),
+    [data-slot='button']:not([data-size='grip']),
     .desktop-input-chrome,
     [data-slot='tabs-trigger'],
     [data-slot='toggle'],

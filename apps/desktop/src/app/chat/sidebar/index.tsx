@@ -30,6 +30,7 @@ import { comboTokens } from '@/lib/keybinds/combo'
 import { sessionMatchesSearch } from '@/lib/session-search'
 import { normalizeSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { cn } from '@/lib/utils'
+import { getRendererHost } from '@/renderer-host'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $cronJobs } from '@/store/cron'
@@ -363,7 +364,7 @@ export function ChatSidebar({
   const interfaceMode = useStore($interfaceMode)
   const showsAdvancedChrome = useStore($showsAdvancedChrome)
   const asimov = useContext(AsimovIconContext)
-  const semantierUi = Boolean(window.hermesDesktop?.semantierUi)
+  const semantierUi = Boolean(getRendererHost()?.semantierUi)
   const showSemantierSidebarTabs = asimov && semantierUi
   const navItems = useSidebarNavigation(interfaceMode)
 
@@ -1541,17 +1542,17 @@ export function ChatSidebar({
                       <TipKeybindLabel actionId={newSessionItem.keybindActionId} text={s.nav['new-session']} />
                     ) : s.nav['new-session']}
                   >
-                    <button
+                    <Button
                       aria-label={s.nav['new-session']}
-                      className="semantier-session-create"
-                      data-shape="square-create"
                       onClick={() => {
                         navigateSidebarItem(newSessionItem)
                       }}
+                      size="icon-xs"
                       type="button"
+                      variant="outline"
                     >
                       <Codicon name="add" size="0.75rem" />
-                    </button>
+                    </Button>
                   </Tip>
                 )}
               </div>
@@ -2032,7 +2033,7 @@ export function ChatSidebar({
 
         {/* Off, the statusbar's profile dropdown (beside the gateway switcher)
             takes over — the rail is a duplicate door for bot-only setups. */}
-        {!window.hermesDesktop?.semantierUi && profileRailVisible && (
+        {!semantierUi && profileRailVisible && (
           <div className="shrink-0 px-0.5 pb-1 pt-0.5">
             <ProfileRail />
           </div>

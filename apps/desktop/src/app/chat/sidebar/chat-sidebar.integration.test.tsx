@@ -142,6 +142,8 @@ describe('ChatSidebar navigation activity', () => {
     const create = screen.getByRole('button', { name: 'New session' })
     expect(screen.getAllByRole('button', { name: 'New session' })).toHaveLength(1)
     expect(search.compareDocumentPosition(create) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(create.getAttribute('data-variant')).toBe('outline')
+    expect(create.getAttribute('data-size')).toBe('icon-xs')
 
     fireEvent.click(create)
     expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ id: 'new-session' }))
