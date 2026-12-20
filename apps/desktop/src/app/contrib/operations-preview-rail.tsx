@@ -1,0 +1,38 @@
+import { atom } from 'nanostores'
+import { useLocation } from 'react-router'
+
+import { useI18n } from '@/i18n'
+import { getRendererHost } from '@/renderer-host'
+
+// The opt-in browser preview contributes content to the existing collapsible
+// sidebar. Its route still owns the task model, selection, and handlers.
+export const $operationsPreviewRail = atom<HTMLDivElement | null>(null)
+
+export const setOperationsPreviewRail = (node: HTMLDivElement | null) => {
+  $operationsPreviewRail.set(node)
+}
+
+export function useOperationsPreviewLocation() {
+  const location = useLocation()
+
+  return location.pathname === getRendererHost()?.operationsPreview?.path ? location : null
+}
+
+export function OperationsPreviewOrSessionsTitle() {
+  const location = useOperationsPreviewLocation()
+  const { t, locale } = useI18n()
+
+  if (!location) {
+    return t.common.sessionsTab
+  }
+
+  const destination = new URLSearchParams(location.search).get('destination')
+
+  switch (destination) {
+    case 'schedules': return locale === 'zh' ? '排程' : 'Schedules'
+
+    case 'execution-history': return locale === 'zh' ? '执行历史' : 'Execution History'
+
+    default: return locale === 'zh' ? '任务面板' : 'Tasks Panel'
+  }
+}

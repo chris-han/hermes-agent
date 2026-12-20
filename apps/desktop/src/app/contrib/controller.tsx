@@ -128,6 +128,7 @@ import { TermsButterbar } from '../shell/terms-butterbar'
 import { InspectorPane } from './inspector-pane'
 import { ASIMOV_DEFAULT_TREE, BASIC_TREE, DEFAULT_TREE, registerLayoutPresets } from './layout-presets'
 import { bindLayoutSides } from './layout-sides'
+import { OperationsPreviewOrSessionsTitle } from './operations-preview-rail'
 import { LogsPane, ReviewPaneContent } from './panes'
 import { ContribWiring, WiredPane } from './wiring'
 import { WorkspacePageHeaderHostContext } from './workspace-page-header'
@@ -215,7 +216,7 @@ registry.registerMany([
       // Standing chrome: no close gestures at all — the tab is shown/hidden
       // (zone menu Show/Hide rows + the auto-registered ⌘K toggle below).
       hideOnly: true,
-      tabTitle: () => <LocalizedTabTitle select={t => t.common.sessionsTab} />,
+      tabTitle: () => <OperationsPreviewOrSessionsTitle />,
       tabTitleText: () => translateNow('common.sessionsTab'),
       width: `${SIDEBAR_DEFAULT_WIDTH}px`,
       minWidth: `${SIDEBAR_DEFAULT_WIDTH}px`,

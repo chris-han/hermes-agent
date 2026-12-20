@@ -1,16 +1,18 @@
 import './styles.css'
 
+import { useStore } from '@nanostores/react'
 import { type ComponentType, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, useLocation, useNavigate } from 'react-router'
 
 import { forgetWorkspaceReadScope } from './api/client'
 import App from './app'
+import { $operationsPreviewRail } from './app/contrib/operations-preview-rail'
 import { ROUTES_AREA, SIDEBAR_NAV_AREA } from './app/routes'
 import { createBrowserWorkspaceHost } from './browser-workspace-host'
 import { RootErrorBoundary } from './components/error-boundary'
 import { registry } from './contrib/registry'
-import { installRendererHost, type WorkspaceViews } from './renderer-host'
+import { getRendererHost, installRendererHost, type WorkspaceViews } from './renderer-host'
 import { DesktopRendererProviders } from './renderer-root'
 import { wipeSessionListsForGatewaySwitch } from './store/gateway-switch'
 import { $connection } from './store/session'
@@ -21,6 +23,7 @@ export interface BrowserWorkspaceRouteProps {
   search: string
   navigate: (to: string, replace?: boolean) => void
   onSearchChange: (search: string, replace: boolean) => void
+  operationsPreviewRail?: HTMLElement | null
 }
 
 interface BrowserWorkspaceRoute {
@@ -100,11 +103,13 @@ function BrowserApp({ bindNavigation }: { bindNavigation: (navigate?: (to: strin
 function WorkspaceRoute({ View }: { View: ComponentType<BrowserWorkspaceRouteProps> }) {
   const { pathname, search } = useLocation()
   const navigate = useNavigate()
+  const operationsPreviewRail = useStore($operationsPreviewRail)
 
   return (
     <View
       navigate={(to, replace) => navigate(to, { replace })}
       onSearchChange={(next, replace) => navigate({ pathname, search: next }, { replace })}
+      operationsPreviewRail={getRendererHost()?.operationsPreview?.path === pathname ? operationsPreviewRail : null}
       search={search}
     />
   )

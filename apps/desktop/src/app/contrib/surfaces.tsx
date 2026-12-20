@@ -33,6 +33,7 @@ import { ReasoningMenuPanel } from '../shell/reasoning-menu-panel'
 import { StatusbarControls } from '../shell/statusbar-controls'
 
 import { latestChatActions, latestSidebarActions } from './latest-actions'
+import { setOperationsPreviewRail, useOperationsPreviewLocation } from './operations-preview-rail'
 import { setStatusbarItemGroup, useStatusbarContributions } from './panes'
 import type { SidebarActions, WiringActions } from './types'
 
@@ -89,7 +90,12 @@ export const SidebarSurface = memo(function SidebarSurface({
   actions: SidebarActions
   currentView: ComponentProps<typeof ChatSidebar>['currentView']
 }) {
+  const operationsPreview = useOperationsPreviewLocation()
   const latestActions = useMemo(() => latestSidebarActions(actions), [actions])
+
+  if (operationsPreview) {
+    return <div className="h-full min-h-0 min-w-0 overflow-hidden" data-slot="operations-preview-rail" ref={setOperationsPreviewRail} />
+  }
 
   return <ChatSidebar currentView={currentView} {...latestActions} />
 })
