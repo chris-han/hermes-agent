@@ -1231,14 +1231,19 @@ body:has([data-compact-sessions-header], [data-narrow-sessions-header]) [data-ti
   align-items: center;
   justify-content: center;
   border: 1px solid transparent;
-  border-radius: var(--dt-radius-create, 6px);
-  background: var(--theme-primary);
-  color: var(--dt-primary-foreground, #111);
+  -webkit-app-region: no-drag;
+  background: var(--dt-primary-solid);
+  color: var(--dt-primary-solid-foreground);
 }
 
+[data-asimov-sessions-rail='true'] .semantier-session-create:hover {
+  background: color-mix(in srgb, var(--dt-primary-solid) 94%, white);
+}
+
+/* Keep the focus edge inside the rail's clipped scroll boundary. */
 [data-asimov-sessions-rail='true'] .semantier-session-create:focus-visible {
-  outline: 2px solid var(--ui-focus-ring, var(--ring));
-  outline-offset: 2px;
+  outline: 2px solid var(--dt-primary-solid-foreground);
+  outline-offset: -2px;
 }
 
 /* Pure-CSS edge fade for a scroller (FadeScroll). From each edge inward the
@@ -4260,7 +4265,7 @@ html[data-hud-window] [data-slot='popover-content'] {
     [role='combobox'],
     [role='tab'],
     summary
-  ):focus-visible:not(:where(.desktop-input-chrome, .desktop-input-chrome *)) {
+  ):focus-visible:not(:where(.desktop-input-chrome, .desktop-input-chrome *, .semantier-session-create)) {
   outline: 1px solid var(--dt-ring);
   outline-offset: -1px;
 }
@@ -4906,7 +4911,7 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 :root[data-hermes-design='asimov'] [data-slot='pane-tab'] :is(button, [tabindex]):focus-visible,
 :root[data-hermes-design='asimov'] [data-slot='pane-tab']:focus-visible {
-  outline: 2px solid var(--ui-focus-ring, var(--ring));
+  outline: 2px solid var(--dt-ring);
   outline-offset: -2px;
 }
 

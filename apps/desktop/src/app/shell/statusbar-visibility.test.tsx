@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 
 import { StatusbarControls, type StatusbarItem } from '@/app/shell/statusbar-controls'
+import { AsimovIconContext } from '@/lib/icons'
 import {
   $statusbarHiddenIds,
   $statusbarVisible,
@@ -47,6 +48,25 @@ function openContextMenu(target: HTMLElement) {
 }
 
 describe('statusbar item visibility', () => {
+  it('groups visible Asimov footer actions without requiring the Electron preload', () => {
+    render(
+      <MemoryRouter>
+        <AsimovIconContext.Provider value={true}>
+          <StatusbarControls
+            leftItems={[
+              item('theme', 'Theme', { lockedVisible: true }),
+              item('account-menu', 'Account', { hidden: true }),
+              item('gateway-switcher', 'Gateway', { lockedVisible: true })
+            ]}
+          />
+        </AsimovIconContext.Provider>
+      </MemoryRouter>
+    )
+
+    const groups = screen.getByRole('contentinfo').querySelectorAll('[data-footer-group]')
+    expect(Array.from(groups, group => group.getAttribute('data-footer-group'))).toEqual(['execution', 'interface'])
+  })
+
   it('shows an item once the user enables it from the bar context menu', async () => {
     const statusbar = bar([item('cron', 'Cron'), item('gateway-health', 'Gateway')])
 

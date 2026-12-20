@@ -3,11 +3,13 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { createBrowserWorkspaceHost } from '@/browser-workspace-host'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { registry } from '@/contrib/registry'
 import { AsimovIconContext } from '@/lib/icons'
+import { installRendererHost } from '@/renderer-host'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $sidebarMessagingOpenIds, setSidebarAgentsGrouped, setSidebarGrouping } from '@/store/layout'
 import { $activeGatewayProfile, $profiles, setShowAllProfiles } from '@/store/profile'
@@ -130,21 +132,31 @@ describe('ChatSidebar navigation activity', () => {
     noteActiveTreeGroup(null)
   })
 
-  it('places the single Semantier new-session action beside search', () => {
-    Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
-      value: { semantierUi: true }
-    })
-    const onNavigate = vi.fn()
-    renderSidebar('/', 'chat', noopAsync, true, onNavigate)
+  it.each(['desktop', 'workspace'])('keeps the compact new-session control beside search on %s', host => {
+    const uninstall = host === 'workspace' ? installRendererHost(createBrowserWorkspaceHost()) : undefined
 
-    const search = screen.getByRole('textbox', { name: 'Search sessions' })
-    const create = screen.getByRole('button', { name: 'New session' })
-    expect(screen.getAllByRole('button', { name: 'New session' })).toHaveLength(1)
-    expect(search.compareDocumentPosition(create) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    if (host === 'desktop') {
+      Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { semantierUi: true } })
+    }
 
-    fireEvent.click(create)
-    expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ id: 'new-session' }))
+    try {
+      const onNavigate = vi.fn()
+      renderSidebar('/', 'chat', noopAsync, true, onNavigate)
+
+      const search = screen.getByRole('textbox', { name: 'Search sessions' })
+      const create = screen.getByRole('button', { name: 'New session' })
+      expect(screen.getAllByRole('button', { name: 'New session' })).toHaveLength(1)
+      expect(search.closest('.semantier-session-search-row')?.contains(create)).toBe(true)
+      expect(search.compareDocumentPosition(create) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(create.dataset.shape).toBe('square-create')
+      expect(create.dataset.tour).toBe('sidebar-nav-new-session')
+
+      fireEvent.click(create)
+      expect(onNavigate).toHaveBeenCalledTimes(1)
+      expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ id: 'new-session' }))
+    } finally {
+      uninstall?.()
+    }
   })
 
   it('keeps navigation and session activity coherent with the focused pane', () => {
