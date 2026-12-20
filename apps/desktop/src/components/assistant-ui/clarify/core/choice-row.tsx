@@ -43,8 +43,8 @@ export function KeyBadge({
       className={cn(
         'mt-px',
         disabled && 'opacity-50',
-        selected && 'border-primary bg-primary text-white shadow-none',
-        !selected && preview && 'border-primary text-primary shadow-none'
+        selected && 'border-(--dt-primary-solid) bg-(--dt-primary-solid) text-(--dt-primary-solid-foreground) shadow-none',
+        !selected && preview && 'border-(--dt-ring) text-(--theme-primary-text) shadow-none'
       )}
       size="sm"
     >

@@ -17,6 +17,7 @@ import { $registryVersion } from '@/contrib/registry'
 import { matchesQuery, useMediaQuery } from '@/hooks/use-media-query'
 import { AsimovIconContext } from '@/lib/icons'
 import { persistString, persistStringRecord, storedString, storedStringRecord } from '@/lib/storage'
+import { getRendererHost } from '@/renderer-host'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $connection } from '@/store/session'
@@ -332,15 +333,21 @@ function applyTypographyKnobs(root: HTMLElement, typo: Partial<DesktopThemeTypog
 }
 
 // A skin may style existing controls, never move, hide or disable them.
-const visualProperty = /^(?:color|background-color|border(?:-(?:top|right|bottom|left))?-(?:color|radius)|box-shadow|outline-color|fill|stroke|font-(?:family|size|weight|style)|letter-spacing|line-height|text-decoration-color)$/
+// Chromium expands border-radius to four corner longhands in CSSStyleDeclaration.
+const visualProperty = /^(?:color|background-color|border(?:-(?:top|right|bottom|left))?-color|border(?:-(?:top|bottom)-(?:left|right))?-radius|box-shadow|outline-color|fill|stroke|font-(?:family|size|weight|style)|letter-spacing|line-height|text-decoration-color)$/
 
-function appearanceCSS(source?: string): string {
-  if (!source?.trim()) {return ''}
-  const sheet = new CSSStyleSheet()
-  sheet.replaceSync(source)
+function appearanceRules(source: CSSRuleList): string {
   const rules: string[] = []
 
-  for (const rule of Array.from(sheet.cssRules)) {
+  for (const rule of Array.from(source)) {
+    if (rule instanceof CSSMediaRule) {
+      const body = appearanceRules(rule.cssRules)
+
+      if (body) {rules.push(`@media ${rule.conditionText} { ${body} }`)}
+
+      continue
+    }
+
     if (!(rule instanceof CSSStyleRule)) {continue}
     const declarations: string[] = []
 
@@ -355,6 +362,14 @@ function appearanceCSS(source?: string): string {
   }
 
   return rules.join('\n')
+}
+
+function appearanceCSS(source?: string): string {
+  if (!source?.trim()) {return ''}
+  const sheet = new CSSStyleSheet()
+  sheet.replaceSync(source)
+
+  return appearanceRules(sheet.cssRules)
 }
 
 function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily = $chatFontFamily.get()) {
@@ -582,7 +597,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const availableThemes = useMemo(
     () =>
-      listAllThemes().filter(theme => !window.hermesDesktop?.semantierUi || theme.name !== 'nous').map(({ name, label, description }) => ({
+      listAllThemes().filter(theme => !getRendererHost()?.semantierUi || theme.name !== 'nous').map(({ name, label, description }) => ({
         name,
         label,
         description

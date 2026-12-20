@@ -4977,8 +4977,8 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 :root[data-hermes-design='asimov'] [data-slot='composer-voice-split'] > button:first-child {
   border-radius: var(--dt-radius-control);
-  background: var(--theme-primary);
-  color: var(--dt-primary-foreground);
+  background: var(--dt-primary-solid);
+  color: var(--dt-primary-solid-foreground);
 }
 
 :root[data-hermes-design='asimov'] [data-slot='composer-voice-split']:has(> button + button) > button:first-child {

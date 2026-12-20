@@ -284,6 +284,27 @@ describe('ThemeProvider customCSS injection', () => {
     expect(customStyleEl()?.textContent).toBe('.chat-input { font-size: 16px; }')
   })
 
+  it('keeps corner radii and responsive colors while filtering interaction rules at every depth', () => {
+    render(<ThemeProvider><div /></ThemeProvider>)
+
+    const customCSS = `
+      .chat-input { border-radius: 8px; border-bottom-left-radius: 6px; display: none; }
+      @media (max-width: 720px) {
+        .chat-input { color: red; pointer-events: none; }
+        @media (prefers-color-scheme: dark) { .chat-input { border-top-right-radius: 4px; position: fixed; } }
+      }
+      @media print { .chat-input { visibility: hidden; } }
+    `
+
+    act(() => ingestBackendSkin({ ...bloomberg('#ff9f0a'), customCSS }, { apply: true }))
+
+    const css = customStyleEl()?.textContent
+    expect(css).toContain('8px')
+    expect(css).toContain('6px')
+    expect(css).toMatch(/@media \(max-width: 720px\).*color: red;.*@media \(prefers-color-scheme: dark\).*4px/s)
+    expect(css).not.toMatch(/display|pointer-events|position|visibility|@media print/)
+  })
+
   it('replaces customCSS in the SAME <style> tag when the active skin changes', () => {
     render(
       <ThemeProvider>

@@ -18,25 +18,24 @@ const toolLabel = (name: string) => name.split('_').filter(Boolean).map(capitali
 // the in-progress item.
 const TODO_GLYPHS: Record<Exclude<TodoStatus, 'in_progress' | 'pending'>, { icon: string; tone: string }> = {
   cancelled: { icon: 'circle-slash', tone: 'text-muted-foreground/45' },
-  completed: { icon: 'pass-filled', tone: 'text-emerald-500/80' }
+  completed: { icon: 'check-all', tone: 'text-(--asimov-success-fg)' }
 }
 
-// Left slot: braille spinner while running, otherwise a small status dot
-// (green = done, red = failed) so the slot is always filled and rows align.
+// Status roles may share one neutral ink. Keep success and failure distinct by shape.
 function leadingGlyph(item: ComposerStatusItem, s: Translations['statusStack'], historical = false): ReactNode {
   if (item.type === 'goal') {
     if (item.goalStatus === 'paused') {
-      return <Codicon className="text-muted-foreground/60" name="debug-pause" size="0.8rem" />
+      return <Codicon className="text-(--asimov-pending-fg)" name="debug-pause" size="0.8rem" />
     }
 
     if (item.goalStatus === 'done') {
-      return <Codicon className="text-emerald-500/80" name="pass-filled" size="0.8rem" />
+      return <Codicon className="text-(--asimov-success-fg)" name="check-all" size="0.8rem" />
     }
 
     return (
       <GlyphSpinner
         ariaLabel={s.running}
-        className="text-[0.85rem] leading-none text-emerald-500/80"
+        className="text-[0.85rem] leading-none text-(--asimov-info-fg)"
         spinner="braille"
       />
     )
@@ -56,17 +55,16 @@ function leadingGlyph(item: ComposerStatusItem, s: Translations['statusStack'], 
     return (
       <GlyphSpinner
         ariaLabel={s.running}
-        className="text-[0.85rem] leading-none text-muted-foreground/80"
+        className="text-[0.85rem] leading-none text-(--asimov-info-fg)"
         spinner="braille"
       />
     )
   }
 
-  return (
-    <span
-      aria-hidden
-      className={cn('size-1.5 rounded-full', item.state === 'failed' ? 'bg-destructive/80' : 'bg-emerald-500/70')}
-    />
+  return item.state === 'failed' ? (
+    <Codicon className="text-(--asimov-danger-fg)" name="error" size="0.8rem" />
+  ) : (
+    <Codicon className="text-(--asimov-success-fg)" name="check-all" size="0.8rem" />
   )
 }
 
@@ -130,7 +128,7 @@ export const StatusItemRow = memo(function StatusItemRow({
           className={cn(
             'min-w-0 flex-1 truncate text-[0.73rem] leading-4',
             failed
-              ? 'text-destructive/90'
+              ? 'text-(--asimov-danger-fg)'
               : item.todoStatus && item.todoStatus !== 'in_progress'
                 ? 'text-muted-foreground/75'
                 : 'text-foreground/92'
@@ -149,7 +147,7 @@ export const StatusItemRow = memo(function StatusItemRow({
           </span>
         )}
         {failed && typeof item.exitCode === 'number' && item.exitCode !== 0 && (
-          <span className="shrink-0 rounded bg-destructive/15 px-1 text-[0.58rem] font-semibold text-destructive tabular-nums">
+          <span className="shrink-0 rounded bg-muted px-1 text-[0.58rem] font-semibold text-(--asimov-danger-fg) tabular-nums">
             {s.exit(item.exitCode)}
           </span>
         )}

@@ -176,18 +176,10 @@ export function VoiceActivity({ state }: { state: VoiceActivityState }) {
   return (
     <div
       aria-live="polite"
-      className={cn(
-        'flex h-8 items-center gap-2 rounded-xl border border-border/55 bg-muted/55 px-2.5 text-xs text-muted-foreground',
-        'shadow-[inset_0_1px_0_rgba(255,255,255,0.35)] backdrop-blur-sm'
-      )}
+      className="flex h-8 items-center gap-2 rounded-xl border border-border/55 bg-muted/55 px-2.5 text-xs text-(--asimov-info-fg)"
       role="status"
     >
-      <div
-        className={cn(
-          'flex size-5 shrink-0 items-center justify-center rounded-full',
-          recording ? 'bg-primary/15 text-primary' : 'bg-primary/10 text-primary'
-        )}
-      >
+      <div className="flex size-5 shrink-0 items-center justify-center rounded-full bg-(--ui-control-active-background) text-(--ui-text-primary)">
         {recording ? <Mic className={iconSize.xs} /> : <Loader2 className={cn('animate-spin', iconSize.xs)} />}
       </div>
 
@@ -224,13 +216,10 @@ export function VoicePlaybackActivity() {
   return (
     <div
       aria-live="polite"
-      className={cn(
-        'flex h-8 items-center gap-2 rounded-xl border border-primary/20 bg-primary/10 px-2.5 text-xs text-primary',
-        'shadow-[inset_0_1px_0_rgba(255,255,255,0.35)] backdrop-blur-sm'
-      )}
+      className="flex h-8 items-center gap-2 rounded-xl border border-border/55 bg-muted/55 px-2.5 text-xs text-(--asimov-info-fg)"
       role="status"
     >
-      <div className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">
+      <div className="flex size-5 shrink-0 items-center justify-center rounded-full bg-(--ui-control-active-background) text-(--ui-text-primary)">
         {preparing ? <Loader2 className={cn('animate-spin', iconSize.xs)} /> : <Volume2 className={iconSize.xs} />}
       </div>
 

@@ -1,4 +1,4 @@
-import { act, renderHook } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import type { WritableAtom } from 'nanostores'
 import { isValidElement, type ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
@@ -6,14 +6,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SIDEBAR_NAV_AREA } from '@/app/routes'
 import type { StatusbarItem } from '@/app/shell/statusbar-controls'
+import { createBrowserWorkspaceHost } from '@/browser-workspace-host'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import type * as DesktopFs from '@/lib/desktop-fs'
-import { AsimovIconContext } from '@/lib/icons'
+import { AsimovIconContext, Zap } from '@/lib/icons'
+import { installRendererHost } from '@/renderer-host'
+import { $approvalModes } from '@/store/approval-mode'
 import { $freeTierStatus } from '@/store/free-tier'
+import * as gateways from '@/store/gateway'
 import { INTERFACE_MODES, setInterfaceMode } from '@/store/interface-mode'
 import { markOnboardingDecided, setOnboardingSurfaceActive } from '@/store/onboarding-presence'
 import {
@@ -343,6 +347,40 @@ const statusbarOptions = {
   statusSnapshot: null,
   toggleCommandCenter: () => {}
 }
+
+it('keeps shared controls together in the browser footer without native account or HUD actions', async () => {
+  vi.stubGlobal('hermesDesktop', undefined)
+  const uninstall = installRendererHost(createBrowserWorkspaceHost())
+  const previousModes = $approvalModes.get()
+  const request = vi.spyOn(gateways, 'requestGatewayForProfile').mockResolvedValue({ value: 'off' })
+
+  const { result, unmount } = renderHook(() => useStatusbarItems({ ...statusbarOptions, gatewayState: 'open' }), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <MemoryRouter>
+        <AsimovIconContext.Provider value>{children}</AsimovIconContext.Provider>
+      </MemoryRouter>
+    )
+  })
+
+  try {
+    const left = () => result.current.leftStatusbarItems.filter(item => !item.hidden)
+    const approval = () => left().find(item => item.id === 'approval-mode')
+
+    await waitFor(() => expect(approval()?.label).toBe('Full Auto'))
+    const icon = approval()?.icon
+    expect(isValidElement(icon) && icon.type).toBe(Zap)
+    expect(approval()?.className).toBeUndefined()
+    expect(left().map(item => item.id)).toEqual(expect.arrayContaining(['theme', 'layout-menu']))
+    expect(left().some(item => item.id === 'account-menu' || item.id === 'hud')).toBe(false)
+    expect(result.current.statusbarItems.some(item => item.id === 'approval-mode' && !item.hidden)).toBe(false)
+  } finally {
+    unmount()
+    request.mockRestore()
+    $approvalModes.set(previousModes)
+    uninstall()
+    vi.unstubAllGlobals()
+  }
+})
 
 function sessionTimerItem() {
   const { result } = renderHook(() => useStatusbarItems(statusbarOptions), { wrapper })
