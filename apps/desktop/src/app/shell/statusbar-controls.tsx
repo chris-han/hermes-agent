@@ -121,9 +121,9 @@ export function StatusbarControls({ className, leftItems = [], items = [], ...pr
       <ContextMenuTrigger asChild>
         <footer
           className={cn(
-            'flex h-5 shrink-0 items-stretch justify-between gap-2 bg-(--ui-sidebar-surface-background) px-1 py-0 text-(--ui-text-tertiary) [-webkit-app-region:no-drag]',
-            asimov && 'h-8 gap-2 bg-(--ui-bg-chrome) px-2',
-            asimov && window.hermesDesktop?.semantierUi && 'mb-1 h-6',
+            'flex shrink-0 justify-between gap-2 py-0 text-(--ui-text-tertiary) [-webkit-app-region:no-drag]',
+            asimov ? 'px-2' : 'h-5 items-stretch bg-(--ui-sidebar-surface-background) px-1',
+            asimov && window.hermesDesktop?.semantierUi && 'mb-1',
             className
           )}
           data-slot="statusbar"
