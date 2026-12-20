@@ -49,6 +49,7 @@ import { useTheme } from '@/themes'
 import { AttachmentList } from './attachments'
 import { deriveBusySubmitState } from './busy-submit-state'
 import { ComposerDockGlow, QueuedEditBanner } from './chat-bar-parts'
+import { COMPOSER_INPUT, COMPOSER_ROOT_RADIUS, COMPOSER_SURFACE_BODY, ComposerEntryRow, ComposerSurface } from './composer-surface'
 import {
   acceptsTriggerCompletion,
   COMPOSER_FADE_BACKGROUND,
@@ -1173,7 +1174,7 @@ export function ChatBar({
         // Keeping spellcheck off below still excludes smart quotes and dashes.
         autoCorrect={isMacPlatform() ? 'on' : 'off'}
         className={cn(
-          'min-h-[1.625rem] min-h-(--composer-input-min-height) max-h-(--composer-input-max-height) cursor-text overflow-y-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] bg-transparent pb-1 pr-1 pt-1 leading-normal text-foreground outline-none disabled:cursor-not-allowed',
+          COMPOSER_INPUT,
           '**:data-ref-text:cursor-default',
           stacked && 'pl-3',
           inputWidthClass,
@@ -1349,7 +1350,8 @@ export function ChatBar({
           </StatusDrawerContent>
           <ComposerPrimitive.Root
             className={cn(
-              'group/composer relative w-full overflow-visible rounded-2xl',
+              'group/composer relative w-full overflow-visible',
+              COMPOSER_ROOT_RADIUS,
               poppedOut && 'bg-transparent',
               dragging && 'cursor-grabbing select-none touch-none',
               // Native Wayland HUD: setBounds cannot position a top-level
@@ -1449,22 +1451,10 @@ export function ChatBar({
                 />
               )}
               {hudMode && busy && <span aria-hidden className="arc-border arc-composer" />}
-              <div
-                className={cn(
-                  // grid-cols-[minmax(0,1fr)]: the implicit `auto` column sized
-                  // itself to its items' min-content, so a status row whose
-                  // content out-measured a narrow pane silently widened the
-                  // track past the surface — and every `w-full` child (the fade,
-                  // the input/controls row) laid out against that phantom width
-                  // and got clipped by overflow-hidden, send button first.
-                  'group/composer-surface relative z-4 isolate grid grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr] overflow-hidden rounded-[inherit] border border-[color-mix(in_srgb,var(--dt-composer-ring)_calc(18%*var(--composer-ring-strength)),var(--dt-input))]',
-                  COMPOSER_DROP_FADE_CLASS,
-                  dragActive && COMPOSER_DROP_ACTIVE_CLASS
-                )}
-                data-slot="composer-surface"
+              <ComposerSurface
+                className={cn(COMPOSER_DROP_FADE_CLASS, dragActive && COMPOSER_DROP_ACTIVE_CLASS)}
                 ref={composerSurfaceRef}
               >
-                <div aria-hidden className={composerInputBacking} />
                 {codingRowShown && (
                   <StatusDrawerContent collapsed={statusDrawerCollapsed} id={codingDrawerId}>
                     <CodingStatusRow
@@ -1486,7 +1476,8 @@ export function ChatBar({
                 )}
                 <div
                   className={cn(
-                    'relative z-1 flex min-h-0 w-full flex-col gap-(--composer-row-gap) overflow-hidden rounded-[inherit] px-(--composer-surface-pad-x) py-(--composer-surface-pad-y) transition-opacity duration-200 ease-out',
+                    COMPOSER_SURFACE_BODY,
+                    'transition-opacity duration-200 ease-out',
                     scrolledUp
                       ? 'opacity-30 group-hover/composer-dock:opacity-100 group-focus-within/composer-dock:opacity-100'
                       : 'opacity-100'
@@ -1506,32 +1497,15 @@ export function ChatBar({
                   <VoicePlaybackActivity />
                   {queueEdit && editingQueuedPrompt && <QueuedEditBanner onExit={exitQueuedEdit} />}
                   {attachments.length > 0 && <AttachmentList attachments={attachments} onRemove={onRemoveAttachment} />}
-                  <div
-                    className={cn(
-                      'grid w-full',
-                      stacked
-                        ? 'grid-cols-[auto_1fr] gap-(--composer-row-gap) [grid-template-areas:"input_input"_"menu_controls"]'
-                        : 'grid-cols-[auto_1fr_auto] items-center gap-(--composer-control-gap) [grid-template-areas:"menu_input_controls"]'
-                    )}
-                  >
-                    <div className="flex translate-y-[3px] items-start gap-(--composer-control-gap) self-start [grid-area:menu]">
-                      {contextMenu}
-                      <ContribSlot area={COMPOSER_AREAS.leading} />
-                    </div>
-                    <div className="min-w-0 [grid-area:input]">{input}</div>
-                    {/* `justify-end` packs contributed actions and the send cluster
-                      together on the right. The cluster must not carry its own
-                      `ml-auto`: in the stacked layout the auto margin absorbs the
-                      row's free space and pins a contributed action to the row
-                      start, detached from the cluster (#116332). */}
-                    <div className="flex min-w-0 items-center justify-end gap-(--composer-control-gap) [grid-area:controls]">
-                      <ContribSlot area={COMPOSER_AREAS.actions} />
-                      {controls}
-                    </div>
-                  </div>
+                  <ComposerEntryRow
+                    controls={<><ContribSlot area={COMPOSER_AREAS.actions} />{controls}</>}
+                    input={input}
+                    leading={<>{contextMenu}<ContribSlot area={COMPOSER_AREAS.leading} /></>}
+                    stacked={stacked}
+                  />
                   <ContribSlot area={COMPOSER_AREAS.bottom} />
                 </div>
-              </div>
+              </ComposerSurface>
             </div>
           </ComposerPrimitive.Root>
           {/* Underside: chrome-free strip BELOW the composer. Outside the root

@@ -7,6 +7,7 @@ import { BrowserRouter, useLocation, useNavigate } from 'react-router'
 
 import { forgetWorkspaceReadScope } from './api/client'
 import App from './app'
+import { OperationsPreviewChatComposer } from './app/contrib/operations-preview-chat-composer'
 import { $operationsPreviewChatRail, $operationsPreviewInspectorRail, $operationsPreviewRail, bindOperationsPreviewChatMenu, OperationsPreviewChatSlot, OperationsPreviewChatTitle } from './app/contrib/operations-preview-rail'
 import { ROUTES_AREA, SIDEBAR_NAV_AREA } from './app/routes'
 import { createBrowserWorkspaceHost } from './browser-workspace-host'
@@ -29,6 +30,7 @@ export interface BrowserWorkspaceRouteProps {
   onSearchChange: (search: string, replace: boolean) => void
   operationsPreviewInspectorRail?: HTMLElement | null
   operationsPreviewChatRail?: HTMLElement | null
+  OperationsTaskComposer?: typeof OperationsPreviewChatComposer
   revealOperationsPreviewChat?: () => void
   dismissOperationsPreviewChat?: () => void
   bindOperationsPreviewChatMenu?: (open: () => void) => () => void
@@ -212,6 +214,7 @@ function WorkspaceRoute({ View }: { View: ComponentType<BrowserWorkspaceRoutePro
       operationsPreviewChatRail={isOperationsPreview ? operationsPreviewChatRail : null}
       operationsPreviewInspectorRail={isOperationsPreview ? operationsPreviewInspectorRail : null}
       operationsPreviewRail={isOperationsPreview ? operationsPreviewRail : null}
+      OperationsTaskComposer={isOperationsPreview ? OperationsPreviewChatComposer : undefined}
       revealOperationsPreviewChat={isOperationsPreview ? revealOperationsPreviewChat : undefined}
       revealOperationsPreviewInspector={isOperationsPreview ? revealOperationsPreviewInspector : undefined}
       search={search}
