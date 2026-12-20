@@ -362,9 +362,11 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   if (globalHeader) {
     const preview = getRendererHost()?.operationsPreview
     const activePreview = preview?.path === location.pathname ? preview : undefined
+
     const simulated = activePreview?.workspaces.find(workspace =>
       workspace.id === new URLSearchParams(location.search).get('workspace')
     ) ?? activePreview?.workspaces[0]
+
     const resetLabel = locale === 'zh' ? '重置布局' : locale === 'zh-hant' ? '重設版面' : 'Reset layout'
 
     return (
@@ -404,16 +406,26 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
         <div className="flex h-full min-w-0 flex-1 items-center gap-2">
           <div className={cn("w-[min(260px,19vw)] min-w-16 shrink", semantierUi && "max-[850px]:w-10 max-[850px]:min-w-0")}>
             {activePreview && simulated ? (
-              <AsimovSelect label={locale.startsWith('zh') ? '模拟工作区' : 'Simulated Workspace'}
-                placement="adjacent" value={simulated.id}
-                options={activePreview.workspaces.map(workspace => ({ value: workspace.id, label: workspace.title }))}
+              <AsimovSelect
+                label={locale.startsWith('zh') ? '模拟工作区' : 'Simulated Workspace'}
                 onValueChange={value => {
-                  if (!activePreview.workspaces.some(workspace => workspace.id === value)) return
+                  if (!activePreview.workspaces.some(workspace => workspace.id === value)) {
+                    return
+                  }
+
                   const search = new URLSearchParams(location.search)
-                  for (const key of ['task', 'filter', 'q', 'project', 'scope']) search.delete(key)
+
+                  for (const key of ['task', 'filter', 'q', 'project', 'scope']) {
+                    search.delete(key)
+                  }
+
                   search.set('workspace', value)
                   navigate({ pathname: location.pathname, search: '?' + search.toString() }, { replace: true })
-                }} />
+                }}
+                options={activePreview.workspaces.map(workspace => ({ value: workspace.id, label: workspace.title }))}
+                placement="adjacent"
+                value={simulated.id}
+              />
             ) : <AsimovProjectSelector />}
           </div>
           <div className="flex h-full min-w-0 flex-1 items-center gap-2">
@@ -564,11 +576,6 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const previewActive = previewPath === pathname
   const previewSearch = useRef('')
 
-  useEffect(() => {
-    if (previewActive) previewSearch.current = search
-    else if (!previewPath) previewSearch.current = ''
-  }, [previewActive, previewPath, search])
-
   const previewDestinations = previewPath ? ([
     ['tasks', locale.startsWith('zh') ? '任务' : 'Tasks'],
     ['schedules', locale.startsWith('zh') ? '排程' : 'Schedules'],
@@ -576,8 +583,10 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   ].map(([key, label]) => ({
     value: previewPath + (key === 'tasks' ? '' : `?destination=${key}`), label, id: `operations-preview:${key}`
   }))) : []
+
   const previewSeparator = (items: readonly { id: string }[], index: number) =>
     items[0]?.id === 'operations-preview:tasks' && index === 1
+
   const workPaths = new Set([CRON_ROUTE, ARTIFACTS_ROUTE, '/kanban', '/dashboard'])
   const capabilityPaths = new Set([CAPABILITIES_ROUTE, WEBHOOKS_ROUTE])
   const knowledgePaths = new Set(['/knowledge-assets', '/knowledge-documents', '/knowledge-law-packs', '/knowledge-base', '/ontology-workbench2'])
@@ -599,8 +608,10 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
     if (previewActive && item.id.startsWith('operations-preview:')) {
       const requested = new URLSearchParams(search).get('destination')
       const active = requested === 'schedules' || requested === 'execution-history' ? requested : 'tasks'
+
       return item.id === `operations-preview:${active}`
     }
+
     if (semantierUi && path === CAPABILITIES_ROUTE) {
       const activeTab = new URLSearchParams(search).get('tab') || 'skills'
       const targetTab = new URLSearchParams(item.value.split('?')[1] ?? '').get('tab')
@@ -639,6 +650,11 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
       chatPath.current = pathname + search
     }
 
+    // Header navigation keeps the preview's own query, never the Chat query.
+    if (previewActive) {
+      previewSearch.current = search
+    }
+
     const action = items.find(item => item.route === next)?.keybindActionId
 
     if (action) {
@@ -648,9 +664,14 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
     if (previewPath && routePathname(next) === previewPath) {
       const query = new URLSearchParams(previewActive ? search : previewSearch.current)
       const target = new URLSearchParams(next.split('?')[1]).get('destination')
-      if (target) query.set('destination', target)
-      else query.delete('destination')
+      if (target) {
+        query.set('destination', target)
+      } else {
+        query.delete('destination')
+      }
+
       navigateToWorkspacePage(navigate, previewPath + (query.size ? `?${query.toString()}` : ''))
+
       return
     }
 
