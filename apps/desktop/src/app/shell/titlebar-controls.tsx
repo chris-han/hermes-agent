@@ -361,7 +361,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
 
   if (globalHeader) {
     const preview = getRendererHost()?.operationsPreview
-    const activePreview = preview?.path === location.pathname ? preview : undefined
+    const activePreview = preview?.path === location.pathname || preview?.cockpitChatPath === location.pathname ? preview : undefined
 
     const simulated = activePreview?.workspaces.find(workspace =>
       workspace.id === new URLSearchParams(location.search).get('workspace')
@@ -565,7 +565,10 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const { pathname, search } = useLocation()
   const navigate = useNavigate()
   const items = useSidebarNavigation(useStore($interfaceMode))
-  const chat = appViewForPath(pathname) === 'chat'
+  const cockpitChatPath = getRendererHost()?.operationsPreview?.cockpitChatPath
+  const cockpitChat = pathname === cockpitChatPath
+  const chat = appViewForPath(pathname) === 'chat' || cockpitChat
+
 
   const destinations = items.flatMap(item => item.route ? [{ value: item.route, label: t.sidebar.nav[item.id] ?? item.label, id: item.id }] : [])
 
@@ -623,7 +626,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   }
 
   const otherDestinations = destinations.filter(item =>
-    pathOf(item) !== previewPath && !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(pathOf(item))
+    pathOf(item) !== previewPath && pathOf(item) !== cockpitChatPath && !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(pathOf(item))
   )
 
   const groups = [
@@ -664,6 +667,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
     if (previewPath && routePathname(next) === previewPath) {
       const query = new URLSearchParams(previewActive ? search : previewSearch.current)
       const target = new URLSearchParams(next.split('?')[1]).get('destination')
+
       if (target) {
         query.set('destination', target)
       } else {
@@ -673,6 +677,18 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
       navigateToWorkspacePage(navigate, previewPath + (query.size ? `?${query.toString()}` : ''))
 
       return
+    }
+
+    if (next === NEW_CHAT_ROUTE && previewActive && cockpitChatPath) {
+      const query = new URLSearchParams(search)
+      const originalChat = query.get('cockpit-preview')
+      const workspace = query.get('workspace')
+
+      if (originalChat && workspace && query.has('goal')) {
+        navigateToWorkspacePage(navigate, cockpitChatPath + '?' + new URLSearchParams({ 'cockpit-preview': originalChat, workspace }))
+
+        return
+      }
     }
 
     navigateToWorkspacePage(navigate, next === NEW_CHAT_ROUTE ? chatPath.current : next)

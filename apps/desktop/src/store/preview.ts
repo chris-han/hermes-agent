@@ -63,6 +63,8 @@ export interface PreviewTarget {
    * path the preview can't reliably re-read. Rendered directly and NOT
    * persisted (it would bloat localStorage). */
   dataUrl?: string
+  /** Read-only text already held by a transient File preview; never persisted. */
+  inlineText?: string
   /** `artifact` targets have nothing behind them on disk or on the network —
    * `url` is an id into the artifact registry, which owns the content. They
    * are what lets the rail preview generated HTML the workspace never saw. */
@@ -251,7 +253,7 @@ function persistTabs() {
     TABS_STORAGE_KEY,
     Object.keys(buckets).length === 0
       ? null
-      : JSON.stringify(buckets, (key, value) => (key === 'dataUrl' ? undefined : value))
+      : JSON.stringify(buckets, (key, value) => (key === 'dataUrl' || key === 'inlineText' ? undefined : value))
   )
 }
 

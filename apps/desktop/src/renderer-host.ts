@@ -11,6 +11,7 @@ export interface WorkspaceViews {
   operationsPreview?: {
     path: string
     workspaces: readonly { id: string; title: string }[]
+    cockpitChatPath?: string
   }
   scheduledWorkView?: ComponentType
   organizationSettingsView?: ComponentType

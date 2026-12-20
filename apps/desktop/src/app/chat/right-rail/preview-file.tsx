@@ -791,6 +791,7 @@ export function LocalFilePreview({
   const filePath = filePathForTarget(target)
   const isImage = target.previewKind === 'image'
   const isPdf = target.previewKind === 'pdf'
+  const inlineText = target.transient && target.previewKind === 'text' ? target.inlineText : undefined
 
   // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
@@ -823,6 +824,12 @@ export function LocalFilePreview({
 
       if (!isImage && !isPdf && !isText) {
         setState({ loading: false })
+
+        return
+      }
+
+      if (inlineText !== undefined) {
+        setState({ language: target.language || 'text', loading: false, text: inlineText })
 
         return
       }
@@ -902,6 +909,7 @@ export function LocalFilePreview({
     filePath,
     forcePreview,
     fsCacheKey,
+    inlineText,
     isImage,
     isPdf,
     isText,
@@ -945,7 +953,7 @@ export function LocalFilePreview({
   // Editing is only offered for whole, readable text — never images, binaries,
   // or files we only loaded the first 512 KB of (saving would drop the tail).
   const canEdit =
-    isText && !isImage && !blockedByTarget && state.text !== undefined && !state.truncated && !state.binary
+    inlineText === undefined && isText && !isImage && !blockedByTarget && state.text !== undefined && !state.truncated && !state.binary
 
   // Per-keystroke: update the draft ref (no render) and only set `dirty` when it
   // actually changes — React bails on an identical value, so a long typing run

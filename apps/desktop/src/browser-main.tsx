@@ -17,6 +17,8 @@ import { getRendererHost, installRendererHost, type WorkspaceViews } from './ren
 import { DesktopRendererProviders } from './renderer-root'
 import { wipeSessionListsForGatewaySwitch } from './store/gateway-switch'
 import { revealAsimovPaneOnNarrow } from './store/layout'
+import { closeRightRailTab, openPreview } from './store/preview'
+import { PREVIEW_TILE_PREFIX } from './store/preview-explicit'
 import { $connection } from './store/session'
 
 export { useContributions } from './contrib/react/use-contributions'
@@ -27,8 +29,11 @@ export interface BrowserWorkspaceRouteProps {
   onSearchChange: (search: string, replace: boolean) => void
   operationsPreviewInspectorRail?: HTMLElement | null
   operationsPreviewRail?: HTMLElement | null
+  openOperationsPreviewFile?: (file: OperationsPreviewFile) => (() => void) | undefined
   revealOperationsPreviewInspector?: () => void
 }
+
+type OperationsPreviewFile = { ref: string; label: string; markdown: string }
 
 interface BrowserWorkspaceRoute {
   path: string
@@ -109,17 +114,39 @@ function revealOperationsPreviewInspector() {
   revealAsimovPaneOnNarrow('inspector')
 }
 
+function openOperationsPreviewFile(file: OperationsPreviewFile) {
+  // Only bounded synthetic text; no browser navigation, filesystem read/write or persistence.
+  if (!/^preview:deliverable:[a-z0-9:-]+$/.test(file.ref) || file.markdown.length > 32_000) {return}
+
+  const path = '/operations-preview-artifacts/' + encodeURIComponent(file.ref) + '.md'
+
+  const id = openPreview({
+    kind: 'file', label: file.label, source: 'operations-preview', inlineText: file.markdown, language: 'markdown',
+    previewKind: 'text', mimeType: 'text/markdown', path, url: path, transient: true,
+  })
+
+  if (!id) {return}
+  const pane = PREVIEW_TILE_PREFIX + ':' + id
+  revealTreePane(pane)
+  revealAsimovPaneOnNarrow(pane)
+
+  return () => closeRightRailTab(id)
+}
+
 function WorkspaceRoute({ View }: { View: ComponentType<BrowserWorkspaceRouteProps> }) {
   const { pathname, search } = useLocation()
   const navigate = useNavigate()
   const operationsPreviewRail = useStore($operationsPreviewRail)
   const operationsPreviewInspectorRail = useStore($operationsPreviewInspectorRail)
-  const isOperationsPreview = getRendererHost()?.operationsPreview?.path === pathname
+  const operationsPreview = getRendererHost()?.operationsPreview
+  const isOperationsPreview = operationsPreview?.path === pathname
+  const isCockpitPreview = operationsPreview?.cockpitChatPath === pathname
 
   return (
     <View
       navigate={(to, replace) => navigate(to, { replace })}
       onSearchChange={(next, replace) => navigate({ pathname, search: next }, { replace })}
+      openOperationsPreviewFile={isOperationsPreview || isCockpitPreview ? openOperationsPreviewFile : undefined}
       operationsPreviewInspectorRail={isOperationsPreview ? operationsPreviewInspectorRail : null}
       operationsPreviewRail={isOperationsPreview ? operationsPreviewRail : null}
       revealOperationsPreviewInspector={isOperationsPreview ? revealOperationsPreviewInspector : undefined}
