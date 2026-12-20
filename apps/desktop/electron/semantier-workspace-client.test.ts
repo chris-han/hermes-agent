@@ -649,3 +649,21 @@ it('projects signed SessionDB tool pairs for Inspector without changing the ordi
     ],
   })
 })
+
+it('binds diligence to a single signed Workspace POST with no caller-supplied route', async () => {
+  const scope = { userId: 'u', workspaceId: 'w', organizationId: 'o' }
+  const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ targets: [] }))
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+  const command = { action: 'open' }
+  await expect(client.maDueDiligence(scope, command)).resolves.toEqual({ targets: [] })
+  expect(transport).toHaveBeenCalledExactlyOnceWith(
+    'https://cloud.example/api/semantier-proxy/api/plugins/ma_due_diligence/v1',
+    expect.objectContaining({
+      method: 'POST', redirect: 'error', credentials: 'include', body: JSON.stringify(command),
+      headers: expect.objectContaining({
+        Origin: 'https://cloud.example', 'X-Semantier-CSRF': '1',
+        'X-Semantier-User-Id': 'u', 'X-Semantier-Workspace-Id': 'w', 'X-Semantier-Organization-Id': 'o'
+      })
+    })
+  )
+})

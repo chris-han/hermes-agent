@@ -517,6 +517,9 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       signal?.throwIfAborted()
       return Buffer.from(bytes)
     },
+    async maDueDiligence(scope: WorkspaceScope, command: Record<string, unknown>) {
+      return (await request('/api/semantier-proxy/api/plugins/ma_due_diligence/v1', command, 'POST', undefined, scope)).json()
+    },
     async tender(path: string, scope: WorkspaceScope, workbenchSession?: string, body?: Record<string, unknown>) {
       const url = new URL(path, base)
 

@@ -4,7 +4,7 @@ import type { HermesConnection } from '@/global'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import { getRendererHost } from '@/renderer-host'
 
-import type { WorkspaceScope } from '../../../shared/src/workspace-session'
+import { assertWorkspaceScope, type WorkspaceScope } from '../../../shared/src/workspace-session'
 
 import { getApiRequestConnection, getApiRequestProfile, hermesApi, profileScoped } from './client'
 
@@ -81,6 +81,31 @@ export async function pluginRest<T>(
   if (typeof window.hermesDesktop === 'undefined') {
     const host = getRendererHost()
     const workspace = host?.workspace
+
+    if (pluginId === 'ma_due_diligence' && suffix === '/v1' && workspace && scope &&
+        opts.method === 'POST' && !opts.upload && opts.body && typeof opts.body === 'object') {
+      const identity = () => workspace.identity(window.location.origin)
+
+      assertWorkspaceScope(await identity(), scope)
+
+      const response = await fetch('/api/semantier-proxy' + address, {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json', 'X-Semantier-CSRF': '1',
+          'X-Semantier-User-Id': scope.userId, 'X-Semantier-Workspace-Id': scope.workspaceId,
+          'X-Semantier-Organization-Id': scope.organizationId
+        },
+        body: JSON.stringify(opts.body)
+      })
+
+      const value = await response.json()
+
+      assertWorkspaceScope(await identity(), scope)
+
+      if (!response.ok) {throw Object.assign(new Error('Workspace request failed.'), { status: response.status })}
+
+      return value as T
+    }
 
     if (pluginId !== 'tender_journey' || !workspace || !scope || opts.upload) {
       throw new Error('The active browser host does not support this plugin operation.')

@@ -683,7 +683,10 @@ export function commitBrowserTabLocation(tabId: string, url: string, title?: str
   const tab = tabs[index]
   const nextTitle = title?.trim()
 
-  if (tab.target.kind !== 'url' || (tab.target.url === nextUrl && (!nextTitle || tab.target.label === nextTitle))) {
+  // Teardown of the previous guest can arrive after its tab was reused
+  // for a read-only Workspace link. That link never has a guest to commit.
+  if (tab.target.kind !== 'url' || isWorkspaceSourceAddress(tab.target) ||
+      (tab.target.url === nextUrl && (!nextTitle || tab.target.label === nextTitle))) {
     return
   }
 
@@ -813,13 +816,27 @@ export function markBrowserTabPopped(tabId: string, popped: boolean) {
   $poppedBrowserTabIds.set(next)
 }
 
+/** A source selected in a browser Workspace is a read-only address. It
+ * never acquires a guest, a partition or a persistent browser history. */
+export function isWorkspaceSourceAddress(target: PreviewTarget): boolean {
+  if (target.kind !== 'url' || target.source !== 'workspace-source' || !target.transient ||
+      target.workspaceOrigin || target.workspacePartition || !URL.canParse(target.url)) {
+    return false
+  }
+
+  const url = new URL(target.url)
+
+  return /^https?:$/.test(url.protocol) && !url.username && !url.password
+}
+
 /** The FOCUSED session's tabs that still belong in the docked layout tree —
  *  the layout-tree mirror renders only these (#73890): switching sessions
  *  swaps the drawer, and a popped-out Browser pane stays out. */
 export const $dockedVisiblePreviewTabs = computed([$visiblePreviewTabs, $poppedBrowserTabIds], (tabs, popped) => {
   const native = supportsNativeRuntimeControl()
 
-  return native && popped.size === 0 ? tabs : tabs.filter(tab => !popped.has(tab.id) && (native || tab.target.kind !== 'url'))
+  return native && popped.size === 0 ? tabs : tabs.filter(tab => !popped.has(tab.id) &&
+    (native || tab.target.kind !== 'url' || isWorkspaceSourceAddress(tab.target)))
 })
 
 export const $previewReloadRequest = atom(0)
@@ -953,7 +970,7 @@ export function openPreview(
   requestedTabId?: string,
   browserReuse: 'any' | 'matching-url' = 'any'
 ) {
-  if (target.kind === 'url' && !supportsNativeRuntimeControl()) {return undefined}
+  if (target.kind === 'url' && !supportsNativeRuntimeControl() && !isWorkspaceSourceAddress(target)) {return undefined}
 
   // Stamp the tip, not an alias: the alias map is memory-only, so a tab
   // stamped with a rotated-away id would be orphaned by the next relaunch.

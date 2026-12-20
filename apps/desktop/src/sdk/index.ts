@@ -1780,6 +1780,7 @@ export { MessageTextContent } from '@/components/assistant-ui/markdown-text'
 /** The oversized Collapse lettering an empty chat is titled with — core writes
  *  "HERMES AGENT" with it, a `chat.empty` contribution writes its own name. */
 export { Wordmark } from '@/components/chat/wordmark'
+export { AllocationPlot } from '@/components/pane-shell/allocation-plot'
 /** Pane placement roles. `'floating'` is the one NON-tiling value: the pane is
  *  excluded from the layout tree and rendered as a fixed, draggable card above
  *  it — it takes no width from any zone, has no tab, and can't be docked.
@@ -1789,6 +1790,18 @@ export type { FloatingAnchor } from '@/components/pane-shell/tree/renderer/float
 export { PersistentFollowupPanel } from '@/components/persistent-followup-panel'
 export { StatusDot, type StatusTone } from '@/components/status-dot'
 export { Badge } from '@/components/ui/badge'
+
+/** Project the current route into the host's existing contextual panes. */
+export function getTaskPanes() {
+  const panes = getRendererHost()?.workspaceTaskPanes
+
+  if (!panes) {return undefined}
+
+  const { Rail, Inspector, reveal } = panes
+
+  return { Rail, Inspector, reveal }
+}
+
 export { Button } from '@/components/ui/button'
 export { Checkbox } from '@/components/ui/checkbox'
 export { Codicon } from '@/components/ui/codicon'

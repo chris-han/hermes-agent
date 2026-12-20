@@ -25,12 +25,22 @@ import { HashRouter } from 'react-router'
 
 import App from './app'
 import { RootErrorBoundary } from './components/error-boundary'
+import { openSource, revealTaskPane } from './components/pane-shell/reveal-task-pane'
+import { createTaskPanes } from './components/pane-shell/task-panes'
 import { SemantierFeedbackHost } from './components/semantier-feedback'
 import { WindowCloseChoiceHost } from './components/window-close-choice'
 import { installClipboardShim } from './lib/clipboard'
 import { installRendererAnimationPauseState } from './lib/renderer-loop-pause'
 import { installSelectionCopyColorGuard } from './lib/selection-copy-colors'
+import { installRendererHost } from './renderer-host'
 import { DesktopRendererProviders } from './renderer-root'
+
+if (window.hermesDesktop?.semantierUi) {
+  const workspaceTaskPanes = createTaskPanes()
+  workspaceTaskPanes.bind(revealTaskPane)
+  document.getElementById('root')?.addEventListener('click', openSource, true)
+  installRendererHost({ ...window.hermesDesktop, workspaceTaskPanes })
+}
 
 installClipboardShim()
 // Chromium serializes selection copies (Cmd+C, right-click Copy) with the

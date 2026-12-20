@@ -96,3 +96,35 @@ describe('browser Tender plugin REST', () => {
     }
   })
 })
+
+it('scopes the signed diligence request to its version and refuses late owner changes', async () => {
+  const identity = vi.fn().mockResolvedValue({
+    authenticated: true, user: { user_id: workspaceScope.userId },
+    workspace: { id: workspaceScope.workspaceId }, organization_id: workspaceScope.organizationId
+  })
+
+  const uninstall = installRendererHost({ workspace: { identity } as never } as never)
+  const upstream = vi.fn(async () => Response.json({ targets: [] }))
+  const opts = { method: 'POST', body: { action: 'open' } }
+
+  vi.stubGlobal('fetch', upstream)
+
+  try {
+    await expect(pluginRest('ma_due_diligence', '/v1', opts, workspaceScope)).resolves.toEqual({ targets: [] })
+    expect(upstream).toHaveBeenCalledWith('/api/semantier-proxy/api/plugins/ma_due_diligence/v1', expect.objectContaining({
+      method: 'POST', credentials: 'same-origin', redirect: 'error',
+      headers: expect.objectContaining({
+        'X-Semantier-User-Id': workspaceScope.userId, 'X-Semantier-Workspace-Id': workspaceScope.workspaceId,
+        'X-Semantier-Organization-Id': workspaceScope.organizationId, 'X-Semantier-CSRF': '1'
+      })
+    }))
+    await expect(pluginRest('ma_due_diligence', '/elsewhere', opts, workspaceScope)).rejects.toThrow()
+    await expect(pluginRest('ma_due_diligence', '/v1', opts)).rejects.toThrow()
+    expect(upstream).toHaveBeenCalledOnce()
+    identity.mockResolvedValueOnce(await identity()).mockResolvedValueOnce({ authenticated: false })
+    await expect(pluginRest('ma_due_diligence', '/v1', opts, workspaceScope)).rejects.toThrow('workspace changed')
+  } finally {
+    uninstall()
+    vi.unstubAllGlobals()
+  }
+})

@@ -208,3 +208,22 @@ it('leaves host-owned destinations available without loading a colliding plugin'
     workspaceRoutePaths: new Set(['/knowledge-assets'])
   })))
 })
+
+it('reserves the localized application name before opening its first signed route', async () => {
+  vi.stubGlobal('hermesDesktop', undefined)
+  identity.mockResolvedValue(signed)
+
+  const plugin = {
+    ...tender,
+    label: 'Raw id',
+    rendererModule: { ...tender.rendererModule, labels: { en: 'Review contracts' } }
+  }
+
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ plugins: [plugin] })))
+  renderHook(() => useBrowserPublishedPlugins('/chat'))
+  await vi.waitFor(() => {
+    const link = registry.getArea(SIDEBAR_NAV_AREA).find(item => item.id === 'browser-inventory:tender_journey')
+    expect(link?.data).toEqual({ label: 'Review contracts', path: '/tender-law-review' })
+  })
+  expect(load).not.toHaveBeenCalled()
+})

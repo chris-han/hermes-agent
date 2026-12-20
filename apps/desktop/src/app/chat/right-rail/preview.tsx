@@ -2,10 +2,31 @@ import { useStore } from '@nanostores/react'
 import { useEffect } from 'react'
 
 import { $restartPreviewServer } from '@/app/contrib/panes'
-import { $previewReloadRequest, $previewTabs, adoptPersistedBrowserTab } from '@/store/preview'
+import { CopyButton } from '@/components/ui/copy-button'
+import { Input } from '@/components/ui/input'
+import { useI18n } from '@/i18n'
+import { $previewReloadRequest, $previewTabs, adoptPersistedBrowserTab, isWorkspaceSourceAddress } from '@/store/preview'
 import { isBrowserWindow } from '@/store/windows'
 
 import { PreviewPane } from './preview-pane'
+
+function WorkspaceSourceAddress({ label, url }: { label: string; url: string }) {
+  const { t } = useI18n()
+
+  return (
+    <div className="flex h-full min-w-0 flex-col text-xs">
+      <div className="flex items-center gap-2 border-b border-border p-2">
+        <Input aria-label={t.preview.web.address} className="min-w-0 flex-1" readOnly size="xs" value={url} />
+        <CopyButton appearance="inline" label={t.contextMenu.link.copyUrl} showLabel={false} text={url} />
+      </div>
+      <div className="min-h-0 overflow-auto p-3 leading-relaxed">
+        <p className="font-medium">{label}</p>
+        <p className="my-2 break-all text-muted-foreground">{url}</p>
+        <a className="underline" href={url} rel="noopener noreferrer" target="_blank">{t.preview.openInBrowser}</a>
+      </div>
+    </div>
+  )
+}
 
 interface PreviewTilePaneProps {
   /** The tab's own Close, for body states that offer one (a failed load). */
@@ -45,6 +66,10 @@ export function PreviewTilePane({ onClose, tabId }: PreviewTilePaneProps) {
   // tick later).
   if (!target) {
     return null
+  }
+
+  if (isWorkspaceSourceAddress(target)) {
+    return <WorkspaceSourceAddress label={target.label} url={target.url} />
   }
 
   return (

@@ -24,7 +24,7 @@ import {ManagedDeviceEnrollment} from './managed-device-enrollment'
 import {runManagedDeviceKey} from './managed-device-key-process'
 import { PersonalCapabilitySync } from './personal-capability-sync'
 import { tenderPluginPath, tenderWorkspaceRequest } from './semantier-tender-review'
-import { assertWorkspaceScope, isUnsupportedWorkspaceStartupRequest, readPendingWorkspaceIdentity, readScopedWorkspaceDesktop, registerSemantierWorkspaceIpc, workspace as semantierWorkspace } from './semantier-workspace-ipc'
+import { assertWorkspaceScope, isUnsupportedWorkspaceStartupRequest, readPendingWorkspaceIdentity, readScopedWorkspaceDesktop, registerSemantierWorkspaceIpc, workspace as semantierWorkspace, type WorkspaceScope } from './semantier-workspace-ipc'
 import { registerSemantierFeedbackIpc } from './updater/semantier-feedback-ipc'
 
 const workspaceAccountGenerations = new Map<string, number>()
@@ -17101,6 +17101,22 @@ ipcMain.handle('hermes:api', async (event, request) => {
 
     throw error
   }
+})
+
+ipcMain.handle('hermes:workspace:ma-due-diligence', async (_event, origin: string, scope: WorkspaceScope, command: Record<string, unknown>) => {
+  const saved = readDesktopConnectionsRegistry().connections.some(source =>
+    source.transport === 'semantier-workspace-http' && new URL(source.url).origin === origin)
+
+  if (!saved) {throw new Error('A saved Workspace connection is required.')}
+
+  const { client } = semantierWorkspace(origin)
+
+  assertWorkspaceScope(await client.identity(), scope)
+  const result = await client.maDueDiligence(scope, command)
+
+  assertWorkspaceScope(await client.identity(), scope)
+
+  return result
 })
 
 // Tender materials are Workspace-owned even while the user selects a Local

@@ -1,6 +1,8 @@
-import type { ComponentType, ReactNode } from 'react'
+import type { ComponentType } from 'react'
 
 import type { DesktopWorkspaceApi } from '../electron/semantier-workspace-ipc'
+
+import type { createTaskPanes } from './components/pane-shell/task-panes'
 
 type DesktopApi = Window['hermesDesktop']
 
@@ -8,11 +10,7 @@ export type WorkspaceCapabilityTab = 'skills' | 'toolsets' | 'plugins' | 'market
 
 export interface WorkspaceViews {
   /** Only explicitly installed applications belong in the Applications menu. */
-  workspaceTaskPanes?: {
-    Pane: ComponentType<{ side: 'sidebar' | 'inspector'; children: ReactNode }>
-    Title: ComponentType<{ fallback: string }>
-    bind: (reveal: ((side: 'canvas' | 'inspector') => void) | null) => void
-  }
+  workspaceTaskPanes?: ReturnType<typeof createTaskPanes>
   workspaceNavigation?: {
     applicationPaths: readonly string[]
     sidebarTitle: ComponentType<{ fallback: string }>

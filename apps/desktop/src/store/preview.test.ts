@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createBrowserWorkspaceHost } from '@/browser-workspace-host'
+import { openSource } from '@/components/pane-shell/reveal-task-pane'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -10,6 +11,7 @@ import type { SessionInfo } from '@/types/hermes'
 import { $rightRailActiveTabId, selectRightRailTab } from './layout'
 import {
   $browserPages,
+  $dockedVisiblePreviewTabs,
   $previewServerRestart,
   $previewServerRestartStatus,
   $previewTabs,
@@ -72,6 +74,50 @@ describe('preview store', () => {
     $selectedStoredSessionId.set(null)
     closeRightRail()
     window.localStorage.clear()
+  })
+
+  it('selects one transient address for Workspace sources without opening a guest or a new window', () => {
+    const uninstall = installRendererHost(createBrowserWorkspaceHost())
+    const link = document.createElement('a')
+
+    const click = (href: string, ctrlKey = false) => {
+      link.href = href
+
+      const event = new MouseEvent('click', { cancelable: true, ctrlKey })
+      let allowed = false
+
+      link.addEventListener('click', received => {
+        allowed = !received.defaultPrevented
+        received.preventDefault()
+      }, { once: true })
+      link.dispatchEvent(event)
+
+      return allowed
+    }
+
+    link.setAttribute('data-workspace-source-link', 'true')
+    link.addEventListener('click', openSource)
+
+    try {
+      expect(click('https://example.com/pinned')).toBe(false)
+      const first = $dockedVisiblePreviewTabs.get()[0]
+
+      expect(first.target).toMatchObject({ kind: 'url', transient: true, url: link.href })
+      // The previously mounted blank Browser commits its last URL on teardown.
+      commitBrowserTabLocation(first.id, 'about:blank')
+      expect($dockedVisiblePreviewTabs.get()[0]?.target.url).toBe('https://example.com/pinned')
+      expect(click('https://example.com/second')).toBe(false)
+      expect($dockedVisiblePreviewTabs.get().map(tab => tab.id)).toEqual([first.id])
+      expect($dockedVisiblePreviewTabs.get()[0].target.url).toBe(link.href)
+      expect(localStorage.getItem('hermes.desktop.previewTabs.v2') ?? '').not.toContain('example.com')
+      expect(click('https://example.com/separate', true)).toBe(true)
+      expect($dockedVisiblePreviewTabs.get()[0].target.url).toBe('https://example.com/second')
+      expect(openPreview({ ...urlTarget('file:///forbidden'), source: 'workspace-source', transient: true })).toBeUndefined()
+      expect(openPreview(urlTarget('https://example.com/native'))).toBeUndefined()
+    } finally {
+      link.removeEventListener('click', openSource)
+      uninstall()
+    }
   })
 
   it('keeps browser guest tabs native while allowing artifact previews in Workspace', () => {

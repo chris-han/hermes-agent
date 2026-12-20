@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useMemo, useState } from 'react'
 
 import { ROUTES_AREA, SIDEBAR_NAV_AREA } from '@/app/routes'
+import { useI18n } from '@/i18n'
 import { getRendererHost } from '@/renderer-host'
 
 import { dropPlugin } from './plugins-store'
@@ -20,7 +21,7 @@ function isRouteList(routes: unknown): routes is string[] {
     routes.every((route: unknown) => typeof route === 'string' && /^(?:\/[a-z0-9][a-z0-9_-]*)+$/.test(route))
 }
 
-function publishedPlugins(value: unknown): PublishedPlugin[] {
+function publishedPlugins(value: unknown, locale: string): PublishedPlugin[] {
   if (!value || typeof value !== 'object' || !('plugins' in value) || !Array.isArray(value.plugins)) {
     throw new Error('Invalid Workspace plugin inventory')
   }
@@ -42,7 +43,9 @@ function publishedPlugins(value: unknown): PublishedPlugin[] {
     )
       {return []}
 
-    const label = typeof item.label === 'string' && item.label.trim() ? item.label : item.id
+    const fallback = typeof item.label === 'string' && item.label.trim() ? item.label : item.id
+    const localized = module.labels?.[locale] ?? module.labels?.[locale.split('-')[0]]
+    const label = typeof localized === 'string' && localized.trim() ? localized : fallback
 
     return [{ id: item.id, label, digest: module.sha256, routes: module.routes, contributionRoutes }]
   })
@@ -92,7 +95,7 @@ function createBrowserPluginDiscovery(
     return status?.authenticated && userId && workspaceId && organizationId ? { userId, workspaceId, organizationId } : null
   }
 
-  const refresh = async (pathname: string) => {
+  const refresh = async (pathname: string, locale: string) => {
     if (locked) {return false}
 
     const request = ++sequence
@@ -119,7 +122,7 @@ function createBrowserPluginDiscovery(
 
       if (!response.ok) {throw new Error('Workspace plugin inventory unavailable')}
 
-      const inventory = publishedPlugins(await response.json()).map(plugin => ({
+      const inventory = publishedPlugins(await response.json(), locale).map(plugin => ({
         ...plugin,
         routes: plugin.routes.filter(route => !workspaceRoutePaths?.has(route))
       }))
@@ -235,6 +238,7 @@ function createBrowserPluginDiscovery(
 /** Native discovery uses the Electron preload. A Workspace renderer only
  * evaluates a published module on a declared navigation target. */
 export function useBrowserPublishedPlugins(pathname: string): boolean {
+  const { locale } = useI18n()
   const host = typeof window.hermesDesktop === 'undefined' ? getRendererHost() : undefined
   const workspace = host?.workspace
   const workspaceRoutePaths = host?.workspaceRoutePaths
@@ -247,7 +251,7 @@ export function useBrowserPublishedPlugins(pathname: string): boolean {
   const [ready, setReady] = useState<typeof discovery>(undefined)
 
   const refreshCurrentRoute = useEffectEvent(async () => {
-    if (discovery && await discovery.refresh(pathname)) {setReady(discovery)}
+    if (discovery && await discovery.refresh(pathname, locale)) {setReady(discovery)}
   })
 
   useEffect(() => {
@@ -277,12 +281,12 @@ export function useBrowserPublishedPlugins(pathname: string): boolean {
   useEffect(() => {
     if (!discovery) {return}
     let current = true
-    void discovery.refresh(pathname).then(resolved => {
+    void discovery.refresh(pathname, locale).then(resolved => {
       if (current && resolved) {setReady(discovery)}
     })
 
     return () => { current = false }
-  }, [discovery, pathname])
+  }, [discovery, pathname, locale])
 
   return Boolean(discovery && ready !== discovery && !workspaceRoutePaths?.has(pathname))
 }
