@@ -281,8 +281,10 @@ it('releases the entire Sessions track on compact Asimov windows rather than all
     group(['sessions', 'fixture:sidebar'], { id: 'grp-sessions' }),
     group(['workspace'], { id: 'grp-main' })
   ])
+
   const previous = $layoutTree.get()
   const wasNarrow = $narrowViewport.get()
+
   const dispose = [
     ...registerPanes(),
     registry.register({ id: 'sessions', area: 'panes', title: 'Sessions', data: { placement: 'left', collapsible: true, width: '250px' } }),
@@ -298,6 +300,7 @@ it('releases the entire Sessions track on compact Asimov windows rather than all
         <TreeSplit node={layout} root rootRow />
       </AsimovIconContext.Provider>
     )
+
     const tracks = container.querySelector('[data-tree-split]')!.children
 
     expect((tracks[0] as HTMLElement).style.display).toBe('none')

@@ -239,14 +239,18 @@ try {
  @{ok=$false;reason=$reason;plan=$plan;receipt=$receipt}|ConvertTo-Json -Compress
 }
 `, JSON.stringify({ resources: resourcesPath, request, roots: repairableRoots, approved }))
+
     return JSON.parse(result.stdout) as { ok: boolean; reason?: string; plan?: NativeRepairPlan; receipt?: string }
   }
 
   let outcome = await inspect()
+
   if (!outcome.ok && outcome.plan && confirmRepair && await confirmRepair(outcome.reason ?? 'Windows directory permissions')) {
     outcome = await inspect(outcome.plan)
+
     if (outcome.receipt) { log?.(`Original update directory DACL saved to ${outcome.receipt}`) }
   }
+
   if (outcome.ok !== true) {
     throw new Error(`${outcome.reason ?? 'Native continuity directory unavailable'}. Review the directory permissions before retrying the update.`)
   }
