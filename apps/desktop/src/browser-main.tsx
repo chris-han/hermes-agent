@@ -3,7 +3,7 @@ import './styles.css'
 import { useStore } from '@nanostores/react'
 import { type ComponentType, useCallback, useLayoutEffect, useMemo, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
-import { BrowserRouter, useLocation, useNavigate } from 'react-router'
+import { BrowserRouter, HashRouter, useLocation, useNavigate } from 'react-router'
 
 import type { WorkspaceHistory } from '../../shared/src/workspace-session'
 
@@ -15,9 +15,10 @@ import { ROUTES_AREA, SIDEBAR_NAV_AREA } from './app/routes'
 import { createBrowserWorkspaceHost } from './browser-workspace-host'
 import { RootErrorBoundary } from './components/error-boundary'
 import { openSource, revealTaskPane } from './components/pane-shell/reveal-task-pane'
+import { createTaskPanes } from './components/pane-shell/task-panes'
 import { $narrowPaneReveal, OPERATIONS_PREVIEW_CHAT_PANE, revealTreePane, setNarrowPaneReveal } from './components/pane-shell/tree/store'
 import { registry } from './contrib/registry'
-import { getRendererHost, installRendererHost, type WorkspaceViews } from './renderer-host'
+import { getRendererHost, installRendererHost, type RendererHost, type WorkspaceViews } from './renderer-host'
 import { DesktopRendererProviders } from './renderer-root'
 import { wipeSessionListsForGatewaySwitch } from './store/gateway-switch'
 import { revealAsimovPaneOnNarrow } from './store/layout'
@@ -57,18 +58,46 @@ interface BrowserWorkspaceRoute {
   View: ComponentType<BrowserWorkspaceRouteProps>
 }
 
+type WorkspaceRendererOptions = WorkspaceViews & {
+  routes?: readonly BrowserWorkspaceRoute[]
+  signedWorkspaceScope?: string
+}
+
 /** Mount the canonical Desktop renderer inside the ordinary authenticated Workspace browser route. */
 export function mountBrowserRenderer(
   target: HTMLElement,
-  { routes = [], signedWorkspaceScope, ...views }: WorkspaceViews & {
-    routes?: readonly BrowserWorkspaceRoute[]
-    signedWorkspaceScope?: string
-  } = {}
+  options: WorkspaceRendererOptions = {},
+): () => void {
+  return mountWorkspaceRenderer(target, options, createBrowserWorkspaceHost(), false)
+}
+
+/** The local UX preview runs the same shell with the genuine Electron preload. */
+export function mountNativeOperationsPreview(
+  target: HTMLElement,
+  options: WorkspaceRendererOptions,
+): () => void {
+  if (!import.meta.env.DEV || !window.hermesDesktop) {
+    throw new Error('The Operations preview requires Electron development mode.')
+  }
+
+  return mountWorkspaceRenderer(
+    target,
+    { ...options, workspaceTaskPanes: createTaskPanes() },
+    window.hermesDesktop,
+    true,
+  )
+}
+
+function mountWorkspaceRenderer(
+  target: HTMLElement,
+  { routes = [], signedWorkspaceScope, ...views }: WorkspaceRendererOptions,
+  host: RendererHost,
+  nativePreview: boolean,
 ): () => void {
   let navigateFromPlugin: ((to: string) => void) | undefined
 
   const uninstallHost = installRendererHost({
-    ...createBrowserWorkspaceHost(),
+    ...host,
     ...views,
     navigate: to => navigateFromPlugin?.(to),
     workspaceRoutePaths: new Set(routes.map(route => route.path))
@@ -94,13 +123,17 @@ export function mountBrowserRenderer(
   target.addEventListener('click', openSource, true)
   const root = createRoot(target)
 
+  const app = (
+    <RootErrorBoundary>
+      <BrowserApp bindNavigation={navigate => { navigateFromPlugin = navigate }} />
+    </RootErrorBoundary>
+  )
+
   root.render(
     <DesktopRendererProviders>
-      <BrowserRouter basename="/desktop">
-        <RootErrorBoundary>
-          <BrowserApp bindNavigation={navigate => { navigateFromPlugin = navigate }} />
-        </RootErrorBoundary>
-      </BrowserRouter>
+      {nativePreview
+        ? <HashRouter useTransitions={false}>{app}</HashRouter>
+        : <BrowserRouter basename="/desktop">{app}</BrowserRouter>}
     </DesktopRendererProviders>
   )
 

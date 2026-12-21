@@ -3403,6 +3403,7 @@ export const zhOverrides = {
       '/model': '切换此会话的模型'
     },
     hotkeyDescs: {
+      'composer.newlineHint': 'Shift+Enter 换行',
       'composer.mention': '引用文件、文件夹、URL、git',
       'composer.slash': '斜杠命令面板',
       'composer.help': '此快速帮助 (删除以关闭)',

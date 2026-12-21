@@ -141,6 +141,13 @@ describe('narrow tiles', () => {
 })
 
 describe('ComposerControls shortcut tooltips', () => {
+  it('keeps an empty composer Send action present and disabled when it cannot submit', () => {
+    renderControls({ hasComposerPayload: false, canSubmit: false, foldVoice: true })
+
+    expect((screen.getByLabelText('Send') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByLabelText('Voice')).toBeTruthy()
+  })
+
   it('labels busy Send with the effective configured action', async () => {
     renderControls({ busy: true, busyAction: 'steer' })
 

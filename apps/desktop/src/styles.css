@@ -1232,12 +1232,12 @@ body:has([data-compact-sessions-header], [data-narrow-sessions-header]) [data-ti
   justify-content: center;
   border: 1px solid var(--asimov-control-border, var(--ui-stroke-secondary));
   -webkit-app-region: no-drag;
-  background: transparent;
-  color: var(--ui-text-secondary);
+  background: var(--ui-control-hover-background);
+  color: var(--ui-text-primary);
 }
 
 [data-asimov-sessions-rail='true'] .semantier-session-create:hover {
-  background: var(--ui-control-hover-background);
+  background: color-mix(in srgb, var(--ui-text-primary) 8%, var(--ui-control-hover-background));
   color: var(--ui-text-primary);
 }
 

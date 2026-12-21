@@ -282,6 +282,7 @@ export function ChatBar({
   const emoji = useEmojiCompletions()
 
   const { t } = useI18n()
+  const newlineHintId = useId()
   const gatewayState = useStore($gatewayState)
   const reconnecting = gatewayState !== 'open'
   const inputDisabled = shouldDisableComposerInput(disabled, gatewayState)
@@ -383,11 +384,10 @@ export function ChatBar({
     return onCancel()
   }, [activeQueueSessionKeyRef, onCancel])
 
-  const { compactPill, foldVoice, minimal, stacked } = useComposerMetrics({
+  const { compactPill, minimal, stacked } = useComposerMetrics({
     composerDockRef,
     composerRef,
     composerSurfaceRef,
-    editorRef,
     poppedOut
   })
 
@@ -694,6 +694,12 @@ export function ChatBar({
     // "this Enter is an IME commit, not a user send".  If we let it through,
     // the message fires before the committed text is fully in the DOM.
     if (event.key === 'Enter' && event.keyCode === 229) {
+      return
+    }
+
+    if (event.key === 'Enter' && !event.shiftKey && (event.repeat || event.altKey)) {
+      event.preventDefault()
+
       return
     }
 
@@ -1119,6 +1125,7 @@ export function ChatBar({
       busyAction={busyAction}
       canSubmit={canSubmit}
       cardWaiting={cardWaiting}
+      combinedModel
       compactModelPill={poppedOut || compactPill}
       conversation={{
         active: voiceConversationActive,
@@ -1131,7 +1138,7 @@ export function ChatBar({
         status: conversation.status
       }}
       disabled={disabled}
-      foldVoice={foldVoice}
+      foldVoice
       hasComposerPayload={hasComposerPayload}
       hideModelPill={guidedChat || hostedBot}
       minimal={minimal || chatOnboardingSolo}
@@ -1149,6 +1156,7 @@ export function ChatBar({
   const input = (
     <div className={cn('relative', inputWidthClass)}>
       <div
+        aria-describedby={newlineHintId}
         aria-disabled={inputDisabled ? true : undefined}
         aria-label={t.composer.message}
         autoCapitalize="off"
@@ -1485,6 +1493,9 @@ export function ChatBar({
                     leading={<>{contextMenu}<ContribSlot area={COMPOSER_AREAS.leading} /></>}
                     stacked={stacked}
                   />
+                  <div className="truncate px-1 text-[0.6875rem] text-muted-foreground" id={newlineHintId}>
+                    {t.composer.hotkeyDescs['composer.newlineHint'] || 'Shift+Enter for a new line'}
+                  </div>
                   <ContribSlot area={COMPOSER_AREAS.bottom} />
                 </div>
               </ComposerSurface>

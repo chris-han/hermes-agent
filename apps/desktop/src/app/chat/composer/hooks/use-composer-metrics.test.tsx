@@ -62,7 +62,7 @@ function Harness({ dockHeight, surfaceHeight }: { dockHeight: number; surfaceHei
   const composerSurfaceRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<HTMLDivElement | null>(null)
 
-  useComposerMetrics({ composerDockRef, composerRef, composerSurfaceRef, editorRef, poppedOut: false })
+  useComposerMetrics({ composerDockRef, composerRef, composerSurfaceRef, poppedOut: false })
 
   return (
     <div data-chat-surface="">

@@ -3510,6 +3510,7 @@ export const en: Translations = {
       '/model': 'Switch the model for this session'
     },
     hotkeyDescs: {
+      'composer.newlineHint': 'Shift+Enter for a new line',
       'composer.mention': 'reference files, folders, urls, git',
       'composer.slash': 'slash command palette',
       'composer.help': 'this quick help (delete to dismiss)',

@@ -7,7 +7,7 @@ import { useTourMarker } from '@/app/chat/tour-marker'
 import { ModelMenuCloseContext } from '@/app/shell/model-menu-panel'
 import { isElementInHiddenPane } from '@/components/pane-shell/pane-visibility'
 import { Button } from '@/components/ui/button'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { releaseTypingFocus } from '@/components/ui/keyboard-first'
 import { Tip } from '@/components/ui/tooltip'
@@ -46,10 +46,12 @@ const PILL = cn(
  */
 export function ModelPill({
   compact = false,
+  includeReasoning = false,
   disabled,
   model
 }: {
   compact?: boolean
+  includeReasoning?: boolean
   disabled: boolean
   model: ChatBarState['model']
 }) {
@@ -237,6 +239,12 @@ export function ModelPill({
         sideOffset={8}
       >
         <ModelMenuCloseContext.Provider value={() => setMenuOpen(false)}>
+          {includeReasoning && model.reasoningMenuContent && model.supportsReasoning !== false ? (
+            <>
+              {model.reasoningMenuContent}
+              <DropdownMenuSeparator />
+            </>
+          ) : null}
           {model.modelMenuContent}
         </ModelMenuCloseContext.Provider>
       </DropdownMenuContent>
