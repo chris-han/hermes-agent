@@ -196,7 +196,6 @@ def stage_distribution_assets(repo: Path, cache: Path) -> None:
         # The native review UI and transport are distinct from the hosted agent toolset.
         "tender_journey": (
             "dashboard/manifest.json", "dashboard/plugin_api.py", "desktop/plugin.js",
-            "desktop/use-tender-api.js",
         ),
     }
     for plugin, files in plugin_files.items():
