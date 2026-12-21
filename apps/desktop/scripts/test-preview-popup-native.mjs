@@ -14,7 +14,7 @@ try {
   await build({ entryPoints: [join(root, 'electron/preview-popup.ts')], outfile: bundle,
     bundle: true, platform: 'node', format: 'cjs', external: ['electron'] })
   const result = spawnSync(require('electron'), [join(root, 'electron/preview-popup-native.cjs'), bundle],
-    { stdio: 'inherit', timeout: 30000, env: { ...process.env, ELECTRON_RUN_AS_NODE: '' } })
+    { stdio: 'inherit', timeout: 30000 })
   if (result.error) throw result.error
   process.exitCode = result.status ?? 1
 } finally {
