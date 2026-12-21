@@ -78,7 +78,7 @@ export function NativePopupPane({ popupId, tabId, target, onClose }: {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div className="flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden">
       <PreviewBrowserBar
         canGoBack={state.back}
         canGoForward={state.forward}
