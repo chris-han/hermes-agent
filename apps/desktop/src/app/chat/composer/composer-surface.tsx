@@ -24,17 +24,18 @@ export function ComposerSurface({ className, children, ...props }: ComponentProp
   )
 }
 
-export function ComposerEntryRow({ input, controls, leading, stacked = false }: {
+export function ComposerEntryRow({ input, controls, leading, stacked = false, sidebar = false }: {
   input: ReactNode
   controls: ReactNode
   leading?: ReactNode
   stacked?: boolean
+  sidebar?: boolean
 }) {
   return (
     <div
       className={cn(
         'grid w-full',
-        !leading
+        sidebar ? 'asimov-composer-entry' : !leading
           ? 'grid-cols-[minmax(0,1fr)_auto] items-end gap-(--composer-control-gap) [grid-template-areas:"input_controls"]'
           : stacked
             ? 'grid-cols-[auto_1fr] gap-(--composer-row-gap) [grid-template-areas:"input_input"_"menu_controls"]'
@@ -43,12 +44,12 @@ export function ComposerEntryRow({ input, controls, leading, stacked = false }: 
       data-slot="composer-entry"
     >
       {leading && (
-        <div className="flex translate-y-[3px] items-start gap-(--composer-control-gap) self-start [grid-area:menu]">
+        <div className={sidebar ? 'asimov-composer-attach' : 'flex translate-y-[3px] items-start gap-(--composer-control-gap) self-start [grid-area:menu]'}>
           {leading}
         </div>
       )}
       <div className="min-w-0 [grid-area:input]">{input}</div>
-      <div className="flex min-w-0 items-center justify-end gap-(--composer-control-gap) [grid-area:controls]">
+      <div className={sidebar ? 'asimov-prompt-actions min-w-0 [grid-area:actions]' : 'flex min-w-0 items-center justify-end gap-(--composer-control-gap) [grid-area:controls]'}>
         {controls}
       </div>
     </div>
