@@ -1781,6 +1781,7 @@ export { MessageTextContent } from '@/components/assistant-ui/markdown-text'
  *  "HERMES AGENT" with it, a `chat.empty` contribution writes its own name. */
 export { Wordmark } from '@/components/chat/wordmark'
 export { AllocationPlot } from '@/components/pane-shell/allocation-plot'
+export { PendingComparison, ReviewSummary, useSourceInspection } from '@/components/pane-shell/review-inspection'
 /** Pane placement roles. `'floating'` is the one NON-tiling value: the pane is
  *  excluded from the layout tree and rendered as a fixed, draggable card above
  *  it — it takes no width from any zone, has no tab, and can't be docked.

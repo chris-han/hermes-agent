@@ -617,6 +617,25 @@ class CorpusGraphSchemaCapabilityService:
         return changed
 
     def _graph_intent_profile_id(self, brief: GraphIntentBrief) -> str:
+        # A directly reviewed section can have an exact relation proposal
+        # without a discovery run. This only identifies its display profile.
+        # A discovery pin, when present, must always verify on its own path.
+        if brief.compiler_eligible and not any(
+            ref.startswith("evidence:graph-intent-proposal:") for ref in brief.evidence_refs
+        ):
+            proposal = self.discovery.profile_relation_type_proposal_store.find_for_graph_intent(
+                graph_intent_ref=brief.graph_intent_id, graph_intent_hash=brief.graph_intent_hash,
+                organization_id=self.organization_id,
+            )
+            if (proposal is not None
+                    and proposal["required_lifecycle"] == "existing_profile_relation_source_qualification"
+                    and proposal["source_binding"] == brief.source_binding.as_dict()):
+                pins = proposal["predecessor_binding"]
+                self.profile_registry.knowledge_relation_catalog(
+                    pins["profile_ref"], expected_profile_hash=pins["profile_hash"],
+                    expected_catalog_hash=pins["profile_relation_catalog_hash"],
+                )
+                return pins["profile_ref"]
         return str(self._graph_intent_proposal_evidence(brief)["profile_id"])
 
     def _graph_intent_proposal_evidence(self, brief: GraphIntentBrief) -> dict[str, Any]:

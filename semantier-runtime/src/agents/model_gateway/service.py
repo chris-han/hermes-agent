@@ -2,6 +2,7 @@
 from __future__ import annotations
 import json
 import asyncio
+from contextlib import aclosing
 import logging
 import os
 import re
@@ -17,6 +18,18 @@ from billing.visibility import customer_projection
 
 
 logger = logging.getLogger(__name__)
+
+
+async def _stream_chunks(stream, *, idle=60, total=180):
+    """Limit supplier silence separately from the whole Workspace turn."""
+    iterator = aiter(stream)
+    async with asyncio.timeout(total):
+        while True:
+            async with asyncio.timeout(idle):
+                chunk = await anext(iterator, None)
+            if chunk is None:
+                return
+            yield chunk
 
 
 def _invocation_response(actor, invocation, **fields):
@@ -300,7 +313,7 @@ class GatewayService:
             d,physical_binding,profile=await self.resolve(actor,body['model'],with_profile=True)
         if physical_binding and physical_binding.get('native_protocol') == OPENAI_RESPONSES:
             from agents.model_gateway.capabilities import validate_sol_responses_request
-            validate_sol_responses_request(body)
+            validate_sol_responses_request(body, structured_output=profile.get('capabilities', {}).get('structured_output'))
         if _routing_decision is not None:
             from agents.model_gateway.routing import validate_choice
             await validate_choice(self, actor, d, _routing_decision, body)
@@ -460,8 +473,8 @@ class GatewayService:
         if body.get('stream'):
             async def chunks():
                 try:
-                    async with asyncio.timeout(60):
-                        async for chunk in response.aiter_bytes():
+                    async with aclosing(_stream_chunks(response.aiter_bytes())) as stream:
+                        async for chunk in stream:
                             yield chunk
                 finally:
                     # SDKs normally close after [DONE]. ASGI disconnect cancellation

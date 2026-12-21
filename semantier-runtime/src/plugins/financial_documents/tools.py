@@ -26,7 +26,7 @@ def extract_financial_document(args: dict[str, Any], **_kw: Any) -> str:
 def evaluate_expense_reimbursement(args: dict[str, Any], **_kw: Any) -> str:
     try:
         from contracts.expense_reimbursement import ExpenseReimbursementRequest
-        from plugins.document_extraction.storage import bound_session
+        from semantier.document_extraction.storage import bound_session
         from services.expense_reimbursement_service import ExpenseReimbursementService
 
         request = ExpenseReimbursementRequest.model_validate(args)

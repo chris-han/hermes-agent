@@ -13,7 +13,7 @@ def _canonical(value):
 
 class ChatRequestEffect:
     """A request may execute once; replay reads its pinned native message."""
-    def __init__(self, kwargs, *, request_context=None):
+    def __init__(self, kwargs, *, request_context=None, existing_only=False):
         from agents.auth_session import background_identity_context
         from agents.gateway_identity import get_user_record, get_user_organization_context
         from pathlib import Path
@@ -52,10 +52,14 @@ class ChatRequestEffect:
             from functools import partial
             from agents.sessiondb_dev_execution import scoped_chat_outbox_connection
             from agents.sessiondb_dev_selector import open_workspace_session_db
+            from agents.task_process_boundary import scoped_runtime_credentials_protected
 
             self.db = open_workspace_session_db(self.context)
             self.scope_identity = list(self.db.scope.identity)
-            connect = partial(scoped_chat_outbox_connection, self.db)
+            connect = partial(
+                scoped_chat_outbox_connection, self.db,
+                sealed_workspace_ref=scoped_runtime_credentials_protected(),
+            )
         else:
             from agents.webapi.session_routes import _workspace_session_db
 
@@ -115,9 +119,12 @@ class ChatRequestEffect:
                     'SELECT effect_id FROM semantier_effect_outbox WHERE workflow_id=%s'), (workflow,)).fetchall()
                 if prior and (len(prior) != 1 or prior[0]['effect_id'] != identity.effect_id):
                     raise HTTPException(409, 'Chat request identity conflict')
+                if existing_only and not prior:
+                    raise HTTPException(409, 'No committed request to recover')
                 if not prior and any(self._request_row(row) for row in self.db.get_messages(self.session_id)):
                     raise HTTPException(409, 'Historical chat request already admitted; recover original history')
-                self.box.enqueue_ready(conn, workflow_id=workflow, effect_type='native-main-turn',
+                if not existing_only:
+                    self.box.enqueue_ready(conn, workflow_id=workflow, effect_type='native-main-turn',
                                        semantic_round=1, canonical_payload=payload)
             self.effect_id = identity.effect_id
             self.attempt_id = uuid4().hex

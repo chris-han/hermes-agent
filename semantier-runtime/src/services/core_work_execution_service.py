@@ -1144,10 +1144,25 @@ class ManagedWorkExecutionService:
                         with lock(context, work_id):
                             self.core.validate_execution(context, work_id, claim=claim, run_id=run_id)
 
+                    def retain_model_start():
+                        try:
+                            authorize_model()
+                            with lock(context, work_id):
+                                job_store.retain_managed_model_start(
+                                    context=context, work_id=work_id, claim=claim, run_id=run_id,
+                                )
+                        except Exception:
+                            # Missing evidence must not turn a running attempt into a
+                            # false start receipt or veto its separately verified result.
+                            logging.getLogger(__name__).warning(
+                                "Bound managed execution start could not be retained",
+                            )
+
                     resources.enter_context(serve_managed_model_socket(
                         profile, route, authorize=authorize_model, storage_context=worker_storage_context(),
                         grant=grant, run_id=run_id, work_id=work_id, receipts=billing_receipts,
                         weixin_connect=weixin_connect, core_chat=chat_progress,
+                        on_first_model_acceptance=retain_model_start,
                     ))
                 if weixin_connect:
                     failure_stage = 'weixin_connector'

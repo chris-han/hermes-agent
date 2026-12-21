@@ -51,6 +51,10 @@ class SemanticPredicateV1(_Contract):
     def comparison_shape(self):
         import math
         comparison = self.operator in {"RATIO_LE", "RATIO_GT", "TIMESTAMP_BEFORE", "TIMESTAMP_AFTER", "CALENDAR_YEARS_AFTER"}
+        if self.operator in {"AND", "OR"} and self.comparison_fact_ref is not None:
+            if self.comparison_fact_ref == self.fact_ref or self.expected_value is not None:
+                raise ValueError("paired Boolean operators require two distinct facts and no literal")
+            return self
         if comparison != (self.comparison_fact_ref is not None):
             raise ValueError("comparison operators require exactly one second observed fact")
         if self.operator in {"RATIO_LE", "RATIO_GT"} and (type(self.expected_value) not in {int, float}

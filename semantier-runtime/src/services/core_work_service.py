@@ -18,6 +18,10 @@ from agents.durable_responsibility import (
     StaleResponsibilityClaim,
     TERMINAL,
 )
+from contracts.operations_schedule import (
+    OPERATIONS_DEV_RESULT_CHECK, is_operations_dev_schedule, operations_schedule_action,
+    operations_result_check,
+)
 from storage import hosted_postgres as hosted
 
 _KIND='managed_work.v1'
@@ -257,6 +261,8 @@ class CoreWorkService:
                 value['status'] = 'paused' if row['schedule'].get('paused') else 'scheduled'
         if reservation:
             value['execution'] = {key: reservation[key] for key in ('run_id', 'lease_epoch', 'state') if key in reservation}
+            if start := reservation.get('start'):
+                value['execution']['start'] = start
             if reservation.get("state") == "reserved" and reservation.get("weixin_login_operation"):
                 value["execution"]["weixin_login"] = (
                     "online" if reservation.get("weixin_login_online") else "pending"
@@ -301,6 +307,31 @@ class CoreWorkService:
             value['result']=row['result']
         if status=='cancelled' and (not history or history[-1]['event_type']!='RESPONSIBILITY_TERMINATED' or history[-1]['payload'].get('reason')!='managed_work_cancelled'):
             raise RuntimeError('managed terminal reason missing')
+        if operations_schedule_action(row.get('schedule')) == OPERATIONS_DEV_RESULT_CHECK:
+            if run := row['schedule'].get('result_check_run'):
+                value['status'] = status
+                value['execution'] = {
+                    'run_id': run['id'], 'lease_epoch': r.lease_epoch,
+                    'state': {'running': 'started', 'waiting_for_peer': 'waiting'}.get(status, status),
+                    'start': {'observed_at': run['started_at'], 'source': run['source']},
+                }
+            details = row['schedule']
+            if (
+                details.get('phase') == 'WAITING' and status == 'scheduled'
+                and not reservation and not details.get('paused') and not details.get('pending_action')
+            ):
+                value['schedule']['operations_plan_editable'] = True
+            blocked = details.get('temporal_blocked_by')
+            if blocked and not details.get('result_check_run') and status not in ('completed', 'cancelled'):
+                value['status'] = 'waiting_for_peer'
+                value['waiting_for'] = {'kind': 'finish-to-start', 'work_id': blocked}
+            elif status == 'waiting_for_peer':
+                plan = operations_result_check(row['id'], row['input'])
+                value['waiting_for'] = {'kind': 'work-result', 'work_id': plan.source_work}
+            if status == 'completed' and value['result']['outcome'] != 'accepted':
+                value['status'] = 'failed'
+            if 'result' in value:
+                value['result_ref'] = {'work_id': row['id'], 'revision': r.checkpoint_version}
         return value
 
     def get(self,context,work_id):
@@ -309,10 +340,12 @@ class CoreWorkService:
             row,r=self._bind(context,self._load(context,work_id))
             return self.project(row,r)
 
-    def list(self,context,limit,cursor):
+    def list(self,context,limit,cursor,*,origin_chat=None):
         if type(limit) is not int or not 1<=limit<=100 or not isinstance(cursor,str) or (cursor and not _ID.fullmatch(cursor)):
             raise ValueError('invalid pagination')
-        rows=job_store.list_managed_work(context=context,limit=limit,cursor=cursor)
+        if origin_chat is not None and not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', origin_chat):
+            raise ValueError('invalid Chat reference')
+        rows=job_store.list_managed_work(context=context,limit=limit,cursor=cursor,origin_chat=origin_chat)
         items=[self.get(context,row['id']) for row in rows[:limit]]
         return {'items':items,'next_cursor':rows[limit-1]['id'] if len(rows)>limit else None}
 
@@ -361,6 +394,8 @@ class CoreWorkService:
         with lock(context, work_id):
             row = self._load(context, work_id)
             schedule = row.get('schedule')
+            if is_operations_dev_schedule(schedule):
+                raise DurableResponsibilityError('Operations Development timer has no dispatch authority')
             if schedule and 'winman_reminder' in schedule:
                 raise DurableResponsibilityError('protected reminder requires its retained effect')
             parent = self._validate_series(context,row,reserving=True)

@@ -99,3 +99,16 @@ it('does not expose a prepared read in a changed Workspace scope', async () => {
   }))).rejects.toThrow('The Semantier account or workspace changed')
   expect(requests).not.toHaveBeenCalled()
 })
+
+it.each(['REAL', 'DEVELOPMENT'])('presents the signed %s scenario capability', async dataset => {
+  vi.stubGlobal('fetch', async () => Response.json({ session_ref: 'workspace:session' }))
+  const read = (operation: string) => browserTenderOperation(
+    '/api/plugins/tender_journey/' + operation + '?session_ref=session', {}, scope,
+    async () => ({ ...identity, dataset_type: dataset })
+  )
+
+  await expect(read('context')).resolves.toMatchObject({ scenario_comparison: dataset === 'DEVELOPMENT' })
+  if (dataset === 'REAL') {
+    await expect(read('saved-comparisons')).rejects.toThrow('DEVELOPMENT')
+  }
+})

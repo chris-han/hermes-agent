@@ -41,12 +41,12 @@ class LifecycleArtifactBindingService:
     def project(self, *, ctx):
         return self._artifacts.list(ctx=ctx)
 
-    def bind(self, *, ctx, command):
+    def bind(self, *, ctx, command, verify_before_commit=None):
         command = BindLifecycleArtifactCommandV1.model_validate(
             command.model_dump(mode="json")
         )
         return self._build.bind_workspace_artifact(
-            service=self, ctx=ctx, command=command
+            service=self, ctx=ctx, command=command, verify_before_commit=verify_before_commit
         )
 
     def clear(self, *, ctx, command):

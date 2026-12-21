@@ -349,10 +349,14 @@ def _splittable_text_run(run):
     return True
 
 
-def _incremental_target_reason(paragraph, start, end, root, *, tracked=False):
+def _incremental_target_reason(paragraph, start, end, root, *, tracked=False, scoped_cell=False):
     for cell in root.iter(_W+"tc"):
         if paragraph in list(cell):
-            if len(cell.findall(_W+"p")) != 1 or cell.find(_W+"tbl") is not None:
+            if scoped_cell:
+                if (tracked or start != 0 or end != len(_paragraph_text(paragraph))
+                        or any(child.tag not in {_W+"tcPr", _W+"p"} for child in cell)):
+                    return "DOCX_COMPLEX_TABLE_CELL_UNSUPPORTED"
+            elif len(cell.findall(_W+"p")) != 1 or cell.find(_W+"tbl") is not None:
                 return "DOCX_COMPLEX_TABLE_CELL_UNSUPPORTED"
     if any(n.tag in {_W+"fldChar",_W+"instrText",_W+"fldSimple"} for n in paragraph.iter()):
         return "DOCX_FIELD_TARGET_UNSUPPORTED"
@@ -360,6 +364,10 @@ def _incremental_target_reason(paragraph, start, end, root, *, tracked=False):
     for child in paragraph:
         size = len(_paragraph_text(child))
         intersects = start < cursor+size and end > cursor
+        # Comments leave zero-width bookmarks in place. A tracked replacement
+        # would remove intervening nodes, so keep rejecting it across bookmarks.
+        if not tracked and child.tag in {_W+"bookmarkStart", _W+"bookmarkEnd"} and not len(child):
+            continue
         if child.tag not in {_W+"pPr",_W+"r",_W+"commentRangeStart",_W+"commentRangeEnd"}:
             if intersects or not size and start < cursor < end:
                 return "DOCX_LOCATION_OR_MARKUP_UNSUPPORTED"
@@ -496,12 +504,13 @@ def write_labeled_docx_bytes(
                         "cell_index": cell.get("column"),
                     }
     paragraph_comments: list[dict[str, Any]] = []
-    pending_ranges_by_target: dict[tuple[str, int | tuple[int, int, int]], list[dict[str, Any]]] = {}
+    pending_ranges_by_target: dict[ElementTree.Element, list[dict[str, Any]]] = {}
     unsupported: list[dict[str, Any]] = []
     output_buffer = BytesIO()
     with zipfile.ZipFile(BytesIO(source_docx_bytes)) as source:
         document_root, paragraphs, table_cells = _docx_targets_by_body_index(source.read("word/document.xml"))
         legacy_comments, occupied, legacy_positions = ElementTree.Element(_W+"comments"), set(), {}
+        native_cells = {}
         if not legacy:
             try:
                 document_root = _parse_preserving_xml(source.read("word/document.xml"))
@@ -513,6 +522,7 @@ def write_labeled_docx_bytes(
             # Target lookup must refer to the preserving tree, not a second parse.
             body = document_root.find(_W+"body")
             paragraphs, table_cells = {}, {}
+            positions = {p: i for i, p in enumerate(body.iter(_W+"p"), 1)}
             table_index = 0
             for index,node in enumerate([n for n in body if n.tag in {_W+"p",_W+"tbl"}],1):
                 if node.tag == _W+"p":
@@ -521,9 +531,12 @@ def write_labeled_docx_bytes(
                     table_index += 1
                     for ri,row in enumerate(node.findall(_W+"tr"),1):
                         for ci,cell in enumerate(row.findall(_W+"tc"),1):
-                            para = cell.find(_W+"p")
-                            if para is not None:
-                                table_cells[table_index,ri,ci] = para
+                            key = (table_index, ri, ci)
+                            children = cell.findall(_W+"p")
+                            if children:
+                                table_cells[key] = children[0]
+                            for para in children:
+                                native_cells[key, positions[para]] = para
         # Revision IDs share Word's annotation ID space. Leave existing markup intact.
         next_revision_id = 1 + max(
             (int(value) for node in document_root.iter()
@@ -533,6 +546,7 @@ def write_labeled_docx_bytes(
             element = elements_by_anchor.get(str(finding.get("target_anchor_ref") or ""), {})
             return (int(element.get("body_index") or 0), int(element.get("table_index") or 0),
                 int(element.get("row_index") or 0), int(element.get("cell_index") or 0),
+                str(element.get("native_position", "")).zfill(12),
                 str(finding.get("start_offset", "")).zfill(12), str(finding.get("finding_id") or ""))
         for finding in findings if legacy else sorted(findings,key=occurrence_order):
             element = elements_by_anchor.get(str(finding.get("target_anchor_ref") or ""))
@@ -541,11 +555,8 @@ def write_labeled_docx_bytes(
                 unsupported.append({"finding_id": finding_id, "reason": "DOCX_ANCHOR_NOT_FOUND"})
                 continue
             target_kind = str(element.get("kind") or "")
+            scoped_cell = target_kind == "table_cell" and "native_position" in element
             if target_kind == "paragraph":
-                target_key: tuple[str, int | tuple[int, int, int]] = (
-                    "paragraph",
-                    int(element.get("body_index") or 0),
-                )
                 paragraph = paragraphs.get(int(element.get("body_index") or 0))
                 missing_reason = "DOCX_PARAGRAPH_NOT_FOUND"
             elif target_kind == "table_cell":
@@ -558,8 +569,11 @@ def write_labeled_docx_bytes(
                 except (TypeError, ValueError):
                     unsupported.append({"finding_id": finding_id, "reason": "DOCX_TABLE_CELL_COORDINATES_REQUIRED"})
                     continue
-                target_key = ("table_cell", cell_key)
-                paragraph = table_cells.get(cell_key)
+                if scoped_cell:
+                    position = element["native_position"]
+                    paragraph = native_cells.get((cell_key, position)) if type(position) is int else None
+                else:
+                    paragraph = table_cells.get(cell_key)
                 missing_reason = "DOCX_TABLE_CELL_NOT_FOUND"
             else:
                 unsupported.append({"finding_id": finding_id, "reason": "DOCX_ANCHOR_KIND_UNSUPPORTED"})
@@ -569,6 +583,10 @@ def write_labeled_docx_bytes(
                 continue
             paragraph_text = _paragraph_text(paragraph)
             canonical_text = str(element.get("text") or "")
+            if scoped_cell and (not canonical_text or canonical_text != paragraph_text
+                                or finding.get("matched_text") != paragraph_text):
+                unsupported.append({"finding_id": finding_id, "reason": "DOCX_ANCHOR_TEXT_MISMATCH"})
+                continue
             if canonical_text and canonical_text != paragraph_text.strip():
                 unsupported.append({"finding_id": finding_id, "reason": "DOCX_ANCHOR_TEXT_MISMATCH"})
                 continue
@@ -594,7 +612,7 @@ def write_labeled_docx_bytes(
             if not legacy:
                 reason = _incremental_target_reason(
                     paragraph, absolute_start, absolute_end, document_root,
-                    tracked="replacement_text" in finding,
+                    tracked="replacement_text" in finding, scoped_cell=scoped_cell,
                 )
                 # Compare absolute text positions for legacy/new crossing ranges.
                 base = 0
@@ -631,7 +649,7 @@ def write_labeled_docx_bytes(
                 revision = dict(replacement_text=replacement, deletion_id=next_revision_id,
                                 insertion_id=next_revision_id+1, author=created_by, date=created_at or _now_iso())
                 next_revision_id += 2
-            ranges = pending_ranges_by_target.setdefault(target_key, [])
+            ranges = pending_ranges_by_target.setdefault(paragraph, [])
             if any(
                 absolute_start < int(item["end_offset"]) and absolute_end > int(item["start_offset"])
                 for item in ranges
@@ -649,6 +667,7 @@ def write_labeled_docx_bytes(
                     "target_anchor_ref": str(finding.get("target_anchor_ref") or ""),
                     "start_offset": absolute_start,
                     "end_offset": absolute_end,
+                    **({"native_position": element["native_position"]} if scoped_cell else {}),
                     **revision,
                 }
             )
@@ -660,13 +679,8 @@ def write_labeled_docx_bytes(
                     "text": finding.get("comment_text") or _comment_text(finding),
                 }
             )
-        for target_key, ranges in pending_ranges_by_target.items():
-            if target_key[0] == "paragraph":
-                paragraph = paragraphs.get(int(target_key[1]))
-            else:
-                paragraph = table_cells.get(target_key[1])  # type: ignore[arg-type]
-            if paragraph is not None:
-                (_apply_paragraph_comment_ranges if legacy else _apply_incremental_ranges)(paragraph, ranges)
+        for paragraph, ranges in pending_ranges_by_target.items():
+            (_apply_paragraph_comment_ranges if legacy else _apply_incremental_ranges)(paragraph, ranges)
         if not legacy and not paragraph_comments:
             return source_docx_bytes, dict(comment_writer_version=COMMENT_WRITER_VERSION,
                 comment_projection_schema_version="tender_docx_comment_projection.v1",comments_written=0,
@@ -736,7 +750,7 @@ def write_labeled_docx_bytes(
                 "target_anchor_ref": str(item["target_anchor_ref"]),
                 "start_offset": int(item["start_offset"]),
                 "end_offset": int(item["end_offset"]),
-                **{key: item[key] for key in ("deletion_id", "insertion_id") if key in item},
+                **{key: item[key] for key in ("deletion_id", "insertion_id", "native_position") if key in item},
             }
             for ranges in pending_ranges_by_target.values()
             for item in sorted(ranges, key=lambda value: int(value["comment_id"]))

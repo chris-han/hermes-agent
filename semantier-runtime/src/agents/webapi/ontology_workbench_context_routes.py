@@ -103,6 +103,10 @@ def _workspace_artifact_error(code: str, status: int):
 @router.post("/api/workbench/artifacts")
 @router.post("/api/workbench/artifacts/select")
 @router.post("/api/workbench/artifacts/prepare")
+@router.post("/api/workbench/artifacts/text")
+@router.post("/api/workbench/artifacts/text-preview")
+@router.post("/api/workbench/artifacts/text-recover")
+@router.get("/api/workbench/artifacts/text-history")
 @router.put("/api/workbench/artifact-bindings/{lifecycle}/{role}")
 @router.delete("/api/workbench/artifact-bindings/{lifecycle}/{role}")
 async def workspace_artifacts(request: Request):
@@ -117,6 +121,7 @@ async def workspace_artifacts(request: Request):
     from storage.knowledge_extraction_store import KnowledgeExtractionStore
     from storage.workbench_projection_cursor_store import WorkbenchProjectionCursorStore
 
+    from services.workspace_text_evidence import TextPreview, TextSelection, read_text_evidence, selected_passages
     form = None
     try:
         ctx = await run_in_threadpool(require_route_authorization, request, authorization_class=RouteAuthorizationClass.SELF_ONLY, route_hint=request.url.path)
@@ -145,18 +150,41 @@ async def workspace_artifacts(request: Request):
                 command = wire.UploadWorkspaceArtifactCommandV1.model_validate(json.loads(form["command"], object_pairs_hook=_unique_json_object))
                 stream = form["file"].file
             else:
-                model = (wire.ClearLifecycleArtifactBindingCommandV1 if request.method == "DELETE" else wire.BindLifecycleArtifactCommandV1 if request.method == "PUT" else wire.SelectWorkspaceArtifactCommandV1 if request.url.path.endswith("/select") else wire.PrepareWorkspaceArtifactCommandV1)
+                if request.method == "DELETE":
+                    model = wire.ClearLifecycleArtifactBindingCommandV1
+                elif request.method == "PUT":
+                    model = wire.BindLifecycleArtifactCommandV1
+                else:
+                    model = {
+                        "select": wire.SelectWorkspaceArtifactCommandV1,
+                        "prepare": wire.PrepareWorkspaceArtifactCommandV1,
+                        "text": TextSelection,
+                        "text-preview": TextPreview,
+                        "text-recover": TextPreview,
+                    }[request.url.path.rsplit("/", 1)[-1]]
                 command = model.model_validate(json.loads(body, object_pairs_hook=_unique_json_object))
             if request.path_params and (command.lifecycle, command.role) != (request.path_params["lifecycle"], request.path_params["role"]):
                 return _workspace_artifact_error("INVALID_LIFECYCLE_ROLE", 400)
         cursor_ref = cursor_values[0] if cursor_values else getattr(command, "cursor_ref", None)
+        if (isinstance(command, (TextPreview, TextSelection)) or request.url.path.endswith("/text-history")) and ctx.membership_status != "active":
+            return _workspace_artifact_error("FORBIDDEN", 403)
+        if isinstance(command, TextPreview):
+            from agents.webapi.session_routes import _scoped_pg_session_id, _scoped_workspace_text_turn_enabled
+            from agents.task_process_boundary import scoped_runtime_credentials_protected
+
+            if (not _scoped_workspace_text_turn_enabled() or not scoped_runtime_credentials_protected()
+                    or ctx.membership_status != "active"
+                    or os.environ.get("SEMANTIER_ENVIRONMENT") != "development"
+                    or os.environ.get("SEMANTIER_HOSTED_CORE_EXECUTION") != "1"
+                    or os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") != "1"):
+                return JSONResponse({"detail": "Protected text inspection unavailable"}, status_code=503)
         def execute_in_worker():
             owners = extraction = None
             try:
                 owners = _workbench_owner_context(ctx=ctx, session_locator=sessions[0], channel="web", authorization_class="WORKSPACE_LOCAL")
                 cursors = WorkbenchProjectionCursorStore(build_store=owners.build_store, authority_resolver=owners.authority_resolver, session_resolver=owners.session_resolver, session_ref=owners.session_ref)
                 artifacts = WorkspaceArtifactService(build_store=owners.build_store, authority_resolver=owners.authority_resolver, max_bytes=max_bytes, cursor_store=cursors, cursor_ref=cursor_ref)
-                if request.method == "GET":
+                if request.method == "GET" and not request.url.path.endswith("/text-history"):
                     result = artifacts.list(ctx=ctx)
                 elif isinstance(command, wire.UploadWorkspaceArtifactCommandV1):
                     result = artifacts.upload(ctx=ctx, command=command, byte_stream=stream)
@@ -166,7 +194,34 @@ async def workspace_artifacts(request: Request):
                     knowledge = owners.source_registry
                     extraction = KnowledgeExtractionStore(knowledge._db_path)
                     preparation = WorkspaceArtifactPreparationService(artifact_service=artifacts, design_adapter=KnowledgeDesignSourcePreparationAdapter(artifact_service=artifacts, knowledge_store=knowledge, extraction_store=extraction))
-                    if isinstance(command, wire.PrepareWorkspaceArtifactCommandV1):
+                    if request.url.path.endswith("/text-history"):
+                        from agents.workspace_text_history import read_text_history
+                        history = read_text_history(ctx, owners.session_ref, owners.build_store, preparation)
+                        return JSONResponse(content={"items": history}, headers={"Cache-Control": "no-store"})
+                    if isinstance(command, TextPreview):
+                        from agents.core_decision_context import resolve_core_decision_context
+                        from services.workspace_text_context import admit_text_context
+                        graph = admit_text_context(
+                            store=owners.build_store, authority=owners.authority_resolver,
+                            actor=owners.actor_context, command=command,
+                            existing_only=request.url.path.endswith("/text-recover"),
+                            resolve=lambda: selected_passages(preparation, ctx, command),
+                        )
+                        selected = dict(context_graph=graph.pin().model_dump(mode="json"), bounds=dict(
+                            max_candidates=32, max_items=256, max_payload_bytes=256000,
+                            max_context_tokens=64000, max_event_steps=128, max_closure_bytes=256000,
+                            max_retrieval_latency_ms=30000,
+                        ))
+                        resolved = resolve_core_decision_context(
+                            ctx, selected, command.question, session_id=owners.session_ref,
+                            request_id=graph.pin().artifact_hash.removeprefix("sha256:"),
+                        )
+                        return owners.session_ref, resolved, selected
+                    if isinstance(command, TextSelection):
+                        passage = read_text_evidence(preparation, ctx, command)
+                        return JSONResponse(content=passage.model_dump(mode="json", by_alias=True),
+                                            headers={"Cache-Control": "no-store"})
+                    elif isinstance(command, wire.PrepareWorkspaceArtifactCommandV1):
                         result = preparation.prepare(ctx=ctx, command=command)
                         if result.outcome == "UNSUPPORTED":
                             return _workspace_artifact_error("TARGET_UNSUPPORTED" if command.purpose == "RUNTIME_TARGET" else "UNSUPPORTED_SOURCE_PREPARATION", 422)
@@ -182,11 +237,31 @@ async def workspace_artifacts(request: Request):
                 if owners is not None:
                     owners.build_store.close()
                     owners.source_registry.close()
-        return await run_in_threadpool(execute_in_worker)
+        result = await run_in_threadpool(execute_in_worker)
+        if not isinstance(command, TextPreview) or not isinstance(result, tuple):
+            return result
+        canonical, payload, selection = result
+        if request.url.path.endswith("/text-recover"):
+            from agents.workspace_text_history import recover_text_basis
+            basis = await run_in_threadpool(recover_text_basis, ctx, canonical, command.question, payload)
+            return JSONResponse(content={"basis": basis.model_dump(mode="json")}, headers={"Cache-Control": "no-store"})
+        from uuid import uuid4
+        from agents.hosted_core_execution import dispatch_main_chat
+        receipt = await dispatch_main_chat(
+            request, ctx, _scoped_pg_session_id(ctx, canonical), uuid4().hex,
+            command.question, expected_model=None, text_presend_context=payload.payload,
+        )
+        receipt["decision_context"] = selection
+        receipt["working_context"] = payload.working_context.pin().model_dump(mode="json")
+        return JSONResponse(content=receipt, headers={"Cache-Control": "no-store"})
 
     except HTTPException as exc:
+        if exc.status_code == 409:
+            return _workspace_artifact_error("ARTIFACT_PIN_MISMATCH", 409)
+        if exc.status_code == 503:
+            return JSONResponse({"detail": "Protected text inspection unavailable"}, status_code=503)
         return _workspace_artifact_error("AUTHORITY_CONTEXT_REQUIRED" if exc.status_code == 401 else "FORBIDDEN", 401 if exc.status_code == 401 else 403)
-    except RuntimeContextError:
+    except (RuntimeContextError, PermissionError):
         return _workspace_artifact_error("FORBIDDEN", 403)
     except ValidationError:
         return _workspace_artifact_error("ARTIFACT_PIN_MISMATCH", 400)
@@ -240,6 +315,20 @@ def _workbench_owner_context(
         raise RuntimeContextError("MISSING_WORKSPACE")
     session_locator = validate_workspace_session_locator(ctx.workspace_id, session_locator)
 
+    # Resolve the signed session before opening any tenant artifact store.
+    seed = RuntimeContextDTO(
+        organization_id=str(ctx.organization_id),
+        workspace_id=str(ctx.workspace_id),
+        actor_id=str(ctx.user_id),
+    )
+    session_resolver = GovernedRuntimeSessionResolver(
+        authority_resolver=RuntimeAuthorityResolver, request_context=ctx, scheduled_session=scheduled_session,
+    )
+    canonical = session_resolver.resolve(
+        actor_context=seed,
+        session_ref=session_locator,
+        authorization_class=authorization_class,
+    )
     source_registry = KnowledgeBuilderStore(workspace_root=ctx.workspace_root)
     build_store = None
     try:
@@ -250,20 +339,6 @@ def _workbench_owner_context(
             runtime_context_store=None,
             authority_store=None,
             provider_registry=_PROVIDER_REGISTRY,
-        )
-        seed = RuntimeContextDTO(
-            organization_id=str(ctx.organization_id),
-            workspace_id=str(ctx.workspace_id),
-            actor_id=str(ctx.user_id),
-        )
-        authority_resolver.require_current_actor(actor_context=seed, authorization_class=authorization_class)
-        session_resolver = GovernedRuntimeSessionResolver(
-            authority_resolver=authority_resolver, request_context=ctx, scheduled_session=scheduled_session,
-        )
-        canonical = session_resolver.resolve(
-            actor_context=seed,
-            session_ref=session_locator,
-            authorization_class=authorization_class,
         )
         actor = runtime_context_dto_from_request_context(
             ctx=ctx,

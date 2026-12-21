@@ -200,14 +200,45 @@ class CoordinationAssociationStore:
     substitute for Hermes execution state.
     """
 
-    def __init__(self, db_path: str | Path) -> None:
+    def __init__(
+        self,
+        db_path: str | Path,
+        *,
+        local_rpc_endpoint: str | None = None,
+        local_rpc_credential: str | None = None,
+        local_workspace_id: str | None = None,
+    ) -> None:
         self.db_path = Path(db_path)
+        self._local_rpc_endpoint = local_rpc_endpoint
+        self._local_rpc_credential = local_rpc_credential
+        self._local_workspace_id = local_workspace_id
+        if local_rpc_endpoint is not None:
+            if not local_workspace_id or local_workspace_id != local_workspace_id.strip():
+                raise ValueError("COORDINATION_SQLITE_RPC_REQUIRES_EXPLICIT_WORKSPACE")
+            # The owner initializes the selected SQLite file natively; the client
+            # may not create a different database or repair a missing schema.
+            with self._connect() as conn:
+                conn.execute("SELECT coordination_id, workspace_id FROM semantier_coordination_contexts LIMIT 0")
+                conn.execute("SELECT receipt_id, workspace_id FROM semantier_coordination_receipts LIMIT 0")
+            return
+        if local_rpc_credential is not None or local_workspace_id is not None:
+            raise ValueError("COORDINATION_SQLITE_RPC_REQUIRES_EXPLICIT_LOOPBACK_ENDPOINT")
         if not hosted.enabled():
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             self.ensure_schema(conn)
 
-    def _connect(self) -> sqlite3.Connection:
+    def _require_workspace(self, workspace_id: str) -> None:
+        if self._local_workspace_id is not None and workspace_id != self._local_workspace_id:
+            raise PermissionError("coordination workspace mismatch")
+
+    def _connect(self):
+        if self._local_rpc_endpoint is not None:
+            if hosted.enabled():
+                raise ValueError("COORDINATION_SQLITE_RPC_REQUIRES_LOCAL_CORE_STORE")
+            from storage.coordination_sqlite_rpc_connection import connect_local_coordination
+
+            return connect_local_coordination(self._local_rpc_endpoint, self._local_rpc_credential)
         if hosted.enabled():
             return hosted.connect_authority('execution', self.db_path, autocommit=True)
         conn = sqlite3.connect(
@@ -309,6 +340,7 @@ class CoordinationAssociationStore:
         principal_ref: str,
         opened_at: str,
     ) -> CoordinationContext:
+        self._require_workspace(workspace_id)
         if not workspace_id.strip() or not principal_ref.strip():
             raise ValueError("workspace_id and principal_ref are required")
         _parse_utc(opened_at)
@@ -421,10 +453,16 @@ class CoordinationAssociationStore:
 
     def get_context(self, coordination_id: str) -> CoordinationContext | None:
         with self._connect() as conn:
-            row = conn.execute(
-                hosted.sql_query("SELECT * FROM semantier_coordination_contexts WHERE coordination_id=?", 'SELECT * FROM semantier_coordination_contexts WHERE coordination_id=%s'),
-                (coordination_id,),
-            ).fetchone()
+            if self._local_workspace_id is not None:
+                row = conn.execute(
+                    "SELECT * FROM semantier_coordination_contexts WHERE coordination_id=? AND workspace_id=?",
+                    (coordination_id, self._local_workspace_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    hosted.sql_query("SELECT * FROM semantier_coordination_contexts WHERE coordination_id=?", 'SELECT * FROM semantier_coordination_contexts WHERE coordination_id=%s'),
+                    (coordination_id,),
+                ).fetchone()
         return self._context(row) if row is not None else None
 
     @staticmethod
@@ -505,6 +543,13 @@ class CoordinationAssociationStore:
 
     def list_receipts(self, coordination_id: str) -> tuple[CoordinationReceipt, ...]:
         with self._connect() as conn:
+            if self._local_workspace_id is not None:
+                rows = conn.execute("""
+                    SELECT * FROM semantier_coordination_receipts
+                    WHERE coordination_id=? AND workspace_id=?
+                    ORDER BY sequence
+                """, (coordination_id, self._local_workspace_id)).fetchall()
+                return tuple(self._receipt(row) for row in rows)
             rows = conn.execute(
                 hosted.sql_query("""
                 SELECT * FROM semantier_coordination_receipts
@@ -589,6 +634,7 @@ class CoordinationAssociationStore:
         authority_ref: str | None = None,
         payload: Mapping[str, Any] | None = None,
     ) -> CoordinationReceipt:
+        self._require_workspace(workspace_id)
         context = self.get_context(coordination_id)
         if context is None:
             raise KeyError(coordination_id)
@@ -785,6 +831,7 @@ class CoordinationAssociationStore:
 
     def list_contexts(self, workspace_id: str) -> list[CoordinationContext]:
         """List only this workspace's explicit association identities."""
+        self._require_workspace(workspace_id)
         with self._connect() as conn:
             rows = conn.execute(
                 hosted.sql_query("SELECT coordination_id FROM semantier_coordination_contexts "

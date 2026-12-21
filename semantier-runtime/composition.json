@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "parent_commit": "1d9385faded0ae8b088359d8bcef00e47a3bbead",
+  "parent_commit": "c46fabc8b5a96324c4f7f64ea98007b93393ef69",
   "files": [
     {
       "path": "MODEL-NOTICE.txt",
@@ -272,11 +272,11 @@
     },
     {
       "path": "src/agents/chat_execution_transport.py",
-      "sha256": "300241dec80d9a613cd2b2a1f2ed4c6ddcd4653b696ac5af142e7fd6ba121d2c"
+      "sha256": "f39bcee041805ba607b5e1425d6dfb77e69125def2eb09765f36895e02618efc"
     },
     {
       "path": "src/agents/chat_request_effect.py",
-      "sha256": "c759bda50b96b8d0bfb2f85691f39c70675bbdbc9b0174b4f3c92d45503f5e63"
+      "sha256": "abc104fdab877bd01623c2ab51fbbbc84bb1601c30976a725d10cacccb21134f"
     },
     {
       "path": "src/agents/client_operations/__init__.py",
@@ -316,15 +316,15 @@
     },
     {
       "path": "src/agents/coordination_association.py",
-      "sha256": "b585c1dd5848a6b9d1b66d99822da9c9f20238a8479ddac18f7f0d45b85176d6"
+      "sha256": "fb24909b87adc9c9d951a73406aa464cf99c39ab189dfa7da7a9d9a53276afad"
     },
     {
       "path": "src/agents/core_cli.py",
-      "sha256": "74e44f5df16723e63cf40b564879dafdb27a6cb477651a64f8fdb55e8b9db34e"
+      "sha256": "49cd4c88a88547a7b740e82d76400e94e507139e8e536178bd7207407f006ff9"
     },
     {
       "path": "src/agents/core_decision_context.py",
-      "sha256": "091d65e67da017c7b841f390cb5f8675b8be87d6b8e7fbb9d5689528ce745368"
+      "sha256": "69dc84d65a1378850747d9cb9274d770122b7842e6c545d8ea67eee5e8027713"
     },
     {
       "path": "src/agents/core_file_scope.py",
@@ -380,7 +380,7 @@
     },
     {
       "path": "src/agents/durable_responsibility.py",
-      "sha256": "d2b1a80c53f30417737ee6e2d57051a2007008ba3ddd03149233bbce5b724a28"
+      "sha256": "d68dee50c42ac0908fdb9d362b1623d3e27366aa09ea304d5aa751469ca7ae14"
     },
     {
       "path": "src/agents/effect_outbox.py",
@@ -416,7 +416,7 @@
     },
     {
       "path": "src/agents/hermes_boundary_provider.py",
-      "sha256": "6b133e98c2dac22bf522eb95f116e9f2a7e8d4c7f7847ffd3aa88441423facd7"
+      "sha256": "99bc482e386df3750f4887542110d421ebf738c2da0503549b15e0ca92e8f032"
     },
     {
       "path": "src/agents/hermes_bundled_skill_adapter.py",
@@ -444,7 +444,11 @@
     },
     {
       "path": "src/agents/hermes_embedded_gateway.py",
-      "sha256": "7700f1859e9f3577bf5b17497ef05c402354784b883b4995c395b67fdb33996c"
+      "sha256": "621a6b0acb2702bed386cfbc6e51f18e4f8bf7d13d3e7b797dcf2875d53bc91b"
+    },
+    {
+      "path": "src/agents/hermes_profile_binding.py",
+      "sha256": "a0861830d3baadc35a551baf5f4018715a5aa7ebbaddd5cf033b69496141e966"
     },
     {
       "path": "src/agents/hermes_public_connector.py",
@@ -464,7 +468,7 @@
     },
     {
       "path": "src/agents/hosted_core_execution.py",
-      "sha256": "9cd4fbe5ab29385eaae0fd8a0f51a7522b54a902b97e4cb2e007986e1fcf0444"
+      "sha256": "85e60b53b1b493c661df0ea47817baa74f760e2f154165698ce6bf39d8e74ac5"
     },
     {
       "path": "src/agents/hosted_main_goal.py",
@@ -472,7 +476,7 @@
     },
     {
       "path": "src/agents/hosted_terminal.py",
-      "sha256": "bf90c2b7421437a339f2ee875d229ec022c926ff5b3b15fe114f1a514c40b0eb"
+      "sha256": "b1707b99f03d0deaf3be3fd9be0340c399282e07ffd9cb43c7a58096595e49a9"
     },
     {
       "path": "src/agents/internal_continuation.py",
@@ -484,7 +488,7 @@
     },
     {
       "path": "src/agents/job_store.py",
-      "sha256": "003c67b42c64bd62709a0711b39f2a709b3fb551f98c282906099bfaf8dfe0cb"
+      "sha256": "6081b767291c6008dc823f1ef3c7abce209ee1f85feace793a85f027934fdc87"
     },
     {
       "path": "src/agents/knowledge_access_model.py",
@@ -500,7 +504,11 @@
     },
     {
       "path": "src/agents/launcher.py",
-      "sha256": "1369aa50936c04a798eada01fa6661d36b5f16d82dec0efa1aceb90aa456d20d"
+      "sha256": "a8ad74d864e094ccd2aa3d1e7f433b4ec17262d04f1293bf74371b3032d501f8"
+    },
+    {
+      "path": "src/agents/ma_due_diligence_api.py",
+      "sha256": "a2b31936a13086d253cc01e94eeed14f0723094f37976b9ac459970d3e67bd58"
     },
     {
       "path": "src/agents/managed_child_guard.py",
@@ -508,7 +516,7 @@
     },
     {
       "path": "src/agents/managed_model_grant.py",
-      "sha256": "bedb877a51c54357e7e86162d31820ca3aec2aceacc590dc74e15f3fd8429406"
+      "sha256": "a406f1f65f128818bb4ef2afd5cd7ea64d3f0421dfdf80a2d1840a6becac7f33"
     },
     {
       "path": "src/agents/managed_model_provider.py",
@@ -516,7 +524,7 @@
     },
     {
       "path": "src/agents/managed_model_socket.py",
-      "sha256": "47be1bb3982964253fcd4b8460c2e885aabf4b2c65a7d8c404bbee4628c50ecf"
+      "sha256": "7041141eaa1f0ff63e7899e214cff2d6f9028cbaa10f6da352d5fab8f3171050"
     },
     {
       "path": "src/agents/meeting_api_origin.py",
@@ -560,7 +568,7 @@
     },
     {
       "path": "src/agents/model_gateway/capabilities.py",
-      "sha256": "e5a3eedef3ad5cb98cabf068500cdc3f152bec0b78fd74a7df2da1413f12a6e1"
+      "sha256": "721ff0d98a36e62aa621f3cb29d2edfe596a3302c1e38e309624e5ffbbd0e226"
     },
     {
       "path": "src/agents/model_gateway/credential_store.py",
@@ -584,7 +592,7 @@
     },
     {
       "path": "src/agents/model_gateway/embedded.py",
-      "sha256": "f9513090aa00dc0c20b69f967648e8b08b36bd69e0140856ed86dd05308e47d2"
+      "sha256": "ec7df458a89e1e81d278a5fd11bb3a81658c302df80954ee1d30f5ce59e9008e"
     },
     {
       "path": "src/agents/model_gateway/embedded_keys.py",
@@ -656,7 +664,7 @@
     },
     {
       "path": "src/agents/model_gateway/proxy_capture.py",
-      "sha256": "792c7368779ef7a6e775650d9feee27bc70511bdf79eb27ec2536e9343a0c576"
+      "sha256": "54dfa041543d8a467f901035bc9435b3ad4c5c22c671faa271885cd567f36a33"
     },
     {
       "path": "src/agents/model_gateway/routing.py",
@@ -668,11 +676,11 @@
     },
     {
       "path": "src/agents/model_gateway/selection.py",
-      "sha256": "6e704ded567b42b3fd1c130503a4282baf5b5556ca9b7f0b2f6488e5a8c81b4f"
+      "sha256": "5208f884812fe1a7b7b4920c76ef11e39aee336e7a6ff757d74aff809118c183"
     },
     {
       "path": "src/agents/model_gateway/service.py",
-      "sha256": "4d34abf66a119aec240a2b7d3b370b58d05345ae56a7192bbb28ef0e12ae0f17"
+      "sha256": "0c16b1db817a28726f2139ba9689ea338e2f4cd4655ec970a194520affeb3ee7"
     },
     {
       "path": "src/agents/model_gateway/store.py",
@@ -792,7 +800,7 @@
     },
     {
       "path": "src/agents/route_policy.py",
-      "sha256": "7e344076238c277dd1737f0ffe583cf372a253d928ed43121eac8d63c55ffd84"
+      "sha256": "7a99dca5b28284c4b5d38559fc8f21cbeb5bdf4a3a4a7ed084c5fc55b4c0dcd6"
     },
     {
       "path": "src/agents/runtime_feedback_to_candidate.py",
@@ -804,7 +812,7 @@
     },
     {
       "path": "src/agents/runtime_inventory.py",
-      "sha256": "80b90bdcc6bc7462c1c4b7e6a44588a8030a4fcefb44b013178553ebc83f7c6e"
+      "sha256": "fc384a632dbf625320c498e5adbcba066584ae1a5b34d469ee0953214e5eb60d"
     },
     {
       "path": "src/agents/runtime_memory_boundary.py",
@@ -840,7 +848,7 @@
     },
     {
       "path": "src/agents/semantier_agent.py",
-      "sha256": "4ebe4db49de3d71c146784e2fec271756895cade9ea2c353346d31d4c0e9c270"
+      "sha256": "91869831206c26bf76cf56da0b39e0d4ee8cedf496b9ec3525b168cc920e52cf"
     },
     {
       "path": "src/agents/sensitive_labeling_report.py",
@@ -849,6 +857,10 @@
     {
       "path": "src/agents/sensitive_lexicon_docx_importer.py",
       "sha256": "6d3f461d9aeeb875124eb55a40ec60d41da99f4bb940b28a905b3ef48fda311f"
+    },
+    {
+      "path": "src/agents/session_mode.py",
+      "sha256": "9ab19941b67d5cf771b050675af8f4fc6694bcb1f4a7067a13011050fc31bf8d"
     },
     {
       "path": "src/agents/session_residue_migration.py",
@@ -860,7 +872,7 @@
     },
     {
       "path": "src/agents/sessiondb_dev_execution.py",
-      "sha256": "af7e16b9e13d1e1b3e9a7e78262ca6ca678ca4bc70288ddcb492318ba51728c3"
+      "sha256": "d2136e2440647218ec449597dd13b60e8dbd84685d740fab6eafbc96922b8e00"
     },
     {
       "path": "src/agents/sessiondb_dev_fs.py",
@@ -896,7 +908,7 @@
     },
     {
       "path": "src/agents/sessiondb_dev_selector.py",
-      "sha256": "3e839aae6875b9fb524713914bd3d6d6fa1fa540eedf3c0c0332d112fbc33c51"
+      "sha256": "fce09efbc37fa976c47ce4c36ec99a926f8461699aa36428eec0d73f3f14a751"
     },
     {
       "path": "src/agents/sessiondb_direct_history.py",
@@ -908,15 +920,23 @@
     },
     {
       "path": "src/agents/sessiondb_principal.py",
-      "sha256": "5d83c80d17c6388e7524bac5372be2873ad78b697dbf5338a63ca47514c15709"
+      "sha256": "ba3d2b3ad0ed164c50e812ecc6aba46f3438ba50c16071b8e59661e4f14aa5bb"
     },
     {
       "path": "src/agents/sessiondb_wingman_history.py",
       "sha256": "f0a4d469cb6da0f5d0fc1fe13df2a21982f1f851d891013e683437e227e2515a"
     },
     {
+      "path": "src/agents/sessiondb_worker_repository.py",
+      "sha256": "131303bbf9b65108a56c63d39afdbb831df1115472986a515db60ceda9bf28f9"
+    },
+    {
+      "path": "src/agents/sessiondb_workers.py",
+      "sha256": "8e5a2703929cd572457dcec2937b554445d22abb8974c1214db0c07a9f7e4742"
+    },
+    {
       "path": "src/agents/task_api.py",
-      "sha256": "4acca95680332e4c1638f4e439e9eb6b78ca61611c9ec48632c3f107266a4727"
+      "sha256": "20ed27464966d85432f7800d7ab0ac5d16f3bd94571a8a6ae4aaa532d14183b9"
     },
     {
       "path": "src/agents/task_bootstrap.py",
@@ -948,11 +968,11 @@
     },
     {
       "path": "src/agents/tender_professional_model.py",
-      "sha256": "ad85d308e47970e367f2e3ba7de3b0dd375dc2e95ee3a15445f99aa4703b6f4d"
+      "sha256": "632aa9b7a8090337af47f721e0c842116c856eb48eda9efa52a18af259fb285e"
     },
     {
       "path": "src/agents/timer_occurrence.py",
-      "sha256": "b7e4bf32e93e76849d27c0ae91e08b257413d63232efa695102b896735ca413e"
+      "sha256": "b29a97b214d38eea51c4739d06e3667f9abd7673a19df86460f5b48ab27261cb"
     },
     {
       "path": "src/agents/trial_invitations.py",
@@ -1044,7 +1064,7 @@
     },
     {
       "path": "src/agents/webapi/embedded_proxy_service.py",
-      "sha256": "80aa34181f512c68cfdde2bf9f71afc5a5358f9f65bcbab349449e9ab9f4b1ab"
+      "sha256": "3e5a9cbe308531b92a503b84c99d90296dff613279dcd49a0ba79744a93ad1e7"
     },
     {
       "path": "src/agents/webapi/errors.py",
@@ -1064,7 +1084,7 @@
     },
     {
       "path": "src/agents/webapi/expense_workbench_routes.py",
-      "sha256": "a4cb3cb5c8e41dd9b752cd953710c3d9380f1e27737f9d721d26a84f6e6025f4"
+      "sha256": "f25627620e2c797d6ba612fdb120eb63a036beef1674f4636b3bd63ff9093425"
     },
     {
       "path": "src/agents/webapi/file_sync_routes.py",
@@ -1076,11 +1096,11 @@
     },
     {
       "path": "src/agents/webapi/gateway_channel_routes.py",
-      "sha256": "0cd414e4b5f4874f653de33f8c81afce7ec1d757d6b2c2812d38a14493ff7f29"
+      "sha256": "691dac7fb75e7be4880715c95b150c75118049c43eb524962449b8cc63730eb9"
     },
     {
       "path": "src/agents/webapi/gateway_channel_service.py",
-      "sha256": "bdc2a91f0d5c40e4f6b01fe0b0ee6d226bf1b65388af2fe12498aebc10676f54"
+      "sha256": "5d24ee8f85c35e28cf6e8d742a970bcfa9829e4305fa08396f8509f06bfe3012"
     },
     {
       "path": "src/agents/webapi/governed_graph_routes.py",
@@ -1104,7 +1124,7 @@
     },
     {
       "path": "src/agents/webapi/jd_review_routes.py",
-      "sha256": "25fbd9ba9c8c2fddf876fe7003fdc7b3d2b8fbde3a0a9e6f0c675dd45dcb1289"
+      "sha256": "44a14a55c0d18b7d5e2907dbd21751802bb2853f281ba70a4e3379df5ffcb52c"
     },
     {
       "path": "src/agents/webapi/job_routes.py",
@@ -1112,7 +1132,7 @@
     },
     {
       "path": "src/agents/webapi/job_service.py",
-      "sha256": "c3c741c043c25ac4da875349aee764d48b6dacaa1b63394d1f362ca58ca15c4e"
+      "sha256": "f23c9d58bce5443eccf623582487c89fec5cfa8af93f83f3715ee9da4341af20"
     },
     {
       "path": "src/agents/webapi/journey_routes.py",
@@ -1136,7 +1156,7 @@
     },
     {
       "path": "src/agents/webapi/legal_corpus_routes.py",
-      "sha256": "7977e6f5c38c9aec8e414bda6f0dc998e4d9e59d44f51df209dcf17f12a80939"
+      "sha256": "1950eb484ced618de85b59e4e1ed37f5315808151b5f5f721117b76b66cc0620"
     },
     {
       "path": "src/agents/webapi/managed_device_routes.py",
@@ -1172,7 +1192,7 @@
     },
     {
       "path": "src/agents/webapi/ontology_workbench_context_routes.py",
-      "sha256": "d1ae14c521fe49bd7836f132997e63f1bdc1fc818c002ee7d4a3fd638fcb4dc3"
+      "sha256": "517432e24147459b287826c3cbb5fc6500e034b6410411e0453a49eeba25d9d6"
     },
     {
       "path": "src/agents/webapi/operations_admin_routes.py",
@@ -1236,7 +1256,7 @@
     },
     {
       "path": "src/agents/webapi/session_routes.py",
-      "sha256": "edf9afaf91e3910a9ff50c1a368839d859abc10bde8a42e9a99b17b4e1ad74ce"
+      "sha256": "f32ae725a2e39394ba8233a5c88841ad53c900d21136f7117671b44fbe304b6b"
     },
     {
       "path": "src/agents/webapi/session_service.py",
@@ -1260,7 +1280,7 @@
     },
     {
       "path": "src/agents/webapi/system_skill_routes.py",
-      "sha256": "175f686079fd4950b3d493b333022f40984d594ac3c6e193fe188afda543ad93"
+      "sha256": "7f419641312cb099165791e8096b62aefabd5a4bfd83584ffdadb804c1533e66"
     },
     {
       "path": "src/agents/webapi/system_skill_service.py",
@@ -1280,7 +1300,7 @@
     },
     {
       "path": "src/agents/webapi/tender_review_routes.py",
-      "sha256": "29b46ca89708a2b88c71d0d3d6065ee2c700913420233f01960f1b4d6bb92588"
+      "sha256": "d153f6378a5806c61f839621332bbeffbe7f11de7d802f7cf225e3a008a52f94"
     },
     {
       "path": "src/agents/webapi/tutor_invocation.py",
@@ -1296,7 +1316,7 @@
     },
     {
       "path": "src/agents/webapi/wingman_routes.py",
-      "sha256": "6c2506c68765eed02ce2bc305bb9808d7928d72a34d0a95e783815ed8f72ae26"
+      "sha256": "aa6f9a4dc943cd309181e454a9827ce22d949d61149c6611d11a101324b6dbfa"
     },
     {
       "path": "src/agents/webapi/workflow_learning_routes.py",
@@ -1308,7 +1328,7 @@
     },
     {
       "path": "src/agents/webapi_gateway.py",
-      "sha256": "6234c97a059d8026d494f707d21fccaf5a2315769fc31cb046a983c2f6d5e2d5"
+      "sha256": "afb6befe71c75646a5f023bf60a57948ea344d940192def2aef5c6988d238900"
     },
     {
       "path": "src/agents/weixin_filehelper_consumer.py",
@@ -1392,7 +1412,7 @@
     },
     {
       "path": "src/agents/wingman_delegation.py",
-      "sha256": "8adad95d336ba0bccb372c545e5a126cfb574efbad04840633b2dfe6638521ae"
+      "sha256": "1e158d7ac0b41c0702b729fbc5ce665c38d904a5a7ed795be20cf1922f436cc2"
     },
     {
       "path": "src/agents/wingman_filex_publication.py",
@@ -1455,12 +1475,12 @@
       "sha256": "bc15dd4f9b8937586f732fe42fcb2a3bab8b6bed3b2bb9eaae5331aa9773c69c"
     },
     {
-      "path": "src/agents/workspace_uploads.py",
-      "sha256": "c2143b540da51d4fb64ad0ec44dbe0bbcaf62a58362478d232364c6c89b09040"
+      "path": "src/agents/workspace_text_history.py",
+      "sha256": "3cbb96d4125a4e6b78df56327bbb10f24e295474d524f72af6f9d576c2b4ae0a"
     },
     {
-      "path": "src/approval.py",
-      "sha256": "fc5bc05052b0095add2f546765ec4d7ffb17836001b16c78738985dae4708787"
+      "path": "src/agents/workspace_uploads.py",
+      "sha256": "c2143b540da51d4fb64ad0ec44dbe0bbcaf62a58362478d232364c6c89b09040"
     },
     {
       "path": "src/apps/__init__.py",
@@ -1468,11 +1488,11 @@
     },
     {
       "path": "src/apps/agent_execution.py",
-      "sha256": "e97187007706bc0e16d05388a227a57f6ddf3934a125564a6b1fe4e503ea7b38"
+      "sha256": "283c9df0ed88f5da36678f489dcefe42f627091bab17f4004550ff05d68b3076"
     },
     {
       "path": "src/apps/combined.py",
-      "sha256": "9de466b52d8303e2f9bfa343366fabd18b66dab7ac63c66516295cac4cc55f71"
+      "sha256": "180400e106614489c9ee556f4e6d5fa8624daad592215ae40ec269d30f15b60b"
     },
     {
       "path": "src/apps/hosted_runtime.py",
@@ -1492,7 +1512,7 @@
     },
     {
       "path": "src/authority.py",
-      "sha256": "fd21b9c6c3edd7769bb394136738d07bad76de6b36f125178cc30cacceaa32be"
+      "sha256": "97fc71f5b5c2b453a2931d3bccd67be7b3f4258aad531668f8993694aeaaed91"
     },
     {
       "path": "src/billing/__init__.py",
@@ -1652,7 +1672,7 @@
     },
     {
       "path": "src/cli.py",
-      "sha256": "79398ced0d32244ce460aefa669bc48e26d9c362e378d984ecbdb809a7dfdf4a"
+      "sha256": "7ad9f76c0541293b370081fa5acebe381124982ecea7979d5f8c737d2dff67af"
     },
     {
       "path": "src/contracts/__init__.py",
@@ -1824,7 +1844,7 @@
     },
     {
       "path": "src/contracts/evidence_location.py",
-      "sha256": "6520b6bd1075715816e03d51304f5db873c2d5bde2aa33b1e57b3dc3634c9d83"
+      "sha256": "7400ffbdc72f89935242d618bbc93e7be5372dcf6eec667221da8c8a9bf5b95e"
     },
     {
       "path": "src/contracts/expense_reimbursement.py",
@@ -1991,6 +2011,10 @@
       "sha256": "509070599d3a85badf615606ba462682eabbc0f1ddaa64952892ad45e7336356"
     },
     {
+      "path": "src/contracts/ma_due_diligence.py",
+      "sha256": "b3f72b953b9720a0e3df6e762cde8f8a499ae613332eeda924f21e8ce88ba54b"
+    },
+    {
       "path": "src/contracts/managed_device.py",
       "sha256": "a17b82188ba3ca21a30de827a00ef8f9d6ae575c61dc0dcd7098ce3d46cdb5ce"
     },
@@ -2008,7 +2032,7 @@
     },
     {
       "path": "src/contracts/model_gateway.py",
-      "sha256": "a7aaf16079bc4f5c6cd641f83e3b001f87b0cce7a68ca8562db33755cfbd7980"
+      "sha256": "e202eb18dc080e71df1249d88a561b3c5ad7b4c2ebeef8c582b2b7fd87a8c67e"
     },
     {
       "path": "src/contracts/normative_conflict.py",
@@ -2020,7 +2044,7 @@
     },
     {
       "path": "src/contracts/normative_semantics.py",
-      "sha256": "4c79bfaddc73abe522eaef857325c51a4ba1a35a27961ef6cef0824898203827"
+      "sha256": "11e8a317b7a32cfcb2b0b5f94cb889db4e32f2a99fd82bbcfbcc37aa8ca19dac"
     },
     {
       "path": "src/contracts/observed_constraint_hypothesis.py",
@@ -2064,7 +2088,7 @@
     },
     {
       "path": "src/contracts/ontology_quality.py",
-      "sha256": "31ec96d1d1dd12ee03a979b561200071fc777d6371bd67289779137b7768a9c0"
+      "sha256": "9fc86038b7fbc04103f6532f17b4ca6ec9bde79614d280c15ab74bba17cc6602"
     },
     {
       "path": "src/contracts/ontology_repair.py",
@@ -2100,11 +2124,15 @@
     },
     {
       "path": "src/contracts/ontology_workbench_context.py",
-      "sha256": "cf25ac53317bac7fe8fb8543c49256660289b4bc8b68733d6505efe0aa9c2efe"
+      "sha256": "fb887e84f3fe3cbbf1b16b0ac3ffee788292d65117d4ee8817893235fb1612a4"
     },
     {
       "path": "src/contracts/ontology_workbench_read_model.py",
       "sha256": "0ee6aa49b17a6cff85dcec323a570b5e89d4dbe435a1ae1b9711ce0013404188"
+    },
+    {
+      "path": "src/contracts/operations_schedule.py",
+      "sha256": "d133b63441a813750a4d9bcd6919891bd2bf4ca9813c8d4a01798a19906c3f32"
     },
     {
       "path": "src/contracts/personal_capability_sync.py",
@@ -2380,7 +2408,11 @@
     },
     {
       "path": "src/contracts/tender_document_date_observation.py",
-      "sha256": "e7cae992975c20631e89cf6ca6cb3d936afdaa6a55e09275052ca8374e303d32"
+      "sha256": "df7bd4ca6d64c2da8f6853a7569a1f8c60e97670fc251c917f10226b6b20305c"
+    },
+    {
+      "path": "src/contracts/tender_documentary_evidence.py",
+      "sha256": "0abaf1727eabe1a8b446fcec8881a078b4c9225a2d8a290db15068515f991cd7"
     },
     {
       "path": "src/contracts/tender_gold.py",
@@ -2388,7 +2420,7 @@
     },
     {
       "path": "src/contracts/tender_journey.py",
-      "sha256": "b46a498205a47c73708a04faa6c5f337c93c3af07a2ac4688001bc3565b6a59e"
+      "sha256": "cfc58ccfbcd2bd03c82d856758ac43866102820f8999585eace052647ac0d766"
     },
     {
       "path": "src/contracts/tender_legal_compliance.py",
@@ -2408,7 +2440,7 @@
     },
     {
       "path": "src/contracts/tender_review.py",
-      "sha256": "3254a89da98d6e0af6cb779ffd2d2ed58db298103b4ef8989c96476202d3fc16"
+      "sha256": "4c6d95dc47b488510e730783b1cc2b1bcb690a4e38a57ad3bf7f68c7dfc8b7f9"
     },
     {
       "path": "src/contracts/tender_sensitive_term_detection_modeling_core.py",
@@ -2632,11 +2664,11 @@
     },
     {
       "path": "src/eos/legal_corpus_store.py",
-      "sha256": "94c314a5b15d50f0886ac346ac10fe5dfae7609f51138edd6bffadc1355e2016"
+      "sha256": "a00356d890e577b024773525fc051948d893b9ae68f8db5fb616b03f21feb896"
     },
     {
       "path": "src/eos/legal_regulatory_monitor.py",
-      "sha256": "a2927f15b04bebdb64f47a2127ad22046ce1f2dd90f7e4a631e800b227a61a30"
+      "sha256": "383e90bdd1550704c424136218ec9b33b4f9ac8e11ca9f2feb24685ce0ffe1b6"
     },
     {
       "path": "src/eos/legal_regulatory_monitor_cron.py",
@@ -3079,68 +3111,16 @@
       "sha256": "8176b81b0b97fcb30a923cf18a57dc3e6e21753763da029aaab355bb74974c34"
     },
     {
-      "path": "src/plugins/document_extraction/parsers/__init__.py",
-      "sha256": "5384bfdb2df380b6557cc7a71d16891415bccaa87699406e236f752c6415389f"
-    },
-    {
-      "path": "src/plugins/document_extraction/parsers/common.py",
-      "sha256": "7d400ae4a1ba0a1badd0a183a49e9b432382a5a0f8c55ced2c25801a19b19e37"
-    },
-    {
-      "path": "src/plugins/document_extraction/parsers/html.py",
-      "sha256": "9c0c4014c8df295004227ff4e86cdab39c3b74de5723ccf0881999bc749770d9"
-    },
-    {
-      "path": "src/plugins/document_extraction/parsers/image.py",
-      "sha256": "bf4ed09c52db32bf58262c1d86d7457580fcde813b4d74b4b17cbf358809ef99"
-    },
-    {
-      "path": "src/plugins/document_extraction/parsers/ooxml.py",
-      "sha256": "17e00cdedb368a72d36da87e1747382e66c3a7bf2c6515caa8b29451d0d75c04"
-    },
-    {
-      "path": "src/plugins/document_extraction/parsers/pymupdf_native.py",
-      "sha256": "15585f6d236d1a335fa9cd68d9e5b9448b71edf054bca3ac9975abde2cbb0c28"
-    },
-    {
-      "path": "src/plugins/document_extraction/parsers/structured.py",
-      "sha256": "70838a8ac664031835b8b01cf4f8a40b0bcc58779b1cf5684b6ec96c3354712a"
-    },
-    {
-      "path": "src/plugins/document_extraction/parsers/text.py",
-      "sha256": "a153c9ec6b83135df2b6fde923f425d2c262aba503be9cc65873a1c1836707ac"
-    },
-    {
-      "path": "src/plugins/document_extraction/parsers/xlsx.py",
-      "sha256": "5f5dc82347dac81601215e3bcd178ce5844a493bfea1f9f6e2b082b3844d1657"
-    },
-    {
       "path": "src/plugins/document_extraction/plugin.yaml",
       "sha256": "87429d7151afcdb55aeb2818fcbbcc6b02665ef6e375d42f4f35d4bc5a9ea7c5"
     },
     {
-      "path": "src/plugins/document_extraction/providers/__init__.py",
-      "sha256": "5384bfdb2df380b6557cc7a71d16891415bccaa87699406e236f752c6415389f"
-    },
-    {
-      "path": "src/plugins/document_extraction/providers/ocr.py",
-      "sha256": "2bb52b290909799b2487042845d6f1623b250bd262c261df27ee11c72eb17a32"
-    },
-    {
       "path": "src/plugins/document_extraction/schemas.py",
-      "sha256": "cd79d7a48677b6d74afdb49fa730f195d2ae3eb6b0217bed24c6077c651fd515"
-    },
-    {
-      "path": "src/plugins/document_extraction/service.py",
-      "sha256": "e590426c4bb50ba7f20c6d47935d1d42416f4d49c263498046fe5182fa17bb7d"
-    },
-    {
-      "path": "src/plugins/document_extraction/storage.py",
-      "sha256": "2b5f9ae4ea23732f5b7958738938f32f250c539505490d4f1bc1e3ba00d0eaa4"
+      "sha256": "e4d76952ac2a5bc9ea15b7923f7af17b22b8a02fc723202a217accb05eba781b"
     },
     {
       "path": "src/plugins/document_extraction/tools.py",
-      "sha256": "e8346041a1fab892dd5d3b03b35a258cc85a8c075697ec5bee95832911ea4a96"
+      "sha256": "4d8eaf0a3ef3e391705768738dee7849ba08091a1415154777197353d6b29fc7"
     },
     {
       "path": "src/plugins/financial_documents/SKILL.md",
@@ -3156,7 +3136,7 @@
     },
     {
       "path": "src/plugins/financial_documents/adapters/base.py",
-      "sha256": "cdc283f74ac4aafe43ce3868295ef56177c188ff00dcd185108d8e442c2feb77"
+      "sha256": "6458eb7dca495bdf5e9dd43720073f195e2167812e40ea8c4a9d231296ab8ba5"
     },
     {
       "path": "src/plugins/financial_documents/adapters/china_digital_invoice_v1.py",
@@ -3196,11 +3176,11 @@
     },
     {
       "path": "src/plugins/financial_documents/service.py",
-      "sha256": "bebc331a6b8376baf24af570170b2a76ce7c0859316b232fc35d8cfcedd6efe7"
+      "sha256": "4df0a4a1fb678020f99b2ca69ca284b4cbc5280a122981364e1c3af7a6bd1169"
     },
     {
       "path": "src/plugins/financial_documents/tools.py",
-      "sha256": "f7a9b296f2447877672761e95e74ec86ad00a13939aa9f32da8bb99f44b7b8f8"
+      "sha256": "22ed40ec0dc741b04c9d132c83c5db229348f5cfb5e9416d1fc750e5f4436426"
     },
     {
       "path": "src/plugins/financial_documents/validation/__init__.py",
@@ -3660,7 +3640,7 @@
     },
     {
       "path": "src/plugins/sensevoice_stt/provider.py",
-      "sha256": "27c6b29aac6f1e3c88ae3bca459701880bb2c355105a12cdca08f2af5bd40a7f"
+      "sha256": "0938944b60aa2adde9c51edd1e1e1fa01ac89b7ce7e3d4ac8b03c3f7f41f2bf8"
     },
     {
       "path": "src/plugins/sensevoice_stt/requirements.txt",
@@ -3700,7 +3680,7 @@
     },
     {
       "path": "src/plugins/tender_journey/dashboard/plugin_api.py",
-      "sha256": "f23cbfabc9bd3ccd183b6ce062f2b756b1d617f63e78ce4389334614388e86fa"
+      "sha256": "76b07907e9604eb6bebc38b669855558acdd5f7c3dd217525b7a349ec2f690e0"
     },
     {
       "path": "src/plugins/tender_journey/default-law-pack.json",
@@ -3708,15 +3688,11 @@
     },
     {
       "path": "src/plugins/tender_journey/desktop/plugin.js",
-      "sha256": "758c28117ce0fdcdf4cacedefa9f63fa585f7aeaf37ad2b9d011b52bba083f15"
-    },
-    {
-      "path": "src/plugins/tender_journey/desktop/use-tender-api.js",
-      "sha256": "8ae67cb879bcec27800e92e8fe9f4981b592b37946c32c437779313dcb0bd04a"
+      "sha256": "c85a1a16e7236172c0537d1223cb298811584178b30d8f4b590130c8be645b1c"
     },
     {
       "path": "src/plugins/tender_journey/plugin.yaml",
-      "sha256": "66dd4273c766f720eb7e68c375ec2fea62120abd8f9bcb16a3ba0b469b5cc095"
+      "sha256": "9ac16e3a74e23ea55e7b563b92f67dec2370eda6e06cd090ef5112a0e5200746"
     },
     {
       "path": "src/plugins/tender_journey/schemas.json",
@@ -3768,7 +3744,7 @@
     },
     {
       "path": "src/plugins/tender_sensitive_term_detection_modeling/docx_output.py",
-      "sha256": "82acf91c286456e213cd7dd76d08b1c38ccd1077b12785ed3766aa5495d39001"
+      "sha256": "f7907964c221d89f357231e03e3c50440ee995910f60e980a20f773e4e6f2cad"
     },
     {
       "path": "src/plugins/tender_sensitive_term_detection_modeling/frame_semantics.py",
@@ -3877,6 +3853,10 @@
     {
       "path": "src/prompts/agents/digital_cfo_metrics.json",
       "sha256": "bff514ffe6353e7f29a1cfee5184a470f70ab9829fd22ae2b4310ffef77641e7"
+    },
+    {
+      "path": "src/prompts/agents/docx-diligence/SKILL.md",
+      "sha256": "02cffa63240716a060d3768be9bca75d528e32edcfc86d9c0ae6e6a2f656f1b9"
     },
     {
       "path": "src/prompts/agents/governed_context.json",
@@ -4027,12 +4007,28 @@
       "sha256": "631835927741a4d2cc58dff96e957fa47c6adac2f243db5580f20e04462c6b7c"
     },
     {
+      "path": "src/prompts/hosted_workspace/action_plan.md",
+      "sha256": "9d7a87b3b10790d33872d367429a9cdbe73fa90ec9052a4373b6213966138478"
+    },
+    {
       "path": "src/prompts/hosted_workspace/decision_context.md",
       "sha256": "369e6f810842055e5616c7f53e9c342d3af2dc330aca6ea06082c20f14ceba08"
     },
     {
+      "path": "src/prompts/hosted_workspace/outcome_review.md",
+      "sha256": "c38c5e66d43b38e71f785e84f451fa250249e551c80f6da2dd80ff5d7ec868f1"
+    },
+    {
       "path": "src/prompts/hosted_workspace/shared_files.md",
       "sha256": "36c42605c5d7e8de714e9a9c139486a50c6e4c82fd3f9cf828ac7814bc1f52f1"
+    },
+    {
+      "path": "src/prompts/hosted_workspace/tender_related_review.md",
+      "sha256": "948caac2e7f771cc0e4e45e201a2f8b9896855ea53d3a50ab9310ee1afb9c250"
+    },
+    {
+      "path": "src/prompts/hosted_workspace/text_decision.md",
+      "sha256": "7fc5ec730855c6b2ec23abb0c15bccb7d84f1220210e0dd17b7f7cd638d0595a"
     },
     {
       "path": "src/prompts/loader.py",
@@ -4081,6 +4077,10 @@
     {
       "path": "src/prompts/normative_schema_production_scoped_v2.txt",
       "sha256": "a38775273be1a15cdac88096cffce094803c32d23f8e627e848d822b194ef5be"
+    },
+    {
+      "path": "src/prompts/normative_schema_production_scoped_v3.txt",
+      "sha256": "a8eaf4f0c1af993016fe6a01564924ce661212a069f7eeb2d4c080e6e83e85ec"
     },
     {
       "path": "src/prompts/normative_schema_production_v1.txt",
@@ -4141,6 +4141,10 @@
     {
       "path": "src/prompts/normative_semantic_production_scoped_v1.txt",
       "sha256": "a5f55690b58d3a5906077cd30b70d91f11ab0b472893fc0199b18cc7a8867901"
+    },
+    {
+      "path": "src/prompts/normative_semantic_production_scoped_v2.txt",
+      "sha256": "22c08cf927bb5ce0e1fc8cab37c63275ab51566d1320fd1894136457efe97df2"
     },
     {
       "path": "src/prompts/normative_semantic_production_v1.txt",
@@ -4715,6 +4719,10 @@
       "sha256": "8745d56766d23e5c25f3868c37c5c8364d9fd3456f863f153370daf5ba14845b"
     },
     {
+      "path": "src/prompts/source_validation_case_production_v5.txt",
+      "sha256": "40a956da5ffdeb7f2278bfaf79e942a585cb6ed49dfb23e53a87e43af7ab6e30"
+    },
+    {
       "path": "src/prompts/tasks/task-runtime-skill.md",
       "sha256": "432a289cd3c9b5460708c0005caf5b7f9db065c6f36bbed5a678c979f2751d44"
     },
@@ -5000,7 +5008,7 @@
     },
     {
       "path": "src/security/sensitive_data/ingestion/source.py",
-      "sha256": "4bf2a4c8fb969c562e13c8547ed944e9e2b5499ad2bb7f6c21d58696ed19f749"
+      "sha256": "364f52f7b793a855f5efeaf3dfd8167da9b553ccb3226d952ea7509472050b32"
     },
     {
       "path": "src/security/sensitive_data/persistence/__init__.py",
@@ -5113,6 +5121,70 @@
     {
       "path": "src/semantier/cognitive_context/telemetry.py",
       "sha256": "261dec769736647e65cba44f11888f7cbda85495ef8bf27bf3e1c646d7557e62"
+    },
+    {
+      "path": "src/semantier/document_extraction/__init__.py",
+      "sha256": "6efeb54afc302b5ee94da8aa31e24afaa4d75b6d372ca03bb943f16ddb0dde86"
+    },
+    {
+      "path": "src/semantier/document_extraction/diligence_review.py",
+      "sha256": "58a077973433cbdd8b37358fdcf06e9928eab3f30d82eeb6e8d6c899e4cfb9fb"
+    },
+    {
+      "path": "src/semantier/document_extraction/parsers/__init__.py",
+      "sha256": "5384bfdb2df380b6557cc7a71d16891415bccaa87699406e236f752c6415389f"
+    },
+    {
+      "path": "src/semantier/document_extraction/parsers/common.py",
+      "sha256": "7d400ae4a1ba0a1badd0a183a49e9b432382a5a0f8c55ced2c25801a19b19e37"
+    },
+    {
+      "path": "src/semantier/document_extraction/parsers/html.py",
+      "sha256": "9c0c4014c8df295004227ff4e86cdab39c3b74de5723ccf0881999bc749770d9"
+    },
+    {
+      "path": "src/semantier/document_extraction/parsers/image.py",
+      "sha256": "bf4ed09c52db32bf58262c1d86d7457580fcde813b4d74b4b17cbf358809ef99"
+    },
+    {
+      "path": "src/semantier/document_extraction/parsers/ooxml.py",
+      "sha256": "17e00cdedb368a72d36da87e1747382e66c3a7bf2c6515caa8b29451d0d75c04"
+    },
+    {
+      "path": "src/semantier/document_extraction/parsers/pymupdf_native.py",
+      "sha256": "15585f6d236d1a335fa9cd68d9e5b9448b71edf054bca3ac9975abde2cbb0c28"
+    },
+    {
+      "path": "src/semantier/document_extraction/parsers/structured.py",
+      "sha256": "70838a8ac664031835b8b01cf4f8a40b0bcc58779b1cf5684b6ec96c3354712a"
+    },
+    {
+      "path": "src/semantier/document_extraction/parsers/text.py",
+      "sha256": "a153c9ec6b83135df2b6fde923f425d2c262aba503be9cc65873a1c1836707ac"
+    },
+    {
+      "path": "src/semantier/document_extraction/parsers/xlsx.py",
+      "sha256": "5f5dc82347dac81601215e3bcd178ce5844a493bfea1f9f6e2b082b3844d1657"
+    },
+    {
+      "path": "src/semantier/document_extraction/providers/__init__.py",
+      "sha256": "5384bfdb2df380b6557cc7a71d16891415bccaa87699406e236f752c6415389f"
+    },
+    {
+      "path": "src/semantier/document_extraction/providers/ocr.py",
+      "sha256": "2bb52b290909799b2487042845d6f1623b250bd262c261df27ee11c72eb17a32"
+    },
+    {
+      "path": "src/semantier/document_extraction/schemas.py",
+      "sha256": "de1423ed067df22d4e61ed1969608e03cf64545ccdc06865a57729d04dbb7517"
+    },
+    {
+      "path": "src/semantier/document_extraction/service.py",
+      "sha256": "e590426c4bb50ba7f20c6d47935d1d42416f4d49c263498046fe5182fa17bb7d"
+    },
+    {
+      "path": "src/semantier/document_extraction/storage.py",
+      "sha256": "2b5f9ae4ea23732f5b7958738938f32f250c539505490d4f1bc1e3ba00d0eaa4"
     },
     {
       "path": "src/semantier/effective_context/__init__.py",
@@ -5228,11 +5300,11 @@
     },
     {
       "path": "src/semantier/knowledge_feature_packs/canonical_source_ir_native_adapter.py",
-      "sha256": "dc60c6fff8524d58a747ddd0450baee7c025f50d584b30b17f2bc548304a4d8c"
+      "sha256": "408c4635c1aa9599a7ca47e65f0216c99a489ca09c38a3c545d9545c4a9c814c"
     },
     {
       "path": "src/semantier/knowledge_feature_packs/evidence_resolver.py",
-      "sha256": "85c7861fc830715a34830920a56d4dc7e178ce090ec857182f4e41b5bd15fd03"
+      "sha256": "3142ec76dfe2b0daad38248dce7fd7085420d2ad5482a59ff80138feff0a5612"
     },
     {
       "path": "src/semantier/knowledge_feature_packs/evidence_selector_builder.py",
@@ -5244,7 +5316,7 @@
     },
     {
       "path": "src/semantier/knowledge_feature_packs/extraction_bakeoff.py",
-      "sha256": "6a9ad9865011884288b3fdc7c97e96f43f4638da1fe7f913c08cac726615b9c0"
+      "sha256": "6d95dad9249feaa33b3ec2b74e2f12aa10c372826cff7d32a26925ca4805430a"
     },
     {
       "path": "src/semantier/knowledge_feature_packs/falkordb_backend.py",
@@ -5296,7 +5368,7 @@
     },
     {
       "path": "src/semantier/knowledge_feature_packs/semantica_adapter.py",
-      "sha256": "07aee173c5c84bbabe04914ba6475f7b36ba22ac7506cd179e9a106cfbbd9c1c"
+      "sha256": "803d53632395386337278b8caf71a5ad13ffabfa7da85f5111873576c262b23e"
     },
     {
       "path": "src/semantier/knowledge_feature_packs/semantica_grounding_assistant.py",
@@ -5544,7 +5616,7 @@
     },
     {
       "path": "src/services/competency_contract_service.py",
-      "sha256": "25dcceff2a985cc2bbf07121154effb3d1a086d71c1309e01f73101a64d57ffb"
+      "sha256": "5337d1a5e0b6322cef902d5d4a144f375b631ae5e016b028f75c9795f5290748"
     },
     {
       "path": "src/services/consequential_convergence_controller.py",
@@ -5588,23 +5660,23 @@
     },
     {
       "path": "src/services/core_one_shot_timer_service.py",
-      "sha256": "3737b328398ce1e8956498fdb1455f0437f7224e4256669006099526ab9275c9"
+      "sha256": "3a9c5cc451ce2fae109f6bf64e6ed8c336ba5aebcea767fd006b1290cfde8138"
     },
     {
       "path": "src/services/core_scheduled_work_service.py",
-      "sha256": "05215ea7dd4dacb0c7047a67e227b576fcaec8aa89f6036df6a349861b460ee4"
+      "sha256": "e78d8ef973ad74ec36a3501a96e01d11e4c06dca2bcd0bf3695f159879c0c2ea"
     },
     {
       "path": "src/services/core_work_execution_service.py",
-      "sha256": "69dc6b47a1780295407a38fe0be6bc0bcfe3afaa6dfc18b0aaf0342943c6394a"
+      "sha256": "bf7f73a59ea01792412b65094807c5c145873f17ce44fc45b952b77ec0dc8d8c"
     },
     {
       "path": "src/services/core_work_service.py",
-      "sha256": "3bcab1db92f72b2bb59cbe23cd347e36ef7dad26bdb49a82dd05884301f1a199"
+      "sha256": "41788e8ef4ab478255bb1387ddf42ed7dbae717b85a6644ac89b6af4894b8f0d"
     },
     {
       "path": "src/services/corpus_graph_schema_capability_service.py",
-      "sha256": "af4f0c0d364c4a0457cdd45b6091f8c3ef9301335339f6fca5a8d020c89eaeea"
+      "sha256": "24a0d598251a647b4cbec1343cfe91fc6b0f22d9cb5b6ccbbe117a4867e5142f"
     },
     {
       "path": "src/services/corpus_graph_schema_induction.py",
@@ -5640,11 +5712,11 @@
     },
     {
       "path": "src/services/deterministic_rule_evaluator.py",
-      "sha256": "9224327f49c1d6f5cafa0af9adfb9348efba673a1650eb5e9e6b8d72fd3b6fc9"
+      "sha256": "7e895ee09d1b7b83d4edd6095ac27c91f41baa4eb78cf0d0e88447e21f6a82fc"
     },
     {
       "path": "src/services/dev_source_local_schema_eligibility.py",
-      "sha256": "fdce3d4debdc71b37edd78bfad1f6a9f7636590bb1732501c4d4fbed2fb5b285"
+      "sha256": "6a094279d906027acf08a7f7c601118b5d9d8c06bbfefeef35df64f6003fb0ee"
     },
     {
       "path": "src/services/documentary-wiki-provenance.md",
@@ -5688,7 +5760,7 @@
     },
     {
       "path": "src/services/expense_reimbursement_service.py",
-      "sha256": "dc28835324a08d669070908671973f52173edba8e08cf50da9e18c3b500fc507"
+      "sha256": "6213c7a65badbe0442f24099cb6300beb1818fd79d4b407e1f2959347b0aeeda"
     },
     {
       "path": "src/services/expense_teaching_policy_service.py",
@@ -5696,7 +5768,7 @@
     },
     {
       "path": "src/services/expense_workbench_service.py",
-      "sha256": "d19a30c9d24187b06ebecc1e53c46dbcdc068872054388766ddcfef8919158d6"
+      "sha256": "60e03d204df9f1ccf76d381c7f22c34ada7d677aeb01e7966676cda0acadc4d8"
     },
     {
       "path": "src/services/external_validation_compiler.py",
@@ -5772,7 +5844,7 @@
     },
     {
       "path": "src/services/governed_what_if_projection.py",
-      "sha256": "c6bdebc11ef1425bb10ecdd91b41852a99dbaad7b084e3ee493f63b5ddc46907"
+      "sha256": "e6d99efdd250c219a024fa8381b400c41c6a6be809c8658ccfe15eb6ebbe5112"
     },
     {
       "path": "src/services/graph_coherence_analyzer.py",
@@ -5796,7 +5868,7 @@
     },
     {
       "path": "src/services/graph_schema_discovery_service.py",
-      "sha256": "b0f5e419db911dfa55da0a6660c1a458bc468e6c9ce59796beaa5bf97249dc97"
+      "sha256": "4d95e6a49d873d1f4c28b8206f0e6376d6a6c79d01d67f6f7979ef4fe634fea7"
     },
     {
       "path": "src/services/graph_schema_learning_service.py",
@@ -5840,7 +5912,7 @@
     },
     {
       "path": "src/services/jd_compliance_review.py",
-      "sha256": "66714a880e188e0fccb8d5c4b897c7e8ea0e9840f62023c27a7bbdd73a26e229"
+      "sha256": "62b1633655e12165c842185a82faee57407945898a7f23b595c099e06b7c044a"
     },
     {
       "path": "src/services/kgl_version_delta_adapter.py",
@@ -5900,11 +5972,11 @@
     },
     {
       "path": "src/services/learning_trace_evidence_service.py",
-      "sha256": "b6e926bacff249d035b46e2632493ab64ff6a365f5b422e61ec78032bab33fca"
+      "sha256": "37bf7ee39d6fb128b01b3702cf7f58e59b4c591342ae7ca236bdf579772d9410"
     },
     {
       "path": "src/services/learning_workbench_service.py",
-      "sha256": "d3f541e1bdf0469dbcf747f3585f744706081a9a900688997f5a798ff2851198"
+      "sha256": "7352a755def1c271ab9622d2b476e7772e36687d0dbc2c8f55ce71e2853cfaae"
     },
     {
       "path": "src/services/legal_evidence_recovery_service.py",
@@ -5912,7 +5984,31 @@
     },
     {
       "path": "src/services/lifecycle_artifact_binding_service.py",
-      "sha256": "4c14ae55dd1689d1f298ac79956ea23a572bfda0c39f5a00a8259c37a73e3c30"
+      "sha256": "6e53f825a8aba26e82c1194d46255651d4516f56e3624cb7fba49cea64563827"
+    },
+    {
+      "path": "src/services/ma_due_diligence/__init__.py",
+      "sha256": "5a044af1d71c22590c861ba59a3011bc63baa8ec4cb6eaf19b08977bcfb28341"
+    },
+    {
+      "path": "src/services/ma_due_diligence/evidence.py",
+      "sha256": "61dff77ea41c1feefc30b7536092cc2a35700083043c598ff1f5c5cdf7e93bdd"
+    },
+    {
+      "path": "src/services/ma_due_diligence/finance.py",
+      "sha256": "fbf3ccea37c27840f7e9f52ed5e3d0bd6989b220b98dbcd10b842b872f0582a6"
+    },
+    {
+      "path": "src/services/ma_due_diligence/journey.py",
+      "sha256": "e62b6e472c0411054a991eb59995079e6c09a9dee338aa2619e300427b075d16"
+    },
+    {
+      "path": "src/services/ma_due_diligence/projection.py",
+      "sha256": "9a9e540568c9e7164b0717abd05eb2e549a43c1989c2508592a75f9643b0ec80"
+    },
+    {
+      "path": "src/services/ma_due_diligence/screening.py",
+      "sha256": "3cc199b93c0c8550c5397eea0f7779b64f05745960c75c3a701d2b2187e89092"
     },
     {
       "path": "src/services/materialized_accepted_graph_bundle_reader.py",
@@ -5976,15 +6072,15 @@
     },
     {
       "path": "src/services/normative_schema_production_service.py",
-      "sha256": "3f24bdd1c8775a1f715c7ff945c007c48737bb29b3a7ce665f3bc6dac985bc43"
+      "sha256": "1011c09403697ef28454907faffcb4612c8facc14ca402c4c9ce10f9dd122abd"
     },
     {
       "path": "src/services/normative_semantic_production_service.py",
-      "sha256": "1d8668a47130f8a5017fbde03e57971e9fa839e49e9b190eb73992702ea4fcd6"
+      "sha256": "279bf92ef7fe9466d763a6bfe576735b38cf9fce7efe9ddb46df67ba880ed724"
     },
     {
       "path": "src/services/normative_source_prompt_view.py",
-      "sha256": "15c60d4ef009dab27e4aa9e633786ec805fe22dd986daa47ce6a7f5a38c232ef"
+      "sha256": "6a8ce7a5399b88582bfaa83fef7ae3886813b5d4105dfa7728be58954bb6aaf2"
     },
     {
       "path": "src/services/ontology_a1_certification_evaluator.py",
@@ -5992,7 +6088,7 @@
     },
     {
       "path": "src/services/ontology_admission_service.py",
-      "sha256": "460a264e2b41b82615904d4c060c3d1d662bafbbe895e3c13e30798c8d14391b"
+      "sha256": "58bf6fbbe308c36a6a4726ed0396b3dab598b8a0ba31da3688e211ffdf103fff"
     },
     {
       "path": "src/services/ontology_audit_service.py",
@@ -6023,8 +6119,12 @@
       "sha256": "48ed656db0f403fe18a5e3d100592370a6bbf27c4451ee566e502f6a714aad20"
     },
     {
+      "path": "src/services/ontology_certification_replay.py",
+      "sha256": "6da4552d8fa2987c7ba734b93e25fa9e911245e9d6c2ceb421bcb47d9e4bd084"
+    },
+    {
       "path": "src/services/ontology_certification_successor_service.py",
-      "sha256": "8b51652d8c48aef7338eb6a44845d354171c762b32805aa44ab28f410bcfcd04"
+      "sha256": "c073eba92cf4d954f23a5b1594f837cac09f7f400e351b1af45e6920704ca2e3"
     },
     {
       "path": "src/services/ontology_diagnosis_service.py",
@@ -6068,11 +6168,11 @@
     },
     {
       "path": "src/services/ontology_quality_evaluators.py",
-      "sha256": "22555bcd3a98f99dd92ab4cc845ec148c6b6a8d90525fd55090287a56f9331b1"
+      "sha256": "60fd1e800aa382acd8fd869111a27182b27399959b94d9421e63caa521e1f97c"
     },
     {
       "path": "src/services/ontology_quality_profile_service.py",
-      "sha256": "31427c1004dad6ca89d577832ff5ec82650466b3543e5737ed9dffc0e27186bd"
+      "sha256": "1482f9dc296a74c18aeeaa30a728400c74de0252c84cf15a3f0da1e01046081d"
     },
     {
       "path": "src/services/ontology_registry_catalog_provider.py",
@@ -6116,7 +6216,7 @@
     },
     {
       "path": "src/services/original_html_source.py",
-      "sha256": "55b9538f4b451b0c44308ce7b10be900be279ea058e42a322b52a958606f8565"
+      "sha256": "6ef174724e5d6c3ad709c611a4102b35d363a1409983090a7f37dda126401c00"
     },
     {
       "path": "src/services/personal_capability_sync_service.py",
@@ -6220,7 +6320,7 @@
     },
     {
       "path": "src/services/retained_context_item_service.py",
-      "sha256": "91710305572bc4a3c36d27858afe2ee5a7bc8761cc415eb41e89d4371c487e73"
+      "sha256": "df2915d3ceccb1cec4b4b32c2ce98a37380a910cb706b54f14e352237b8af2f6"
     },
     {
       "path": "src/services/runtime_comparison_projection_service.py",
@@ -6304,7 +6404,7 @@
     },
     {
       "path": "src/services/runtime_session_service.py",
-      "sha256": "4a7bbd06788f0a93a22a466728e41433bb43d24a947433ffd8e595067cd6ffb1"
+      "sha256": "f7248a852d95dfb7b93d1a4eb74dcc1b55541acab69c98a80b71f04634eb3130"
     },
     {
       "path": "src/services/runtime_temporal_provider.py",
@@ -6356,7 +6456,7 @@
     },
     {
       "path": "src/services/semantier_schema_synthesizer.py",
-      "sha256": "8876e6b5f0f3779a3501e55ce4a96917270c65f5d750a0c566ab3f2be24383dd"
+      "sha256": "14d143a3af137ddc64dc5eb85d22f6b43abfc4f3391661fda669e622847411da"
     },
     {
       "path": "src/services/sensitive_labeling_report_service.py",
@@ -6384,7 +6484,7 @@
     },
     {
       "path": "src/services/source_scoped_schema_eligibility.py",
-      "sha256": "c4facd6e75276398f8f656c76a859b046cd5a817a6f2465a4b4568fe6b635dd2"
+      "sha256": "00d9934d93d7803d689963b76c3c6b7f8d5bfab306efd098690a9ca99292ae76"
     },
     {
       "path": "src/services/source_semantic_witness_service.py",
@@ -6412,7 +6512,7 @@
     },
     {
       "path": "src/services/source_validation_case_production_service.py",
-      "sha256": "9b8ef31e90abf791bcf8b8cf2cfa9532cf15473c7fb0f2a65a7d169fcfe5f554"
+      "sha256": "4cf8538028b62d915c2da6f10cdf93964ed1528ec06edef0859eb8e9154afb22"
     },
     {
       "path": "src/services/stage_attribution_optimization_service.py",
@@ -6436,7 +6536,7 @@
     },
     {
       "path": "src/services/tender_advisory_execution.py",
-      "sha256": "134a60d96bc7b0046567122393339b20ae963d030f5ddf0ddec5ee8d68216b75"
+      "sha256": "02ff296381005b5db6789cf61a499df161456d0bbaab8e25ac9faf42cb68048c"
     },
     {
       "path": "src/services/tender_decision_basis_service.py",
@@ -6444,7 +6544,7 @@
     },
     {
       "path": "src/services/tender_decision_context_formation_service.py",
-      "sha256": "127a607dc3045c26bf1a4ad41c23107f08968c91a35e158ed05885e32040bb09"
+      "sha256": "d3dc97e4cae4ce9938f052910159bc8e2787ca761a51c918d2d9aaeca006a716"
     },
     {
       "path": "src/services/tender_decision_local_projection_service.py",
@@ -6460,7 +6560,7 @@
     },
     {
       "path": "src/services/tender_decision_verification_service.py",
-      "sha256": "5a24626438527bbb95c3dc08e6a7716c6e9649430d51a60e4b8fe95f7af92f71"
+      "sha256": "69c1efb3caf75d2678cff043c4c7423059028ee6b88e0d6d36ee47f195c7ac60"
     },
     {
       "path": "src/services/tender_dev_preview_service.py",
@@ -6472,7 +6572,15 @@
     },
     {
       "path": "src/services/tender_documentary_candidate.py",
-      "sha256": "b999145956f485a15c56002d93790e47ca030c6fc9eca5115f2dea54a5219741"
+      "sha256": "26744b941381204e0db1b7b068ae6993634a6120e88466350c6d01987b11b3ab"
+    },
+    {
+      "path": "src/services/tender_documentary_evidence.py",
+      "sha256": "87cff89578583fe4280f8ee7117e4ef6db514f5247c47f172b85103431f3fc2f"
+    },
+    {
+      "path": "src/services/tender_draft_comparison.py",
+      "sha256": "8121af088bdfc8cfe1a2ba9ebbef98b53baf52f055b5f61ee550a4927515ee75"
     },
     {
       "path": "src/services/tender_dual_source_service.py",
@@ -6504,15 +6612,19 @@
     },
     {
       "path": "src/services/tender_graph_preflight.py",
-      "sha256": "854e97bb40ecd522600605da0798511c665b180d1898f806a0c5634a18ae45e8"
+      "sha256": "2014fd795488b75b08ec684700f58908351c04a7f1a43da59f87a98757c1105a"
     },
     {
       "path": "src/services/tender_journey_service.py",
-      "sha256": "3fca74608009ef665f33153fd3b06034690ff56e9f40600e52c1aaad2ca8b39b"
+      "sha256": "ab7ad75895fbbe1f47ad5c76ef7cfc87d5bee32138971ca85c05653773f64c85"
+    },
+    {
+      "path": "src/services/tender_law_application.py",
+      "sha256": "b080d4ae26f61b6c711a331ca2bacda7d3bf6a8df36994d1e4ad8f7c871d0881"
     },
     {
       "path": "src/services/tender_legal_compliance_service.py",
-      "sha256": "fe589c89344c8b42adbd87977b05c39343ed7d24700b29b6a11b08f2d6bae94d"
+      "sha256": "b7b502ebd08122d4cd39c7b06142c99ae4de9b92cca0a9bed6d321832c0ade1e"
     },
     {
       "path": "src/services/tender_legal_source_review.py",
@@ -6532,11 +6644,15 @@
     },
     {
       "path": "src/services/tender_native_dev_session.py",
-      "sha256": "7013c86946d656089a09caab9d5d5f8a4a3968b733f4f8331932b156c8b1b48c"
+      "sha256": "51cf492ea4b643294c767b00c11e4c3ba8ba633851425541f528f32f8fc2bcb3"
     },
     {
       "path": "src/services/tender_observed_facts_projection_service.py",
-      "sha256": "e4096ff9b41b5c1e8e82d91b0811caff11f191442ee49792c936a0ad87606699"
+      "sha256": "3a21a3c8a615d03d737f3b17c69a3817c7f2abd1b06157131df1bec26c54bdf4"
+    },
+    {
+      "path": "src/services/tender_official_notice_date.py",
+      "sha256": "8de5b7defa7130d598ab276bc62ac32d74f46f4d6865d19ffd6f7c608dc4d0ee"
     },
     {
       "path": "src/services/tender_owner_adoption_service.py",
@@ -6556,15 +6672,27 @@
     },
     {
       "path": "src/services/tender_professional_review.py",
-      "sha256": "3758a1366f529a5251497dd9ea7300ed68b015c60bfa4cdbe5013103003eee06"
+      "sha256": "d1a6e8d540920940418999a7f2a0744031b32965cc7a7b98e78741fdc4611392"
+    },
+    {
+      "path": "src/services/tender_related_evidence.py",
+      "sha256": "f7a7d3772ef24d327b8d24d2671cac1345f5e09715ba5e3daed65b922f62e01c"
+    },
+    {
+      "path": "src/services/tender_report_lifecycle.py",
+      "sha256": "4754736a8d5ea14271b656dfebafe63f171d8d7dababb063467f88fb8b4e2a82"
     },
     {
       "path": "src/services/tender_review_docx.py",
-      "sha256": "9783d42b62b53892b58cd1b6adf2ebc1a41bf19747aa2270d4077e1a00501c01"
+      "sha256": "27c4900c6f7ba3c505cf975ce453d04621381db96fbdf9baf50c98a0f273a435"
+    },
+    {
+      "path": "src/services/tender_review_history.py",
+      "sha256": "f0bcb5756f6df29912fe89109ed2c6a385ec2ee41a45597f1a491a779fedcf7d"
     },
     {
       "path": "src/services/tender_review_service.py",
-      "sha256": "ede5e560894a9d19deec2a1b1d15d95056b6b3023bcd299a253a81c0347652a9"
+      "sha256": "cf09e873a348dd556943eced0c442ef4b62b8b93c8160cbc2840aef959b68368"
     },
     {
       "path": "src/services/tender_scenario_comparison.py",
@@ -6572,7 +6700,7 @@
     },
     {
       "path": "src/services/tender_scoped_review.py",
-      "sha256": "831851a22a5bc710005e9be2217bfa10d5fa5a6a957f7f7fab8aeb8cb05b34f1"
+      "sha256": "c8e4c07b8d06a4d36da1b84f47b05456cfd8e77d3e877d0975ff57f7416e3aaf"
     },
     {
       "path": "src/services/tender_source_case_binding.py",
@@ -6581,6 +6709,10 @@
     {
       "path": "src/services/tender_wingman_judge.py",
       "sha256": "a0d890c92bbfdaf0e97000aecd061282d4685b718a7a5740cc3fa197d15b7484"
+    },
+    {
+      "path": "src/services/tender_zhejiang_notice.py",
+      "sha256": "3eb96899550c1563e6d38cbdc724ba41f37f18ba6982be4f44659f42fb690415"
     },
     {
       "path": "src/services/tutor_plan_service.py",
@@ -6652,11 +6784,19 @@
     },
     {
       "path": "src/services/workspace_artifact_preparation_service.py",
-      "sha256": "a2f322c531290c3a40f3b4b5c1ac2688f3b5baf9682c28646930dadc1bf2a770"
+      "sha256": "9c16592a7ae8d62188920ff04a8c767b6904a5aa07b7431e80453723bd4b7d0e"
     },
     {
       "path": "src/services/workspace_artifact_service.py",
       "sha256": "0b9bf5955004fcd67bb47e30a1afdad12acd95164a3ab0cc27069d79c4ef3021"
+    },
+    {
+      "path": "src/services/workspace_text_context.py",
+      "sha256": "b0e4ea33fa190ea2e869499f1410fbcb18f704100b4db6126bb43dc0bc4c44a4"
+    },
+    {
+      "path": "src/services/workspace_text_evidence.py",
+      "sha256": "c3affcf47c39d242e971b19d52dd5cca0f85d15ee4703c322cc1318d511dadc4"
     },
     {
       "path": "src/skills/governance/architecture-evolution-monitor/SKILL.md",
@@ -6696,7 +6836,7 @@
     },
     {
       "path": "src/status.py",
-      "sha256": "c3f5d94ab720fe9c1e0e63f79f3a9acd72fe79bef16400ec3c2bd6329eab2e33"
+      "sha256": "9698dbc0461110d8aa786251588a88c681a567750cdbc76c1d813d518655c07d"
     },
     {
       "path": "src/storage/__init__.py",
@@ -6708,7 +6848,7 @@
     },
     {
       "path": "src/storage/approval.py",
-      "sha256": "4140e65b203d5a349f6951aca37dd30abfaf9a74e7cfea456d2ed2c49c765fab"
+      "sha256": "ffbb14d7a4d6f95fac39648fcd21e21e2bc395e33a8f779450ea5c708ff31b4b"
     },
     {
       "path": "src/storage/async_postgres_pool.py",
@@ -6741,6 +6881,10 @@
     {
       "path": "src/storage/contextgraph_manifest_postgres.sql",
       "sha256": "beaf6c0cde0849d0b3b7fd0db5c807f3445aca7f69c85c2567e2243c78926c1b"
+    },
+    {
+      "path": "src/storage/coordination_sqlite_rpc_connection.py",
+      "sha256": "dca0773d7666125e0de6092c9dccca546196e888c7d617a35c3eae285d624faf"
     },
     {
       "path": "src/storage/corpus_graph_schema_candidate_store.py",
@@ -6935,6 +7079,10 @@
       "sha256": "0cb2ae95a412174bbc72bf038f3f783e2124181e03d0843c990550fa49396fda"
     },
     {
+      "path": "src/storage/local_approval.py",
+      "sha256": "fc5bc05052b0095add2f546765ec4d7ffb17836001b16c78738985dae4708787"
+    },
+    {
       "path": "src/storage/material_correction_rerun_store.py",
       "sha256": "b0522984cca9cb0bc1e11c3f82dad7bdfaf94f76168d14e8cf2e4964c97a12d3"
     },
@@ -6948,7 +7096,7 @@
     },
     {
       "path": "src/storage/ontology_build_store.py",
-      "sha256": "a87861db252e5c0b4f1235a28a327e1751afdf00b623781b26f51389a17762e2"
+      "sha256": "a51884b5e8d4a6c674c8485c4174b4308223c0755179c9a19e47b0cecd76d338"
     },
     {
       "path": "src/storage/ontology_postgres_connection.py",

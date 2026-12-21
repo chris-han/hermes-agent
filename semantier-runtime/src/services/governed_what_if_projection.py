@@ -1,4 +1,4 @@
-"""Exact geometry for a normalized three-weight scenario with a governed price floor."""
+"""Exact numeric slices and mandatory-condition assessments for hypothetical scenarios."""
 
 from dataclasses import dataclass
 from typing import Literal, get_args
@@ -109,3 +109,23 @@ def project_evaluated_allocation(*, plan, disposition, observed_facts, price_fac
         applicability=applicability,
     )
     return projection
+
+
+AssessmentStatus = Literal["outside", "satisfied", "required", "unknown", "conflict"]
+
+
+def passes_assessment(
+    *, complete: bool, current: bool, internal: AssessmentStatus, obligations: tuple[AssessmentStatus, ...]
+) -> bool:
+    """ClosingAssessment.lean, passes. This tests a bounded model and grants no authority.
+
+    The caller resolves coverage, currency, evidence and applicability first.
+    At least one external condition must be explicitly considered.
+    """
+    return (
+        complete is True
+        and current is True
+        and internal == "satisfied"
+        and bool(obligations)
+        and all(item in ("outside", "satisfied") for item in obligations)
+    )

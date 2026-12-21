@@ -526,6 +526,31 @@ class DurableResponsibilityStore:
             ).fetchone()
         return self._record(row) if row else None
 
+    def retain_at_ready(
+        self, responsibility_id: str, *, expected_checkpoint_version: int, retain
+    ):
+        """Fence a related owner's atomic write without claiming or advancing work."""
+        with self._connect() as conn:
+            hosted.begin_write(conn)
+            try:
+                row = conn.execute(hosted.sql_query(
+                    "SELECT * FROM semantier_responsibilities WHERE responsibility_id=?",
+                    "SELECT * FROM semantier_responsibilities WHERE responsibility_id=%s FOR UPDATE",
+                ), (responsibility_id,)).fetchone()
+                if row is None:
+                    raise KeyError(responsibility_id)
+                current = self._record(row)
+                if (current.lifecycle_state != READY
+                        or current.checkpoint_version != expected_checkpoint_version
+                        or current.lease_owner is not None or current.current_wait_ref is not None):
+                    raise DurableResponsibilityError("exact idle Ready checkpoint required")
+                result = retain(conn, current)
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return result
+
     def latest_checkpoint(self, responsibility_id: str) -> ResponsibilityCheckpoint:
         with self._connect() as conn:
             row = conn.execute(

@@ -568,15 +568,23 @@ def append_managed_reference(*, context, work_id, request_id, ref, expected_vers
         return item
 
 
-def list_managed_work(*, context, limit, cursor):
-    """Bounded keyset query, with no native jobs in the projection."""
+def list_managed_work(*, context, limit, cursor, origin_chat=None):
+    """Bounded keyset query, optionally limited to results for one source Chat."""
     if not hosted.enabled():
         raise RuntimeError('managed work requires PostgreSQL')
+    args = [context.user_id, context.workspace_id, context.organization_id, cursor]
+    query = """SELECT * FROM semantier_jobs WHERE user_id=%s AND workspace_id=%s
+        AND organization_id=%s AND payload_json::jsonb->>'kind'='managed_work.v1' AND job_id>%s"""
+    if origin_chat is not None:
+        from contracts.operations_schedule import OPERATIONS_CHAT
+        query += """ AND payload_json::jsonb ? 'result_hash'
+            AND payload_json::jsonb #>> '{input,kind}'=%s
+            AND payload_json::jsonb #>> '{input,origin_session_ref}'=%s"""
+        args.extend((OPERATIONS_CHAT, origin_chat))
+    query += " ORDER BY job_id LIMIT %s"
+    args.append(limit + 1)
     with _connect() as c:
-        rows = c.execute('''SELECT * FROM semantier_jobs WHERE user_id=%s AND workspace_id=%s
-            AND organization_id=%s AND payload_json::jsonb->>'kind'='managed_work.v1'
-            AND job_id>%s ORDER BY job_id LIMIT %s''',
-            (context.user_id,context.workspace_id,context.organization_id,cursor,limit+1)).fetchall()
+        rows = c.execute(query, args).fetchall()
     return [_job_payload_from_row(row) for row in rows]
 
 
@@ -635,6 +643,44 @@ def reserve_managed_execution(*, context, work_id, run_id, claim, skill=None, mo
             WHERE user_id=%s AND workspace_id=%s AND job_id=%s''',
             (json.dumps(data, sort_keys=True), utc_now_iso(), context.user_id, context.workspace_id, work_id))
         return True
+
+
+def retain_managed_model_start(*, context, work_id, claim, run_id):
+    """Commit the first model acceptance only while the exact worker claim is live."""
+    from agents.durable_responsibility import StaleResponsibilityClaim
+
+    scope = (context.user_id, context.workspace_id, context.organization_id, work_id)
+    with _connect() as conn:
+        fence = conn.execute('''SELECT responsibility_id FROM semantier_responsibilities
+            WHERE responsibility_id=%s AND lifecycle_state='RUNNING' AND lease_owner=%s
+              AND lease_epoch=%s AND checkpoint_version=%s
+              AND CAST(lease_expires_at AS timestamptz)>clock_timestamp()
+            FOR UPDATE''', (claim.responsibility_id, claim.owner_id, claim.lease_epoch,
+                            claim.checkpoint_version)).fetchone()
+        if fence is None:
+            raise StaleResponsibilityClaim('execution start claim is stale')
+        row = conn.execute('''SELECT payload_json FROM semantier_jobs WHERE user_id=%s
+            AND workspace_id=%s AND organization_id=%s AND job_id=%s FOR UPDATE''',
+            scope).fetchone()
+        if row is None:
+            raise KeyError(work_id)
+        data = json.loads(row['payload_json'])
+        reservation = data.get('execution_reservation') or {}
+        if (data.get('kind') != 'managed_work.v1' or data.get('responsibility_id') != claim.responsibility_id
+                or reservation.get('state') != 'reserved' or reservation.get('run_id') != run_id
+                or reservation.get('responsibility_id') != claim.responsibility_id
+                or reservation.get('lease_epoch') != claim.lease_epoch
+                or reservation.get('checkpoint_version') != claim.checkpoint_version):
+            raise StaleResponsibilityClaim('execution start reservation is stale')
+        start = reservation.get('start')
+        if start is None:
+            observed_at = utc_now_iso()
+            start = {'observed_at': observed_at, 'source': 'managed-model-accepted'}
+            reservation['start'] = start
+            conn.execute('''UPDATE semantier_jobs SET payload_json=%s,updated_at=%s
+                WHERE user_id=%s AND workspace_id=%s AND organization_id=%s AND job_id=%s''',
+                (json.dumps(data, sort_keys=True), observed_at, *scope))
+        return start
 
 
 def store_managed_execution_result(conn, *, context, work_id, claim, run_id, result, result_hash):
@@ -1052,30 +1098,95 @@ def record_managed_execution_monitoring(*, context, work_id, run_id, epoch, moni
 
 
 def update_managed_schedule(*, context, work_id, schedule):
-    """Schedule owner holds the scoped work lock; retain concurrent annotations."""
-    with _connect() as c:
-        row = c.execute('SELECT payload_json FROM semantier_jobs WHERE organization_id=%s AND workspace_id=%s AND user_id=%s AND job_id=%s FOR UPDATE', (context.organization_id, context.workspace_id, context.user_id, work_id)).fetchone()
-        if row is None: raise KeyError(work_id)
-        data = json.loads(row['payload_json'])
-        if data.get('kind') not in {'managed_work.v1', 'managed_schedule.v1'}: raise KeyError(work_id)
-        data['schedule'] = schedule
-        c.execute('UPDATE semantier_jobs SET payload_json=%s,updated_at=%s WHERE organization_id=%s AND workspace_id=%s AND user_id=%s AND job_id=%s', (json.dumps(data,sort_keys=True),utc_now_iso(),context.organization_id,context.workspace_id,context.user_id,work_id))
+    update_managed_schedules(context=context, schedules={work_id: schedule})
 
 
-def scheduled_work_rows(*, context=None, phases=None, pending_actions=False, unarmed=False, dispatchable=False, limit=32, kind="managed_work.v1"):
+def update_managed_schedules(*, context, schedules):
+    """The schedule owner holds all scoped Work locks; publish related edits atomically."""
+    with _connect() as conn:
+        for work_id, schedule in sorted(schedules.items()):
+            scope = (context.organization_id, context.workspace_id, context.user_id, work_id)
+            row = conn.execute(
+                'SELECT payload_json FROM semantier_jobs WHERE organization_id=%s AND workspace_id=%s '
+                'AND user_id=%s AND job_id=%s FOR UPDATE', scope,
+            ).fetchone()
+            if row is None:
+                raise KeyError(work_id)
+            data = json.loads(row['payload_json'])
+            if data.get('kind') not in {'managed_work.v1', 'managed_schedule.v1'}:
+                raise KeyError(work_id)
+            data['schedule'] = schedule
+            conn.execute(
+                'UPDATE semantier_jobs SET payload_json=%s,updated_at=%s WHERE organization_id=%s '
+                'AND workspace_id=%s AND user_id=%s AND job_id=%s',
+                (json.dumps(data, sort_keys=True), utc_now_iso(), *scope),
+            )
+
+
+def managed_finish_to_start_successors(*, context, predecessor, limit=65):
+    """Read the incoming-edge owners in the current scope without scanning other tenants."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT job_id FROM semantier_jobs WHERE organization_id=%s AND workspace_id=%s AND user_id=%s "
+            "AND payload_json::jsonb #> '{schedule,finish_to_start}' @> %s::jsonb ORDER BY job_id LIMIT %s",
+            (context.organization_id, context.workspace_id, context.user_id, json.dumps([predecessor]), limit),
+        ).fetchall()
+    return [row['job_id'] for row in rows]
+
+
+def attach_managed_schedule(conn, *, context, work_id, responsibility_id, schedule):
+    """Install a first intent in the exact Ready responsibility's transaction."""
+    scope = (context.organization_id, context.workspace_id, context.user_id, work_id)
+    row = conn.execute(
+        'SELECT payload_json FROM semantier_jobs WHERE organization_id=%s AND workspace_id=%s '
+        'AND user_id=%s AND job_id=%s FOR UPDATE', scope,
+    ).fetchone()
+    if row is None:
+        raise KeyError(work_id)
+    data = json.loads(row['payload_json'])
+    if data.get('kind') != 'managed_work.v1' or data.get('responsibility_id') != responsibility_id:
+        raise KeyError(work_id)
+    if any(data.get(field) is not None for field in ('schedule', 'execution_reservation', 'result_hash')):
+        from agents.durable_responsibility import DurableResponsibilityError
+        raise DurableResponsibilityError('Work already has a schedule, execution or result')
+    data['schedule'] = schedule
+    conn.execute(
+        'UPDATE semantier_jobs SET payload_json=%s,updated_at=%s WHERE organization_id=%s '
+        'AND workspace_id=%s AND user_id=%s AND job_id=%s',
+        (json.dumps(data, sort_keys=True), utc_now_iso(), *scope),
+    )
+
+
+def scheduled_work_rows(*, context=None, phases=None, pending_actions=False, unarmed=False, dispatchable=False,
+                        limit=32, kind="managed_work.v1", operations_dev=False, operations_result_checks=False):
     from agents.corework_execution import scheduler_owner
+    from contracts.operations_schedule import OPERATIONS_DEV_ATTACH, OPERATIONS_DEV_RESULT_CHECK
 
     if type(limit) is not int or not 1 <= limit <= 100: raise ValueError('bounded schedule query required')
     if kind not in {"managed_work.v1", "managed_schedule.v1"}: raise ValueError("unsupported schedule kind")
     query="SELECT * FROM semantier_jobs WHERE payload_json::jsonb->>'kind'=%s AND payload_json::jsonb ? 'schedule'"
     args=[kind]
     owner = scheduler_owner()
-    if owner:
+    if operations_result_checks:
+        if not owner or kind != "managed_work.v1":
+            return []
+        query += """ AND organization_id=%s AND workspace_id=%s AND user_id=%s
+            AND payload_json::jsonb #> '{schedule,requests}' @> %s::jsonb
+            AND NOT (payload_json::jsonb ? 'result_hash')"""
+        args.extend((owner["organization_id"], owner["workspace_id"], owner["user_id"],
+                     json.dumps([{'action': OPERATIONS_DEV_RESULT_CHECK}])))
+    elif owner:
         if kind != "managed_work.v1":
             return []
         query += """ AND organization_id=%s AND workspace_id=%s AND user_id=%s
-            AND jsonb_typeof(payload_json::jsonb #> '{schedule,winman_reminder}')='object'"""
+            AND (jsonb_typeof(payload_json::jsonb #> '{schedule,winman_reminder}')='object'"""
         args.extend((owner["organization_id"], owner["workspace_id"], owner["user_id"]))
+        if operations_dev and not dispatchable:
+            query += (" OR payload_json::jsonb #> '{schedule,requests}' @> %s::jsonb"
+                      " OR payload_json::jsonb #> '{schedule,requests}' @> %s::jsonb")
+            args.extend(json.dumps([{'action': value}])
+                        for value in (OPERATIONS_DEV_ATTACH, OPERATIONS_DEV_RESULT_CHECK))
+        query += ")"
     if context:
         query+=' AND organization_id=%s AND workspace_id=%s AND user_id=%s'
         args += [context.organization_id,context.workspace_id,context.user_id]
@@ -1101,7 +1212,11 @@ def scheduled_work_rows(*, context=None, phases=None, pending_actions=False, una
         query += """ AND payload_json::jsonb->'schedule'->>'paused'='false'
             AND NOT (payload_json::jsonb->'schedule' ? 'winman_receipt')
             AND NOT (payload_json::jsonb->'schedule' ? 'winman_continuation_receipt')
-            AND NOT (payload_json::jsonb->'schedule' ? 'pending_action')"""
+            AND NOT (payload_json::jsonb->'schedule' ? 'pending_action')
+            AND NOT COALESCE(payload_json::jsonb #> '{schedule,requests}' @> %s::jsonb, false)
+            AND NOT COALESCE(payload_json::jsonb #> '{schedule,requests}' @> %s::jsonb, false)"""
+        args.extend(json.dumps([{'action': value}])
+                    for value in (OPERATIONS_DEV_ATTACH, OPERATIONS_DEV_RESULT_CHECK))
     if unarmed:
         query+=" AND payload_json::jsonb->'schedule'->>'paused'='false' AND EXISTS (SELECT 1 FROM semantier_timer_occurrences t WHERE t.timer_id=payload_json::jsonb->'schedule'->>'timer_id' AND t.provider_ref IS NULL AND t.state='SCHEDULED')"
     query+=' ORDER BY updated_at,job_id LIMIT %s';args.append(limit)

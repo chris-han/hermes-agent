@@ -792,9 +792,13 @@ class PrepareWorkspaceArtifactCommandV1(_WorkspaceArtifactPinnedCommand):
     purpose: Literal["DESIGN_SOURCE", "RUNTIME_TARGET"]
     expected_preparation_pin: ArtifactPinV1 | None
     expected_preparation_revision: Annotated[int, Field(strict=True, ge=0)] | None
+    source_structure: Literal["NUMBERED_LEGAL_HTML"] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def verify_preparation_expectation(self):
+        if self.source_structure is not None and self.purpose != "DESIGN_SOURCE":
+            raise ValueError("structured legal HTML requires a design source")
         if (self.expected_preparation_pin is None) != (self.expected_preparation_revision is None):
             raise ValueError("expected preparation pin and revision must be paired")
         if self.expected_preparation_pin is not None and self.expected_preparation_pin.artifact_kind != "workspace_artifact_preparation":

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from plugins.document_extraction.storage import BoundSession, bound_session, resolve_session_ref, utc_now_iso, write_json_artifact, sha256_payload
+from semantier.document_extraction.storage import BoundSession, bound_session, resolve_session_ref, utc_now_iso, write_json_artifact, sha256_payload
 
 from . import schemas
 from .adapters import (

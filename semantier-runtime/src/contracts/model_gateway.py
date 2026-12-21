@@ -106,8 +106,11 @@ class Deployment:
         if (self.normalizer_version == OPENAI_RESPONSES_USAGE_PINS[0]
                 and (self.provider_model_id != OPENAI_RESPONSES_SOL_MODEL
                      or self.model_version != 'gpt-6.1-sol' or self.version_status != 'PINNED'
-                     or set(self.capabilities) - {'chat', 'tools', 'reasoning'})):
+                     or set(self.capabilities) - {'chat', 'tools', 'reasoning', 'structured_output'})):
             raise ValueError('Responses requires the pinned nonstreaming GPT-6.1 Sol deployment')
+        if (self.normalizer_version == OPENAI_RESPONSES_USAGE_PINS[0] and
+                'structured_output' in self.capabilities and (self.capability_profile or {}).get('structured_output') is not True):
+            raise ValueError('Sol Responses structured output requires an explicit deployment capability')
         if self.tokens_per_minute is not None and (type(self.tokens_per_minute) is not int or not 1 <= self.tokens_per_minute <= 1000000):
             raise ValueError('tokens_per_minute must be an integer in 1..1000000')
         for identifier in (self.deployment_id,self.alias,self.revision,self.account_id,self.provider,self.protocol,self.native_model_id):

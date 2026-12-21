@@ -162,6 +162,7 @@ class QualityProfileApplicabilityReviewV1(_Addressed):
     candidate: ArtifactPinV1
     validation: ArtifactPinV1
     entries: tuple[QualityRequirementApplicabilityEntryV1, ...] = Field(min_length=1)
+    exception_review: ArtifactPinV1 | None = Field(default=None, exclude_if=lambda value: value is None)
     conflict_audit_hash: str = Field(pattern=SHA256_PATTERN)
     conflict_audit: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     precedence_expectations: tuple[QualityPrecedenceExpectationV1, ...] = Field(default=(), exclude_if=lambda value: not value)

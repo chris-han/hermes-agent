@@ -169,34 +169,15 @@ def command_correction(args: argparse.Namespace) -> int:
     return 0
 
 
-def command_capabilities(_: argparse.Namespace) -> int:
+def command_capabilities(args: argparse.Namespace) -> int:
     _json({
-        "available": [
-            "knowledge.list",
-            "knowledge.search",
-            "knowledge.concept",
-            "knowledge.show",
-            "knowledge.artifact",
-            "knowledge.taxonomy",
-            "knowledge.impacted",
-            "knowledge.validate",
-            "knowledge.correction",
-            "knowledge.capabilities",
-            "decision.record",
-            "decision.show",
-            "operations.validate",
-            "operations.ready",
-            "operations.impact",
-            "operations.explain",
-            "learning.list",
-            "learning.show",
-        ],
+        "available": args.available,
         "unsupported": [{
             "operation": "persist source-grounded formation candidate",
             "reason": "The existing KnowledgeFormationToolAPI requires authenticated session and governed upload refs.",
             "owner": "agents.knowledge_formation_tool_api.KnowledgeFormationToolAPI",
         }],
-        "storage": "Knowledge reads governed repository files. Decision and learning reads use the existing scoped SQLite kernel store. Standalone database commands refuse to select hosted PostgreSQL. Operations delegate read-only dependency projections to the installed Livingware operator.",
+        "storage": "Knowledge discovery reads governed repository files. Artifact reads and decision and learning operations use the scoped SQLite kernel store. Standalone database commands refuse to select hosted PostgreSQL. Operations delegate read-only dependency projections to the installed Livingware operator.",
     })
     return 0
 
@@ -375,7 +356,7 @@ def build_parser() -> argparse.ArgumentParser:
     correction.add_argument("ref")
     correction.set_defaults(run=command_correction)
 
-    capability_list = commands.add_parser("capabilities", help="Report supported and owner-bound knowledge operations")
+    capability_list = commands.add_parser("capabilities", help="Report registered Core commands and owner-bound operations")
     capability_list.set_defaults(run=command_capabilities)
 
     decision = capabilities.add_parser("decision", help="Inspect or retain a non-authoritative kernel DecisionRecord")
@@ -389,14 +370,14 @@ def build_parser() -> argparse.ArgumentParser:
         item.set_defaults(run=command_decision)
 
     operations = capabilities.add_parser("operations", help="Compute plan dependencies and selective reassessment")
-    operations.add_argument("operation", choices=("derive", "validate", "ready", "next", "impact", "explain", "resume"))
+    operation = operations.add_argument("operation", choices=("derive", "validate", "ready", "next", "impact", "explain", "resume"))
     operations.add_argument("plan", help="Governed repository-relative plan reference")
     operations.add_argument("--before", help="Prior plan snapshot for selective impact")
     operations.add_argument("--package", help="Limit projection to one package")
     operations.add_argument("--operator", help="Installed Livingware dependency_operator.py (discovered when omitted)")
     operations.set_defaults(run=command_operations)
 
-    learning = capabilities.add_parser("learning", help="Inspect native ChangeCandidate lifecycle and successor pins")
+    learning = capabilities.add_parser("learning", help="Inspect candidates and record or verify scoped workflow learning")
     learning_commands = learning.add_subparsers(dest="operation", required=True)
     for name in ("list", "show", "record-workflow", "verify-workflow"):
         item = learning_commands.add_parser(name)
@@ -412,6 +393,18 @@ def build_parser() -> argparse.ArgumentParser:
             item.add_argument("--actor", required=True, help="Local attribution only, not authentication")
             item.add_argument("--consume", help="JSON object with exact prior assessment and successor_input pins")
         item.set_defaults(run=command_learning)
+
+    # Derive discovery from the same registrations used for parsing and help.
+    capability_list.set_defaults(available=[
+        f"{namespace}.{verb}"
+        for namespace, verbs in (
+            ("knowledge", commands.choices),
+            ("decision", decision_commands.choices),
+            ("operations", operation.choices),
+            ("learning", learning_commands.choices),
+        )
+        for verb in verbs
+    ])
     return parser
 
 

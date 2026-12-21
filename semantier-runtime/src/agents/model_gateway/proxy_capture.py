@@ -301,7 +301,8 @@ def _internal_read_origin(value):
 
 
 class CaptureTransport(httpx.AsyncBaseTransport):
-    def __init__(self, store, origins, *, control_origin=None, transport=None):
+    def __init__(self, store, origins, *, control_origin=None, transport=None, rehearsal=None):
+        self.rehearsal = rehearsal
         from agents.model_gateway.tls_failure_capture import TlsFailureTransport
         self.store = store
         self.origins = dict(origins)
@@ -343,6 +344,15 @@ class CaptureTransport(httpx.AsyncBaseTransport):
                 'request_method': request.method, 'request_url': str(request.url),
                 'request_sha256': hashlib.sha256(request.content).hexdigest(),
                 'transformation_identity': attempt.transformation_identity or {'engine': 'UNRESOLVED'}}
+        if self.rehearsal is not None:
+            admission = await self.store.capture_admission(attempt.attempt_id, attempt.invocation_id)
+            # A caller-owned stream can differ from .content, or change while Billing
+            # claims the send. Give native HTTP its own snapshot of the checked bytes.
+            snapshot = httpx.Request(request.method, request.url, headers=request.headers,
+                                     content=bytes(request.content), extensions=dict(request.extensions))
+            if self.rehearsal(admission, attempt, snapshot) is not True:
+                raise ValueError('rehearsal verification unavailable')
+            request = snapshot
         await self.store.claim_native_send(attempt.attempt_id,attempt.invocation_id,provider)
         attempt.sends = 1
         response = await self.native.handle_async_request(request)

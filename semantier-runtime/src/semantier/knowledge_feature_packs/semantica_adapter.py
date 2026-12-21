@@ -270,10 +270,8 @@ class InProcessSemanticaAdapter:
         try:
             from semantica.kg.entity_resolver import EntityResolver
         except ModuleNotFoundError as exc:
-            # The pinned exact resolver only needs scipy for optional numeric
-            # helpers. Keep the provider path Semantica-owned and preserve the
-            # exact strategy when that optional wheel is absent in a minimal
-            # runtime image; this is not a provider or model fallback.
+            # Without SciPy the native resolver cannot load. Preserve the
+            # extracted records for lineage, without claiming a native merge.
             if exc.name != "scipy":
                 raise
             class EntityResolver:  # type: ignore[no-redef]

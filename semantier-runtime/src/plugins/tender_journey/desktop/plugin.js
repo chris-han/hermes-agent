@@ -5,7 +5,19 @@ import {
   useTheme,
   host, useValue, usePluginI18n, ROUTES_AREA, SIDEBAR_NAV_AREA, PALETTE_AREA
 } from '@hermes/plugin-sdk'
-import { useTenderApi } from './use-tender-api.js'
+export function useTenderApi(cloudOrigin, managed, session, rest) {
+  return useCallback((path, options = {}) => {
+    if (!cloudOrigin) return Promise.reject(new Error('Select Semantier Cloud in Core Chat to open Tender Workbench.'))
+    const operation = new URL('/api/plugins/tender_journey' + path, cloudOrigin)
+    if (managed && session) operation.searchParams.set('session_ref', session)
+    if (!window.hermesDesktop) {
+      return rest(operation.pathname.slice('/api/plugins/tender_journey'.length) + operation.search, options)
+    }
+    return window.hermesDesktop.workspace.tenderReview(cloudOrigin,
+      operation.pathname + operation.search, options.method || 'GET', options.body)
+  }, [cloudOrigin, managed, session, rest])
+}
+
 
 // The shared document canvas is supplied by Workbench hosts that wire in the
 // Unified Renderer. Native Hermes Desktop hosts may not expose it yet, so keep
@@ -177,6 +189,7 @@ const LOCALES = {
     "loadingAdmittedPacks": "Reading admitted Law Packs.",
     "suggestedIntentRole": "Suggested",
     "decisionDesign": "Decision Design",
+    "developmentScenariosOnly": "To compare saved scenarios, open this review in a DEVELOPMENT workspace.",
     "weightedResult": "Governed what-if result",
     "weightedUnavailable": "Numeric feasible region unavailable",
     "weightedInside": "Inside the numeric feasible region",
@@ -472,6 +485,7 @@ const LOCALES = {
     "loadingAdmittedPacks": "正在读取已准入的法律知识包。",
     "suggestedIntentRole": "建议",
     "decisionDesign": "决策推演",
+    "developmentScenariosOnly": "仅可在开发环境工作区比较已保存的情景。",
     "weightedResult": "权重情景结果",
     "weightedUnavailable": "未确定数值可行域",
     "weightedInside": "在数值可行域内",
@@ -959,7 +973,7 @@ function ScenarioComparison({ scenarios, request, addScenarioToChat }) {
         type: 'button', key: row.pin.artifact_hash, disabled: busy, onClick: () => savedAction('reopen', row.pin),
       }, t('reopenComparison') + ' · ' + row.selected.artifact_hash.slice(-10) + ' · ' + row.pin.artifact_hash.slice(-10)))),
         error && h('p', { role: 'alert' }, t(error)),
-        stale && h('p', { role: 'status' }, t('comparisonStale')),
+        h(pluginSdk.PendingComparison, { pending: stale }, t('comparisonStale')),
         result && h('div', { role: 'status' },
           result.priority_options && h('div', { style: stack },
             h('p', null, t(result.priority_options.preference_evidence_refs.length ? 'comparePriorityQuestion' : 'compareConditionalPriority')),
@@ -1156,7 +1170,7 @@ const contextQuestionKey = (session, context, item) =>
 
 let pendingReviewReturn = null
 
-function TenderPage({ view: initialView = 'review' }) {
+function TenderPage({ rest, view: initialView = 'review' }) {
   const [view, setView] = useState(initialView)
   const t = usePluginI18n('tender_journey')
   const profile = useValue(host.state.profile)
@@ -1251,12 +1265,13 @@ function TenderPage({ view: initialView = 'review' }) {
   const verifiedPackage = selectedRelease && publishedPack?.release_pin.artifact_hash === selectedRelease.pin.artifact_hash
     ? publishedPack : null
   const model = data?.models.find(m => m.model_pin.artifact_ref === modelRef)
-  const api = useTenderApi(cloudOrigin, managed, session)
+  const api = useTenderApi(cloudOrigin, managed, session, rest)
 
-  function focusPane(pane) {
-    pane.current?.scrollIntoView({ block: 'nearest' })
-    pane.current?.focus({ preventScroll: true })
-  }
+  const inspection = pluginSdk.useSourceInspection(
+    JSON.stringify([connectionId, gateway, profile, session, report?.report_hash]),
+    () => page.current,
+  )
+  const returnToReport = () => inspection.restore(() => {}, { fallback: () => reportPane.current })
 
   function clearReview() {
     returnPosition.current = null
@@ -1287,6 +1302,15 @@ function TenderPage({ view: initialView = 'review' }) {
   useEffect(() => {
     ++generation.current
     perform(async live => {
+      if (!window.hermesDesktop) {
+        const value = await rest('/managed-session')
+        if (live()) {
+          setCloudOrigin(window.location.origin)
+          setConnection(value)
+          setManaged(true)
+        }
+        return
+      }
       const registry = await window.hermesDesktop.connections.list()
       const cloudSources = (registry.connections || []).filter(source => source.transport === 'semantier-workspace-http')
       const cloud = cloudSources.find(source => source.id === registry.primary)
@@ -1351,7 +1375,7 @@ function TenderPage({ view: initialView = 'review' }) {
   }, [])
 
   useEffect(() => {
-    if (!cloudOrigin) return
+    if (!cloudOrigin || !window.hermesDesktop) return
     return window.hermesDesktop.workspace.onIdentityChanged(origin => {
       if (new URL(origin).origin !== cloudOrigin) return
       const token = ++generation.current
@@ -1437,6 +1461,7 @@ function TenderPage({ view: initialView = 'review' }) {
     review.preparation_pin.artifact_hash === context?.preparation_pin?.artifact_hash &&
     review.preparation_pin.artifact_ref === context.preparation_pin.artifact_ref)
   const items = allItems.filter(i => !search || i.exact_quote.includes(search)).slice(0, 60)
+  const canCompareScenarios = !managed || data?.scenario_comparison === true
   const activeScenarioHistory = scenarioHistory?.session === session ? scenarioHistory : null
   async function openManagedReviewSession(selected, live) {
     const selectedScope = connection?.scope
@@ -1556,12 +1581,14 @@ function TenderPage({ view: initialView = 'review' }) {
     if (live()) setPriorReports({ scope: priorProposalScope, items })
   })
   const openCitedOriginal = () => {
-    if (citedSourceMatches) return focusPane(sourcePane)
+    if (!hasCitedOccurrence) return
+    const reveal = () => inspection.open(citedTarget.subject.evidence_ref, () => {}, () => sourcePane.current)
+    if (citedSourceMatches) return reveal()
     return perform(async live => {
       const source = await api('/report-source', { method: 'POST', body: pin('tender_review_report', report, 'report') })
       if (live()) {
         setReportSource(source)
-        focusPane(sourcePane)
+        reveal()
       }
     })
   }
@@ -1757,7 +1784,7 @@ function TenderPage({ view: initialView = 'review' }) {
     return () => { current = false }
   }, [managed, connection, data, view, api])
   useEffect(() => {
-    if (!managed || !data || view !== 'review' || data.session_ref !== session) return
+    if (!managed || !data?.scenario_comparison || view !== 'review' || data.session_ref !== session) return
     let current = true
     setScenarioHistory(null)
     api('/scenario-history')
@@ -1844,7 +1871,7 @@ function TenderPage({ view: initialView = 'review' }) {
             additionalPacks ? 'noAdmittedPacks' : 'admittedPacksUnavailable'))),
     !data && h('section', { style: { ...stack, maxWidth: 520 } },
       h('h2', { style: { margin: 0, fontSize: 16 } }, managed ? t('workspaceReviewSessions') : t('managedSignIn')),
-      !managed && h('div', { style: stack },
+      !managed && window.hermesDesktop && h('div', { style: stack },
         h('p', null, 'Use the Semantier Cloud account already signed in from Core Chat.'),
         action('Sign in to Semantier Cloud', () => perform(async live => {
           if (!cloudOrigin) throw new Error('Add Semantier Cloud from Core Chat first.')
@@ -1880,7 +1907,7 @@ function TenderPage({ view: initialView = 'review' }) {
           entries: decisionIntent,
           updateEntries: !managed && scenarioSelection && !busy ? entries => { setDecisionIntent(entries); setEvaluation(null) } : undefined,
         }),
-        h(ScenarioComparison, {
+        !canCompareScenarios ? h('p', null, t('developmentScenariosOnly')) : h(ScenarioComparison, {
           key: 'comparison:' + JSON.stringify([context.session_ref, context.material_context_revision]),
           scenarios: previews,
           request: api,
@@ -1998,7 +2025,13 @@ function TenderPage({ view: initialView = 'review' }) {
           }
         })))),
       h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,300px),1fr))', gap: 24, alignItems: 'start' } },
-        h('section', { id: 'knowledge-documents', ref: sourcePane, tabIndex: -1, style: stack },
+        h('section', { id: 'knowledge-documents', ref: sourcePane, tabIndex: -1, style: stack,
+          onKeyDown: e => {
+            if (e.key === 'Escape' && !e.defaultPrevented && citedSourceMatches) {
+              e.stopPropagation()
+              returnToReport()
+            }
+          } },
           h('h2', { style: { margin: 0, fontSize: 16 } }, t('documentSource')),
           view === 'review' && select(t('reviewRole'), reviewRole,
             [['author', t('selfReview')], ['reviewer', t('professionalReview')]],
@@ -2014,7 +2047,7 @@ function TenderPage({ view: initialView = 'review' }) {
               onEvidenceReady: restorePageScroll,
               scopeKey: [connectionId, gateway, profile], t,
             }),
-          citedSourceMatches && action(t('returnToCitingReport'), () => focusPane(reportPane), false, 'outline'),
+          citedSourceMatches && action(t('returnToCitingReport'), returnToReport, false, 'outline'),
           scopedClauseSources.length > 0 && h('section', { style: stack, 'data-testid': 'tender-scoped-clause-sources' },
             h('h3', null, t('scopedClauseSources')),
             ...scopedClauseSources.map(review => h('div', { key: review.review_ref, style: stack },
@@ -2177,10 +2210,14 @@ function TenderPage({ view: initialView = 'review' }) {
       record && h('section', { style: stack, 'data-testid': 'native-tender-record' },
         h('h2', { style: { margin: 0, fontSize: 16 } }, t('savedReview')),
         h('div', { style: mono }, record.record_ref + ' · ' + record.record_hash),
-        h('div', null, t('author') + record.recorded_by + ' · ' + record.recorded_at),
-        record.action === 'PROPOSE_CHANGE' && h('div', { 'data-testid': 'native-tender-saved-proposal' },
-          h('p', { style: quoteStyle }, record.proposed_replacement),
-          h('p', null, t('correctionImpactUnknown'))),
+        h(pluginSdk.ReviewSummary, {
+          judgment: h('div', null, t('author') + record.recorded_by + ' · ' + record.recorded_at,
+            record.user_note && h('p', { style: quoteStyle }, record.user_note)),
+          proposal: record.action === 'PROPOSE_CHANGE' && h('div', { 'data-testid': 'native-tender-saved-proposal' },
+            h('h3', null, t('proposedCorrection')),
+            h('p', { style: quoteStyle }, record.proposed_replacement)),
+          status: record.action === 'PROPOSE_CHANGE' && t('correctionImpactUnknown'),
+        }),
         action(t('reopenSavedReview'), () => perform(async live => {
           const value = await api('/reopen', { method: 'POST', body: pin('tender_review_record', record, 'record') })
           if (live()) { setRecord(value); setNote(value.user_note); setDisposition(value.action); setRequestedMaterial(value.requested_material); setEvaluation({ preview: value.dev_preview_snapshot, native_execution: null }); setStatus(['savedReviewReopened']) }
@@ -2298,7 +2335,7 @@ function TenderPage({ view: initialView = 'review' }) {
               const value = await api('/reopen', { method: 'POST', body: report_pin })
               if (live()) { setReport(value); setReportSource(null); setStatus(['historicalReport']) }
             }))))),
-      h('details', null, h('summary', null, t('savedScenarios')),
+      canCompareScenarios && h('details', null, h('summary', null, t('savedScenarios')),
         activeScenarioHistory?.failed && h('p', { role: 'status' }, t('scenarioHistoryUnavailable')),
         ...previews.filter(saved => saved.weighted_scenario).map(saved =>
           h('div', { key: saved.preview_ref }, action(saved.recorded_at + ' · ' + saved.preview_ref.slice(-12),
@@ -2324,17 +2361,17 @@ export default {
     ctx.i18n.register(LOCALES)
     const t = ctx.i18n.t
     ctx.registerMany([
-      { id: 'assets-page', area: ROUTES_AREA, data: { path: '/knowledge-assets' }, render: () => h(TenderPage, { view: 'overview' }) },
-      { id: 'documents-page', area: ROUTES_AREA, data: { path: '/knowledge-documents' }, render: () => h(TenderPage, { view: 'documents' }) },
-      { id: 'law-packs-page', area: ROUTES_AREA, data: { path: '/knowledge-law-packs' }, render: () => h(TenderPage, { view: 'law-packs' }) },
-      { id: 'page', area: ROUTES_AREA, data: { path: '/tender-law-review' }, render: () => h(TenderPage, {}) }
+      { id: 'assets-page', area: ROUTES_AREA, data: { path: '/knowledge-assets' }, render: () => h(TenderPage, { rest: ctx.rest, view: 'overview' }) },
+      { id: 'documents-page', area: ROUTES_AREA, data: { path: '/knowledge-documents' }, render: () => h(TenderPage, { rest: ctx.rest, view: 'documents' }) },
+      { id: 'law-packs-page', area: ROUTES_AREA, data: { path: '/knowledge-law-packs' }, render: () => h(TenderPage, { rest: ctx.rest, view: 'law-packs' }) },
+      { id: 'page', area: ROUTES_AREA, data: { path: '/tender-law-review' }, render: () => h(TenderPage, { rest: ctx.rest }) }
     ])
     const registerLabels = () => ctx.registerMany([
       {
         id: 'workbench-documents',
         area: 'interactionWorkbenchView',
         title: t('documents'),
-        render: () => h(TenderPage, { view: 'documents' }),
+        render: () => h(TenderPage, { rest: ctx.rest, view: 'documents' }),
       },
       { id: 'assets-nav', area: SIDEBAR_NAV_AREA, data: { icon: 'law', label: t('assets'), path: '/knowledge-assets' } },
       { id: 'documents-nav', area: SIDEBAR_NAV_AREA, data: { icon: 'file', label: t('documents'), path: '/knowledge-documents' } },

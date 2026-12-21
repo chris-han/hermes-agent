@@ -61,11 +61,11 @@ def main():
     from agents.model_gateway.selection import protected_workspace_inference_url
     from agents.sessiondb_dev_handoff import receive_local_credentials
     from agents.sessiondb_dev_selector import _require_identity_login_without_session_access
-    from hermes_state_backend import postgres_enabled
+    from agents.session_mode import SessionMode, workspace_session_mode
     from storage.hosted_postgres import enabled as hosted_postgres_enabled
 
     if (os.environ.get("SEMANTIER_ENVIRONMENT") != "development"
-            or not postgres_enabled() or not hosted_postgres_enabled()):
+            or workspace_session_mode() is SessionMode.LOCAL or not hosted_postgres_enabled()):
         raise RuntimeError("Agent execution requires scoped DEVELOPMENT PostgreSQL")
     if (not re.fullmatch(r"[0-9a-fA-F]{64}", os.environ.get("SEMANTIER_SESSION_VERIFY_KEY", ""))
             or "SEMANTIER_SESSION_SIGNING_KEY" in os.environ or "SEMANTIER_SESSION_SECRET" in os.environ):

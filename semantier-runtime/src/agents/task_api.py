@@ -222,7 +222,7 @@ def create_app(*, core_delivery_transport_factory=None, core_channel_transport_f
 def register_core_work_routes(
     app, *, context_owner, managed_execution, scheduled_work,
     execution_for_request=None, include_meeting_work=True, include_scheduled_work=True,
-    scheduled_work_read_only=False,
+    scheduled_work_read_only=False, include_dev_operations_attach=False,
 ):
     """Register signed Core Work/Meeting/Schedule routes on any managed app."""
     context = context_owner
@@ -337,6 +337,11 @@ def register_core_work_routes(
         async def scheduled_call(request, operation_name, *args):
             from agents.durable_responsibility import DurableResponsibilityError
             ctx=await asyncio.to_thread(context,request)
+            if operation_name in {'attach_development_operations', 'record_development_operations_log',
+                                 'edit_development_operations_plan'}:
+                from agents.corework_execution import persistent_work_workspace
+                if not persistent_work_workspace(ctx):
+                    raise HTTPException(403, 'Current designated Development Workspace required')
             try:
                 return await call_workspace(ctx, lambda: getattr(
                     resolve_service(scheduled_work), operation_name,
@@ -353,6 +358,41 @@ def register_core_work_routes(
         @app.get('/api/scheduled-work/{work_id}')
         async def get_schedule(work_id: str,request: Request):
             return await scheduled_call(request,'get',work_id)
+
+        if scheduled_work_read_only and include_dev_operations_attach:
+            @app.post('/api/work-items/{work_id}/operations-dev-schedule')
+            async def attach_operations_dev_schedule(work_id: str, request: Request):
+                from agents.model_gateway.auth import csrf
+
+                csrf(request)
+                try:
+                    body = await request.json()
+                except ValueError as exc:
+                    raise HTTPException(400, 'Invalid Operations scheduling request') from exc
+                row, created = await scheduled_call(request, 'attach_development_operations', work_id, body)
+                return JSONResponse(status_code=201 if created else 200, content=row)
+
+            @app.post('/api/work-items/{work_id}/operations-dev-plan-edit')
+            async def edit_operations_dev_plan(work_id: str, request: Request):
+                from agents.model_gateway.auth import csrf
+
+                csrf(request)
+                try:
+                    body = await request.json()
+                except ValueError as exc:
+                    raise HTTPException(400, 'Invalid Operations plan edit') from exc
+                return await scheduled_call(request, 'edit_development_operations_plan', work_id, body)
+
+            @app.post('/api/work-items/{work_id}/operations-dev-log')
+            async def record_operations_dev_log(work_id: str, request: Request):
+                from agents.model_gateway.auth import csrf
+
+                csrf(request)
+                try:
+                    body = await request.json()
+                except ValueError as exc:
+                    raise HTTPException(400, 'Invalid Operations checkpoint') from exc
+                return await scheduled_call(request, 'record_development_operations_log', work_id, body)
 
         if not scheduled_work_read_only:
             @app.post('/api/scheduled-work')
@@ -377,10 +417,11 @@ def register_core_work_routes(
         return JSONResponse(status_code=201 if created else 200, content=row)
 
     @app.get("/api/work-items")
-    async def list_work(request: Request, limit: int = 25, cursor: str = ''):
+    async def list_work(request: Request, limit: int = 25, cursor: str = '', origin_chat: str | None = None):
         ctx = await asyncio.to_thread(context, request)
         try:
-            return await call_workspace(ctx, lambda: work_service().list(ctx, limit, cursor))
+            filters = {'origin_chat': origin_chat} if origin_chat is not None else {}
+            return await call_workspace(ctx, lambda: work_service().list(ctx, limit, cursor, **filters))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 

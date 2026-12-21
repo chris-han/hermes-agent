@@ -4,7 +4,8 @@ from hashlib import sha256
 from pathlib import Path
 
 from contracts.ontology_admission import RuntimeExecutionEpochV1
-from contracts.ontology_validation import CompiledRulePlanV1
+from contracts.ontology_paired_evaluation import ObservedFactsV1
+from contracts.ontology_validation import CompiledRulePlanV1, RuntimeRuleEvaluationSetV1
 
 
 TENDER_ADVISORY_EVENT_PREFIX = "tender-advisory:"
@@ -48,3 +49,19 @@ def verify_tender_advisory_epoch(
     )
     if epoch != expected:
         raise ValueError("TENDER_ADVISORY_EPOCH_MISMATCH")
+
+
+def evaluate_tender_advisory(
+    *, plan: CompiledRulePlanV1, epoch: RuntimeExecutionEpochV1, release_ref: str,
+    canonical_source_ir_hash: str, observed: ObservedFactsV1, target_evidence_ref: str,
+) -> RuntimeRuleEvaluationSetV1:
+    """Apply the same pinned program, evidence and effective time on every host."""
+    from services.deterministic_rule_evaluator import DeterministicRuleEvaluator
+
+    verify_tender_advisory_epoch(
+        epoch, plan=plan, release_ref=release_ref, canonical_source_ir_hash=canonical_source_ir_hash,
+    )
+    return DeterministicRuleEvaluator().evaluate_rules(
+        plan=plan, execution_epoch=epoch, observed_facts=observed,
+        target_evidence_refs=(target_evidence_ref,), evaluated_at=epoch.business_effective_at,
+    )

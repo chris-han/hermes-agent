@@ -868,7 +868,7 @@ def _tool_names_from_plugin_source(plugin_dir: Path) -> dict[str, list[str]]:
 
 def _renderer_module_descriptor(
     plugin_dir: Path, meta: dict[str, Any]
-) -> dict[str, str | list[str]] | None:
+) -> dict[str, str | list[str] | dict[str, str]] | None:
     """Bind a declared first-party renderer module to its exact installed bytes."""
     declaration = meta.get("renderer_module")
     if not isinstance(declaration, dict):
@@ -878,8 +878,13 @@ def _renderer_module_descriptor(
     expected_digest = _normalize_text(declaration.get("sha256"))
     routes = declaration.get("routes", [])
     contribution_routes = declaration.get("contribution_routes", [])
+    labels = declaration.get("labels", {})
     if (
-        not isinstance(relative, str)
+        not isinstance(labels, dict)
+        or any(not isinstance(k, str) or not re.fullmatch(r"[a-z]{2,3}(?:-[a-z0-9]{2,8})*", k)
+               or not isinstance(v, str) or not v.strip() or not v.isprintable() or len(v) > 100
+               for k, v in labels.items())
+        or not isinstance(relative, str)
         or not relative
         or "\\" in relative
         or "\x00" in relative
@@ -926,6 +931,7 @@ def _renderer_module_descriptor(
         "sdkContract": sdk_contract,
         "routes": routes,
         **({"contributionRoutes": contribution_routes} if contribution_routes else {}),
+        **({"labels": labels} if labels else {}),
     }
 
 
@@ -1070,6 +1076,7 @@ def list_plugins_inventory(*, workspace_hermes_home: Path | None) -> dict[str, A
             renderer_module = plugin_meta.get("renderer_module")
             if source_kind == "application" and isinstance(renderer_module, dict):
                 record["rendererModule"] = renderer_module
+                record["label"] = renderer_module.get("labels", {}).get("en", record["label"])
             if source_kind == "workspace" and name in seen:
                 existing = seen[name]
                 if existing.get("sourceTier") == "application":

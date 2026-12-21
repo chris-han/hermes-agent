@@ -80,15 +80,17 @@ def provider_input_text(full_input_text: str) -> str:
             for question in full_source["competency"]["questions"]])
         return canonical_json(dict(source_context=source, normative_schema=request["normative_schema"]))
     semantic_version = request.get("scoped_semantic_provider_view_version")
-    if semantic_version in (1, 2):
+    if semantic_version in (1, 2, 3):
         source = json.loads(provider_input_text(canonical_json(request["source_context"])))
-        if semantic_version == 2:
+        if semantic_version in (2, 3):
             dependencies = request["source_context"]["legal_source_context"]["authority"]["dependencies"]
             for row, dependency in zip(source["registered_effectivity"], dependencies, strict=True):
                 row["effective_from"], row["effective_to"] = registered_calendar_window(dependency)
         schema = request["normative_schema"]
         projected = {key: source[key] for key in (
             "source_reading_index", "source_citation_keys", "legal_sections", "registered_effectivity")}
+        if semantic_version == 3:
+            projected["competency_questions"] = source["competency_questions"]
         if "contextual_occurrences" in source:
             projected["contextual_occurrences"] = source["contextual_occurrences"]
         return canonical_json(dict(

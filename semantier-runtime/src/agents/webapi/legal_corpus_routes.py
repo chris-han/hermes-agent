@@ -111,7 +111,7 @@ def _safe_upload_filename(filename: str) -> str:
 def _extract_pdf_text(content: bytes) -> str:
     """Metadata preview through the qualified born-digital PyMuPDF observation provider."""
     import hashlib
-    from plugins.document_extraction.parsers import pymupdf_native
+    from semantier.document_extraction.parsers import pymupdf_native
 
     try:
         parsed = pymupdf_native.parse_bytes_bound(
@@ -447,15 +447,26 @@ async def upload_legal_source_artifact(
     file: UploadFile = File(...),
     artifact_kind: str = Form("official_artifact_upload"),
     source_uri: str = Form(""),
+    index_section: str = Form(""),
 ):
-    _authz(request, "POST", ROUTE_UPLOAD_SOURCE_ARTIFACT)
+    ctx = _authz(request, "POST", ROUTE_UPLOAD_SOURCE_ARTIFACT)
     filename = _safe_upload_filename(file.filename or "")
     content = await file.read()
     if not content:
         raise HTTPException(status_code=400, detail="file content is required")
     mime_type = str(file.content_type or "application/octet-stream")
     try:
-        artifact = _store().preserve_artifact(
+        store = _store()
+        section = None
+        if index_section:
+            if mime_type.split(";", 1)[0].lower() != "text/html":
+                raise ValueError("LEGAL_SOURCE_HTML_REQUIRED")
+            section = store.prepare_exact_html_section(
+                organization_id=_organization_id(ctx), workspace_id=ctx.workspace_id,
+                version_id=version_id, source_uri=source_uri.strip(), content=content,
+                stable_locator=index_section.strip(),
+            )
+        artifact = store.preserve_artifact(
             version_id=version_id,
             artifact_kind=str(artifact_kind or "official_artifact_upload").strip(),
             uri=str(source_uri or f"uploads/{filename}").strip(),
@@ -469,6 +480,11 @@ async def upload_legal_source_artifact(
             },
             redirect_metadata=[],
         )
+        section_result = None
+        if section is not None:
+            section_result, = store.persist_sections(
+                version_id=version_id, sections=[section], preserve_existing=True,
+            )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -476,6 +492,7 @@ async def upload_legal_source_artifact(
     return {
         "ok": True,
         "artifact": artifact,
+        **({"indexed_section": section_result} if section_result is not None else {}),
         "metadata_suggestions": _metadata_suggestions_from_upload(
             filename,
             content,

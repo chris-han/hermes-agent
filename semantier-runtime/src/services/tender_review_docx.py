@@ -19,6 +19,88 @@ CONCISE_NATIVE_DOCX_POLICY = "tender_native_report_docx.v2"
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
+def _cell_paragraph(body, locator, block, position):
+    """Cross-check the prepared paragraph against its direct table, row and cell."""
+    path = locator.ordinal_path
+    address = [block.structure.get(key) for key in ("tableOrdinal", "rowOrdinal", "columnOrdinal")]
+    if (list(path[1:]) != ["table", address[0], "row", address[1], "cell", address[2]]
+            or any(type(i) is not int or i < 1 for i in [position, *address])):
+        raise ValueError("DRAFT_EXACT_PARAGRAPH_REQUIRED")
+    table_index, row_index, cell_index = address
+    try:
+        table = body.findall(_W + "tbl")[table_index - 1]
+        row = table.findall(_W + "tr")[row_index - 1]
+        cell = row.findall(_W + "tc")[cell_index - 1]
+        paragraph = list(body.iter(_W + "p"))[position - 1]
+    except IndexError as error:
+        raise ValueError("DRAFT_EXACT_PARAGRAPH_REQUIRED") from error
+    if table is not body[path[0] - 1] or paragraph not in cell.findall(_W + "p"):
+        raise ValueError("DRAFT_EXACT_PARAGRAPH_REQUIRED")
+    return paragraph
+
+
+@_isolated_xml_namespaces
+def render_exact_draft_successor(*, document, source_bytes, source_hash, source_block_ref,
+                                 exact_quote, replacement, native_position=None):
+    """Render one prepared DOCX occurrence as new bytes; never write or authorize a draft."""
+    if source_hash != "sha256:" + sha256(source_bytes).hexdigest():
+        raise ValueError("DRAFT_ORIGINAL_PIN_MISMATCH")
+    if (not replacement.strip() or replacement == exact_quote or
+            any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF or ord(c) in (0xFFFE, 0xFFFF)
+                for c in replacement)):
+        raise ValueError("DRAFT_REPLACEMENT_REQUIRED")
+    blocks = [block for block in document.blocks if block.block_id == source_block_ref]
+    locators = [locator for m in document.source_map.mappings if m.block_ids == [source_block_ref]
+                for locator in m.source_locators]
+    if (len(blocks) != 1 or blocks[0].block_type not in ("paragraph", "cell")
+            or (blocks[0].block_type == "paragraph" and blocks[0].content != exact_quote)
+            or len(locators) != 1):
+        raise ValueError("DRAFT_EXACT_PARAGRAPH_REQUIRED")
+    locator = locators[0]
+    if (locator.format != "docx" or locator.source_hash != source_hash
+            or locator.source_identity_ref != document.source_identity_ref
+            or locator.package_part != "word/document.xml" or not locator.ordinal_path
+            or type(locator.ordinal_path[0]) is not int or locator.ordinal_path[0] < 1):
+        raise ValueError("DRAFT_EXACT_PARAGRAPH_REQUIRED")
+
+    output = BytesIO()
+    part = "word/document.xml"
+    with zipfile.ZipFile(BytesIO(source_bytes)) as source:
+        names = source.namelist()
+        if len(set(names)) != len(names) or part not in names:
+            raise ValueError("DRAFT_INVALID_DOCX_PACKAGE")
+        root = _parse_preserving_xml(source.read(part))
+        body = root.find(_W + "body")
+        index = locator.ordinal_path[0] - 1
+        if body is None or index >= len(body):
+            raise ValueError("DRAFT_EXACT_PARAGRAPH_REQUIRED")
+        if blocks[0].block_type == "cell":
+            paragraph = _cell_paragraph(body, locator, blocks[0], native_position)
+        elif len(locator.ordinal_path) == 1 and body[index].tag == _W + "p":
+            paragraph = body[index]
+        else:
+            raise ValueError("DRAFT_EXACT_PARAGRAPH_REQUIRED")
+        runs = paragraph.findall(_W + "r")
+        if (len(runs) != 1 or any(node.tag not in {_W + "pPr", _W + "r"} for node in paragraph)
+                or any(node.tag not in {_W + "rPr", _W + "t"} for node in runs[0])):
+            raise ValueError("DRAFT_PARAGRAPH_LAYOUT_UNSUPPORTED")
+        text = runs[0].findall(_W + "t")
+        if len(text) != 1 or len(text[0]) or text[0].text != exact_quote:
+            raise ValueError("DRAFT_EXACT_PARAGRAPH_REQUIRED")
+        text[0].text = replacement
+        if replacement != replacement.strip():
+            text[0].set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+        with zipfile.ZipFile(output, "w") as successor:
+            successor.comment = source.comment
+            for member in source.infolist():
+                if member.filename == part:
+                    data = ElementTree.tostring(root, encoding="utf-8", xml_declaration=True)
+                else:
+                    data = source.read(member)
+                successor.writestr(member, data)
+    return output.getvalue()
+
+
 def render_native_report_docx(*, report, document, source_bytes, incremental=None):
     """Use frozen decisions only, without legacy detection-run membership."""
     report_models = {
@@ -197,6 +279,19 @@ def admitted_advisory_docx_binding(report):
     }
 
 
+def _proof_note(proof):
+    if proof is None:
+        return ()
+    review = proof.observation
+    comparison = review.review.comparison
+    return (
+        f"假设采购人在 {review.assumed_day.isoformat()} 采用本条款。仅核查会话草稿中的技术证明方式，未认定实际采纳或法律批准。",
+        comparison.procurement_reason, comparison.contract_reason, comparison.limits,
+        *(f"{item.rule_id} · {item.proposed_outcome}" for item in proof.dispositions),
+        f"证据记录 {review.receipt_hash}", f"事实版本 {proof.facts_projection.artifact_hash}",
+    )
+
+
 def _render_admitted_advisory(*, report, document, source_bytes):
     advisory = report.admitted_advisory
     occurrence = advisory.target_evidence
@@ -220,6 +315,7 @@ def _render_admitted_advisory(*, report, document, source_bytes):
     plan, release = advisory.compiled_plan_pin, advisory.release_pin
     note = '\n'.join((
         'Admitted source-scoped advisory. A legal finding has not been made.', advisory.platform_warning,
+        *_proof_note(advisory.draft_proof),
         f'Report: {report.report_ref} {report.report_hash}',
         f'Admitted release: {release.artifact_ref} {release.artifact_hash}',
         f'Compiled plan: {plan.artifact_ref} {plan.artifact_hash}',
@@ -232,11 +328,22 @@ def _render_admitted_advisory(*, report, document, source_bytes):
           for section in advisory.legal_sections),
     ))
     location = resolved.location
+    start, end = location['startOffset'], location['endOffset']
+    if block.block_type == 'cell' and block.content != location['exactText']:
+        from services.tender_scoped_review import docx_item_scopes
+
+        # Resolve the whole native paragraph from the pinned map. Never pick
+        # the first paragraph of a cell or search for a repeated quote.
+        item = dict(block_type='cell', subject=subject, resolved_location=location)
+        docx_item_scopes(report, document, [item])
+        if 'native_scope' in item:
+            element.update(native_position=item['native_scope']['start'], text=location['exactText'])
+            start, end = 0, len(location['exactText'])
     rendered, manifest = write_labeled_docx_bytes(
         source_docx_bytes=source_bytes, canonical_document={'elements': [element]},
         findings=[dict(finding_id=evidence.evidence_ref, target_anchor_ref=evidence.evidence_ref,
-                       matched_text=location['exactText'], start_offset=location['startOffset'],
-                       end_offset=location['endOffset'], issue_type='ADMITTED_ADVISORY', judgment_basis=note)],
+                       matched_text=location['exactText'], start_offset=start, end_offset=end,
+                       issue_type='ADMITTED_ADVISORY', judgment_basis=note)],
         created_by=report.recorded_by, created_at=report.recorded_at.isoformat(), legacy=False,
     )
     if manifest['comments_written'] != 1 or manifest['unsupported_findings']:

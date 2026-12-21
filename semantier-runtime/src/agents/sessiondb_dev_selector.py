@@ -8,12 +8,13 @@ import json
 import logging
 import os
 from contextlib import contextmanager
+from collections.abc import Callable
 from pathlib import Path
 import re
 
+from agents.session_mode import SessionMode, workspace_session_mode
 from agents.task_process_boundary import runtime_database_credential
 from agents.auth_session import session_cookie_max_age, session_issue_time
-from agents.sessiondb_principal import VerifiedPostgreSQLSessionDB
 
 
 _logger = logging.getLogger(__name__)
@@ -21,15 +22,35 @@ _logger = logging.getLogger(__name__)
 
 def development_postgres_sessiondb():
     """Keep DEVELOPMENT's shared execution owners closed during credential rollback."""
-    from hermes_state_backend import postgres_enabled
-
-    return os.environ.get("SEMANTIER_ENVIRONMENT") == "development" and postgres_enabled()
+    return os.environ.get("SEMANTIER_ENVIRONMENT") == "development" and workspace_session_mode() is not SessionMode.LOCAL
 
 
 def scoped_development_sessiondb_configured():
     """Identify the candidate composition before using a scoped execution owner."""
     return (development_postgres_sessiondb()
             and runtime_database_credential("SEMANTIER_SESSIONDB_DEV_CREDENTIAL_MAP") is not None)
+
+
+def scoped_session_execution_enabled() -> bool:
+    return (workspace_session_mode() is SessionMode.POSTGRES_EXCLUSIVE
+            and os.environ.get("SEMANTIER_ENVIRONMENT") == "development"
+            and scoped_development_sessiondb_configured())
+
+
+def open_interactive_session_db(context, *, local_home: Callable[[], Path], read_only: bool):
+    """Never select the standalone database on an unqualified hosted request."""
+    if workspace_session_mode() is SessionMode.LOCAL:
+        from hermes_state_backend import open_session_db
+
+        path = local_home() / "state.db"
+        return open_session_db(db_path=path, read_only=read_only and path.is_file())
+    if not scoped_session_execution_enabled():
+        raise SessionIsolationUnavailable()
+    return open_workspace_session_db(context, read_only=read_only)
+
+
+class SessionIsolationUnavailable(PermissionError):
+    """The configured hosted store has no qualified interactive binding."""
 
 
 def _require_identity_login_without_session_access(conn):
@@ -321,6 +342,7 @@ def require_scheduled_workspace_session(context, canonical, expected_scope):
                 raise PermissionError("scheduled Workspace session binding changed")
             yield
 
+    from agents.sessiondb_principal import VerifiedPostgreSQLSessionDB
     db = VerifiedPostgreSQLSessionDB(
         dsn, scope, home=home, expected_role=role, expected_database=database,
         require_development_genesis=True, read_only=True, revalidate=revalidate,
@@ -364,8 +386,74 @@ def _open_scoped_session_db(context, *, read_only, history_worker, wingman_profi
             yield
 
     dsn, scope, home, role, database, roles = selection
+    from agents.sessiondb_principal import VerifiedPostgreSQLSessionDB
     return VerifiedPostgreSQLSessionDB(dsn, scope, home=home, expected_role=role,
                                        expected_database=database, require_development_genesis=True,
                                        read_only=read_only, revalidate=revalidate, bound_user=bound_user,
                                        bound_organization=bound_organization, history_role_pair=roles,
                                        session_issued_at=bound_session[1])
+
+
+class WorkerRequestError(ValueError):
+    def __init__(self, reason: str):
+        self.reason = reason
+        super().__init__(reason)
+
+
+@contextmanager
+def _worker_store(context, binding, *, read_only=False, admitting=None):
+    from hermes_state_errors import (
+        CompressionSessionBusyError, SessionActiveWriteGuardError, SessionTurnLeaseLostError,
+    )
+    from hermes_state_runtime import RuntimeStoreError
+
+    if binding is None:
+        from agents.sessiondb_workers import ManagedWorkspaceWorkers
+        binding = ManagedWorkspaceWorkers
+    try:
+        with open_workspace_session_db(context, read_only=read_only) as db:
+            if admitting is not None and db.development_session_creation_pending(admitting):
+                raise WorkerRequestError("worker_session_pending")
+            yield binding(db, context.user_id)
+    except (CompressionSessionBusyError, SessionActiveWriteGuardError, SessionTurnLeaseLostError) as exc:
+        raise WorkerRequestError("session_busy") from exc
+    except RuntimeStoreError as exc:
+        raise WorkerRequestError(exc.reason) from exc
+
+
+def _cloud_worker_launch_selection(session: dict, organization_id: str) -> dict:
+    from hermes_state_sessions import _parse_model_config
+
+    lock = _parse_model_config(session.get("model_config")).get("browser_model_lock")
+    options = lock.get("model_options") if isinstance(lock, dict) else None
+    binding = options.get("semantier_cloud") if isinstance(options, dict) else None
+    if (not isinstance(binding, dict) or lock.get("confirmed") is not True
+            or binding.get("organization_id") != organization_id
+            or lock.get("model") != session.get("model")):
+        raise WorkerRequestError("cloud_worker_confirmed_model_required")
+    selection = {"model": lock.get("model"), "account_id": binding.get("account_id"),
+                 "revision": binding.get("capability_revision")}
+    if any(not isinstance(value, str) or not value for value in selection.values()):
+        raise WorkerRequestError("cloud_worker_confirmed_model_required")
+    return selection
+
+
+def admit_workspace_worker(context, *, session_id: str, execution_ref: str, claim: str,
+                           local_turn: bool, binding=None) -> dict:
+    """Project the confirmed assignment inside the native admission transaction."""
+    with _worker_store(context, binding, admitting=session_id) as workers:
+        return workers.admit(
+            session_id=session_id, execution_id="cloud:" + execution_ref, claim=claim,
+            project_launch=(lambda row: _cloud_worker_launch_selection(row, context.organization_id))
+            if local_turn else None,
+        )
+
+
+def read_workspace_completion(context, *, session_id: str, execution_ref: str, binding=None) -> dict | None:
+    with _worker_store(context, binding, read_only=True) as workers:
+        return workers.completion(session_id=session_id, execution_id="cloud:" + execution_ref)
+
+
+def commit_workspace_receipt(context, *, session_id: str, claim: str, command: dict, binding=None) -> dict:
+    with _worker_store(context, binding) as workers:
+        return workers.persist(session_id=session_id, claim=claim, command=command)

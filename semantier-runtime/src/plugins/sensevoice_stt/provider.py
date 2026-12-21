@@ -6,6 +6,7 @@ import importlib.util
 import logging
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -120,9 +121,9 @@ class SenseVoiceProvider(TranscriptionProvider):
         except (RuntimeError, ValueError):
             pass
         from gateway.execution_boundary import execution_scratch_dir
-        from tools.transcription_audio import _find_ffmpeg_binary
-        from hermes_cli._subprocess_compat import windows_hide_flags
-        ffmpeg = _find_ffmpeg_binary()
+        # Preserve the native local binary search order even for GUI launches.
+        search = os.pathsep.join(('/opt/homebrew/bin', '/usr/local/bin', *os.get_exec_path()))
+        ffmpeg = shutil.which('ffmpeg', path=search)
         if not ffmpeg:
             raise ValueError('SenseVoice needs ffmpeg for non-16kHz-mono audio')
         scratch_root = execution_scratch_dir()
@@ -133,7 +134,7 @@ class SenseVoiceProvider(TranscriptionProvider):
             target = str(Path(scratch)/'audio.wav')
             subprocess.run([ffmpeg,'-nostdin','-v','error','-y','-i',str(file_path),
                             '-ar','16000','-ac','1','-c:a','pcm_f32le',target],
-                           check=True, capture_output=True, timeout=60, creationflags=windows_hide_flags())
+                           check=True, capture_output=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             samples, rate = sf.read(target, dtype='float32')
             if rate != 16000 or samples.ndim != 1:
                 raise ValueError('SenseVoice audio conversion did not produce mono16kHz')

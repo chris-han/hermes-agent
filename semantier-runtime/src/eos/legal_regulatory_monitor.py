@@ -407,7 +407,7 @@ class LegalRegulatoryMonitor:
         raw = bytes.fromhex(observation["content_hex"])
         mime = observation["mime_type"].split(";")[0].strip().lower()
         if mime == "application/pdf":
-            from plugins.document_extraction.parsers.pymupdf_native import parse_bytes_bound
+            from semantier.document_extraction.parsers.pymupdf_native import parse_bytes_bound
             try:
                 parsed = parse_bytes_bound(raw, artifact_ref=observation["artifact_id"],
                     source_sha256="sha256:" + hashlib.sha256(raw).hexdigest(), media_type=mime,

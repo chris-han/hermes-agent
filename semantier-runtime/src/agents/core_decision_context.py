@@ -16,6 +16,7 @@ from contracts.decision_trajectory_projection import (
 from contracts.knowledge_classification import RuntimeContextDTO
 from contracts.ontology_building import ArtifactPinV1
 from contracts.runtime_context_reconstruction import ResourceBoundsV1
+from contracts.tender_review import TenderClaimChecksV1
 from contracts.semantic_kernel import ContextGraph, DecisionRecord, Evidence, Ontology, WorkingContext
 from eos.artifact_hashing import canonical_json, content_hash
 from prompts.loader import load_repo_prompt
@@ -42,6 +43,7 @@ class DocumentDecisionResult:
     evidence: tuple[ArtifactPinV1, ...]
     unresolved_questions: tuple[str, ...]
     continuation: TenderSameSessionContinuationV1 | None
+    claim_checks: TenderClaimChecksV1 | None = None
 
 
 def publish_core_decision_context_basis(
@@ -300,7 +302,21 @@ def read_document_decision_result(
                 if parent is None or parent.pin() != pin:
                     raise ValueError("CONTINUATION_SOURCE_BASIS_UNAVAILABLE")
                 _require_source_boundary(context, db, checkpoints, parent)
-    return DocumentDecisionResult(message_id, answer, basis.evidence, basis.unresolved_questions, continuation)
+    checks = None
+    if graph.world.reasoning_version == "tender-related-context.v1":
+        from services.tender_related_evidence import check_claims
+
+        quotes = {}
+        for assertion in graph.assertions:
+            if assertion.assertion_id not in working.selected_assertion_ids or len(assertion.evidence) != 1:
+                raise ValueError("INCOMPLETE_RELATED_SELECTION")
+            pin, = assertion.evidence
+            witness = store.get(**scope, artifact_ref=pin.artifact_ref, contract_type=Evidence)
+            if pin not in basis.evidence or witness is None or witness.pin() != pin:
+                raise ValueError("UNBOUND_RELATED_EVIDENCE")
+            quotes[assertion.assertion_id] = witness.selector.exact_quote
+        checks = check_claims(answer, quotes)
+    return DocumentDecisionResult(message_id, answer, basis.evidence, basis.unresolved_questions, continuation, checks)
 
 
 def _core_context_task_ref(session_id: str, request_id: str) -> str:
@@ -329,6 +345,22 @@ def _exact_admitted_graph(store, scope, actor_context, authority, pin):
         if value is None or value.pin() != pin:
             raise ValueError("CONTINUATION_GRAPH_DEPENDENCY_UNAVAILABLE")
     return graph
+
+
+def _require_related_selection(context, store, authority, session_id, graph, assertion_ids):
+    """The signed session must still own the exact cursor that admitted the whole clause."""
+    from services.runtime_session_service import GovernedRuntimeSessionResolver
+    from storage.workbench_projection_cursor_store import WorkbenchProjectionCursorStore
+
+    if tuple(assertion_ids) != tuple(item.assertion_id for item in graph.assertions):
+        raise ValueError("INCOMPLETE_RELATED_SELECTION")
+    resolver = GovernedRuntimeSessionResolver(authority_resolver=authority, request_context=context)
+    owner = WorkbenchProjectionCursorStore(
+        build_store=store, authority_resolver=authority, session_resolver=resolver, session_ref=session_id,
+    )
+    head = owner.exact_head(ctx=context, pin=graph.formation.formation_policy)
+    if owner.get(ctx=context, cursor_ref=head.cursor_ref) != head:
+        raise ValueError("STALE_RELATED_SELECTION")
 
 
 def _require_tender_continuation_target(context, store, authority, selection, session_id, graph):
@@ -432,6 +464,9 @@ def resolve_core_decision_context(
                 if graph_pin.artifact_kind != "context_graph" or bounds.max_candidates < 1:
                     raise ValueError("CONTINUATION_FORMATION_INPUT_INVALID")
                 graph = _exact_admitted_graph(store, scope, actor, authority, graph_pin)
+                if graph.world.reasoning_version == "tender-related-context.v1":
+                    _require_related_selection(context, store, authority, session_id, graph,
+                                               selection.get("assertion_ids", ()))
                 task_ref = _core_context_task_ref(session_id, request_id)
                 projection = WorkingContextProjectionService(
                     build_store=store, authority_resolver=authority,
@@ -534,7 +569,10 @@ def resolve_core_decision_context(
                     raise ValueError("CONTINUATION_FORMATION_PIN_MISMATCH")
     except (KeyError, PermissionError, ValueError) as exc:
         raise HTTPException(409, "Decision Context cannot be verified for this request") from exc
-    policy = load_repo_prompt("hosted_workspace/decision_context.md", allowed_namespace="hosted_workspace")
+    from services.workspace_text_context import VERSION as text_version
+    prompt = ("hosted_workspace/text_decision.md" if graph.world.reasoning_version == text_version
+              else "hosted_workspace/decision_context.md")
+    policy = load_repo_prompt(prompt, allowed_namespace="hosted_workspace")
     data = canonical_json({
         "formation": formation_pin.model_dump(mode="json") if formation_pin else None,
         "working_context": wc.pin().model_dump(mode="json"),

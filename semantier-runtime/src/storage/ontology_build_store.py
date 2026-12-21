@@ -35,6 +35,7 @@ from contracts.retained_context_items import RETAINED_CONTEXT_ARTIFACT_MODELS
 from contracts.learned_skill_publication import LEARNED_SKILL_ARTIFACT_MODELS
 from contracts.project_memory_state import ProjectStateProjectionV1, TypedStateDecisionV1
 from contracts.business_answers_receivables import RECEIVABLES_MODELS
+from contracts.ma_due_diligence import DiligenceRecordV1
 
 from contracts.runtime_context_reconstruction import (
     ARTIFACT_SCHEMA_REGISTRY,
@@ -77,7 +78,8 @@ from contracts.ontology_paired_evaluation import (
     PairedEvaluatorBundleV1,
 )
 from contracts.ontology_validation import CompiledRulePlanV1
-from contracts.tender_document_date_observation import TenderDocumentDateObservationV1
+from contracts.tender_document_date_observation import TenderDocumentDateObservationV1, TenderOfficialNoticeDateBindingV1
+from contracts.tender_documentary_evidence import TenderDraftCheckV1, TenderProofObservationV1
 from contracts.tender_observed_facts_projection import (
     TenderFactObservationReceiptV1, TenderCategoricalFactObservationReceiptV1,
     TenderFactObservationReceiptV2, TenderObservedFactsProjectionReceiptV2,
@@ -352,6 +354,7 @@ from contracts.tender_review import TenderScopedReviewContextV1, TenderScopedRev
 from contracts.tender_dev_preview import SavedTenderScenarioComparisonV1, TenderDevPreviewV1
 
 _WORKSPACE_ARTIFACT_MODELS = {
+    "ma_diligence_record.v1": (DiligenceRecordV1, "record_ref", "record_hash"),
     "semantic_continuation_basis.v1": (SemanticContinuationBasisV1, "projection_ref", "projection_hash"),
     "continuation_working_context_formation.v1": (
         ContinuationWorkingContextFormationV1, "projection_ref", "projection_hash",
@@ -378,6 +381,9 @@ _WORKSPACE_ARTIFACT_MODELS = {
         "receipt_ref",
         "receipt_hash",
     ),
+    "tender_draft_check.v1": (TenderDraftCheckV1, "check_ref", "check_hash"),
+    "tender_proof_observation.v1": (TenderProofObservationV1, "receipt_ref", "receipt_hash"),
+    "tender_official_notice_date_binding.v1": (TenderOfficialNoticeDateBindingV1, "receipt_ref", "receipt_hash"),
     "tender_document_date_observation.v1": (
         TenderDocumentDateObservationV1,
         "observation_ref",
@@ -1815,6 +1821,21 @@ class OntologyBuildStore:
             return replay
         return winner
 
+    def list_operation_results(
+        self, *, organization_id: str, workspace_id: str, actor_ref: str, operation: str, artifact_kind: str,
+    ) -> tuple[ArtifactPinV1, ...]:
+        """Return committed operation receipts for exactly one actor and operation."""
+        rows = self._connection.execute(
+            sql_query(
+                "SELECT receipt_ref,receipt_hash FROM workspace_operation_request_index "
+                "WHERE organization_id=? AND workspace_id=? AND actor_ref=? AND operation=? ORDER BY receipt_ref",
+                "SELECT receipt_ref,receipt_hash FROM workspace_operation_request_index "
+                "WHERE organization_id=%s AND workspace_id=%s AND actor_ref=%s AND operation=%s ORDER BY receipt_ref",
+            ), (organization_id, workspace_id, actor_ref, operation),
+        ).fetchall()
+        return tuple(ArtifactPinV1(artifact_kind=artifact_kind, artifact_ref=ref, artifact_hash=digest)
+                     for ref, digest in rows)
+
     def get_operation_result(
         self, *, organization_id: str, workspace_id: str, actor_ref: str,
         operation: str, request_id: str, request_hash: str, artifact_kind: str,
@@ -2038,7 +2059,7 @@ class OntologyBuildStore:
             self._connection.rollback()
             raise
 
-    def bind_workspace_artifact(self, *, service, ctx, command):
+    def bind_workspace_artifact(self, *, service, ctx, command, verify_before_commit=None):
         """Commit binding, optional selection, cursor, and receipt together."""
         from services.lifecycle_artifact_binding_service import LifecycleArtifactBindingService
 
@@ -2051,6 +2072,8 @@ class OntologyBuildStore:
         try:
             result = service._bind_on_connection(self._connection, ctx, command)
             service._artifacts.resolve(ctx=ctx, artifact_pin=command.artifact_pin)
+            if verify_before_commit is not None:
+                verify_before_commit()
             self._connection.commit()
             return result
         except BaseException:

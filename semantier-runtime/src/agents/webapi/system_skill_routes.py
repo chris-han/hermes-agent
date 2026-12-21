@@ -348,7 +348,7 @@ async def system_skills_uninstall(request: Request):
 
     _ensure_repo_hermes_agent_on_path()
     from agents.semantier_agent import _hermes_home_bound
-    from tools.skills_hub import uninstall_skill
+    from tools.skills_hub_install import uninstall_skill
 
     with _hermes_home_bound(target_home):
         ok, message = uninstall_skill(name)

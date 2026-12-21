@@ -23,6 +23,8 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from agents.hermes_boundary_provider import durable_request_metadata
+from agents.session_mode import SessionMode, workspace_session_mode
+from agents.sessiondb_dev_selector import scoped_session_execution_enabled
 from agents.auth_session import RequestContext
 from agents.chat_execution_transport import is_release_smoke_request, require_qualified_chat_transport
 from agents.runtime_memory_boundary import reconcile_retained_context_items
@@ -971,9 +973,7 @@ async def create_session(request: Request) -> Any:
     _prepare_governed_analytics_context(ctx)
     requested_id = (friendly_id if isinstance(friendly_id, str) and friendly_id.strip()
                     else explicit_id if isinstance(explicit_id, str) else None)
-    from hermes_state_backend import postgres_enabled
-
-    if postgres_enabled() and os.environ.get("SEMANTIER_SESSIONDB_DEV_EXCLUSIVE_CREATE") == "1":
+    if workspace_session_mode() is SessionMode.POSTGRES_EXCLUSIVE:
         session = await run_in_threadpool(_create_scoped_development_session, ctx,
                                           label=normalized_label, session_id=requested_id)
     else:
@@ -1017,9 +1017,7 @@ async def branch_session(session_key: str, request: Request) -> Any:
         requested_workspace_id = requested_session_key.split(":", 1)[0].strip()
         if requested_workspace_id and requested_workspace_id != str(ctx.workspace_id).strip():
             raise HTTPException(status_code=404, detail="SOURCE_SESSION_NOT_FOUND")
-    from hermes_state_backend import postgres_enabled
-
-    scoped_branch = postgres_enabled() and os.environ.get("SEMANTIER_SESSIONDB_DEV_EXCLUSIVE_CREATE") == "1"
+    scoped_branch = workspace_session_mode() is SessionMode.POSTGRES_EXCLUSIVE
     if scoped_branch:
         source_id = _scoped_pg_session_id(ctx, requested_session_key)
         db = _workspace_session_list_db(ctx)
@@ -1500,67 +1498,14 @@ def _webapi_skill_command_runtime_bound(
     *,
     session_id: str,
 ):
-    resolved_home = Path(ctx.hermes_home).expanduser().resolve()
-    try:
-        from runtime_paths import bind_workspace_session_env
+    from agents.hermes_profile_binding import bind_workspace_profile
+    from runtime_paths import workspace_hermes_home_path
 
-        binder = bind_workspace_session_env(resolved_home, session_id)
-    except Exception:
-        binder = None
-    if binder is not None:
-        try:
-            binder.__enter__()
-        except Exception:
-            binder = None
-        else:
-            try:
-                yield
-            except BaseException:
-                exc_info = sys.exc_info()
-                suppress = binder.__exit__(*exc_info)
-                if not suppress:
-                    raise
-            else:
-                binder.__exit__(None, None, None)
-            return
-
-    previous = {
-        "HERMES_HOME": os.environ.get("HERMES_HOME"),
-        "SEMANTIER_WORKSPACE_ID": os.environ.get("SEMANTIER_WORKSPACE_ID"),
-        "SEMANTIER_WRITE_SAFE_ROOT": os.environ.get("SEMANTIER_WRITE_SAFE_ROOT"),
-        "SEMANTIER_TERMINAL_CWD": os.environ.get("SEMANTIER_TERMINAL_CWD"),
-    }
-    context_token = None
-    reset_active_hermes_home = None
-    try:
-        from hermes_constants import (
-            reset_active_hermes_home as _reset_active_hermes_home,
-            set_active_hermes_home,
-        )
-
-        context_token = set_active_hermes_home(resolved_home)
-        reset_active_hermes_home = _reset_active_hermes_home
-    except Exception:
-        context_token = None
-        reset_active_hermes_home = None
-
-    os.environ["HERMES_HOME"] = str(resolved_home)
-    os.environ["SEMANTIER_WORKSPACE_ID"] = str(ctx.workspace_id)
-    os.environ["SEMANTIER_WRITE_SAFE_ROOT"] = str(resolved_home)
-    os.environ["SEMANTIER_TERMINAL_CWD"] = str(resolved_home)
-    try:
+    home = Path(ctx.hermes_home).expanduser().resolve()
+    if not session_id or home != workspace_hermes_home_path(ctx.workspace_id).resolve():
+        raise PermissionError("Skill command requires the active Workspace session")
+    with bind_workspace_profile(home, session_id=session_id):
         yield
-    finally:
-        if context_token is not None and reset_active_hermes_home is not None:
-            try:
-                reset_active_hermes_home(context_token)
-            except Exception:
-                pass
-        for key, value in previous.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
 
 
 def _reset_webapi_skill_command_caches() -> None:
@@ -1868,7 +1813,7 @@ def _resolve_workspace_runtime_session_id(ctx: RequestContext, session_key: str)
     if not requested:
         return ""
 
-    if _scoped_development_sessiondb_enabled():
+    if scoped_session_execution_enabled():
         candidate = _scoped_pg_session_id(ctx, requested)
         db = _workspace_session_db(ctx, read_only=True)
         try:
@@ -1997,34 +1942,17 @@ def _session_runtime_home() -> Path:
 
 
 def _require_sessiondb_boundary():
-    from hermes_state_backend import postgres_enabled
-    # Hosted history has no request-bound PostgreSQL principal yet. Prefix
-    # filtering cannot protect the shared store from foreign SQL access.
-    if postgres_enabled() and not _scoped_development_sessiondb_enabled():
+    if workspace_session_mode() is not SessionMode.LOCAL and not scoped_session_execution_enabled():
         raise HTTPException(status_code=503, detail="cloud_sessiondb_isolation_unqualified")
 
 
-def _scoped_development_sessiondb_enabled() -> bool:
-    from hermes_state_backend import postgres_enabled
-    if (not postgres_enabled()
-            or os.environ.get("SEMANTIER_ENVIRONMENT") != "development"
-            or os.environ.get("SEMANTIER_SESSIONDB_DEV_EXCLUSIVE_CREATE") != "1"):
-        return False
-    from agents.sessiondb_dev_selector import scoped_development_sessiondb_configured
-    return scoped_development_sessiondb_configured()
-
-
 def _workspace_session_db(ctx: RequestContext, *, read_only: bool = False):
-    from hermes_state_backend import open_session_db
+    from agents.sessiondb_dev_selector import SessionIsolationUnavailable, open_interactive_session_db
 
-    if _scoped_development_sessiondb_enabled():
-        from agents.sessiondb_dev_selector import open_workspace_session_db
-        return open_workspace_session_db(ctx, read_only=read_only)
-    _require_sessiondb_boundary()
-    # Standalone SQLite retains its existing local runtime store.
-    runtime_home = _session_runtime_home()
-    path = runtime_home / "state.db"
-    return open_session_db(db_path=path, read_only=read_only and path.is_file())
+    try:
+        return open_interactive_session_db(ctx, local_home=_session_runtime_home, read_only=read_only)
+    except SessionIsolationUnavailable:
+        raise HTTPException(status_code=503, detail="cloud_sessiondb_isolation_unqualified") from None
 
 
 def _with_session_profile_instructions(
@@ -2053,8 +1981,7 @@ def _with_session_profile_instructions(
 
 def _workspace_session_list_db(ctx: RequestContext):
     """Use only a fresh, independently credentialed DEVELOPMENT PG store."""
-    from hermes_state_backend import postgres_enabled
-    if not postgres_enabled():
+    if workspace_session_mode() is SessionMode.LOCAL:
         return _workspace_session_db(ctx, read_only=True)
     try:
         from agents.sessiondb_dev_selector import open_workspace_session_db
@@ -2353,8 +2280,7 @@ def _list_workspace_sessions_primary(
                 record.update(_cloud_session_selection(db.get_session(_session_identifier(record)) or {}))
             return selected
     except Exception:
-        from hermes_state_backend import postgres_enabled
-        if postgres_enabled():
+        if workspace_session_mode() is not SessionMode.LOCAL:
             raise HTTPException(status_code=503, detail="cloud_sessiondb_isolation_unqualified") from None
         raise
     finally:
@@ -2774,7 +2700,7 @@ def _create_scoped_development_session(ctx, *, label, session_id):
     from agents.auth_db_postgres import locked_workspace_config
     from agents.sessiondb_dev_fs import create_development_projection
     from agents.sessiondb_dev_selector import open_workspace_session_db
-    from agents.sessiondb_principal import development_model_lock
+    from agents.model_gateway.selection import session_model_lock
 
     key = (session_id or "").strip() or f"session_{uuid.uuid4().hex[:12]}"
     request_key = key
@@ -2808,7 +2734,7 @@ def _create_scoped_development_session(ctx, *, label, session_id):
             current = db.get_session(sid)
             if db.development_session_creation_pending(sid):
                 title = current.get("title") or _set_unique_session_title(db, sid, label)
-                model_lock = development_model_lock(config, ctx.organization_id)
+                model_lock = session_model_lock(config, ctx.organization_id)
                 if model_lock is not None:
                     db.update_session_runtime_lock(sid, **model_lock)
                 create_development_projection(
@@ -2830,6 +2756,14 @@ def _create_session_record(
     label: str | None = None,
     session_id: str | None = None,
 ) -> dict[str, Any]:
+    from agents.auth_db import get_workspace_config
+    from agents.model_gateway.selection import session_model_lock
+
+    try:
+        model_lock = session_model_lock(get_workspace_config(ctx.workspace_id), ctx.organization_id)
+    except PermissionError:
+        raise HTTPException(409, "workspace_model_account_mismatch") from None
+
     normalized_label = _normalize_session_label(label)
     requested_session_key = (
         session_id or ""
@@ -2887,17 +2821,8 @@ def _create_session_record(
             "api_server",
             **({"profile_name": profile_name} if profile_name else {}),
         )
-        from agents.auth_db import get_workspace_config
-        from agent.semantier_gateway import snapshot_auxiliary_assignments
-        configuration = get_workspace_config(ctx.workspace_id)
-        configured = configuration.get("model") or {}
-        if isinstance(configured, dict) and configured.get("provider") == "semantier-cloud" and configured.get("organization_id") == ctx.organization_id and configured.get("account_id"):
-            binding = {key:configured.get(key) for key in ("key_env","base_url","account_id","organization_id","capability_revision")}
-            db.update_session_runtime_lock(resolved_session_id, model=configured.get("default"), provider="semantier-cloud",
-                model_options={"semantier_cloud":binding, "semantier_auxiliary":snapshot_auxiliary_assignments(configuration)},route_source="raw_request",confirmed=True)
-
-        if isinstance(configured,dict) and configured.get('provider') not in (None,'','auto','semantier-cloud') and configured.get('default'):
-            db.update_session_runtime_lock(resolved_session_id,model=configured['default'],provider=configured['provider'],model_options={},route_source='raw_request',confirmed=True)
+        if model_lock:
+            db.update_session_runtime_lock(resolved_session_id, **model_lock)
 
         if resolved_label:
             resolved_label = _set_unique_session_title(db, resolved_session_id, resolved_label)
@@ -3032,8 +2957,7 @@ async def api_sessions_search(
     limit: int = Query(default=20, ge=1, le=500),
 ) -> Any:
     ctx = _require_authenticated_context(request)
-    from hermes_state_backend import postgres_enabled
-    if postgres_enabled():
+    if workspace_session_mode() is not SessionMode.LOCAL:
         db = _workspace_session_list_db(ctx)
         try:
             _ensure_repo_hermes_agent_on_path()
@@ -3049,13 +2973,10 @@ async def api_sessions_search(
     else:
         _ensure_repo_hermes_agent_on_path()
         from hermes_cli.web_routers.sessions import search_sessions
-        from hermes_constants import set_hermes_home_override,reset_hermes_home_override
+        from agents.hermes_profile_binding import bind_profile_home
 
-        token=set_hermes_home_override(str(_session_runtime_home()))
-        try:
+        with bind_profile_home(_session_runtime_home()):
             payload = await search_sessions(q=q, limit=limit)
-        finally:
-            reset_hermes_home_override(token)
     # Scope results to the authenticated workspace. Workspace-scoped session
     # ids carry a `{workspace_id}:` prefix; older unscoped ids are dropped
     # rather than leaked across tenants.
@@ -3086,8 +3007,7 @@ async def api_session_detail(session_id: str, request: Request) -> Any:
         if request.method == "DELETE":
             _delete_session_record(ctx, session_id)
             return {"ok": True}
-        from hermes_state_backend import postgres_enabled
-        if postgres_enabled():
+        if workspace_session_mode() is not SessionMode.LOCAL:
             # Fresh scoped PG reads never consult legacy filesystem aliases.
             # A caller cannot select another workspace by embedding its prefix.
             requested = _scoped_pg_session_id(ctx, session_id)
@@ -3191,10 +3111,8 @@ def _import_scoped_development_backups(ctx, backups):
 async def api_session_export(session_id: str, request: Request) -> Any:
     """Export an exact session from the authenticated DEVELOPMENT store."""
     def read_export():
-        from hermes_state_backend import postgres_enabled
-
         ctx = _require_authenticated_context(request)
-        if not postgres_enabled():
+        if workspace_session_mode() is SessionMode.LOCAL:
             raise HTTPException(status_code=503, detail="cloud_sessiondb_isolation_unqualified")
         sid = _scoped_pg_session_id(ctx, session_id)
         db = _workspace_session_list_db(ctx)
@@ -3258,10 +3176,8 @@ async def api_session_memory_snapshot(session_id: str, request: Request) -> Any:
 )
 async def api_session_latest_descendant(session_id: str, request: Request) -> Any:
     def resolve():
-        from hermes_state_backend import postgres_enabled
-
         ctx = _require_authenticated_context(request)
-        if postgres_enabled():
+        if workspace_session_mode() is not SessionMode.LOCAL:
             runtime_session_id = _scoped_pg_session_id(ctx, session_id)
             db = _workspace_session_list_db(ctx)
             try:
@@ -3302,35 +3218,16 @@ def _require_worker_workspace(request: Request, ctx: RequestContext) -> None:
             raise HTTPException(403, "cloud_worker_workspace_changed")
 
 
-def _cloud_worker_launch_selection(session: dict, ctx: RequestContext) -> dict:
-    from hermes_state_sessions import _parse_model_config
-
-    lock = _parse_model_config(session.get("model_config")).get("browser_model_lock")
-    options = lock.get("model_options") if isinstance(lock, dict) else None
-    binding = options.get("semantier_cloud") if isinstance(options, dict) else None
-    if (not isinstance(binding, dict) or lock.get("confirmed") is not True
-            or binding.get("organization_id") != ctx.organization_id
-            or lock.get("model") != session.get("model")):
-        raise HTTPException(409, "cloud_worker_confirmed_model_required")
-    selection = {"model": lock.get("model"), "account_id": binding.get("account_id"),
-                 "revision": binding.get("capability_revision")}
-    if any(not isinstance(value, str) or not value for value in selection.values()):
-        raise HTTPException(409, "cloud_worker_confirmed_model_required")
-    return selection
-
-
 @router.post("/api/sessions/{session_id}/worker-assignment")
 async def api_session_worker_assignment(session_id: str, request: Request) -> Any:
     """Admit a worker for the current user's ordinary Cloud conversation."""
     from agents.webapi.deps import require_hosted_csrf
-    from agents.sessiondb_dev_selector import open_workspace_session_db
-    from hermes_state_runtime import RuntimeStoreError, admit_cloud_worker_execution
 
     ctx = await run_in_threadpool(_require_authenticated_context, request)
     require_hosted_csrf(request)
     _require_worker_workspace(request, ctx)
     runtime_session_id = _scoped_pg_session_id(ctx, session_id)
-    if not _scoped_development_sessiondb_enabled():
+    if not scoped_session_execution_enabled():
         raise HTTPException(503, "cloud_sessiondb_isolation_unqualified")
 
     claims = request.headers.getlist("x-semantier-worker-claim")
@@ -3344,18 +3241,17 @@ async def api_session_worker_assignment(session_id: str, request: Request) -> An
         raise HTTPException(400, "invalid_worker_assignment")
 
     def admit():
+        from agents.sessiondb_dev_selector import WorkerRequestError, admit_workspace_worker
+
         try:
-            with open_workspace_session_db(ctx) as db:
-                if db.development_session_creation_pending(runtime_session_id):
-                    raise HTTPException(409, "worker_session_pending")
-                return admit_cloud_worker_execution(
-                    db, session_id=runtime_session_id, execution_id="cloud:" + assignments[0],
-                    adoption_secret=claims[0], user_id=ctx.user_id,
-                    project_launch=(lambda session: _cloud_worker_launch_selection(session, ctx)) if local_turn else None,
-                )
+            return admit_workspace_worker(
+                ctx, binding=getattr(request.app.state, "workspace_workers", None),
+                session_id=runtime_session_id, execution_ref=assignments[0],
+                claim=claims[0], local_turn=bool(local_turn),
+            )
         except PermissionError:
             raise HTTPException(403, "worker_assignment_denied") from None
-        except RuntimeStoreError as error:
+        except WorkerRequestError as error:
             if error.reason in {"not_found", "permission_denied"}:
                 raise HTTPException(403, "worker_assignment_denied") from None
             raise HTTPException(409, error.reason) from None
@@ -3366,26 +3262,26 @@ async def api_session_worker_assignment(session_id: str, request: Request) -> An
 @router.get("/api/sessions/{session_id}/worker-completion/{execution_ref}")
 async def api_session_worker_completion(session_id: str, execution_ref: str, request: Request) -> Any:
     """Recover the previous result through the signed Workspace read boundary."""
-    from agents.sessiondb_dev_selector import open_workspace_session_db
-    from hermes_state_runtime import RuntimeStoreError, read_cloud_worker_completion
 
     ctx = await run_in_threadpool(_require_authenticated_context, request)
     _require_worker_workspace(request, ctx)
     runtime_session_id = _scoped_pg_session_id(ctx, session_id)
-    if not _scoped_development_sessiondb_enabled():
+    if not scoped_session_execution_enabled():
         raise HTTPException(503, "cloud_sessiondb_isolation_unqualified")
     if not re.fullmatch(r"[a-f0-9]{32}", execution_ref):
         raise HTTPException(404, "cloud_turn_not_found")
 
     def read():
+        from agents.sessiondb_dev_selector import WorkerRequestError, read_workspace_completion
+
         try:
-            with open_workspace_session_db(ctx, read_only=True) as db:
-                completion = read_cloud_worker_completion(
-                    db, execution_id="cloud:" + execution_ref, session_id=runtime_session_id, user_id=ctx.user_id,
-                )
+            completion = read_workspace_completion(
+                ctx, binding=getattr(request.app.state, "workspace_workers", None),
+                session_id=runtime_session_id, execution_ref=execution_ref,
+            )
         except PermissionError:
             raise HTTPException(403, "worker_assignment_denied") from None
-        except RuntimeStoreError as error:
+        except WorkerRequestError as error:
             if error.reason in {"not_found", "permission_denied"}:
                 raise HTTPException(404, "cloud_turn_not_found") from None
             raise HTTPException(409, "cloud_turn_not_recoverable") from None
@@ -3400,14 +3296,12 @@ async def api_session_worker_completion(session_id: str, execution_ref: str, req
 async def api_session_worker_receipt(session_id: str, request: Request) -> Any:
     """Use the native receipt transaction for a previously admitted worker."""
     from agents.webapi.deps import require_hosted_csrf
-    from hermes_state_errors import CompressionSessionBusyError, SessionActiveWriteGuardError, SessionTurnLeaseLostError
-    from hermes_state_runtime import RuntimeStoreError, mutate_worker_execution
 
     ctx = await run_in_threadpool(_require_authenticated_context, request)
     require_hosted_csrf(request)
     _require_worker_workspace(request, ctx)
     runtime_session_id = _scoped_pg_session_id(ctx, session_id)
-    if not _scoped_development_sessiondb_enabled():
+    if not scoped_session_execution_enabled():
         raise HTTPException(503, "cloud_sessiondb_isolation_unqualified")
 
     claims = request.headers.getlist("x-semantier-worker-claim")
@@ -3431,18 +3325,16 @@ async def api_session_worker_receipt(session_id: str, request: Request) -> Any:
         raise HTTPException(400, "invalid_worker_receipt")
 
     def persist():
-        from agents.sessiondb_dev_selector import open_workspace_session_db
+        from agents.sessiondb_dev_selector import WorkerRequestError, commit_workspace_receipt
 
         try:
-            with open_workspace_session_db(ctx) as db:
-                return mutate_worker_execution(
-                    db, session_id=runtime_session_id, adoption_secret=claims[0], **command,
-                )
+            return commit_workspace_receipt(
+                ctx, binding=getattr(request.app.state, "workspace_workers", None),
+                session_id=runtime_session_id, claim=claims[0], command=command,
+            )
         except PermissionError:
             raise HTTPException(403, "worker_assignment_denied") from None
-        except (CompressionSessionBusyError, SessionActiveWriteGuardError, SessionTurnLeaseLostError):
-            raise HTTPException(409, "session_busy") from None
-        except RuntimeStoreError as error:
+        except WorkerRequestError as error:
             if error.reason in {"not_found", "permission_denied"}:
                 raise HTTPException(403, "worker_assignment_denied") from None
             if error.reason == "invalid_params":
@@ -3474,8 +3366,7 @@ async def api_session_messages(
     default_page = limit is None
     page_limit = 500 if limit is None else min(limit, 500)
     latest_page = after_id is None and (order == "latest" or (order is None and default_page))
-    from hermes_state_backend import postgres_enabled
-    if postgres_enabled():
+    if workspace_session_mode() is not SessionMode.LOCAL:
         def read_scoped():
             ctx = _require_authenticated_context(request)
             runtime_session_id = _scoped_pg_session_id(ctx, session_id)
@@ -3718,9 +3609,13 @@ async def _run_scoped_workspace_text_turn(
                 raise HTTPException(400, "Invalid Decision Context selection") from exc
         elif isinstance(decision_context, dict) and set(decision_context) in (
             {"context_graph", "bounds"},
+            {"context_graph", "bounds", "text_binding"},
             {"context_graph", "bounds", "assertion_ids"},
         ):
             try:
+                if "text_binding" in decision_context:
+                    from services.workspace_text_evidence import TextBinding
+                    TextBinding.model_validate(decision_context["text_binding"])
                 context_pin = ArtifactPinV1.model_validate(decision_context["context_graph"])
                 ResourceBoundsV1.model_validate(decision_context["bounds"])
             except ValidationError as exc:

@@ -37,7 +37,7 @@ class NormativeSemanticProductionService:
         self.instructions = (Path(__file__).resolve().parents[1] /
             "prompts/normative_semantic_production_v19.txt").read_text(encoding="utf-8")
         self.scoped_instructions = (Path(__file__).resolve().parents[1] /
-            "prompts/normative_semantic_production_scoped_v1.txt").read_text(encoding="utf-8")
+            "prompts/normative_semantic_production_scoped_v2.txt").read_text(encoding="utf-8")
         self.compiler_hash = "sha256:" + sha256(Path(__file__).read_bytes() + PROMPT_VIEW_HASH.encode('ascii') + LEGAL_SOURCE_CONTEXT_HASH.encode('ascii')).hexdigest()
         self.output_schema = _Proposal.model_json_schema()
         for definition in self.output_schema.get("$defs", {}).values():
@@ -61,9 +61,18 @@ class NormativeSemanticProductionService:
                 for key, item in value.items() if key not in {"title", "description", "default"}}
 
     @classmethod
-    def _scoped_output_schema(cls, schema):
+    def _scoped_output_schema(cls, schema, *, fact_refs):
         projected = cls._omit_schema_annotations(schema)
+        projected["properties"]["unresolved_slot_refs"]["items"]["pattern"] = ASCII_ID.pattern
         definitions = projected["$defs"]
+        # The generator and the compiler must use the same source vocabulary.
+        # Specialize only the projected copy, never the next request's schema.
+        if fact_refs:
+            for name in ("SemanticPredicateV1", "RuleEffectV1"):
+                definitions[name]["properties"]["fact_ref"]["enum"] = sorted(fact_refs)
+            dates = sorted(ref for ref, kind in fact_refs.items() if kind == "date")
+            if dates:
+                definitions["TemporalConditionFrameV1"]["properties"]["event_time_ref"]["enum"] = dates
         frames = [definition for definition in definitions.values()
                   if "frame_kind" in definition.get("properties", {})]
         common = {name: value for name, value in frames[0]["properties"].items()
@@ -373,7 +382,9 @@ class NormativeSemanticProductionService:
         scoped = source_schema.source_scoped_eligibility_hash is not None and runtime_preparation is None
         if scoped:
             instructions = self.scoped_instructions
-        output_schema = self._scoped_output_schema(self.output_schema) if scoped else self.output_schema
+        output_schema = self._scoped_output_schema(
+            self.output_schema, fact_refs={fact.fact_ref: fact.value_type for fact in source_schema.fact_definitions or ()}
+        ) if scoped else self.output_schema
         compiler_ref = self.COMPILER_REF
         if (runtime_preparation is None) != (runtime_source is None):
             raise ValueError("NORMATIVE_RUNTIME_SOURCE_REQUIRED")
@@ -481,7 +492,7 @@ class NormativeSemanticProductionService:
                 schema_adequacy=report.model_dump(mode="json"),
             )
             if scoped:
-                request["scoped_semantic_provider_view_version"] = 2
+                request["scoped_semantic_provider_view_version"] = 3
             if runtime_binding is not None:
                 request.update(
                     source_context=runtime_context,
@@ -746,7 +757,7 @@ class NormativeSemanticProductionService:
         source_request = json.loads(original.input_text)
         if (original.retained_provider_evidence is not None
                 or original.provider_input_text is None
-                or source_request.get("scoped_semantic_provider_view_version") != 2
+                or source_request.get("scoped_semantic_provider_view_version") not in (2, 3)
                 or "runtime_source_binding" in source_request
                 or "zz_correction_context" in source_request or "correction_context" in source_request):
             raise ValueError("NORMATIVE_SEMANTIC_REBIND_SCOPED_SOURCE_REQUIRED")
@@ -762,7 +773,7 @@ class NormativeSemanticProductionService:
             source_context=json.loads(source.input_text),
             normative_schema=schema.model_dump(mode="json"),
             schema_adequacy=adequacy.model_dump(mode="json"),
-            scoped_semantic_provider_view_version=2,
+            scoped_semantic_provider_view_version=source_request["scoped_semantic_provider_view_version"],
         ))
         verify_provider_input(original)
         if provider_input_text(rebound_request) != original.provider_input_text:
@@ -855,7 +866,7 @@ class NormativeSemanticProductionService:
     @classmethod
     def _verified_vocabulary_schema(cls, *, store, scope, receipt, schema_pin):
         request = json.loads(receipt.input_text)
-        if request.get("scoped_semantic_provider_view_version") != 2 or "runtime_source_binding" in request:
+        if request.get("scoped_semantic_provider_view_version") not in (2, 3) or "runtime_source_binding" in request:
             raise ValueError("NORMATIVE_SEMANTIC_VOCABULARY_SCOPED_SOURCE_REQUIRED")
         old_schema = NormativeSchemaContractV1.model_validate(request["normative_schema"])
         predecessor_pin = ArtifactPinV1(artifact_kind="normative_schema_contract",
@@ -865,6 +876,17 @@ class NormativeSemanticProductionService:
             store=store, scope=scope, schema=schema, predecessor_pin=predecessor_pin,
         )
         return schema
+
+    @staticmethod
+    def _common_exclusions(questions):
+        """Only a unanimous, resolved applicability review can narrow completeness."""
+        if not questions or any(not q.dimension_applicability or not q.applicability_resolved
+                                for q in questions):
+            return set()
+        return set.intersection(*(
+            {row.dimension for row in q.dimension_applicability if row.state == "NOT_APPLICABLE"}
+            for q in questions
+        ))
 
     @classmethod
     def _compile(cls, receipt, *, review=None, vocabulary_schema=None):
@@ -917,7 +939,7 @@ class NormativeSemanticProductionService:
             source_evidence = [*source_evidence, *cls._discovery_evidence(review)]
         cls._validate_frames(parsed.frames, source_evidence)
         scoped_version = request.get("scoped_semantic_provider_view_version")
-        if scoped_version in (1, 2):
+        if scoped_version in (1, 2, 3):
             dependencies = source["legal_source_context"]["authority"]["dependencies"]
             for frame in parsed.frames:
                 if frame.frame_kind != "temporal_condition" or frame.epistemic_status != "FOUND":
@@ -937,6 +959,7 @@ class NormativeSemanticProductionService:
                     comparison = facts.get(predicate.comparison_fact_ref)
                     if predicate.comparison_fact_ref is not None:
                         allowed = ({"integer", "number"} if predicate.operator in {"RATIO_LE", "RATIO_GT"}
+                            else {"boolean"} if predicate.operator in {"AND", "OR"}
                             else {"date"} if predicate.operator == "CALENDAR_YEARS_AFTER" else {"string"})
                         valid = fact is not None and comparison is not None and fact.value_type in allowed and comparison.value_type in allowed
                     else:
@@ -959,6 +982,17 @@ class NormativeSemanticProductionService:
                     fact = facts.get(frame.event_time_ref)
                     if fact is None or fact.value_type != "date":
                         raise ValueError("NORMATIVE_SEMANTIC_EVENT_TIME_FACT_MISMATCH")
+        # Schema production and replay verify the persisted decision and its
+        # predecessor. Never infer exclusions from a short required list.
+        excluded = set()
+        if scoped_version == 3 and schema.source_scoped_eligibility_hash:
+            from contracts.ontology_building import CompetencyContractV1
+            competency = CompetencyContractV1.model_validate(source["competency"])
+            if (competency.competency_contract_ref, competency.competency_contract_hash) != (
+                schema.competency_contract_ref, schema.competency_contract_hash
+            ):
+                raise ValueError("NORMATIVE_SEMANTIC_COMPETENCY_MISMATCH")
+            excluded = cls._common_exclusions(competency.questions)
         unresolved = set(parsed.unresolved_slot_refs)
         for kind, definition in (("scope", "ScopeFrameV1"), ("qualification", "QualificationFrameV1")):
             retained_schema = receipt.output_schema.get("$defs", {}).get(definition, {})
@@ -969,14 +1003,17 @@ class NormativeSemanticProductionService:
             unresolved.update(frame.frame_id for frame in frames
                 if frame.frame_kind == "entity_distinction" and not frame.rule_effects)
         if receipt.compiler_ref != cls.RUNTIME_COMPILER_REF:
-            unresolved.update(slot.dimension for slot in schema.slots if slot.epistemic_status != "FOUND")
+            unresolved.update(slot.dimension for slot in schema.slots
+                              if slot.epistemic_status != "FOUND" and slot.dimension not in excluded)
         unresolved.update(frame.frame_id for frame in frames if frame.epistemic_status != "FOUND")
         kinds = {frame.frame_kind for frame in frames}
         if "relative_temporal_condition" in kinds:
             kinds.add("temporal_condition")
-        # No absence is inferred. Completeness needs each DSL dimension represented.
+        if kinds & excluded:
+            raise ValueError("NORMATIVE_SEMANTIC_FRAME_OUTSIDE_REVIEWED_SCOPE")
+        # Explicit unresolved references remain blockers even outside the question.
         unresolved.update({"rule", "exception", "scope", "qualification", "precedence",
-                           "temporal_condition", "entity_distinction"} - kinds)
+                           "temporal_condition", "entity_distinction"} - kinds - excluded)
         if receipt.compiler_ref == "compiler:source-normative-semantics:v3" and (schema.source_review_ref is not None or schema.development_eligibility_hash is not None):
             reviewed_absence = {slot.dimension for slot in schema.slots if slot.epistemic_status == "NONE_EVIDENCED"}
             if reviewed_absence & kinds:

@@ -8,7 +8,7 @@ platforms: [linux, macos, windows]
 platform_compatibility: [cli, weixin, feishu, api_server, acp]
 renderer_module:
   path: desktop/plugin.js
-  sha256: 4a56ea5532fb603016e71273272ccccfce02b177a47558363cf620fe463edb31
+  sha256: c85a1a16e7236172c0537d1223cb298811584178b30d8f4b590130c8be645b1c
   sdk_contract: hermes.plugin-sdk.v1
   routes:
     - /tender-law-review

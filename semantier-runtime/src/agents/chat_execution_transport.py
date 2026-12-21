@@ -1,5 +1,6 @@
 """Own a worker lease through response completion, disconnect or deadline."""
 import asyncio
+from contextlib import ExitStack, contextmanager
 from functools import wraps
 import json
 import os
@@ -237,6 +238,22 @@ def protected_workspace_session_grant(session, organization_id, secrets, *, expe
     return {"model": model, "api_key": token}, pointer
 
 
+@contextmanager
+def _workspace_profile_scope(home, *, hosted):
+    """Bind a turn without running the Gateway CLI installer in the application process."""
+    from pathlib import Path
+    from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from tools.terminal_scope import install_and_reset_profile_terminal_scope
+
+    with ExitStack() as stack:
+        stack.callback(reset_hermes_home_override, set_hermes_home_override(str(home)))
+        secrets = {} if hosted else build_profile_secret_scope(Path(home))
+        stack.callback(reset_secret_scope, set_secret_scope(secrets, profile_home=str(home)))
+        stack.enter_context(install_and_reset_profile_terminal_scope(Path(home)))
+        yield
+
+
 async def _run_scoped_workspace_turn(context, session_id, message, request_id, cancelled, expected_model=None,
                                      on_delta=None, arming_issuer=None, tutor_turn=False, hosted_grant=None,
                                      hosted_inference=None, source_context=None, assistant_workbench_context=None, branch_selection=None,
@@ -250,7 +267,6 @@ async def _run_scoped_workspace_turn(context, session_id, message, request_id, c
     from gateway.config import PlatformConfig
     from gateway.execution_boundary import ExecutionBoundaryRequest
     from gateway.platforms.api_server import APIServerAdapter
-    from gateway.run import _profile_runtime_scope
 
     from agents.hosted_main_goal import HOSTED_GOAL_TIMEOUT, goal_arguments, run_hosted_main_goal
 
@@ -355,8 +371,8 @@ async def _run_scoped_workspace_turn(context, session_id, message, request_id, c
         })
         from hermes_cli.plugins_discovery import suppress_plugin_discovery
 
-        with suppress_plugin_discovery(), _profile_runtime_scope(
-                writer.home, {} if hosted_grant is not None else None, hydrate_secrets=False):
+        with suppress_plugin_discovery(), _workspace_profile_scope(
+                writer.home, hosted=hosted_grant is not None):
             adapter = APIServerAdapter(PlatformConfig(enabled=True), session_db=writer)
             try:
                 session = await asyncio.to_thread(writer.get_session, session_id)
@@ -394,12 +410,14 @@ async def _run_scoped_workspace_turn(context, session_id, message, request_id, c
                             "account_id": pointer["account_id"],
                         }
 
-                        from agents.hosted_core_execution import KNOWLEDGE_FORMATION_STREAM_TIMEOUT, hosted_main_profile_options
+                        from agents.hosted_core_execution import (
+                            KNOWLEDGE_FORMATION_STREAM_TIMEOUT, TEXT_DECISION_LEASE, hosted_main_profile_options,
+                        )
 
                         hosted_route, hosted_options = await hosted_main_profile_options(
                             session.get("profile_name"), hosted_route, hosted_grant["approval_mode"],
                         )
-                        lease_seconds = 120
+                        lease_seconds = TEXT_DECISION_LEASE if hosted_grant.get("selected_text") else 120
                         if "max_model_requests" in hosted_options and on_delta is not None:
                             lease_seconds = KNOWLEDGE_FORMATION_STREAM_TIMEOUT + 30
 

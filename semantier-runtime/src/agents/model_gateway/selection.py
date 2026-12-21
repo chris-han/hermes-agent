@@ -1,7 +1,41 @@
 """Hosted Cloud assignments at the existing profile/configuration and token owners."""
 from __future__ import annotations
 from fastapi import HTTPException
+from agents.session_mode import SessionMode, workspace_session_mode
 from contracts.model_gateway import CONTEXTGRAPH_AUXILIARY_TASK
+
+
+def _snapshot_auxiliary_assignments(config: dict) -> dict:
+    """Resolve native task slots against the supplied profile only."""
+    from copy import deepcopy
+    import agent.auxiliary_task_config as tasks
+    from hermes_cli.web_server_config import _aux_task_slots
+
+    resolve = tasks._get_auxiliary_task_config
+    scope = getattr(tasks, "session_auxiliary_scope", None)
+    if scope is None:
+        # The serving host takes the explicit snapshot as a resolver argument.
+        return deepcopy({task: resolve(task, _config=config) for task in _aux_task_slots()})
+    with scope(config.get("auxiliary", {})):
+        return deepcopy({task: resolve(task) for task in _aux_task_slots()})
+
+
+def session_model_lock(config: dict, organization_id: str) -> dict | None:
+    """Snapshot the configured assignment without consulting ambient credentials."""
+    model = config.get('model') or {}
+    model = model if isinstance(model, dict) else {}
+    provider = model.get('provider')
+    if provider == 'semantier-cloud':
+        if model.get('organization_id') != organization_id or not model.get('account_id') or not model.get('default'):
+            raise PermissionError('workspace model account mismatch')
+        binding = {k: model.get(k) for k in ('key_env', 'base_url', 'account_id', 'organization_id', 'capability_revision')}
+        return {'provider': provider, 'model': model.get('default') or '',
+                'model_options': {'semantier_cloud': binding, 'semantier_auxiliary': _snapshot_auxiliary_assignments(config)},
+                'route_source': 'raw_request', 'confirmed': True}
+    if provider not in (None, '', 'auto') and model.get('default'):
+        return {'provider': provider, 'model': model['default'], 'model_options': {},
+                'route_source': 'raw_request', 'confirmed': True}
+    return None
 
 
 def validate_assignment(body, profile, tasks):
@@ -144,10 +178,9 @@ async def set_assignment(service, actor, ctx, body):
 
 
 def _open_assignment_session_db(ctx):
-    from hermes_state_backend import postgres_enabled
     from agents.webapi.session_routes import _workspace_session_db
 
-    if not postgres_enabled():
+    if workspace_session_mode() is SessionMode.LOCAL:
         return _workspace_session_db(ctx)
     from agents.sessiondb_dev_selector import open_workspace_session_db
 
@@ -158,10 +191,8 @@ def _open_assignment_session_db(ctx):
 
 
 def _require_assignment_session(ctx, db, session_id):
-    from hermes_state_backend import postgres_enabled
-
     session = db.get_session(session_id)
-    if not session or (postgres_enabled() and (
+    if not session or (workspace_session_mode() is not SessionMode.LOCAL and (
         session.get('user_id') != ctx.user_id or db.development_session_creation_pending(session_id)
     )):
         raise HTTPException(404, 'Session not found')
@@ -197,7 +228,6 @@ async def _commit_workspace_assignment(
             try:
                 if issued:save_env_value_secure(key_env,secret)
                 if session_id:
-                    from agent.semantier_gateway import snapshot_auxiliary_assignments
                     db = _open_assignment_session_db(ctx)
                     try:
                         _require_assignment_session(ctx, db, session_id)
@@ -206,7 +236,7 @@ async def _commit_workspace_assignment(
                         options['semantier_cloud'] = {'key_env':key_env,'base_url':base,
                             'account_id':profile['account_id'],'organization_id':organization_id,
                             'capability_revision':profile['revision']}
-                        options.setdefault('semantier_auxiliary',snapshot_auxiliary_assignments(before))
+                        options.setdefault('semantier_auxiliary',_snapshot_auxiliary_assignments(before))
                         # Persist protected credentials through their existing workspace owner;
                         # the main/auxiliary assignments are never changed by Composer.
                         persist_runtime_config_to_workspace_db(workspace_id=ctx.workspace_id,target_home=ctx.hermes_home)
@@ -235,6 +265,27 @@ async def _commit_workspace_assignment(
     if result.get('skipped') and issued:
         await revoke(issued['token_id'])
     return result
+
+
+def profile_cloud_runtime(context, model: str, cloud: dict) -> tuple[str, dict]:
+    """Resolve a confirmed local profile selection after the caller checks admission."""
+    from agent.semantier_gateway import session_cloud_route
+    from gateway.run import _profile_runtime_scope
+
+    if cloud["organization_id"] != context.organization_id:
+        raise PermissionError("cloud assignment organization changed")
+    with _profile_runtime_scope(context.hermes_home):
+        route = session_cloud_route({"semantier_cloud": cloud}, model)
+    if (not isinstance(route, dict) or route.get("_semantier_cloud_bound") is not True
+            or route.get("model") != model or route.get("provider") != "custom"
+            or route.get("_semantier_cloud_revision") != cloud["capability_revision"]
+            or not route.get("api_key") or not route.get("base_url")
+            or route["base_url"] != cloud["base_url"].rstrip("/")):
+        raise PermissionError("governed cloud runtime unavailable")
+    return model, dict(provider="custom", requested_provider="custom",
+                       api_key=route["api_key"], base_url=route["base_url"], credential_pool=None,
+                       account_id=cloud["account_id"], capability_revision=cloud["capability_revision"],
+                       capabilities={})
 
 
 def protected_workspace_inference_url():
@@ -277,10 +328,9 @@ async def set_split_assignment(request, ctx, body):
         if not isinstance(session_key, str) or not session_key.strip():
             raise HTTPException(422, 'existing workspace session required')
         def resolve_session():
-            from hermes_state_backend import postgres_enabled
             from agents.webapi.session_routes import _scoped_pg_session_id
 
-            if not postgres_enabled():
+            if workspace_session_mode() is SessionMode.LOCAL:
                 return _resolve_workspace_runtime_session_id(ctx, session_key)
             scoped_id = _scoped_pg_session_id(ctx, session_key)
             db = _open_assignment_session_db(ctx)

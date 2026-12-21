@@ -2,7 +2,17 @@
 import json
 from datetime import datetime
 from urllib.parse import urlsplit
+from agents.hermes_profile_binding import bind_workspace_profile
 from agents.compatible_model_transport import bind_openai_structured_request, CompatibilityFailure
+
+
+def read_tender_profile(ctx) -> dict:
+    """Read the same scoped profile for qualification and live dispatch."""
+    from agents.launcher import _workspace_bootstrap_lock
+    from hermes_cli.config import read_user_config_raw, _CONFIG_LOCK
+
+    with _workspace_bootstrap_lock(ctx.hermes_home), bind_workspace_profile(ctx.hermes_home), _CONFIG_LOCK:
+        return read_user_config_raw()
 
 
 def profile_qualification_matches(ctx, *, budget_ref, source_hashes, config, base_url, now):
@@ -76,15 +86,11 @@ def generate(ctx, *, instructions, input_text, json_schema, before_send, capture
     from agent.plugin_llm import PluginLlm
     from agents.hermes_current_agent_llm import HermesCurrentAgentStructuredLlm
     from agents.model_gateway.selection import _byok_discovery_connection, _query_byok_models
-    from hermes_cli.config import read_user_config_raw, _CONFIG_LOCK
-    from runtime_paths import bind_workspace_env
-    from agents.launcher import _workspace_bootstrap_lock
     from services.tender_professional_review import BUDGET_REF
 
     budget_ref = BUDGET_REF if budget_ref is None else budget_ref
     key,base,_connection=_byok_discovery_connection(ctx,'alibaba')
-    with _workspace_bootstrap_lock(ctx.hermes_home),bind_workspace_env(ctx.hermes_home),_CONFIG_LOCK:
-        config=read_user_config_raw()
+    config = read_tender_profile(ctx)
     now=datetime.now(timezone.utc)
     packet=json.loads(input_text)
     if packet.get('mode') == 'SOURCE_ADVISORY':
@@ -136,7 +142,7 @@ def generate(ctx, *, instructions, input_text, json_schema, before_send, capture
         event_hooks={'request':[guard],'response':[received]})
     from contextlib import ExitStack
     from agent.secret_scope import build_profile_secret_scope,set_secret_scope,reset_secret_scope,set_multiplex_context,reset_multiplex_context
-    with bind_workspace_env(ctx.hermes_home),ExitStack() as scopes:
+    with bind_workspace_profile(ctx.hermes_home),ExitStack() as scopes:
         token=set_secret_scope(build_profile_secret_scope(ctx.hermes_home),profile_home=str(ctx.hermes_home))
         scopes.callback(reset_secret_scope,token)
         token=set_multiplex_context(True);scopes.callback(reset_multiplex_context,token)

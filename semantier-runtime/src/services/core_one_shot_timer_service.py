@@ -20,14 +20,19 @@ class CoreOneShotTimerProvider:
 
 
 class CoreOneShotDueDriver:
-    def __init__(self, timers: TimerOccurrenceStore, ingress, *, clock=utc, batch=32, workflow_type="meeting_negotiation"):
+    def __init__(self, timers: TimerOccurrenceStore, ingress, *, clock=utc, batch=32,
+                 workflow_type="meeting_negotiation", permits_operations_result_checks=None):
         self.timers, self.ingress = timers, ingress
         self.clock, self.batch = clock, batch
         self.workflow_type = workflow_type
+        self.permits_operations_result_checks = permits_operations_result_checks
 
     def scan(self):
         now = self.clock()
-        due = self.timers.core_due(now=now, limit=self.batch, workflow_type=self.workflow_type)
+        options = {'operations_result_checks': True} if (
+            self.permits_operations_result_checks and self.permits_operations_result_checks()
+        ) else {}
+        due = self.timers.core_due(now=now, limit=self.batch, workflow_type=self.workflow_type, **options)
         for row in due:
             try:
                 self.ingress(row["timer_id"], now=now)

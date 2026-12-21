@@ -7,6 +7,18 @@ from services.workspace_artifact_service import WorkspaceArtifactService
 from storage.ontology_build_store import ontology_build_store_path
 
 TENDER_PROFILE_ID = "tender_corpus_schema_induction.v0_1"
+TENDER_NUMBERED_LAW_PROFILE_ID = "tender_law_source_schema_induction.v0_1"
+
+
+def tender_graph_profile_for_prepared_source(*, source_identity, document) -> str:
+    """Select vocabulary for the verified representation, not legal authority."""
+    from services.original_html_source import NUMBERED_LEGAL_HTML_ADAPTER_VERSION
+
+    if (source_identity.media_type == "text/html"
+            and document.parser_trace.adapter_version == NUMBERED_LEGAL_HTML_ADAPTER_VERSION
+            and any(block.block_type == "legal_article" for block in document.blocks)):
+        return TENDER_NUMBERED_LAW_PROFILE_ID
+    return TENDER_PROFILE_ID
 
 
 def tender_graph_preflight(*, ctx: RequestContext, artifacts: WorkspaceArtifactService) -> dict:

@@ -34,10 +34,11 @@ declare module 'virtual:semantier-office-renderer' {
 }
 
 // The parent composition supplies this JavaScript hook to the Desktop renderer.
-declare module '*/semantier-runtime/src/plugins/tender_journey/desktop/use-tender-api.js' {
+declare module '*/semantier-runtime/src/plugins/tender_journey/desktop/plugin.js' {
   export function useTenderApi(
     cloudOrigin: string,
     managed: boolean,
-    session: string
+    session: string,
+    rest?: (path: string, options?: unknown) => Promise<unknown>
   ): (path: string, options?: { method?: string; body?: unknown }) => Promise<unknown>
 }

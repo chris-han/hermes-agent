@@ -1,15 +1,17 @@
 """Canonical HTTP composition, selected explicitly by deployment configuration."""
 import os
+
+from agents.session_mode import SessionMode, workspace_session_mode
+
 _credential_fd = os.environ.pop("SEMANTIER_SESSIONDB_DEV_CREDENTIAL_FD", None)
 _credential_socket = os.environ.pop("SEMANTIER_SESSIONDB_DEV_CREDENTIAL_SOCKET", None)
 if _credential_fd is not None or _credential_socket is not None:
-    from hermes_state_backend import postgres_enabled
     from agents.task_process_boundary import load_scoped_runtime_credentials, scoped_runtime_credentials_loaded
 
     from storage.hosted_postgres import enabled as hosted_postgres_enabled
 
     if (os.environ.get("SEMANTIER_ENVIRONMENT") != "development"
-            or not postgres_enabled() or not hosted_postgres_enabled()):
+            or workspace_session_mode() is SessionMode.LOCAL or not hosted_postgres_enabled()):
         raise RuntimeError("scoped Runtime credential descriptor requires DEVELOPMENT PostgreSQL")
     if "HERMES_DATABASE_URL" in os.environ:
         raise RuntimeError("scoped Runtime credential descriptor forbids a shared Hermes database login")
@@ -36,9 +38,7 @@ if _credential_fd is not None or _credential_socket is not None:
         require_eos_ready(conn)
 elif (os.environ.get("SEMANTIER_ENVIRONMENT") == "development"
       and "SEMANTIER_SESSIONDB_DEV_CREDENTIAL_MAP" in os.environ):
-    from hermes_state_backend import postgres_enabled
-
-    if postgres_enabled():
+    if workspace_session_mode() is not SessionMode.LOCAL:
         from agents.task_process_boundary import protect_runtime_process
 
         protect_runtime_process()
@@ -289,6 +289,11 @@ else:
                 include_meeting_work=False,
                 include_scheduled_work=scheduled_work is not None,
                 scheduled_work_read_only=True,
+                include_dev_operations_attach=(
+                    scheduled_work is not None
+                    and os.environ.get("SEMANTIER_ENVIRONMENT") == "development"
+                    and bool(os.environ.get("SEMANTIER_DEV_PERSISTENT_WORK_WORKSPACE"))
+                ),
             )
             hosted_core_execution = os.environ.get("SEMANTIER_HOSTED_CORE_EXECUTION") == "1"
             hosted_core_history = os.environ.get("SEMANTIER_HOSTED_CORE_HISTORY") == "1"

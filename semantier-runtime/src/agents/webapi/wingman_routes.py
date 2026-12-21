@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from agents.hermes_embedded_gateway import get_embedded_hermes_gateway_service
+from agents.session_mode import SessionMode, workspace_session_mode
 from agents.webapi.deps import require_authenticated_context
 from agents.wingman_delegation import read_native_wingman_profile, read_native_wingman_history, ensure_native_wingman_chat
 
@@ -112,8 +113,7 @@ async def winman_capability_write(request: Request):
 
 
 def _require_qualified_wingman_sessiondb():
-    from hermes_state_backend import postgres_enabled
-    if postgres_enabled():
+    if workspace_session_mode() is not SessionMode.LOCAL:
         raise HTTPException(503, 'cloud_sessiondb_isolation_unqualified')
 
 

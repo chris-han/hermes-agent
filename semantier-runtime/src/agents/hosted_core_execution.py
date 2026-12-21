@@ -1,6 +1,7 @@
 """Core Chat admission and control over the private agent-execution socket."""
 
 import asyncio
+import hashlib
 import base64
 import json
 import logging
@@ -174,6 +175,9 @@ def handle_core_work(packet, execution):
 MAIN_INFERENCE_KIND = "main-inference-v1"
 KNOWLEDGE_FORMATION_MODEL = "deepseek-v4.1-flash-1017-wingman-document"
 KNOWLEDGE_FORMATION_STREAM_TIMEOUT = 240
+# Reserve time for startup, serialization and durable completion outside the stream.
+TEXT_DECISION_WORKER_TIMEOUT = 210
+TEXT_DECISION_LEASE = TEXT_DECISION_WORKER_TIMEOUT + 30
 
 
 def main_chat_timeout(packet):
@@ -182,6 +186,10 @@ def main_chat_timeout(packet):
     message = packet.get("message")
     if isinstance(message, str) and goal_arguments(message) is not None:
         return HOSTED_GOAL_TIMEOUT
+    options = packet.get("options")
+    if (isinstance(options, dict) and options.get("selected_text") is True
+            and options.get("decision_advice") is True and options.get("max_model_requests") == 1):
+        return TEXT_DECISION_WORKER_TIMEOUT
     grant = packet.get("grant") or packet.get("route")
     if (packet.get("stream") is True and isinstance(grant, dict)
             and grant.get("model") == KNOWLEDGE_FORMATION_MODEL):
@@ -189,14 +197,14 @@ def main_chat_timeout(packet):
     return 90
 
 
-def _main_session_grant(context, session_id, expected_model, *, include_history=False):
+def _main_session_grant(context, session_id, expected_model, *, include_history=False, require_default=False):
     from agent.secret_scope import build_profile_secret_scope
     from agents.chat_execution_transport import protected_workspace_session_grant
     from agents.sessiondb_dev_selector import open_workspace_session_db
 
     with open_workspace_session_db(context, read_only=True) as db:
         session = db.get_session(session_id)
-        if (not session or session.get("user_id") != context.user_id
+        if (not session or (require_default and session.get("profile_name")) or session.get("user_id") != context.user_id
                 or session.get("source") != "api_server" or session.get("ended_at") is not None
                 or db.development_session_creation_pending(session_id)):
             raise PermissionError("current hosted Main session required")
@@ -260,7 +268,8 @@ def _signed_main_context(packet):
 
 async def dispatch_main_chat(request, context, session_id, request_id, message, *, expected_model, on_delta=None,
                              decision_context=None, workbench_context=None, branch_selection=None,
-                             workbench_suggestions=False, tender_journey_selection=None, tender_presend_revision=None):
+                             workbench_suggestions=False, tender_journey_selection=None, tender_presend_revision=None,
+                             text_presend_context=None):
     """Own SessionDB on Runtime and dispatch only admitted computation to the worker."""
     from agents.chat_execution_transport import run_scoped_workspace_turn
     from agents.sessiondb_dev_inference import _PACKET_LIMIT
@@ -269,8 +278,27 @@ async def dispatch_main_chat(request, context, session_id, request_id, message, 
     token = request.cookies.get(VT_SESSION_COOKIE)
     if not token:
         raise HTTPException(401, "Current hosted execution session required")
-    presend = tender_presend_revision is not None
-    if presend and (tender_journey_selection is None or not expected_model or on_delta is not None
+    inspecting_text = text_presend_context is not None
+    text_binding = None
+    if isinstance(decision_context, dict) and "text_binding" in decision_context:
+        from services.workspace_text_evidence import TextBinding
+        decision_context = dict(decision_context)
+        text_binding = TextBinding.model_validate(decision_context.pop("text_binding"))
+        if (set(decision_context) != {"context_graph", "bounds"} or inspecting_text
+                or expected_model is not None or workbench_context is not None or workbench_suggestions
+                or tender_journey_selection is not None or on_delta is not None or branch_selection is not None
+                or os.environ.get("SEMANTIER_ENVIRONMENT") != "development"
+                or os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") != "1"):
+            raise HTTPException(400, "Invalid text decision turn")
+        expected_model = text_binding.model
+    if inspecting_text and (tender_presend_revision is not None or tender_journey_selection is not None
+            or on_delta is not None or decision_context is not None or workbench_context is not None
+            or branch_selection is not None or workbench_suggestions or message.lstrip().startswith("/")
+            or os.environ.get("SEMANTIER_ENVIRONMENT") != "development"
+            or os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") != "1"):
+        raise HTTPException(400, "Invalid text inspection")
+    presend = inspecting_text or tender_presend_revision is not None
+    if not inspecting_text and presend and (tender_journey_selection is None or not expected_model or on_delta is not None
                     or decision_context is not None or workbench_context is not None or branch_selection is not None
                     or workbench_suggestions or message.lstrip().startswith("/")
                     or os.environ.get("SEMANTIER_ENVIRONMENT") != "development"):
@@ -278,7 +306,7 @@ async def dispatch_main_chat(request, context, session_id, request_id, message, 
     try:
         grant = await asyncio.to_thread(
             _main_session_grant, context, session_id, expected_model,
-            **({"include_history": True} if presend else {}),
+            **({"require_default": True} if inspecting_text or text_binding else {"include_history": True} if presend else {}),
         )
     except PermissionError:
         raise HTTPException(403, "Hosted Workspace model grant unavailable") from None
@@ -295,7 +323,7 @@ async def dispatch_main_chat(request, context, session_id, request_id, message, 
                 or goal_arguments(message) is not None or message.split()[:1] == ["/followup"]):
             raise HTTPException(400, "Tender continuation requires an ordinary text question")
     resolved_context = None
-    source_context = workbench_context
+    source_context = text_presend_context if inspecting_text else workbench_context
     if decision_context is not None:
         from agents.core_decision_context import resolve_core_decision_context
 
@@ -303,6 +331,18 @@ async def dispatch_main_chat(request, context, session_id, request_id, message, 
             resolve_core_decision_context, context, decision_context, message,
             session_id=session_id, request_id=request_id,
         )
+        from services.workspace_text_context import VERSION
+        if (resolved_context.graph.world.reasoning_version == VERSION) != (text_binding is not None):
+            raise HTTPException(409, "Decision source binding required")
+        if text_binding:
+            from agents.workspace_text_history import verify_text_turn
+            if any(grant[key] != getattr(text_binding, key) for key in ("model", "account_id", "capability_revision")):
+                raise HTTPException(409, "Decision model assignment changed")
+            try:
+                await asyncio.to_thread(verify_text_turn, context, session_id, request_id, message,
+                                        text_binding, resolved_context)
+            except (ValueError, PermissionError):
+                raise HTTPException(409, "Decision sources changed") from None
         source_context = resolved_context.payload
 
     tender_turn = None
@@ -359,7 +399,12 @@ async def dispatch_main_chat(request, context, session_id, request_id, message, 
         elif source_context is not None:
             prompt = f"{prompt}\n\n{source_context}"
             options = {**options, "decision_advice": True}
-            if focused_continuation:
+            if inspecting_text:
+                options.update(max_model_requests=0, selected_text=True)
+            elif text_binding:
+                history = []
+                options.update(max_model_requests=1, selected_text=True)
+            elif focused_continuation:
                 options["max_model_requests"] = 1
             elif resolved_context is not None and isinstance(decision_context, dict):
                 graph = resolved_context.graph
@@ -383,9 +428,12 @@ async def dispatch_main_chat(request, context, session_id, request_id, message, 
         if tender_turn is not None:
             tender_action = refuse_presend_action if presend else tender_turn.invoke
         try:
-            reply = json.loads(await dispatch(packet, on_delta=delta, timeout=main_chat_timeout({
-                "message": message, "grant": grant, "stream": delta is not None,
-            }) + 2, **({"on_tender_action": tender_action} if tender_action is not None else {})))
+            timeout = main_chat_timeout({"message": message, "grant": grant,
+                                         "stream": delta is not None, "options": options})
+            reply = json.loads(await dispatch(
+                packet, on_delta=delta, timeout=timeout + (10 if text_binding else 2),
+                **({"on_tender_action": tender_action} if tender_action is not None else {}),
+            ))
         except (OSError, RuntimeError, ValueError):
             raise HTTPException(503, "Hosted Workspace execution unavailable") from None
         if presend:
@@ -394,13 +442,16 @@ async def dispatch_main_chat(request, context, session_id, request_id, message, 
             receipt = reply.get("receipt") if isinstance(reply, dict) else None
             if (not isinstance(receipt, dict) or reply.get("status") != "presend"
                     or reply.get("session") != session_id
-                    or receipt.get("tool_names") != [TOOL]
+                    or receipt.get("tool_names") != ([] if inspecting_text else [TOOL])
+                    or (inspecting_text and receipt.get("user_hash") != hashlib.sha256(prompt.encode()).hexdigest())
                     or type(receipt.get("provider_requests")) is not int or receipt["provider_requests"] != 0
                     or any(not re.fullmatch(r"[0-9a-f]{64}", str(receipt.get(field)))
                            for field in ("request_body_sha256", "messages_hash", "tools_hash"))
                     or any(receipt.get(field) != selected[field]
                            for field in ("model", "account_id", "capability_revision"))):
-                raise HTTPException(503, "Hosted Tender pre-send receipt unavailable")
+                raise HTTPException(503, "Hosted pre-send receipt unavailable")
+            if inspecting_text:
+                return reply
             return {**reply, "journey_id": tender_turn.journey_id, "revision": tender_turn.revision}
         if (not isinstance(reply, dict) or reply.get("status") != "completed"
                 or not isinstance(reply.get("response"), str) or not isinstance(reply.get("usage"), dict)):
@@ -414,13 +465,14 @@ async def dispatch_main_chat(request, context, session_id, request_id, message, 
 
         route = {**{key: grant[key] for key in ("model", "api_key", "account_id", "capability_revision")},
                  "base_url": protected_workspace_inference_url() + "/v1"}
-        route, options = await hosted_main_profile_options(grant["profile_name"], route, grant["approval_mode"])
+        route, options = await hosted_main_profile_options(None if inspecting_text else grant["profile_name"], route, grant["approval_mode"])
         task_context = {"task_id": request_id, "root_run_id": request_id, "run_id": request_id}
-        return await infer(route, message, grant["history"], task_context, options, None)
+        return await infer(route, message, [] if inspecting_text else grant["history"], task_context, options, None)
 
     result = await run_scoped_workspace_turn(
         context, session_id, message, request_id, expected_model=expected_model, on_delta=on_delta,
-        hosted_grant=grant, hosted_inference=infer,
+        hosted_grant={**grant, "selected_text": True} if text_binding else grant,
+        hosted_inference=infer,
         **({"source_history_message_ids": resolved_context.source_history_message_ids} if focused_continuation else {}),
         **({"source_context": source_context} if source_context is not None else {}),
         **({"assistant_workbench_context": workbench_context} if workbench_context is not None else {}),
@@ -500,7 +552,7 @@ async def handle_main_inference(packet, *, on_delta=None, on_tender_action=None)
         if runs not in boundary.policy.allowed_write_roots or runs.resolve() != runs:
             raise PermissionError("invalid hosted Workspace run root")
         runs.mkdir(parents=True, exist_ok=True)
-        allowed = {"main_approval_mode", "max_model_requests", "profile_instructions", "decision_advice", "selected_tender"}
+        allowed = {"main_approval_mode", "max_model_requests", "profile_instructions", "decision_advice", "selected_tender", "selected_text"}
         options = dict(packet["options"]) if isinstance(packet["options"], dict) else packet["options"]
         if (not isinstance(options, dict) or set(options) - allowed
                 or ("decision_advice" in options and options["decision_advice"] is not True)
@@ -509,7 +561,15 @@ async def handle_main_inference(packet, *, on_delta=None, on_tender_action=None)
             return {"status": "denied"}
         options.pop("selected_tender", None)
         max_requests = options.get("max_model_requests")
-        presend = selected_tender and type(max_requests) is int and max_requests == 0
+        selected_text = options.pop("selected_text", False)
+        if type(selected_text) is not bool or (selected_text and (
+                not options.get("decision_advice") or type(max_requests) is not int
+                or max_requests not in (0, 1) or packet["history"] or packet["stream"] is not False
+                or options.get("profile_instructions"))):
+            return {"status": "denied"}
+        presend = (selected_tender or selected_text) and type(max_requests) is int and max_requests == 0
+        if presend and not selected_tender and packet["history"]:
+            return {"status": "denied"}
         if presend and packet["stream"] is not False:
             return {"status": "denied"}
         cancelled = asyncio.Event()
@@ -536,9 +596,10 @@ async def handle_main_inference(packet, *, on_delta=None, on_tender_action=None)
             run_hosted_agent_turn, boundary, route=route, message=packet["message"],
             history=packet["history"], cancelled=cancelled, task_context=packet["task_context"],
             on_delta=delta if on_delta else None,
-            filex_session=packet["token"] if not selected_tender and os.environ.get("SEMANTIER_FILEX_HOSTED_VFS") == "1" else None,
+            filex_session=packet["token"] if not selected_text and not selected_tender and os.environ.get("SEMANTIER_FILEX_HOSTED_VFS") == "1" else None,
             **({"selected_tender_action": call_selected} if selected_tender else {}),
             **({"capture_presend": True} if presend else {}),
+            **({"selected_text": True} if selected_text else {}),
             **options,
         ))
         try:

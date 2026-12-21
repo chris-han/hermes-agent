@@ -58,6 +58,7 @@ _RUNTIME_PLUGIN_NAMES: tuple[str, ...] = (
     _KNOWLEDGE_FORMATION_PLUGIN_NAME,
 )
 _OPTIONAL_RUNTIME_PLUGIN_NAMES: tuple[str, ...] = (
+    "ma_due_diligence",
     "sensevoice_stt",
     _FEISHU_MEETING_COORDINATOR_PLUGIN_NAME,
     _AUTO_RESUME_SCREENING_PLUGIN_NAME,
@@ -1178,6 +1179,7 @@ def _ensure_repo_local_runtime_config(
             changed = True
 
     for optional_tool_plugin in (
+        "ma_due_diligence",
         _REAL_COMPANY_ONBOARDING_PLUGIN_NAME,
         _AUTO_RESUME_SCREENING_PLUGIN_NAME,
         _DOCUMENT_EXTRACTION_PLUGIN_NAME,

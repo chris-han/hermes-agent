@@ -3277,21 +3277,58 @@ class GraphSchemaDiscoveryService:
                 profile_registry=self.profile_registry,
             )
             proposal_evidence = intent_service.load_proposal_evidence(exact)
-        profile_migration = False
+        if canonical_source_ir_ref.startswith(SOURCE_VERSION_IR_PREFIX):
+            canonical_document = GraphIntentBriefStore.resolve_published_source(
+                self.graph_intent_store, exact
+            )
+        else:
+            canonical_path = self._resolve_canonical_source_ir_ref(canonical_source_ir_ref)
+            canonical_document = CanonicalSourceDocument.model_validate_json(
+                canonical_path.read_text(encoding="utf-8")
+            )
+
+        from services.tender_graph_preflight import (
+            TENDER_NUMBERED_LAW_PROFILE_ID, TENDER_PROFILE_ID,
+            tender_graph_profile_for_prepared_source,
+        )
+
+        evidence_profile = proposal_evidence.get("profile_id")
+        profile_matches = (
+            evidence_profile == profile.profile_id
+            and proposal_evidence.get("profile_hash") == profile.content_hash
+            and proposal_evidence.get("catalog_hash") == profile.graph_intent_catalog_hash
+        )
+        numbered_law = False
         if (
-            proposal_evidence.get("profile_id") != profile.profile_id
-            or proposal_evidence.get("profile_hash") != profile.content_hash
-            or proposal_evidence.get("catalog_hash")
-            != profile.graph_intent_catalog_hash
+            _adjudicated_authority is None
+            and profile.profile_id == TENDER_NUMBERED_LAW_PROFILE_ID
+            and (profile_matches or evidence_profile == TENDER_PROFILE_ID)
         ):
-            if (exact.review.state != "edited" or exact.review.reviewed_by != "user"
+            source = exact.source_binding
+            identity = self.graph_intent_store.source_registry.get_source_identity(
+                source_identity_ref=source.source_identity_ref,
+                lineage_id=source.lineage_id,
+                organization_id=source.organization_id,
+                workspace_id=source.workspace_id,
+            )
+            numbered_law = tender_graph_profile_for_prepared_source(
+                source_identity=identity, document=canonical_document
+            ) == TENDER_NUMBERED_LAW_PROFILE_ID
+
+        legal_source_projection = numbered_law and evidence_profile == TENDER_PROFILE_ID
+        profile_migration = False
+        if not profile_matches and not legal_source_projection:
+            if (
+                exact.review.state != "edited" or exact.review.reviewed_by != "user"
                 or exact.predecessor_graph_intent_ref is None
-                or _adjudicated_authority is not None):
+                or _adjudicated_authority is not None
+            ):
                 raise ValueError("profileId does not match GraphIntent evidence authority")
-            self.profile_registry.require_additive_type_successor(profile.profile_id,
-                predecessor_id=proposal_evidence["profile_id"],
+            self.profile_registry.require_additive_type_successor(
+                profile.profile_id, predecessor_id=proposal_evidence["profile_id"],
                 predecessor_hash=proposal_evidence["profile_hash"],
-                predecessor_catalog_hash=proposal_evidence["catalog_hash"])
+                predecessor_catalog_hash=proposal_evidence["catalog_hash"],
+            )
             profile_migration = True
         catalog = self.profile_registry.graph_intent_catalog(
             profile.profile_id,
@@ -3312,15 +3349,43 @@ class GraphSchemaDiscoveryService:
                 catalog=catalog,
             )
 
-        if canonical_source_ir_ref.startswith(SOURCE_VERSION_IR_PREFIX):
-            canonical_document = GraphIntentBriefStore.resolve_published_source(self.graph_intent_store, exact)
-        else:
-            canonical_path = self._resolve_canonical_source_ir_ref(
-                canonical_source_ir_ref
+        if numbered_law:
+            # A pinned relation may ground the type of its declared endpoints.
+            # No case facts, eligibility conclusion, or admission is produced.
+            source_catalog = self.profile_registry.graph_intent_catalog(
+                evidence_profile,
+                expected_profile_hash=proposal_evidence["profile_hash"],
+                expected_catalog_hash=proposal_evidence["catalog_hash"],
             )
-            canonical_document = CanonicalSourceDocument.model_validate_json(
-                canonical_path.read_text(encoding="utf-8")
+            relationship = exact.primary_relationship
+            relation_type = source_catalog["relation_admission_bindings"].get(
+                relationship.type_id
             )
+            before = self.profile_registry.knowledge_relation_catalog(evidence_profile)
+            after = self.profile_registry.knowledge_relation_catalog(profile.profile_id)
+            original = [
+                row for row in before["relationTypes"]
+                if row["relationTypeId"] == relation_type
+            ]
+            selected = [
+                row for row in after["relationTypes"]
+                if row["relationTypeId"] == relation_type
+            ]
+            if (
+                not relation_type
+                or relation_type != catalog["relation_admission_bindings"].get(
+                    relationship.type_id
+                )
+                or len(original) != 1 or original != selected
+                or not set(relationship.source_types + relationship.target_types)
+                    <= (set(source_catalog["admitted_type_ids"]) & set(catalog["admitted_type_ids"]))
+                or before["taxonomyHash"] != after["taxonomyHash"]
+                or source_catalog["authority_constraints"] != catalog["authority_constraints"]
+            ):
+                raise ValueError(
+                    "law source compiler would change the intent relation or authority boundary"
+                )
+
         reviewed_dimension_blocks = None
         if profile_migration:
             reviewed_dimension_blocks = {
@@ -3374,6 +3439,7 @@ class GraphSchemaDiscoveryService:
             ),
             graph_intent_proposal_evidence=proposal_evidence,
             reviewed_dimension_blocks=reviewed_dimension_blocks,
+            registered_law_relation_endpoints=numbered_law,
             adjudicated_evidence_refs=(
                 tuple(proposal_evidence["source_block_evidence"])
                 if _adjudicated_authority
@@ -3417,6 +3483,7 @@ class GraphSchemaDiscoveryService:
                     "accepted_graph_intent",
                     "canonical_source_ir",
                     "deterministic_inference",
+                    *(["retained_numbered_law_structural_profile_projection"] if legal_source_projection else []),
                 ],
                 "evidence_refs": list(candidate.source_evidence_refs),
                 "structural_evidence_refs": list(

@@ -6,6 +6,8 @@ import hashlib
 import re
 from typing import Mapping
 
+from contracts.knowledge_classification import RuntimeContextDTO
+
 from gateway.execution_boundary import (
     BoundaryPaths,
     BoundaryPolicy,
@@ -60,6 +62,17 @@ class SemantierExecutionBoundaryProvider:
         from agents.cloud_mode import require_cloud_control
         require_cloud_control()
 
+    def for_workspace_actor(self, actor: RuntimeContextDTO, *, source: str) -> ExecutionBoundary:
+        """Bind a current actor to the native disk guard. Authority is rechecked by the query owner."""
+        if not actor.workspace_id or not actor.session_id or not actor.actor_id:
+            raise PermissionError("Workspace actor and session required")
+        boundary = self.resolve(ExecutionBoundaryRequest(
+            source=source, session_id=actor.session_id, user_id=actor.actor_id, workspace_id=actor.workspace_id,
+        ))
+        if boundary is None:
+            raise PermissionError("Workspace execution boundary required")
+        return boundary
+
     def resolve(self, request: ExecutionBoundaryRequest, *, admitted_main: bool = False) -> ExecutionBoundary | None:
         payload: dict[str, str] = {}
         if _trusted_internal(request):
@@ -94,6 +107,21 @@ class SemantierExecutionBoundaryProvider:
             return None
 
         user_id = str(payload.get("user_id") or request.user_id or "").strip() or None
+        if (request.source == "gateway_runner"
+                and request.metadata.get("transport") == "embedded"
+                and request.metadata.get("trusted_internal_boundary") is True
+                and request.metadata.get("platform") == "feishu"):
+            # The native sender is an external open ID, never a Workspace actor.
+            from agents.feishu_ingress_identity import (
+                FeishuIngressOwnerResolutionError, resolve_feishu_ingress_owner,
+            )
+            try:
+                owner = resolve_feishu_ingress_owner(open_id=request.user_id)
+            except FeishuIngressOwnerResolutionError as exc:
+                raise PermissionError("FEISHU_BOUNDARY_OWNER_UNAVAILABLE") from exc
+            if owner.owner_workspace_id != workspace_id:
+                raise PermissionError("FEISHU_BOUNDARY_OWNER_MISMATCH")
+            user_id = owner.owner_user_id
         session_id = str(payload.get("session_id") or request.session_id or "").strip()
         if not session_id:
             raise ValueError("session_id required for Semantier execution boundary")

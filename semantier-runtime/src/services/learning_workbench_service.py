@@ -344,7 +344,7 @@ class LearningWorkbenchService:
     @staticmethod
     def _result_source_evidence(context: RequestContext, runtime_id: str, session_key: str, messages: list[dict]) -> dict:
         """Resolve a recorded expense tool result through its existing offline owner."""
-        from plugins.document_extraction.storage import BoundSession
+        from semantier.document_extraction.storage import BoundSession
         from runtime_paths import workspace_session_runs_root_from_hermes_home
         from services.expense_reimbursement_service import ExpenseReimbursementService
         calls = {call.get("id"): call for message in messages if message.get("role") == "assistant"

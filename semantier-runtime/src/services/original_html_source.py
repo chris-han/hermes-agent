@@ -258,10 +258,67 @@ def select_occurrence(packet, quote, *, start=None):
     }
 
 
-def adapt_html_bytes(raw, *, source_identity_ref):
+# Line-leading legal article headings delimit formatting, not authority. Restrict
+# the structural view to a publication with an actual series, not an isolated
+# paragraph that merely cites a provision.
+_ARTICLE_BOUNDARY = re.compile(r"(?m)^[^\S\n]*第([一二三四五六七八九十百千万零〇两0-9]+)条(?=[^\S\n]|$)")
+_CHAPTER_BOUNDARY = re.compile(r"(?m)^[^\S\n]*第[一二三四五六七八九十百千万零〇两0-9]+[章节](?=[^\S\n]|$)")
+NUMBERED_LEGAL_HTML_ADAPTER_VERSION = "semantier.canonical_source_ir.native.html.legal_sections.v1"
+
+
+def _legal_html_document(packet, source_identity_ref):
+    """Build exact slices of the existing inert-text projection."""
+    from contracts.canonical_source_ir import CanonicalSourceDocument, SourceLocator, content_hash, source_block_identity
+
+    full = packet["text"]
+    articles = tuple(_ARTICLE_BOUNDARY.finditer(full))
+    markers = [m[1] for m in articles]
+    if len(articles) < 3 or markers[0] not in {"一", "1"} or len(set(markers)) != len(markers):
+        return None
+    # A terminal article without a following heading may include publisher
+    # footer text: retain the entirety, but do not label it a closed article.
+    cuts = sorted(
+        [(m.start(), "legal_article") for m in articles[:-1]]
+        + [(articles[-1].start(), "paragraph")]
+        + [(m.start(), "heading") for m in _CHAPTER_BOUNDARY.finditer(full)]
+    )
+    if cuts[0][0]:
+        cuts.insert(0, (0, "paragraph"))
+    blocks, mappings = [], []
+    source_hash = "sha256:" + packet["raw_sha256"]
+    for ordinal, ((begin, role), (end, _)) in enumerate(zip(cuts, [*cuts[1:], (len(full), "end")], strict=True)):
+        content = full[begin:end]
+        if not content.strip():
+            continue
+        locator = SourceLocator(
+            sourceIdentityRef=source_identity_ref, sourceHash=source_hash, mediaType="text/html",
+            nativeProvider="python.html.parser", format="html",
+            nativeId=f"html:{packet['sha256']}:{begin}:{end}",
+            paragraphId=f"html:text:{begin}:{end}", ordinalPath=["html", "text", ordinal],
+            nativeMetadata={"projection_hash": packet["sha256"], "projection_range": [begin, end]},
+        )
+        block_id = source_block_identity(source_hash, locator, role)
+        blocks.append(dict(blockId=block_id, blockType=role, content=content, ordinal=ordinal,
+                           contentHash=content_hash(content)))
+        mappings.append(dict(sourceLocators=[locator], blockIds=[block_id],
+                             transformation=dict(kind="split", transformRef=NUMBERED_LEGAL_HTML_ADAPTER_VERSION)))
+    return CanonicalSourceDocument.model_validate(dict(
+        sourceIdentityRef=source_identity_ref, blocks=blocks, sourceMap=dict(mappings=mappings),
+        assets=[dict(kind="original_html_projection", packet=packet)],
+        parserTrace=dict(provider="python.html.parser", adapterVersion=NUMBERED_LEGAL_HTML_ADAPTER_VERSION,
+                         canonicalIrVersion="canonical_source_ir.v1"),
+    ))
+
+
+def adapt_html_bytes(raw, *, source_identity_ref, prefer_legal_sections=False):
     from contracts.canonical_source_ir import CanonicalSourceDocument, content_hash
 
     packet = prepare_html(raw)
+    if prefer_legal_sections:
+        structured = _legal_html_document(packet, source_identity_ref)
+        if structured is None:
+            raise ValueError("HTML_NUMBERED_LEGAL_STRUCTURE_UNAVAILABLE")
+        return structured
     return CanonicalSourceDocument.model_validate(
         {
             "sourceIdentityRef": source_identity_ref,

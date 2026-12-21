@@ -10,7 +10,7 @@ from agents.webapi.tender_review_routes import _command, _query
 from agents.webapi.ontology_workbench_context_routes import _workbench_owner_context, _temporal_upload_boundary
 from contracts.artifact_pin import ArtifactPinV1
 from contracts.expense_reimbursement import ApplicantFields
-from plugins.document_extraction.storage import BoundSession
+from semantier.document_extraction.storage import BoundSession
 from services.workspace_artifact_service import WorkspaceArtifactService
 from services.expense_teaching_policy_service import ExpenseTeachingPolicyService
 from services.expense_workbench_service import ExpenseWorkbenchService

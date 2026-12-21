@@ -30,7 +30,6 @@ from agents.webapi.gateway_channel_service import (
     GATEWAY_PLATFORM_MAP,
     SUPPORTED_GATEWAYS,
     WEIXIN_RECONNECT_CONTRACT_VERSION,
-    _REPO_ROOT,
     _adapter_key,
     _cookie_browser_session_hash,
     _default_weixin_home_channel,
@@ -229,61 +228,14 @@ async def messaging_weixin_reconnect(request: Request):
             detail=str(result.get("error") or "Failed to reconnect Weixin gateway"),
         )
 
-    # Persist adapter runtime state to account JSON so frontend reads fresh data
-    if result.get("ok") and account_id:
+    # The account store owns reconnect state, including for embedded adapters.
+    if account_id:
         runtime_state = str(result.get("runtime_session_state") or "active").strip()
         update_weixin_runtime_account_state(
             account_id,
             runtime_session_state=runtime_state,
             runtime_session_updated_at=_runtime_timestamp(),
         )
-        persist_ok = False
-        
-        # Try importing from installed package first
-        try:
-            from gateway.platforms.weixin import _update_weixin_account_runtime_state
-            from agents.runtime_env import get_hermes_home
-            
-            hermes_home = str(get_hermes_home())
-            _update_weixin_account_runtime_state(
-                hermes_home,
-                account_id=account_id,
-                session_state=runtime_state,
-            )
-            persist_ok = True
-        except (ImportError, AttributeError):
-            # Fallback: try importing from source hermes-agent directory
-            import importlib.util
-            weixin_module_path = _REPO_ROOT / "hermes-agent" / "gateway" / "platforms" / "weixin.py"
-            if weixin_module_path.exists():
-                try:
-                    spec = importlib.util.spec_from_file_location("_weixin_source_persist", weixin_module_path)
-                    weixin_mod = importlib.util.module_from_spec(spec)
-                    spec.loader.exec_module(weixin_mod)
-                    _update_weixin_account_runtime_state = getattr(weixin_mod, "_update_weixin_account_runtime_state", None)
-                    
-                    if _update_weixin_account_runtime_state:
-                        from agents.runtime_env import get_hermes_home
-                        hermes_home = str(get_hermes_home())
-                        _update_weixin_account_runtime_state(
-                            hermes_home,
-                            account_id=account_id,
-                            session_state=runtime_state,
-                        )
-                        persist_ok = True
-                except Exception as exc:
-                    import logging
-                    logging.warning(
-                        "weixin: failed to persist reconnect runtime state (fallback): %s", exc
-                    )
-            else:
-                import logging
-                logging.warning("weixin: source weixin.py not found for fallback import")
-        except Exception as exc:
-            import logging
-            logging.warning(
-                "weixin: failed to persist reconnect runtime state: %s", exc
-            )
 
     return {
         "contract_version": WEIXIN_RECONNECT_CONTRACT_VERSION,

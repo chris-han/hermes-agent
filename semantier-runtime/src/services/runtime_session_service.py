@@ -6,6 +6,7 @@ from typing import Literal
 
 from agents.auth_session import RequestContext
 from agents.gateway_identity import resolve_workspace_paths
+from agents.session_mode import SessionMode, workspace_session_mode
 from agents.workspace_session_logs import (
     _load_session_index,
     get_workspace_session_detail,
@@ -20,7 +21,10 @@ def validate_workspace_session_locator(workspace_id: str, session_ref: str) -> s
     candidate = str(session_ref or "").strip()
     if not candidate or candidate.startswith("public:"):
         raise RuntimeContextError("FORBIDDEN_SESSION")
-    if ":session" in candidate and not candidate.startswith(f"{workspace_id}:"):
+    # A qualified local ID can have any suffix (for example "review").
+    # Reject a foreign prefix before the log owner maps IDs to local filenames.
+    # Multi-part platform keys are resolved through the Workspace index below.
+    if (candidate.count(":") == 1 or ":session" in candidate) and not candidate.startswith(f"{workspace_id}:"):
         raise RuntimeContextError("FORBIDDEN_SESSION")
     return candidate
 
@@ -47,13 +51,17 @@ class GovernedRuntimeSessionResolver:
             raise RuntimeContextError("MISSING_WORKSPACE")
         candidate = validate_workspace_session_locator(workspace_id, session_ref)
 
-        from hermes_state_backend import postgres_enabled
-
-        if postgres_enabled():
+        if workspace_session_mode() is not SessionMode.LOCAL:
             return self._resolve_hosted(actor_context, candidate)
 
         _workspace_root, hermes_home = resolve_workspace_paths(workspace_id)
+        index = _load_session_index(hermes_home)
+        alias = ":" in candidate and not candidate.startswith(f"{workspace_id}:")
+        if alias and candidate not in index:
+            raise RuntimeContextError("FORBIDDEN_SESSION")
         canonical = resolve_workspace_session_id(hermes_home, candidate)
+        if alias and index[candidate].get("session_id") != canonical:
+            raise RuntimeContextError("FORBIDDEN_SESSION")
         if canonical is None:
             raise RuntimeContextError("SESSION_NOT_FOUND")
         if canonical.startswith("public:") or not canonical.startswith(f"{workspace_id}:"):
@@ -61,7 +69,6 @@ class GovernedRuntimeSessionResolver:
         detail = get_workspace_session_detail(hermes_home, canonical)
         if not isinstance(detail, dict) or detail.get("session_id") != canonical:
             raise RuntimeContextError("SESSION_NOT_FOUND")
-        index = _load_session_index(hermes_home)
         indexed = tuple(
             entry
             for key, entry in index.items()

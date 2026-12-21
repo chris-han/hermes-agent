@@ -1,6 +1,6 @@
 import os
 from idempotency import IdempotencyStore
-from approval import ApprovalStore
+from storage.local_approval import ApprovalStore
 
 REQUIRED_APPROVALS = int(os.getenv("SEMANTIER_REQUIRED_APPROVALS", "1"))
 

@@ -840,6 +840,9 @@ class TenderJourneyService:
         from services.corpus_graph_schema_capability_service import CorpusGraphSchemaCapabilityService
         from services.graph_intent_discovery_service import GraphIntentDiscoveryService
         from services.runtime_context_transition_service import RuntimeAuthorityResolver
+        from services.tender_graph_preflight import (
+            TENDER_NUMBERED_LAW_PROFILE_ID, TENDER_PROFILE_ID, tender_graph_profile_for_prepared_source,
+        )
 
         if not isinstance(capability, CorpusGraphSchemaCapabilityService) or not isinstance(authority_resolver, RuntimeAuthorityResolver):
             raise TypeError("intent discovery requires production capability and authority owners")
@@ -855,8 +858,12 @@ class TenderJourneyService:
         scope = dict(journey_id=journey_id, organization_id=ctx.organization_id, workspace_id=ctx.workspace_id)
         actor_ref = f"user:{ctx.user_id}"
         identity = dict(command_id=command_id, actor_ref=actor_ref, surface=surface)
-        start_code = ("GRAPH_INTENT_PUBLICATION_RECOVERY_STARTED" if recover_retained_output
-                      else "GRAPH_INTENT_DISCOVERY_STARTED")
+        discovery_profiles = {
+            "GRAPH_INTENT_DISCOVERY_STARTED": TENDER_PROFILE_ID,
+            "LEGAL_SOURCE_GRAPH_INTENT_DISCOVERY_STARTED": TENDER_NUMBERED_LAW_PROFILE_ID,
+        }
+        recovery_start = "GRAPH_INTENT_PUBLICATION_RECOVERY_STARTED"
+        start_code = recovery_start if recover_retained_output else "GRAPH_INTENT_DISCOVERY_STARTED"
         finish_code = ("GRAPH_INTENT_PUBLICATION_RECOVERED" if recover_retained_output
                        else "GRAPH_INTENT_DISCOVERY_COMPLETED")
         completed = self.replay_intent_discovery(
@@ -866,7 +873,14 @@ class TenderJourneyService:
         if completed is not None:
             return completed
         pending = self._store.replay_command(**scope, idempotency_key=idempotency_key + ":start",
-            command={**identity, "predecessor_revision": expected_revision, "cause_code": start_code})
+            command={**identity, "predecessor_revision": expected_revision})
+        if pending is not None:
+            retained_start, retained_result = self._store.get_transition_result(
+                **scope, transition_id=pending.latest_transition_id)
+            valid_starts = {recovery_start} if recover_retained_output else discovery_profiles.keys()
+            if retained_result != pending or retained_start.cause_code not in valid_starts:
+                raise ValueError("IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_TRANSITION")
+            start_code = retained_start.cause_code
         head = self.get(**scope)
         if pending is not None and (head != pending or head.lifecycle_status != "ACTIVE"):
             raise ValueError("GRAPH_INTENT_DISCOVERY_PENDING_RECOVERY")
@@ -897,14 +911,17 @@ class TenderJourneyService:
         )
         if pins["policy_source"].artifact_hash != "sha256:" + content_hash(source_identity.model_dump(mode="json", by_alias=True, exclude_none=False)):
             raise ValueError("JOURNEY_POLICY_SOURCE_MISMATCH")
-        intents.verify_source_binding(GraphIntentSourceBinding(
+        document = intents.verify_source_binding(GraphIntentSourceBinding(
             organization_id=ctx.organization_id, workspace_id=ctx.workspace_id, lineage_id=lineage,
             source_identity_ref=source_identity.source_identity_ref, source_hash=source_identity.source_hash,
             source_version=source_identity.source_version, canonical_source_ir_ref=pins["canonical_ir"].artifact_ref,
             canonical_source_ir_hash=pins["canonical_ir"].artifact_hash,
         ), source_identity=source_identity)
-        profile_id = "tender_corpus_schema_induction.v0_1"
-        capability.profile_registry.resolve(profile_id)
+        if pending is None and not recover_retained_output:
+            selected_profile = tender_graph_profile_for_prepared_source(
+                source_identity=source_identity, document=document)
+            start_code = next(code for code, selected in discovery_profiles.items() if selected == selected_profile)
+        profile_id = discovery_profiles.get(start_code)
         recovery_attempt = None
         if recover_retained_output:
             transitions = {item.successor_revision: item for item in self._store.list_transitions(**scope)}
@@ -913,7 +930,7 @@ class TenderJourneyService:
             if (failed is None or original is None or "graph_intent" in pins
                     or failed.cause_code != "GRAPH_INTENT_DISCOVERY_COMPLETED"
                     or failed.blocker_code != "GRAPH_INTENT_DISCOVERY_FAILED"
-                    or original.cause_code != "GRAPH_INTENT_DISCOVERY_STARTED"
+                    or original.cause_code not in discovery_profiles
                     or not (original.actor_ref == failed.actor_ref == actor_ref)
                     or original.command_id != failed.command_id
                     or original.idempotency_key != failed.idempotency_key + ":start"):
@@ -922,6 +939,10 @@ class TenderJourneyService:
             if failed_head.artifact_bindings != head.artifact_bindings:
                 raise ValueError("RETAINED_GRAPH_INTENT_DISCOVERY_REQUIRED")
             recovery_attempt = original.transition_id
+            profile_id = discovery_profiles[original.cause_code]
+        # The start transition retains its profile choice across retries and
+        # publication recovery. Previously accepted intents keep their own pins.
+        capability.profile_registry.resolve(profile_id)
         if pending is not None:
             started = pending
             claim_id = pending.latest_transition_id
@@ -1287,7 +1308,7 @@ class TenderJourneyService:
         build_store, authority_resolver, command_id: str, idempotency_key: str,
         surface: TenderJourneySurface, source_scoped_eligibility_hash=None,
         development_eligibility_hash=None, retained_provider_evidence_pin=None,
-        development_occurrence_assurance=None,
+        development_occurrence_assurance=None, reviewed_competency_pin: ArtifactPinV1 | None = None,
     ) -> TenderJourneyHeadV1:
         from contracts.knowledge_classification import RuntimeContextDTO
         from contracts.ontology_building import CompetencyContractV1
@@ -1318,6 +1339,8 @@ class TenderJourneyService:
             schema_input = {"development_eligibility_hash": development_eligibility_hash}
         if retained_provider_evidence_pin is not None:
             schema_input["retained_provider_evidence"] = retained_provider_evidence_pin.model_dump(mode="json")
+        if reviewed_competency_pin is not None:
+            schema_input["reviewed_competency_pin"] = reviewed_competency_pin.model_dump(mode="json")
         identity = dict(command_id=command_id + ":" + content_hash(schema_input),
             actor_ref=f"user:{ctx.user_id}", surface=surface, cause_code="NORMATIVE_SCHEMA_PRODUCED")
         scope = dict(journey_id=journey_id, organization_id=ctx.organization_id, workspace_id=ctx.workspace_id)
@@ -1346,6 +1369,13 @@ class TenderJourneyService:
         coverage_pins = [item.pin for item in head.artifact_bindings if item.role == "source_search_coverage"]
         if len(authority_pins) > 1 or len(coverage_pins) > 1:
             raise ValueError("NORMATIVE_LEGAL_SOURCE_BINDING_AMBIGUOUS")
+        competency_pin = pins[0]
+        if reviewed_competency_pin is not None:
+            self._validate_competency_successor(
+                head=head, store=build_store, prior=competency_pin, selected=reviewed_competency_pin,
+                schema_decision_pin=schema_decision_pin, eligibility_hash=source_scoped_eligibility_hash,
+            )
+            competency_pin = reviewed_competency_pin
         parent_inputs = {}
         if coverage_pins and not authority_pins:
             raise ValueError("NORMATIVE_LEGAL_SOURCE_AUTHORITY_REQUIRED")
@@ -1384,21 +1414,72 @@ class TenderJourneyService:
         if retained_provider_evidence_pin is not None:
             parent_inputs["retained_provider_evidence_pin"] = retained_provider_evidence_pin
         schema, report = await producer.produce_persisted(store=build_store, capability=capability,
-            competency_pin=pins[0], schema_decision_pin=schema_decision_pin, **parent_inputs,
+            competency_pin=competency_pin, schema_decision_pin=schema_decision_pin, **parent_inputs,
             request_id="journey-normative-schema:" + content_hash(dict(journey_id=journey_id,
                 idempotency_key=idempotency_key, command_id=identity["command_id"])),
             created_at=datetime.now(timezone.utc))
-        bindings = (
-            JourneyArtifactBindingV1(role="normative_schema", owner_kind="NormativeSchemaProductionService",
-                pin=ArtifactPinV1(artifact_kind="normative_schema_contract", artifact_ref=schema.schema_ref,
-                    artifact_hash=schema.schema_hash)),
-            JourneyArtifactBindingV1(role="schema_adequacy", owner_kind="OntologySchemaAdequacyService",
-                pin=ArtifactPinV1(artifact_kind="schema_adequacy_report", artifact_ref=report.report_ref,
-                    artifact_hash=report.report_hash)),
-        )
+        bindings = self._qualified_schema_bindings(schema, report)
+        if reviewed_competency_pin is not None:
+            if (schema.competency_contract_ref, schema.competency_contract_hash) != (
+                competency_pin.artifact_ref, competency_pin.artifact_hash
+            ):
+                raise ValueError("JOURNEY_COMPETENCY_REVIEW_MISMATCH")
+            bindings += (JourneyArtifactBindingV1(role="competency_contract",
+                owner_kind="CompetencyContractService", pin=competency_pin),)
         authority_resolver.require_current_actor(actor_context=actor)
         return self.advance(**scope, expected_revision=expected_revision, to_phase="CERTIFYING_CONTEXT",
             **identity, idempotency_key=idempotency_key, operation_receipt=bindings[0], artifact_bindings=bindings)
+
+    @classmethod
+    def _validate_competency_successor(
+        cls, *, head: TenderJourneyHeadV1, store, prior: ArtifactPinV1, selected: ArtifactPinV1,
+        schema_decision_pin: ArtifactPinV1 | None, eligibility_hash: str | None,
+    ) -> None:
+        """Select only an authenticated applicability review of this preparation's exact source."""
+        import json
+
+        from contracts.normative_schema import NormativeSchemaProposalEvidenceV1
+        from contracts.ontology_building import CompetencyContractV1
+        from services.competency_contract_service import CompetencyContractService
+
+        current = {binding.role: binding.pin for binding in head.artifact_bindings}
+        if len(current) != len(head.artifact_bindings):
+            raise ValueError("JOURNEY_COMPETENCY_REVIEW_AMBIGUOUS")
+        if current.keys() & {
+            "normative_semantics", "sensitivity_normative_semantics", "runtime_normative_semantics",
+            "validation_case_proposal", "validation_case_review", "source_validation_execution",
+            "validated_execution_plan", "certification",
+        }:
+            raise ValueError("JOURNEY_COMPETENCY_DEPENDENTS_ALREADY_SELECTED")
+        scope = dict(organization_id=head.organization_id, workspace_id=head.workspace_id)
+        if selected.artifact_kind != "competency_contract":
+            raise ValueError("JOURNEY_COMPETENCY_REVIEW_MISMATCH")
+        reviewed = store.get(**scope, artifact_ref=selected.artifact_ref, contract_type=CompetencyContractV1)
+        if (reviewed is None or reviewed.competency_contract_hash != selected.artifact_hash
+            or (reviewed.predecessor_ref, reviewed.predecessor_hash) != (prior.artifact_ref, prior.artifact_hash)):
+            raise ValueError("JOURNEY_COMPETENCY_REVIEW_MISMATCH")
+        basis = CompetencyContractService.verify_applicability_persisted(store=store, contract=reviewed)
+        if basis is None:
+            raise ValueError("JOURNEY_COMPETENCY_REVIEW_MISMATCH")
+        schema, report = basis
+
+        def identity(pin):
+            return (pin.artifact_ref, pin.artifact_hash) if pin is not None else (None, None)
+
+        decision = identity(schema_decision_pin)
+        if (schema.teaching_candidate or schema.development_eligibility_hash
+            or (schema.schema_decision_ref, schema.schema_decision_hash) != decision
+            or schema.source_scoped_eligibility_hash != eligibility_hash
+            or any(current.get(b.role) != b.pin for b in cls._qualified_schema_bindings(schema, report))):
+            raise ValueError("JOURNEY_COMPETENCY_REVIEW_SCHEMA_MISMATCH")
+        proposal = store.get(**scope, artifact_ref=schema.proposal_evidence_ref,
+            contract_type=NormativeSchemaProposalEvidenceV1)
+        context = json.loads(proposal.input_text).get("legal_source_context")
+        authority = context["authority"] if context else {}
+        coverage = context["coverage"] if context else {}
+        if (identity(current.get("authority_dependencies")) != (authority.get("set_ref"), authority.get("set_hash"))
+            or identity(current.get("source_search_coverage")) != (coverage.get("coverage_ref"), coverage.get("coverage_hash"))):
+            raise ValueError("JOURNEY_COMPETENCY_REVIEW_AUTHORITY_MISMATCH")
 
     def review_normative_precedence_mapping(
         self, *, ctx: RequestContext, journey_id: str, expected_revision: int,
@@ -2285,6 +2366,11 @@ class TenderJourneyService:
             raise ValueError("SOURCE_VALIDATION_EXECUTION_PIN_MISMATCH")
         receipt, run = QualityEvaluationService.read_source_execution(store=build_store,
             organization_id=head.organization_id, workspace_id=head.workspace_id, execution_pin=pins[0])
+        if receipt.authority_pin is not None:
+            authorities = [binding.pin for binding in head.artifact_bindings if binding.role == "authority_dependencies"]
+            if len(authorities) != 1 or (authorities[0].artifact_ref, authorities[0].artifact_hash) != (
+                    receipt.authority_pin.artifact_ref, receipt.authority_pin.artifact_hash):
+                return receipt, run, "stale"
         candidate_pins = [binding.pin for binding in head.artifact_bindings if binding.role == "normative_semantics"]
         expected = receipt.candidate_pin
         if len(candidate_pins) != 1 or (candidate_pins[0].artifact_kind,
@@ -2303,7 +2389,7 @@ class TenderJourneyService:
         self, *, ctx: RequestContext, journey_id: str, expected_revision: int,
         selections,
         build_store, authority_resolver, command_id: str, idempotency_key: str,
-        surface: TenderJourneySurface,
+        surface: TenderJourneySurface, bind_source_content: bool = False,
     ) -> TenderJourneyHeadV1:
         from contracts.knowledge_classification import RuntimeContextDTO
         from services.runtime_context_transition_service import RuntimeAuthorityResolver
@@ -2321,7 +2407,8 @@ class TenderJourneyService:
         if surface not in {"CHAT", "WORKBENCH"}:
             raise ValueError("HUMAN_REVIEW_SURFACE_REQUIRED")
         selection_payloads = [_selection_payload(item) for item in selections]
-        digest = content_hash(selection_payloads)
+        digest = content_hash(dict(selections=selection_payloads, bind_source_content=True)
+                              if bind_source_content else selection_payloads)
         identity = dict(command_id=command_id + ":" + digest, actor_ref=f"user:{ctx.user_id}",
                         surface=surface, cause_code="SOURCE_COVERAGE_REVIEWED")
         scope = dict(journey_id=journey_id, organization_id=ctx.organization_id, workspace_id=ctx.workspace_id)
@@ -2340,6 +2427,7 @@ class TenderJourneyService:
             store=build_store, legal_store=LegalCorpusStore(), authority_resolver=authority_resolver,
             actor_context=RuntimeContextDTO(organization_id=ctx.organization_id, workspace_id=ctx.workspace_id, actor_id=ctx.user_id),
             selections=tuple(CertificationLegalSelection(**item) for item in selection_payloads),
+            bind_source_content=bind_source_content,
             reviewed_at=datetime.now(timezone.utc), request_id="journey-coverage:" + content_hash(dict(
                 journey_id=journey_id, idempotency_key=idempotency_key, command_id=identity["command_id"])))
         binding = JourneyArtifactBindingV1(role="source_search_coverage", owner_kind="OntologyCertificationSuccessorService",
@@ -2351,7 +2439,7 @@ class TenderJourneyService:
         self, *, ctx: RequestContext, journey_id: str, expected_revision: int,
         coverage_pin: ArtifactPinV1, selections, jurisdiction: str, as_of_time: datetime,
         build_store, authority_resolver, command_id: str, idempotency_key: str,
-        surface: TenderJourneySurface,
+        surface: TenderJourneySurface, bind_source_content: bool = False,
     ) -> TenderJourneyHeadV1:
         from contracts.knowledge_classification import RuntimeContextDTO
         from services.runtime_context_transition_service import RuntimeAuthorityResolver
@@ -2368,8 +2456,8 @@ class TenderJourneyService:
             raise ValueError("JOURNEY_WORKSPACE_OWNER_MISMATCH")
         selection_payloads = [_selection_payload(item) for item in selections]
         digest = content_hash(dict(coverage=coverage_pin.model_dump(mode="json"),
-            selections=selection_payloads,
-            jurisdiction=jurisdiction, as_of_time=as_of_time.isoformat()))
+            selections=selection_payloads, jurisdiction=jurisdiction, as_of_time=as_of_time.isoformat(),
+            **({"bind_source_content": True} if bind_source_content else {})))
         identity = dict(command_id=command_id + ":" + digest, actor_ref=f"user:{ctx.user_id}",
                         surface=surface, cause_code="AUTHORITY_DEPENDENCIES_PREPARED")
         scope = dict(journey_id=journey_id, organization_id=ctx.organization_id, workspace_id=ctx.workspace_id)
@@ -2391,6 +2479,7 @@ class TenderJourneyService:
             store=build_store, legal_store=LegalCorpusStore(), organization_id=ctx.organization_id,
             workspace_id=ctx.workspace_id, origin_pin=builds[0], coverage_pin=coverage_pin,
             selections=tuple(CertificationLegalSelection(**item) for item in selection_payloads),
+            bind_source_content=bind_source_content,
             jurisdiction=jurisdiction, as_of_time=as_of_time, created_at=datetime.now(timezone.utc),
             actor_ref=identity["actor_ref"], request_id="journey-authority:" + content_hash(dict(
                 journey_id=journey_id, idempotency_key=idempotency_key, command_id=identity["command_id"])))
@@ -2451,6 +2540,7 @@ class TenderJourneyService:
             raise ValueError("JOURNEY_NOT_ACTIVE")
         if head.current_phase != "CERTIFYING_CONTEXT":
             raise ValueError("CERTIFICATION_NOT_REQUIRED_IN_CURRENT_PHASE")
+        source_validation_pin = None
         if any(binding.role == "validation_case_proposal" for binding in head.artifact_bindings):
             _, reviewed_validation, status = self.resolve_validation_review(head=head, build_store=build_store)
             if status != "accepted" or reviewed_validation is None:
@@ -2461,6 +2551,16 @@ class TenderJourneyService:
             from contracts.ontology_admission import CertifiedSemanticExecutionPlanV1
             execution = build_store.get(organization_id=ctx.organization_id, workspace_id=ctx.workspace_id,
                 artifact_ref=execution_plan_pin.artifact_ref, contract_type=CertifiedSemanticExecutionPlanV1)
+            selected_plans = [b.pin for b in head.artifact_bindings if b.role == "validated_execution_plan"]
+            if selected_plans and experimental_formal_review is None and experimental_product_execution_v1 is None:
+                if (selected_plans != [execution_plan_pin] or receipt.authority_pin is None
+                        or (receipt.authority_pin.artifact_ref, receipt.authority_pin.artifact_hash) != (
+                            authority_pin.artifact_ref, authority_pin.artifact_hash)
+                        or not any((pin.artifact_ref, pin.artifact_hash) == (
+                            representative_evaluation_pin.artifact_ref, representative_evaluation_pin.artifact_hash)
+                            for pin in receipt.evaluation_pins)):
+                    raise ValueError("JOURNEY_VALIDATION_EXECUTION_MISMATCH")
+                source_validation_pin, = (b.pin for b in head.artifact_bindings if b.role == "source_validation_execution")
             if (execution_plan_pin.artifact_kind != "certified_semantic_execution_plan" or execution is None
                 or execution.execution_plan_hash != execution_plan_pin.artifact_hash
                 or execution.quality_evaluation != quality.pin()
@@ -2492,7 +2592,7 @@ class TenderJourneyService:
             representative_evaluation_pin=representative_evaluation_pin, paired_suite_pin=paired_suite_pin,
             created_at=datetime.now(timezone.utc),
             authority_resolver=authority_resolver, actor_context=actor,
-            source_registry=source_registry, request_context=ctx,
+            source_registry=source_registry, request_context=ctx, source_validation_pin=source_validation_pin,
         )
         return self.select_certification(
             ctx=ctx, journey_id=journey_id, expected_revision=expected_revision,

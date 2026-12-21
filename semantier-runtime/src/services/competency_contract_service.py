@@ -11,6 +11,7 @@ from contracts.ontology_building import (
     CompetencyQuestionV1,
     ConversationDecisionV1,
 )
+from contracts.normative_schema import NormativeSchemaContractV1, SchemaAdequacyReportV1
 from eos.artifact_hashing import content_hash
 
 
@@ -37,14 +38,16 @@ class CompetencyContractService:
             competency_contract_hash='sha256:'+digest,**payload)
 
     @classmethod
-    def verify_applicability_persisted(cls, *, store, contract):
-        """Replay reviewed source-scope exclusions, never infer them from absence."""
+    def verify_applicability_persisted(
+        cls, *, store, contract: CompetencyContractV1,
+    ) -> tuple[NormativeSchemaContractV1, SchemaAdequacyReportV1] | None:
+        """Reconstruct a reviewed matrix and return its exact source schema and report."""
         import json
         from contracts.ontology_building import ArtifactPinV1
         from contracts.normative_schema import NormativeSchemaProposalEvidenceV1
         from services.normative_schema_production_service import NormativeSchemaProductionService
         if contract.applicability_review_pin is None:
-            return
+            return None
         scope=dict(organization_id=contract.organization_id,workspace_id=contract.workspace_id)
         pin=contract.applicability_review_pin
         decision=store.get(**scope,artifact_ref=pin.artifact_ref,contract_type=ConversationDecisionV1)
@@ -64,18 +67,19 @@ class CompetencyContractService:
             or review['predecessor_hash'] != prior.competency_contract_hash
             or decision.target_ref != prior.competency_contract_ref):
             raise ValueError('COMPETENCY_APPLICABILITY_PREDECESSOR_MISMATCH')
-        schema,_=NormativeSchemaProductionService.read_persisted(store=store,**scope,
+        schema, report = NormativeSchemaProductionService.read_persisted(store=store,**scope,
             schema_pin=ArtifactPinV1.model_validate(review['source_schema_pin']))
         if (schema.competency_contract_ref,schema.competency_contract_hash) != (prior.competency_contract_ref,prior.competency_contract_hash):
             raise ValueError('COMPETENCY_APPLICABILITY_SOURCE_SCOPE_MISMATCH')
         receipt=store.get(**scope,artifact_ref=schema.proposal_evidence_ref,contract_type=NormativeSchemaProposalEvidenceV1)
         source=json.loads(receipt.input_text)
-        evidence={e['evidenceRef'] for e in source['source_evidence']}
+        evidence = {e["evidenceRef"] for e in NormativeSchemaProductionService.source_evidence(source)}
         reviewed={ref for rows in review['matrix'].values() for row in rows for ref in row['evidence_refs']}
         if not reviewed.issubset(evidence) or set(decision.evidence_refs) != reviewed:
             raise ValueError('COMPETENCY_APPLICABILITY_SOURCE_EVIDENCE_MISMATCH')
         if cls._applicability_successor(prior,decision,review['matrix']) != contract:
             raise ValueError('COMPETENCY_APPLICABILITY_REPLAY_MISMATCH')
+        return schema, report
 
     def review_dimension_applicability_persisted(self, *, store, authority_resolver, ctx,
         competency_pin, source_schema_pin, matrix, request_id, decided_at):
@@ -120,7 +124,8 @@ class CompetencyContractService:
         if (schema.competency_contract_ref,schema.competency_contract_hash)!=(prior.competency_contract_ref,prior.competency_contract_hash):
             raise ValueError('COMPETENCY_APPLICABILITY_SOURCE_SCOPE_MISMATCH')
         receipt=store.get(**scope,artifact_ref=schema.proposal_evidence_ref,contract_type=NormativeSchemaProposalEvidenceV1)
-        evidence={e['evidenceRef'] for e in json.loads(receipt.input_text)['source_evidence']}
+        source = json.loads(receipt.input_text)
+        evidence = {e["evidenceRef"] for e in NormativeSchemaProductionService.source_evidence(source)}
         if not set(decision.evidence_refs).issubset(evidence):
             raise ValueError('COMPETENCY_APPLICABILITY_SOURCE_EVIDENCE_MISMATCH')
         store.put_many_with_operation_result(**operation,artifacts=(decision,successor),

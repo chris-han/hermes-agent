@@ -237,7 +237,7 @@ export async function tenderWorkspaceOperation(
     const value = await context()
     await authorize()
 
-    return { scope: signedScope, session_ref: session, context: value, models: [], previews: [] }
+    return { scope: signedScope, session_ref: session, context: value, models: [], previews: [], scenario_comparison: development }
   }
 
   if (action === '/prior-reports' && method === 'GET') {

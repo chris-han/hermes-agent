@@ -38,7 +38,7 @@ class NormativeSchemaProductionService:
         self.llm, self.provider, self.model = llm, provider, model
         prompt_root = Path(__file__).resolve().parents[1] / "prompts"
         self.instructions = (prompt_root / "normative_schema_production_v13.txt").read_text(encoding="utf-8")
-        self.scoped_instructions = (prompt_root / "normative_schema_production_scoped_v2.txt").read_text(encoding="utf-8")
+        self.scoped_instructions = (prompt_root / "normative_schema_production_scoped_v3.txt").read_text(encoding="utf-8")
         self.compiler_hash = "sha256:" + sha256(Path(__file__).read_bytes() + PROMPT_VIEW_HASH.encode('ascii') + LEGAL_SOURCE_CONTEXT_HASH.encode('ascii')).hexdigest()
         self.output_schema = _Proposal.model_json_schema()
         self.output_schema["required"].append("fact_definitions")

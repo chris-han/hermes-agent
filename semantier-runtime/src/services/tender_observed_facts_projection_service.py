@@ -40,6 +40,50 @@ class TenderObservedFactsProjectionService:
     """
 
 
+    def replay_retained(self, *, store, plan, schema, projection, observed_facts, official_date=None):
+        """Recompute a retained projection, or resolve its sole missing date with owner evidence."""
+        if official_date is not None and (
+                projection.unresolved_fact_refs != ("fact.document_date",) or official_date.official_notice_binding is None):
+            raise ValueError("OFFICIAL_TENDER_DATE_NOT_SOLE_PROJECTION_GAP")
+        from contracts.tender_observed_facts_projection import (
+            TenderFactSensorContractV1, TenderCategoricalFactSensorContractV1,
+            TenderFactObservationReceiptV1, TenderCategoricalFactObservationReceiptV1,
+        )
+        from contracts.tender_document_date_observation import TenderDocumentDateObservationV1
+        scope = dict(organization_id=projection.organization_id, workspace_id=projection.workspace_id)
+        self.resolve_subject(store=store, subject_binding=projection.subject_binding)
+        models = {
+            'tender_fact_sensor_contract': TenderFactSensorContractV1,
+            'tender_categorical_fact_sensor_contract': TenderCategoricalFactSensorContractV1,
+            'tender_fact_observation_receipt': TenderFactObservationReceiptV1,
+            'tender_categorical_fact_observation_receipt': TenderCategoricalFactObservationReceiptV1,
+            'tender_document_date_observation': TenderDocumentDateObservationV1,
+        }
+        loaded = []
+        for pin in (*projection.sensor_contracts, *projection.observation_receipts):
+            model = models.get(pin.artifact_kind)
+            if model is None:
+                raise ValueError('UNSUPPORTED_FACT_PRODUCER')
+            value = store.get(**scope, artifact_ref=pin.artifact_ref, contract_type=model)
+            if value is None or value.pin() != pin:
+                raise ValueError('FACT_PRODUCER_RECEIPT_MISSING')
+            loaded.append(value)
+        dates = tuple(v for v in loaded if isinstance(v, TenderDocumentDateObservationV1))
+        if official_date is not None:
+            if any(v.status != "UNKNOWN" or v.reason != "MISSING_OR_INCOMPLETE" for v in dates):
+                raise ValueError("OFFICIAL_TENDER_DATE_CONFLICT")
+            dates = (official_date,)
+        facts, receipt = self.project(store=store, plan=plan, schema=schema,
+            target_evidence=projection.target_evidence, subject_binding=projection.subject_binding,
+            sensor_contracts=tuple(v for v in loaded if isinstance(v,TenderFactSensorContractV1)),
+            observations=tuple(v for v in loaded if isinstance(v,TenderFactObservationReceiptV1)),
+            categorical_observations=tuple(v for v in loaded if isinstance(v,TenderCategoricalFactObservationReceiptV1)),
+            document_date_observations=dates, frozen_at=projection.frozen_at)
+        if official_date is not None:
+            return facts, receipt
+        if facts != observed_facts or receipt != projection:
+            raise ValueError('FACT_PROJECTION_REPLAY_MISMATCH')
+
     @staticmethod
     def resolve_subject(*, store, subject_binding):
         """Resolve one exact SOURCE assertion and located kernel Evidence occurrence."""
@@ -259,6 +303,22 @@ class TenderObservedFactsProjectionService:
                 for pin in observation.target_evidence
             ):
                 raise ValueError("OBSERVATION_EVIDENCE_OUTSIDE_TARGET")
+            if observation.official_notice_binding is not None:
+                from contracts.tender_document_date_observation import TenderOfficialNoticeDateBindingV1
+
+                pin = observation.official_notice_binding
+                binding = store.get(organization_id=scope[0], workspace_id=scope[1],
+                                    artifact_ref=pin.artifact_ref, contract_type=TenderOfficialNoticeDateBindingV1)
+                if (binding is None or binding.pin() != pin or subject_binding is None
+                        or observation.target_evidence != (subject_binding.occurrence_evidence,)
+                        or observation.producer != pin or observation.status != "OBSERVED"
+                        or observation.source_identity.artifact_ref != binding.draft_source_ref
+                        or observation.canonical_source_ir != binding.canonical_source_ir
+                        or (binding.draft_source_ref, binding.draft_source_hash, binding.canonical_source_ir) !=
+                           (subject_binding.source_ref, subject_binding.source_hash, subject_binding.canonical_source_ir)
+                        or observation.raw_values != (binding.publication_day.isoformat(),)
+                        or observation.normalized_value != binding.publication_day.isoformat()):
+                    raise ValueError("OFFICIAL_TENDER_DATE_SUBJECT_MISMATCH")
             if observation.fact_ref in date_observations_by_fact:
                 raise ValueError("DUPLICATE_FACT_OBSERVATION")
             date_observations_by_fact[observation.fact_ref] = observation

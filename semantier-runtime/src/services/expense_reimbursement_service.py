@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 import json
 from pathlib import Path
 
-from plugins.document_extraction.storage import (
+from semantier.document_extraction.storage import (
     BoundSession, sha256_bytes, sha256_payload, utc_now_iso,
 )
 from storage.atomic_json_artifact import publish_immutable_json

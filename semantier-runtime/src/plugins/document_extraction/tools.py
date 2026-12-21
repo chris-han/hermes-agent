@@ -14,7 +14,7 @@ def _error(exc: Exception) -> str:
 
 def extract_document_content(args: dict[str, Any], **_kw: Any) -> str:
     try:
-        from .service import extract_live, extract_replay
+        from semantier.document_extraction.service import extract_live, extract_replay
 
         mode = str(args.get("mode") or "live")
         result = extract_replay(args) if mode == "replay" else extract_live(args)

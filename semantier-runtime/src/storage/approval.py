@@ -13,7 +13,7 @@ class UnifiedApprovalStore:
     """Unified approval store for multi-signature gates.
     
     Consolidates:
-    - src/approval.py (ApprovalStore)
+    - src/storage/local_approval.py (ApprovalStore)
     
     Provides:
     - Multi-sig approval gating

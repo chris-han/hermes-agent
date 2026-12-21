@@ -107,6 +107,68 @@ def _project_profile(deployment, native):
         'unknown_reason':'metadata_not_declared' if any(v is None for v in (*limits.values(),*caps.values())) else None}
 
 
+def _prompt_bound(body):
+    prompt = {k: body[k] for k in ("messages", "tools", "response_format") if k in body}
+    return len(json.dumps(prompt, ensure_ascii=False).encode()) + 64 * len(body["messages"])
+
+
+def managed_chat_request(body: dict, profile: dict, *, revision: str) -> dict:
+    """Fit a worker request to the current gateway offer without changing its assignment."""
+    if (profile.get("configured") is False or profile.get("access", "authorized") != "authorized"
+            or profile.get("offer_state", "PUBLISHED") != "PUBLISHED"
+            or profile.get("protocol", "chat") not in {"chat", "chat_completions", "openai_chat_completions"}
+            or not revision or profile.get("revision") != revision):
+        raise PermissionError("Managed model offer unavailable or changed")
+    for field in LIMITS:
+        if not _positive(profile.get(field)):
+            raise ValueError("Managed model limits unavailable")
+    if profile.get("max_input_tokens") is not None and not _positive(profile["max_input_tokens"]):
+        raise ValueError("Invalid managed model input limit")
+    caps = profile.get("capabilities", {})
+    parameters = profile.get("request_parameters")
+    if (not isinstance(caps, dict) or any(v is not None and type(v) is not bool for v in caps.values())
+            or not isinstance(parameters, dict) or parameters.get("output") not in {"max_tokens", "max_completion_tokens"}):
+        raise ValueError("Invalid managed model capabilities")
+    messages = body.get("messages")
+    if not isinstance(messages, list) or any(not isinstance(m, dict) for m in messages):
+        raise ValueError("Managed model messages required")
+    request = dict(body)
+    if caps.get("tools") is not True:
+        for field in ("tools", "tool_choice", "parallel_tool_calls"):
+            request.pop(field, None)
+    if caps.get("structured_output") is not True:
+        request.pop("response_format", None)
+    if caps.get("stream") is not True:
+        request["stream"] = False
+        request.pop("stream_options", None)
+    controls = parameters.get("reasoning_controls", []) if caps.get("reasoning") is True else []
+    if not isinstance(controls, list):
+        raise ValueError("Invalid reasoning controls")
+    for field in ("reasoning_effort", "enable_thinking"):
+        if field not in controls:
+            request.pop(field, None)
+    if caps.get("reasoning") is not True:
+        request["messages"] = [
+            {k: v for k, v in msg.items() if k not in {"reasoning", "reasoning_content", "reasoning_details"}}
+            if msg.get("role") == "assistant" else msg for msg in messages
+        ]
+    cap = request.pop("max_completion_tokens", request.pop("max_tokens", None))
+    if cap is not None and not _positive(cap):
+        raise ValueError("Invalid managed model output limit")
+    available = min(profile["max_output_tokens"], profile["context_window"] - _prompt_bound(request))
+    if available < 1:
+        raise ValueError("Managed model context exhausted")
+    request[parameters["output"]] = min(cap or available, available)
+    # Reuse the server's strict validation of capabilities, vision and input limits.
+    normalized = {**profile, "capabilities": {key: caps.get(key) for key in CAPABILITIES},
+                  "request_parameters": {**parameters, "reasoning_controls": controls}}
+    try:
+        validate_profile_request(request, normalized, expected_revision=revision)
+    except HTTPException as error:
+        raise ValueError(error.detail) from None
+    return request
+
+
 def validate_profile_request(body, profile, expected_revision=None):
     if expected_revision is not None and expected_revision != profile['revision']:
         raise HTTPException(409, 'cloud_profile_revision_changed; resolve before a new request')
@@ -132,8 +194,7 @@ def validate_profile_request(body, profile, expected_revision=None):
     context = profile['context_window']
     if context:
         # Conservative UTF-8 byte upper bound, including tools, framing and output reserve.
-        prompt = {k:body[k] for k in ('messages','tools','response_format') if k in body}
-        prompt_bound = len(json.dumps(prompt,ensure_ascii=False).encode()) + 64*len(body['messages'])
+        prompt_bound = _prompt_bound(body)
         if profile.get('max_input_tokens') and prompt_bound > profile['max_input_tokens']:
             raise HTTPException(422, 'request exceeds conservative input budget')
         upper_bound = prompt_bound + cap
@@ -141,9 +202,27 @@ def validate_profile_request(body, profile, expected_revision=None):
             raise HTTPException(422, 'request exceeds conservative context budget')
 
 
-def validate_sol_responses_request(body):
+def validate_sol_responses_request(body, *, structured_output=False):
     allowed = {'model', 'messages', 'max_tokens', 'max_completion_tokens', 'stream',
                'tools', 'tool_choice', 'parallel_tool_calls', 'reasoning_effort'}
+    response_format = body.get('response_format')
+    if structured_output is True and response_format is not None:
+        schema = response_format.get('json_schema') if isinstance(response_format, dict) else None
+        valid = response_format == {'type': 'json_object'} or (
+            isinstance(response_format, dict) and set(response_format) == {'type', 'json_schema'}
+            and response_format['type'] == 'json_schema' and isinstance(schema, dict)
+            and {'name', 'schema'} <= set(schema) <= {'name', 'schema', 'strict', 'description'}
+            and isinstance(schema['name'], str) and 0 < len(schema['name']) <= 64
+            and isinstance(schema['schema'], dict)
+            and ('strict' not in schema or type(schema['strict']) is bool)
+            and ('description' not in schema or isinstance(schema['description'], str))
+        )
+        temperature = body.get('temperature')
+        if not valid or (temperature is not None and (type(temperature) not in (int, float) or temperature != 0)):
+            raise HTTPException(422, 'unsupported GPT-6.1 Sol structured Responses request')
+        # Structured producers express a zero sampling preference; native reasoning
+        # Responses does not accept this parameter. Other temperatures remain invalid.
+        allowed |= {'response_format', 'temperature'}
     tools = body.get('tools', [])
     if (any(key not in allowed and value is not None for key, value in body.items())
             or body.get('stream')

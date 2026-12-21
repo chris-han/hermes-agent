@@ -10,7 +10,7 @@ from knowledge_extraction.assertion_grouper import group_occurrences
 from knowledge_extraction.contracts import SourceExtractionRequest
 from semantier.knowledge_feature_packs.benchmark import run_deterministic_baseline
 from semantier.knowledge_feature_packs.source_elements import source_elements
-from plugins.document_extraction.parsers.pymupdf_native import parse as parse_pdf
+from semantier.document_extraction.parsers.pymupdf_native import parse as parse_pdf
 
 METRIC_NAMES=("candidate_recall","candidate_precision","source_alignment_accuracy","duplicate_assertion_rate","condition_extraction_accuracy","exception_extraction_accuracy","hard_negative_proposal_rate","family_concept_grounding_quality","human_accept_rate","human_edit_rate","human_reject_rate","reviewer_minutes_per_accepted_assertion","extraction_runtime_ms","extraction_cost_usd","replay_provenance_completeness")
 

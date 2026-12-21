@@ -23,10 +23,10 @@ def _execution_connection(dsn, scope, role, purpose, *, row_factory=dict_row):
     with ExitStack() as stack:
         try:
             if scope.pooled:
-                from hermes_state_postgresql import _SESSIONDB_POOL_REGISTRY
+                from hermes_state_postgresql import sessiondb_connection
 
                 dsn = psycopg.conninfo.make_conninfo(dsn, options="-c search_path=pg_catalog")
-                manager = _SESSIONDB_POOL_REGISTRY.connection(
+                manager = sessiondb_connection(
                     dsn, scope, profile=("execution", purpose, role), row_factory=row_factory,
                 )
             else:

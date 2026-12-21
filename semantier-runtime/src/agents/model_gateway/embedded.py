@@ -4,6 +4,7 @@ import asyncio
 import anyio
 import os
 import json
+import re
 from urllib.parse import urlsplit
 
 import httpx
@@ -197,6 +198,22 @@ class EmbeddedClient:
         if not secret:raise HTTPException(503,'supplier credential unavailable')
         return secret.value
 
+    def _openai_account_headers(self, row):
+        if row['model_info'].get('platform_owner') == PLATFORM_OWNER:
+            return {'organization': self.env.get('OPENAI_ORGANIZATION') or None,
+                    'project': self.env.get('OPENAI_PROJECT') or None}
+        # Organization-owned routes use only metadata attached to their existing
+        # validated supplier credential reference, never the platform account.
+        reference = row['litellm_params']['api_key'].removeprefix('os.environ/')
+        organization = self.env.get(reference + '_OPENAI_ORGANIZATION')
+        project = self.env.get(reference + '_OPENAI_PROJECT')
+        if organization is None and project is None:
+            return {}
+        if any(not value or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', value)
+               for value in (organization, project)):
+            raise HTTPException(503, 'incomplete or invalid scoped OpenAI account identity')
+        return {'organization': organization, 'project': project}
+
     async def verify_binding(self, deployment, *, snapshot=None):
         from agents.model_gateway.physical_binding import extract_physical_binding
         row=await self.registry.get(deployment.organization_id,deployment.native_model_id)
@@ -259,6 +276,7 @@ class EmbeddedClient:
         row=await self.verify_binding(deployment)
         secret=self.supplier_secret(deployment,row)
         params=row['litellm_params']
+        context = self._openai_account_headers(row) if deployment.provider == 'openai' else {}
         from openai import AsyncOpenAI, AsyncAzureOpenAI
         import litellm
         origin=str(httpx.URL(params['api_base']).copy_with(path='/',query=None,fragment=None)).rstrip('/')
@@ -277,10 +295,6 @@ class EmbeddedClient:
         if deployment.provider=='azure':
             client=AsyncAzureOpenAI(api_key=secret,azure_endpoint=params['api_base'],api_version=params['api_version'],max_retries=0,http_client=http_client)
         elif deployment.provider!='bedrock':
-            context={}
-            if deployment.provider=='openai' and row['model_info'].get('platform_owner')==PLATFORM_OWNER:
-                context={'organization':self.env.get('OPENAI_ORGANIZATION') or None,
-                         'project':self.env.get('OPENAI_PROJECT') or None}
             client=AsyncOpenAI(api_key=secret,base_url=params['api_base'],max_retries=0,http_client=http_client,**context)
         from pathlib import Path
         from hashlib import sha256
@@ -307,7 +321,9 @@ class EmbeddedClient:
         try:
             provider_args={'api_version':params['api_version']} if deployment.provider=='azure' else {'aws_region_name':params['aws_region_name']} if deployment.provider=='bedrock' else {}
             if row['physical_binding'].get('native_protocol') == OPENAI_RESPONSES:
-                result = await _sol_responses(client, request, attempt_id)
+                from agents.model_gateway.capabilities import project_profile
+                approval = project_profile(deployment, row).get('capabilities', {}).get('structured_output')
+                result = await _sol_responses(client, request, attempt_id, structured_output=approval)
             else:
                 result=await litellm.acompletion(**request,model=params['model'],api_base=params['api_base'],
                     api_key=secret,num_retries=0,timeout=params['timeout'],client=client,caching=False,**provider_args)
@@ -327,7 +343,7 @@ class EmbeddedClient:
             _attempt.reset(token)
 
 
-async def _sol_responses(client, request, attempt_id):
+async def _sol_responses(client, request, attempt_id, *, structured_output=False):
     """Use the SDK converter and the existing capture-bound OpenAI client."""
     from datetime import datetime, timezone
     from litellm.completion_extras.litellm_responses_transformation.transformation import (
@@ -338,10 +354,11 @@ async def _sol_responses(client, request, attempt_id):
     from litellm.types.utils import ModelResponse
     from agents.model_gateway.capabilities import validate_sol_responses_request
 
-    validate_sol_responses_request(request)
+    validate_sol_responses_request(request, structured_output=structured_output)
     model = OPENAI_RESPONSES_SOL_MODEL.removeprefix('openai/')
     messages = request['messages']
-    optional = {key: value for key, value in request.items() if key not in ('messages', 'stream') and value is not None}
+    optional = {key: value for key, value in request.items()
+                if key not in ('messages', 'stream', 'temperature') and value is not None}
     optional.setdefault('reasoning_effort', 'medium')
     logging = Logging(model=model, messages=messages, stream=False, call_type='responses',
                       start_time=datetime.now(timezone.utc), litellm_call_id=attempt_id, function_id=attempt_id)

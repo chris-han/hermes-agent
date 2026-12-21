@@ -77,10 +77,35 @@ def _location(evidence_ref: EvidenceRef, document: CanonicalSourceDocument, bloc
     if start_offset < 0:
         start_offset = 0
         exact = content
+    if locator.format == "text":
+        return ResolvedLocation(
+            schemaVersion="semantier.resolved_location.v1", evidenceRef=evidence_ref.evidence_ref,
+            sourceIdentityRef=evidence_ref.source_identity_ref, representationType="text",
+            representationRef=artifact_ref, representationHash=locator.source_hash,
+            locationType="character_range", status=status,
+            location={"kind": "text_range", "structuralPath": list(locator.ordinal_path),
+                      "startOffset": start_offset, "endOffset": start_offset + len(exact), "exactText": exact},
+            matchedText=exact, resolverVersion="semantier.text-evidence-resolver.v1",
+            resolvedAt=datetime.now(timezone.utc),
+        )
     structural_path = list(locator.ordinal_path)
     if not structural_path:
         structural_path = [locator.paragraph_id or locator.native_id or block.block_id]
     if locator.format == "html":
+        projection_range = locator.native_metadata.get("projection_range")
+        if projection_range is not None:
+            packets = [asset.get("packet") for asset in document.assets
+                       if asset.get("kind") == "original_html_projection"]
+            packet = packets[0] if len(packets) == 1 else None
+            if (not isinstance(packet, dict) or not isinstance(packet.get("text"), str)
+                    or not isinstance(projection_range, list) or len(projection_range) != 2
+                    or any(type(value) is not int for value in projection_range)
+                    or packet.get("sha256") != locator.native_metadata.get("projection_hash")
+                    or "sha256:" + str(packet.get("raw_sha256")) != locator.source_hash
+                    or not 0 <= projection_range[0] < projection_range[1] <= len(packet["text"])
+                    or packet["text"][slice(*projection_range)] != content):
+                return _structured(evidence_ref, "unresolved", artifact_ref, "HTML projection range mismatch")
+            start_offset += projection_range[0]
         return ResolvedLocation(schemaVersion="semantier.resolved_location.v1",
             evidenceRef=evidence_ref.evidence_ref, sourceIdentityRef=evidence_ref.source_identity_ref,
             representationType="html_text", representationRef=artifact_ref,
@@ -184,6 +209,26 @@ def _pdf_location(evidence_ref: EvidenceRef, block: SourceBlock, locator: Source
             "x": x0, "y": y0, "width": x1 - x0, "height": y1 - y0, "unit": "pdf-point",
             "origin": "top-left", "precision": precision, "exactText": exact if precision == "span" else None},
         matchedText=exact, resolverVersion=RESOLVER_VERSION, resolvedAt=datetime.now(timezone.utc))
+
+
+def resolve_pinned_quote(
+    evidence_ref: EvidenceRef,
+    document: CanonicalSourceDocument,
+    *,
+    source_hash: str,
+    quote: str,
+    artifact_ref: str | None = None,
+) -> ResolvedLocation | None:
+    """Match a literal citation to one retained representation, without judging support."""
+    if not quote or evidence_ref.selector.exact_quote != quote:
+        return None
+    location = resolve_evidence_ref(
+        evidence_ref, document, artifact_ref=artifact_ref, selector_hash=evidence_ref.selector_hash
+    )
+    if (location.status != "exact" or location.matched_text != quote
+            or location.representation_hash != source_hash):
+        return None
+    return location
 
 
 def resolve_evidence_ref(evidence_ref: EvidenceRef, document: CanonicalSourceDocument, *, artifact_ref: str | None = None,

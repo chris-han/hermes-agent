@@ -391,7 +391,8 @@ class TimerOccurrenceStore:
             return [self._row_to_occurrence(row) for row in rows]
 
 
-    def core_due(self, *, now: str, limit: int = 32, workflow_type="meeting_negotiation"):
+    def core_due(self, *, now: str, limit: int = 32, workflow_type="meeting_negotiation",
+                 operations_result_checks=False):
         """Bounded owned PG scan; aware instants, never legacy timer adoption."""
         from agents.corework_execution import scheduler_owner
         from contracts.meeting_delivery import instant
@@ -413,8 +414,15 @@ class TimerOccurrenceStore:
                 WHERE j.organization_id=%s AND j.workspace_id=%s AND j.user_id=%s
                 AND j.job_id=t.core_binding_json::jsonb->>'work_id'
                 AND j.payload_json::jsonb #>> '{schedule,timer_id}'=t.timer_id
-                AND jsonb_typeof(j.payload_json::jsonb #> '{schedule,winman_reminder}')='object')"""
+                AND (jsonb_typeof(j.payload_json::jsonb #> '{schedule,winman_reminder}')='object'"""
             args.extend((owner["organization_id"], owner["workspace_id"], owner["user_id"]))
+            if operations_result_checks:
+                import json
+                from contracts.operations_schedule import OPERATIONS_DEV_RESULT_CHECK
+
+                query += " OR j.payload_json::jsonb #> '{schedule,requests}' @> %s::jsonb"
+                args.append(json.dumps([{'action': OPERATIONS_DEV_RESULT_CHECK}]))
+            query += "))"
         query += " ORDER BY scheduled_at::timestamptz,timer_id LIMIT %s"
         with self._connect() as c:
             return [dict(row) for row in c.execute(query, (*args, limit)).fetchall()]

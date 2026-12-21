@@ -102,6 +102,10 @@ class DocxStructuralRange(_Contract):
         return self
 
 
+class TextRange(DocxStructuralRange):
+    kind: Literal["text_range"]
+
+
 class HtmlTextRange(DocxStructuralRange):
     kind: Literal["html_text_range"]
     structural_path: list[int | str] = Field(default_factory=list, alias="structuralPath")
@@ -171,6 +175,8 @@ class ResolvedLocation(_Contract):
         kind = self.location.get("kind")
         if kind == "docx_structural_range":
             DocxStructuralRange.model_validate(self.location)
+        elif kind == "text_range":
+            TextRange.model_validate(self.location)
         elif kind == "html_text_range":
             HtmlTextRange.model_validate(self.location)
         elif kind == "tabular_cell":

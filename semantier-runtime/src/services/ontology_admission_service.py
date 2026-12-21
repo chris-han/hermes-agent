@@ -38,7 +38,36 @@ class OntologyAdmissionService:
                               contract_type=NormativeAuthorityDependencySetV1)
         if (authority is None or authority.set_hash != authority_pin.artifact_hash
                 or (authority.organization_id, authority.workspace_id) != (scope["organization_id"], scope["workspace_id"])
-                or len(authority.dependencies) != 1 or not authority.dependencies[0].experimental_review_hash):
+                or not authority.dependencies):
+            raise ValueError("admission requires exact source provenance")
+        if pin.artifact_kind == "source_validation_execution" and all(
+                dep.experimental_review_hash is None for dep in authority.dependencies):
+            # A validation execution describes how the rule was tested. Its
+            # registered source decides whether the experimental limits apply.
+            from eos.authority_validation import EXPERIMENTAL_TENDER_SOURCE
+            from eos.legal_corpus_store import LegalCorpusStore
+            from services.ontology_certification_successor_service import OntologyCertificationSuccessorService
+            from services.ontology_quality_evaluation_service import QualityEvaluationService
+
+            if any(dep.source_content_hash in (None, EXPERIMENTAL_TENDER_CAPTURE_SHA256)
+                   or dep.source_id == EXPERIMENTAL_TENDER_SOURCE for dep in authority.dependencies):
+                raise ValueError("ordinary admission requires registered source provenance")
+            receipt, run = QualityEvaluationService.read_source_execution(store=store, **scope, execution_pin=pin)
+            def matches(kind, payload):
+                return payload is not None and tuple(p for p in manifest.child_artifacts if p.artifact_kind == kind) == (
+                    ArtifactPinV1(artifact_kind=kind, artifact_ref=payload.artifact_ref, artifact_hash=payload.artifact_hash),)
+            if (run.disposition != "QUALIFIED" or not matches("quality_evaluation_run", run.pin())
+                    or not matches("normative_authority_dependency_set", receipt.authority_pin)
+                    or not matches("compiled_rule_plan", receipt.plan_pin)
+                    or not matches("normative_semantic_candidate_set", run.subject)
+                    or not matches("validation_contract", run.validation)
+                    or not any(matches("runtime_rule_evaluation_set", p) for p in receipt.evaluation_pins)):
+                raise ValueError("ordinary source validation admission lineage mismatch")
+            if require_selected_scope:
+                OntologyCertificationSuccessorService().verify_authority_dependencies(
+                    authority=authority, legal_store=LegalCorpusStore())
+            return None
+        if len(authority.dependencies) != 1 or not authority.dependencies[0].experimental_review_hash:
             raise ValueError("experimental admission requires exact experimental source provenance")
         dependency, = authority.dependencies
         rule_scope = {section.stable_locator for section in dependency.sections if "rule_authority" in section.dependency_roles}

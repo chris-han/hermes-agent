@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
-from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import os
@@ -14,6 +13,9 @@ import shutil
 import threading
 from typing import Any
 import uuid
+
+# The pinned Feishu meeting coordinator calls this job-service binding.
+from agents.hermes_profile_binding import bind_workspace_profile as _temporary_hermes_home
 
 import httpx
 from fastapi import File, Form, HTTPException, Query, Request, UploadFile
@@ -171,80 +173,3 @@ def _job_output_response(ctx: RequestContext, job_id: str, *, limit: int = 10) -
 
     outputs = cron_store.list_outputs(f"workspace:{ctx.workspace_id}", job_id, limit=limit)
     return {"ok": True, "outputs": outputs, "runs": outputs}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-@contextmanager
-def _temporary_hermes_home(hermes_home: str):
-    """Temporarily bind HERMES_HOME to a workspace for embedded gateway calls."""
-    target_home = str(hermes_home or "").strip()
-    if not target_home:
-        yield
-        return
-    context_token = None
-    reset_active_hermes_home = None
-    try:
-        from hermes_constants import reset_active_hermes_home as _reset_home, set_active_hermes_home
-
-        context_token = set_active_hermes_home(Path(target_home))
-        reset_active_hermes_home = _reset_home
-    except Exception:
-        context_token = None
-        reset_active_hermes_home = None
-
-    # Cross-gateway env contract (HERMES_HOME + SEMANTIER_WORKSPACE_RUNS_DIR)
-    # is owned by runtime_paths.bind_workspace_env so every adapter binds
-    # identically and downstream file-IO tools see a consistent context.
-    from runtime_paths import bind_workspace_env
-
-    try:
-        try:
-            binding = bind_workspace_env(target_home)
-        except ValueError:
-            binding = None
-        if binding is not None:
-            with binding:
-                yield
-        elif _compat_attr("_workspace_id_from_hermes_home_path")(Path(target_home)):
-            previous = {
-                "HERMES_HOME": os.environ.get("HERMES_HOME"),
-                "SEMANTIER_WORKSPACE_ID": os.environ.get("SEMANTIER_WORKSPACE_ID"),
-                "SEMANTIER_WRITE_SAFE_ROOT": os.environ.get("SEMANTIER_WRITE_SAFE_ROOT"),
-                "SEMANTIER_TERMINAL_CWD": os.environ.get("SEMANTIER_TERMINAL_CWD"),
-            }
-            resolved_home = Path(target_home).expanduser().resolve()
-            os.environ["HERMES_HOME"] = str(resolved_home)
-            os.environ["SEMANTIER_WORKSPACE_ID"] = resolved_home.name
-            os.environ["SEMANTIER_WRITE_SAFE_ROOT"] = str(resolved_home)
-            os.environ["SEMANTIER_TERMINAL_CWD"] = str(resolved_home)
-            try:
-                yield
-            finally:
-                for key, value in previous.items():
-                    if value is None:
-                        os.environ.pop(key, None)
-                    else:
-                        os.environ[key] = value
-        else:
-            raise ValueError("not a workspace runtime home")
-    finally:
-        if context_token is not None and reset_active_hermes_home is not None:
-            try:
-                reset_active_hermes_home(context_token)
-            except Exception:
-                pass

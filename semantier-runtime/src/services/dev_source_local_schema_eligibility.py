@@ -6,10 +6,11 @@ from contracts.dev_source_local_schema_eligibility import DevSourceLocalSchemaEl
 import contracts.dev_source_local_schema_eligibility as contract_module
 from services.law_provision_witness_service import _text_hash
 from services.source_scoped_schema_eligibility import (
-    SourceScopedSchemaEligibilityService, _SINGLE_OCCURRENCE_OWNER_HASHES,
+    SourceScopedSchemaEligibilityService, _unchanged_bridge_replay_owner,
 )
 
 
+_SAME_DEV_OWNER_PREDECESSOR = "sha256:fdce3d4debdc71b37edd78bfad1f6a9f7636590bb1732501c4d4fbed2fb5b285"
 _SINGLE_OCCURRENCE_DEV_OWNER_HASHES = frozenset({
     "sha256:5b6dbeffc1156c2ddf5fb1e370046ab71a7390b986a5fce72fc71f5b4d3d0548",
     "sha256:89236bb31a4c62619bc99a848473c44b2961e20673a19758398162a2f08dafe1",
@@ -120,13 +121,14 @@ class DevSourceLocalSchemaEligibilityService(SourceScopedSchemaEligibilityServic
             assessment_hash=p['assessment_hash'], assessment_review_ref=p['assessment_review_ref'],
             registration=p['registration'], chain=p['registration_snapshot'], author_ref=record.author_ref,
             occurrence_assessments=p.get('occurrence_assessments'))
-        if 'occurrence_assessments' not in p and record.bridge_owner_hash in _SINGLE_OCCURRENCE_OWNER_HASHES:
+        if _unchanged_bridge_replay_owner(p, record.bridge_owner_hash):
             basis['owner_hash'] = record.bridge_owner_hash
         expected = dict(basis)
         expected['bridge_owner_hash'] = expected.pop('owner_hash')
         expected['bridge_contract_hash'] = expected.pop('contract_hash')
         expected.update(owner_hash=_text_hash(Path(__file__).read_text()), contract_hash=_text_hash(Path(contract_module.__file__).read_text()))
-        if 'occurrence_assessments' not in p and record.owner_hash in _SINGLE_OCCURRENCE_DEV_OWNER_HASHES:
+        if record.owner_hash == _SAME_DEV_OWNER_PREDECESSOR or (
+                'occurrence_assessments' not in p and record.owner_hash in _SINGLE_OCCURRENCE_DEV_OWNER_HASHES):
             expected['owner_hash'] = record.owner_hash
         raw = record.model_dump(mode='json', exclude={'content_hash'})
         if DevSourceLocalSchemaEligibilityV1.create({**raw, **expected}) != record:

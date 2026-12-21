@@ -1,10 +1,6 @@
 from __future__ import annotations
 
 TOOLSET_NAME = "document_extraction"
-CANONICAL_DOCUMENT_SCHEMA_VERSION = "canonical_document.v1"
-CANONICAL_DOCUMENT_V2_SCHEMA_VERSION = "canonical_document.v2"
-PARSER_VERSION = "document_extraction.local.v1"
-DOCX_PARSER_VERSION = "document_extraction.docx_ooxml.v2"
 
 EXTRACT_DOCUMENT_CONTENT_SCHEMA = {
     "description": "Extract a governed document and return bounded page text with source hashes. Complete structure remains in the pinned canonical artifact. Use mode=replay with normalized_document_artifact_ref and offset to read further text; do not read cache/spillover files.",

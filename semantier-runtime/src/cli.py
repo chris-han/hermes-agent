@@ -2,7 +2,7 @@ import json, re, sys
 from type_system import load_type, type_check
 from authority import authority_commit
 from intent import build_intent
-from approval import ApprovalStore
+from storage.local_approval import ApprovalStore
 from status import get_status
 from events import ExecutionEventStore
 from replay import replay

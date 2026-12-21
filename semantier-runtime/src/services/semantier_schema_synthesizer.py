@@ -215,6 +215,7 @@ class SemantierSchemaSynthesizer:
         graph_intent_proposal_evidence: dict[str, Any],
         adjudicated_evidence_refs: tuple[str, ...] | None = None,
         reviewed_dimension_blocks: dict[str, str] | None = None,
+        registered_law_relation_endpoints: bool = False,
     ) -> CorpusGraphSchemaCandidate:
         """Compile accepted GraphIntent semantics into candidate v3."""
 
@@ -407,6 +408,11 @@ class SemantierSchemaSynthesizer:
             ):
                 continue
             claim_path = claim_path_for_type(type_id)
+            if claim_path is None and registered_law_relation_endpoints:
+                # Exact known profile relation already names this endpoint.
+                # Require independently pinned source blocks for the relation
+                # claim itself; this represents its type, not a case fact.
+                claim_path = "primary_relationship"
             if claim_path is None:
                 raise ValueError(
                     "accepted GraphIntent relationship endpoint lacks a grounded claim: "

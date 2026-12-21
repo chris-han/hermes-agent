@@ -14,7 +14,7 @@ from contracts.profile_relation_type_proposal import ProfileRelationTypeProposal
 from contracts.source_scoped_schema_eligibility import SourceScopedSchemaEligibilityV1
 import contracts.source_scoped_schema_eligibility as contract_module
 from eos.legal_text_normalization import generate_legal_section_anchors
-from services.law_provision_witness_service import _text_hash
+from services.law_provision_witness_service import LawProvisionWitnessService, _text_hash
 from semantier.knowledge_feature_packs.evidence_resolver import resolve_evidence_ref
 from storage.atomic_json_artifact import publish_immutable_json
 
@@ -25,6 +25,67 @@ _SINGLE_OCCURRENCE_OWNER_HASHES = frozenset({
     "sha256:f1855ecf6cce204f12b97b9124e3885bbfbe68f9b1400e7e410de197544613aa",
     "sha256:20ef00f567eebf899a6e529cc86ebb57f97572b0b01cbc82b19c063a931aefc6",
 })
+
+
+_SAME_BRIDGE_PREDECESSOR = "sha256:c4facd6e75276398f8f656c76a859b046cd5a817a6f2465a4b4568fe6b635dd2"
+
+
+def _unchanged_bridge_replay_owner(pins, owner_hash):
+    """Historical bytes are accepted only after all original proof checks replay."""
+    if owner_hash == "sha256:05791ef36c6ac9ba83308f6bd748572068f604b43dc4736a04fdebf270248751":
+        # This predecessor required an explicit native binding even for a
+        # previously admitted relation. Never backdate a derived occurrence.
+        if pins.get("ordinary_catalog_relation"):
+            section, = pins["registration_snapshot"]["sections"]
+            return "native_locator" in json.loads(section["anchor_json"])
+        return True
+    if pins.get("ordinary_catalog_relation"):
+        return False
+    return owner_hash == _SAME_BRIDGE_PREDECESSOR or (
+        "occurrence_assessments" not in pins and owner_hash in _SINGLE_OCCURRENCE_OWNER_HASHES
+    )
+
+
+def _ordinary_article_anchor(*, section, version, registration, document, proposal, assessment):
+    """Recover one whole-block occurrence from a text-only registered article.
+
+    Keep the registry snapshot intact. A partial native binding is a conflict,
+    never a reason to infer replacement offsets.
+    """
+    from semantier.knowledge_feature_packs.canonical_source_ir_adapter import resolve_unique_mapping
+
+    anchor = json.loads(section["anchor_json"])
+    native_fields = {"source_sha256", "source_version_id", "source_artifact_id", "source_artifact_hash",
+                     "native_locator", "start_offset", "end_offset", "exact_quote"}
+    if native_fields <= anchor.keys():
+        return anchor
+    binding = proposal.source_binding
+    index = anchor.get("article_index")
+    if (set(anchor) != {"article_index", "article_marker", "retained_text"}
+            or type(index) is not int or section["stable_locator"] != f"article_{index:03d}"
+            or anchor["article_marker"] != section.get("ordinal")
+            or not anchor["article_marker"] or len(proposal.evidence_refs) != 1
+            or version.get("content_hash") != binding["source_hash"][7:]):
+        raise ValueError("registered source occurrence or version mismatch")
+    ref, = proposal.evidence_refs
+    matches = [block for block in document.blocks if block.content == ref.selector.exact_quote]
+    if (len(matches) != 1 or not matches[0].content
+            or matches[0].block_id != ref.provenance.get("source_block_id")):
+        raise ValueError("registered source requires one exact complete block")
+    block, = matches
+    locator = resolve_unique_mapping(document, block.block_id)
+    if not anchor["retained_text"].startswith(f"第{anchor['article_marker']}条\n"):
+        raise ValueError("registered source article marker mismatch")
+    anchor.update(source_sha256=locator.source_hash, source_version_id=registration["version_id"],
+                  source_artifact_id=registration["artifact_id"], source_artifact_hash=registration["artifact_hash"][7:],
+                  native_locator={"native_id": locator.native_id}, start_offset=0, end_offset=len(block.content),
+                  exact_quote=block.content)
+    projected = LawProvisionWitnessService.project_registered_article(
+        document, parent_ir_hash=binding["canonical_source_ir_hash"],
+        section={**section, "anchor_json": json.dumps(anchor)})
+    if projected != assessment:
+        raise ValueError("registered source assessment projection mismatch")
+    return anchor
 
 
 class SourceScopedSchemaEligibilityService:
@@ -44,7 +105,6 @@ class SourceScopedSchemaEligibilityService:
         import re
 
         from services.graph_schema_discovery_service import GraphSchemaDiscoveryService
-        from services.law_provision_witness_service import LawProvisionWitnessService
 
         if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
             raise ValueError("source-scoped eligibility hash required")
@@ -75,7 +135,6 @@ class SourceScopedSchemaEligibilityService:
         import re
         from contracts.dev_source_local_schema_eligibility import DevSourceLocalSchemaEligibilityV1
         from services.graph_schema_discovery_service import GraphSchemaDiscoveryService
-        from services.law_provision_witness_service import LawProvisionWitnessService
 
         if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
             raise ValueError('development source eligibility hash required')
@@ -133,7 +192,8 @@ class SourceScopedSchemaEligibilityService:
             organization_id=source.organization_id, workspace_id=source.workspace_id, **registration)
         proof = self._basis(proposal_ref=proposal_ref, proposal_hash=proposal_hash,
             assessment_hash=assessment_hash, assessment_review_ref=assessment_review_ref,
-            registration=registration, chain=chain, author_ref=author_ref)
+            registration=registration, chain=chain, author_ref=author_ref,
+            ordinary_catalog_relation=True)
         return self._put(SourceScopedSchemaEligibilityV1.create(dict(
             schema_version=self.CONTRACT, claim_scope='exact_model_source_section_relation',
             state='REVIEW_REQUIRED', predecessor_hash=None, review_event_ref=None, review_event_hash=None,
@@ -142,7 +202,8 @@ class SourceScopedSchemaEligibilityService:
             establishes_legal_authority=False, grants_release_admission=False)))
 
     def _basis(self, *, proposal_ref, proposal_hash, assessment_hash, assessment_review_ref,
-               registration, chain, author_ref, occurrence_assessments=None):
+               registration, chain, author_ref, occurrence_assessments=None,
+               ordinary_catalog_relation=False):
         o = self.witness
         source = o.source
         persisted_intent = self.intents.get(o.intent.graph_intent_id, graph_intent_hash=o.intent.graph_intent_hash)
@@ -190,8 +251,24 @@ class SourceScopedSchemaEligibilityService:
             raise ValueError('proposal taxonomy mismatch')
         primary = intent.primary_relationship
         relation = proposal.proposed_relation_type
-        if occurrence_assessments is None and (proposal.required_lifecycle == "existing_profile_relation_source_qualification"
-                or relation.relation_type_id != relation.namespace + '.' + primary.type_id
+        ordinary_relation = (
+            ordinary_catalog_relation
+            and occurrence_assessments is None
+            and proposal.required_lifecycle == "existing_profile_relation_source_qualification"
+        )
+        if ordinary_relation:
+            if registration.get("experimental_review_hash"):
+                raise ValueError("experimental source cannot support ordinary relation qualification")
+            # Catalog admission does not qualify this separately observed section.
+            # Reuse the pinned vocabulary; keep the ordinary independent review.
+            from services.source_scoped_occurrence_bridge import verify_bound_relation
+
+            verify_bound_relation(intent, proposal, registry.profile_payload(
+                profile.profile_id, expected_profile_hash=profile.content_hash))
+        if occurrence_assessments is None and (
+                (not ordinary_relation and (
+                    proposal.required_lifecycle == "existing_profile_relation_source_qualification"
+                    or relation.relation_type_id != relation.namespace + '.' + primary.type_id))
                 or tuple(relation.source_type_refs) != tuple(primary.source_types)
                 or tuple(relation.target_type_refs) != tuple(primary.target_types)):
             raise ValueError('relation endpoint/type identity mapping mismatch')
@@ -242,7 +319,10 @@ class SourceScopedSchemaEligibilityService:
             if len(chain['sections']) != 1 or len(registration['section_ids']) != 1:
                 raise ValueError('exact single registered section required')
             section = chain['sections'][0]
-            anchor = json.loads(section['anchor_json'])
+            anchor = (_ordinary_article_anchor(
+                section=section, version=chain["version"], registration=registration,
+                document=document, proposal=proposal, assessment=o.document)
+                if ordinary_relation else json.loads(section["anchor_json"]))
             if (chain['source']['source_id'] != registration['source_id']
                 or chain['version']['version_id'] != registration['version_id']
                 or chain['version']['source_id'] != registration['source_id']
@@ -327,7 +407,7 @@ class SourceScopedSchemaEligibilityService:
             resolver_hash=_text_hash(Path(__import__('semantier.knowledge_feature_packs.evidence_resolver', fromlist=['x']).__file__).read_text()),
             fidelity_owner_hash=assessment.qualification_owner_hash, fidelity_contract_hash=assessment.contract_hash,
             span_hash=span.content_hash, registration=registration, registration_snapshot=chain,
-            **occurrence_pins),
+            **occurrence_pins, **({"ordinary_catalog_relation": True} if ordinary_relation else {})),
             identity_bridge=dict(occurrences=evidence, native_span=span.model_dump(mode='json'),
                 primary_relationship=primary.as_dict(), source_roles=a['source_role_interpretation'],
                 representation=a['preferred_representation'], material_dimensions=a['material_dimensions'],
@@ -372,8 +452,9 @@ class SourceScopedSchemaEligibilityService:
         basis = self._basis(proposal_ref=p['proposal_ref'], proposal_hash=p['proposal_hash'],
             assessment_hash=p['assessment_hash'], assessment_review_ref=p['assessment_review_ref'],
             registration=p['registration'], chain=p['registration_snapshot'], author_ref=artifact.author_ref,
-            occurrence_assessments=p.get('occurrence_assessments'))
-        if 'occurrence_assessments' not in p and artifact.owner_hash in _SINGLE_OCCURRENCE_OWNER_HASHES:
+            occurrence_assessments=p.get('occurrence_assessments'),
+            ordinary_catalog_relation=p.get("ordinary_catalog_relation") is True)
+        if _unchanged_bridge_replay_owner(p, artifact.owner_hash):
             basis['owner_hash'] = artifact.owner_hash
         if any(getattr(artifact, key) != value for key, value in basis.items()):
             # JSON tuple/list normalization is handled by the contract constructor.
@@ -400,6 +481,8 @@ class SourceScopedSchemaEligibilityService:
         from services.dev_source_local_schema_eligibility import DevSourceLocalSchemaEligibilityService
         owner = DevSourceLocalSchemaEligibilityService(
             discovery_service=self.discovery, assessment_owner=self.witness)
+        if proposal.pins.get("ordinary_catalog_relation"):
+            raise ValueError("ordinary relation qualification requires independent review")
         assurance = owner.replay(digest)
         if not isinstance(assurance, DevSourceLocalSchemaEligibilityV1):
             raise ValueError('development qualification assurance contract mismatch')

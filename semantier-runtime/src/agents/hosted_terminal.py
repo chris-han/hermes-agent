@@ -181,7 +181,7 @@ class HostedPresendStopped(Exception):
 class HostedModelSendFence:
     """Share send admission across every client Hermes builds for one turn."""
 
-    def __init__(self, route, cancelled, *, max_requests=None, capture_presend=False):
+    def __init__(self, route, cancelled, *, max_requests=None, capture_presend=False, expected_user=None):
         if capture_presend and max_requests != 0:
             raise ValueError("pre-send capture requires a zero-request fence")
         self.endpoint = httpx.URL(route["base_url"] + "/chat/completions")
@@ -191,6 +191,7 @@ class HostedModelSendFence:
         self.thinking_disabled = route.get("enable_thinking") is False
         self.cancelled = cancelled
         self.max_requests = max_requests
+        self.expected_user = expected_user
         self.capture_presend = capture_presend
         self.presend_receipt = None
         self.sent = set()
@@ -217,6 +218,9 @@ class HostedModelSendFence:
                 if self.capture_presend:
                     self.presend_receipt = self._capture_presend(request, body)
                 raise httpx.RequestError("hosted model send refused", request=request)
+            if self.expected_user is not None and self._capture_presend(request, body) is None:
+                self.refused = True
+                raise httpx.RequestError("hosted model send refused", request=request)
             self.sent.add(key)
         return body
 
@@ -226,6 +230,18 @@ class HostedModelSendFence:
 
         tools = body.get("tools")
         messages = body.get("messages")
+        if self.expected_user is not None:
+            if (tools not in (None, []) or body.get("functions") or not isinstance(messages, list)
+                    or not messages or messages[-1] != {"role": "user", "content": self.expected_user}
+                    or any(not isinstance(m, dict) or m.get("role") != "system" for m in messages[:-1])):
+                return None
+            return {
+                "model": self.model, "account_id": self.account_id, "capability_revision": self.revision,
+                "request_body_sha256": hashlib.sha256(request.content).hexdigest(),
+                "messages_hash": content_hash(messages), "tools_hash": content_hash([]),
+                "user_hash": hashlib.sha256(self.expected_user.encode()).hexdigest(),
+                "tool_names": [], "provider_requests": 0,
+            }
         if not isinstance(messages, list) or not isinstance(tools, list) or len(tools) != 1:
             return None
         tool = tools[0]
@@ -361,7 +377,7 @@ def _project_main_approval_mode(mode):
 def run_hosted_agent_turn(boundary, *, route, message, history, cancelled, task_context=None,
                           on_delta=None, filex_session=None, profile_instructions=None,
                           max_model_requests=None, on_phase=None, main_approval_mode=None, decision_advice=False,
-                          selected_tender_action=None, capture_presend=False):
+                          selected_tender_action=None, capture_presend=False, selected_text=False):
     """Run the pinned Hermes tool loop inside an already admitted turn scope."""
     from agent.secret_scope import reset_secret_scope, set_secret_scope
     from hermes_cli.plugins_discovery import suppress_plugin_discovery
@@ -375,7 +391,8 @@ def run_hosted_agent_turn(boundary, *, route, message, history, cancelled, task_
             or boundary.audit_metadata.get("authority_source") != "semantier_authenticated_context"
             or boundary.policy.allowed_tool_names != expected_boundary
             or (selected_tender_action is not None and decision_advice)
-            or (capture_presend and selected_tender_action is None)):
+            or (capture_presend and selected_tender_action is None and not selected_text)
+            or (selected_text and (not decision_advice or history or max_model_requests not in (0, 1)))):
         raise PermissionError("admitted hosted turn capability required")
     if cancelled.is_set():
         raise InterruptedError("hosted turn cancelled")
@@ -385,6 +402,7 @@ def run_hosted_agent_turn(boundary, *, route, message, history, cancelled, task_
     if os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") == "1":
         fence = HostedModelSendFence(
             route, cancelled, max_requests=max_model_requests, capture_presend=capture_presend,
+            expected_user=message if selected_text else None,
         )
 
         class ProtectedHostedAgent(AIAgent):

@@ -112,7 +112,7 @@ class TenderDecisionContextFormationService:
         return ontology
 
     @staticmethod
-    def _kernel_evidence(ref: EvidenceRef) -> Evidence:
+    def _kernel_evidence(ref: EvidenceRef, *, additional_provenance=()) -> Evidence:
         provenance = ref.provenance
         canonical_ref = str(provenance.get("canonical_source_ir_ref") or "")
         canonical_hash = str(provenance.get("canonical_source_ir_hash") or "")
@@ -133,18 +133,28 @@ class TenderDecisionContextFormationService:
             selector=ref.selector,
             selector_hash=ref.selector_hash,
             evidence_role=ref.evidence_role,
-            provenance=pins,
+            provenance=(*pins, *additional_provenance),
             observed_at=ref.created_at,
             source_time=None,
             recorded_at=ref.created_at,
         )
 
-    def admit_document(self, *, actor_context, command, positions, verify_target, review_record_pin=None) -> ContextGraph:
+    def admit_document(self, *, actor_context, command, positions, verify_target,
+                       review_record_pin=None, supporting: tuple[EvidenceRef, ...] = (), related=(), gaps=(), related_cursor=None) -> ContextGraph:
         """Admit exact document structure and, when pinned, its recorded review request."""
         scope = dict(organization_id=actor_context.organization_id, workspace_id=actor_context.workspace_id)
         self._authority.require_current_actor(actor_context=actor_context)
         version = "tender-document-review-context.v1" if review_record_pin is not None else "tender-document-source-context.v1"
         operation = "ADMIT_DOCUMENT_REVIEW_CONTEXT" if review_record_pin is not None else "ADMIT_DOCUMENT_DECISION_CONTEXT"
+        if related_cursor is not None:
+            version = "tender-related-context.v1"
+        # A target assertion and a contextual source assertion can share a
+        # selector. They must never share the same admission/retry identity.
+        roles = {p.occurrence.evidence.evidence_role for p in positions if p.occurrence is not None}
+        if "target" in roles:
+            if roles != {"target"} or review_record_pin or related_cursor or supporting or related:
+                raise ValueError("DOCUMENT_TARGET_ONLY_REQUIRED")
+            version = "tender-document-target-context.v1"
         review_record = None
         if review_record_pin is not None:
             review_record = self._store.get(
@@ -188,25 +198,64 @@ class TenderDecisionContextFormationService:
         assertions = []
         evidence = []
         occurrence_nodes = {}
+        position_kind = "page" if command.scope.kind == "PDF_PAGE_RANGE" else "paragraph"
         for position in positions:
             if position.occurrence is None:
                 continue
             occurrence = position.occurrence
             witness = self._kernel_evidence(occurrence.evidence)
-            occurrence_ref = f"{document_ref}:paragraph:{position.position}"
+            occurrence_ref = f"{document_ref}:{position_kind}:{position.position}"
             nodes.append(ContextNode(node_id=occurrence_ref, node_type="DocumentOccurrence",
-                                     label=f"Paragraph {position.position}"))
+                                     label=f"{position_kind.capitalize()} {position.position}"))
             source_block_ref = str(occurrence.evidence.provenance.get("source_block_id") or "")
             if source_block_ref:
                 occurrence_nodes[source_block_ref] = (occurrence_ref, witness, occurrence)
             assertions.append(ContextAssertion(
-                assertion_id=f"paragraph:{position.position}", subject_ref=document_ref,
+                assertion_id=f"{position_kind}:{position.position}", subject_ref=document_ref,
                 predicate="contains_occurrence", object_ref=occurrence_ref, origin="SOURCE",
                 evidence=(witness.pin(),),
             ))
             evidence.append(witness)
         if not assertions:
             raise ValueError("DOCUMENT_CONTEXT_EMPTY")
+
+        if related:
+            from services.tender_related_evidence import ROLE_IDS
+
+            selected_ref, = (item.object_ref for item in assertions)
+            for row, role in related:
+                witness = self._kernel_evidence(row.occurrence.evidence)
+                occurrence_ref = f"{document_ref}:paragraph:{row.position}"
+                nodes.append(ContextNode(node_id=occurrence_ref, node_type="DocumentOccurrence",
+                                         label=f"{role} · {row.position}"))
+                assertions.append(ContextAssertion(
+                    assertion_id=f"related:{ROLE_IDS[role]}:{row.position}",
+                    subject_ref=selected_ref, predicate="has_related_provision",
+                    object_ref=occurrence_ref, origin="SOURCE", evidence=(witness.pin(),),
+                ))
+                evidence.append(witness)
+
+        source_nodes = {document_ref}
+        source_set_pin = command.expected_source_scope_binding_set_pin
+        for ref in supporting:
+            witness = self._kernel_evidence(ref, additional_provenance=(source_set_pin,))
+            source_ref = str(ref.provenance["canonical_source_ir_ref"])
+            occurrence_ref = f"{source_ref}:support:{ref.selector_hash.removeprefix('sha256:')}"
+            if source_ref not in source_nodes:
+                nodes.append(ContextNode(node_id=source_ref, node_type="DocumentRevision",
+                                         label="Prepared supporting source revision"))
+                source_nodes.add(source_ref)
+            if occurrence_ref in source_nodes:
+                raise ValueError("DUPLICATE_DOCUMENT_SUPPORT")
+            source_nodes.add(occurrence_ref)
+            nodes.append(ContextNode(node_id=occurrence_ref, node_type="DocumentOccurrence",
+                                     label="Supporting source occurrence"))
+            assertions.append(ContextAssertion(
+                assertion_id="support:" + content_hash((source_ref, ref.selector_hash)),
+                subject_ref=source_ref, predicate="contains_occurrence", object_ref=occurrence_ref,
+                origin="SOURCE", evidence=(witness.pin(),),
+            ))
+            evidence.append(witness)
 
         if review_record is not None:
             bound_occurrence = occurrence_nodes.get(review_record.subject.source_block_ref)
@@ -262,6 +311,8 @@ class TenderDecisionContextFormationService:
             ),
             relation_types=(
                 OntologyRelationType(type_id="contains_occurrence", label="Contains exact occurrence", directional=True),
+                *((OntologyRelationType(type_id="has_related_provision", label="Has related provision",
+                                        directional=True),) if related else ()),
                 *((OntologyRelationType(type_id="requests_material_about", label="Recorded request names material about a topic", directional=True),
                    OntologyRelationType(type_id="concerns_occurrence", label="Recorded reviewer request concerns this exact occurrence", directional=True)) if review_record is not None else ()),
             ),
@@ -281,18 +332,26 @@ class TenderDecisionContextFormationService:
                 ("document_revision", "source_occurrence", "review_topic", "review_decision")
                 if review_record is not None else ("document_revision", "source_occurrence")
             ),
-            source_roles=("source",), required_semantics=("exact_quote",),
+            source_roles=("target" if "target" in roles else "source",), required_semantics=("exact_quote",),
             unresolved_questions=(
-                (review_record.requested_material,) if review_record is not None else ()
+                gaps + ((review_record.requested_material,) if review_record is not None else ())
             ), captured_at=now,
         )
+        policies = (preparation, source_set_pin) if source_set_pin is not None else (preparation,)
+        policy = preparation
+        if related_cursor is not None:
+            policy = ArtifactPinV1(artifact_kind="workbench_projection_cursor_head",
+                                   artifact_ref=related_cursor.cursor_head_ref,
+                                   artifact_hash=related_cursor.cursor_head_hash)
+            policies = (*policies, policy)
+
         formation = FormationInput.create(
             **scope, intent=intent, ontology=ontology.pin(), evidence=pins,
-            policy_pins=(preparation,), predecessor_context=None, captured_at=now,
+            policy_pins=policies, predecessor_context=None, captured_at=now,
         )
 
         def verify_preparation(pin):
-            if pin != preparation:
+            if pin not in policies:
                 raise ValueError("DOCUMENT_CONTEXT_PREPARATION_MISMATCH")
 
         def verify_authorization(basis):
@@ -309,7 +368,7 @@ class TenderDecisionContextFormationService:
             ),
             nodes=tuple(nodes), edges=tuple(ContextEdge.from_assertion(item) for item in assertions),
             assertions=tuple(assertions), selected_evidence=pins, excluded_evidence=(), conflicts=(),
-            formation_policy=preparation, formation_policy_version=version,
+            formation_policy=policy, formation_policy_version=version,
             applied_change_candidate=None, recorded_at=now, persist=False,
         )
         authorization = self._authority.current_actor_authorization_basis(

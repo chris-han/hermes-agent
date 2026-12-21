@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 
@@ -16,6 +17,19 @@ _SIGNED_MAIN_GRANT_TIMEOUT = 70
 
 # The protected catalog performs Identity and Billing checks before returning metadata.
 _MODEL_METADATA_TIMEOUT = httpx.Timeout(25, connect=4)
+
+
+class ModelMetadataUnavailable(RuntimeError):
+    """Safe diagnostic for a temporary failure at the protected catalog."""
+
+    code = "cloud_metadata_unavailable"
+
+    def __init__(self, cause: str):
+        super().__init__("Protected model metadata is temporarily unavailable.")
+        self.diagnostics = {
+            "error_source": "client", "http_status": None,
+            "operation": "GET /api/cloud-provider/model-info", "cause": cause,
+        }
 
 
 @dataclass(frozen=True)
@@ -35,9 +49,6 @@ class ManagedModelGrant:
         return {"provider": "custom", "model": self.model, "base_url": "http://127.0.0.1:6170/v1"}
 
     def _read_model_profile(self):
-        from agent.semantier_gateway import resolve_cloud_profile
-        from hermes_cli.cloud_device_client import CloudConnectionError
-
         try:
             with httpx.Client(timeout=_MODEL_METADATA_TIMEOUT, trust_env=False, follow_redirects=False) as client:
                 response = client.get(
@@ -46,51 +57,40 @@ class ManagedModelGrant:
                     headers={"Authorization": "Bearer " + self.token},
                 )
         except httpx.RequestError as error:
-            failure = CloudConnectionError(
-                "cloud_metadata_unavailable", "Protected model metadata is temporarily unavailable.",
-                503, retryable=True,
-            )
-            failure.diagnostics.update(
-                operation="GET /api/cloud-provider/model-info",
-                cause=type(error).__name__,
-            )
-            raise failure from None
+            raise ModelMetadataUnavailable(type(error).__name__) from None
         if response.status_code >= 500:
-            failure = CloudConnectionError(
-                "cloud_metadata_unavailable", "Protected model metadata is temporarily unavailable.",
-                503, retryable=True,
-            )
-            failure.diagnostics.update(
-                operation="GET /api/cloud-provider/model-info",
-                cause=f"HTTP_{response.status_code}",
-            )
-            raise failure
+            raise ModelMetadataUnavailable(f"HTTP_{response.status_code}")
         response.raise_for_status()
-        profile = response.json()
-        if not isinstance(profile, dict) or profile.get("id") != self.model:
-            raise PermissionError("Managed model identity changed")
-        if profile.get("account_id") != self.account_id:
-            raise PermissionError("Managed model payer changed")
-        return resolve_cloud_profile(profile)
+        return response.json()
 
     def prepare_completion(self, payload, *, run_id, work_id):
-        from agent.semantier_gateway import GatewaySettings, attribute_request, configure_cloud_model_request
+        from agents.model_gateway.capabilities import managed_chat_request
 
-        settings = GatewaySettings(self.gateway, self.token)
-        payload = {key: value for key, value in payload.items() if key not in {"extra_headers", "extra_body"}}
-        digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
-        request = attribute_request(
-            payload,
-            base_url=self.gateway, settings=settings, purpose="chat", task_id=work_id,
-            run_id=run_id, root_run_id=run_id, session_id=work_id, request_id=run_id + ":" + digest,
-        )
-        wire = configure_cloud_model_request(
-            request, profile=self._read_model_profile(), expected_revision=self.revision,
-        )
-        headers = wire.pop("extra_headers")
-        if headers.get("X-Semantier-Account-Id") != self.account_id:
+        if any(not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.:/-]{0,199}", value)
+               for value in (run_id, work_id)):
+            raise ValueError("Invalid managed model correlation")
+        if payload.get("model") != self.model:
+            raise PermissionError("Managed model identity changed")
+        profile = self._read_model_profile()
+        if not isinstance(profile, dict) or profile.get("id") != self.model:
+            raise PermissionError("Managed model identity changed")
+        if not self.account_id or profile.get("account_id") != self.account_id:
             raise PermissionError("Managed model payer changed")
-        return wire, {**headers, "Authorization": "Bearer " + self.token}
+        body = {key: value for key, value in payload.items() if key not in {"extra_headers", "extra_body"}}
+        wire = managed_chat_request(body, profile, revision=self.revision)
+        # Preserve existing idempotency keys across host upgrades and lost acknowledgements.
+        digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+        return wire, {
+            "Idempotency-Key": str(uuid5(NAMESPACE_URL, f"hermes:{work_id}:{run_id}:{digest}")),
+            "X-Semantier-Session-Id": work_id,
+            "X-Semantier-Task-Id": work_id,
+            "X-Semantier-Run-Id": run_id,
+            "X-Semantier-Root-Run-Id": run_id,
+            "X-Semantier-Purpose": "chat",
+            "X-Semantier-Account-Id": self.account_id,
+            "X-Semantier-Capability-Revision": self.revision,
+            "Authorization": "Bearer " + self.token,
+        }
 
 
 def resolve_managed_model_grant(context):

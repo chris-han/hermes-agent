@@ -163,8 +163,8 @@ def _parse_document_upload(
     byte_length: int, session_id: str,
 ) -> tuple[str, str, list[dict]]:
     """Project existing local parser evidence without creating a second cache/store."""
-    from plugins.document_extraction.service import _parser_for
-    from plugins.document_extraction.storage import media_type_for
+    from semantier.document_extraction.service import _parser_for
+    from semantier.document_extraction.storage import media_type_for
 
     media_type = media_type_for(source)
     parser = _parser_for(source, media_type)

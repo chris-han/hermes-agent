@@ -738,14 +738,15 @@ class FitnessQualityEvaluator:
                 measured[name].append(pin)
                 errors = applicable_failures if name == 'applicability' else verdict_failures
                 failures[name].extend((*errors, *missing_obligations))
-        excluded = False
+        excluded = set()
         if applicability_review is not None:
             from services.ontology_quality_profile_service import QualityProfileService
             QualityProfileService.verify_evaluation_basis(profile=profile, review=applicability_review,
                 candidate=candidate, validation=validation)
-            excluded = any(r.requirement_id == 'conflict_detection' and r.applicability == 'NOT_APPLICABLE'
-                for r in profile.requirements)
-            if excluded:
+            excluded = {r.requirement_id for r in profile.requirements if r.applicability == 'NOT_APPLICABLE'}
+            if 'exception' in excluded:
+                measured['exception'].extend((applicability_review.pin(), applicability_review.exception_review))
+            if 'conflict_detection' in excluded:
                 measured['conflict_detection'].append(applicability_review.pin())
                 if retained_normative:
                     failures['conflict_detection'].append('fitness:conflict-evidence-under-reviewed-exclusion')
@@ -759,7 +760,7 @@ class FitnessQualityEvaluator:
             unavailable=(verdict_unavailable if name == 'verdict' and verdict_unavailable else
                 'missing_competency_cases' if not measured[name] else None),
             evidence=tuple(measured[name]), extra_findings=missing_findings[name],
-            not_applicable=excluded and name == 'conflict_detection',
+            not_applicable=name in excluded,
             normative_evidence=tuple(sorted(retained_normative, key=lambda a: (a.schema_version, normative_evidence_pin(a).artifact_ref)))
                 if name == 'conflict_detection' else ()) for name in self.REQUIREMENTS)), bundles
 

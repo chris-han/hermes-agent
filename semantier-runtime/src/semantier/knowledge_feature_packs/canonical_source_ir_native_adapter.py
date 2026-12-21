@@ -9,9 +9,9 @@ def adapt_source_bytes(data:bytes,*,source_identity_ref:str,media_type:str,adapt
  if media_type not in {DOCX,PDF}:raise ValueError("UNSUPPORTED_SOURCE_MEDIA_TYPE")
  # Reading existing evidence never loads a managed document parser.
  if media_type==DOCX:
-  from plugins.document_extraction.parsers import ooxml as parser
+  from semantier.document_extraction.parsers import ooxml as parser
  else:
-  from plugins.document_extraction.parsers import pymupdf_native as parser
+  from semantier.document_extraction.parsers import pymupdf_native as parser
  digest=_sha(data);blocks=[];maps=[];assets=[]
  parsed=parser.parse_bytes_bound(data,artifact_ref=source_identity_ref,source_sha256=digest,media_type=media_type,byte_length=len(data),execution_scope_ref="canonical-source-ir")
  if media_type==DOCX:

@@ -220,18 +220,9 @@ def resolve_delegation_runtime(context, origin, expected_pointer=None):
             api_key=grant['api_key'], base_url=protected_workspace_inference_url() + '/v1',
             account_id=cloud['account_id'], capability_revision=cloud['capability_revision'],
             credential_pool=None, capabilities={})
-    from gateway.run import _profile_runtime_scope
-    from agent.semantier_gateway import session_cloud_route
-    with _profile_runtime_scope(context.hermes_home):
-        route = session_cloud_route({'semantier_cloud': cloud}, pointer['model'])
-    if (not isinstance(route, dict) or route.get('_semantier_cloud_bound') is not True
-            or route.get('model') != pointer['model'] or route.get('provider') != 'custom'
-            or not route.get('api_key') or not route.get('base_url')):
-        raise PermissionError('governed cloud runtime unavailable')
-    return pointer['model'], dict(provider=route['provider'], requested_provider=route['provider'],
-        api_key=route['api_key'], base_url=route['base_url'], credential_pool=None,
-        account_id=cloud['account_id'], capability_revision=cloud['capability_revision'],
-        capabilities={})
+    from agents.model_gateway.selection import profile_cloud_runtime
+
+    return profile_cloud_runtime(context, pointer["model"], cloud)
 
 
 def read_scoped_wingman_admission(context, db, admission_id, *, session_id=None, require_started=False):

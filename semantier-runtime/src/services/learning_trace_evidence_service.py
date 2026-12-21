@@ -327,7 +327,7 @@ def collect_native_history(*, service, context, session_id, offset=0, limit=100,
     if cancelled():
         return {'status': 'cancelled', 'next_offset': offset, 'read_count': 0}
     from agents.webapi.session_routes import _session_runtime_home
-    from hermes_state_backend import open_session_db, session_store_key, postgres_enabled
+    from hermes_state_backend import open_session_db
     db = open_session_db(db_path=_session_runtime_home() / 'state.db', read_only=True)
     try:
         session = db.get_session(session_id)
@@ -488,7 +488,6 @@ def observe_native_conversation(*, context, session_id, native_db):
     if context is not None and native_db is not None and session_id:
         try:
             from storage.ontology_build_store import OntologyBuildStore, ontology_build_store_path
-            from hermes_state_backend import session_store_key, postgres_enabled
             from hermes_cli.plugins import PluginContext, get_plugin_manager
             from hermes_cli.plugins_manifest import PluginManifest
             LearningTraceEvidenceService.scope(context)

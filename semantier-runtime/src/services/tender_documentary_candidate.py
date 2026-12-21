@@ -99,12 +99,26 @@ def attach_candidate(command, prepared, packet):
         location = dict(kind='html_text_range', startOffset=start, endOffset=end, exactText=article['text'],
             sourceHash=source.source_hash, projectionHash='sha256:'+projection['sha256'],
             quoteHash='sha256:'+selected['quote_sha256'], mappingVersion=projection['version'])
-        # HTML preparation owns one full projection text block.
-        blocks = [b for b in document.blocks if isinstance(b.content,str) and b.content == projection['text']]
-        if len(blocks) != 1:
+        from semantier.knowledge_feature_packs.canonical_source_ir_adapter import resolve_unique_mapping
+
+        matches = []
+        for block in document.blocks:
+            locator = resolve_unique_mapping(document, block.block_id)
+            limits = locator.native_metadata.get("projection_range", [0, len(projection["text"])])
+            if (locator.format != "html" or locator.source_hash != source.source_hash
+                    or locator.native_metadata.get("projection_hash") != projection["sha256"]
+                    or not isinstance(limits, list) or len(limits) != 2
+                    or any(type(value) is not int for value in limits)):
+                raise ValueError('DOCUMENTARY_HTML_CANONICAL_MISMATCH')
+            left, right = limits
+            if (0 <= left <= start < end <= right <= len(projection["text"])
+                    and block.content == projection["text"][left:right]):
+                matches.append((block, left))
+        if len(matches) != 1:
             raise ValueError('DOCUMENTARY_HTML_CANONICAL_MISMATCH')
-        selected_source = occurrence(source, document, prep.canonical_source_ir_pin, blocks[0],
-            start, end, article['text'], location=location)
+        block, left = matches[0]
+        selected_source = occurrence(source, document, prep.canonical_source_ir_pin, block,
+            start - left, end - left, article['text'], location=location)
         laws.append(DocumentaryLawV1(article=article['article'], logical_source_id=article['source_path'],
             edition=article['edition'], start=article['start'], end=article['end'], original=original, occurrence=selected_source))
     return TenderDocumentaryCandidateV1(schema_version='tender_documentary_candidate.v1',

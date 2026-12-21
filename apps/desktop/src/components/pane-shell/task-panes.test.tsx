@@ -1,7 +1,9 @@
 import { fireEvent, render, screen } from '@testing-library/react'
+import { useRef, useState } from 'react'
 import { expect, it, vi } from 'vitest'
 
 import { AllocationPlot } from './allocation-plot'
+import { PendingComparison, ReviewSummary, useSourceInspection } from './review-inspection'
 import { createTaskPanes } from './task-panes'
 
 it('preserves typed review drafts through folding and can inspect without stealing focus on entry', () => {
@@ -60,4 +62,58 @@ it('marks a saved comparison point distinctly from the current point on the same
   panes.bind(reveal)
   panes.reveal('sidebar')
   expect(reveal).toHaveBeenCalledWith('sidebar')
+})
+
+it('returns to the exact mounted citation and preserves scroll and the inspector draft', () => {
+  function Review() {
+    const [source, setSource] = useState(false)
+    const reader = useRef<HTMLDivElement>(null)
+    const nav = useSourceInspection('workspace/subject', () => reader.current)
+
+    return <>
+      <textarea aria-label="opinion" />
+      <div onKeyDown={e => {
+        if (source && e.key === 'Escape') {nav.restore(() => setSource(false))}
+      }} ref={reader} tabIndex={-1}>
+        {source ? <p>Original</p> : ['one', 'two'].map(id =>
+          <button id={id} key={id} onClick={() => nav.open(id, () => setSource(true))}>Same clause</button>)}
+      </div>
+    </>
+  }
+
+  vi.useFakeTimers()
+
+  try {
+    render(<Review />)
+    fireEvent.change(screen.getByLabelText('opinion'), { target: { value: 'unfinished' } })
+    const trigger = screen.getAllByText('Same clause')[1]!
+    const stage = trigger.parentElement!
+    stage.scrollTop = 125
+    trigger.focus()
+    fireEvent.click(trigger)
+    vi.advanceTimersToNextFrame()
+    expect(stage.ownerDocument.activeElement).toBe(stage)
+    stage.scrollTop = 4
+    fireEvent.keyDown(stage, { key: 'Escape' })
+    vi.advanceTimersToNextFrame()
+    expect(stage.ownerDocument.activeElement).toBe(screen.getAllByText('Same clause')[1])
+    expect(stage.scrollTop).toBe(125)
+    expect(screen.getByDisplayValue('unfinished')).toBeTruthy()
+  } finally { vi.useRealTimers() }
+})
+
+it('distinguishes the proposed answer, current reviewer and superseded basis from input edits', () => {
+  const renderSummary = (pending: boolean) => <>
+    <ReviewSummary judgment="Reviewer — still disputed" previous={<summary>Previous version</summary>}
+      proposal="Proposed answer" status="Exception missing" />
+    <PendingComparison pending={pending}>Edited terms</PendingComparison>
+  </>
+
+  const view = render(renderSummary(true))
+  expect(screen.getByText('Proposed answer').dataset.reviewPart).toBe('proposal')
+  expect(screen.getByText('Reviewer — still disputed').dataset.reviewPart).toBe('judgment')
+  expect(screen.getByText('Previous version').closest('details')?.open).toBe(false)
+  expect(screen.getAllByRole('status')).toHaveLength(2)
+  view.rerender(renderSummary(false))
+  expect(screen.getByRole('status').textContent).toBe('Exception missing')
 })

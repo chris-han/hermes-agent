@@ -1,6 +1,6 @@
 from idempotency import IdempotencyStore
 from events import ExecutionEventStore, ExecutionEventType
-from approval import ApprovalStore
+from storage.local_approval import ApprovalStore
 from projection import project
 from domain import DomainEventStore
 import os

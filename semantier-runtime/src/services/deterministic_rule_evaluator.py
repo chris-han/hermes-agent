@@ -66,6 +66,21 @@ class DeterministicRuleEvaluator:
             strict_operands=True)
 
     @staticmethod
+    def _boolean_result(operator, values):
+        # A decisive Boolean may settle missing evidence, never a malformed value.
+        if not isinstance(values, (list, tuple)) or any(
+            item is not None and type(item) is not bool for item in values
+        ):
+            return "UNKNOWN"
+        if operator == "OR" and any(item is True for item in values):
+            return "SATISFIED"
+        if operator == "AND" and any(item is False for item in values):
+            return "FAILED"
+        if any(item is None for item in values):
+            return "UNKNOWN"
+        return "SATISFIED" if operator == "AND" else "FAILED"
+
+    @staticmethod
     def _operand_kinds_valid(predicate, observed):
         expected = predicate.expected_value
 
@@ -130,25 +145,15 @@ class DeterministicRuleEvaluator:
             result = "UNSUPPORTED"
         elif operator == "EXISTS":
             result = "SATISFIED" if present and observed not in (None, "") else "FAILED"
+        elif operator in {"AND", "OR"} and predicate.comparison_fact_ref is not None:
+            # Either observation may independently settle a partially known pair.
+            result = DeterministicRuleEvaluator._boolean_result(operator, (observed, comparison))
         elif not present:
             result = "FAILED" if optional_absence_is_failure else "UNKNOWN"
-        elif operator in {"NOT", "AND", "OR"}:
-            # Validate the entire domain before considering a decisive Boolean.
-            # Malformed values must not be hidden by short-circuit evaluation.
-            if operator == "NOT":
-                result = ("FAILED" if observed else "SATISFIED") if type(observed) is bool else "UNKNOWN"
-            elif not isinstance(observed, (list, tuple)) or any(
-                item is not None and type(item) is not bool for item in observed
-            ):
-                result = "UNKNOWN"
-            elif operator == "OR" and any(item is True for item in observed):
-                result = "SATISFIED"
-            elif operator == "AND" and any(item is False for item in observed):
-                result = "FAILED"
-            elif any(item is None for item in observed):
-                result = "UNKNOWN"
-            else:
-                result = "SATISFIED" if operator == "AND" else "FAILED"
+        elif operator == "NOT":
+            result = ("FAILED" if observed else "SATISFIED") if type(observed) is bool else "UNKNOWN"
+        elif operator in {"AND", "OR"}:
+            result = DeterministicRuleEvaluator._boolean_result(operator, observed)
         else:
             expected = predicate.expected_value
             try:

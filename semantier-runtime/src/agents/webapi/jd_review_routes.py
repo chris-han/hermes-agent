@@ -22,7 +22,7 @@ from contracts.jd_compliance_review import (
     JdBasisEvidenceV1,
     JdSuccessorCommandV1,
 )
-from plugins.document_extraction.storage import BoundSession, sha256_bytes
+from semantier.document_extraction.storage import BoundSession, sha256_bytes
 from services.jd_compliance_review import JdComplianceReviewService
 from services.activation_snapshot_resolver_service import (
     StoreBackedActivationSnapshotResolverService,

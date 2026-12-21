@@ -19,8 +19,6 @@ from agents.launcher import (
     load_default_governance_md,
 )
 from runtime_paths import (
-    bind_workspace_env,
-    bind_workspace_session_env,
     platform_runtime_root,
     workspace_hermes_home_path,
 )
@@ -53,8 +51,8 @@ def _hermes_home_bound(
     environment variables (for thread executors and subprocess spawns). The
     env-var contract (HERMES_HOME + SEMANTIER_WORKSPACE_RUNS_DIR) is owned
     by `runtime_paths.bind_workspace_env` so every gateway adapter binds
-    identically. Thread-safe: multiple concurrent contexts with different
-    homes are isolated by context-var, and env mutations are scoped here.
+    identically. Only the context-local override is task-isolated. Process
+    environment changes are confined to the synchronous handoff.
     """
     target_home = target_home.expanduser().resolve()
     shared_runtime_home = platform_runtime_root().expanduser().resolve()
@@ -83,12 +81,9 @@ def _hermes_home_bound(
             ),
         )
 
-    binder = (
-        bind_workspace_session_env(target_home, session_id, prepared=prepared)
-        if session_id
-        else bind_workspace_env(target_home, prepared=prepared)
-    )
-    with binder:
+    from agents.hermes_profile_binding import bind_workspace_profile
+
+    with bind_workspace_profile(target_home, session_id=session_id, prepared=prepared):
         yield
 
 

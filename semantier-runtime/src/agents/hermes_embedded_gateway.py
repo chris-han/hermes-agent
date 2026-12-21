@@ -5,11 +5,15 @@ import copy
 import logging
 import os
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Awaitable, Callable
+
+from agents.session_mode import SessionMode, workspace_session_mode
+from agents.hermes_profile_binding import bind_profile_home, bind_workspace_profile
 
 
 RUNTIME_EMBED_GATEWAY_ENV = "SEMANTIER_RUNTIME_EMBED_GATEWAY"
@@ -517,8 +521,7 @@ class EmbeddedHermesGatewayService:
 
     async def ensure_wingman_authority(self, context):
         """Serve the current owner's existing native profile in this Runtime host."""
-        from hermes_state_backend import postgres_enabled
-        if postgres_enabled():
+        if workspace_session_mode() is not SessionMode.LOCAL:
             # Wingman still opens and caches its own native profile store. The
             # workspace request credential does not qualify that source.
             raise RuntimeError("cloud_sessiondb_isolation_unqualified")
@@ -561,9 +564,7 @@ class EmbeddedHermesGatewayService:
 
     async def release_hosted_wingman_authority(self, profile_home: Path) -> None:
         """Yield a retained ambient profile to hosted-core's request-owned turn."""
-        from hermes_state_backend import postgres_enabled
-
-        if not postgres_enabled():
+        if workspace_session_mode() is SessionMode.LOCAL:
             return
         from gateway.run_runtime import release_profile_home, unserve_profile_runtime
         from gateway.runtime_ownership import process_ownership
@@ -728,7 +729,7 @@ class EmbeddedHermesGatewayService:
         try:
             if runtime.native_owned:
                 from gateway.run_runtime import wait_gateway_runtime
-                with _contextual_platform_hermes_home(str(_shared_runtime_root())):
+                with bind_profile_home(str(_shared_runtime_root())):
                     try:
                         await wait_gateway_runtime(runtime.runner)
                     finally:
@@ -834,8 +835,7 @@ class EmbeddedHermesGatewayService:
         hermes_home: str | None = None,
     ) -> _RunnerRuntime:
         shared_home = str(_shared_runtime_root())
-        from hermes_state_backend import postgres_enabled
-        native = runtime_key is None and hermes_home is None and postgres_enabled()
+        native = runtime_key is None and hermes_home is None and workspace_session_mode() is not SessionMode.LOCAL
         if native:
             # This embedded host serves tenant Profiles. Explicit config skips
             # Hermes' standalone default-mode resolver, so select its native
@@ -844,7 +844,7 @@ class EmbeddedHermesGatewayService:
             # request-owned authority. The platform host must not hot-serve
             # those same profiles and hold their gateway.lock indefinitely.
             config.multiplex_profiles = False
-            with _contextual_platform_hermes_home(shared_home):
+            with bind_profile_home(shared_home):
                 runner = GatewayRunner(config)
         else:
             with _temporary_platform_hermes_home(shared_home):
@@ -861,12 +861,12 @@ class EmbeddedHermesGatewayService:
                 from gateway.execution_boundary import current_execution_boundary
                 if current_execution_boundary() is not None:
                     raise PermissionError("native host bootstrap requires the application owner")
-                with _contextual_platform_hermes_home(shared_home):
+                with bind_profile_home(shared_home):
                     runtime.host_context = copy_context()
                 from gateway.run_bootstrap import _start_gateway_start_control_socket
                 from gateway.run_runtime import initialize_gateway_runtime, start_gateway_runtime_api, publish_gateway_runtime_ready
                 from gateway.runtime_ownership import process_ownership
-                with _contextual_platform_hermes_home(shared_home):
+                with bind_profile_home(shared_home):
                     from hermes_state_backend import resolve_postgres_scope
                     launch_scope = resolve_postgres_scope(shared_home)
                     if (launch_scope.tenant_id, launch_scope.workspace_id) != ("semantier-platform", "platform-assets"):
@@ -895,7 +895,7 @@ class EmbeddedHermesGatewayService:
                         raise RuntimeError("failed to start embedded Hermes gateway")
                     publish_gateway_runtime_ready(runner)
             elif hermes_home:
-                with _temporary_hermes_home(hermes_home):
+                with bind_workspace_profile(hermes_home):
                     success = await runner.start()
             else:
                 with _temporary_platform_hermes_home(shared_home):
@@ -905,7 +905,7 @@ class EmbeddedHermesGatewayService:
         except BaseException:
             try:
                 if runtime.native_owned:
-                    with _contextual_platform_hermes_home(shared_home):
+                    with bind_profile_home(shared_home):
                         await runner.stop()
                 else:
                     await runner.stop()
@@ -949,7 +949,7 @@ class EmbeddedHermesGatewayService:
     async def _stop_runner_runtime(self, runtime: _RunnerRuntime) -> None:
         try:
             if runtime.native_owned:
-                with _contextual_platform_hermes_home(str(_shared_runtime_root())):
+                with bind_profile_home(str(_shared_runtime_root())):
                     await runtime.runner.stop()
                     await runtime.runner.wait_for_shutdown()
             else:
@@ -1041,7 +1041,7 @@ class EmbeddedHermesGatewayService:
             base_config=base_config,
             account=account,
         )
-        with _temporary_hermes_home(hermes_home):
+        with bind_workspace_profile(hermes_home):
             adapter = WeixinAdapter(adapter_config)
         setattr(adapter, "_semantier_adapter_key", key.as_string())
         runner = self._shared_runtime.runner
@@ -1229,131 +1229,21 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-@dataclass
-class _HermesHomeContext:
-    previous_home: str | None
-    context_token: Any
-    reset_active_hermes_home: Callable[[Any], None] | None
-
-
-class _temporary_hermes_home:
-    def __init__(self, hermes_home: str):
-        self._target_home = str(hermes_home or "").strip()
-        self._state: _HermesHomeContext | None = None
-        self._env_cm = None
-
-    def __enter__(self):
-        if not self._target_home:
-            return
-        context_token = None
-        reset_active_hermes_home = None
-        try:
-            from hermes_constants import reset_active_hermes_home as _reset_home, set_active_hermes_home
-
-            context_token = set_active_hermes_home(Path(self._target_home))
-            reset_active_hermes_home = _reset_home
-        except Exception:
-            context_token = None
-            reset_active_hermes_home = None
-
-        # Cross-gateway workspace identity binding lives in runtime_paths.
-        # Session-scoped requests add SEMANTIER_WORKSPACE_RUNS_DIR separately.
-        from runtime_paths import bind_workspace_env
-
-        self._env_cm = bind_workspace_env(self._target_home)
-        self._env_cm.__enter__()
-        self._state = _HermesHomeContext(
-            previous_home=None,
-            context_token=context_token,
-            reset_active_hermes_home=reset_active_hermes_home,
-        )
-
-    def __exit__(self, exc_type, exc, tb):
-        if self._state is None:
-            return False
-        if self._state.context_token is not None and self._state.reset_active_hermes_home is not None:
-            try:
-                self._state.reset_active_hermes_home(self._state.context_token)
-            except Exception:
-                pass
-        if self._env_cm is not None:
-            try:
-                self._env_cm.__exit__(exc_type, exc, tb)
-            finally:
-                self._env_cm = None
-        return False
-
-
-class _temporary_platform_hermes_home:
-    """Bind Hermes' shared platform home without exporting workspace identity."""
-
-    def __init__(self, hermes_home: str):
-        self._target_home = str(hermes_home or "").strip()
-        self._previous_home: str | None = None
-        self._home_was_set = False
-        self._context_tokens: list[tuple[Callable[[Any], None], Any]] = []
-
-    def __enter__(self):
-        if not self._target_home:
-            return self
-        target = Path(self._target_home)
-        target.mkdir(parents=True, exist_ok=True)
-        self._previous_home = os.environ.get("HERMES_HOME")
-        self._home_was_set = "HERMES_HOME" in os.environ
+@contextmanager
+def _temporary_platform_hermes_home(hermes_home: str):
+    """Only synchronous platform bootstrap needs subprocess inheritance."""
+    target = Path(hermes_home).expanduser().resolve()
+    target.mkdir(parents=True, exist_ok=True)
+    previous = os.environ.get("HERMES_HOME")
+    with bind_profile_home(target):
         os.environ["HERMES_HOME"] = str(target)
         try:
-            from hermes_constants import (
-                reset_active_hermes_home,
-                reset_hermes_home_override,
-                set_active_hermes_home,
-                set_hermes_home_override,
-            )
-
-            self._context_tokens.append(
-                (reset_active_hermes_home, set_active_hermes_home(target))
-            )
-            self._context_tokens.append(
-                (reset_hermes_home_override, set_hermes_home_override(target))
-            )
-        except Exception:
-            for reset, token in reversed(self._context_tokens):
-                try:
-                    reset(token)
-                except Exception:
-                    pass
-            self._context_tokens = []
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        for reset, token in reversed(self._context_tokens):
-            try:
-                reset(token)
-            except Exception:
-                pass
-        self._context_tokens = []
-        if self._home_was_set:
-            os.environ["HERMES_HOME"] = self._previous_home or ""
-        else:
-            os.environ.pop("HERMES_HOME", None)
-        return False
-
-
-class _contextual_platform_hermes_home:
-    """Scope an asynchronous host bootstrap without mutating process environment."""
-
-    def __init__(self, home: str):
-        self.home = Path(home)
-        self.tokens = []
-
-    def __enter__(self):
-        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-        self.tokens = [(reset_hermes_home_override, set_hermes_home_override(self.home))]
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        for reset, token in reversed(self.tokens):
-            reset(token)
-        return False
+            yield
+        finally:
+            if previous is None:
+                os.environ.pop("HERMES_HOME", None)
+            else:
+                os.environ["HERMES_HOME"] = previous
 
 
 _SERVICE: EmbeddedHermesGatewayService | None = None

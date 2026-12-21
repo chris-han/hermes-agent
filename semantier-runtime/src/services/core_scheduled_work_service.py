@@ -1,15 +1,23 @@
 """Once and finite recurrence scheduling over existing jobs, timers and work."""
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from types import SimpleNamespace
 from datetime import timedelta
+import os
 from uuid import uuid5, NAMESPACE_URL
 import hashlib
 import json
 from agents import job_store
 from agents.corework_execution import scheduler_operation, scheduler_owner
-from agents.durable_responsibility import TIMER, WAIT_TIMER, DETERMINISTIC_CONTINUE, DurableResponsibilityError, WaitSpec
+from agents.durable_responsibility import (
+    DETERMINISTIC_CONTINUE, DurableResponsibilityError, EVENT, READY, RUNNING, TERMINAL,
+    TIMER, WAIT_EXTERNAL, WAIT_TIMER, WaitSpec,
+)
 from agents.timer_occurrence import TimerOccurrenceStore
 from contracts.meeting_delivery import instant, utc
+from contracts.operations_schedule import (
+    OPERATIONS_CHAT, OPERATIONS_DEV_ATTACH, OPERATIONS_DEV_RESULT_CHECK, is_operations_dev_schedule,
+    operations_chat_task, operations_plan_edit, operations_result_check, operations_schedule_action,
+)
 from services.core_work_service import CoreWorkService, canonical, lock, _ID
 from services.core_one_shot_timer_service import CoreOneShotTimerProvider, CoreOneShotDueDriver
 
@@ -26,6 +34,14 @@ def _valid_work_input(work):
         validate_input(work)
         return True
     return False
+
+
+def _operations_dev_owner(ctx=None):
+    owner = scheduler_owner()
+    return (bool(owner) and os.environ.get("SEMANTIER_ENVIRONMENT") == "development"
+            and os.environ.get("SEMANTIER_DEV_PERSISTENT_WORK") == "1"
+            and owner["workspace_id"] == os.environ.get("SEMANTIER_DEV_PERSISTENT_WORK_WORKSPACE")
+            and (ctx is None or all(getattr(ctx, key, None) == value for key, value in owner.items())))
 
 
 def live_context(scope, *, hosted=False):
@@ -46,7 +62,10 @@ class CoreScheduledWorkService:
         self.resolve_context = resolve_context
         self.allows_protected_catalog = allows_protected_catalog
         self.provider = CoreOneShotTimerProvider(self.timers, self._validate_arm)
-        self.driver = CoreOneShotDueDriver(self.timers, self.accept_timer, clock=clock, workflow_type=KIND)
+        self.driver = CoreOneShotDueDriver(
+            self.timers, self.accept_timer, clock=clock, workflow_type=KIND,
+            permits_operations_result_checks=_operations_dev_owner,
+        )
 
     def _cut(self, stage):
         pass
@@ -63,7 +82,14 @@ class CoreScheduledWorkService:
         schedule = row.get('schedule')
         if not schedule:
             raise KeyError(ident)
-        if scheduler_owner():
+        if operations_action := operations_schedule_action(schedule):
+            if (not _operations_dev_owner(ctx)
+                    or not operations_chat_task(
+                        ident, row['input'], planned=operations_action == OPERATIONS_DEV_RESULT_CHECK)
+                    or schedule['scope'] != {key: getattr(ctx, key)
+                        for key in ('user_id', 'workspace_id', 'workspace_slug', 'organization_id')}):
+                raise KeyError(ident)
+        elif scheduler_owner():
             if self.allows_protected_catalog is None:
                 if not schedule.get('winman_reminder'):
                     raise KeyError(ident)
@@ -125,6 +151,302 @@ class CoreScheduledWorkService:
             self._repair(ctx,ident)
             row,r,s=self._load(ctx,ident)
             return self.core.project(row,r),created
+
+    @scheduler_operation(owned=True)
+    def attach_existing(self, ctx, work_id: str, data: dict):
+        """Arm an already retained Ready Work through its original responsibility."""
+        if scheduler_owner():
+            raise PermissionError("protected CoreWork requires its existing delegation owner")
+        return self._attach(ctx, work_id, data, action='attach')
+
+    @scheduler_operation(owned=True)
+    def attach_development_operations(self, ctx, work_id: str, data: dict):
+        """Only the configured signed DEV Workspace may attach an inert Chat task."""
+        if (not _operations_dev_owner(ctx) or not getattr(ctx, 'authenticated', False)
+                or getattr(ctx, 'membership_status', None) != 'active'):
+            raise PermissionError("current designated Development Workspace owner required")
+        if isinstance(data, dict) and set(data) == {'request_id', 'expected_checkpoint_version', 'handoff'}:
+            # Handoff identifies the entry gesture, never where the card belongs.
+            handoff = data['handoff']
+            if handoff not in ('running', 'smart'):
+                raise ValueError('specific Operations handoff required')
+            work = self.core._load(ctx, work_id)['input']
+            plan = operations_result_check(work_id, work)
+            if handoff == 'smart' and work['handoff_mode'] != 'smart':
+                raise PermissionError('this task is reserved for a manual Running handoff')
+            with lock(ctx, plan.source_work):
+                source = self.core._load(ctx, plan.source_work)
+                if (not source.get('responsibility_id') or source['input'].get('conversation_id')
+                        or source['input'].get('kind') == OPERATIONS_CHAT):
+                    raise PermissionError('an independent retained business Work is required')
+            return self._attach(ctx, work_id, {
+                **{key: data[key] for key in ('request_id', 'expected_checkpoint_version')},
+                'scheduled_at': plan.not_before.isoformat(),
+            }, action=OPERATIONS_DEV_RESULT_CHECK, handoff=handoff)
+        return self._attach(ctx, work_id, data, action=OPERATIONS_DEV_ATTACH)
+
+    @staticmethod
+    def _operations_predecessors(schedule):
+        refs = schedule.get('finish_to_start', [])
+        if (not isinstance(refs, list) or len(refs) > 64
+                or any(not isinstance(ref, str) or not _ID.fullmatch(ref) for ref in refs)):
+            raise DurableResponsibilityError('invalid retained temporal relationship')
+        return refs
+
+    def _operations_projection(self, ctx, work_id):
+        row, record, schedule = self._load(ctx, work_id)
+        if operations_schedule_action(schedule) != OPERATIONS_DEV_RESULT_CHECK:
+            raise PermissionError('only an admitted Operations receipt-check schedule is editable')
+        return row, record, schedule
+
+    @staticmethod
+    def _check_temporal_window(left, right):
+        if (not left.get('planned_window') or not right.get('planned_window')
+                or instant(left['planned_window']['end']) > instant(right['planned_window']['start'])):
+            raise DurableResponsibilityError('Finish → Start requires ordered planned windows; no dates were moved')
+
+    @scheduler_operation(owned=True)
+    def edit_development_operations_plan(self, ctx, work_id, data):
+        """Edit the actual one-shot timer/window or its typed temporal predecessors."""
+        if (not _operations_dev_owner(ctx) or not getattr(ctx, 'authenticated', False)
+                or getattr(ctx, 'membership_status', None) != 'active'):
+            raise PermissionError('current designated Development Workspace owner required')
+        edit = operations_plan_edit(work_id, data)
+        digest = hashlib.sha256(canonical(data).encode()).hexdigest()
+        touched = sorted(edit.expected)
+        # The same graph lock covers date edits, edges and relinks. All affected
+        # Work locks are ordered; the ordinary worker never takes the graph lock.
+        with lock(ctx, ':operations-temporal-scope:'), ExitStack() as held:
+            for ident in touched:
+                held.enter_context(lock(ctx, ident))
+            retained = {}
+            for ident in touched:
+                self._operations_projection(ctx, ident)
+                self._repair(ctx, ident)
+                retained[ident] = self._operations_projection(ctx, ident)
+            current = retained[work_id][2]
+            replay = next((req for req in current['requests'] if req['request_id'] == edit.request_id), None)
+            if replay:
+                if replay.get('action') not in {'window', 'finish-to-start'} or replay['hash'] != digest:
+                    raise DurableResponsibilityError('Operations edit request conflict')
+                return {'items': [self.core.project(*retained[ident][:2]) for ident in touched]}
+            now = instant(self.clock())
+            for ident, (row, record, schedule) in retained.items():
+                if edit.expected[ident] != (record.checkpoint_version, schedule['version']):
+                    raise DurableResponsibilityError('Work or schedule revision changed; refresh')
+                if (record.lifecycle_state != WAIT_TIMER or record.current_wait_ref != schedule.get('wait_id')
+                        or schedule['phase'] != 'WAITING' or schedule.get('paused')
+                        or instant(schedule['scheduled_at']) <= now or row.get('execution_reservation')
+                        or schedule.get('result_check_run')):
+                    raise DurableResponsibilityError('only an unstarted armed Operations task can change its plan')
+            if len(current['requests']) >= 100:
+                raise ValueError('schedule action limit reached')
+
+            change = edit.change
+            if change['kind'] == 'window':
+                row, _, schedule = retained[work_id]
+                starts, ends = instant(change['starts_at']), instant(change['ends_at'])
+                plan = operations_result_check(work_id, row['input'])
+                if starts <= now or starts < plan.not_before or ends > plan.deadline:
+                    raise ValueError('planned window must fit the authorized time and receipt deadline')
+                window = {'start': starts.isoformat(), 'end': ends.isoformat()}
+                next_version = {**schedule, 'planned_window': window}
+                for ident in self._operations_predecessors(schedule):
+                    self._check_temporal_window(self._operations_projection(ctx, ident)[2], next_version)
+                successors = job_store.managed_finish_to_start_successors(context=ctx, predecessor=work_id)
+                if len(successors) > 64:
+                    raise DurableResponsibilityError('too many related Work items for a bounded edit')
+                for ident in successors:
+                    self._check_temporal_window(next_version, self._operations_projection(ctx, ident)[2])
+                if starts != instant(schedule['scheduled_at']):
+                    # Use the existing recoverable timer replacement intent, never
+                    # accept an early wake or install a second execution owner.
+                    schedule['pending_action'] = {
+                        'hash': digest, 'data': {'action': 'window', 'request_id': edit.request_id,
+                            'scheduled_at': window['start'], 'planned_window': window},
+                    }
+                    self._save(ctx, work_id, schedule)
+                    self._repair(ctx, work_id)
+                else:
+                    schedule['planned_window'] = window
+                    self._save_operations_plan_edit(ctx, {work_id: schedule}, work_id, edit, digest)
+            else:
+                schedules = {ident: triple[2] for ident, triple in retained.items()}
+                predecessor, prior = change['predecessor'], change['prior_successor']
+                incoming = set(self._operations_predecessors(current))
+                if change['enabled']:
+                    self._check_temporal_window(schedules[predecessor], current)
+                    if predecessor in incoming or len(incoming) >= 64:
+                        raise DurableResponsibilityError('relationship already exists or task has too many predecessors')
+                    self._guard_temporal_cycle(ctx, work_id, predecessor)
+                    incoming.add(predecessor)
+                    if prior is not None:
+                        old_links = set(self._operations_predecessors(schedules[prior]))
+                        if predecessor not in old_links:
+                            raise DurableResponsibilityError('the relationship being moved no longer exists')
+                        schedules[prior]['finish_to_start'] = sorted(old_links - {predecessor})
+                else:
+                    if predecessor not in incoming:
+                        raise DurableResponsibilityError('the relationship no longer exists')
+                    incoming.remove(predecessor)
+                current['finish_to_start'] = sorted(incoming)
+                self._save_operations_plan_edit(ctx, schedules, work_id, edit, digest)
+            return {'items': [self.core.project(*self._operations_projection(ctx, ident)[:2]) for ident in touched]}
+
+    def _save_operations_plan_edit(self, ctx, schedules, work_id, edit, digest):
+        for item in schedules.values():
+            item['version'] += 1
+        target = schedules[work_id]
+        target['requests'].append({'request_id': edit.request_id, 'hash': digest,
+                                  'action': edit.change['kind'], 'at': utc(), 'version': target['version']})
+        job_store.update_managed_schedules(context=ctx, schedules=schedules)
+
+    def _guard_temporal_cycle(self, ctx, successor, predecessor):
+        frontier, seen = [predecessor], set()
+        while frontier:
+            ident = frontier.pop()
+            if ident == successor:
+                raise DurableResponsibilityError('Finish → Start would create a cycle')
+            if ident in seen:
+                continue
+            if len(seen) >= 64:
+                raise DurableResponsibilityError('temporal scope exceeds the bounded check')
+            seen.add(ident)
+            frontier.extend(self._operations_predecessors(self._operations_projection(ctx, ident)[2]))
+
+    @scheduler_operation(owned=True)
+    def record_development_operations_log(self, ctx, work_id, data):
+        """Retain an observed Work checkpoint in the existing append-only Shared Log."""
+        from dataclasses import asdict
+        from agents.coordination_association import CoordinationAssociationStore, WorkRef
+
+        if (not _operations_dev_owner(ctx) or not getattr(ctx, 'authenticated', False)
+                or getattr(ctx, 'membership_status', None) != 'active'):
+            raise PermissionError("current designated Development Workspace owner required")
+        if (not isinstance(data, dict) or set(data) != {'expected_checkpoint_version'}
+                or type(data['expected_checkpoint_version']) is not int
+                or data['expected_checkpoint_version'] < 0):
+            raise ValueError('exact Work checkpoint required')
+        with lock(ctx, work_id):
+            row, responsibility, schedule = self._load(ctx, work_id)
+            if operations_schedule_action(schedule) != OPERATIONS_DEV_RESULT_CHECK:
+                raise PermissionError('typed Operations receipt check required')
+            if responsibility.checkpoint_version != data['expected_checkpoint_version']:
+                raise DurableResponsibilityError('current Operations checkpoint changed')
+            plan = operations_result_check(work_id, row['input'])
+            version = responsibility.checkpoint_version
+            rid = responsibility.responsibility_id
+            basis = (f'responsibility-checkpoint:{rid}:{version}', f'work:{plan.source_work}')
+            payload = {'source_work': plan.source_work, 'required_checkpoint': plan.minimum_checkpoint}
+            if responsibility.lifecycle_state == WAIT_EXTERNAL:
+                waits = self.responsibilities.pending_waits(rid)
+                matching = next((item for item in waits if item.wait_id == responsibility.current_wait_ref
+                                 and item.expected_checkpoint_version == version
+                                 and item.source_ref == 'work:' + plan.source_work), None)
+                if matching is None:
+                    raise DurableResponsibilityError('exact upstream wait unavailable')
+                event = 'WAIT_REGISTERED'
+                payload['wait_ref'] = matching.wait_id
+            elif responsibility.lifecycle_state == TERMINAL and row.get('result_hash'):
+                outcome = self.core.project(row, responsibility)['result']
+                event = 'RESULT_ACCEPTED' if outcome['outcome'] == 'accepted' else 'RESULT_REJECTED'
+                payload['result_ref'] = f'work-result:{work_id}@{version}'
+                payload['source_checkpoint'] = outcome['source_checkpoint']
+                basis += (payload['result_ref'] + ':' + row['result_hash'],)
+                if outcome.get('source_result_hash'):
+                    basis += (f"work-result:{plan.source_work}@{outcome['source_checkpoint']}:{outcome['source_result_hash']}",)
+            else:
+                raise DurableResponsibilityError('no observed wait or terminal result at this checkpoint')
+
+            # The admitted typed plan is immutable. The same goal context
+            # carries the wait and its actual resolution, not two shadow tasks.
+            revision = hashlib.sha256(canonical(row['input']['plan']).encode()).hexdigest()
+            with job_store._connect() as connection:
+                grants = connection.execute("""
+                    SELECT bool_and(coalesce(has_table_privilege(current_user, relation, 'SELECT'), false)
+                                AND coalesce(has_table_privilege(current_user, relation, 'INSERT'), false)) AS permitted
+                    FROM (VALUES (to_regclass('semantier_coordination_contexts')),
+                                 (to_regclass('semantier_coordination_receipts'))) AS tables(relation)
+                """).fetchone()
+            if not grants['permitted']:
+                raise PermissionError('bound shared-log authority required')
+            log = CoordinationAssociationStore(self.responsibilities.db_path)
+            context = log.ensure_context(
+                workspace_id=ctx.workspace_id, work_ref=WorkRef('task', work_id, revision),
+                goal_ref='work-goal:' + work_id, goal_revision=revision,
+                principal_ref='user:' + ctx.user_id, opened_at=row['created_at'],
+            )
+            receipt = log.append_receipt(
+                coordination_id=context.coordination_id, workspace_id=ctx.workspace_id,
+                event_type=event, event_ref=f'{work_id}:{version}:{event}',
+                responsibility_ref=rid, produced_at=responsibility.updated_at,
+                authority_ref=f'core-work:{rid}', basis_refs=basis, payload=payload,
+            )
+            return {'schema_version': 'operations_coordination_receipt.v1',
+                    'coordination_id': context.coordination_id, 'receipt': asdict(receipt)}
+
+    def _attach(self, ctx, work_id, data, *, action, handoff=None):
+        if (not isinstance(work_id, str) or not _ID.fullmatch(work_id)
+                or not isinstance(data, dict)
+                or set(data) != {'request_id', 'expected_checkpoint_version', 'scheduled_at'}):
+            raise ValueError('exact work, request, checkpoint and scheduled time required')
+        ref, checkpoint = data['request_id'], data['expected_checkpoint_version']
+        if (not isinstance(ref, str) or not _ID.fullmatch(ref)
+                or type(checkpoint) is not int or checkpoint < 0
+                or not isinstance(data['scheduled_at'], str)):
+            raise ValueError('invalid schedule-attachment identity')
+        due = instant(data['scheduled_at']).isoformat()
+        intent = {'action': action, 'checkpoint': checkpoint, 'scheduled_at': due}
+        if handoff:
+            intent['handoff'] = handoff
+        digest = hashlib.sha256(canonical(intent).encode()).hexdigest()
+        scope = {key: getattr(ctx, key) for key in ('user_id', 'workspace_id', 'workspace_slug', 'organization_id')}
+
+        with lock(ctx, work_id):
+            row = self.core._load(ctx, work_id)
+            work = row.get('input')
+            if action == OPERATIONS_DEV_ATTACH:
+                if not operations_chat_task(work_id, work):
+                    raise PermissionError("exact inert Operations Chat Work required")
+            elif action == OPERATIONS_DEV_RESULT_CHECK:
+                # Revalidate under the exact Work lock; its retained plan is immutable.
+                if operations_result_check(work_id, work).not_before != instant(due):
+                    raise DurableResponsibilityError('retained typed scheduling window changed')
+            elif not isinstance(work, dict) or set(work) != {'instruction'} or not _valid_work_input(work):
+                raise ValueError('existing schedulable Work input required')
+            current = row.get('schedule')
+            if current is not None:
+                if not isinstance(current, dict):
+                    raise DurableResponsibilityError('schedule attachment conflicts with retained Work')
+                prior = next((entry for entry in current.get('requests', []) if entry.get('request_id') == ref), None)
+                if not prior or prior.get('action') != action or prior.get('hash') != digest:
+                    raise DurableResponsibilityError('schedule attachment conflicts with retained Work')
+                self._repair(ctx, work_id)
+                row, record, _ = self._load(ctx, work_id)
+                return self.core.project(row, record), False
+            if not row.get('responsibility_id'):
+                raise DurableResponsibilityError('exact bound Work required')
+            if instant(due) <= instant(self.clock()):
+                raise ValueError('choose a future instant')
+            row, record = self.core._bind(ctx, row)
+            schedule = {
+                'kind': 'once', 'version': 1, 'revision': 1, 'scheduled_at': due,
+                'phase': 'ARM_PENDING', 'checkpoint': checkpoint, 'paused': False,
+                'scope': scope, 'requests': [{
+                    'request_id': ref, 'hash': digest, 'action': action, 'at': utc(), 'version': 1,
+                }],
+            }
+            self.responsibilities.retain_at_ready(
+                record.responsibility_id, expected_checkpoint_version=checkpoint,
+                retain=lambda conn, basis: job_store.attach_managed_schedule(
+                    conn, context=ctx, work_id=work_id,
+                    responsibility_id=basis.responsibility_id, schedule=schedule,
+                ),
+            )
+            self._cut('after_schedule_attachment')
+            self._repair(ctx, work_id)
+            row, record, _ = self._load(ctx, work_id)
+            return self.core.project(row, record), True
 
     def _repair(self, ctx, ident):
         row,r,s=self._load(ctx,ident)
@@ -244,7 +566,7 @@ class CoreScheduledWorkService:
 
     @scheduler_operation(owned=True)
     def list(self,ctx):
-        rows=job_store.scheduled_work_rows(context=ctx,limit=100)
+        rows=job_store.scheduled_work_rows(context=ctx,limit=100,operations_dev=_operations_dev_owner(ctx))
         rows=[row for row in rows if not json.loads(row['payload_json'])['schedule'].get('series_id')]
         rows+=job_store.scheduled_work_rows(context=ctx,limit=100,kind='managed_schedule.v1')
         return {'items':[self.get(ctx,row['job_id']) for row in rows]}
@@ -268,6 +590,8 @@ class CoreScheduledWorkService:
         digest=hashlib.sha256(canonical(data).encode()).hexdigest()
         with lock(ctx,ident):
             self._repair(ctx,ident);row,r,s=self._load(ctx,ident)
+            if is_operations_dev_schedule(s):
+                raise PermissionError('use the exact Operations plan edit owner')
             old=next((x for x in s['requests'] if x['request_id']==data['request_id']),None)
             if old:
                 if old['hash']!=digest:raise DurableResponsibilityError('schedule request conflict')
@@ -295,9 +619,17 @@ class CoreScheduledWorkService:
 
     def _apply_action(self,ctx,ident,row,r,s):
         pending=s['pending_action'];data=pending['data'];action=data['action']
-        if action=='reschedule':
+        if action in {'reschedule', 'window'}:
             due=instant(data['scheduled_at']).isoformat()
-            if 'winman_reminder' in s:
+            if action == 'window':
+                if (operations_schedule_action(s) != OPERATIONS_DEV_RESULT_CHECK
+                        or r.lifecycle_state != WAIT_TIMER or r.current_wait_ref != s.get('wait_id')):
+                    raise DurableResponsibilityError('the exact Operations timer is no longer replaceable')
+                if self.timers.cancel(timer_id=s['timer_id']).state != 'CANCELLED':
+                    raise DurableResponsibilityError('the Operations timer already fired')
+                s['replaces_wait_id'] = s['wait_id']
+                s['planned_window'] = data['planned_window']
+            elif 'winman_reminder' in s:
                 if r.lifecycle_state != WAIT_TIMER or r.current_wait_ref != s.get('wait_id'):
                     raise DurableResponsibilityError('current reminder wait changed')
                 if self.timers.cancel(timer_id=s['timer_id']).state != 'CANCELLED':
@@ -333,13 +665,15 @@ class CoreScheduledWorkService:
             try:
                 with lock(ctx,row['job_id']): self._series_repair(ctx,row['job_id'])
             except DurableResponsibilityError: continue
-        for row in job_store.scheduled_work_rows(phases=('ARM_PENDING','CANCEL_PENDING'),pending_actions=True,limit=32):
+        for row in job_store.scheduled_work_rows(phases=('ARM_PENDING','CANCEL_PENDING'),pending_actions=True,limit=32,
+                                                 operations_dev=_operations_dev_owner()):
             s=json.loads(row['payload_json'])['schedule'];ctx=SimpleNamespace(**s['scope'])
             try:
                 with lock(ctx,row['job_id']):self._repair(ctx,row['job_id'])
             except DurableResponsibilityError:continue  # registration lease can expire; no native reservation is adopted.
         # Recover a wait-committed/arm-not-yet-persisted cut through the same provider.
-        for row in job_store.scheduled_work_rows(phases=('WAITING',),unarmed=True,limit=32):
+        for row in job_store.scheduled_work_rows(phases=('WAITING',),unarmed=True,limit=32,
+                                                 operations_dev=_operations_dev_owner()):
             s=json.loads(row['payload_json'])['schedule']
             ctx=SimpleNamespace(**s['scope'])
             with lock(ctx,row['job_id']):
@@ -349,6 +683,7 @@ class CoreScheduledWorkService:
 
     @scheduler_operation()
     def dispatch_pending(self):
+        self._scan_operations_result_checks()
         for row in job_store.scheduled_work_rows(phases=('WOKEN',), dispatchable=True, limit=32):
             payload = json.loads(row['payload_json'])
             s = payload['schedule']
@@ -383,7 +718,122 @@ class CoreScheduledWorkService:
                         s['dispatch_error']='Current execution authority or service unavailable'
                         self._save(ctx,row['job_id'],s)
 
+    def _scan_operations_result_checks(self):
+        # Reuse the current persistent Work scheduler and its configured scope.
+        if not _operations_dev_owner():
+            return
+        rows = job_store.scheduled_work_rows(
+            phases=('WOKEN',), operations_result_checks=True, limit=32,
+        )
+        from agents.auth_session import background_identity_context
+
+        for row in rows:
+            scope = json.loads(row['payload_json'])['schedule']['scope']
+            try:
+                ctx = background_identity_context(**scope)
+                if ctx.membership_status == 'active' and _operations_dev_owner(ctx):
+                    self._check_operations_result(ctx, row['job_id'])
+            except (DurableResponsibilityError, KeyError, PermissionError):
+                continue
+
+    def _check_operations_result(self, ctx, ident):
+        with lock(ctx, ident):
+            row, responsibility, schedule = self._load(ctx, ident)
+            if (operations_schedule_action(schedule) != OPERATIONS_DEV_RESULT_CHECK
+                    or schedule['phase'] != 'WOKEN' or schedule.get('paused')
+                    or schedule.get('pending_action') or row.get('execution_reservation')
+                    or responsibility.lifecycle_state == TERMINAL):
+                return
+            plan = operations_result_check(ident, row['input'])
+            now = instant(self.clock())
+            if now < instant(schedule['scheduled_at']):
+                return
+            for predecessor in self._operations_predecessors(schedule):
+                before, checkpoint, rule = self._operations_projection(ctx, predecessor)
+                if (checkpoint.lifecycle_state != TERMINAL or not before.get('result_hash')
+                        or not rule.get('result_check_run')):
+                    if schedule.get('temporal_blocked_by') != predecessor:
+                        schedule['temporal_blocked_by'] = predecessor
+                        self._save(ctx, ident, schedule)
+                    return
+            if schedule.pop('temporal_blocked_by', None):
+                self._save(ctx, ident, schedule)
+            source_ref = 'work:' + plan.source_work
+            correlation = 'operations-result:' + ident
+            run = schedule.get('result_check_run')
+
+            if responsibility.lifecycle_state == WAIT_EXTERNAL:
+                source, source_state = self._read_operations_source(ctx, plan.source_work)
+                if source_state.lifecycle_state != TERMINAL and now < plan.deadline:
+                    return
+                basis = f"{responsibility.checkpoint_version}:{source_state.checkpoint_version}"
+                reason = 'source-terminal' if source_state.lifecycle_state == TERMINAL else 'deadline'
+                wake = self.responsibilities.accept_wake(
+                    responsibility_id=responsibility.responsibility_id, kind=EVENT,
+                    source_ref=source_ref, correlation_key=correlation,
+                    dedupe_key=f"{correlation}:{reason}:{basis}",
+                    expected_checkpoint_version=responsibility.checkpoint_version,
+                )
+                if not wake.accepted:
+                    return
+                responsibility = self.responsibilities.get(responsibility.responsibility_id)
+            if responsibility.lifecycle_state not in (READY, RUNNING):
+                return
+            # The existing responsibility lease serializes a purely local,
+            # read-only check. A recovered lease resumes the very same step.
+            def validate_checkpoint(_conn, claimed):
+                if claimed.checkpoint_version != responsibility.checkpoint_version:
+                    raise DurableResponsibilityError('result-check checkpoint changed')
+            claim = self.responsibilities.claim(
+                responsibility_id=responsibility.responsibility_id, owner_id=correlation,
+                transaction_hook=validate_checkpoint, lease_seconds=15,
+            )
+            source, source_state = self._read_operations_source(ctx, plan.source_work)
+            if run is None:
+                run = {
+                    'id': 'operations-result-' + ident.removeprefix('chat-delegation-'),
+                    'started_at': utc(), 'source': 'core-work-result-checked',
+                }
+                schedule['result_check_run'] = run
+                self._save(ctx, ident, schedule)
+
+            if source_state.lifecycle_state != TERMINAL and now < plan.deadline:
+                self.responsibilities.register_wait(
+                    claim, kind=EVENT, source_ref=source_ref, correlation_key=correlation,
+                    lifecycle_state=WAIT_EXTERNAL, continuation_disposition=DETERMINISTIC_CONTINUE,
+                )
+                return
+
+            if source_state.lifecycle_state != TERMINAL or instant(source_state.updated_at) > plan.deadline:
+                disposition = 'deadline_before_receipt'
+            elif source_state.checkpoint_version < plan.minimum_checkpoint or not source.get('result_hash'):
+                disposition = 'source_result_unavailable'
+            else:
+                disposition = 'accepted'
+            result = {
+                'kind': 'operations_result_check.v1', 'outcome': disposition,
+                'source_work': plan.source_work, 'source_checkpoint': source_state.checkpoint_version,
+            }
+            if disposition == 'accepted':
+                result['source_result_hash'] = source['result_hash']
+            digest = hashlib.sha256(canonical(result).encode()).hexdigest()
+            self.responsibilities.commit(
+                claim, continuation_disposition=TERMINAL, lifecycle_state=TERMINAL, require_unexpired=True,
+                transaction_hook=lambda conn: job_store.store_managed_result(
+                    conn, context=ctx, work_id=ident, result=result, result_hash=digest, attempt_hash=run['id'],
+                ),
+            )
+
+    def _read_operations_source(self, ctx, source_work):
+        source = self.core._load(ctx, source_work)
+        record = self.responsibilities.get(source['responsibility_id'])
+        if record is None:
+            raise DurableResponsibilityError('retained source responsibility unavailable')
+        return source, record
+
     def _submit_input(self, ctx, ident, schedule):
+        if is_operations_dev_schedule(schedule):
+            raise PermissionError("Operations Development timer has no dispatch authority")
         work = self.core._load(ctx, ident)["input"]
         resolve_context = lambda: self.resolve_context(schedule["scope"])
         if work.get("kind") in ("china_law_etl.v1", "china_law_catalog_etl.v1"):

@@ -12,8 +12,8 @@ from xml.etree import ElementTree as ET
 from contracts.jd_compliance_review import JdReviewV1, JdFindingV1, JdBasisEvidenceV1
 from contracts.knowledge_classification import canonical_content_hash
 from contracts.evidence_location import EvidenceSelector
-from plugins.document_extraction.storage import sha256_bytes
-from plugins.document_extraction.service import extract_live
+from semantier.document_extraction.storage import sha256_bytes
+from semantier.document_extraction.service import extract_live
 from plugins.knowledge_parser.service import parse_knowledge_source
 from services.knowledge_parsing_evidence_service import (
     InMemoryKnowledgeParsingEvidenceService,
@@ -1264,7 +1264,7 @@ class JdComplianceReviewService:
                         .findall(W + "tc")[cell_index - 1]
                         .findall(W + "p")[pi - 1]
                     )
-                from plugins.document_extraction.parsers.ooxml import paragraph_text
+                from semantier.document_extraction.parsers.ooxml import paragraph_text
 
                 text = paragraph_text(node)
                 for finding in sorted(

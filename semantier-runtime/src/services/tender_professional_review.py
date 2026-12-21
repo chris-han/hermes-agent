@@ -112,12 +112,9 @@ def _successor_parent_pin(owner, ctx, value, request, scope):
 
 
 def _profile_qualified(ctx, budget_ref, source_hashes):
-    from hermes_cli.config import read_user_config_raw, _CONFIG_LOCK
-    from runtime_paths import bind_workspace_env
-    from agents.launcher import _workspace_bootstrap_lock
-    from agents.tender_professional_model import profile_qualification_matches
-    with _workspace_bootstrap_lock(ctx.hermes_home), bind_workspace_env(ctx.hermes_home), _CONFIG_LOCK:
-        config = read_user_config_raw()
+    from agents.tender_professional_model import profile_qualification_matches, read_tender_profile
+
+    config = read_tender_profile(ctx)
     model = config.get('model') or {}
     base_url = model.get('base_url') or ''
     return profile_qualification_matches(ctx, budget_ref=budget_ref,

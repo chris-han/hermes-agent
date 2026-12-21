@@ -269,6 +269,10 @@ def _install_knowledge_pack(store, *, organization_id, workspace_id, package):
         if len(matches) != 1:
             raise HTTPException(400, "UNSUPPORTED_KNOWLEDGE_PACK_ARTIFACT")
         _, model, ref_field, hash_field = matches[0]
+        if (entry["schema_version"] == "tender_official_notice_date_binding.v1"
+                or (entry["schema_version"] == "tender_document_date_observation.v1"
+                    and entry["payload"].get("official_notice_binding") is not None)):
+            raise HTTPException(409, "OFFICIAL_TENDER_DATE_BINDING_SERVER_OWNED")
         try:
             artifact = model.model_validate(entry["payload"])
         except ValidationError as exc:
@@ -406,8 +410,9 @@ async def _command(request, model):
 
 @router.get("/api/tender-review/context")
 def context(request: Request):
-    query = _query(request, ("cursor_ref", "journey_ref", "episode_ref", "include_prior_proposals", "include_prior_reports"))
-    if any(key in query and query[key] != "1" for key in ("include_prior_proposals", "include_prior_reports")):
+    expansions = ("include_prior_proposals", "include_prior_reports", "include_unlinked_target_text")
+    query = _query(request, ("cursor_ref", "journey_ref", "episode_ref", *expansions))
+    if any(key in query and query[key] != "1" for key in expansions):
         raise HTTPException(400, "INVALID_QUERY")
     if "episode_ref" in query and "journey_ref" not in query:
         raise HTTPException(400, "PAIRED_EPISODE_SELECTION_REQUIRED")
@@ -427,6 +432,7 @@ def context(request: Request):
                 episode_ref = head.latest_transition_id
         result = service.context(ctx=ctx, cursor_ref=query.get("cursor_ref"), artifact_projection=artifact_projection,
             journey_ref=query.get("journey_ref") if episode_ref else None, episode_ref=episode_ref,
+            include_unlinked_target_text=query.get("include_unlinked_target_text") == "1",
             include_prior_proposals=query.get("include_prior_proposals") == "1",
             include_prior_reports=query.get("include_prior_reports") == "1")
         if journey is not None:
@@ -477,6 +483,67 @@ async def save_report(request: Request):
         return service.save_report(ctx=ctx, command=command).model_dump(mode="json")
 
 
+@router.post("/api/tender-review/draft-successors", status_code=201)
+async def tender_verified_draft_successor(request: Request):
+    from agents.model_gateway.auth import csrf
+    from contracts.tender_review import TenderDraftSuccessorCommandV1
+    from starlette.concurrency import run_in_threadpool
+
+    csrf(request)
+    command = await _command(request, TenderDraftSuccessorCommandV1)
+
+    def work():
+        with _owner(request, cursor_ref=command.cursor_ref) as (ctx, service):
+            common = dict(ctx=ctx, cursor_ref=command.cursor_ref,
+                expected_material_context_revision=command.expected_material_context_revision,
+                target_artifact_pin=command.target_artifact_pin, preparation_pin=command.preparation_pin,
+                proposal_record_pin=command.proposal_record_pin)
+            if command.operation == "PREPARE":
+                return service.prepare_exact_draft_successor(**common)
+            if command.operation == "CAPTURE_OFFICIAL_AMENDMENT_DATE":
+                return service.capture_official_amendment_date(**common,
+                    draft_artifact_pin=command.draft_artifact_pin, draft_preparation_pin=command.draft_preparation_pin,
+                    publisher_urls=command.official_sources, project_id=command.official_project_id)
+            if command.operation == "CONTINUE_VERIFIED":
+                from agents.core_decision_context import read_document_decision_result
+
+                retained = read_document_decision_result(ctx, store=service._store, session_id=service._session,
+                    basis_pin=command.decision_basis_pin, preparation_pin=command.preparation_pin,
+                    formation_pin=None,
+                    continuation_cursor=(command.cursor_ref, command.expected_material_context_revision))
+                selection = retained.continuation
+                if selection is None:
+                    raise ValueError("DRAFT_PROTECTED_DECISION_CONTEXT_CHANGED")
+                try:
+                    return service.continue_verified_draft(**common, assertion_id=selection.assertion_ids[0],
+                        predecessor_report_pin=command.predecessor_report_pin)
+                except ValueError as exc:
+                    from fastapi.responses import JSONResponse
+
+                    reason = str(exc).split(":", 1)[0]
+                    if reason in {
+                        "DRAFT_RECHECK_EVIDENCE_CHANGED", "DOCUMENTARY_REVIEW_REPLAY_MISMATCH",
+                        "DOCUMENTARY_REVIEW_OPERATION_MISMATCH", "ISSUER_COMPARATOR_RECORD_MISMATCH",
+                        "ISSUER_NOTICE_REPLAY_MISMATCH", "DOCUMENTARY_RECEIPT_PIN_MISMATCH",
+                        "DOCUMENTARY_REVIEW_DAY_MISMATCH", "DOCUMENTARY_PARAGRAPH_MISMATCH",
+                    }:
+                        reason = "DRAFT_INDEPENDENT_VERIFICATION_INVALID"
+                    if reason not in {
+                        "DRAFT_INDEPENDENT_VERIFICATION_UNAVAILABLE", "DRAFT_INDEPENDENT_VERIFICATION_AMBIGUOUS",
+                        "DRAFT_INDEPENDENT_VERIFICATION_INVALID", "DRAFT_QUALIFIED_AUTHORITY_UNAVAILABLE",
+                        "DRAFT_ADMITTED_CASE_CONTEXT_REQUIRED", "DRAFT_ARTIFACT_AMBIGUOUS",
+                        "OFFICIAL_TENDER_DATE_BINDING_AMBIGUOUS", "OFFICIAL_TENDER_DATE_CONFLICT",
+                        "DRAFT_QUALIFIED_FACTS_UNAVAILABLE", "DRAFT_QUALIFIED_EFFECTIVITY_UNAVAILABLE",
+                        "DRAFT_EXPLICIT_NORM_DISPOSITION_REQUIRED", "DRAFT_SCOPED_VERIFICATION_NOT_AFFIRMATIVE",
+                    }:
+                        raise
+                    return JSONResponse(dict(status="NOT_APPLIED", reason=reason))
+            return service.apply_exact_draft_successor(**common, draft_artifact_pin=command.draft_artifact_pin,
+                draft_preparation_pin=command.draft_preparation_pin, admitted_advisory=command.admitted_advisory,
+                predecessor_report_pin=command.predecessor_report_pin)
+    return await run_in_threadpool(work)
+
+
 @router.post("/api/tender-review/candidate-reports", status_code=201)
 async def save_candidate_report(request: Request):
     # Deliberately async/direct: native SIGALRM cannot run in FastAPI's worker pool.
@@ -499,9 +566,16 @@ def report(report_ref: str, request: Request):
 
 @router.get("/api/tender-review/reports/{report_ref}/export")
 def export(report_ref: str, request: Request):
-    query = _query(request, ("hash",), ("hash",))
+    query = _query(request, ("hash", "format"), ("hash",))
+    if "format" in query and query["format"] != "draft":
+        raise HTTPException(400, "INVALID_QUERY")
     pin = _pin("tender_review_report", report_ref, query["hash"])
     with _owner(request) as (ctx, service):
+        if query.get("format") == "draft":
+            raw = service.download_revision_draft(ctx=ctx, report_pin=pin)
+            filename = "tender-draft-" + pin.artifact_hash.removeprefix("sha256:")[:16] + ".docx"
+            return Response(raw, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"})
         raw = service.export_report(ctx=ctx, pin=pin)
         filename = "tender-review-" + pin.artifact_hash.removeprefix("sha256:")[:16] + ".json"
         return Response(raw, media_type="application/json", headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"})
@@ -606,13 +680,16 @@ async def create_professional_review(request: Request):
     from agents.model_gateway.auth import csrf
     csrf(request)
     from contracts.tender_review import (
-        TenderDocumentDecisionContextCommandV1, TenderProfessionalEntryCommandV1,
+        TenderDocumentDecisionContextCommandV1, TenderProfessionalEntryCommandV1, TenderRelatedEvidenceCommandV1,
         TenderScopedReviewCommandV2, TenderScopedProfessionalCommandV1,
     )
     from starlette.concurrency import run_in_threadpool
     command=(await _command(request,TenderProfessionalEntryCommandV1)).root
     def work():
         with _owner(request,cursor_ref=command.cursor_ref) as (ctx,service):
+            if isinstance(command, TenderRelatedEvidenceCommandV1):
+                from services.tender_scoped_review import preview_related
+                return preview_related(service, ctx, command)
             if isinstance(command,TenderDocumentDecisionContextCommandV1):
                 from services.tender_scoped_review import form_document_context
                 return form_document_context(service,ctx,command).model_dump(mode='json')
@@ -844,3 +921,34 @@ async def review_dev_model(request: Request):
                    else "Tender platform-policy advisory review"},
             candidate=candidate,
         )
+
+
+@router.get("/api/tender-review/history")
+def review_history(request: Request, response: Response):
+    from psycopg.errors import InsufficientPrivilege
+    from agents.webapi.ontology_workbench_context_routes import (
+        OntologyBuildStore, ontology_build_store_path, RuntimeAuthorityResolver, _PROVIDER_REGISTRY,
+    )
+    from services.tender_review_history import review_history as discover
+
+    ctx = require_route_authorization(request, authorization_class=RouteAuthorizationClass.SELF_ONLY,
+                                      route_hint=f"{request.method} {request.url.path}")
+    args = _query(request, ("q", "cursor"))
+    if len(args.get("q", "")) > 256 or len(args.get("cursor", "")) > 128:
+        raise HTTPException(400, "INVALID_QUERY")
+    response.headers["Cache-Control"] = "private, no-store"
+    store = None
+    try:
+        store = OntologyBuildStore(ontology_build_store_path(ctx.workspace_root))
+        authority = RuntimeAuthorityResolver(graph_intent_store=None, ontology_build_store=store,
+            runtime_context_store=None, authority_store=None, provider_registry=_PROVIDER_REGISTRY)
+        return discover(ctx=ctx, store=store, authority=authority, query=args.get("q", ""), cursor=args.get("cursor"))
+    except (RuntimeContextError, PermissionError, InsufficientPrivilege) as exc:
+        raise HTTPException(403, "ACCESS_DENIED") from exc
+    except ValueError as exc:
+        if str(exc) == "INVALID_CONTINUATION":
+            raise HTTPException(400, "INVALID_CONTINUATION") from exc
+        raise
+    finally:
+        if store is not None:
+            store.close()

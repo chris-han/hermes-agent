@@ -41,6 +41,7 @@ class QualityProfileService:
             or (review.competency.artifact_ref, review.competency.artifact_hash) != (candidate.competency_contract_ref, candidate.competency_contract_hash)
             or (review.source_identity_ref, review.source_hash) != (candidate.source_identity_ref, candidate.source_hash)):
             raise ValueError('QUALITY_APPLICABILITY_EVALUATION_BASIS_MISMATCH')
+        cls.verify_exception_scope(review=review, candidate=candidate, validation=validation)
         audit = review.conflict_audit
         if audit is None or audit.get('audit_hash') != review.conflict_audit_hash:
             raise ValueError('QUALITY_APPLICABILITY_RETAINED_AUDIT_REQUIRED')
@@ -51,6 +52,34 @@ class QualityProfileService:
             source=dict(source_citation_keys={ref: ref for ref in spans},
                 source_reading_index=[dict(citation_key=ref, text=text) for ref, text in spans.items()]))
         cls.verify_precedence_basis(candidate=candidate, validation=validation, expectations=review.precedence_expectations)
+
+    @staticmethod
+    def reviewed_exception_absence(*, store, scope, competency, evidence_refs):
+        """Resolve the existing question review, including its source and decision lineage."""
+        from contracts.ontology_building import CompetencyContractV1
+        from services.competency_contract_service import CompetencyContractService
+        from services.normative_semantic_production_service import NormativeSemanticProductionService
+
+        contract = store.get(**scope, artifact_ref=competency.artifact_ref, contract_type=CompetencyContractV1)
+        if (competency.artifact_kind != 'competency_contract' or contract is None
+                or contract.competency_contract_hash != competency.artifact_hash
+                or contract.applicability_review_pin is None
+                or 'exception' not in NormativeSemanticProductionService._common_exclusions(contract.questions)):
+            raise ValueError('QUALITY_EXCEPTION_REVIEW_REQUIRED')
+        CompetencyContractService.verify_applicability_persisted(store=store, contract=contract)
+        required = {ref for question in contract.questions for row in question.dimension_applicability
+                    if row.dimension == 'exception' for ref in row.evidence_refs}
+        if not required or not required.issubset(evidence_refs):
+            raise ValueError('QUALITY_EXCEPTION_EVIDENCE_MISMATCH')
+        return contract.applicability_review_pin
+
+    @staticmethod
+    def verify_exception_scope(*, review, candidate, validation):
+        if review.exception_review is not None and (
+            any(f.frame_kind == 'exception' or getattr(f, 'exception_refs', ()) for f in candidate.frames)
+            or any(o.semantic_dimension == 'exception' for o in validation.obligations)
+        ):
+            raise ValueError('QUALITY_EXCEPTION_PRESENT_IN_REVIEWED_SCOPE')
 
     @staticmethod
     def _operation(review):
@@ -99,7 +128,14 @@ class QualityProfileService:
         if any(not set(entry.evidence_refs).issubset(permitted) for entry in review.entries):
             raise ValueError('QUALITY_APPLICABILITY_ENTRY_EVIDENCE_MISMATCH')
         excluded = [e for e in review.entries if e.state == 'NOT_APPLICABLE']
-        if any(review.conflict_audit_hash not in e.evidence_refs for e in excluded):
+        cls.verify_exception_scope(review=review, candidate=candidate, validation=validation)
+        for entry in excluded:
+            if entry.requirement_id == 'exception':
+                pin = cls.reviewed_exception_absence(store=store, scope=scope, competency=review.competency,
+                    evidence_refs=entry.evidence_refs)
+                if pin != review.exception_review:
+                    raise ValueError('QUALITY_EXCEPTION_REVIEW_MISMATCH')
+        if any(review.conflict_audit_hash not in e.evidence_refs for e in excluded if e.requirement_id != 'exception'):
             raise ValueError('QUALITY_APPLICABILITY_EXCLUSION_AUDIT_REQUIRED')
         return candidate, validation
 
@@ -147,12 +183,18 @@ class QualityProfileService:
         scope = dict(organization_id=ctx.organization_id, workspace_id=ctx.workspace_id)
         candidate = NormativeSemanticProductionService.read_persisted(store=store, **scope, candidate_pin=candidate_pin)
         predecessor = tender_mvl0_quality_profile(**scope)
+        competency = ArtifactPinV1(artifact_kind='competency_contract', artifact_ref=candidate.competency_contract_ref,
+            artifact_hash=candidate.competency_contract_hash)
+        entries = tuple(QualityRequirementApplicabilityEntryV1.model_validate(e) for e in entries)
+        absence = next((entry for entry in entries
+                        if entry.requirement_id == 'exception' and entry.state == 'NOT_APPLICABLE'), None)
+        exception_review = cls.reviewed_exception_absence(store=store, scope=scope, competency=competency,
+            evidence_refs=absence.evidence_refs) if absence else None
         review = QualityProfileApplicabilityReviewV1.create(**scope, actor_ref='user:' + ctx.user_id,
             request_id=request_id, reviewer_kind=reviewer_kind, predecessor_profile=predecessor.pin(),
             source_identity_ref=candidate.source_identity_ref, source_hash=candidate.source_hash,
-            competency=ArtifactPinV1(artifact_kind='competency_contract', artifact_ref=candidate.competency_contract_ref,
-                artifact_hash=candidate.competency_contract_hash), candidate=candidate_pin, validation=validation_pin,
-            entries=tuple(QualityRequirementApplicabilityEntryV1.model_validate(e) for e in entries),
+            competency=competency, candidate=candidate_pin, validation=validation_pin,
+            entries=entries, exception_review=exception_review,
             conflict_audit_hash=conflict_audit['audit_hash'], conflict_audit=conflict_audit,
             precedence_expectations=precedence_expectations, reviewed_at=reviewed_at)
         operation = cls._operation(review)
@@ -268,7 +310,13 @@ class QualityProfileService:
         for requirement, entry in zip(predecessor.requirements, review.entries, strict=True):
             if entry.state == 'UNRESOLVED_APPLICABILITY':
                 raise ValueError('QUALITY_APPLICABILITY_UNRESOLVED')
-            if entry.state != 'REQUIRED' and entry.requirement_id != 'conflict_detection':
+            if entry.requirement_id == 'exception':
+                if entry.state == 'NOT_APPLICABLE':
+                    if review.exception_review is None or review.exception_review.artifact_kind != 'conversation_decision':
+                        raise ValueError('QUALITY_EXCEPTION_REVIEW_REQUIRED')
+                elif review.exception_review is not None:
+                    raise ValueError('QUALITY_EXCEPTION_UNEXPECTED_REVIEW')
+            elif entry.state != 'REQUIRED' and entry.requirement_id != 'conflict_detection':
                 raise ValueError('QUALITY_APPLICABILITY_REQUIREMENT_MUST_REMAIN_REQUIRED')
             values = requirement.model_dump()
             if entry.state == 'NOT_APPLICABLE':

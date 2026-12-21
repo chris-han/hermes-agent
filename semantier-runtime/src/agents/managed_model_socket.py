@@ -23,7 +23,8 @@ WEIXIN_MODEL_TURN_LIMIT = 50
 
 @contextmanager
 def serve_managed_model_socket(profile, route, *, authorize, storage_context, grant=None,
-                               run_id=None, work_id=None, receipts=None, weixin_connect=False, core_chat=False):
+                               run_id=None, work_id=None, receipts=None, weixin_connect=False, core_chat=False,
+                               on_first_model_acceptance=None):
     """Forward fixed model operations without accepting destinations or credentials."""
     endpoint = urlsplit(route["base_url"])
     if (endpoint.scheme, endpoint.hostname, endpoint.path) != ("http", "127.0.0.1", "/v1"):
@@ -39,7 +40,7 @@ def serve_managed_model_socket(profile, route, *, authorize, storage_context, gr
     if grant is not None and (grant.route != route or not run_id or not work_id or receipts is None):
         raise ValueError("Managed model grant differs from the work route")
     if grant is not None:
-        from hermes_cli.cloud_device_client import CloudConnectionError
+        from agents.managed_model_grant import ModelMetadataUnavailable
 
     model_requests = 0
     turn_limit = WEIXIN_MODEL_TURN_LIMIT if weixin_connect else (
@@ -117,11 +118,8 @@ def serve_managed_model_socket(profile, route, *, authorize, storage_context, gr
                     else:
                         trusted_headers = {"Authorization": "Bearer " + grant.token}
                     headers.update(trusted_headers)
-                except CloudConnectionError as error:
-                    if error.retryable and error.status >= 500:
-                        self.refuse(503, "model_metadata_unavailable")
-                    else:
-                        self.refuse(403, "wire_refused")
+                except ModelMetadataUnavailable:
+                    self.refuse(503, "model_metadata_unavailable")
                     return
                 except (PermissionError, ValueError, httpx.HTTPError):
                     self.refuse(403, "wire_refused")
@@ -143,7 +141,12 @@ def serve_managed_model_socket(profile, route, *, authorize, storage_context, gr
                             except ValueError:
                                 self.send_error(502)
                                 return
+                            first = not receipts
                             receipts.append(receipt)
+                            if first and on_first_model_acceptance is not None:
+                                # Only trusted upstream acceptance of this grant and
+                                # run counts, never a request, discovery, or child output.
+                                on_first_model_acceptance()
                         self.send_response(upstream.status_code)
                         self.send_header("Content-Type", upstream.headers.get("Content-Type", "application/json"))
                         self.send_header("Connection", "close")

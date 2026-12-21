@@ -28,9 +28,52 @@ def _native_positions(identity, document):
     return None
 
 
+def _pdf_scoped_positions(identity, document, scope):
+    """Select exact native page blocks from the already prepared original."""
+    blocks = {block.block_id: block for block in document.blocks}
+    pages = {}
+    for mapping in document.source_map.mappings:
+        for locator in mapping.source_locators:
+            page = locator.native_metadata.get("page")
+            if (locator.format != "pdf" or type(page) is not int
+                    or not scope.start <= page <= scope.end):
+                continue
+            if (page in pages or locator.source_hash != identity.source_hash
+                    or locator.source_identity_ref != identity.source_identity_ref
+                    or len(mapping.source_locators) != 1 or len(mapping.block_ids) != 1
+                    or mapping.transformation.kind != "one_to_one"):
+                raise ValueError("SOURCE_INCOMPLETE_NATIVE_MAPPING")
+            block = blocks.get(mapping.block_ids[0])
+            if block is None or not isinstance(block.content, str) or not block.content.strip():
+                raise ValueError("SOURCE_INCOMPLETE_NATIVE_SPAN")
+            pages[page] = {
+                "position": page, "block_ref": block.block_id, "empty": False,
+                "has_graphics": False, "start_offset": 0, "end_offset": len(block.content),
+            }
+    if len(pages) != scope.end - scope.start + 1:
+        raise ValueError("SOURCE_INCOMPLETE_NATIVE_SCOPE")
+    return [pages[page] for page in range(scope.start, scope.end + 1)]
+
+
 def source_item_scopes(identity, document, items):
-    """Annotate exact, unambiguous paragraph selections for native review."""
-    positions = _native_positions(identity, document)
+    """Annotate exact, unambiguous native review selections."""
+    if identity.media_type == "application/pdf":
+        by_page = {}
+        for item in items:
+            location = item["resolved_location"] or {}
+            page = location.get("page")
+            if location.get("kind") == "pdf_page_rect" and type(page) is int and page > 0:
+                by_page.setdefault(page, []).append(item)
+        for page, candidates in by_page.items():
+            if len(candidates) == 1 and candidates[0]["resolved_location"].get("precision") == "span":
+                candidates[0]["native_scope"] = dict(kind="PDF_PAGE_RANGE", start=page, end=page)
+        return
+    docx_item_scopes(identity, document, items)
+
+
+def docx_item_scopes(source, document, items):
+    """Use the frozen source hash and unambiguous native offsets for review and export."""
+    positions = _native_positions(source, document)
     if positions is None or [row["position"] for row in positions] != list(range(1, len(positions) + 1)):
         return
     by_span = {}
@@ -40,7 +83,7 @@ def source_item_scopes(identity, document, items):
             by_span.setdefault(key, []).append(row["position"])
     for item in items:
         location = item["resolved_location"] or {}
-        if location.get("kind") != "docx_structural_range" or item["block_type"] != "paragraph":
+        if location.get("kind") != "docx_structural_range" or item["block_type"] not in ("paragraph", "cell"):
             continue
         key = (item["subject"]["source_block_ref"], location["startOffset"], location["endOffset"])
         matches = by_span.get(key, ())
@@ -48,16 +91,53 @@ def source_item_scopes(identity, document, items):
             item["native_scope"] = dict(kind="DOCX_BODY_PARAGRAPH_RANGE", start=matches[0], end=matches[0])
 
 
-def project(identity, document, pin, scope):
+def cell_paragraph_items(identity, document, pin):
+    from services.tender_related_evidence import candidate_paragraphs, passages
+
     native = _native_positions(identity, document)
-    if native is None:
-        raise ValueError("SOURCE_INCOMPLETE_NATIVE_POSITION_MAP")
-    if [r["position"] for r in native] != list(
-        range(1, len(native) + 1)
-    ) or scope.end > len(native):
-        raise ValueError("SOURCE_INCOMPLETE_NATIVE_SCOPE")
+    if not native or any(row["position"] != i for i, row in enumerate(native, 1)):
+        return
     blocks = {b.block_id: b for b in document.blocks}
-    included = native[scope.start - 1 : scope.end]
+    candidates = candidate_paragraphs(passages(document, native))
+    for row in native:
+        if row["position"] not in candidates:
+            continue
+        block = blocks[row["block_ref"]]
+        if row["start_offset"] == 0 and row["end_offset"] == len(block.content):
+            continue
+        try:
+            position, = _project_rows(identity, document, pin, [row])
+        except ValueError:
+            # Leave the whole cell available if a child cannot be located exactly.
+            continue
+        occurrence = position.occurrence
+        evidence = occurrence.evidence
+        yield dict(subject=dict(kind="SOURCE_OCCURRENCE", source_block_ref=block.block_id,
+                                evidence_ref=evidence.evidence_ref, selector_hash=evidence.selector_hash),
+                   exact_quote=position.text, resolved_location=occurrence.location,
+                   block_type="cell", ordinal=block.ordinal,
+                   evidence=evidence.model_dump(mode="json", by_alias=True))
+
+
+def project(identity, document, pin, scope, *, evidence_role="source"):
+    if evidence_role not in {"source", "target"}:
+        raise ValueError("INVALID_DOCUMENT_EVIDENCE_ROLE")
+    if scope.kind == "PDF_PAGE_RANGE":
+        included = _pdf_scoped_positions(identity, document, scope)
+    else:
+        native = _native_positions(identity, document)
+        if native is None:
+            raise ValueError("SOURCE_INCOMPLETE_NATIVE_POSITION_MAP")
+        if [r["position"] for r in native] != list(
+            range(1, len(native) + 1)
+        ) or scope.end > len(native):
+            raise ValueError("SOURCE_INCOMPLETE_NATIVE_SCOPE")
+        included = native[scope.start - 1 : scope.end]
+    return _project_rows(identity, document, pin, included, evidence_role=evidence_role)
+
+
+def _project_rows(identity, document, pin, included, *, evidence_role="source"):
+    blocks = {b.block_id: b for b in document.blocks}
     selected = [
         blocks[r["block_ref"]]
         for r in included
@@ -65,7 +145,7 @@ def project(identity, document, pin, scope):
     ]
     selectors = build_evidence_selectors(document, selected)
     rows = []
-    for row in native[scope.start - 1 : scope.end]:
+    for row in included:
         if row["has_graphics"]:
             raise ValueError("SOURCE_INCOMPLETE_NATIVE_GRAPHICS")
         if row["empty"]:
@@ -89,11 +169,17 @@ def project(identity, document, pin, scope):
             evidence_ref_for_block,
         )
         from semantier.knowledge_feature_packs.evidence_resolver import (
-            resolve_evidence_ref,
+            resolve_pinned_quote,
         )
 
+        # The subject hash excludes provenance offsets. Distinguish identical
+        # child paragraphs of one cell without exposing surrounding text.
+        path = selectors[block.block_id].structural_path
+        if block.block_type == "cell" and block.content.count(quote) > 1:
+            path = [*path, "paragraph", str(row["position"])]
         selector = selectors[block.block_id].model_copy(
             update={
+                "structural_path": path,
                 "exact_quote": quote,
                 "normalized_quote": None,
                 "prefix": None,
@@ -106,7 +192,7 @@ def project(identity, document, pin, scope):
             document,
             block,
             source_identity=identity,
-            selector=selector,
+            selector=selector, evidence_role=evidence_role,
             created_at=identity.created_at,
         )
         ref = ref.model_copy(
@@ -121,13 +207,14 @@ def project(identity, document, pin, scope):
                 }
             }
         )
-        resolved = resolve_evidence_ref(
+        resolved = resolve_pinned_quote(
             ref,
             document,
             artifact_ref=pin.artifact_ref,
-            selector_hash=ref.selector_hash,
+            quote=quote,
+            source_hash=identity.source_hash,
         )
-        if resolved.status != "exact":
+        if resolved is None:
             raise ValueError("SCOPED_EVIDENCE_NOT_EXACT")
         value = DocumentaryOccurrenceV1(
             identity=identity,
@@ -317,12 +404,101 @@ def design_source_documents(owner, ctx, cursor):
     return tuple(documents)
 
 
+def _related_scope(identity, document, prep, command):
+    from services.tender_related_evidence import ROLE_IDS, passages, preview
+
+    selected, = project(identity, document, prep.canonical_source_ir_pin, command.scope)
+    if selected.occurrence is None or not selected.text.strip():
+        raise ValueError("EMPTY_RELATED_EVIDENCE_SELECTION")
+    native = _native_positions(identity, document)
+    result = preview(passages(document, native), selected.position, command.preparation_pin)
+    rows = _project_rows(identity, document, prep.canonical_source_ir_pin,
+                         [native[link["id"] - 1] for link in result["links"]])
+    for link, row in zip(result["links"], rows, strict=True):
+        if row.occurrence is None or row.position != link["id"] or row.text != link["quote"]:
+            raise ValueError("RELATED_EVIDENCE_MISMATCH")
+        link["assertion_id"] = f"related:{ROLE_IDS[link['role']]}:{row.position}"
+        link["occurrence"] = row.occurrence.model_dump(mode="json", by_alias=True)
+    from prompts.loader import load_repo_prompt
+
+    result["task"] = load_repo_prompt("hosted_workspace/tender_related_review.md",
+                                      allowed_namespace="hosted_workspace").text.strip()
+    result["selected"] = selected.model_dump(mode="json", by_alias=True)
+    return result, rows
+
+
+def preview_related(owner, ctx, command):
+    owner._scope(ctx)
+    _, (_, prep, identity, document, _) = _prepared_scope(owner, ctx, command)
+    result, _ = _related_scope(identity, document, prep, command)
+    expected = [(f"paragraph:{command.scope.start}", result["selected"]["text"])]
+    expected.extend((link["assertion_id"], link["quote"]) for link in result["links"])
+    # Recover a committed answer only through the original authenticated session owner.
+    from agents.core_decision_context import read_document_decision_result
+
+    for pin in owner._store.list_session_continuation_pins(
+            organization_id=ctx.organization_id, workspace_id=ctx.workspace_id, session_id=owner._session):
+        try:
+            saved = read_document_decision_result(
+                ctx, store=owner._store, session_id=owner._session, basis_pin=pin,
+                preparation_pin=command.preparation_pin, formation_pin=None,
+            )
+        except (KeyError, ValueError):
+            continue
+        checks = saved.claim_checks
+        if checks is None or [(link.assertion_id, link.quote) for link in checks.links] != expected:
+            continue
+        if tuple(result["missing"]) != saved.unresolved_questions:
+            continue
+        result["retained"] = dict(
+            basis=pin.model_dump(mode="json"), answer=saved.answer,
+            message_id=saved.message_id, checks=checks.model_dump(mode="json"),
+        )
+        break
+    return result
+
+
+def verify_related_report(target, records, checks):
+    """The cited paragraph and recorded decision must refer to the same native span."""
+    from contracts.tender_review import TenderNativeScopeV1
+
+    _, prep, identity, document, _ = target
+    first = checks.links[0]
+    position = int(first.assertion_id.removeprefix("paragraph:"))
+    selected, = project(identity, document, prep.canonical_source_ir_pin, TenderNativeScopeV1(
+        kind="DOCX_BODY_PARAGRAPH_RANGE", start=position, end=position,
+    ))
+    if (not selected.occurrence or first.quote != selected.text
+            or not any(record.status == "RECORDED" and record.exact_quote == first.quote
+                       and record.resolved_location == selected.occurrence.location
+                       and record.source_hash == identity.source_hash
+                       for record in records)):
+        raise ValueError("DOCUMENT_DECISION_RECORD_SCOPE_MISMATCH")
+
+
 def form_document_context(owner, ctx, command):
+    from contracts.evidence_location import EvidenceRef
     from contracts.knowledge_classification import RuntimeContextDTO
     from services.tender_decision_context_formation_service import TenderDecisionContextFormationService
 
     owner._scope(ctx)
     cursor, (_, prep, identity, document, _) = _prepared_scope(owner, ctx, command)
+    source_set_pin = command.expected_source_scope_binding_set_pin
+    related = ()
+    gaps = ()
+    if command.related_evidence_pin is not None:
+        preview, rows = _related_scope(identity, document, prep, command)
+        if preview["pin"] != command.related_evidence_pin:
+            raise ValueError("STALE_RELATED_EVIDENCE")
+        related = tuple((row, link["role"]) for row, link in zip(rows, preview["links"], strict=True))
+        gaps = tuple(preview["missing"])
+    supporting = ()
+    if source_set_pin is not None:
+        if source_set_pin != cursor.design_binding_set_pin:
+            raise ValueError("STALE_SOURCE_SCOPE_BINDING_SET")
+        citations = command.supporting_citations
+        owner._validate_supporting_citations(ctx, citations, design_source_set=_design_source_set(owner, ctx, cursor))
+        supporting = tuple(EvidenceRef.model_validate(citation.evidence) for citation in citations)
     actor = RuntimeContextDTO(
         organization_id=ctx.organization_id, workspace_id=ctx.workspace_id,
         actor_id=ctx.user_id, session_id=owner._session,
@@ -340,6 +516,8 @@ def form_document_context(owner, ctx, command):
         positions=project(identity, document, prep.canonical_source_ir_pin, command.scope),
         verify_target=verify_target,
         review_record_pin=command.review_record_pin,
+        supporting=supporting, related=related, gaps=gaps,
+        related_cursor=cursor if command.related_evidence_pin is not None else None,
     )
 
 

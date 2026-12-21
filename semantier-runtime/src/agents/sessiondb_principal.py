@@ -11,18 +11,17 @@ import json
 import re
 import secrets
 
-import psycopg
 from psycopg import sql
+from psycopg.rows import dict_row
+
+from hermes_state_postgresql import PostgreSQLSessionDB, sessiondb_connection
+from hermes_state_sql import _row_factory
 
 
 HISTORY_READER_TABLES = [
     'scope_binding', 'migration_receipts', 'schema_version', 'state_meta',
     'sessions', 'messages', 'system_prompts', 'gateway_routing', 'session_admissions',
 ]
-from psycopg.rows import dict_row
-
-from hermes_state_postgresql import PostgreSQLSessionDB, _SESSIONDB_POOL_REGISTRY
-
 
 _active_read_batch = ContextVar("verified_session_read_batch", default=None)
 
@@ -31,26 +30,28 @@ def _values(row):
     return tuple(row.values()) if hasattr(row, "values") else tuple(row)
 
 
+def _export_session_metadata(row):
+    """Project the joined row without reopening the session outside its snapshot."""
+    data = dict(row)
+    for column in ("system_prompt", "tool_names"):
+        data[column] = data.pop(f"_{column}_resolved")
+    # Native list views expose lineage separately, even when model_config is omitted.
+    config = data.get("model_config")
+    if isinstance(config, str):
+        try:
+            config = json.loads(config)
+        except ValueError:
+            return data
+    if isinstance(config, dict):
+        for marker in ("_reset_from", "_branched_from"):
+            value = config.get(marker)
+            if not data.get(marker) and isinstance(value, str) and value.strip():
+                data[marker] = value.strip()
+    return data
+
+
 def development_create_receipt_key(session_id):
     return 'semantier.d8.create.v3:' + hashlib.sha256(session_id.encode('utf-8')).hexdigest()
-
-
-def development_model_lock(config, organization_id):
-    model = config.get('model') or {}
-    model = model if isinstance(model, dict) else {}
-    provider = model.get('provider')
-    if provider == 'semantier-cloud':
-        if model.get('organization_id') != organization_id or not model.get('account_id') or not model.get('default'):
-            raise PermissionError('workspace model account mismatch')
-        from agent.semantier_gateway import snapshot_auxiliary_assignments
-        binding = {k: model.get(k) for k in ('key_env', 'base_url', 'account_id', 'organization_id', 'capability_revision')}
-        return {'provider': provider, 'model': model.get('default') or '',
-                'model_options': {'semantier_cloud': binding, 'semantier_auxiliary': snapshot_auxiliary_assignments(config)},
-                'route_source': 'raw_request', 'confirmed': True}
-    if provider not in (None, '', 'auto') and model.get('default'):
-        return {'provider': provider, 'model': model['default'], 'model_options': {},
-                'route_source': 'raw_request', 'confirmed': True}
-    return None
 
 
 def verify_session_principal(conn, scope, *, expected_role, history_role_pair=None):
@@ -617,8 +618,6 @@ class VerifiedPostgreSQLSessionDB(PostgreSQLSessionDB):
 
     def read_development_export(self, session_id, *, message_limit):
         """Read the receipt, native session metadata and messages from one snapshot."""
-        from hermes_state import SessionDB
-
         with self._transaction(read_only=True, repeatable_read=True) as conn:
             if self._development_session_creation_pending_on_conn(conn, session_id):
                 return None
@@ -634,7 +633,7 @@ class VerifiedPostgreSQLSessionDB(PostgreSQLSessionDB):
                 return None
             messages = conn.execute(sql.SQL('SELECT * FROM {} WHERE session_id=%s ORDER BY id LIMIT %s')
                                     .format(self.table('messages')), (session_id, message_limit)).fetchall()
-            return {**SessionDB._session_row_dict(session),
+            return {**_export_session_metadata(session),
                     'messages': [self._decode_message(row) for row in messages]}
 
     def finalize_development_session(self, session_id, projection_nonce, *, exclusive_writer=False):
@@ -664,7 +663,8 @@ class VerifiedPostgreSQLSessionDB(PostgreSQLSessionDB):
                     or payload.get('origin_user_id') != self._bound_user
                     or payload.get('development_projection_nonce') != projection_nonce):
                 raise PermissionError('scoped workspace projection unavailable')
-            expected_lock = development_model_lock(config, self._bound_organization)
+            from agents.model_gateway.selection import session_model_lock
+            expected_lock = session_model_lock(config, self._bound_organization)
             prior = conn.execute(sql.SQL('SELECT value FROM {} WHERE key=%s').format(self.table('state_meta')),
                                  (key,)).fetchone()
             session = self._session_on_conn(conn, session_id, lock=True)
@@ -708,12 +708,10 @@ class VerifiedPostgreSQLSessionDB(PostgreSQLSessionDB):
 
     @contextmanager
     def _read_ctx(self):
-        from hermes_state_sql import _row_factory
         with self._transaction(read_only=True, row_factory=_row_factory) as conn:
             yield conn
 
     def _execute_write(self, callback, **kwargs):
-        from hermes_state_sql import _row_factory
         with self._transaction(patience_s=kwargs.get('patience_s', self._WRITE_PATIENCE_S),
                                row_factory=_row_factory) as conn:
             return callback(conn)
@@ -762,7 +760,7 @@ class VerifiedPostgreSQLSessionDB(PostgreSQLSessionDB):
         with ExitStack() as stack:
             if self._revalidate is not None:
                 stack.enter_context(self._revalidate())
-            conn = stack.enter_context(_SESSIONDB_POOL_REGISTRY.connection(
+            conn = stack.enter_context(sessiondb_connection(
                 self._dsn, self.scope, profile=self._pool_profile(), row_factory=row_factory))
             if self._expected_database is not None and (
                 conn.info.host, conn.info.port, conn.info.dbname

@@ -147,7 +147,8 @@ class RetainedContextItemService:
         from services.learning_trace_evidence_service import validate_lesson_origin
         validate_lesson_origin(context=context, store=self.store, origin=origin,
                               target_ref=item_ref, target_hash=expected_revision)
-        from tools.memory_tool import MemoryStore, load_on_disk_store, ENTRY_DELIMITER, _scan_memory_content
+        from tools.memory_tool import MemoryStore, load_on_disk_store, ENTRY_DELIMITER
+        from tools.threat_patterns import first_threat_message
         from agents.runtime_memory_boundary import _USER_MEMORY_BLOCKED_LINE_RE
         if not request_id or not isinstance(request_id,str):
             raise ValueError('request_id required')
@@ -155,7 +156,7 @@ class RetainedContextItemService:
             content=content.strip()
             if not content or ENTRY_DELIMITER in content or '\n§' in content or _USER_MEMORY_BLOCKED_LINE_RE.search(content):
                 raise ValueError('invalid or authority-bearing context content')
-            if error:=_scan_memory_content(content):
+            if error := first_threat_message(content, scope="strict"):
                 raise ValueError(error)
         with self._bound(context):
             existing=self._changes(context)

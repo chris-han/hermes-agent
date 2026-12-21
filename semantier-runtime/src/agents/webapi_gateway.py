@@ -48,11 +48,6 @@ COMPATIBILITY_EXPORT_METADATA: dict[str, dict[str, str]] = {
         "reason": "embedded proxy tests replace AsyncClient without live network IO",
         "removal_condition": "embedded proxy tests patch agents.webapi.embedded_proxy_service",
     },
-    "_compat_hermes_home_bound": {
-        "owner": "agents.webapi.embedded_proxy_service",
-        "reason": "embedded proxy tests neutralize scoped HERMES_HOME binding",
-        "removal_condition": "embedded proxy tests patch agents.webapi.embedded_proxy_service",
-    },
     "_forward_embedded_request": {
         "owner": "agents.webapi.embedded_proxy_service",
         "reason": "route allowlist tests replace forwarding at the stable gateway module",
@@ -224,7 +219,6 @@ _EXPORT_OWNERS: dict[str, list[types.ModuleType]] = {
     ],
     "get_embedded_hermes_api_service": [_embedded_proxy_service],
     "httpx": [_embedded_proxy_service],
-    "_compat_hermes_home_bound": [_embedded_proxy_service],
     "_forward_embedded_request": [_embedded_proxy_service, _embedded_proxy_routes],
     "_post_embedded_chat_completion": [_embedded_proxy_service, _session_routes],
     "_stream_embedded_chat_completion": [_embedded_proxy_service, _session_routes],

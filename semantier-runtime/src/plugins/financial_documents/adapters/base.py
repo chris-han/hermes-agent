@@ -158,3 +158,14 @@ def extract_generic(canonical: dict[str, Any], *, preferred_currency: str | None
     }
     status = "review_required" if unresolved or findings else "admissible"
     return {"status": status, "document": invoice, "findings": findings, "unresolved_fields": unresolved}
+
+
+def reported_units(expression: str, *, scale: int, dash_is_zero: bool = False) -> int:
+    """Normalize a nonnegative integer reporting cell without inferring missing values."""
+    if type(scale) is not int or scale not in (1, 1_000, 1_000_000):
+        raise ValueError("UNSUPPORTED_REPORTING_SCALE")
+    if dash_is_zero and expression == "—":
+        return 0
+    if not re.fullmatch(r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)", expression):
+        raise ValueError("INVALID_REPORTING_CELL")
+    return int(_decimal(expression)) * scale

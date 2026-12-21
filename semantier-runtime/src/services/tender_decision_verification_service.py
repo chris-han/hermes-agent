@@ -459,9 +459,13 @@ class TenderDecisionVerificationService:
 
     @staticmethod
     def case_effectivity_gaps(*, facts, authority):
+        return TenderDecisionVerificationService.calendar_effectivity_gaps(
+            value=facts.get("fact.document_date"), authority=authority)
+
+    @staticmethod
+    def calendar_effectivity_gaps(*, value, authority):
         """An unzoned calendar date cannot establish a narrower legal instant."""
         from datetime import date, datetime, time, timedelta, timezone
-        value = facts.get("fact.document_date")
         try:
             if not isinstance(value, str):
                 raise ValueError("date string required")

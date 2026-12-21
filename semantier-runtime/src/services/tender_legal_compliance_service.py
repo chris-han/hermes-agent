@@ -205,11 +205,6 @@ class TenderLegalComplianceService:
 
     def verify_normative_owners(self, *, basis, projection):
         """Live publication preflight; offline replay uses the frozen result only."""
-        from contracts.tender_observed_facts_projection import (
-            TenderFactSensorContractV1, TenderCategoricalFactSensorContractV1,
-            TenderFactObservationReceiptV1, TenderCategoricalFactObservationReceiptV1,
-        )
-        from contracts.tender_document_date_observation import TenderDocumentDateObservationV1
         from services.tender_observed_facts_projection_service import TenderObservedFactsProjectionService
         from services.ontology_certification_successor_service import OntologyCertificationSuccessorService
         from eos.legal_corpus_store import LegalCorpusStore
@@ -244,33 +239,9 @@ class TenderLegalComplianceService:
             raise ValueError('CASE_CONTEXT_BINDING_MISMATCH')
         if not set(n.projection.target_evidence).issubset({e.pin() for e in projection.evidence}):
             raise ValueError('CASE_EVIDENCE_BINDING_MISMATCH')
-        projector = TenderObservedFactsProjectionService()
-        projector.resolve_subject(store=self.store, subject_binding=n.projection.subject_binding)
-        models = {
-            'tender_fact_sensor_contract': TenderFactSensorContractV1,
-            'tender_categorical_fact_sensor_contract': TenderCategoricalFactSensorContractV1,
-            'tender_fact_observation_receipt': TenderFactObservationReceiptV1,
-            'tender_categorical_fact_observation_receipt': TenderCategoricalFactObservationReceiptV1,
-            'tender_document_date_observation': TenderDocumentDateObservationV1,
-        }
-        loaded = []
-        for pin in (*n.projection.sensor_contracts, *n.projection.observation_receipts):
-            model = models.get(pin.artifact_kind)
-            if model is None:
-                raise ValueError('UNSUPPORTED_FACT_PRODUCER')
-            value = self.store.get(**scope, artifact_ref=pin.artifact_ref, contract_type=model)
-            if value is None or value.pin() != pin:
-                raise ValueError('FACT_PRODUCER_RECEIPT_MISSING')
-            loaded.append(value)
-        facts, receipt = projector.project(store=self.store, plan=n.plan, schema=n.normative_schema,
-            target_evidence=n.projection.target_evidence, subject_binding=n.projection.subject_binding,
-            sensor_contracts=tuple(v for v in loaded if isinstance(v,TenderFactSensorContractV1)),
-            observations=tuple(v for v in loaded if isinstance(v,TenderFactObservationReceiptV1)),
-            categorical_observations=tuple(v for v in loaded if isinstance(v,TenderCategoricalFactObservationReceiptV1)),
-            document_date_observations=tuple(v for v in loaded if isinstance(v,TenderDocumentDateObservationV1)),
-            frozen_at=n.projection.frozen_at)
-        if facts != n.facts or receipt != n.projection:
-            raise ValueError('FACT_PROJECTION_REPLAY_MISMATCH')
+        TenderObservedFactsProjectionService().replay_retained(
+            store=self.store, plan=n.plan, schema=n.normative_schema,
+            projection=n.projection, observed_facts=n.facts)
         legal = LegalCorpusStore(self.db_path)
         OntologyCertificationSuccessorService().verify_authority_dependencies(authority=n.authority, legal_store=legal)
         registry = KnowledgeBuilderStore(self.db_path, workspace_root=self.workspace_root)

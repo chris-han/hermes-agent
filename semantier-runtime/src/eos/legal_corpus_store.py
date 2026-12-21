@@ -2683,6 +2683,47 @@ class LegalCorpusStore:
     def activate_source_version_directly(self, *, version_id: str) -> None:
         raise ValueError(LEGAL_VERSION_AUTO_ACTIVATION_FORBIDDEN)
 
+    def prepare_exact_html_section(
+        self, *, organization_id: str, workspace_id: str, version_id: str,
+        source_uri: str, content: bytes, stable_locator: str,
+    ) -> LegalSectionAnchor:
+        """Resolve one exact source citation; never amends the version or grants authority."""
+        from hashlib import sha256
+
+        from eos.legal_text_normalization import generate_legal_section_anchors, normalize_legal_html
+
+        with self._connect() as conn:
+            row = conn.execute(
+                hosted.sql_query(
+                    "SELECT v.content_hash, v.source_provenance_json, v.lifecycle_state "
+                    "FROM legal_source_versions v JOIN legal_sources s ON s.source_id=v.source_id "
+                    "WHERE v.version_id=? AND s.organization_id=? AND s.workspace_id=?",
+                    "SELECT v.content_hash, v.source_provenance_json, v.lifecycle_state "
+                    "FROM legal_source_versions v JOIN legal_sources s ON s.source_id=v.source_id "
+                    "WHERE v.version_id=%s AND s.organization_id=%s AND s.workspace_id=%s",
+                ),
+                (version_id, organization_id, workspace_id),
+            ).fetchone()
+        if row is None:
+            raise KeyError("LEGAL_SOURCE_VERSION_NOT_FOUND")
+        if row["lifecycle_state"] != "REGISTERED":
+            raise ValueError("LEGAL_SOURCE_REGISTERED_VERSION_REQUIRED")
+        if sha256(content).hexdigest() != row["content_hash"].removeprefix("sha256:"):
+            raise ValueError("LEGAL_SOURCE_ORIGINAL_HASH_MISMATCH")
+        if source_uri != json.loads(row["source_provenance_json"]).get("source_ref"):
+            raise ValueError("LEGAL_SOURCE_ORIGINAL_URI_MISMATCH")
+        try:
+            normalized = normalize_legal_html(content.decode("utf-8"))
+        except UnicodeError as error:
+            raise ValueError("LEGAL_SOURCE_HTML_UTF8_REQUIRED") from error
+        selected = [
+            anchor for anchor in generate_legal_section_anchors(normalized)
+            if anchor.stable_locator == stable_locator and anchor.section_type == "article"
+        ]
+        if len(selected) != 1:
+            raise ValueError("LEGAL_SOURCE_EXACT_SECTION_REQUIRED")
+        return selected[0]
+
     def persist_sections(
         self,
         *,

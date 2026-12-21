@@ -397,6 +397,7 @@ class WorkspaceArtifactPreparationService:
         )
         artifact = self._artifacts.resolve(ctx=ctx, artifact_pin=command.artifact_pin)
         adapter = self._adapter(command.purpose, ctx=ctx, artifact_pin=command.artifact_pin)
+        adapter_options = ({"prefer_legal_sections": True} if command.source_structure else {})
         saved = adapter.exact_get_result(
             ctx=ctx,
             correlation_ref=claim.correlation_ref,
@@ -417,13 +418,16 @@ class WorkspaceArtifactPreparationService:
                     correlation_ref=claim.correlation_ref,
                     artifact=artifact,
                     byte_stream=stream,
+                    **adapter_options,
                 )
         return self._build.workspace_artifact_preparation_phase(
             service=self, ctx=ctx, command=command, phase="FINALIZE"
         )
 
     def _claim_on_connection(self, connection, ctx, command):
-        self._artifacts.resolve(ctx=ctx, artifact_pin=command.artifact_pin)
+        artifact = self._artifacts.resolve(ctx=ctx, artifact_pin=command.artifact_pin)
+        if command.source_structure and artifact.media_type != "text/html":
+            raise ValueError("UNSUPPORTED_SOURCE_PREPARATION")
         revision = (
             0
             if command.expected_preparation_revision is None
@@ -1053,7 +1057,7 @@ class KnowledgeDesignSourcePreparationAdapter:
                 raise ValueError("PREPARATION_RECONCILIATION_FAILED")
             return identity, document
 
-    def prepare(self, *, ctx, correlation_ref, artifact, byte_stream):
+    def prepare(self, *, ctx, correlation_ref, artifact, byte_stream, prefer_legal_sections=False):
         pin = _pin("workspace_artifact", artifact.artifact_ref, artifact.artifact_hash)
         saved = self.exact_get_result(
             ctx=ctx,
@@ -1091,7 +1095,8 @@ class KnowledgeDesignSourcePreparationAdapter:
             identity_ref = "governed-source:" + source_id
             try:
                 document = (
-                    adapt_html_bytes(data, source_identity_ref=identity_ref)
+                    adapt_html_bytes(data, source_identity_ref=identity_ref,
+                                     prefer_legal_sections=prefer_legal_sections)
                     if artifact.media_type == "text/html" else adapt_text_bytes(
                         data,
                         source_identity_ref=identity_ref,

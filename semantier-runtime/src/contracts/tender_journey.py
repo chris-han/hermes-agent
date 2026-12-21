@@ -302,6 +302,7 @@ class TenderJourneyPrepareAuthorityRequestV1(_Contract):
     selections: tuple[TenderAuthoritySelectionV1, ...] = Field(min_length=1)
     jurisdiction: str = Field(min_length=1)
     as_of_time: datetime
+    bind_source_content: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     command_id: str = Field(min_length=1)
     idempotency_key: str = Field(min_length=1)
     surface: TenderJourneySurface = "WORKBENCH"
@@ -355,9 +356,11 @@ class TenderJourneyReviewValidationCasesRequestV1(TenderJourneyRuntimeCommandV1)
 
 class TenderJourneyReviewCoverageRequestV1(TenderJourneyRuntimeCommandV1):
     selections: tuple[TenderAuthoritySelectionV1, ...] = Field(min_length=1)
+    bind_source_content: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
 
 
 class TenderJourneyProduceNormativeSchemaRequestV1(TenderJourneyRuntimeCommandV1):
+    reviewed_competency_pin: ArtifactPinV1 | None = None
     schema_decision_pin: ArtifactPinV1 | None = None
     source_scoped_eligibility_hash: str | None = Field(default=None, pattern=r"^sha256:[a-f0-9]{64}$")
     development_eligibility_hash: str | None = Field(default=None, pattern=r"^sha256:[a-f0-9]{64}$")

@@ -26,7 +26,7 @@ class ExpenseWorkbenchService:
         target = self.business._path(relative)
         target.parent.mkdir(parents=True, exist_ok=True)
         _publish_immutable_bytes(target, raw)
-        from plugins.document_extraction.service import extract_live
+        from semantier.document_extraction.service import extract_live
         from plugins.financial_documents.service import extract_live as extract_financial
         extracted = extract_live(dict(document_ref=relative), trusted_session=self.bound)
         financial = extract_financial(dict(canonical_document_artifact_ref=extracted['artifacts']['normalized_document_artifact_ref'],
@@ -39,7 +39,7 @@ class ExpenseWorkbenchService:
     def retain_inference(self, *, result_ref, result_hash):
         """Freeze an actual completed Chat turn that read this exact result."""
         from agents.webapi.session_routes import _workspace_session_db, _db_message_to_workspace_message
-        from plugins.document_extraction.storage import sha256_payload, utc_now_iso
+        from semantier.document_extraction.storage import sha256_payload, utc_now_iso
         result = self.business.replay(result_ref, result_hash)
         db = _workspace_session_db(self.ctx)
         try:

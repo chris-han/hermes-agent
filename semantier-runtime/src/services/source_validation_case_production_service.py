@@ -21,9 +21,28 @@ class SourceValidationCaseProductionService:
     def __init__(self, *, llm, provider: str, model: str):
         self.llm, self.provider, self.model = llm, provider, model
         self.instructions = (Path(__file__).resolve().parents[1] /
-            "prompts/source_validation_case_production_v4.txt").read_text(encoding="utf-8")
+            "prompts/source_validation_case_production_v5.txt").read_text(encoding="utf-8")
         self.compiler_hash = "sha256:" + sha256(Path(__file__).read_bytes() + PROMPT_VIEW_HASH.encode('ascii') + LEGAL_SOURCE_CONTEXT_HASH.encode('ascii')).hexdigest()
         self.output_schema = SourceValidationCasesV1.model_json_schema()
+
+    @staticmethod
+    def _scoped_output_schema(facts):
+        """Constrain hypothetical observations without sharing candidate rules."""
+        output = SourceValidationCasesV1.model_json_schema()
+        properties = {}
+        for fact in facts:
+            if fact.value_type == "boolean_list":
+                field = {"type": "array", "items": {"type": "boolean"}}
+            elif fact.value_type == "date":
+                field = {"type": "string", "format": "date"}
+            else:
+                field = {"type": fact.value_type}
+            if fact.allowed_values:
+                field["enum"] = list(fact.allowed_values)
+            properties[fact.fact_ref] = field
+        observed = output["$defs"]["SourceValidationCaseV1"]["properties"]["observed_facts"]
+        observed.update(properties=properties, additionalProperties=False)
+        return output
 
     @staticmethod
     def _request(source, schema, compiler_ref):
@@ -70,7 +89,7 @@ class SourceValidationCaseProductionService:
         source_receipt=store.get(**scope,artifact_ref=schema.proposal_evidence_ref,contract_type=NormativeSchemaProposalEvidenceV1)
         source=json.loads(source_receipt.input_text)
         cls._review_predecessor(store,scope,predecessor_proposal_pin,source)
-        instructions=(Path(__file__).resolve().parents[1]/'prompts/source_validation_case_production_v4.txt').read_text()
+        instructions=(Path(__file__).resolve().parents[1]/'prompts/source_validation_case_production_v5.txt').read_text()
         compiler_hash='sha256:'+sha256(Path(__file__).read_bytes()+PROMPT_VIEW_HASH.encode('ascii') + LEGAL_SOURCE_CONTEXT_HASH.encode('ascii')).hexdigest()
         basis=dict(schema_version='source_validation_proposal_evidence.v1',**scope,
             input_text=canonical_json(cls._request(source,schema,cls.COMPILER_REF)),
@@ -121,8 +140,10 @@ class SourceValidationCaseProductionService:
         scope = dict(organization_id=organization_id, workspace_id=workspace_id)
         schema, _ = NormativeSchemaProductionService.read_persisted(store=store, **scope, schema_pin=schema_pin)
         compiler_ref = self.SCOPED_COMPILER_REF if schema.source_scoped_eligibility_hash else self.COMPILER_REF
+        output_schema = (self._scoped_output_schema(schema.fact_definitions)
+                         if schema.source_scoped_eligibility_hash and schema.fact_definitions else self.output_schema)
         request_hash = "sha256:" + content_hash(dict(schema=schema_pin.model_dump(mode="json"),
-            instructions=self.instructions, output_schema=self.output_schema,
+            instructions=self.instructions, output_schema=output_schema,
             compiler_hash=self.compiler_hash, provider=self.provider, model=self.model))
         operation = dict(**scope, actor_ref=actor_ref, operation="PROPOSE_SOURCE_VALIDATION_CASES",
             request_id=request_id, request_hash=request_hash)
@@ -138,7 +159,7 @@ class SourceValidationCaseProductionService:
         rejected_text = None
         try:
             generated = await self.llm.generate_structured(instructions=self.instructions,
-                input_text=provider_input_text(input_text), json_schema=self.output_schema,
+                input_text=provider_input_text(input_text), json_schema=output_schema,
                 schema_name="source_validation_cases_v1", purpose="source_validation_cases")
             provider, model, output = generated.provider, generated.model, generated.parsed
         except StructuredGenerationError as exc:
@@ -150,7 +171,7 @@ class SourceValidationCaseProductionService:
         if (provider, model) != (self.provider, self.model):
             raise ValueError("SOURCE_VALIDATION_PROVIDER_ATTRIBUTION_MISMATCH")
         basis = dict(schema_version="source_validation_proposal_evidence.v1", **scope,
-            instructions=self.instructions, input_text=input_text, provider_input_text=provider_input_text(input_text), output_schema=self.output_schema,
+            instructions=self.instructions, input_text=input_text, provider_input_text=provider_input_text(input_text), output_schema=output_schema,
             output=output, provider=provider, model=model,
             compiler_ref=compiler_ref, compiler_hash=self.compiler_hash,
             created_at=created_at.isoformat().replace("+00:00", "Z"))
