@@ -173,6 +173,47 @@ describe('TitlebarControls fixed clusters', () => {
     expect(work.className).not.toContain('border-[var(--asimov-action)]')
   })
 
+  it('keeps native Job navigation when no Operations route has been registered', () => {
+    const uninstallHost = installRendererHost({
+      ...createBrowserWorkspaceHost(),
+      operationsPreview: { path: '/operations-preview', workspaces: [] },
+      workspaceRoutePaths: new Set(),
+    })
+
+    try {
+      renderControls('/cron', { asimov: true })
+      expect(screen.getByRole('button', { name: 'Job' }).getAttribute('aria-current')).toBe('page')
+      expect(screen.queryByRole('button', { name: 'Operations' })).toBeNull()
+    } finally {
+      uninstallHost()
+    }
+  })
+
+  it.each([
+    { path: '/operations-dev', mode: 'signed-read' as const },
+    { path: '/operations-preview', mode: undefined },
+  ])('uses the exact host-registered Operations route at $path', async ({ path, mode }) => {
+    const uninstallHost = installRendererHost({
+      ...createBrowserWorkspaceHost(),
+      operationsPreview: { path, mode, workspaces: [] },
+      workspaceRoutePaths: new Set([path]),
+    })
+
+    try {
+      renderControls(path + '?destination=execution-history', { asimov: true })
+      const operations = screen.getByRole('button', { name: 'Operations' })
+      expect(operations.getAttribute('aria-current')).toBe('page')
+      expect(screen.queryByRole('button', { name: 'Job' })).toBeNull()
+      fireEvent.pointerDown(operations, { button: 0, pointerType: 'mouse' })
+      const menu = await screen.findByRole('menu')
+      expect(within(menu).getByRole('menuitem', { name: 'Execution History' }).getAttribute('aria-current')).toBe('page')
+      expect(within(menu).getByRole('menuitem', { name: 'Tasks' })).toBeTruthy()
+      expect(within(menu).getByRole('menuitem', { name: 'Schedules' })).toBeTruthy()
+    } finally {
+      uninstallHost()
+    }
+  })
+
   it('shows active Chat with the same underline-only treatment as peer navigation tabs', () => {
     renderControls('/', { asimov: true })
 

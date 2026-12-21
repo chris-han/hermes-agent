@@ -360,7 +360,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   }
 
   if (globalHeader) {
-    const preview = getRendererHost()?.operationsPreview
+    const preview = registeredOperationsWorkbench()
     const activePreview = getRendererHost()?.workspaceNavigation || preview?.path === location.pathname || preview?.cockpitChatPath === location.pathname ? preview : undefined
 
     const nativeWorkspace = activePreview?.mode === 'signed-read' || activePreview?.workspaces.length === 1 ? activePreview.workspaces[0] : undefined
@@ -569,13 +569,23 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   )
 }
 
+function registeredOperationsWorkbench() {
+  const host = getRendererHost()
+  const operations = host?.operationsPreview
+
+  // A contribution must have a real route in this renderer. An absent route
+  // keeps native Job navigation; never substitute the fixture for signed Work.
+  return operations && host?.workspaceRoutePaths?.has(operations.path) ? operations : undefined
+}
+
 function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string } }) {
   const { locale, t } = useI18n()
   const inventoryCopy = useInventoryCopy()
   const { pathname, search } = useLocation()
   const navigate = useNavigate()
   const items = useSidebarNavigation(useStore($interfaceMode))
-  const cockpitChatPath = getRendererHost()?.operationsPreview?.cockpitChatPath
+  const operations = registeredOperationsWorkbench()
+  const cockpitChatPath = operations?.cockpitChatPath
   const cockpitChat = pathname === cockpitChatPath
   const chat = appViewForPath(pathname) === 'chat' || cockpitChat
 
@@ -585,7 +595,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const navigationCopy = semantierWorkspaceCopy(locale)
   const semantierUi = getRendererHost()?.semantierUi === true
   const pathOf = (item: (typeof destinations)[number]) => routePathname(item.value)
-  const previewPath = getRendererHost()?.operationsPreview?.path
+  const previewPath = operations?.path
   const previewActive = previewPath === pathname
   const previewSearch = useRef('')
 
