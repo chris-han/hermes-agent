@@ -567,7 +567,10 @@ def prepare_cloud_worker(db, conn, *, session_id, user_id, project_launch):
         VALUES(1,1,'cloud-sessiondb') ON CONFLICT ON CONSTRAINT runtime_epoch_pkey DO NOTHING""")
     epoch = conn.execute('SELECT epoch FROM runtime_epoch WHERE singleton=1').fetchone()[0]
     session = _session(conn, session_id)
-    if session['user_id'] != user_id or session['source'] != 'api_server' or session['profile_name']:
+    from hermes_state_sessions import is_main_session_profile
+
+    if (session['user_id'] != user_id or session['source'] != 'api_server'
+            or not is_main_session_profile(session['profile_name'])):
         raise RuntimeStoreError('permission_denied')
     launch = project_launch(dict(session)) if project_launch is not None else None
     generation = session['runtime_generation']
