@@ -9,6 +9,7 @@ import type { HudModifierApi } from '../electron/hud-modifier-types'
 import type { MachineProfile } from '../electron/machine-profile'
 import type { WindowCloseAction, WindowCloseRequest, WindowCloseResult } from '../electron/minimize-to-tray'
 import type { HermesNotification } from '../electron/notification-types'
+import type { PreviewPopupApi } from '../electron/preview-popup-types'
 import type { KeepAwakeMode } from '../electron/power-save'
 import type { DesktopWorkspaceApi, WorkspaceScope } from '../electron/semantier-workspace-ipc'
 import type { UpdateHoldWire } from '../electron/update-hold-types'
@@ -371,6 +372,7 @@ declare global {
         callback: (payload: { misspelledWord: string; suggestions: string[] }) => void
       ) => () => void
       saveImageBuffer: (data: ArrayBuffer | Uint8Array, ext: string, name?: string) => Promise<string>
+      previewPopups?: PreviewPopupApi
       /** Private frame routing used only by the embedded preview engine. */
       previewFrames?: (payload: { webContentsId: number; operation: 'readTopText' | 'list' | 'run' | 'mapPoint' | 'input' | 'dispose'; token?: string; code?: string; point?: { x: number; y: number }; event?: PreviewInputEvent }) => Promise<any>
       /** Crop the in-app browser guest. `rect` is CSS pixels in the page viewport. */

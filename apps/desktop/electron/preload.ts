@@ -446,6 +446,27 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   },
   saveImageBuffer: (data, ext, name) => ipcRenderer.invoke('hermes:saveImageBuffer', { data, ext, name }),
   capturePreview: payload => ipcRenderer.invoke('hermes:capturePreview', payload),
+  previewPopups: {
+    register: (guestId, tabId, workspace) => ipcRenderer.invoke('hermes:preview-popup:register', guestId, tabId, workspace),
+    unregister: guestId => ipcRenderer.invoke('hermes:preview-popup:unregister', guestId),
+    command: command => ipcRenderer.invoke('hermes:preview-popup:command', command),
+    bounds: (popupId, bounds) => ipcRenderer.send('hermes:preview-popup:bounds', popupId, bounds),
+    onCreated: callback => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('hermes:preview-popup:created', listener)
+      return () => ipcRenderer.removeListener('hermes:preview-popup:created', listener)
+    },
+    onState: callback => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('hermes:preview-popup:state', listener)
+      return () => ipcRenderer.removeListener('hermes:preview-popup:state', listener)
+    },
+    onClosed: callback => {
+      const listener = (_event, popupId) => callback(popupId)
+      ipcRenderer.on('hermes:preview-popup:closed', listener)
+      return () => ipcRenderer.removeListener('hermes:preview-popup:closed', listener)
+    }
+  },
   previewFrames: payload => ipcRenderer.invoke('hermes:preview-frames', payload),
   savePastedText: text => ipcRenderer.invoke('hermes:savePastedText', { text }),
   saveClipboardImage: () => ipcRenderer.invoke('hermes:saveClipboardImage'),

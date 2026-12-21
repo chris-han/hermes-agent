@@ -37,6 +37,7 @@ import { supportsNativeRuntimeControl } from '@/renderer-host'
 import { notify, notifyError } from '@/store/notifications'
 import {
   $browserPages,
+  $nativeBrowserPopups,
   $previewNavigationStatus,
   $previewServerRestart,
   $visiblePreviewTabs,
@@ -44,6 +45,7 @@ import {
   commitBrowserTabLocation,
   failPreviewServerRestart,
   noteBrowserPage,
+  openPopupBrowserTab,
   popOutBrowserTab,
   previewProfileScope,
   type PreviewRenderMode,
@@ -66,6 +68,7 @@ import {
   teardownAnnotateOverlay,
   waitAnnotateEvent
 } from './preview-annotate-host'
+import { NativePopupPane } from './native-popup-pane'
 import { ArtifactPreview } from './preview-artifact'
 import { PreviewBrowserBar } from './preview-browser-bar'
 import {
@@ -315,7 +318,7 @@ function usePreviewPageReader(isWebPreview: boolean, tabId: string | undefined, 
   }, [isWebPreview, tabId, webviewRef, browserPageEpochRef, browserCommittedEpochRef])
 }
 
-export function PreviewPane({
+function WebPreviewPane({
   embedded = false,
   onClose,
   onRestartServer,
@@ -1219,6 +1222,9 @@ export function PreviewPane({
         ? target.workspaceOrigin
         : undefined
 
+    const popupApi = target.kind === 'url' && tabId ? window.hermesDesktop?.previewPopups : undefined
+    let popupGuestId: number | undefined
+    if (popupApi) {webview.setAttribute('allowpopups', '')}
     webview.setAttribute('partition', workspaceOrigin ? target.workspacePartition! : 'persist:hermes-preview')
     webview.setAttribute('src', initialUrl)
     webview.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,sandbox=yes')
@@ -1231,7 +1237,8 @@ export function PreviewPane({
     const onGuestExternal = (event: Event) => {
       const detail = event as Event & { args?: unknown[]; channel?: string }
 
-      if (detail.channel !== PREVIEW_EXTERNAL_CHANNEL) {
+      // Browser tabs let Electron retain the native popup and its opener.
+      if (popupApi || detail.channel !== PREVIEW_EXTERNAL_CHANNEL) {
         return
       }
 
@@ -1463,6 +1470,14 @@ export function PreviewPane({
       )
     }
 
+    const registerPopupGuest = () => {
+      const id = webview.getWebContentsId?.()
+      if (!popupApi || !tabId || typeof id !== 'number' || popupGuestId === id) {return}
+      popupGuestId = id
+      void popupApi.register(id, tabId, workspaceOrigin
+        ? { origin: workspaceOrigin, partition: target.workspacePartition! } : undefined)
+    }
+    webview.addEventListener('dom-ready', registerPopupGuest)
     webview.addEventListener('console-message', onConsole)
     webview.addEventListener('ipc-message', onGuestExternal)
     webview.addEventListener('context-menu', onGuestContextMenu)
@@ -1492,6 +1507,8 @@ export function PreviewPane({
 
     return () => {
       annotateLoopRef.current += 1
+      webview.removeEventListener('dom-ready', registerPopupGuest)
+      if (popupApi && popupGuestId !== undefined) {void popupApi.unregister(popupGuestId)}
       webview.removeEventListener('console-message', onConsole)
       webview.removeEventListener('ipc-message', onGuestExternal)
       webview.removeEventListener('context-menu', onGuestContextMenu)
@@ -1731,4 +1748,29 @@ export function PreviewPane({
       </div>
     </aside>
   )
+}
+
+/** Native popups use the same tab and pane lifecycle as ordinary browsers. */
+export function PreviewPane(props: PreviewPaneProps) {
+  const popups = useStore($nativeBrowserPopups)
+  const popupId = props.tabId ? popups[props.tabId] : undefined
+  const api = window.hermesDesktop?.previewPopups
+
+  useEffect(() => {
+    if (!api || !props.tabId) {return}
+    const stopCreated = api.onCreated(event => {
+      if (event.parentTabId !== props.tabId) {return}
+      const id = openPopupBrowserTab(event.parentTabId, event.popupId, event.url)
+      void api.command({ action: id ? 'claim' : 'close', popupId: event.popupId })
+    })
+    const stopClosed = api.onClosed(id => {
+      if (popupId === id && props.tabId) {closeRightRailTab(props.tabId)}
+    })
+    return () => {stopCreated(); stopClosed()}
+  }, [api, props.tabId, popupId])
+
+  if (popupId && props.tabId) {
+    return <NativePopupPane popupId={popupId} tabId={props.tabId} target={props.target} onClose={props.onClose} />
+  }
+  return <WebPreviewPane {...props} />
 }

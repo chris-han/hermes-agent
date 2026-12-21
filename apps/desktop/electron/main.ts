@@ -465,6 +465,7 @@ import { registerPreparedSubmissions } from './prepared-submissions'
 import { capturePreviewContents } from './preview-capture'
 import { onPreviewWatchOwnerDestroyed, sendPreviewFileChangedToOwner } from './preview-file-watch'
 import { registerPreviewFramesIpc } from './preview-frame-access'
+import { registerPreviewPopupIpc } from './preview-popup'
 import { hasClosePreviewFlag, previewGuestInputAction } from './preview-guest-escape'
 import { commandFocusedGuest, notePreviewGuestHidden } from './preview-guest-offscreen'
 import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
@@ -17413,6 +17414,8 @@ ipcMain.handle('hermes:context-menu:guest-add-word', (_event, payload) => {
     guest.session.addWordToSpellCheckerDictionary(word)
   }
 })
+
+registerPreviewPopupIpc(ipcMain)
 
 registerPreviewFramesIpc(ipcMain, id => electronWebContents.fromId(id) || undefined, () => session.fromPartition('persist:hermes-preview'))
 

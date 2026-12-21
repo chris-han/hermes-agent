@@ -279,6 +279,9 @@ export const $previewNavigationStatus = map<Partial<Record<string, PreviewNaviga
 
 export const $previewTabs = atom<PreviewTab[]>([])
 
+// Native popup views live in this window and cannot be restored after restart.
+export const $nativeBrowserPopups = atom<Record<string, string>>({})
+
 // Adoption phase: emissions that carry storage THIS MODULE JUST READ, not a
 // change. nanostores' subscribe fires immediately, and writing what was just
 // read back is a data-loss clobber: every renderer boots against storage it
@@ -1165,6 +1168,34 @@ export function switchBrowserInspector() {
   openBrowserTab()
 }
 
+// A popup belongs to the tab that opened it, even if the focused session has
+// changed while Electron was creating the child.
+export function openPopupBrowserTab(parentId: string, popupId: string, url: string): string | undefined {
+  const tabs = $previewTabs.get()
+  const parent = tabs.find(tab => tab.id === parentId && tab.target.kind === 'url')
+  const id = `url:browser-popup-${popupId}` as RightRailTabId
+  if (!parent || tabs.some(tab => tab.id === id)) {return undefined}
+
+  const owner = parent.pinned ? currentSessionId($focusedStoredSessionId.get()) : currentSessionId(parent.sessionId)
+  const runtime = $pendingRuntimeByTab.get().get(parentId) ?? null
+  const tab: PreviewTab = {
+    id, pinned: false, sessionId: owner ?? undefined,
+    target: { kind: 'url', label: 'Browser', source: url, url, transient: true }
+  }
+  $nativeBrowserPopups.set({ ...$nativeBrowserPopups.get(), [id]: popupId })
+  $previewTabs.set([...tabs, tab])
+  setPendingRuntime(id, owner === null ? runtime : null)
+
+  if ($visiblePreviewTabs.get().some(item => item.id === id)) {
+    noteExplicitPreviewOpen(id)
+    selectRightRailTab(id)
+    revealAsimovPaneOnNarrow(`${PREVIEW_TILE_PREFIX}:${id}`)
+  } else {
+    rememberActiveTab(owner, id)
+  }
+  return id
+}
+
 /** Another Browser, always — the strip's "+". */
 export function newBrowserTab({ background = false }: { background?: boolean } = {}) {
   if (!supportsNativeRuntimeControl()) {return}
@@ -1246,9 +1277,16 @@ function closeRightRailTabs(tabIds: ReadonlySet<string>) {
   const visibleIndex = visible.findIndex(tab => tab.id === activeId)
   const remaining = visible.filter(tab => !tabIds.has(tab.id))
 
+  const popups = { ...$nativeBrowserPopups.get() }
   for (const tabId of tabIds) {
     forgetBrowserPage(tabId)
+    const popupId = popups[tabId]
+    if (popupId) {
+      delete popups[tabId]
+      void window.hermesDesktop?.previewPopups?.command({ action: 'close', popupId })
+    }
   }
+  $nativeBrowserPopups.set(popups)
 
   $previewTabs.set(next)
 
