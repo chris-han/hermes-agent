@@ -4964,13 +4964,9 @@ html[data-hud-window] [data-slot='popover-content'] {
   text-transform: none;
 }
 
-/* The dock remains the thread's measured bottom clearance and the native
-   composer's drag, status and contribution owner. Only its docked paint changes. */
-[data-contrib-shell][data-asimov-header='true'] [data-slot='composer-dock']:not([data-popped-out]) {
-  inset-inline: 0;
-  width: 100%;
-  padding-bottom: 0;
-  translate: none;
+/* The bounded dock reserves transcript clearance and floats inside its own chat pane. */
+[data-contrib-shell][data-asimov-header='true'] [data-chat-surface] {
+  --composer-width: 48rem;
 }
 
 [data-contrib-shell][data-asimov-header='true'] [data-slot='composer-dock']:not([data-popped-out])
@@ -4978,15 +4974,6 @@ html[data-hud-window] [data-slot='popover-content'] {
   --composer-control-primary-size: var(--composer-control-size);
   --composer-fill: var(--dt-card);
   --composer-surface-pad-x: 10px;
-  padding: 4px 0 0;
-  border-top: 1px solid var(--ui-stroke-secondary);
-  border-radius: 0;
-  background: var(--composer-fill);
-}
-
-[data-contrib-shell][data-asimov-header='true'] [data-slot='composer-dock']:not([data-popped-out])
-  [data-slot='composer-surface'] {
-  border-width: 0;
 }
 
 /* Reserve the full voice split-button footprint in every primary-action state.

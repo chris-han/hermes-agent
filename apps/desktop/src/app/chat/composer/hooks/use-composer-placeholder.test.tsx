@@ -9,7 +9,7 @@ import { useComposerPlaceholder } from './use-composer-placeholder'
 
 afterEach(cleanup)
 
-it('reconciles a resting starter when the saved Chinese locale loads', async () => {
+it('localizes a reconnecting state when the saved Chinese locale loads', async () => {
   let resolveConfig!: (config: HermesConfigRecord) => void
 
   const configClient = {
@@ -23,17 +23,17 @@ it('reconciles a resting starter when the saved Chinese locale loads', async () 
 
   const { result } = renderHook(() => ({
     locale: useI18n().locale,
-    placeholder: useComposerPlaceholder({ disabled: false, reconnecting: false, sessionId: null })
+    placeholder: useComposerPlaceholder({ disabled: true, reconnecting: true, sessionId: null })
   }), { wrapper })
 
-  expect(TRANSLATIONS.en.composer.newSessionPlaceholders).toContain(result.current.placeholder)
+  expect(result.current.placeholder).toBe(TRANSLATIONS.en.composer.placeholderReconnecting)
 
   await act(async () => { resolveConfig({ display: { language: 'zh' } } as HermesConfigRecord) })
   await waitFor(() => expect(result.current.locale).toBe('zh'))
-  await waitFor(() => expect(TRANSLATIONS.zh.composer.newSessionPlaceholders).toContain(result.current.placeholder))
+  await waitFor(() => expect(result.current.placeholder).toBe(TRANSLATIONS.zh.composer.placeholderReconnecting))
 })
 
-it('keeps the starter through session persistence and changes it for an explicit language choice', async () => {
+it('omits generic placeholders across session persistence and locale changes', async () => {
   const wrapper = ({ children }: { children: React.ReactNode }) => (
     <I18nProvider configClient={null} initialLocale="en">{children}</I18nProvider>
   )
@@ -43,12 +43,12 @@ it('keeps the starter through session persistence and changes it for an explicit
     placeholder: useComposerPlaceholder({ disabled: false, reconnecting: false, sessionId })
   }), { initialProps: { sessionId: null as string | null }, wrapper })
 
-  const starter = result.current.placeholder
+  expect(result.current.placeholder).toBe('')
   rerender({ sessionId: 'persisted-session' })
-  expect(result.current.placeholder).toBe(starter)
+  expect(result.current.placeholder).toBe('')
 
   await act(async () => { await result.current.i18n.setLocale('zh') })
-  expect(TRANSLATIONS.zh.composer.followUpPlaceholders).toContain(result.current.placeholder)
+  expect(result.current.placeholder).toBe('')
 })
 
 it('clears the previous history cursor when locale and conversation change together', async () => {
@@ -70,6 +70,6 @@ it('clears the previous history cursor when locale and conversation change toget
   })
 
   expect(isBrowsingHistory('previous-session')).toBe(false)
-  expect(TRANSLATIONS.zh.composer.followUpPlaceholders).toContain(result.current.placeholder)
+  expect(result.current.placeholder).toBe('')
   resetBrowseState('next-session')
 })

@@ -439,8 +439,7 @@ export function ChatBar({
     takeDraftRetry
   })
 
-  // Resting / reconnecting / starting placeholder text, re-rolled only on a real
-  // conversation change.
+  // Reconnecting and starting copy explain why submission is unavailable.
   const placeholder = useComposerPlaceholder({ disabled, reconnecting, sessionId })
 
   // Trigger / completion engine: @// detection, the adapter-driven item list,
@@ -1488,14 +1487,25 @@ export function ChatBar({
                   {queueEdit && editingQueuedPrompt && <QueuedEditBanner onExit={exitQueuedEdit} />}
                   {attachments.length > 0 && <AttachmentList attachments={attachments} onRemove={onRemoveAttachment} />}
                   <ComposerEntryRow
-                    controls={<><ContribSlot area={COMPOSER_AREAS.actions} />{controls}</>}
+                    controls={(
+                      <>
+                        <span
+                          className={cn(
+                            'shrink-0 whitespace-nowrap text-[0.6875rem] text-muted-foreground',
+                            (compactPill || poppedOut) && 'sr-only'
+                          )}
+                          id={newlineHintId}
+                        >
+                          {t.composer.hotkeyDescs['composer.newlineHint'] || 'Shift+Enter for a new line'}
+                        </span>
+                        <ContribSlot area={COMPOSER_AREAS.actions} />
+                        {controls}
+                      </>
+                    )}
                     input={input}
                     leading={<>{contextMenu}<ContribSlot area={COMPOSER_AREAS.leading} /></>}
                     stacked={stacked}
                   />
-                  <div className="truncate px-1 text-[0.6875rem] text-muted-foreground" id={newlineHintId}>
-                    {t.composer.hotkeyDescs['composer.newlineHint'] || 'Shift+Enter for a new line'}
-                  </div>
                   <ContribSlot area={COMPOSER_AREAS.bottom} />
                 </div>
               </ComposerSurface>
