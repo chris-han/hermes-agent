@@ -1,5 +1,5 @@
-import { setupMockBackend, waitForAppReady } from './fixtures'
-import { expect, test } from './test'
+import { buildAppEnv, launchDesktop, setupMockBackend, waitForAppReady } from './fixtures'
+import { type ElectronApplication, expect, test } from './test'
 
 const origin = process.env.OPERATIONS_NATIVE_DESKTOP_ORIGIN
 const login = process.env.OPERATIONS_DEV_LOGIN
@@ -10,7 +10,7 @@ test.skip(!origin || !login || !password, 'Requires the opt-in, signed disposabl
 test.use({ screenshot: 'off', trace: 'off', video: 'off' })
 
 test('installed-entry renderer opens native Operations over genuine signed Workspace owners', async () => {
-  test.setTimeout(150_000)
+  test.setTimeout(210_000)
 
   if (!origin || !login || !password || new URL(origin).hostname !== '127.0.0.1') {throw new Error('A signed loopback target is required.')}
 
@@ -22,16 +22,19 @@ test('installed-entry renderer opens native Operations over genuine signed Works
   if (!title || !workId || !runId || !chatId) {throw new Error('Expected records from the actual test owners are required.')}
 
   const fixture = await setupMockBackend()
-  const { page } = fixture
+  let app: ElectronApplication | undefined
 
   try {
     await waitForAppReady(fixture)
-    await page.setViewportSize({ width: 1500, height: 860 })
 
-    const authorized = await page.evaluate(async credentials => {
+    const authorized = await fixture.page.evaluate(async credentials => {
       const native = (window as Window & { hermesDesktop?: {
         workspace?: { passwordLogin: (origin: string, login: string, password: string) => Promise<{ authenticated: boolean }> }
-        connections: { save: (source: { kind: 'cloud'; label: string; transport: 'semantier-workspace-http'; url: string }) => Promise<{ ok: boolean }> }
+        connections: {
+          save: (source: { kind: 'cloud'; label: string; transport: 'semantier-workspace-http'; url: string }) => Promise<{ ok: boolean; connection: { id: string } }>
+          setPrimary: (id: string) => Promise<unknown>
+          setLaunchMode: (mode: 'primary') => Promise<unknown>
+        }
       } }).hermesDesktop
 
       if (!native?.workspace) {return false}
@@ -43,15 +46,24 @@ test('installed-entry renderer opens native Operations over genuine signed Works
       const result = await native.connections.save({ kind: 'cloud', label: credentials.label,
         transport: 'semantier-workspace-http', url: credentials.origin })
 
-      return result.ok
+      if (!result.ok) {return false}
+
+      await native.connections.setPrimary(result.connection.id)
+      await native.connections.setLaunchMode('primary')
+
+      return true
     }, { origin, login, password, label })
 
     expect(authorized).toBe(true)
+    await fixture.app.close()
+    const launched = await launchDesktop(buildAppEnv(fixture.sandbox))
+    const { page } = launched
+
+    app = launched.app
+    await page.setViewportSize({ width: 1500, height: 860 })
     const environment = page.getByRole('group', { name: 'Execution environment', exact: true })
 
-    await environment.getByRole('button').click()
-    await page.getByRole('menuitemradio', { name: label, exact: true }).click()
-    await expect(environment.getByRole('button')).toHaveAccessibleName(new RegExp(label), { timeout: 50_000 })
+    await expect(environment.getByRole('button')).toHaveAccessibleName(new RegExp(label + ' · Connected'), { timeout: 70_000 })
     const nav = page.getByRole('navigation', { name: 'Navigation', exact: true })
     const operations = nav.getByRole('button', { name: 'Operations', exact: true })
 
@@ -68,6 +80,7 @@ test('installed-entry renderer opens native Operations over genuine signed Works
 
     await expect(board).toHaveCSS('display', 'grid')
     expect(await board.evaluate(el => window.getComputedStyle(el).gridTemplateColumns.split(' ').length)).toBe(4)
+
     const headerHeight = await page.locator('[data-asimov-rail-header="true"]').first()
       .evaluate(el => window.getComputedStyle(el).height)
 
@@ -79,14 +92,22 @@ test('installed-entry renderer opens native Operations over genuine signed Works
 
     await operations.click()
     await page.getByRole('menuitem', { name: 'Schedules', exact: true }).click()
-    await expect(page).toHaveURL(/#\/operations\?destination=schedules/)
+    await expect(page).toHaveURL(url => {
+      const route = new URL(url.hash.slice(1), 'https://desktop.invalid')
+
+      return route.pathname === '/operations' && route.searchParams.get('destination') === 'schedules'
+    })
     const schedules = signed.getByRole('table', { name: 'Schedule definitions' })
 
     await expect(schedules).toBeVisible({ timeout: 22_000 })
     await schedules.getByRole('button', { name: title, exact: true }).click()
     await expect(inspector.getByText(workId, { exact: true })).toBeVisible()
     await inspector.getByRole('button', { name: /View this schedule.s attempts/ }).click()
-    await expect(page).toHaveURL(/#\/operations\?destination=execution-history/)
+    await expect(page).toHaveURL(url => {
+      const route = new URL(url.hash.slice(1), 'https://desktop.invalid')
+
+      return route.pathname === '/operations' && route.searchParams.get('destination') === 'execution-history'
+    })
     await signed.getByRole('button', { name: title, exact: true }).click({ timeout: 35_000 })
     await expect(inspector.getByText(runId, { exact: true })).toBeVisible()
     await inspector.getByRole('button', { name: 'Open exact task revision', exact: true }).click()
@@ -95,6 +116,7 @@ test('installed-entry renderer opens native Operations over genuine signed Works
     await expect(page).toHaveURL(new RegExp('#/' + chatId + '$'))
     await expect(page.getByText('A harmless retained Chat for the operations result check.', { exact: true })).toBeVisible({ timeout: 25_000 })
   } finally {
+    await app?.close().catch(() => undefined)
     await fixture.cleanup()
   }
 })

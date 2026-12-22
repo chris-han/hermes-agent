@@ -65,9 +65,11 @@ test('native Desktop Operations opens the real board, schedules and retained run
 
     await waitForAppReady(launched, 100_000)
     await page.setViewportSize({ width: 1500, height: 860 })
+    const environment = page.getByRole('group', { name: 'Execution environment', exact: true })
     const navigation = page.getByRole('navigation', { name: 'Navigation', exact: true })
     const operations = navigation.getByRole('button', { name: 'Operations', exact: true })
 
+    await expect(environment.getByRole('button')).toHaveAccessibleName(/This device · Connected/, { timeout: 50_000 })
     await expect(operations).toBeVisible()
     await expect(navigation.getByRole('button', { name: 'Job', exact: true })).toHaveCount(0)
     await operations.click()
