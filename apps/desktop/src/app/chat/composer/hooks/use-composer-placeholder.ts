@@ -32,5 +32,5 @@ export function useComposerPlaceholder({ disabled, reconnecting, sessionId }: Us
     ? reconnecting
       ? t.composer.placeholderReconnecting
       : t.composer.placeholderStarting
-    : ''
+    : t.composer.hotkeyDescs['composer.newlineHint'] || 'Shift+Enter for a new line'
 }

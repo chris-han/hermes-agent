@@ -100,12 +100,12 @@ describe('HUD mode', () => {
 
   // A collapsed menu that looked idle while the mic was open would be a worse
   // trade than the space it saves, so the trigger reports the live state.
-  it('reports a live voice state on the collapsed trigger', () => {
+  it('keeps voice settings beside the direct stop action', () => {
     $hudMode.set(true)
     renderControls({ voiceStatus: 'recording' })
 
     expect(screen.getByLabelText('Stop dictation')).toBeTruthy()
-    expect(screen.queryByLabelText('Voice')).toBeNull()
+    expect(screen.getByLabelText('Voice')).toBeTruthy()
   })
 })
 
@@ -121,6 +121,9 @@ describe('narrow tiles', () => {
     expect(screen.getByLabelText('Voice')).toBeTruthy()
     expect(screen.queryByLabelText('Voice dictation')).toBeNull()
     expect(screen.queryByLabelText('Read replies aloud')).toBeNull()
+
+    expect(screen.getByLabelText('Voice').querySelector('[data-slot="voice-settings-waveform"]')).toBeTruthy()
+    expect(screen.getByLabelText('Send')).toBeTruthy()
 
     // Folding is a width decision, not the HUD: no exit affordance appears.
     expect(screen.queryByLabelText('Exit HUD mode')).toBeNull()
@@ -141,11 +144,28 @@ describe('narrow tiles', () => {
 })
 
 describe('ComposerControls shortcut tooltips', () => {
-  it('keeps an empty composer Send action present and disabled when it cannot submit', () => {
-    renderControls({ hasComposerPayload: false, canSubmit: false, foldVoice: true })
+  it('dictates directly from the empty primary action without submitting', () => {
+    const onDictate = vi.fn()
+    renderControls({ hasComposerPayload: false, canSubmit: false, foldVoice: true, onDictate,
+      state: { ...state, voice: { active: false, enabled: true } } })
+    const mic = screen.getByLabelText('Voice dictation') as HTMLButtonElement
+    expect(mic.type).toBe('button')
+    expect(screen.queryByLabelText('Send')).toBeNull()
+    fireEvent.click(mic)
+    expect(onDictate).toHaveBeenCalledOnce()
+    expect(screen.getByLabelText('Voice').querySelector('[data-slot="voice-settings-waveform"]')).toBeTruthy()
+  })
 
-    expect((screen.getByLabelText('Send') as HTMLButtonElement).disabled).toBe(true)
-    expect(screen.getByLabelText('Voice')).toBeTruthy()
+  it('keeps Stop dictation reachable even if connectivity drops during recording', () => {
+    const onDictate = vi.fn()
+    renderControls({ minimal: true, voiceStatus: 'recording', disabled: true, onDictate })
+    fireEvent.click(screen.getByLabelText('Stop dictation'))
+    expect(onDictate).toHaveBeenCalledOnce()
+  })
+
+  it('disables the microphone while disconnected', () => {
+    renderControls({ foldVoice: true, hasComposerPayload: false, disabled: true })
+    expect((screen.getByLabelText('Voice dictation') as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('labels busy Send with the effective configured action', async () => {

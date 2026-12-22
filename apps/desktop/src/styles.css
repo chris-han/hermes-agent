@@ -4351,6 +4351,24 @@ html[data-hud-window] [data-slot='popover-content'] {
   box-shadow: inset 0 -1px var(--ui-text-secondary);
 }
 
+/* The adaptive prompt has one quiet, straight rule independent of the
+   browser's textarea radius and focus treatment. */
+:root[data-hermes-design='asimov'] [data-slot='composer-entry'] textarea:is(:focus, :focus-visible) {
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  outline: none;
+}
+
+[data-slot='composer-prompt'][data-writing-guide]:focus-within::after {
+  position: absolute;
+  inset: auto 0 0;
+  height: 1px;
+  background: color-mix(in srgb, currentColor 36%, transparent);
+  content: '';
+  pointer-events: none;
+}
+
 [data-menu-search-row] + [data-slot='dropdown-menu-separator'] {
   display: none;
 }
@@ -5029,15 +5047,81 @@ html[data-hud-window] [data-slot='popover-content'] {
   width: calc(min(100%, var(--composer-width)) - 2 * var(--chat-lane-gutter) + 10px);
 }
 
-[data-contrib-shell][data-asimov-header='true'] [data-chat-surface] [data-slot='composer-dock']:not([data-popped-out])
-  [data-slot='composer-entry']:not(.asimov-composer-entry) {
+/* Measure the space inside the composer, including in a resized side panel.
+   Keep the editor mounted across both layouts to preserve selection and IME. */
+[data-slot='composer-entry'] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "menu input controls";
+  position: relative;
   align-items: center;
+  gap: var(--composer-control-gap);
 }
 
-[data-contrib-shell][data-asimov-header='true'] [data-chat-surface] [data-slot='composer-dock']:not([data-popped-out])
-  [data-slot='composer-entry']:not(.asimov-composer-entry) > :first-child {
-  align-self: center;
-  translate: none;
+[data-slot='composer-measure'] {
+  position: absolute;
+  grid-column: 2;
+  inset-inline: 0;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 20px;
+  max-height: 40px;
+  padding-right: 0.25rem;
+}
+
+[data-slot='composer-entry']:has([data-slot='composer-rich-input']) {
+  --conversation-text-font-size: calc(var(--conversation-text-base-size) * var(--chat-text-scale, 1));
+}
+
+[data-slot='composer-entry']:has([data-slot='composer-rich-input']) [data-slot='composer-measure'] {
+  font-family: var(--font-chat, var(--dt-font-sans));
+  font-size: var(--conversation-text-font-size);
+}
+
+[data-slot='composer-entry'][data-multiline] {
+  grid-template-areas: "input input input" "menu . controls";
+  row-gap: var(--composer-row-gap);
+}
+
+/* Text choices are quiet at rest only within the composer. */
+:root[data-hermes-design='asimov'] [data-slot='composer-entry'] .asimov-native-select {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  font: 400 12px var(--dt-font-sans);
+  letter-spacing: normal;
+}
+
+:root[data-hermes-design='asimov'] [data-slot='composer-entry'] .asimov-native-select:enabled:hover {
+  border-color: var(--ui-stroke-secondary);
+  background: transparent;
+}
+
+:root[data-hermes-design='asimov'] [data-slot='composer-entry'] .asimov-native-select:focus-visible {
+  outline: 2px solid var(--dt-ring);
+  outline-offset: -2px;
+}
+
+/* Keep the same control centerline when the prompt moves above it. */
+[data-slot='composer-entry']:has([data-slot='composer-rich-input']) [data-slot='composer-actions'] {
+  min-height: calc(1.5 * var(--conversation-text-font-size) + 0.5rem);
+}
+
+@container prompt-entry (max-width: 399px) {
+  [data-slot='composer-entry'] {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "input input input" "menu . controls";
+    row-gap: var(--composer-row-gap);
+  }
+
+  :root[data-hermes-design='asimov'] [data-slot='composer-entry'] .asimov-native-select {
+    max-width: 26cqi;
+    padding-inline: 4px;
+  }
 }
 
 [data-contrib-shell][data-asimov-header='true'] [data-slot='composer-dock']:not([data-popped-out])
@@ -5047,14 +5131,13 @@ html[data-hud-window] [data-slot='popover-content'] {
   --composer-surface-pad-x: 10px;
 }
 
-/* Reserve the full voice split-button footprint in every primary-action state.
-   A missing engine chevron is blank space, never a second interactive control. */
+/* The primary Mic and Send occupy the same slot. Voice settings are separate. */
 :root[data-hermes-design='asimov'] [data-slot='composer-primary-action'] {
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: flex-start;
-  inline-size: calc(var(--composer-control-primary-size, var(--composer-control-size)) + var(--asimov-select-height));
+  inline-size: var(--composer-control-primary-size, var(--composer-control-size));
 }
 
 :root[data-hermes-design='asimov'] [data-slot='composer-voice-split'] > button:first-child {

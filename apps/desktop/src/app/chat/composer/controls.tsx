@@ -12,6 +12,7 @@ import { $hudMode, closeHud, resetHudLayout } from '@/store/hud'
 import { $wakeWord, toggleWakeWord } from '@/store/wake-word'
 
 import { ACTIVE_ICON_BTN, GHOST_ICON_BTN, PRIMARY_ICON_BTN } from './control-classes'
+import { DictationButton } from './dictation-button'
 import type { ConversationStatus } from './hooks/use-voice-conversation'
 import { ModelPill } from './model-pill'
 import { ReasoningPill } from './reasoning-pill'
@@ -100,8 +101,9 @@ export function ComposerControls({
   // even the menu goes: at `minimal` the row is the send button and nothing
   // else, which is the one thing that must survive every width.
   const foldedVoice = hudMode || foldVoice
+  const useMic = voiceStatus !== 'idle' || (!busy && !hasComposerPayload)
 
-  const voiceControls = foldedVoice ? (
+  const voiceControls = foldedVoice || useMic ? (
     <VoiceMenu
       autoSpeak={autoSpeak}
       disabled={disabled}
@@ -152,32 +154,16 @@ export function ComposerControls({
           </Button>
         </Tip>
       ) : null}
-      <span className="contents" data-slot="composer-primary-action">
-        <Tip
-          label={
-            showStop ? (
-              <TipKeybindLabel actionId="composer.send" text={c.stop} />
-            ) : (
-              <TipKeybindLabel actionId="composer.send" text={sendLabel} />
-            )
-          }
-          placement="control"
-        >
-          <Button
-            aria-label={showStop ? c.stop : sendLabel}
-            className={PRIMARY_ICON_BTN}
-            disabled={disabled || !canSubmit}
-            onClick={() => recordAction(showStop ? 'composer.cancel' : 'composer.send', 'click')}
-            type="submit"
-          >
-            {showStop ? (
-              <span className="block size-2.5 rounded-[0.1875rem] bg-current" />
-            ) : (
-              <Codicon name="arrow-up" size="0.875rem" />
-            )}
-          </Button>
-        </Tip>
-      </span>
+      <ComposerPrimaryAction
+        canSubmit={canSubmit}
+        disabled={disabled}
+        onDictate={onDictate}
+        sendLabel={sendLabel}
+        showStop={showStop}
+        useMic={useMic}
+        voiceEnabled={state.voice.enabled}
+        voiceStatus={voiceStatus}
+      />
       {/* The way out of HUD mode, riding the controls row rather than floating
           above the bar. The old chip lived in a 26px transparent strip reserved
           over the composer (--hud-chip-strip), which under glass is bare
@@ -418,5 +404,57 @@ function WakeWordButton({ disabled, pausedForVoice = false }: { disabled: boolea
         {wake.listening && !pausedForVoice ? <Ear className={iconSize.sm} /> : <EarOff className={iconSize.sm} />}
       </Button>
     </Tip>
+  )
+}
+
+export function ComposerPrimaryAction({
+  canSubmit, disabled, onDictate, onSend, sendLabel, showStop = false, useMic, voiceEnabled, voiceStatus
+}: {
+  canSubmit: boolean
+  disabled: boolean
+  onDictate?: () => void
+  onSend?: () => void
+  sendLabel: string
+  showStop?: boolean
+  useMic: boolean
+  voiceEnabled: boolean
+  voiceStatus: VoiceStatus
+}) {
+  const { t } = useI18n()
+  const c = t.composer
+
+  return (
+    <span className="contents" data-slot="composer-primary-action">
+      {useMic ? (
+        <DictationButton disabled={disabled || !voiceEnabled || !onDictate} onDictate={onDictate} voiceStatus={voiceStatus} />
+      ) : (
+        <Tip
+          label={
+            showStop ? (
+              <TipKeybindLabel actionId="composer.send" text={c.stop} />
+            ) : (
+              <TipKeybindLabel actionId="composer.send" text={sendLabel} />
+            )
+          }
+          placement="control"
+        >
+          <Button
+            aria-label={showStop ? c.stop : sendLabel}
+            className={PRIMARY_ICON_BTN}
+            data-shape="round"
+            data-tour="chat-composer-send"
+            disabled={disabled || !canSubmit}
+            onClick={onSend ?? (() => recordAction(showStop ? 'composer.cancel' : 'composer.send', 'click'))}
+            type={onSend ? 'button' : 'submit'}
+          >
+            {showStop ? (
+              <span className="block size-2.5 rounded-[0.1875rem] bg-current" />
+            ) : (
+              <Codicon name="arrow-up" size="0.875rem" />
+            )}
+          </Button>
+        </Tip>
+      )}
+    </span>
   )
 }

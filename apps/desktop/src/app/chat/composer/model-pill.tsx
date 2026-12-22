@@ -12,7 +12,6 @@ import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { releaseTypingFocus } from '@/components/ui/keyboard-first'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { ChevronDown } from '@/lib/icons'
 import { formatModelPillLabel, providerDisplayName } from '@/lib/model-status-label'
 import { cn } from '@/lib/utils'
 import { $currentModelSource, setModelPickerOpen } from '@/store/session'
@@ -141,9 +140,7 @@ export function ModelPill({
   // the text changes, and a provider that declines leaves the core label.
   const pillLabel = useComposerModelPillLabel({ compact, model: currentModel, reasoningEffort: reasoningEffort || '' })
 
-  const label = compact ? (
-    <ChevronDown className="size-3.5 shrink-0 opacity-70" />
-  ) : (
+  const label = (
     <>
       {currentModel.trim() ? (
         <span className="truncate">{pillLabel ?? formatModelPillLabel(currentModel, { fastMode, serviceTier })}</span>
@@ -158,18 +155,10 @@ export function ModelPill({
           role="img"
         />
       )}
-      <ChevronDown className="size-2.5 shrink-0 opacity-50" />
     </>
   )
 
-  // Compact (floating composer): a snug square holding just the chevron — no pill
-  // padding, sized to match the other composer icon buttons.
-  const pillClass = compact
-    ? cn(
-        'size-(--composer-control-size) shrink-0 justify-center gap-0 rounded-md p-0',
-        'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
-      )
-    : PILL
+  const pillClass = cn(PILL, compact && 'max-w-28')
 
   const baseTitle = currentProvider
     ? copy.modelTitle(providerDisplayName(currentProvider), currentModel || copy.modelNone)
@@ -183,6 +172,7 @@ export function ModelPill({
         <Button
           aria-label={copy.openModelPicker}
           className={pillClass}
+          data-composer-select="model"
           data-tour={tourMarker}
           disabled={disabled}
           onClick={() => setModelPickerOpen(true)}
@@ -213,6 +203,7 @@ export function ModelPill({
           <Button
             aria-label={title}
             className={pillClass}
+            data-composer-select="model"
             data-tour={tourMarker}
             disabled={disabled}
             type="button"

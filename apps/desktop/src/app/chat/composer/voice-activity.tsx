@@ -1,9 +1,9 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useRef } from 'react'
+import { useEffect, useEffectEvent, useRef } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
-import { iconSize, Loader2, Mic, Volume2, VolumeX } from '@/lib/icons'
+import { iconSize, Loader2, Volume2, VolumeX } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { stopVoicePlayback } from '@/lib/voice-playback'
 import { $voicePlayback } from '@/store/voice-playback'
@@ -44,27 +44,46 @@ function formatElapsed(seconds: number) {
   return `${minutes}:${remainingSeconds.toString().padStart(2, '0')}`
 }
 
-function VoiceLevelBars({ level, active }: { active: boolean; level: number }) {
-  const normalized = Math.max(0, Math.min(level, 1))
-  const bars = [0.5, 0.78, 1, 0.78, 0.5]
+// The recorder already owns the audio stream. Keep just a few seconds of
+// peak levels and paint them without re-rendering the editor on every tick.
+function DictationWaveform({ level }: { level: number }) {
+  const path = useRef<SVGPathElement>(null)
+  const readLevel = useEffectEvent(() => level)
+
+  useEffect(() => {
+    const trace = path.current
+
+    if (!trace) {return}
+    const history: number[] = []
+    const motion = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+
+    const paint = () => {
+      const count = Math.max(1, Math.floor((trace.ownerSVGElement?.clientWidth ?? 0) / 5))
+      const amplitude = Math.min(1, Math.sqrt(Math.max(0, readLevel())))
+      history.push(amplitude)
+
+      if (history.length > count) {history.splice(0, history.length - count)}
+      let line = ''
+
+      for (let i = 0; i < count; i++) {
+        const sample = motion?.matches ? 0 : (history[history.length - 1 - i] ?? 0)
+        const height = 0.25 + 9 * sample
+        line += 'M' + ((count - i) * 5 - 3) + ' ' + (11 - height) + 'v' + (height * 2)
+      }
+
+      trace.setAttribute('d', line)
+    }
+
+    paint()
+    const timer = window.setInterval(paint, 55)
+
+    return () => window.clearInterval(timer)
+  }, [])
 
   return (
-    <div aria-hidden="true" className="flex h-4 items-center gap-0.5">
-      {bars.map((weight, index) => {
-        const height = active ? 0.25 + Math.min(0.68, normalized * weight) : 0.25
-
-        return (
-          <span
-            className={cn(
-              'w-0.5 rounded-full bg-current transition-[height,opacity] duration-100 ease-out',
-              active ? 'opacity-80' : 'animate-pulse opacity-45'
-            )}
-            key={index}
-            style={{ height: `${height * 100}%` }}
-          />
-        )
-      })}
-    </div>
+    <svg aria-hidden="true" className="h-[22px] min-w-0 flex-1" data-slot="dictation-waveform">
+      <path ref={path} stroke="currentColor" strokeLinecap="round" strokeWidth="2.25" />
+    </svg>
   )
 }
 
@@ -176,23 +195,21 @@ export function VoiceActivity({ state }: { state: VoiceActivityState }) {
   return (
     <div
       aria-live="polite"
-      className="flex h-8 items-center gap-2 rounded-xl border border-border/55 bg-muted/55 px-2.5 text-xs text-(--asimov-info-fg)"
+      className="flex min-w-0 items-center gap-2 px-1 text-xs text-foreground"
       role="status"
     >
-      <div className="flex size-5 shrink-0 items-center justify-center rounded-full bg-(--ui-control-active-background) text-(--ui-text-primary)">
-        {recording ? <Mic className={iconSize.xs} /> : <Loader2 className={cn('animate-spin', iconSize.xs)} />}
-      </div>
-
-      <div className="flex min-w-0 flex-1 items-center gap-2">
-        <span className="truncate font-medium text-foreground/85" title={state.partial || undefined}>
-          {state.partial || title}
-        </span>
-        <span aria-hidden="true" className="font-mono text-[0.6875rem] text-muted-foreground/85">
-          {formatElapsed(state.elapsedSeconds)}
-        </span>
-      </div>
-
-      <VoiceLevelBars active={recording} level={state.level} />
+      <span className="sr-only">{title}</span>
+      <span aria-hidden="true" className="shrink-0 font-mono text-xs tabular-nums">
+        {formatElapsed(state.elapsedSeconds)}
+      </span>
+      {recording ? (
+        <DictationWaveform level={state.level} />
+      ) : (
+        <span aria-hidden="true" className="truncate text-muted-foreground">{title}</span>
+      )}
+      {recording && state.partial && (
+        <span aria-hidden="true" className="max-w-1/2 truncate" title={state.partial}>{state.partial}</span>
+      )}
     </div>
   )
 }

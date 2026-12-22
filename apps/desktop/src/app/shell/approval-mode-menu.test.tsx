@@ -2,11 +2,10 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { StatusbarControls } from '@/app/shell/statusbar-controls'
 import { $approvalModes } from '@/store/approval-mode'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
-import { useApprovalModeStatusbarItem } from './approval-mode-menu'
+import { ApprovalModeMenu } from './approval-mode-menu'
 
 beforeAll(() => {
   stubResizeObserver()
@@ -25,16 +24,14 @@ function Harness({
   profile?: string
   requestGateway: (method: string, params?: Record<string, unknown>) => Promise<unknown>
 }) {
-  const item = useApprovalModeStatusbarItem(profile, requestGateway)
-
   return (
     <MemoryRouter>
-      <StatusbarControls items={[item]} />
+      <ApprovalModeMenu profile={profile} requestGateway={requestGateway} />
     </MemoryRouter>
   )
 }
 
-describe('approval mode statusbar item', () => {
+describe('composer approval mode menu', () => {
   it('writes the selected mode through the gateway and updates its shared trigger label', async () => {
     const requestGateway = vi.fn(async (_method, params) => ({ value: params?.value ?? 'smart' }))
     render(<Harness profile="work" requestGateway={requestGateway} />)
@@ -59,6 +56,7 @@ describe('approval mode statusbar item', () => {
       .mockResolvedValueOnce({ value: 'smart' })
       .mockRejectedValueOnce(new Error('write lost'))
       .mockRejectedValueOnce(new Error('read lost'))
+
     render(<Harness profile="work" requestGateway={requestGateway} />)
 
     fireEvent.pointerDown(await screen.findByRole('button', { name: /smart/i }), { button: 0 })

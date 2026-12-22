@@ -15,6 +15,7 @@ import { useTourMarker } from '@/app/chat/tour-marker'
 import type { GatewayRequester } from '@/app/contrib/types'
 import { useHudComposerDrag } from '@/app/hud/composer-drag'
 import { useBusyInputMode } from '@/app/session/hooks/use-busy-input-mode'
+import { ComposerApprovalMode } from '@/app/shell/approval-mode-menu'
 import { composerFloatingStrip, composerInputBacking } from '@/components/chat/composer-dock'
 import { useSetupChatView } from '@/components/onboarding/first-run/assembly'
 import { ModelServiceNotice } from '@/components/onboarding/model-service-notice'
@@ -49,7 +50,7 @@ import { useTheme } from '@/themes'
 import { AttachmentList } from './attachments'
 import { deriveBusySubmitState } from './busy-submit-state'
 import { ComposerDockGlow, QueuedEditBanner } from './chat-bar-parts'
-import { COMPOSER_INPUT, COMPOSER_ROOT_RADIUS, COMPOSER_SURFACE_BODY, ComposerEntryRow, ComposerSurface } from './composer-surface'
+import { AdaptiveComposer, COMPOSER_INPUT, COMPOSER_ROOT_RADIUS, COMPOSER_SURFACE_BODY, ComposerSurface } from './composer-surface'
 import {
   acceptsTriggerCompletion,
   COMPOSER_FADE_BACKGROUND,
@@ -122,7 +123,7 @@ import {
   resolveExactLinkPaste,
   selectionLinkLabel
 } from './url-refs'
-import { VoiceActivity, VoicePlaybackActivity } from './voice-activity'
+import { VoicePlaybackActivity } from './voice-activity'
 
 export function ChatBar({
   busy,
@@ -1482,29 +1483,17 @@ export function ChatBar({
                     onUndone={clearDraft}
                     readLiveText={syncDraftFromEditor}
                   />
-                  <VoiceActivity state={voiceActivityState} />
                   <VoicePlaybackActivity />
                   {queueEdit && editingQueuedPrompt && <QueuedEditBanner onExit={exitQueuedEdit} />}
                   {attachments.length > 0 && <AttachmentList attachments={attachments} onRemove={onRemoveAttachment} />}
-                  <ComposerEntryRow
-                    controls={(
-                      <>
-                        <span
-                          className={cn(
-                            'shrink-0 whitespace-nowrap text-[0.6875rem] text-muted-foreground',
-                            (compactPill || poppedOut) && 'sr-only'
-                          )}
-                          id={newlineHintId}
-                        >
-                          {t.composer.hotkeyDescs['composer.newlineHint'] || 'Shift+Enter for a new line'}
-                        </span>
-                        <ContribSlot area={COMPOSER_AREAS.actions} />
-                        {controls}
-                      </>
-                    )}
+                  <AdaptiveComposer
+                    approval={scope.target === 'main' ? <ComposerApprovalMode ownerConnectionId={scope.connectionId ?? undefined} ownerProfile={profile ?? undefined} /> : undefined}
+                    controls={<><ContribSlot area={COMPOSER_AREAS.actions} />{controls}</>}
+                    hasText={hasText}
+                    hintId={newlineHintId}
                     input={input}
                     leading={<>{contextMenu}<ContribSlot area={COMPOSER_AREAS.leading} /></>}
-                    stacked={stacked}
+                    voice={voiceActivityState}
                   />
                   <ContribSlot area={COMPOSER_AREAS.bottom} />
                 </div>
@@ -1537,7 +1526,7 @@ export function ChatBarFallback() {
   return (
     <div
       className={cn(
-        'group/composer absolute bottom-0 left-1/2 z-30 w-[min(var(--composer-width),calc(100%-2rem))] max-w-full -translate-x-1/2 rounded-2xl pt-2 pb-[var(--composer-shell-pad-block-end)]',
+        'group/composer absolute bottom-0 left-1/2 z-30 w-[min(var(--composer-width),calc(100%-2rem))] max-w-full -translate-x-1/2 rounded-(--dt-radius-control) pt-2 pb-[var(--composer-shell-pad-block-end)]',
         'bg-linear-to-b from-transparent to-background/55'
       )}
       data-slot="composer-root"

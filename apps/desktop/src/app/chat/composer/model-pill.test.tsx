@@ -234,9 +234,7 @@ describe('ModelPill label providers', () => {
     expect(label).toHaveBeenCalled()
     unmount()
 
-    // Floating-composer (compact) mode renders only the chevron: providers are
-    // not consulted at all (the chevron has no text to leak, so only the spy
-    // proves the skip).
+    // Compact mode uses the core model name without provider decoration.
     label.mockClear()
 
     const compactRender = render(
@@ -244,6 +242,7 @@ describe('ModelPill label providers', () => {
     )
 
     expect(label).not.toHaveBeenCalled()
+    expect(screen.getByRole('button').textContent).toMatch(/deepseek/i)
     compactRender.unmount()
 
     // Declining provider: the override text is gone, the core label is back.

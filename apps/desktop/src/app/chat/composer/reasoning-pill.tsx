@@ -10,7 +10,6 @@ import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { releaseTypingFocus } from '@/components/ui/keyboard-first'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { ChevronDown } from '@/lib/icons'
 import { reasoningEffortClamp, reasoningEffortLabel } from '@/lib/reasoning-effort'
 import { cn } from '@/lib/utils'
 import { $defaultReasoningEffort } from '@/store/session'
@@ -77,13 +76,13 @@ export function ReasoningPill({ disabled, model }: { disabled: boolean; model: C
           <Button
             aria-label={title}
             className={PILL}
+            data-composer-select="reasoning"
             data-testid="reasoning-pill"
             disabled={disabled}
             type="button"
             variant="ghost"
           >
             {pending ? <GlyphSpinner className="opacity-50" spinner="braille" /> : <span>{label}</span>}
-            <ChevronDown className="size-2.5 shrink-0 opacity-50" />
           </Button>
         </DropdownMenuTrigger>
       </Tip>

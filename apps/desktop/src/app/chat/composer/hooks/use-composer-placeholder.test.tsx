@@ -33,7 +33,7 @@ it('localizes a reconnecting state when the saved Chinese locale loads', async (
   await waitFor(() => expect(result.current.placeholder).toBe(TRANSLATIONS.zh.composer.placeholderReconnecting))
 })
 
-it('omits generic placeholders across session persistence and locale changes', async () => {
+it('shows the newline shortcut across session persistence and locale changes', async () => {
   const wrapper = ({ children }: { children: React.ReactNode }) => (
     <I18nProvider configClient={null} initialLocale="en">{children}</I18nProvider>
   )
@@ -43,12 +43,12 @@ it('omits generic placeholders across session persistence and locale changes', a
     placeholder: useComposerPlaceholder({ disabled: false, reconnecting: false, sessionId })
   }), { initialProps: { sessionId: null as string | null }, wrapper })
 
-  expect(result.current.placeholder).toBe('')
+  expect(result.current.placeholder).toBe(result.current.i18n.t.composer.hotkeyDescs['composer.newlineHint'])
   rerender({ sessionId: 'persisted-session' })
-  expect(result.current.placeholder).toBe('')
+  expect(result.current.placeholder).toBe(result.current.i18n.t.composer.hotkeyDescs['composer.newlineHint'])
 
   await act(async () => { await result.current.i18n.setLocale('zh') })
-  expect(result.current.placeholder).toBe('')
+  expect(result.current.placeholder).toBe(result.current.i18n.t.composer.hotkeyDescs['composer.newlineHint'])
 })
 
 it('clears the previous history cursor when locale and conversation change together', async () => {
@@ -70,6 +70,6 @@ it('clears the previous history cursor when locale and conversation change toget
   })
 
   expect(isBrowsingHistory('previous-session')).toBe(false)
-  expect(result.current.placeholder).toBe('')
+  expect(result.current.placeholder).toBe(result.current.i18n.t.composer.hotkeyDescs['composer.newlineHint'])
   resetBrowseState('next-session')
 })

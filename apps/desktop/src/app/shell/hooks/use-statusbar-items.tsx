@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useCallback, useContext, useMemo } from 'react'
+import { type ReactNode, useContext, useMemo } from 'react'
 import { useNavigate } from 'react-router'
 
 import { ConnectionSwitcher } from '@/app/chat/sidebar/connection-switcher'
@@ -9,7 +9,6 @@ import { useSidebarNavigation } from '@/app/chat/sidebar/use-sidebar-navigation'
 import type { CommandCenterSection } from '@/app/command-center'
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
-import { useApprovalModeStatusbarItem } from '@/app/shell/approval-mode-menu'
 import { ContextMeterDetail, ContextUsagePanel } from '@/app/shell/context-usage-panel'
 import { GatewayMenuPanel } from '@/app/shell/gateway-menu-panel'
 import { useChangeWorkspaceItem } from '@/app/shell/hooks/use-change-workspace'
@@ -51,15 +50,12 @@ import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { resolveVersionStatus } from '@/lib/version-status'
 import { getRendererHost } from '@/renderer-host'
-import type { ApprovalModeRequester } from '@/store/approval-mode'
 import { copyFilePath, revealFile, shouldOfferLocalReveal } from '@/store/file-actions'
 import { $freeTierSignInOpen, $freeTierStatus, FREE_TIER_MODEL } from '@/store/free-tier'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
-import { requestGatewayForProfile } from '@/store/gateway'
 import { canUseHud, toggleHud } from '@/store/hud'
 import { $interfaceMode, setInterfaceMode } from '@/store/interface-mode'
 import { revealFileInTree, togglePanesFlipped } from '@/store/layout'
-import { $activeGatewayProfile } from '@/store/profile'
 import { $profileRailVisible } from '@/store/profile-rail-prefs'
 import { $projectScope } from '@/store/project-scope'
 import { $projectTree, projectNameForCwd } from '@/store/projects'
@@ -185,7 +181,6 @@ export function useStatusbarItems({
   const freeTierCopy = t.freeTier
   const fileMenu = t.fileMenu
   const primaryActiveSessionId = useStore($activeSessionId)
-  const activeGatewayProfile = useStore($activeGatewayProfile)
   // What the button paints and flips is whether the terminal is ON SCREEN —
   // the takeover store alone stays true behind a stacked sibling tab or a
   // minimized zone, which lit the button for a pane the user couldn't see.
@@ -397,16 +392,6 @@ export function useStatusbarItems({
   // ticks mid-turn, message.complete after) — no extra RPC, no polling.
   const cacheHit = cacheHitLabel(currentUsage)
   const tokensPerSecond = tokensPerSecondLabel(currentUsage)
-
-  // Dial the viewed profile directly: the ambient `requestGateway` is the
-  // session-routed dispatcher, which re-scopes `params.profile` to the FOCUSED
-  // session's owner — a profile other than the one this menu shows.
-  const requestApprovalModeGateway = useCallback<ApprovalModeRequester>(
-    (method, params) => requestGatewayForProfile(activeGatewayProfile, method, params),
-    [activeGatewayProfile]
-  )
-
-  const approvalModeItem = useApprovalModeStatusbarItem(activeGatewayProfile, requestApprovalModeGateway, gatewayState === 'open', connection?.connectionId)
 
   const gatewayMenuContent = useMemo(
     () => (close: () => void) => (
@@ -630,11 +615,6 @@ export function useStatusbarItems({
           />
         )
       },
-      {
-        ...approvalModeItem,
-        hidden: !sharedFooter || gatewayState !== 'open',
-        toggleLabel: copy.toggleApprovalMode
-      },
       themeStatusbarItem,
       hudStatusbarItem,
       layoutStatusbarItem,
@@ -786,7 +766,6 @@ export function useStatusbarItems({
     [
       accountStatusbarItem,
       agentsOpen,
-      approvalModeItem,
       changeWorkspaceItem,
       commandCenterOpen,
       copy,
@@ -886,11 +865,6 @@ export function useStatusbarItems({
         variant: 'text'
       },
       {
-        ...approvalModeItem,
-        hidden: gatewayState !== 'open' || sharedFooter,
-        toggleLabel: copy.toggleApprovalMode
-      },
-      {
         actionId: 'view.showTerminal',
         className: `w-7 justify-center px-0${terminalShowing ? ' bg-accent/55 text-foreground' : ''}`,
         hidden: asimov || !chatOpen,
@@ -905,7 +879,6 @@ export function useStatusbarItems({
       ...(backendVersionItem ? [backendVersionItem] : [])
     ],
     [
-      approvalModeItem,
       asimov,
       backendVersionItem,
       busy,

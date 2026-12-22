@@ -1,10 +1,11 @@
 import { type ReactElement, useEffect, useId, useRef } from 'react'
 
-import { COMPOSER_INPUT, ComposerEntryRow, ComposerSurface } from '@/app/chat/composer/composer-surface'
+import { AdaptiveComposer, COMPOSER_INPUT, COMPOSER_ROOT_RADIUS, COMPOSER_SURFACE_BODY, ComposerSurface } from '@/app/chat/composer/composer-surface'
+import { ComposerPrimaryAction } from '@/app/chat/composer/controls'
 import { Button } from '@/components/ui/button'
-import { Codicon } from '@/components/ui/codicon'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { ArrowUp, Mic, Plus } from '@/lib/icons'
+import { useI18n } from '@/i18n'
+import { AudioLines, Plus } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 export type OperationsPreviewChatComposerProps = {
@@ -35,6 +36,9 @@ export function OperationsPreviewChatComposer({
   disabled, inputLabel, onChange, onSend, value, voiceLabel, voiceUnavailable, zh
 }: OperationsPreviewChatComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null)
+  const hintId = useId()
+  const { t } = useI18n()
+  const hasText = value.trim().length > 0
   const attachmentLabel = zh ? '添加附件' : 'Add attachment'
   const modelLabel = zh ? '模型与思考' : 'Model & thinking'
 
@@ -53,30 +57,39 @@ export function OperationsPreviewChatComposer({
       className="sidebar-chat-dock min-w-0 shrink-0"
       data-slot="operations-task-composer"
     >
-      <ComposerSurface className="sidebar-chat-composer [--composer-fill:transparent]">
-        <div className="relative z-1 min-w-0">
-          <ComposerEntryRow
+      <ComposerSurface className={cn(COMPOSER_ROOT_RADIUS, 'sidebar-chat-composer')}>
+        <div className={cn(COMPOSER_SURFACE_BODY, 'min-w-0')}>
+          <AdaptiveComposer
             controls={(
               <>
                 <div className="min-w-0" data-slot="chat-composer-model-selector">
                   <CapabilityMenu label={modelLabel} notice={zh ? '模型与思考设置由原始聊天管理。' : 'Model and thinking settings are managed in the original Chat.'} trigger={(
-                    <Button aria-label={modelLabel} size="xs" type="button" variant="ghost">
-                      <span className="truncate">{zh ? '模型' : 'Model'}</span><Codicon name="chevron-down" size={12} />
+                    <Button aria-label={modelLabel} className="asimov-native-select min-w-0 shrink text-xs font-normal" size="xs" type="button" variant="ghost">
+                      <span className="truncate">{zh ? '模型' : 'Model'}</span>
                     </Button>
                   )} />
                 </div>
                 <div className="flex shrink-0 items-center" data-slot="chat-composer-primary-actions">
                   <CapabilityMenu label={voiceLabel} notice={voiceUnavailable} trigger={(
-                    <Button aria-label={voiceLabel} size="icon-sm" type="button" variant="ghost"><Mic aria-hidden className="size-[17px]" /></Button>
+                    <Button aria-label={voiceLabel} size="icon-sm" type="button" variant="ghost"><AudioLines aria-hidden className="size-[17px]" data-slot="voice-settings-waveform" /></Button>
                   )} />
-                  <Button aria-label={zh ? '发送消息' : 'Send message'} data-shape="round" data-tour="chat-composer-send" disabled={disabled || !value.trim()} onClick={() => submit(input.current?.value ?? value)} size="icon-sm" type="button" variant="ghost">
-                    <ArrowUp aria-hidden className="size-[17px]" />
-                  </Button>
+                  <ComposerPrimaryAction
+                    canSubmit={hasText}
+                    disabled={Boolean(disabled)}
+                    onSend={() => submit(input.current?.value ?? value)}
+                    sendLabel={zh ? '发送消息' : 'Send message'}
+                    useMic={!hasText}
+                    voiceEnabled={false}
+                    voiceStatus="idle"
+                  />
                 </div>
               </>
             )}
+            hasText={hasText}
+            hintId={hintId}
             input={(
               <textarea
+                aria-describedby={hintId}
                 aria-keyshortcuts="Enter Shift+Enter"
                 aria-label={inputLabel}
                 className={cn(COMPOSER_INPUT, 'block w-full resize-none [field-sizing:content]')}
@@ -94,6 +107,7 @@ export function OperationsPreviewChatComposer({
                   // one render behind a newly committed composition.
                   submit(event.currentTarget.value)
                 }}
+                placeholder={t.composer.hotkeyDescs['composer.newlineHint']}
                 ref={input}
                 rows={1}
                 value={value}
@@ -104,7 +118,7 @@ export function OperationsPreviewChatComposer({
                 <Button aria-label={attachmentLabel} size="icon-xs" type="button" variant="ghost"><Plus aria-hidden className="size-[15px]" /></Button>
               )} />
             )}
-            sidebar
+            voice={{ status: 'idle', level: 0, elapsedSeconds: 0 }}
           />
         </div>
       </ComposerSurface>

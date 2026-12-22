@@ -1,15 +1,17 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
-import type { StatusbarItem } from '@/app/shell/statusbar-controls'
+import { Button } from '@/components/ui/button'
 import {
+  DropdownMenu,
+  DropdownMenuContent,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
-  DropdownMenuSeparator
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
-import { Zap, ZapFilled } from '@/lib/icons'
 import { getRendererHost } from '@/renderer-host'
 import {
   $approvalModes,
@@ -19,15 +21,42 @@ import {
   setApprovalModeForProfile,
   syncApprovalModeForProfile
 } from '@/store/approval-mode'
+import { requestGatewayForProfile } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $connection, $gatewayState } from '@/store/session'
 
-export function useApprovalModeStatusbarItem(profile: string, requestGateway: ApprovalModeRequester, connected = true, connectionId?: string): StatusbarItem {
+export function ComposerApprovalMode({ ownerProfile, ownerConnectionId }: {
+  ownerProfile?: string
+  ownerConnectionId?: string
+} = {}) {
+  const activeProfile = useStore($activeGatewayProfile)
+  const connection = useStore($connection)
+  const gatewayState = useStore($gatewayState)
+  const profile = ownerProfile ?? activeProfile
+
+  // Keep the viewed profile even when another pane has session focus.
+  const requestGateway = useCallback<ApprovalModeRequester>(
+    (method, params) => requestGatewayForProfile(profile, method, params),
+    [profile]
+  )
+
+  if (gatewayState !== 'open' || (ownerConnectionId && ownerConnectionId !== connection?.connectionId)) {return null}
+
+  return <ApprovalModeMenu connectionId={connection?.connectionId} profile={profile} requestGateway={requestGateway} />
+}
+
+export function ApprovalModeMenu({ profile, requestGateway, connectionId }: {
+  profile: string
+  requestGateway: ApprovalModeRequester
+  connectionId?: string
+}) {
   const { locale, t } = useI18n()
   const copy = t.shell.approvalMode
   const modes = useStore($approvalModes)
   const [checked, setChecked] = useState<{ request: ApprovalModeRequester; profile: string; connectionId?: string; ok: boolean }>()
   const [saving, setSaving] = useState(false)
-  const currentRead = connected && checked?.request === requestGateway && checked.profile === profile && checked.connectionId === connectionId
+  const currentRead = checked?.request === requestGateway && checked.profile === profile && checked.connectionId === connectionId
   const mode = currentRead && checked.ok ? modes[profile.trim() || 'default'] : undefined
   const pendingLabel = locale === 'zh' ? '读取审批模式…' : 'Checking approval mode…'
   const unavailableLabel = locale === 'zh' ? '审批模式不可用' : 'Approval mode unavailable'
@@ -55,10 +84,6 @@ export function useApprovalModeStatusbarItem(profile: string, requestGateway: Ap
   useEffect(() => {
     setChecked(undefined)
 
-    if (!connected) {
-      return
-    }
-
     let active = true
     void syncApprovalModeForProfile(requestGateway, profile).then(
       () => {
@@ -74,18 +99,27 @@ export function useApprovalModeStatusbarItem(profile: string, requestGateway: Ap
     )
 
     return () => { active = false }
-  }, [connected, connectionId, profile, requestGateway])
+  }, [connectionId, profile, requestGateway])
 
-  return {
-    className: !semantierUi && mode === 'off' ? 'bg-(--chrome-action-hover) text-foreground' : undefined,
-    icon: semantierUi ? <Zap className="size-3.5" /> : mode === 'off' ? <ZapFilled className="size-3.5" /> : <Zap className="size-3.5 opacity-70" />,
-    id: 'approval-mode',
-    label: mode ? labels[mode] : currentRead ? unavailableLabel : pendingLabel,
-    disabled: !mode || saving,
-    menuAlign: 'end',
-    menuClassName: 'w-72 p-1',
-    menuContent: (
-      <>
+  const label = mode ? labels[mode] : currentRead ? unavailableLabel : pendingLabel
+  const title = mode ? copy.ariaLabel(label) : label
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          aria-label={title}
+          className="asimov-native-select max-w-36 text-muted-foreground"
+          data-composer-select="approval"
+          disabled={!mode || saving}
+          title={title}
+          type="button"
+          variant="ghost"
+        >
+          <span className="truncate">{label}</span>
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-72 p-1" side="top">
         <DropdownMenuLabel>{copy.title}</DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuRadioGroup
@@ -116,9 +150,7 @@ export function useApprovalModeStatusbarItem(profile: string, requestGateway: Ap
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
-      </>
-    ),
-    title: mode ? copy.ariaLabel(labels[mode]) : currentRead ? unavailableLabel : pendingLabel,
-    variant: 'menu'
-  }
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
 }

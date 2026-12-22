@@ -1,7 +1,6 @@
 import { useStore } from '@nanostores/react'
 
 import { Button } from '@/components/ui/button'
-import { Codicon } from '@/components/ui/codicon'
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -14,7 +13,7 @@ import {
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { AudioLines, Ear, EarOff, iconSize, Loader2, Square, Volume2, VolumeX } from '@/lib/icons'
+import { AudioLines, Ear, EarOff, iconSize, Volume2, VolumeX } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { $wakeWord, toggleWakeWord } from '@/store/wake-word'
 
@@ -41,11 +40,8 @@ export interface VoiceMenuProps {
  * spent on toggles that are set once and rarely touched. Collapsing them costs
  * one click on the rare change and gives the row back to the input.
  *
- * The trigger is not a static glyph: it REPORTS the loudest live voice state
- * (recording, transcribing, listening for the wake word, speaking replies), so
- * folding the controls away never hides the fact that something is listening.
- * A collapsed menu that looked idle while the mic was hot would be a worse
- * trade than the space it saves.
+ * The waveform always opens settings. The adjacent primary action owns
+ * dictation and Stop, so changing draft content never moves this trigger.
  */
 export function VoiceMenu({
   autoSpeak,
@@ -75,7 +71,7 @@ export function VoiceMenu({
         : c.voiceDictation
 
   const wakeLabel = wakeListening ? c.wakeWordListening(phrase) : c.wakeWordOff(phrase)
-  const triggerLabel = dictating ? dictationLabel : wakeListening ? wakeLabel : c.voiceControls
+  const triggerLabel = wakeListening ? wakeLabel : c.voiceControls
 
   return (
     <DropdownMenu>
@@ -89,15 +85,7 @@ export function VoiceMenu({
             type="button"
             variant="ghost"
           >
-            {voiceStatus === 'recording' ? (
-              <Square className={cn('fill-current', iconSize.xs)} />
-            ) : voiceStatus === 'transcribing' ? (
-              <Loader2 className={cn('animate-spin', iconSize.sm)} />
-            ) : wakeListening ? (
-              <Ear className={iconSize.sm} />
-            ) : (
-              <Codicon name="mic" size="0.875rem" />
-            )}
+            <AudioLines className={iconSize.sm} data-slot="voice-settings-waveform" />
           </Button>
         </DropdownMenuTrigger>
       </Tip>

@@ -1,4 +1,4 @@
-import { act, renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook } from '@testing-library/react'
 import type { WritableAtom } from 'nanostores'
 import { isValidElement, type ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
@@ -13,7 +13,7 @@ import { registry } from '@/contrib/registry'
 import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import type * as DesktopFs from '@/lib/desktop-fs'
-import { AsimovIconContext, Zap } from '@/lib/icons'
+import { AsimovIconContext } from '@/lib/icons'
 import { installRendererHost } from '@/renderer-host'
 import { $approvalModes } from '@/store/approval-mode'
 import { $freeTierStatus } from '@/store/free-tier'
@@ -364,12 +364,8 @@ it('keeps shared controls together in the browser footer without native account 
 
   try {
     const left = () => result.current.leftStatusbarItems.filter(item => !item.hidden)
-    const approval = () => left().find(item => item.id === 'approval-mode')
-
-    await waitFor(() => expect(approval()?.label).toBe('Full Auto'))
-    const icon = approval()?.icon
-    expect(isValidElement(icon) && icon.type).toBe(Zap)
-    expect(approval()?.className).toBeUndefined()
+    expect(left().some(item => item.id === 'approval-mode')).toBe(false)
+    expect(request).not.toHaveBeenCalled()
     expect(left().map(item => item.id)).toEqual(expect.arrayContaining(['theme', 'layout-menu']))
     expect(left().some(item => item.id === 'account-menu' || item.id === 'hud')).toBe(false)
     expect(result.current.statusbarItems.some(item => item.id === 'approval-mode' && !item.hidden)).toBe(false)
