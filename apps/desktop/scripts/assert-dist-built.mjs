@@ -50,15 +50,20 @@ export function checkDistBuilt(distDir) {
   // index.html alone isn't enough — vite emits hashed JS into dist/assets.
   // An index.html with no script bundle still blank-pages.
   const assetsDir = join(distDir, "assets")
-  const hasAssets =
+  const assetNames =
     existsSync(assetsDir) &&
     statSync(assetsDir).isDirectory() &&
-    readdirSync(assetsDir).some(name => name.endsWith(".js"))
-  if (!hasAssets) {
+    readdirSync(assetsDir)
+  if (!assetNames || !assetNames.some(name => name.endsWith(".js"))) {
     return { ok: false, error: `dist/assets has no built JS bundle (expected vite output under ${assetsDir})` }
   }
 
-  const routerContextAssets = readdirSync(assetsDir)
+  const portableNames = checkWindowsAssetNames(distDir, assetNames)
+  if (!portableNames.ok) {
+    return portableNames
+  }
+
+  const routerContextAssets = assetNames
     .filter(name => name.endsWith(".js"))
     .filter(name => readFileSync(join(assetsDir, name), "utf8").includes(ROUTER_CONTEXT_ERROR))
 
@@ -69,7 +74,7 @@ export function checkDistBuilt(distDir) {
     }
   }
 
-  const queryClientContextAssets = readdirSync(assetsDir)
+  const queryClientContextAssets = assetNames
     .filter(name => name.endsWith(".js"))
     .filter(name => readFileSync(join(assetsDir, name), "utf8").includes(QUERY_CLIENT_CONTEXT_ERROR))
 
@@ -93,6 +98,28 @@ export function checkDistBuilt(distDir) {
   }
 
   return { ok: true }
+}
+
+function checkWindowsAssetNames(distDir, names) {
+  const manifestPath = join(distDir, "renderer-manifest.json")
+  let references = []
+  if (existsSync(manifestPath)) {
+    try {
+      // Check declarations as well as disk: Windows can already have removed
+      // the trailing dot while the renderer still requests the original name.
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf8"))
+      references = Object.values(manifest).flatMap(entry =>
+        [entry.file, ...(entry.css ?? []), ...(entry.assets ?? [])])
+    } catch {
+      return { ok: false, error: "renderer-manifest.json is invalid" }
+    }
+  }
+
+  const bad = [...references, ...names].find(ref =>
+    typeof ref === "string" && ref.split(/[/\\]/).some(part => /[. ]$/.test(part)))
+  return bad
+    ? { ok: false, error: `renderer asset name cannot be preserved by Windows packaging: ${bad}` }
+    : { ok: true }
 }
 
 // Renderer chunks are emitted as ESM (`<script type="module">` in index.html).

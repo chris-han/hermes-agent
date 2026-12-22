@@ -335,6 +335,9 @@ export default defineConfig(({ command }) => ({
       },
       preserveEntrySignatures: 'strict',
       output: {
+        // A literal dot before [ext] leaves extensionless Office notices with
+        // trailing dots, which Windows packaging drops from their filenames.
+        assetFileNames: 'assets/[name]-[hash][extname]',
         advancedChunks: {
           groups: [
             // Shared foundations FIRST (first match wins): an unmatched

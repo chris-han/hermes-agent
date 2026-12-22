@@ -43,6 +43,31 @@ test('checkDistBuilt passes when index.html + an assets JS bundle exist', () => 
   }
 })
 
+test('checkDistBuilt rejects a manifest asset name Windows packaging would change', () => {
+  const { tempRoot, distDir } = makeDist(d => {
+    fs.writeFileSync(path.join(d, 'index.html'), '<!doctype html><script type="module" src="./assets/ppt.js"></script>')
+    fs.mkdirSync(path.join(d, 'assets'))
+    fs.writeFileSync(path.join(d, 'assets', 'ppt.js'), 'export const ok = true')
+    fs.writeFileSync(path.join(d, 'assets', 'LICENSE-abcd'), 'license text')
+  })
+  const manifest = path.join(distDir, 'renderer-manifest.json')
+  const writeRef = asset => fs.writeFileSync(manifest, JSON.stringify({
+    'index.html': { file: 'assets/ppt.js', isEntry: true, assets: [asset] }
+  }))
+
+  try {
+    // The dot-free file exists even when the emitted URL still requests a dot.
+    writeRef('assets/LICENSE-abcd.')
+    const rejected = checkDistBuilt(distDir)
+    assert.equal(rejected.ok, false)
+    assert.match(rejected.error, /Windows packaging: assets\/LICENSE-abcd\.$/)
+    writeRef('assets/LICENSE-abcd')
+    assert.deepEqual(checkDistBuilt(distDir), { ok: true })
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true })
+  }
+})
+
 test('checkDistBuilt fails when the dist directory is absent', () => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-assert-dist-'))
   try {
