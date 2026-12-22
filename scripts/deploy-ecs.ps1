@@ -313,7 +313,7 @@ function Assert-ExecutionPolicyPreflight {
   }
   Report-Status ("Execution-policy preflight: {0}; persistent policy unchanged." -f $effective)
   if($effective -eq 'RemoteSigned'){
-    Report-Status "UNC/R: unsigned scripts may be blocked before preflight. If so, use pwsh.exe -NoProfile -ExecutionPolicy Bypass -File '$PSCommandPath' with the same arguments."
+    Report-Status "Use the pinned local Git for Windows checkout for native builds. Verify the script origin and effective signing policy before running build helpers."
   }
 }
 function Get-ReleaseDirectoryVersion([string]$Path) {
@@ -2284,7 +2284,7 @@ function Assert-MsixWithoutUvCache([string]$Path) {
   try {
     foreach($entry in $archive.Entries){
       if($entry.FullName -match '(?i)(^|[/\\])uv-cache([/\\]|$)'){
-        throw "MSIX contains forbidden uv-cache content: $($entry.FullName). Repackage with current R: tooling; shared caches must not be deleted."
+        throw "MSIX contains forbidden uv-cache content: $($entry.FullName). Repackage with the pinned native Windows tooling. Preserve shared caches."
       }
     }
   } finally {$archive.Dispose()}
