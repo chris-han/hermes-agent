@@ -115,6 +115,32 @@ test('installed-entry renderer opens native Operations over genuine signed Works
     await inspector.getByRole('button', { name: 'Open original Chat', exact: true }).click()
     await expect(page).toHaveURL(new RegExp('#/' + chatId + '$'))
     await expect(page.getByText('A harmless retained Chat for the operations result check.', { exact: true })).toBeVisible({ timeout: 25_000 })
+
+    // After both modes are ready, switch through the normal footer selector in
+    // this same Electron window. A remote read must not leak into local Tasks.
+    await environment.getByRole('button').click()
+    await page.getByRole('menuitemradio', { name: 'This device', exact: true }).click()
+    await page.getByRole('dialog', { name: 'Switch to This device?' }).getByRole('button', { name: 'Switch', exact: true }).click()
+    await expect(environment.getByRole('button')).toHaveAccessibleName(/This device · Connected/, { timeout: 55_000 })
+    await operations.click()
+    await page.getByRole('menuitem', { name: 'Tasks', exact: true }).click()
+    const local = page.locator('[data-operations-owner="native"]')
+
+    await expect(local).toBeVisible()
+    await expect(local.getByText(title, { exact: true })).toHaveCount(0)
+    await expect(signed).toHaveCount(0)
+
+    await environment.getByRole('button').click()
+    await page.getByRole('menuitemradio', { name: label, exact: true }).click()
+    await expect(environment.getByRole('button')).toHaveAccessibleName(new RegExp(label + ' · Connected'), { timeout: 50_000 })
+    await operations.click()
+    await page.getByRole('menuitem', { name: 'Tasks', exact: true }).click()
+    await expect(retained).toBeVisible({ timeout: 25_000 })
+    await page.getByRole('region', { name: 'Tasks Panel', exact: true }).getByRole('button', { name: 'Refresh', exact: true }).click()
+    await retained.click()
+    await expect(inspector.getByText(workId, { exact: true })).toBeVisible()
+    await expect(environment.getByRole('button')).toHaveAccessibleName(new RegExp(label + ' · Connected'))
+    await expect(local).toHaveCount(0)
   } finally {
     await app?.close().catch(() => undefined)
     await fixture.cleanup()
