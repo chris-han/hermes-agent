@@ -34,6 +34,7 @@ import { fileURLToPath, pathToFileURL } from 'url'
 import tailwindcss from '@tailwindcss/vite'
 
 import { withCompilerCache } from './scripts/compiler-cache.mjs'
+import { createWorkspaceSourceMatcher } from './scripts/workspace-source.mjs'
 
 // The runner loads this as ESM without the default bundler's CJS globals.
 const __dirname: string = path.dirname(fileURLToPath(import.meta.url))
@@ -193,6 +194,7 @@ const emojibaseAssets = () => ({
 
 const workspaceRoot = path.resolve(__dirname, '../../../hermes-workspace')
 const workspaceSrc = path.join(workspaceRoot, 'src')
+const isWorkspaceSource = createWorkspaceSourceMatcher(workspaceSrc)
 const workspaceOfficeRoot = path.join(workspaceSrc, 'screens/source-evidence')
 const workspaceOperationsEntry = path.join(workspaceSrc, 'screens/operations-workbench/native-operations-read-view.tsx')
 const desktopSrc = path.join(__dirname, 'src')
@@ -207,9 +209,7 @@ function sharedAsimovSource(): Plugin {
 
       if (!source.startsWith('@/')) {return null}
 
-      const owner = importer && path.normalize(importer.split('?')[0]).startsWith(workspaceSrc + path.sep)
-        ? workspaceSrc
-        : desktopSrc
+      const owner = isWorkspaceSource(importer) ? workspaceSrc : desktopSrc
 
       return this.resolve(path.join(owner, source.slice(2)), importer, { ...options, skipSelf: true })
     },
