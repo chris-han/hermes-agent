@@ -1,5 +1,4 @@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { ChevronDown } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 export interface AsimovSelectOption {
@@ -30,7 +29,7 @@ export function AsimovSelect({
 }) {
   return (
     <Select disabled={disabled} onValueChange={onValueChange} value={value}>
-      <SelectTrigger aria-label={label} chevron={<ChevronDown aria-hidden className="size-2.5 shrink-0 transition-transform group-data-[state=open]:rotate-180" />} className={cn('asimov-native-select group max-w-full px-2', className)}>
+      <SelectTrigger aria-label={label} chevron={null} className={cn('asimov-native-select group max-w-full px-2', className)}>
         <SelectValue className="min-w-0 truncate" placeholder={placeholder} />
       </SelectTrigger>
       <SelectContent

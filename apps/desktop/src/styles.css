@@ -4463,18 +4463,28 @@ html[data-hud-window] [data-slot='popover-content'] {
 :root[data-hermes-design='asimov'] .asimov-native-select {
   height: var(--asimov-select-height);
   min-height: var(--asimov-select-height);
-  border: 1px solid var(--ui-stroke-secondary);
+  border: 1px solid transparent;
   border-radius: var(--dt-radius-control);
-  background: var(--ui-control-active-background);
-  color: var(--ui-text-primary);
-  font: 500 12px var(--font-mono);
-  letter-spacing: -0.02em;
+  background: transparent;
+  box-shadow: none;
+  font: 400 12px var(--dt-font-sans);
+  letter-spacing: normal;
+}
+
+:root[data-hermes-design='asimov'] .asimov-native-select:enabled:hover {
+  background: var(--chrome-action-hover);
+  border-color: var(--ui-stroke-secondary);
+}
+
+:root[data-hermes-design='asimov'] .asimov-native-select:focus-visible {
+  outline: 2px solid var(--dt-ring);
+  outline-offset: -2px;
 }
 
 /* The trigger-aligned portal owns one opaque, clipped neutral boundary.
    The covered trigger must not paint a second accent/focus edge underneath. */
 :root[data-hermes-design='asimov'] .asimov-native-select[data-state='open'] {
-  border-color: var(--ui-stroke-secondary);
+  border-color: transparent;
   outline: none;
   box-shadow: none;
 }

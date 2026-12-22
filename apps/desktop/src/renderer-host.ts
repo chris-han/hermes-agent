@@ -15,6 +15,11 @@ export interface WorkspaceViews {
   workspaceNavigation?: {
     applicationPaths: readonly string[]
     sidebarTitle: ComponentType<{ fallback: string }>
+    Journey?: ComponentType<{
+      pathname: string
+      search: string
+      navigate: (target: string, replace?: boolean) => void
+    }>
   }
   /** A registered Operations presentation. The host's real connection owns authority. */
   operationsPreview?: {

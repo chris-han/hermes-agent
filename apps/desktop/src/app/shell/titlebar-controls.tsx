@@ -362,6 +362,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   }
 
   if (globalHeader) {
+    const Journey = getRendererHost()?.workspaceNavigation?.Journey
     const preview = registeredOperationsWorkbench()
     const activePreview = getRendererHost()?.workspaceNavigation || preview?.path === location.pathname || preview?.cockpitChatPath === location.pathname ? preview : undefined
 
@@ -408,7 +409,10 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
         <span aria-hidden="true" className="h-3 w-px shrink-0" />
         {/* The flex allocation is drag chrome; only actual controls opt out. */}
         <div className="flex h-full min-w-0 flex-1 items-center gap-2">
-          <div className={cn("w-[min(260px,19vw)] min-w-16 shrink", semantierUi && "max-[850px]:w-10 max-[850px]:min-w-0")}>
+          <div className={cn(
+            Journey ? "w-fit max-w-[min(260px,19vw)] min-w-0 shrink" : "w-[min(260px,19vw)] min-w-16 shrink",
+            semantierUi && "max-[850px]:w-10 max-[850px]:min-w-0"
+          )} data-slot="shell-default-workspace">
             {nativeWorkspace ? (
               <AsimovSelect
                 label={locale.startsWith('zh') ? '工作区' : 'Workspace'}
@@ -441,6 +445,11 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
             ) : <AsimovProjectSelector />}
           </div>
           <div className="flex h-full min-w-0 flex-1 items-center gap-2">
+            {Journey && <Journey
+              navigate={(path, replace) => navigate(path, { replace })}
+              pathname={location.pathname}
+              search={location.search}
+            />}
             <Slot area="titleBar.center" />
             <AsimovFunctionalNavigation chatPath={chatPath} />
           </div>

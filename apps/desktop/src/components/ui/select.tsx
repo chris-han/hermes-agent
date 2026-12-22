@@ -24,7 +24,7 @@ function SelectTrigger({
   chevron,
   size,
   ...props
-}: React.ComponentProps<typeof SelectPrimitive.Trigger> & ControlVariantProps & { chevron?: React.ReactElement }) {
+}: React.ComponentProps<typeof SelectPrimitive.Trigger> & ControlVariantProps & { chevron?: React.ReactElement | null }) {
   return (
     <SelectPrimitive.Trigger
       className={cn(
@@ -36,9 +36,9 @@ function SelectTrigger({
       {...props}
     >
       {children}
-      <SelectPrimitive.Icon asChild>
+      {chevron !== null && <SelectPrimitive.Icon asChild>
         {chevron ?? <Codicon className="opacity-60" name="chevron-down" size="1rem" />}
-      </SelectPrimitive.Icon>
+      </SelectPrimitive.Icon>}
     </SelectPrimitive.Trigger>
   )
 }
