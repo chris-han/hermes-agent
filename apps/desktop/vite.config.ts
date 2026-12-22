@@ -229,7 +229,12 @@ async function workspacePdfAssets() {
   return [pdfRendererAssetsPlugin(workspaceRoot)]
 }
 
-export default defineConfig(async ({ command }) => ({
+// Vite evaluates the default config callback after its config module runner
+// closes. Resolve the pinned Workspace module while this module is still being
+// evaluated so the existing Office renderer keeps its real PDF assets.
+const pdfAssets = await workspacePdfAssets()
+
+export default defineConfig(({ command }) => ({
   base: './',
   plugins: [
     runtimePluginImportMap(),
@@ -238,7 +243,7 @@ export default defineConfig(async ({ command }) => ({
     tailwindcss(),
     emojibaseAssets(),
     workspaceOfficeRenderer(),
-    ...(await workspacePdfAssets())
+    ...pdfAssets
   ],
   css: {
     // Pin an explicit (empty) PostCSS config. Tailwind is handled entirely by
