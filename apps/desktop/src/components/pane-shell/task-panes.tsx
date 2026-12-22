@@ -11,6 +11,7 @@ import { createPortal } from 'react-dom'
 // pane folds preserves the clause search, reading position and unfinished note.
 export function createTaskPanes(RailFrame: ComponentType<{ children: ReactNode }> = Fragment) {
   let title: string | null = null
+  let inspectorCount = 0
   let show: ((side: 'canvas' | 'inspector' | 'sidebar') => void) | null = null
   const listeners = new Set<() => void>()
 
@@ -24,10 +25,12 @@ export function createTaskPanes(RailFrame: ComponentType<{ children: ReactNode }
 
   const snapshot = () => title
   const useTitle = () => useSyncExternalStore(subscribe, snapshot)
+  const hasInspector = () => inspectorCount > 0
+  const notify = () => listeners.forEach(fn => fn())
 
   function publish(next: string | null) {
     title = next
-    listeners.forEach((fn) => fn())
+    notify()
   }
 
   function outlet() {
@@ -52,7 +55,9 @@ export function createTaskPanes(RailFrame: ComponentType<{ children: ReactNode }
     side: keyof typeof slots
     children: ReactNode
   }) {
-    const active = useTitle()
+    const activeTitle = useTitle()
+    const activeInspector = useSyncExternalStore(subscribe, hasInspector)
+    const active = activeTitle !== null || (side === 'inspector' && activeInspector)
 
     return active ? (
       <div
@@ -83,6 +88,16 @@ export function createTaskPanes(RailFrame: ComponentType<{ children: ReactNode }
   }
 
   function Inspector({ children, revealOnMount = true }: { children: ReactNode; revealOnMount?: boolean }) {
+    useLayoutEffect(() => {
+      inspectorCount += 1
+      notify()
+
+      return () => {
+        inspectorCount -= 1
+        notify()
+      }
+    }, [])
+
     useLayoutEffect(() => {
       if (revealOnMount) {show?.('inspector')}
     }, [revealOnMount])

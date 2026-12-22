@@ -32,6 +32,22 @@ it('preserves typed review drafts through folding and can inspect without steali
   expect(screen.getByDisplayValue('Annex missing')).toBeTruthy()
 })
 
+it('places context in the global Inspector even when the page has no custom left rail', () => {
+  const panes = createTaskPanes()
+  const tree = (open: boolean) => <>
+    <panes.Pane side="sidebar"><span>Sessions</span></panes.Pane>
+    <panes.Pane side="inspector"><span>Default Inspector</span></panes.Pane>
+    {open && <panes.Inspector revealOnMount={false}>Exact execution context</panes.Inspector>}
+  </>
+
+  const view = render(tree(true))
+  expect(screen.getByText('Sessions')).toBeTruthy()
+  expect(screen.getByText('Exact execution context').closest('[data-slot="workspace-global-inspector"]')).toBeTruthy()
+  expect(screen.queryByText('Default Inspector')).toBeNull()
+  view.rerender(tree(false))
+  expect(screen.getByText('Default Inspector')).toBeTruthy()
+})
+
 it('projects only supplied vertices and distinguishes an off-chart point from a missing region', () => {
   const label = 'Allocation'
   const vertices: [number, number][] = [[2000, 0], [10000, 0], [2000, 8000]]
