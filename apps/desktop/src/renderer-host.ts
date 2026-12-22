@@ -13,7 +13,7 @@ export interface WorkspaceViews {
   /** Only explicitly installed applications belong in the Applications menu. */
   workspaceTaskPanes?: ReturnType<typeof createTaskPanes>
   workspaceNavigation?: {
-    applicationPaths: readonly string[]
+    applicationPaths?: readonly string[]
     sidebarTitle: ComponentType<{ fallback: string }>
     Journey?: ComponentType<{
       pathname: string
