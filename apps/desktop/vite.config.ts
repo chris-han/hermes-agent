@@ -192,9 +192,53 @@ const emojibaseAssets = () => ({
 })
 
 const workspaceRoot = path.resolve(__dirname, '../../../hermes-workspace')
-const workspaceOfficeRoot = path.join(workspaceRoot, 'src/screens/source-evidence')
+const workspaceSrc = path.join(workspaceRoot, 'src')
+const workspaceOfficeRoot = path.join(workspaceSrc, 'screens/source-evidence')
+const workspaceOperationsEntry = path.join(workspaceSrc, 'screens/operations-workbench/native-operations-read-view.tsx')
+const desktopSrc = path.join(__dirname, 'src')
+const workspaceOperationsId = 'virtual:semantier-workspace-operations'
+
+function sharedAsimovSource(): Plugin {
+  return {
+    name: 'semantier:shared-asimov-source',
+    enforce: 'pre',
+    resolveId(source, importer, options) {
+      if (source === workspaceOperationsId) {return '\0' + workspaceOperationsId}
+
+      if (!source.startsWith('@/')) {return null}
+
+      const owner = importer && path.normalize(importer.split('?')[0]).startsWith(workspaceSrc + path.sep)
+        ? workspaceSrc
+        : desktopSrc
+
+      return this.resolve(path.join(owner, source.slice(2)), importer, { ...options, skipSelf: true })
+    },
+    load(id) {
+      if (id !== '\0' + workspaceOperationsId) {return null}
+
+      if (!fs.existsSync(workspaceOperationsEntry)) {
+        return 'export const loadWorkspaceOperations = null'
+      }
+
+      return 'export const loadWorkspaceOperations = () => import(' +
+        JSON.stringify(workspaceOperationsEntry.replaceAll('\\', '/')) + ')'
+    },
+    transform(code, id) {
+      if (!fs.existsSync(workspaceOperationsEntry) || path.normalize(id) !== path.join(desktopSrc, 'styles.css')) {return null}
+
+      const folders = ['screens/operations-workbench', 'components/asimov', 'components/ui', 'screens/knowledge-base/graph/showcase']
+
+      const directives = folders.map(folder =>
+        '@source ' + JSON.stringify(path.relative(desktopSrc, path.join(workspaceSrc, folder)).replaceAll('\\', '/')) + ';')
+
+      return code + '\n' + directives.join('\n')
+    }
+  }
+}
+
 const composeWorkspaceOffice = fs.existsSync(path.join(workspaceOfficeRoot, 'office-document-renderer-slot.tsx'))
 const workspaceOfficeId = 'virtual:semantier-office-renderer'
+
 const workspaceOfficeRenderer = () => ({
   name: 'semantier:workspace-office-renderer',
   enforce: 'pre' as const,
@@ -205,10 +249,13 @@ const workspaceOfficeRenderer = () => ({
 
     const stylesRoot = path.join(__dirname, 'src')
     const sources = ['office-document-renderer-slot.tsx', 'evidence-highlight-overlay.tsx']
+
     const directives = sources.map(file => {
       const source = path.relative(stylesRoot, path.join(workspaceOfficeRoot, file)).replaceAll('\\', '/')
+
       return '@source ' + JSON.stringify(source) + ';'
     })
+
     return code + '\n' + directives.join('\n')
   },
   resolveId(id: string) {
@@ -216,8 +263,10 @@ const workspaceOfficeRenderer = () => ({
   },
   load(id: string) {
     if (id !== '\0' + workspaceOfficeId) { return null }
+
     if (!composeWorkspaceOffice) { return 'export const OfficeDocumentRendererSlot = null' }
     const source = path.join(workspaceOfficeRoot, 'office-document-renderer-slot.tsx')
+
     return 'export { OfficeDocumentRendererSlot } from ' + JSON.stringify(source.replaceAll('\\', '/'))
   }
 })
@@ -226,6 +275,7 @@ async function workspacePdfAssets() {
   if (!composeWorkspaceOffice) { return [] }
   const assetModule = pathToFileURL(path.join(workspaceRoot, 'scripts/pdf-renderer-assets.mjs'))
   const { pdfRendererAssetsPlugin } = await import(assetModule.href)
+
   return [pdfRendererAssetsPlugin(workspaceRoot)]
 }
 
@@ -243,6 +293,7 @@ export default defineConfig(({ command }) => ({
     tailwindcss(),
     emojibaseAssets(),
     workspaceOfficeRenderer(),
+    sharedAsimovSource(),
     ...pdfAssets
   ],
   css: {
@@ -351,7 +402,6 @@ export default defineConfig(({ command }) => ({
   resolve: {
     alias: {
       '@/debug/dev-only': debugEntry(command, process.env as Record<string, string>),
-      '@': path.resolve(__dirname, './src'),
       '@hermes/plugin-sdk': path.resolve(__dirname, './src/sdk/index.ts'),
       '@hermes/shared/billing': path.resolve(__dirname, '../shared/src/billing-types.ts'),
       '@hermes/shared/color': path.resolve(__dirname, '../shared/src/color.ts'),

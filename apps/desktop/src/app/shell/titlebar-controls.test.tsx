@@ -245,6 +245,33 @@ describe('TitlebarControls fixed clusters', () => {
     }
   })
 
+  it('uses native Operations only for a real renderer and exact signed Workspace owner', () => {
+    const uninstallHost = installRendererHost({
+      ...createBrowserWorkspaceHost(),
+      nativeWorkspaceOperations: vi.fn(),
+      operationsPreview: { path: '/operations', mode: 'native-local', workspaces: [] },
+      workspaceRoutePaths: new Set(['/operations']),
+    })
+
+    const originalConnection = $connection.get()
+
+    $connection.set({
+      baseUrl: 'https://example.test', connectionId: 'signed-example', mode: 'remote',
+      transport: 'semantier-workspace-http',
+      workspaceScope: { userId: 'user-a', workspaceId: 'workspace-a', organizationId: 'organization-a' }
+    } as NonNullable<typeof originalConnection>)
+
+    try {
+      renderControls('/operations', { asimov: true }, 'zh')
+      expect(screen.getByRole('button', { name: '运营' }).getAttribute('aria-current')).toBe('page')
+      expect(screen.queryByRole('button', { name: '作业' })).toBeNull()
+    } finally {
+      cleanup()
+      $connection.set(originalConnection)
+      uninstallHost()
+    }
+  })
+
   it.each(['semantier-workspace-http', undefined])('preserves Job on unqualified remote connections (%s)', transport => {
     const uninstallHost = installRendererHost({
       ...createBrowserWorkspaceHost(),

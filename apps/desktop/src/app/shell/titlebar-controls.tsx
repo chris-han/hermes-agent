@@ -52,7 +52,7 @@ import { $titlebarAppActionsSide, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-
 import { useTheme } from '@/themes'
 
 import { asimovTitlebarCssHeight } from '../../../electron/window-controls'
-import { OPERATIONS_DESTINATIONS, operationsDestination, operationsLabel } from '../operations/navigation'
+import { desktopOperationsOwner, OPERATIONS_DESTINATIONS, operationsDestination, operationsLabel } from '../operations/navigation'
 import { appViewForPath, ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, CRON_ROUTE, hidesFixedTitlebarClusters, isOverlayView, MESSAGING_ROUTE, navigateToWorkspacePage, NEW_CHAT_ROUTE, PROFILES_ROUTE, routePathname, SETTINGS_ROUTE, WEBHOOKS_ROUTE } from '../routes'
 
 import { AsimovProjectSelector } from './asimov-project-selector'
@@ -589,7 +589,9 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const workbench = registeredOperationsWorkbench()
   const connection = useStore($connection)
 
-  const operations = workbench?.mode === 'native-local' && (connection?.mode !== 'local' || connection.transport === 'semantier-workspace-http')
+  const desktopOwner = desktopOperationsOwner(connection, Boolean(getRendererHost()?.nativeWorkspaceOperations))
+
+  const operations = workbench?.mode === 'native-local' && desktopOwner !== 'native' && desktopOwner !== 'workspace'
     ? undefined
     : workbench
 

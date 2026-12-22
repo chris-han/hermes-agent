@@ -4031,6 +4031,20 @@ html[data-hud-window] [data-slot='popover-content'] {
   color: var(--theme-primary-text, var(--dt-primary)) !important;
 }
 
+/* The shared Operations board keeps one layout in browser Workspace and Electron. */
+.operations-kanban-lanes {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: stretch;
+  gap: var(--asimov-space-3, calc(var(--spacing) * 3));
+}
+
+@media (width < 640px) {
+  .operations-kanban-lanes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* Semantier native Asimov adapter. The preset owns palette seeds; this shared
    owner binds desktop roles without changing routes or per-profile preferences.
    Electron and Workspace share the same structure for every palette. */
@@ -4939,10 +4953,36 @@ html[data-hud-window] [data-slot='popover-content'] {
   outline-offset: -2px;
 }
 
-:root[data-hermes-design='asimov'] [data-asimov-rail-header='true'] {
+:root[data-hermes-design='asimov'] [data-asimov-rail-header='true'],
+:root[data-hermes-design='asimov'][data-native-desktop] [data-slot='asimov-center-rail-footer'] {
   height: var(--asimov-rail-band-h);
   padding-inline: 8px;
   background: var(--asimov-rail-band-bg);
+}
+
+/* Shared Asimov primitives render with the native Hermes theme, not a second palette. */
+:root[data-hermes-design='asimov'][data-native-desktop] {
+  --asimov-panel: var(--ui-bg-card);
+  --asimov-recessed: var(--ui-bg-input);
+  --asimov-outline-variant: var(--ui-stroke-secondary);
+  --asimov-muted: var(--ui-text-secondary);
+  --asimov-panel-pad: calc(var(--spacing) * 2);
+  --asimov-font-ui: var(--font-sans);
+  --asimov-font-mono: var(--font-mono);
+  --asimov-type-body: var(--text-xs);
+  --asimov-type-value: var(--text-xs);
+}
+
+:root[data-hermes-design='asimov'][data-native-desktop] [data-slot='asimov-center-rail-footer'] {
+  flex-shrink: 0;
+  border-top: 1px solid var(--asimov-outline-variant);
+}
+
+:root[data-hermes-design='asimov'][data-native-desktop] [data-slot='asimov-center-rail-divider'] {
+  width: 1px;
+  align-self: stretch;
+  margin-block: calc(var(--spacing) * 1.5);
+  background: var(--asimov-outline-variant);
 }
 
 :root[data-hermes-design='asimov'] [data-asimov-rail-header='true'] [data-slot='pane-tab'] {

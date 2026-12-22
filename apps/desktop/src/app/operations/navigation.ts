@@ -1,3 +1,27 @@
+import type { HermesConnection } from '@/global'
+
+export function desktopOperationsOwner(connection: HermesConnection | null, signedView: boolean) {
+  if (!connection) {return null}
+
+  if (connection.transport === 'semantier-workspace-http') {
+    const scope = connection.workspaceScope
+
+    return signedView && connection.connectionId && scope?.userId && scope.workspaceId && scope.organizationId
+      ? 'workspace' : 'unsupported'
+  }
+
+  return connection.mode === 'local' ? 'native' : 'unsupported'
+}
+
+export function desktopOperationsScope(connection: HermesConnection | null, localProfile?: string) {
+  if (!connection) {return ''}
+
+  const scope = connection.workspaceScope
+
+  return JSON.stringify([connection.connectionId, connection.baseUrl, connection.mode, connection.transport,
+    scope ? [scope.userId, scope.workspaceId, scope.organizationId] : localProfile])
+}
+
 export const OPERATIONS_DESTINATIONS = ['tasks', 'schedules', 'execution-history'] as const
 export type OperationsDestination = typeof OPERATIONS_DESTINATIONS[number]
 

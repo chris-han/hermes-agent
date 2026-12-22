@@ -6,7 +6,7 @@ import { launchCloudWorkerTurn } from './cloud-worker-turn'
 import type {ManagedDeviceEnrollment} from './managed-device-enrollment'
 import type {PersonalCapabilitySync,PersonalPin,PersonalSnapshot} from './personal-capability-sync'
 import type { TutorProgress } from './semantier-workspace-client'
-import { assertWorkspaceScope, createSemantierWorkspaceClient, type ManagedDeviceInventory, type ManagedDevicePermission, type PersistentFollowup, requireNativeCompletion, requireWorkspaceCompletion, type WingmanCapability, WORKSPACE_USER_STOP_ERROR, workspaceDesktopRead, type WorkspaceHistory, type WorkspaceIdentity, type WorkspaceMainContext, type WorkspaceNativeCancellation, type WorkspaceNativeSnapshot, type WorkspaceNativeSubmission, type WorkspaceScope, workspaceSidebarSessions, type WorkspaceWeixinApproval, type WorkspaceWeixinAssignment, type WorkspaceWeixinWork, type WorkspaceWingmanProfile } from './semantier-workspace-client'
+import { assertWorkspaceScope, createSemantierWorkspaceClient, desktopOperationsOwnerPath, type ManagedDeviceInventory, type ManagedDevicePermission, type PersistentFollowup, requireNativeCompletion, requireWorkspaceCompletion, type WingmanCapability, WORKSPACE_USER_STOP_ERROR, workspaceDesktopRead, type WorkspaceHistory, type WorkspaceIdentity, type WorkspaceMainContext, type WorkspaceNativeCancellation, type WorkspaceNativeSnapshot, type WorkspaceNativeSubmission, type WorkspaceScope, workspaceSidebarSessions, type WorkspaceWeixinApproval, type WorkspaceWeixinAssignment, type WorkspaceWeixinWork, type WorkspaceWingmanProfile } from './semantier-workspace-client'
 import type { WorkspaceProject, WorkspaceProjectCommit, WorkspaceProjectContinuation, WorkspaceProjectHead, WorkspaceProjectMaterials, WorkspaceProjectPin } from './semantier-workspace-client'
 
 export { assertWorkspaceScope } from './semantier-workspace-client'
@@ -167,7 +167,8 @@ export async function readScopedWorkspaceDesktop(
   }
 
   const sessionDetail = /^\/api\/sessions\/[^/]+(?:\/messages)?$/.test(url.pathname)
-  const protectedRead = startupReadPaths.has(url.pathname) || sessionDetail
+  const operationsRead = desktopOperationsOwnerPath(url) !== null
+  const protectedRead = startupReadPaths.has(url.pathname) || sessionDetail || operationsRead
   const checkBeforeRead = !resolvedScope || protectedRead
 
   const read = async (initialCheckFinished?: () => void) => {
@@ -179,7 +180,7 @@ export async function readScopedWorkspaceDesktop(
       initialCheckFinished?.()
     }
 
-    const result = await workspaceDesktopRead(client, path, profile)
+    const result = await workspaceDesktopRead(client, path, profile, scope)
     assertWorkspaceScope(await client.identity(), scope)
 
     return result
@@ -187,7 +188,7 @@ export async function readScopedWorkspaceDesktop(
 
   if (!protectedRead) {return read()}
 
-  if (sessionDetail) {return scheduleProtectedRead(owned, () => read())}
+  if (sessionDetail || operationsRead) {return scheduleProtectedRead(owned, () => read())}
 
   let pending = pendingStartupReads.get(owned)
 
@@ -230,6 +231,7 @@ return personal}
   ipcMain.handle('hermes:workspace:personal-prepare',(_event,origin:string,scope:WorkspaceScope,receipt:PersonalPin)=>personalOwner().prepare(origin,scope,receipt))
   ipcMain.handle('hermes:workspace:personal-admit',(_event,origin:string,scope:WorkspaceScope,receipt:PersonalPin,candidate:PersonalPin)=>personalOwner().admit(origin,scope,receipt,candidate))
   ipcMain.handle('hermes:workspace:personal-install',(_event,origin:string,scope:WorkspaceScope,receipt:PersonalPin,candidate:PersonalPin,replaceExisting?:boolean)=>personalOwner().install(origin,scope,receipt,candidate,replaceExisting))
+
   // Ephemeral ownership of this renderer's pending HTTP stream, never task state.
   const streams = new Map<string, {
     controller: AbortController; requestId: string; origin: string
@@ -243,6 +245,7 @@ return personal}
     await Promise.all(active.filter(stream => stream.ownsWorkerAdmission).map(stream => stream.done))
     await beforeAccountChange?.(origin)
   }
+
   const nativeStreams = new Map<string, { controller: AbortController; requestId: string; admission?: Promise<WorkspaceNativeSubmission> }>()
 
   const streamKey = (senderId: number, origin: string, scope: WorkspaceScope, sessionId: string) =>
@@ -379,10 +382,13 @@ return personal}
       (purpose !== 'login' && purpose !== 'link')) {
       throw new Error('Unsupported Weixin QR action')
     }
+
     const target = workspace(origin)
+
     if (purpose === 'login') {await changeAccount(target.origin)}
 
     const result = await target.client.startWeixin(provider, purpose)
+
     if (result.status === 'linked') {await signedIdentity(target)}
 
     return result
@@ -633,6 +639,7 @@ return personal}
     if (streams.has(key)) {throw new Error('A Main stream is already pending in this renderer.')}
     let settled!: () => void
     const done = new Promise<void>(resolve => {settled = resolve})
+
     const stream = { controller: new AbortController(), requestId: requestIdentity, origin: new URL(origin).origin,
       local: Boolean(resolveCloudLocalRuntime && !/^\/followup(?:\s|$)/.test(message)), ownsWorkerAdmission: false, done }
 
@@ -697,6 +704,7 @@ return personal}
         }
 
         admissionUnconfirmed = false
+
         const completed = await launchCloudWorkerTurn({
           python: runtime.python, cwd: runtime.cwd, env: runtime.env,
           signal: stream.controller.signal, worker: { ...worker, retireUnstarted },
@@ -711,6 +719,7 @@ return personal}
             }
           }
         })
+
         if (completed.failed || completed.interrupted || completed.error ||
             typeof completed.final_response !== 'string' || !completed.final_response.trim()) {
           throw new Error('The local Cloud turn did not complete. Recover the original conversation.')
@@ -731,8 +740,10 @@ return personal}
 
       if (cloudAnswer !== undefined) {
         const requestHash = createHash('sha256').update(message).digest('hex')
+
         const matches = result.messages.flatMap((row, index) =>
           row.role === 'user' && row.metadata?.durable_request_id === requestIdentity ? [index] : [])
+
         const start = matches[0]
 
         if (matches.length !== 1 || result.messages[start].metadata?.durable_request_hash !== requestHash) {
@@ -753,9 +764,11 @@ return personal}
       if (stream.controller.signal.aborted && !admissionUnconfirmed) {
         throw new Error(`${WORKSPACE_USER_STOP_ERROR}:${requestIdentity}`)
       }
+
       throw error
     } finally {
       settled()
+
       if (streams.get(key) === stream) {streams.delete(key)}
     }
   })

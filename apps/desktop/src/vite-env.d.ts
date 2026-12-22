@@ -26,6 +26,12 @@ declare module '@novnc/novnc' {
   }
 }
 
+declare module 'virtual:semantier-workspace-operations' {
+  import type { NativeWorkspaceOperationsLoader } from '@/browser-main'
+
+  export const loadWorkspaceOperations: NativeWorkspaceOperationsLoader | null
+}
+
 declare module 'virtual:semantier-office-renderer' {
   import type { ComponentType } from 'react'
 

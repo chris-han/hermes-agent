@@ -40,7 +40,9 @@ it('returns the authenticated origin-owned session partition only after checking
 it('signals account invalidation only after clearing the origin-owned cookie jar', async () => {
   const order: string[] = []
 
-  const owned = { fetch: vi.fn(async () => { order.push('revoked'); return Response.json({}) }), clearStorageData: vi.fn(async () => { order.push('cookies') }),
+  const owned = { fetch: vi.fn(async () => { order.push('revoked');
+
+ return Response.json({}) }), clearStorageData: vi.fn(async () => { order.push('cookies') }),
     clearCache: vi.fn(async () => { order.push('cache') }) }
 
   vi.mocked(session.fromPartition).mockReturnValue(owned as never)
@@ -218,7 +220,11 @@ it('stops Native work by awaiting its original admission and cancelling that exa
 
 it('waits for File Sync to stop before logout can clear account cookies',async()=>{
  const order:string[]=[]
- const owned={fetch:vi.fn(async()=>{order.push('revoked');return Response.json({})}),clearStorageData:vi.fn(async()=>{order.push('cookies')}),clearCache:vi.fn(async()=>{order.push('cache')})}
+
+ const owned={fetch:vi.fn(async()=>{order.push('revoked');
+
+return Response.json({})}),clearStorageData:vi.fn(async()=>{order.push('cookies')}),clearCache:vi.fn(async()=>{order.push('cache')})}
+
  vi.mocked(session.fromPartition).mockReturnValue(owned as never);vi.mocked(ipcMain.handle).mockClear()
  registerSemantierWorkspaceIpc(()=>{order.push('changed')},async()=>{order.push('sync-stopped')})
  const handler=vi.mocked(ipcMain.handle).mock.calls.find(([name])=>name==='hermes:workspace:logout')![1]
@@ -275,15 +281,19 @@ it('shares the signed default sidebar inventory with the actual native Main IPC'
   const { readScopedWorkspaceDesktop } = await import('./semantier-workspace-ipc')
   let release!: (value: Response) => void
   const first = new Promise<Response>(resolve => { release = resolve })
+
   const fetch = vi.fn().mockReturnValueOnce(first)
     .mockResolvedValueOnce(Response.json({ sessions: [{ key: 'main-a', title: 'Main' }] }))
     .mockResolvedValueOnce(Response.json(identity))
+
   vi.mocked(session.fromPartition).mockReturnValue({ fetch } as never)
   vi.mocked(ipcMain.handle).mockClear()
   registerSemantierWorkspaceIpc()
   const handler = vi.mocked(ipcMain.handle).mock.calls.find(([name]) => name === 'hermes:workspace:sessions')![1]
+
   const desktop = readScopedWorkspaceDesktop('https://cloud.example', scope,
     '/api/profiles/sessions/sidebar?recents_profile=default&recents_limit=40', 'default', scope)
+
   const registry = readScopedWorkspaceDesktop('https://cloud.example', scope, '/api/sessions', 'default', scope)
   const native = handler({} as never, 'https://cloud.example', scope)
   expect(fetch).toHaveBeenCalledTimes(1)
@@ -294,6 +304,23 @@ it('shares the signed default sidebar inventory with the actual native Main IPC'
   expect(a).toMatchObject({ sessions: [{ key: 'main-a', id: 'main-a', title: 'Main' }] })
   expect(b).toMatchObject({ recents: { sessions: a.sessions }, cron: { unavailable: true }, messaging: { unavailable: true } })
   expect(fetch).toHaveBeenCalledTimes(3)
+})
+
+it('binds the Operations read to the requested owner before and after the actual request', async () => {
+  const { readScopedWorkspaceDesktop } = await import('./semantier-workspace-ipc')
+
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json(identity))
+    .mockResolvedValueOnce(Response.json({ items: [], next_cursor: null }))
+    .mockResolvedValueOnce(Response.json({ ...identity, organization_id: 'different' }))
+
+  vi.mocked(session.fromPartition).mockReturnValue({ fetch } as never)
+
+  await expect(readScopedWorkspaceDesktop('https://cloud.example', scope,
+    '/api/work-items?limit=25', 'default', scope)).rejects.toThrow('changed')
+  expect(fetch).toHaveBeenCalledTimes(3)
+  expect(fetch.mock.calls[1][0]).toBe('https://cloud.example/api/work-items?limit=25')
+  expect(fetch.mock.calls[1][1]).toMatchObject({ method: 'GET', redirect: 'error',
+    headers: { 'X-Semantier-Workspace-Id': scope.workspaceId, 'X-Semantier-Organization-Id': scope.organizationId } })
 })
 
 it('joins overlapping startup inventory reads and rejects a changed scope before delivery', async () => {
@@ -328,14 +355,19 @@ it('starts distinct protected startup reads in sequence with fresh scope checks'
   const inventory = new Promise<Response>(resolve => { finishInventory = resolve })
   let inventoryReads = 0
   let identityReads = 0
+
   const fetch = vi.fn(async (input: string) => {
     if (new URL(input).pathname === '/auth/context') {
       identityReads += 1
+
       return identityReads === 1 ? initial : Response.json(identity)
     }
+
     inventoryReads += 1
+
     return inventoryReads === 1 ? inventory : Response.json({ sessions: [] })
   })
+
   vi.mocked(session.fromPartition).mockReturnValue({ fetch } as never)
 
   const origin = 'https://cloud.example'
@@ -357,10 +389,12 @@ it('starts distinct protected startup reads in sequence with fresh scope checks'
 
 it('checks a freshly resolved registry scope and revalidates after the protected read', async () => {
   const { readScopedWorkspaceDesktop } = await import('./semantier-workspace-ipc')
+
   const fetch = vi.fn()
     .mockResolvedValueOnce(Response.json(identity))
     .mockResolvedValueOnce(Response.json({ sessions: [] }))
     .mockResolvedValueOnce(Response.json({ ...identity, organization_id: 'changed' }))
+
   vi.mocked(session.fromPartition).mockReturnValue({ fetch } as never)
   const origin = 'https://cloud.example'
   const read = (resolved: typeof scope) => readScopedWorkspaceDesktop(origin, scope, '/api/sessions', 'default', resolved)
@@ -391,10 +425,12 @@ it('shares overlapping registry Bot roster reads without retaining completed res
   const gate = new Promise<Response>(resolve => { release = resolve })
   const profile = { name: 'bot-a', path: '/owned-profile' }
   const roster = () => Response.json({ bot_id: 'bot-a', native_profile_id: profile.path, profile })
+
   const fetch = vi.fn().mockReturnValueOnce(gate)
     .mockResolvedValueOnce(roster()).mockResolvedValueOnce(Response.json(identity))
     .mockResolvedValueOnce(Response.json(identity)).mockResolvedValueOnce(roster())
     .mockResolvedValueOnce(Response.json(identity))
+
   vi.mocked(session.fromPartition).mockReturnValue({ fetch } as never)
   const read = () => readScopedWorkspaceDesktop('https://cloud.example', scope, '/api/profiles', 'default', scope)
   const first = read()
@@ -414,31 +450,40 @@ it('shares overlapping registry Bot roster reads without retaining completed res
 it('launches a local Cloud turn through Chat and returns its committed Workspace history', async () => {
   const message = 'Continue locally'
   const requestIdentity = 'retained-local-request'
+
   const executionRef = createHash('sha256')
     .update(JSON.stringify([scope.userId, scope.workspaceId, scope.organizationId, 'original', requestIdentity]))
     .digest('hex').slice(0, 32)
+
   const history = { sessionId: 'original', messages: [
     { messageId: '1', role: 'user', text: message, metadata: {
       durable_request_id: requestIdentity, durable_request_hash: createHash('sha256').update(message).digest('hex')
     } },
     { messageId: '2', role: 'assistant', text: 'Local reply' }
   ] }
+
   const fetch = vi.fn(async (url: string) => {
     if (url.endsWith('/auth/context')) {return Response.json(identity)}
+
     if (url.includes('/worker-completion/')) {return new Response(null, { status: 404 })}
+
     if (url.endsWith('/worker-assignment')) {
       return Response.json({ session_id: 'workspace-a:original', execution_id: 'cloud:' + executionRef,
         owner_epoch: 1, generation: 0, launch: { model: 'model', account_id: 'payer', revision: 'pinned' } })
     }
+
     if (url.includes('/api/history?')) {return Response.json(history)}
     throw new Error('Unexpected request: ' + url)
   })
+
   vi.mocked(session.fromPartition).mockReturnValue({ fetch } as never)
   vi.mocked(ipcMain.handle).mockClear()
   vi.mocked(launchCloudWorkerTurn).mockResolvedValue({ final_response: 'Local reply' })
+
   const resolveLocal = vi.fn(async () => ({
     python: 'python', cwd: '/source', home: '/profile', workDir: '/workspace', env: {}
   }))
+
   registerSemantierWorkspaceIpc(undefined, undefined, undefined, undefined, resolveLocal)
   const handler = vi.mocked(ipcMain.handle).mock.calls.find(([name]) => name === 'hermes:workspace:send')![1]
 
@@ -460,20 +505,26 @@ it('recovers a completed Cloud turn without launching another worker', async () 
   const message = 'Continue'
   const requestHash = createHash('sha256').update(message).digest('hex')
   const answer = 'Already completed'
+
   const receipt = { request_id: requestIdentity, request_hash: requestHash,
     answer_hash: createHash('sha256').update(answer).digest('hex'), user_message_id: '1', assistant_message_id: '2' }
+
   const history = { sessionId: 'original', messages: [
     { messageId: '1', role: 'user', text: message, metadata: {
       durable_request_id: requestIdentity, durable_request_hash: requestHash
     } },
     { messageId: '2', role: 'assistant', text: answer }
   ] }
+
   const fetch = vi.fn(async (url: string) => {
     if (url.endsWith('/auth/context')) {return Response.json(identity)}
+
     if (url.includes('/worker-completion/')) {return Response.json(receipt)}
+
     if (url.includes('/api/history?')) {return Response.json(history)}
     throw new Error('Unexpected request: ' + url)
   })
+
   vi.mocked(session.fromPartition).mockReturnValue({ fetch } as never)
   vi.mocked(ipcMain.handle).mockClear()
   const resolveLocal = vi.fn()
@@ -491,20 +542,28 @@ it('stops the local Cloud worker before changing the FileX account', async () =>
   const executionRef = createHash('sha256')
     .update(JSON.stringify([scope.userId, scope.workspaceId, scope.organizationId, 'original', 'request-stop']))
     .digest('hex').slice(0, 32)
+
   const order: string[] = []
+
   const fetch = vi.fn(async (url: string) => {
     if (url.endsWith('/auth/context')) {return Response.json(identity)}
+
     if (url.includes('/worker-completion/')) {return new Response(null, { status: 404 })}
+
     if (url.endsWith('/worker-assignment')) {
       return Response.json({ session_id: 'workspace-a:original', execution_id: 'cloud:' + executionRef,
         owner_epoch: 1, generation: 0, launch: { model: 'model', account_id: 'payer', revision: 'pinned' } })
     }
+
     if (url.endsWith('/auth/logout')) {
       order.push('logout')
+
       return Response.json({})
     }
+
     throw new Error('Unexpected request: ' + url)
   })
+
   vi.mocked(session.fromPartition).mockReturnValue({ fetch,
     clearStorageData: vi.fn().mockResolvedValue(undefined), clearCache: vi.fn().mockResolvedValue(undefined) } as never)
   vi.mocked(ipcMain.handle).mockClear()
@@ -521,6 +580,7 @@ it('stops the local Cloud worker before changing the FileX account', async () =>
     async () => ({ python: 'python', cwd: '/source', home: '/profile', workDir: '/workspace', env: {} }))
   const handler = (name: string) => vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === 'hermes:workspace:' + name)![1]
   const event = { sender: { id: 101 } } as never
+
   const turn = expect(handler('send')(event, 'https://cloud.example', scope, 'original', 'hello', 'request-stop'))
     .rejects.toThrow('request-stop')
 
@@ -532,9 +592,11 @@ it('stops the local Cloud worker before changing the FileX account', async () =>
 
 it('retires an admitted but unstarted Cloud worker before sign-out', async () => {
   const requestId = 'stop-in-admission'
+
   const executionRef = createHash('sha256')
     .update(JSON.stringify([scope.userId, scope.workspaceId, scope.organizationId, 'original', requestId]))
     .digest('hex').slice(0, 32)
+
   const order: string[] = []
   let reachedAdmission!: () => void
   let finishAdmission!: () => void
@@ -543,7 +605,9 @@ it('retires an admitted but unstarted Cloud worker before sign-out', async () =>
 
   const fetch = vi.fn(async (url: string, init: RequestInit) => {
     if (url.endsWith('/auth/context')) { return Response.json(identity) }
+
     if (url.includes('/worker-completion/')) { return new Response(null, { status: 404 }) }
+
     if (url.endsWith('/worker-assignment')) {
       reachedAdmission()
       await pending
@@ -551,17 +615,20 @@ it('retires an admitted but unstarted Cloud worker before sign-out', async () =>
       return Response.json({ session_id: 'workspace-a:original', execution_id: 'cloud:' + executionRef,
         owner_epoch: 1, generation: 0, launch: { model: 'model', account_id: 'payer', revision: 'pinned' } })
     }
+
     if (url.endsWith('/worker-receipts')) {
       expect(JSON.parse(String(init.body))).toMatchObject({ sequence: 1, operation: 'execution.finish', payload: {} })
       order.push('retired')
 
       return Response.json({ status: 'terminal' })
     }
+
     if (url.endsWith('/auth/logout')) {
       order.push('logout')
 
       return Response.json({})
     }
+
     throw new Error('Unexpected request: ' + url)
   })
 
@@ -574,6 +641,7 @@ it('retires an admitted but unstarted Cloud worker before sign-out', async () =>
     async () => ({ python: 'python', cwd: '/source', home: '/profile', workDir: '/workspace', env: {} }))
   const handler = (name: string) => vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === 'hermes:workspace:' + name)![1]
   const event = { sender: { id: 102 } } as never
+
   const turn = expect(handler('send')(event, 'https://cloud.example', scope, 'original', 'hello', requestId))
     .rejects.toThrow(requestId)
 

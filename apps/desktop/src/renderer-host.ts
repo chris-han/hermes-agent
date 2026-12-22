@@ -2,6 +2,7 @@ import type { ComponentType } from 'react'
 
 import type { DesktopWorkspaceApi } from '../electron/semantier-workspace-ipc'
 
+import type { NativeWorkspaceOperationsLoader } from './browser-main'
 import type { createTaskPanes } from './components/pane-shell/task-panes'
 
 type DesktopApi = Window['hermesDesktop']
@@ -65,6 +66,7 @@ export type RendererHost = Pick<
     nativeRuntimeControl?: boolean
     navigate?: (to: string) => void
     workspaceRoutePaths?: ReadonlySet<string>
+    nativeWorkspaceOperations?: NativeWorkspaceOperationsLoader | null
     workspace?: RendererWorkspacePort
   } & WorkspaceViews
 

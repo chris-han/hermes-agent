@@ -22,6 +22,7 @@ import '@/debug/dev-only'
 
 import { createRoot } from 'react-dom/client'
 import { HashRouter } from 'react-router'
+import { loadWorkspaceOperations } from 'virtual:semantier-workspace-operations'
 
 import App from './app'
 import { NATIVE_OPERATIONS_ROUTE } from './app/routes'
@@ -37,12 +38,15 @@ import { installRendererHost } from './renderer-host'
 import { DesktopRendererProviders } from './renderer-root'
 
 if (window.hermesDesktop?.semantierUi) {
+  document.documentElement.dataset.nativeDesktop = 'true'
+
   const workspaceTaskPanes = createTaskPanes()
   workspaceTaskPanes.bind(revealTaskPane)
   document.getElementById('root')?.addEventListener('click', openSource, true)
   installRendererHost({
     ...window.hermesDesktop,
     workspaceTaskPanes,
+    nativeWorkspaceOperations: loadWorkspaceOperations,
     operationsPreview: { mode: 'native-local', path: NATIVE_OPERATIONS_ROUTE, workspaces: [] },
     workspaceRoutePaths: new Set([NATIVE_OPERATIONS_ROUTE]),
   })

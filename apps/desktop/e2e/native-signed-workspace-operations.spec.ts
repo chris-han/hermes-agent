@@ -1,0 +1,100 @@
+import { setupMockBackend, waitForAppReady } from './fixtures'
+import { expect, test } from './test'
+
+const origin = process.env.OPERATIONS_NATIVE_DESKTOP_ORIGIN
+const login = process.env.OPERATIONS_DEV_LOGIN
+const password = process.env.OPERATIONS_DEV_PASSWORD
+const label = 'Isolated Operations Workspace'
+
+test.skip(!origin || !login || !password, 'Requires the opt-in, signed disposable Runtime/Workspace harness.')
+test.use({ screenshot: 'off', trace: 'off', video: 'off' })
+
+test('installed-entry renderer opens native Operations over genuine signed Workspace owners', async () => {
+  test.setTimeout(150_000)
+
+  if (!origin || !login || !password || new URL(origin).hostname !== '127.0.0.1') {throw new Error('A signed loopback target is required.')}
+
+  const title = process.env.OPERATIONS_NATIVE_WORK_TITLE ?? ''
+  const workId = process.env.OPERATIONS_NATIVE_WORK_ID ?? ''
+  const runId = process.env.OPERATIONS_NATIVE_RUN_ID ?? ''
+  const chatId = process.env.OPERATIONS_NATIVE_CHAT ?? ''
+
+  if (!title || !workId || !runId || !chatId) {throw new Error('Expected records from the actual test owners are required.')}
+
+  const fixture = await setupMockBackend()
+  const { page } = fixture
+
+  try {
+    await waitForAppReady(fixture)
+    await page.setViewportSize({ width: 1500, height: 860 })
+
+    const authorized = await page.evaluate(async credentials => {
+      const native = (window as Window & { hermesDesktop?: {
+        workspace?: { passwordLogin: (origin: string, login: string, password: string) => Promise<{ authenticated: boolean }> }
+        connections: { save: (source: { kind: 'cloud'; label: string; transport: 'semantier-workspace-http'; url: string }) => Promise<{ ok: boolean }> }
+      } }).hermesDesktop
+
+      if (!native?.workspace) {return false}
+
+      const identity = await native.workspace.passwordLogin(credentials.origin, credentials.login, credentials.password)
+
+      if (!identity.authenticated) {return false}
+
+      const result = await native.connections.save({ kind: 'cloud', label: credentials.label,
+        transport: 'semantier-workspace-http', url: credentials.origin })
+
+      return result.ok
+    }, { origin, login, password, label })
+
+    expect(authorized).toBe(true)
+    const environment = page.getByRole('group', { name: 'Execution environment', exact: true })
+
+    await environment.getByRole('button').click()
+    await page.getByRole('menuitemradio', { name: label, exact: true }).click()
+    await expect(environment.getByRole('button')).toHaveAccessibleName(new RegExp(label), { timeout: 50_000 })
+    const nav = page.getByRole('navigation', { name: 'Navigation', exact: true })
+    const operations = nav.getByRole('button', { name: 'Operations', exact: true })
+
+    await expect(operations).toBeVisible()
+    await expect(nav.getByRole('button', { name: 'Job', exact: true })).toHaveCount(0)
+    await operations.click()
+    await page.getByRole('menuitem', { name: 'Tasks', exact: true }).click()
+    const signed = page.locator('[data-operations-owner="workspace"]')
+    const retained = signed.getByRole('button', { name: 'Open retained result for ' + title, exact: true })
+    const inspector = page.locator('[data-slot="operations-preview-inspector"]')
+
+    await expect(retained).toBeVisible({ timeout: 35_000 })
+    const board = signed.getByRole('region', { name: 'Kanban', exact: true })
+
+    await expect(board).toHaveCSS('display', 'grid')
+    expect(await board.evaluate(el => window.getComputedStyle(el).gridTemplateColumns.split(' ').length)).toBe(4)
+    const headerHeight = await page.locator('[data-asimov-rail-header="true"]').first()
+      .evaluate(el => window.getComputedStyle(el).height)
+
+    await expect(signed.locator('[data-slot="asimov-center-rail-footer"]')).toHaveCSS('height', headerHeight)
+    await retained.click()
+    await expect(inspector.getByText(workId, { exact: true })).toBeVisible()
+    await expect(inspector.getByText('Verified source result', { exact: true })).toBeVisible()
+    await expect(inspector.getByRole('button', { name: 'Request Running' })).toHaveCount(0)
+
+    await operations.click()
+    await page.getByRole('menuitem', { name: 'Schedules', exact: true }).click()
+    await expect(page).toHaveURL(/#\/operations\?destination=schedules/)
+    const schedules = signed.getByRole('table', { name: 'Schedule definitions' })
+
+    await expect(schedules).toBeVisible({ timeout: 22_000 })
+    await schedules.getByRole('button', { name: title, exact: true }).click()
+    await expect(inspector.getByText(workId, { exact: true })).toBeVisible()
+    await inspector.getByRole('button', { name: /View this schedule.s attempts/ }).click()
+    await expect(page).toHaveURL(/#\/operations\?destination=execution-history/)
+    await signed.getByRole('button', { name: title, exact: true }).click({ timeout: 35_000 })
+    await expect(inspector.getByText(runId, { exact: true })).toBeVisible()
+    await inspector.getByRole('button', { name: 'Open exact task revision', exact: true }).click()
+    await expect(inspector.getByText(workId, { exact: true })).toBeVisible()
+    await inspector.getByRole('button', { name: 'Open original Chat', exact: true }).click()
+    await expect(page).toHaveURL(new RegExp('#/' + chatId + '$'))
+    await expect(page.getByText('A harmless retained Chat for the operations result check.', { exact: true })).toBeVisible({ timeout: 25_000 })
+  } finally {
+    await fixture.cleanup()
+  }
+})

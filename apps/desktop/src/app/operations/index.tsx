@@ -9,6 +9,7 @@ import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { type SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { getRendererHost } from '@/renderer-host'
 import { $profileScope } from '@/store/profile'
 import { $connection } from '@/store/session'
 
@@ -16,7 +17,8 @@ import { $operationsPreviewRail } from '../contrib/operations-preview-rail'
 import { CronView } from '../cron'
 import { ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, contributedRoutes, CRON_ROUTE, NATIVE_OPERATIONS_ROUTE, navigateToWorkspacePage, ROUTES_AREA } from '../routes'
 
-import { OPERATIONS_DESTINATIONS, operationsDestination, operationsLabel, operationsSearch } from './navigation'
+import { desktopOperationsOwner, desktopOperationsScope, OPERATIONS_DESTINATIONS, operationsDestination, operationsLabel, operationsSearch } from './navigation'
+import { SignedWorkspaceOperations } from './workspace'
 
 export function DesktopOperationsView({ onOpenSession }: {
   onOpenSession: (sessionId: string, session?: SessionInfo) => void
@@ -33,10 +35,9 @@ export function DesktopOperationsView({ onOpenSession }: {
   const kanban = routes.find(route => route.path === '/kanban')
   const dashboard = routes.find(route => route.path === '/dashboard')
   const destination = operationsDestination(search)
-  const remote = Boolean(connection && (connection.mode !== 'local' || connection.transport === 'semantier-workspace-http'))
-
-  const scope = connection ? JSON.stringify([connection.connectionId, connection.baseUrl, profile,
-    connection.workspaceScope ?? null]) : ''
+  const owner = desktopOperationsOwner(connection, Boolean(getRendererHost()?.nativeWorkspaceOperations))
+  const scope = desktopOperationsScope(connection, profile)
+  const resetSearch = operationsSearch('', destination)
 
   const lastScope = useRef(scope)
   const changedScope = Boolean(scope && lastScope.current && lastScope.current !== scope)
@@ -44,28 +45,27 @@ export function DesktopOperationsView({ onOpenSession }: {
 
   // eslint-disable-next-line no-restricted-syntax -- record the previous route owner; live requests read the connection directly
   useEffect(() => {
-    if (!scope || remote) {return}
+    if (!scope || owner === 'unsupported') {return}
 
     const changed = lastScope.current && lastScope.current !== scope
 
     lastScope.current = scope
 
-    if (!changed) {return}
-
-    const query = new URLSearchParams(search)
-
-    if (query.has('job')) {
-      query.delete('job')
-      navigate(NATIVE_OPERATIONS_ROUTE + (query.size ? '?' + query.toString() : ''), { replace: true })
+    if (changed && search !== resetSearch) {
+      navigate(NATIVE_OPERATIONS_ROUTE + resetSearch, { replace: true })
     }
-  }, [navigate, remote, scope, search])
+  }, [navigate, owner, resetSearch, scope, search])
 
   const select = (next: typeof destination, nextJob?: string) => {
     navigate(NATIVE_OPERATIONS_ROUTE + operationsSearch(search, next, nextJob))
   }
 
-  if (remote) {
+  if (owner === 'unsupported') {
     return <Navigate replace to={CRON_ROUTE} />
+  }
+
+  if (owner === 'workspace') {
+    return <SignedWorkspaceOperations key={scope} scope={scope} search={changedScope ? resetSearch : search} />
   }
 
   return <>

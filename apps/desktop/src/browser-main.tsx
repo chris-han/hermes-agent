@@ -32,6 +32,8 @@ export interface BrowserWorkspaceRouteProps {
   search: string
   navigate: (to: string, replace?: boolean) => void
   onSearchChange: (search: string, replace: boolean) => void
+  operationsRead?: (target: 'tasks' | 'monitoring' | { workId: string }, signal?: AbortSignal) => Promise<unknown>
+  operationsLocale?: string
   operationsPreviewInspectorRail?: HTMLElement | null
   operationsPreviewChatRail?: HTMLElement | null
   OperationsTaskComposer?: typeof OperationsPreviewChatComposer
@@ -43,6 +45,10 @@ export interface BrowserWorkspaceRouteProps {
   openOperationsPreviewFile?: (file: OperationsPreviewFile) => (() => void) | undefined
   revealOperationsPreviewInspector?: () => void
 }
+
+export type NativeWorkspaceOperationsLoader = () => Promise<{
+  NativeOperationsReadView: ComponentType<BrowserWorkspaceRouteProps>
+}>
 
 type OperationsTaskChat = {
   history: (sessionId: string, signal: AbortSignal) => Promise<WorkspaceHistory>
