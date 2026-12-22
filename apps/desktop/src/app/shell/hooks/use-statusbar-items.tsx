@@ -88,7 +88,7 @@ import {
 import { useTheme } from '@/themes'
 import type { StatusResponse, UsageStats } from '@/types/hermes'
 
-import { CRON_ROUTE, MESSAGING_ROUTE, PROFILES_ROUTE, routePathname, SETTINGS_ROUTE, WEBHOOKS_ROUTE } from '../../routes'
+import { MESSAGING_ROUTE, OPERATIONS_SCHEDULES_ROUTE, PROFILES_ROUTE, routePathname, SETTINGS_ROUTE, WEBHOOKS_ROUTE } from '../../routes'
 import type { StatusbarItem } from '../statusbar-controls'
 
 const EMPTY_USAGE: UsageStats = { calls: 0, input: 0, output: 0, total: 0 }
@@ -178,6 +178,7 @@ export function useStatusbarItems({
   ], [locale, semantierUi, settingsLabel, sidebarNavigation, t])
 
   const copy = t.shell.statusbar
+  const schedulesLabel = locale.startsWith('zh') ? '排程' : 'Schedules'
   const freeTierCopy = t.freeTier
   const fileMenu = t.fileMenu
   const primaryActiveSessionId = useStore($activeSessionId)
@@ -749,9 +750,9 @@ export function useStatusbarItems({
       {
         icon: <Clock className="size-3" />,
         id: 'cron',
-        label: copy.cron,
-        to: CRON_ROUTE,
-        toggleLabel: copy.cron,
+        label: schedulesLabel,
+        to: OPERATIONS_SCHEDULES_ROUTE,
+        toggleLabel: schedulesLabel,
         variant: 'action'
       },
       {
@@ -769,6 +770,7 @@ export function useStatusbarItems({
       changeWorkspaceItem,
       commandCenterOpen,
       copy,
+      schedulesLabel,
       currentCwd,
       cwdLabel,
       cwdMatchesProject,

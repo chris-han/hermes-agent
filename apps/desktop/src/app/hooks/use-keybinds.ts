@@ -104,10 +104,10 @@ import {
   AGENTS_ROUTE,
   ARTIFACTS_ROUTE,
   CAPABILITIES_ROUTE,
-  CRON_ROUTE,
   MESSAGING_ROUTE,
   navigateToWorkspacePage,
   NEW_CHAT_ROUTE,
+  OPERATIONS_SCHEDULES_ROUTE,
   PROFILES_ROUTE,
   sessionRoute,
   SETTINGS_ROUTE
@@ -305,7 +305,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'nav.capabilities': () => navigateToWorkspacePage(navigate, CAPABILITIES_ROUTE),
     'nav.messaging': () => navigateToWorkspacePage(navigate, MESSAGING_ROUTE),
     'nav.artifacts': () => navigateToWorkspacePage(navigate, ARTIFACTS_ROUTE),
-    'nav.cron': () => navigate(CRON_ROUTE),
+    'nav.cron': () => navigate(OPERATIONS_SCHEDULES_ROUTE),
     'nav.agents': () => navigate(AGENTS_ROUTE),
 
     'session.new': () => {

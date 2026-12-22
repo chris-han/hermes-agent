@@ -17,8 +17,9 @@ export const CAPABILITIES_ROUTE = '/capabilities'
 export const MESSAGING_ROUTE = '/messaging'
 export const WEBHOOKS_ROUTE = '/webhooks'
 export const ARTIFACTS_ROUTE = '/artifacts'
-export const CRON_ROUTE = '/cron'
 export const NATIVE_OPERATIONS_ROUTE = '/operations'
+export const OPERATIONS_SCHEDULES_ROUTE = '/operations?destination=schedules'
+const RETIRED_SCHEDULES_PATHS = new Set(['/cron', '/jobs', '/operations-dev'])
 export const PROFILES_ROUTE = '/profiles'
 export const AGENTS_ROUTE = '/agents'
 export const STARMAP_ROUTE = '/starmap'
@@ -30,7 +31,6 @@ export type AppView =
   | 'capabilities'
   | 'chat'
   | 'command-center'
-  | 'cron'
   // A contributed (plugin) full page at its own route — NOT chat. Without this
   // distinction contributed paths fell through appViewForPath's 'chat' default,
   // so the sidebar kept a session highlighted and the titlebar kept the
@@ -49,7 +49,6 @@ export type AppRouteId =
   | 'artifacts'
   | 'capabilities'
   | 'command-center'
-  | 'cron'
   | 'messaging'
   | 'new'
   | 'operations'
@@ -73,7 +72,6 @@ export const APP_ROUTES = [
   { id: 'messaging', path: MESSAGING_ROUTE, view: 'messaging' },
   { id: 'webhooks', path: WEBHOOKS_ROUTE, view: 'webhooks' },
   { id: 'artifacts', path: ARTIFACTS_ROUTE, view: 'artifacts' },
-  { id: 'cron', path: CRON_ROUTE, view: 'cron' },
   { id: 'operations', path: NATIVE_OPERATIONS_ROUTE, view: 'operations' },
   { id: 'profiles', path: PROFILES_ROUTE, view: 'profiles' },
   { id: 'agents', path: AGENTS_ROUTE, view: 'agents' },
@@ -81,7 +79,7 @@ export const APP_ROUTES = [
 ] as const satisfies readonly AppRoute[]
 
 const APP_VIEW_BY_PATH = new Map<string, AppView>(APP_ROUTES.map(route => [route.path, route.view]))
-const RESERVED_PATHS: ReadonlySet<string> = new Set(APP_ROUTES.map(route => route.path))
+const RESERVED_PATHS: ReadonlySet<string> = new Set([...APP_ROUTES.map(route => route.path), ...RETIRED_SCHEDULES_PATHS])
 
 // ── Contributed routes — the `routes` registry area ─────────────────────────
 // A contribution mounts a FULL PAGE in the workspace pane at `data.path`
@@ -241,6 +239,10 @@ export function sessionRoute(sessionId: string): string {
 
 export function appViewForPath(pathname: string): AppView {
   const path = routePathname(pathname)
+
+  if (RETIRED_SCHEDULES_PATHS.has(path)) {
+    return 'operations'
+  }
 
   if (isNewChatRoute(path) || routeSessionId(path)) {
     return 'chat'

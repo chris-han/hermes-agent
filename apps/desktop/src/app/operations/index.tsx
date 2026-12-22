@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
-import { Navigate, useLocation, useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -15,7 +15,7 @@ import { $connection } from '@/store/session'
 
 import { $operationsPreviewRail } from '../contrib/operations-preview-rail'
 import { CronView } from '../cron'
-import { ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, contributedRoutes, CRON_ROUTE, NATIVE_OPERATIONS_ROUTE, navigateToWorkspacePage, ROUTES_AREA } from '../routes'
+import { ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, contributedRoutes, NATIVE_OPERATIONS_ROUTE, navigateToWorkspacePage, ROUTES_AREA } from '../routes'
 
 import { desktopOperationsOwner, desktopOperationsScope, OPERATIONS_DESTINATIONS, operationsDestination, operationsLabel, operationsSearch } from './navigation'
 import { SignedWorkspaceOperations } from './workspace'
@@ -61,7 +61,11 @@ export function DesktopOperationsView({ onOpenSession }: {
   }
 
   if (owner === 'unsupported') {
-    return <Navigate replace to={CRON_ROUTE} />
+    return <section aria-label={operationsLabel(destination, locale)} className="p-4 text-sm">
+      <p role="status">{zh
+        ? '当前连接未提供已授权的运营数据。请选择本机或已登录的工作区。'
+        : 'This connection does not provide authorized Operations data. Choose This device or a signed Workspace.'}</p>
+    </section>
   }
 
   if (owner === 'workspace') {

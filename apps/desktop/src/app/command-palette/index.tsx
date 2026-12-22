@@ -102,10 +102,10 @@ import {
   ARTIFACTS_ROUTE,
   CAPABILITIES_ROUTE,
   COMMAND_CENTER_ROUTE,
-  CRON_ROUTE,
   MESSAGING_ROUTE,
   navigateToWorkspacePage,
   NEW_CHAT_ROUTE,
+  OPERATIONS_SCHEDULES_ROUTE,
   PROFILES_ROUTE,
   SETTINGS_ROUTE,
   STARMAP_ROUTE
@@ -562,7 +562,7 @@ export function CommandPalette() {
 }
 
 function CommandPaletteBody({ onExited }: { onExited: () => void }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const pendingPage = useStore($commandPalettePage)
   const pendingSeed = useStore($commandPaletteSeed)
   const bindings = useStore($bindings)
@@ -910,9 +910,9 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             action: 'nav.cron',
             icon: Clock,
             id: 'nav-cron',
-            keywords: ['schedule', 'jobs'],
-            label: t.shell.statusbar.cron,
-            run: go(CRON_ROUTE)
+            keywords: ['operations', 'schedule'],
+            label: locale.startsWith('zh') ? '运营：排程' : 'Operations: Schedules',
+            run: go(OPERATIONS_SCHEDULES_ROUTE)
           },
           { action: 'nav.profiles', icon: Users, id: 'nav-profiles', label: t.profiles.title, run: go(PROFILES_ROUTE) },
           { action: 'nav.agents', icon: Cpu, id: 'nav-agents', label: t.agents.title, run: go(AGENTS_ROUTE) },

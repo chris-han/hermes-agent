@@ -162,19 +162,19 @@ describe('TitlebarControls fixed clusters', () => {
   })
 
   it('marks the current functional navigation domain from the active route', () => {
-    renderControls('/cron', { asimov: true })
+    renderControls('/operations?destination=schedules', { asimov: true })
 
-    const work = screen.getByRole('button', { name: 'Job' })
+    const work = screen.getByRole('button', { name: 'Operations' })
     const chat = screen.getByRole('button', { name: 'Chat' })
     expect(work.getAttribute('aria-current')).toBe('page')
     expect(work.className).toContain('text-foreground')
     expect(work.className).toContain('asimov-functional-tab-active')
-    expect(work.querySelector('[data-slot="line-tab-label"]')?.textContent).toBe('Job')
+    expect(work.querySelector('[data-slot="line-tab-label"]')?.textContent).toBe('Operations')
     expect(chat.getAttribute('aria-current')).toBeNull()
     expect(work.className).not.toContain('border-[var(--asimov-action)]')
   })
 
-  it('keeps native Job navigation when no Operations route has been registered', () => {
+  it('uses canonical Operations when no optional fixture route has been registered', () => {
     const uninstallHost = installRendererHost({
       ...createBrowserWorkspaceHost(),
       operationsPreview: { path: '/operations-preview', workspaces: [] },
@@ -182,9 +182,9 @@ describe('TitlebarControls fixed clusters', () => {
     })
 
     try {
-      renderControls('/cron', { asimov: true })
-      expect(screen.getByRole('button', { name: 'Job' }).getAttribute('aria-current')).toBe('page')
-      expect(screen.queryByRole('button', { name: 'Operations' })).toBeNull()
+      renderControls('/operations?destination=schedules', { asimov: true })
+      expect(screen.getByRole('button', { name: 'Operations' }).getAttribute('aria-current')).toBe('page')
+      expect(screen.queryByRole('button', { name: 'Job' })).toBeNull()
     } finally {
       uninstallHost()
     }
@@ -192,7 +192,7 @@ describe('TitlebarControls fixed clusters', () => {
 
   it.each([
     { path: '/operations', mode: 'native-local' as const },
-    { path: '/operations-dev', mode: 'signed-read' as const },
+    { path: '/operations', mode: 'signed-read' as const },
     { path: '/operations-preview', mode: undefined },
   ])('uses the exact host-registered Operations route at $path', async ({ path, mode }) => {
     const uninstallHost = installRendererHost({
@@ -272,7 +272,7 @@ describe('TitlebarControls fixed clusters', () => {
     }
   })
 
-  it.each(['semantier-workspace-http', undefined])('preserves Job on unqualified remote connections (%s)', transport => {
+  it.each(['semantier-workspace-http', undefined])('keeps canonical Operations navigation on unqualified remote connections (%s)', transport => {
     const uninstallHost = installRendererHost({
       ...createBrowserWorkspaceHost(),
       operationsPreview: { path: '/operations', mode: 'native-local', workspaces: [] },
@@ -283,9 +283,9 @@ describe('TitlebarControls fixed clusters', () => {
     $connection.set({ baseUrl: 'https://example.test', mode: 'remote', transport } as NonNullable<typeof originalConnection>)
 
     try {
-      renderControls('/cron', { asimov: true })
-      expect(screen.getByRole('button', { name: 'Job' }).getAttribute('aria-current')).toBe('page')
-      expect(screen.queryByRole('button', { name: 'Operations' })).toBeNull()
+      renderControls('/operations?destination=schedules', { asimov: true })
+      expect(screen.getByRole('button', { name: 'Operations' }).getAttribute('aria-current')).toBe('page')
+      expect(screen.queryByRole('button', { name: 'Job' })).toBeNull()
     } finally {
       $connection.set(originalConnection)
       uninstallHost()
@@ -306,7 +306,7 @@ describe('TitlebarControls fixed clusters', () => {
   it('pushes the functional navigation to the trailing edge of the flexible center slot', () => {
     renderControls('/', { asimov: true })
 
-    const nav = screen.getByRole('button', { name: 'Job' }).closest('nav')
+    const nav = screen.getByRole('button', { name: 'Operations' }).closest('nav')
 
     expect(nav?.classList.contains('ml-auto')).toBe(true)
     expect(nav?.parentElement?.classList.contains('flex')).toBe(true)

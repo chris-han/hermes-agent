@@ -57,6 +57,7 @@ export function createTaskPanes(RailFrame: ComponentType<{ children: ReactNode }
     return active ? (
       <div
         className="h-full min-h-0 min-w-0 overflow-hidden"
+        data-slot={side === 'sidebar' ? 'workspace-global-left-rail' : 'workspace-global-inspector'}
         ref={slots[side].mount}
       />
     ) : (

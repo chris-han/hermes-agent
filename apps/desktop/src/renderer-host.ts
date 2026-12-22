@@ -30,7 +30,7 @@ export interface WorkspaceViews {
   }
   operationsChatDelegationView?: ComponentType<{ sessionId: string; onClose: () => void; openWork: (id: string, revision: number) => void }>
   operationsChatResultsView?: ComponentType<{ sessionId: string; openWork: (id: string, revision: number) => void }>
-  scheduledWorkView?: ComponentType
+  workspaceOperationsView?: ComponentType
   organizationSettingsView?: ComponentType
   accountSettingsView?: ComponentType
   providerSettingsView?: ComponentType<{ advanced: boolean }>

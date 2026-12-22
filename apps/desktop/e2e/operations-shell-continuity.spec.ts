@@ -96,10 +96,10 @@ test('Electron source keeps the shared Asimov shell and returns from its native 
 
     const baseline = await readChrome()
     expect(baseline.height).toBeCloseTo(24, 1)
-    const work = nav.getByRole('button', { name: /^(Job|Work|Jobs)$/ })
+    const work = nav.getByRole('button', { name: /^Operations$/ })
     await work.press('Enter')
-    await page.getByRole('menuitem', { name: /Cron|Scheduled job/i }).first().press('Enter')
-    await expect(page).toHaveURL(/#\/cron(?:\?|$)/)
+    await page.getByRole('menuitem', { name: /^Schedules$/ }).first().press('Enter')
+    await expect(page).toHaveURL(/#\/operations\?destination=schedules(?:&|$)/)
     await expect(work).toHaveAttribute('aria-current', 'page')
     expect(await readChrome()).toEqual(baseline)
     await chat.press('Enter')

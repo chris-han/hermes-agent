@@ -386,7 +386,7 @@ test('source Electron fixture boots canonical default and produces useful failur
       const header = page.locator('[data-asimov-global-header]')
       const nav = header.getByRole('navigation')
       const chat = nav.getByRole('button', { name: /^(Chat|对话|對話)$/ })
-      const job = nav.getByRole('button', { name: /^(Job|作业|作業)$/ })
+      const job = nav.getByRole('button', { name: /^(Operations|运营)$/ })
 
       await chat.focus()
       await page.keyboard.press('Tab')
@@ -415,8 +415,8 @@ test('source Electron fixture boots canonical default and produces useful failur
       await expect(composer).toHaveText(draft)
 
       await job.press('Enter')
-      await page.getByRole('menuitem', { name: /Cron|Scheduled jobs|定时作业|定時作業/i }).press('Enter')
-      await expect(page).toHaveURL(/\/cron(?:[?#]|$)/)
+      await page.getByRole('menuitem', { name: /^(Schedules|排程)$/ }).press('Enter')
+      await expect(page).toHaveURL(/\/operations\?destination=schedules(?:[&#]|$)/)
       await expect(job).toHaveAttribute('aria-current', 'page')
 
       const capabilities = nav.getByRole('button', { name: /^(Capabilities|能力)$/ })

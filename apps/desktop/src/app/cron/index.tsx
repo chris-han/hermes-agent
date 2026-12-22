@@ -328,7 +328,7 @@ export function CronView(props: CronViewProps) {
   }
 
   const copy = semantierWorkspaceCopy(locale)
-  const jobsUrl = new URL('/jobs', connection.baseUrl).href
+  const jobsUrl = new URL('/desktop/operations?destination=schedules&schedule-view=manage', connection.baseUrl).href
 
   return (
     <Panel closeLabel={t.cron.close} onClose={props.onClose}>

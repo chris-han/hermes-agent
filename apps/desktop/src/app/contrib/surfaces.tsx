@@ -25,7 +25,7 @@ import { $currentProvider, $freshDraftReady, $gatewayState } from '@/store/sessi
 import { ChatView } from '../chat'
 import { ChatSidebar } from '../chat/sidebar'
 import { TerminalPaneChrome } from '../right-sidebar/terminal/chrome'
-import { contributedRoutes, NEW_CHAT_ROUTE, ROUTES_AREA, sessionRoute } from '../routes'
+import { contributedRoutes, NATIVE_OPERATIONS_ROUTE, NEW_CHAT_ROUTE, ROUTES_AREA, sessionRoute } from '../routes'
 import { useStatusSnapshot } from '../shell/hooks/use-status-snapshot'
 import { useStatusbarItems } from '../shell/hooks/use-statusbar-items'
 import { ModelMenuPanel } from '../shell/model-menu-panel'
@@ -42,7 +42,6 @@ import type { SidebarActions, WiringActions } from './types'
 // (agents/settings/…) are the controller's and stay in wiring.tsx.
 const ArtifactsView = lazy(async () => ({ default: (await import('../artifacts')).ArtifactsView }))
 const MessagingView = lazy(async () => ({ default: (await import('../messaging')).MessagingView }))
-const CronView = lazy(async () => ({ default: (await import('../cron')).CronView }))
 const DesktopOperationsView = lazy(async () => ({ default: (await import('../operations')).DesktopOperationsView }))
 const CapabilitiesView = lazy(async () => ({ default: (await import('../capabilities')).CapabilitiesView }))
 
@@ -76,6 +75,18 @@ function CapabilitiesRoute() {
   }
 
   return <CapabilitiesView setStatusbarItemGroup={setStatusbarItemGroup} />
+}
+
+function FormerOperationsRedirect({ schedules = false }: { schedules?: boolean }) {
+  const [search] = useSearchParams()
+  const next = new URLSearchParams(search)
+  if (schedules) {
+    next.set('destination', 'schedules')
+    if (getRendererHost()?.workspaceOperationsView) {
+      next.set('schedule-view', 'manage')
+    }
+  }
+  return <Navigate replace to={NATIVE_OPERATIONS_ROUTE + (next.size ? '?' + next.toString() : '')} />
 }
 
 export function LegacySessionRedirect() {
@@ -238,6 +249,7 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
     </div>
   )
 
+  const WorkspaceOperations = getRendererHost()?.workspaceOperationsView
   return (
     <Routes>
       <Route element={chatView} index />
@@ -247,10 +259,13 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
       <Route element={page(<ArtifactsView setStatusbarItemGroup={setStatusbarItemGroup} />)} path="artifacts" />
       <Route element={null} path="agents" />
       <Route element={null} path="command-center" />
-      <Route element={page(<CronView onOpenSession={(id, session) => actions.onResumeSession(id, session)} />)} path="cron" />
-      <Route element={getRendererHost()?.operationsPreview?.mode === 'native-local'
-        ? page(<DesktopOperationsView onOpenSession={(id, session) => actions.onResumeSession(id, session)} />)
-        : <Navigate replace to={NEW_CHAT_ROUTE} />} path="operations" />
+      {/* Historic links redirect; the former schedules page is never mounted. */}
+      <Route element={<FormerOperationsRedirect schedules />} path="cron" />
+      <Route element={<FormerOperationsRedirect schedules />} path="jobs" />
+      <Route element={<FormerOperationsRedirect />} path="operations-dev" />
+      <Route element={WorkspaceOperations
+        ? page(<WorkspaceOperations />)
+        : page(<DesktopOperationsView onOpenSession={(id, session) => actions.onResumeSession(id, session)} />)} path="operations" />
       <Route element={null} path="profiles" />
       <Route element={null} path="settings" />
       <Route element={null} path="starmap" />

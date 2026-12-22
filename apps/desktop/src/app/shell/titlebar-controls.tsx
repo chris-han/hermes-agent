@@ -46,14 +46,13 @@ import {
 } from '@/store/layout'
 import { $contextualBrowserRail, openBrowserAddress } from '@/store/preview'
 import { openRouteTile } from '@/store/route-tiles'
-import { $connection } from '@/store/session'
 import { $unreadSessionCount } from '@/store/session-dot-state'
 import { $titlebarAppActionsSide, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-app-actions'
 import { useTheme } from '@/themes'
 
 import { asimovTitlebarCssHeight } from '../../../electron/window-controls'
-import { desktopOperationsOwner, OPERATIONS_DESTINATIONS, operationsDestination, operationsLabel } from '../operations/navigation'
-import { appViewForPath, ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, CRON_ROUTE, hidesFixedTitlebarClusters, isOverlayView, MESSAGING_ROUTE, navigateToWorkspacePage, NEW_CHAT_ROUTE, PROFILES_ROUTE, routePathname, SETTINGS_ROUTE, WEBHOOKS_ROUTE } from '../routes'
+import { OPERATIONS_DESTINATIONS, operationsDestination, operationsLabel } from '../operations/navigation'
+import { appViewForPath, CAPABILITIES_ROUTE, hidesFixedTitlebarClusters, isOverlayView, MESSAGING_ROUTE, NATIVE_OPERATIONS_ROUTE, navigateToWorkspacePage, NEW_CHAT_ROUTE, PROFILES_ROUTE, routePathname, SETTINGS_ROUTE, WEBHOOKS_ROUTE } from '../routes'
 
 import { AsimovProjectSelector } from './asimov-project-selector'
 import {
@@ -584,8 +583,7 @@ function registeredOperationsWorkbench() {
   const host = getRendererHost()
   const operations = host?.operationsPreview
 
-  // A contribution must have a real route in this renderer. An absent route
-  // keeps native Job navigation; never substitute the fixture for signed Work.
+  // An offline fixture may choose another registered path; normal hosts use Operations.
   return operations && host?.workspaceRoutePaths?.has(operations.path) ? operations : undefined
 }
 
@@ -595,14 +593,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const { pathname, search } = useLocation()
   const navigate = useNavigate()
   const items = useSidebarNavigation(useStore($interfaceMode))
-  const workbench = registeredOperationsWorkbench()
-  const connection = useStore($connection)
-
-  const desktopOwner = desktopOperationsOwner(connection, Boolean(getRendererHost()?.nativeWorkspaceOperations))
-
-  const operations = workbench?.mode === 'native-local' && desktopOwner !== 'native' && desktopOwner !== 'workspace'
-    ? undefined
-    : workbench
+  const operations = registeredOperationsWorkbench()
 
   const cockpitChatPath = operations?.cockpitChatPath
   const cockpitChat = pathname === cockpitChatPath
@@ -614,20 +605,20 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const navigationCopy = semantierWorkspaceCopy(locale)
   const semantierUi = getRendererHost()?.semantierUi === true
   const pathOf = (item: (typeof destinations)[number]) => routePathname(item.value)
-  const previewPath = operations?.path
+  const previewPath = operations?.path ?? NATIVE_OPERATIONS_ROUTE
   const previewActive = previewPath === pathname
   const previewSearch = useRef('')
 
-  const previewDestinations = previewPath ? OPERATIONS_DESTINATIONS.map(key => ({
+  const previewDestinations = OPERATIONS_DESTINATIONS.map(key => ({
     value: previewPath + (key === 'tasks' ? '' : `?destination=${key}`),
     label: operationsLabel(key, locale),
     id: `operations-preview:${key}`,
-  })) : []
+  }))
 
   const previewSeparator = (items: readonly { id: string }[], index: number) =>
     items[0]?.id === 'operations-preview:tasks' && index === 1
 
-  const workPaths = new Set([CRON_ROUTE, ARTIFACTS_ROUTE, '/kanban', '/dashboard'])
+  const hiddenPaths = new Set([NATIVE_OPERATIONS_ROUTE, '/cron', '/operations-dev'])
   const capabilityPaths = new Set([CAPABILITIES_ROUTE, WEBHOOKS_ROUTE])
   const knowledgePaths = new Set(['/knowledge-assets', '/knowledge-documents', '/knowledge-law-packs', '/knowledge-base', '/ontology-workbench2'])
 
@@ -660,27 +651,22 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   }
 
   const otherDestinations = destinations.filter(item =>
-    pathOf(item) !== previewPath && pathOf(item) !== cockpitChatPath && !workPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(pathOf(item))
+    pathOf(item) !== previewPath && pathOf(item) !== cockpitChatPath && !hiddenPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(pathOf(item))
   )
 
-  const applications = getRendererHost()?.workspaceNavigation?.applicationPaths
+  const applications = getRendererHost()?.workspaceNavigation?.applicationPaths ?? ['/tender-law-review', '/tender-case-review']
 
   const groups = [
-    previewPath ? {
+    {
       label: locale.startsWith('zh') ? '运营' : 'Operations',
       items: previewDestinations,
-    } : {
-      label: navigationCopy.navigationWork,
-      items: destinations.filter(item => workPaths.has(pathOf(item))).map(item =>
-        semantierUi && pathOf(item) === CRON_ROUTE ? { ...item, label: navigationCopy.navigationScheduledJobs } : item
-      )
     },
     { label: navigationCopy.navigationCapabilities, items: capabilityDestinations },
     ...(semantierUi
       ? [
           { label: navigationCopy.navigationKnowledge, items: otherDestinations.filter(item => knowledgePaths.has(pathOf(item))) },
           { label: navigationCopy.navigationApplications, items: otherDestinations.filter(item =>
-              applications ? applications.includes(pathOf(item)) : !knowledgePaths.has(pathOf(item))
+              applications.includes(pathOf(item))
             ) }
         ]
       : [{ label: navigationCopy.navigationMore, items: otherDestinations }])
@@ -702,9 +688,13 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
       recordAction(action, 'click')
     }
 
-    if (previewPath && routePathname(next) === previewPath) {
+    if (routePathname(next) === previewPath) {
       const query = new URLSearchParams(previewActive ? search : previewSearch.current)
       const target = new URLSearchParams(next.split('?')[1]).get('destination')
+
+      if (target !== 'schedules') {
+        query.delete('schedule-view')
+      }
 
       if (target) {
         query.set('destination', target)

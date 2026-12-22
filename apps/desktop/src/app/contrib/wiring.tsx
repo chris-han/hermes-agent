@@ -119,8 +119,8 @@ import { resetProjectTreeState } from '../right-sidebar/files/use-project-tree'
 import { PersistentTerminal } from '../right-sidebar/terminal/persistent'
 import { closeAllTerminals } from '../right-sidebar/terminal/terminals'
 import {
-  CRON_ROUTE,
   navigateToWorkspacePage,
+  OPERATIONS_SCHEDULES_ROUTE,
   routeSessionId,
   sessionRoute,
   SETTINGS_ROUTE,
@@ -293,7 +293,7 @@ function useRecoveryRequestToasts(): void {
     cronReviewSeenRef.current = cronReviewRequest
 
     if (cronReviewRequest > 0) {
-      navigateToWorkspacePage(navigate, CRON_ROUTE)
+      navigateToWorkspacePage(navigate, OPERATIONS_SCHEDULES_ROUTE)
     }
   }, [cronReviewRequest, navigate])
 }
@@ -1109,7 +1109,7 @@ export function ContribWiring({ children, globalHeader = false }: { children: Re
     onRetrySessions: () => refreshSessions().catch(() => undefined),
     onManageCronJob: jobId => {
       setCronFocusJobId(jobId)
-      navigateToWorkspacePage(navigate, CRON_ROUTE)
+      navigateToWorkspacePage(navigate, OPERATIONS_SCHEDULES_ROUTE)
     },
     onNavigate: selectSidebarItem,
     onNewSessionInWorkspace: path => startSessionInWorkspace(path, { openTab: true }),

@@ -11,7 +11,7 @@ import { forgetWorkspaceReadScope } from './api/client'
 import App from './app'
 import { OperationsPreviewChatComposer } from './app/contrib/operations-preview-chat-composer'
 import { $operationsPreviewChatRail, $operationsPreviewInspectorRail, $operationsPreviewRail, bindOperationsPreviewChatMenu, OperationsPreviewChatSlot, OperationsPreviewChatTitle } from './app/contrib/operations-preview-rail'
-import { ROUTES_AREA, SIDEBAR_NAV_AREA } from './app/routes'
+import { NATIVE_OPERATIONS_ROUTE, ROUTES_AREA, SIDEBAR_NAV_AREA } from './app/routes'
 import { $workbenchChrome, type WorkbenchChrome } from './app/shell/workbench-chrome'
 import { createBrowserWorkspaceHost } from './browser-workspace-host'
 import { RootErrorBoundary } from './components/error-boundary'
@@ -103,15 +103,17 @@ function mountWorkspaceRenderer(
   nativePreview: boolean,
 ): () => void {
   let navigateFromPlugin: ((to: string) => void) | undefined
+  const operations = routes.find((route) => route.path === NATIVE_OPERATIONS_ROUTE)
 
   const uninstallHost = installRendererHost({
     ...host,
     ...views,
+    ...(operations && { workspaceOperationsView: () => <WorkspaceRoute signedWorkspaceScope={signedWorkspaceScope} View={operations.View} /> }),
     navigate: to => navigateFromPlugin?.(to),
     workspaceRoutePaths: new Set(routes.map(route => route.path))
   })
 
-  const removeRoutes = registry.registerMany(routes.flatMap(({ path, label, codicon, View }) => [
+  const removeRoutes = registry.registerMany(routes.filter(route => route.path !== NATIVE_OPERATIONS_ROUTE).flatMap(({ path, label, codicon, View }) => [
     {
       area: ROUTES_AREA,
       id: `workspace-host-page:${path}`,
