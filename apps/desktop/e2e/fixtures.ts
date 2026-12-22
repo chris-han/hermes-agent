@@ -486,7 +486,7 @@ export async function setupPackagedApp(): Promise<PackagedAppFixture> {
 // ─── Wait helpers ──────────────────────────────────────────────────────
 
 /** Composer readiness includes hit testing, so boot overlays cannot produce an early pass. */
-export async function waitForAppReady(fixture: MockBackendFixture | NoProviderFixture | DeadBackendFixture, timeoutMs = 60_000): Promise<void> {
+export async function waitForAppReady(fixture: Pick<MockBackendFixture, 'app' | 'page'>, timeoutMs = 60_000): Promise<void> {
   const { page, app } = fixture
 
   await waitForChatReady(page, timeoutMs)

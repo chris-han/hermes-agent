@@ -3,8 +3,10 @@ import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import type * as React from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 import { PageLoader } from '@/components/page-loader'
+import { revealTaskPane } from '@/components/pane-shell/reveal-task-pane'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Codicon } from '@/components/ui/codicon'
@@ -19,6 +21,7 @@ import {
 } from '@/components/ui/dialog'
 import { Field, FieldHint } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { SearchField } from '@/components/ui/search-field'
 import {
   Select,
   SelectContent,
@@ -56,7 +59,9 @@ import { notify, notifyError } from '@/store/notifications'
 import { $profileScope, ALL_PROFILES } from '@/store/profile'
 import { $connection } from '@/store/session'
 
+import { $operationsPreviewInspectorRail } from '../contrib/operations-preview-rail'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
+import { type OperationsDestination, operationsLabel } from '../operations/navigation'
 import {
   Panel,
   PanelAction,
@@ -307,6 +312,10 @@ function matchesQuery(job: CronJob, q: string): boolean {
 interface CronViewProps extends React.ComponentProps<'section'> {
   onClose?: () => void
   onOpenSession?: (sessionId: string, session?: SessionInfo) => void
+  operationsDestination?: OperationsDestination
+  operationsJobId?: string | null
+  onOperationsJobSelect?: (jobId: string) => void
+  onOperationsShowHistory?: (jobId: string) => void
   setStatusbarItemGroup?: SetStatusbarItemGroup
 }
 
@@ -323,7 +332,7 @@ export function CronView(props: CronViewProps) {
 
   return (
     <Panel closeLabel={t.cron.close} onClose={props.onClose}>
-      <PanelHeader title={t.cron.title} />
+      <PanelHeader title={props.operationsDestination ? operationsLabel(props.operationsDestination, locale) : t.cron.title} />
       <PanelEmpty
         action={<Button onClick={() => openExternalLink(jobsUrl)} size="sm">{copy.hostedJobsOpen}</Button>}
         description={copy.hostedJobsDetail}
@@ -334,14 +343,24 @@ export function CronView(props: CronViewProps) {
   )
 }
 
-function NativeCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setStatusbarItemGroup }: CronViewProps) {
-  const { t } = useI18n()
+function revealCronInspector() {
+  revealTaskPane('inspector')
+}
+
+function NativeCronView({ onClose, onOpenSession, operationsDestination, operationsJobId,
+  onOperationsJobSelect, onOperationsShowHistory, setStatusbarItemGroup: _setStatusbarItemGroup }: CronViewProps) {
+  const { locale, t } = useI18n()
+  const zh = locale.startsWith('zh')
+  const inspector = useStore($operationsPreviewInspectorRail)
+  const workbench = operationsDestination === 'schedules' || operationsDestination === 'execution-history'
+  const [inspectedRun, setInspectedRun] = useState<{ jobId: string; run: SessionInfo } | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
   const c = t.cron
   // Source of truth is the shared atom (also fed by the controller poll), so the
   // sidebar and the scheduled jobs page never drift — a delete here clears the sidebar row
   // immediately. `loading` only gates the first paint before the atom is filled.
   const jobs = useStore($cronJobs)
-  const [loading, setLoading] = useState(jobs.length === 0)
+  const [loading, setLoading] = useState(workbench || jobs.length === 0)
   const [query, setQuery] = useState('')
   const [busyJobTokens, setBusyJobTokens] = useState<ReadonlyMap<string, symbol>>(() => new Map())
   const [triggeringJobKeys, setTriggeringJobKeys] = useState<ReadonlySet<string>>(() => new Set())
@@ -401,6 +420,8 @@ function NativeCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSta
     if (stale) {
       return
     }
+
+    setLoadFailed(Boolean(refreshError))
 
     if (refreshError) {
       notifyError(refreshError, c.failedLoad)
@@ -462,10 +483,19 @@ function NativeCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSta
 
   // Detail always reflects a concrete job: the explicitly selected one, else the
   // first visible row, so the right pane is never empty while jobs exist.
+  const requestedJob = operationsJobId ?? selectedJobId
+
   const selectedJob = useMemo(
-    () => visibleJobs.find(job => job.id === selectedJobId) ?? visibleJobs[0] ?? null,
-    [visibleJobs, selectedJobId]
+    () => visibleJobs.find(job => job.id === requestedJob) ?? visibleJobs[0] ?? null,
+    [visibleJobs, requestedJob]
   )
+
+  function selectJob(jobId: string) {
+    setSelectedJobId(jobId)
+    onOperationsJobSelect?.(jobId)
+
+    if (operationsDestination === 'schedules') {revealCronInspector()}
+  }
 
   // Scroll a sidebar-opened job into view once its list row is mounted.
   // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
@@ -705,11 +735,58 @@ function NativeCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSta
     setEditor({ mode: 'closed' })
   }
 
+  const detail = selectedJob ? (
+    <CronJobDetail
+      busy={busyJobTokens.has(selectedJob.id) || triggeringJobKeys.has(`${profile}:${selectedJob.id}`)}
+      c={c}
+      job={selectedJob}
+      onEdit={() => setEditor({ mode: 'edit', job: selectedJob })}
+      onOpenSession={onOpenSession}
+      onPauseResume={() => void handlePauseResume(selectedJob)}
+      onPendingRunSettled={settlePendingTrigger}
+      onTrigger={() => void handleTrigger(selectedJob)}
+      pendingJobKey={`${profile}:${selectedJob.id}`}
+      pendingRunAt={pendingTriggers.get(`${profile}:${selectedJob.id}`)}
+    />
+  ) : null
+
+  if (operationsDestination === 'execution-history') {
+    const run = !loading && !loadFailed && inspectedRun?.jobId === selectedJob?.id ? inspectedRun?.run : undefined
+
+    return <Panel>
+      <PanelHeader actions={selectedJob && !loading && !loadFailed ? (
+        <Select onValueChange={selectJob} value={selectedJob.id}>
+          <SelectTrigger aria-label={zh ? '选择排程' : 'Select schedule'} className="w-40 max-w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {visibleJobs.map(job => <SelectItem key={job.id} value={job.id}>{jobTitle(job)}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      ) : undefined} title={operationsLabel(operationsDestination, locale)} />
+      {loading ? <PageLoader label={c.loading} /> : loadFailed ? <p className="text-xs text-muted-foreground" role="alert">{c.failedLoad}</p>
+        : selectedJob ? <div className="min-h-0 flex-1 overflow-y-auto">
+          <CronJobRuns c={c} jobId={selectedJob.id} key={`${profile}:${selectedJob.id}`}
+            onInspectRun={item => {setInspectedRun({ jobId: selectedJob.id, run: item }); revealCronInspector()}}
+            onPendingRunSettled={settlePendingTrigger} />
+        </div> : <PanelEmpty description={zh ? '没有可查看执行历史的排程。' : 'No schedules with execution history to inspect.'} icon="watch" />}
+      {inspector && createPortal(run ? <section aria-label={zh ? '执行详情' : 'Execution details'} className="space-y-3 p-3">
+        <h2 className="text-sm font-medium">{run.title?.trim() || selectedJob?.name || run.id}</h2>
+        <p className="text-xs text-muted-foreground">{formatRunTime(run.started_at || run.last_active)}</p>
+        {run.preview && <p className="whitespace-pre-wrap text-sm">{run.preview}</p>}
+        {onOpenSession && !isSyntheticCronOutputRun(run) && <Button onClick={() => openCronRun(run, onOpenSession)} size="sm"
+          variant="outline">{zh ? '打开原始会话' : 'Open original session'}</Button>}
+      </section> : <p className="p-3 text-xs text-muted-foreground">{zh ? '选择一条执行记录查看详情。' : 'Select an execution to inspect it.'}</p>, inspector)}
+    </Panel>
+  }
+
   return (
     <Panel closeLabel={c.close} onClose={onClose}>
-      <PanelHeader subtitle={c.count(totalCount)} title={c.title} />
+      <PanelHeader actions={workbench && !loading && !loadFailed && totalCount > 0 ? <SearchField aria-label={c.search} onChange={setQuery} placeholder={c.search} value={query} /> : undefined} subtitle={c.count(totalCount)}
+        title={workbench ? operationsLabel('schedules', locale) : c.title} />
 
-      {loading && jobs.length === 0 ? (
+      {workbench && loadFailed && <p className="text-xs text-muted-foreground" role="alert">{c.failedLoad}</p>}
+      {workbench && loadFailed ? null : loading && (workbench || jobs.length === 0) ? (
         <PageLoader label={c.loading} />
       ) : totalCount === 0 && visibleBlueprints.length === 0 ? (
         <PanelEmpty
@@ -725,7 +802,8 @@ function NativeCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSta
       ) : (
         <PanelBody>
           <PanelList
-            onSearchChange={setQuery}
+            className={workbench ? 'h-full min-w-0 max-[47.5rem]:max-h-none min-[47.5rem]:w-full' : undefined}
+            onSearchChange={workbench ? undefined : setQuery}
             searchHints={jobs
               .map(jobTitle)
               .filter(Boolean)
@@ -745,7 +823,7 @@ function NativeCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSta
                   { icon: 'trash', label: t.common.delete, onSelect: () => setPendingDelete(job), tone: 'danger' }
                 ]}
                 menuLabel={c.manage}
-                onSelect={() => setSelectedJobId(job.id)}
+                onSelect={() => selectJob(job.id)}
               />
             ))}
             {visibleJobs.length === 0 && (
@@ -772,20 +850,7 @@ function NativeCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSta
             )}
           </PanelList>
 
-          {selectedJob ? (
-            <CronJobDetail
-              busy={busyJobTokens.has(selectedJob.id) || triggeringJobKeys.has(`${profile}:${selectedJob.id}`)}
-              c={c}
-              job={selectedJob}
-              onEdit={() => setEditor({ mode: 'edit', job: selectedJob })}
-              onOpenSession={onOpenSession}
-              onPauseResume={() => void handlePauseResume(selectedJob)}
-              onPendingRunSettled={settlePendingTrigger}
-              onTrigger={() => void handleTrigger(selectedJob)}
-              pendingJobKey={`${profile}:${selectedJob.id}`}
-              pendingRunAt={pendingTriggers.get(`${profile}:${selectedJob.id}`)}
-            />
-          ) : query.trim() ? (
+          {workbench ? null : selectedJob ? detail : query.trim() ? (
             // A search with no selected job: search-flavored copy is right.
             <PanelEmpty description={c.emptyDescSearch} icon="search" />
           ) : (
@@ -806,6 +871,16 @@ function NativeCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSta
           )}
         </PanelBody>
       )}
+
+      {workbench && inspector && createPortal(selectedJob && !loading && !loadFailed ? (
+        <div aria-label={zh ? '排程详情' : 'Schedule details'} className="flex h-full min-h-0 flex-col p-3">
+          {onOperationsShowHistory && <Button className="mb-2 self-start" onClick={() => onOperationsShowHistory(selectedJob.id)} size="xs"
+            variant="outline">
+            {zh ? '查看此排程的执行记录' : 'View executions for this schedule'}
+          </Button>}
+          {detail}
+        </div>
+      ) : <p className="p-3 text-xs text-muted-foreground">{zh ? '选择排程查看详情。' : 'Select a schedule to inspect it.'}</p>, inspector)}
 
       <CronEditorDialog
         blueprintProfile={blueprintProfile}
@@ -913,7 +988,7 @@ function CronJobDetail({
             </PanelAction>
             <PanelAction
               disabled={busy}
-              icon={pendingRunAt === undefined ? 'zap' : 'loading'}
+              icon={pendingRunAt === undefined ? 'play' : 'loading'}
               onClick={onTrigger}
               primary
               spinning={pendingRunAt !== undefined}
@@ -1011,6 +1086,7 @@ const PENDING_RUN_TIMEOUT_MS = 90_000
 function CronJobRuns({
   c,
   jobId,
+  onInspectRun,
   onOpenSession,
   onPendingRunSettled,
   pendingJobKey,
@@ -1018,12 +1094,14 @@ function CronJobRuns({
 }: {
   c: Translations['cron']
   jobId: string
+  onInspectRun?: (run: SessionInfo) => void
   onOpenSession?: (sessionId: string, session?: SessionInfo) => void
   onPendingRunSettled: (key: string, requestedAt: number) => void
   pendingJobKey?: string
   pendingRunAt?: number
 }) {
   const [runs, setRuns] = useState<null | SessionInfo[]>(null)
+  const [failed, setFailed] = useState(false)
   const changeEventsAvailable = useStore($changeEventsAvailable)
   const cronChangeTick = useStore($cronChangeTick)
 
@@ -1035,11 +1113,12 @@ function CronJobRuns({
     const load = () =>
       getCronJobRuns(jobId)
         .then(result => {
-          // A fresh poll re-evaluates every run already opened (#88443).
-          reconcileCronRunVerdicts(result)
-
           if (!cancelled) {
+            // A fresh poll re-evaluates every run already opened (#88443),
+            // but never updates verdicts from a pane that changed scope.
+            reconcileCronRunVerdicts(result)
             setRuns(result)
+            setFailed(false)
 
             // The queued row is settled by the run this trigger produced:
             // any run that started after the click. Looking at the whole
@@ -1061,6 +1140,7 @@ function CronJobRuns({
         .catch(() => {
           if (!cancelled) {
             setRuns(prev => prev ?? [])
+            setFailed(true)
           }
         })
 
@@ -1115,12 +1195,13 @@ function CronJobRuns({
         {c.runHistory}
         {runs && runs.length + (pending ? 1 : 0) > 0 ? ` · ${runs.length + (pending ? 1 : 0)}` : ''}
       </PanelSectionLabel>
+      {failed && <p className="py-1 text-xs text-muted-foreground" role="alert">{c.failedLoad}</p>}
       {runs === null && !pending ? (
         <div className="flex items-center gap-1.5 py-1 text-xs text-muted-foreground">
           <Codicon name="loading" size="0.75rem" spinning />
         </div>
       ) : runs?.length === 0 && !pending ? (
-        <div className="py-1 text-xs text-muted-foreground">{c.noRuns}</div>
+        failed ? null : <div className="py-1 text-xs text-muted-foreground">{c.noRuns}</div>
       ) : (
         <div className="flex flex-col gap-px">
           {pending && (
@@ -1143,7 +1224,7 @@ function CronJobRuns({
             </div>
           )}
           {(runs ?? []).map(run =>
-            isSyntheticCronOutputRun(run) ? (
+            isSyntheticCronOutputRun(run) && !onInspectRun ? (
               // Output-doc rows have no backing session to open; show the
               // recorded output preview without a chat-navigation affordance.
               <div className="flex items-center justify-between gap-3 rounded-md px-2 py-1 text-xs" key={run.id}>
@@ -1160,7 +1241,7 @@ function CronJobRuns({
               <button
                 className="row-hover flex items-center justify-between gap-3 rounded-md px-2 py-1 text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                 key={run.id}
-                onClick={onOpenSession ? () => openCronRun(run, onOpenSession) : undefined}
+                onClick={onInspectRun ? () => onInspectRun(run) : onOpenSession ? () => openCronRun(run, onOpenSession) : undefined}
                 type="button"
               >
                 <span className="truncate text-foreground/85">

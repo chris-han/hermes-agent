@@ -46,11 +46,13 @@ import {
 } from '@/store/layout'
 import { $contextualBrowserRail, openBrowserAddress } from '@/store/preview'
 import { openRouteTile } from '@/store/route-tiles'
+import { $connection } from '@/store/session'
 import { $unreadSessionCount } from '@/store/session-dot-state'
 import { $titlebarAppActionsSide, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-app-actions'
 import { useTheme } from '@/themes'
 
 import { asimovTitlebarCssHeight } from '../../../electron/window-controls'
+import { OPERATIONS_DESTINATIONS, operationsDestination, operationsLabel } from '../operations/navigation'
 import { appViewForPath, ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, CRON_ROUTE, hidesFixedTitlebarClusters, isOverlayView, MESSAGING_ROUTE, navigateToWorkspacePage, NEW_CHAT_ROUTE, PROFILES_ROUTE, routePathname, SETTINGS_ROUTE, WEBHOOKS_ROUTE } from '../routes'
 
 import { AsimovProjectSelector } from './asimov-project-selector'
@@ -584,7 +586,13 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const { pathname, search } = useLocation()
   const navigate = useNavigate()
   const items = useSidebarNavigation(useStore($interfaceMode))
-  const operations = registeredOperationsWorkbench()
+  const workbench = registeredOperationsWorkbench()
+  const connection = useStore($connection)
+
+  const operations = workbench?.mode === 'native-local' && (connection?.mode !== 'local' || connection.transport === 'semantier-workspace-http')
+    ? undefined
+    : workbench
+
   const cockpitChatPath = operations?.cockpitChatPath
   const cockpitChat = pathname === cockpitChatPath
   const chat = appViewForPath(pathname) === 'chat' || cockpitChat
@@ -599,13 +607,11 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const previewActive = previewPath === pathname
   const previewSearch = useRef('')
 
-  const previewDestinations = previewPath ? ([
-    ['tasks', locale.startsWith('zh') ? '任务' : 'Tasks'],
-    ['schedules', locale.startsWith('zh') ? '排程' : 'Schedules'],
-    ['execution-history', locale.startsWith('zh') ? '执行历史' : 'Execution History'],
-  ].map(([key, label]) => ({
-    value: previewPath + (key === 'tasks' ? '' : `?destination=${key}`), label, id: `operations-preview:${key}`
-  }))) : []
+  const previewDestinations = previewPath ? OPERATIONS_DESTINATIONS.map(key => ({
+    value: previewPath + (key === 'tasks' ? '' : `?destination=${key}`),
+    label: operationsLabel(key, locale),
+    id: `operations-preview:${key}`,
+  })) : []
 
   const previewSeparator = (items: readonly { id: string }[], index: number) =>
     items[0]?.id === 'operations-preview:tasks' && index === 1
@@ -629,10 +635,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
     const path = pathOf(item)
 
     if (previewActive && item.id.startsWith('operations-preview:')) {
-      const requested = new URLSearchParams(search).get('destination')
-      const active = requested === 'schedules' || requested === 'execution-history' ? requested : 'tasks'
-
-      return item.id === `operations-preview:${active}`
+      return item.id === `operations-preview:${operationsDestination(search)}`
     }
 
     if (semantierUi && path === CAPABILITIES_ROUTE) {

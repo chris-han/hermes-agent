@@ -4,8 +4,10 @@ import { useLocation } from 'react-router'
 import { useI18n } from '@/i18n'
 import { getRendererHost } from '@/renderer-host'
 
-// The opt-in browser preview contributes content to the existing collapsible
-// sidebar. Its route still owns the task model, selection, and handlers.
+import { operationsDestination, operationsLabel } from '../operations/navigation'
+
+// Operations contributes content to the existing rails. The mounted route,
+// never the rail, owns the task model, selection, and handlers.
 export const $operationsPreviewRail = atom<HTMLDivElement | null>(null)
 export const $operationsPreviewInspectorRail = atom<HTMLDivElement | null>(null)
 export const $operationsPreviewChatRail = atom<HTMLDivElement | null>(null)
@@ -59,13 +61,9 @@ export function OperationsPreviewOrSessionsTitle() {
     return SidebarTitle ? <SidebarTitle fallback={t.common.sessionsTab} /> : t.common.sessionsTab
   }
 
-  const destination = new URLSearchParams(location.search).get('destination')
+  const destination = operationsDestination(location.search)
 
-  switch (destination) {
-    case 'schedules': return locale === 'zh' ? '排程' : 'Schedules'
-
-    case 'execution-history': return locale === 'zh' ? '执行历史' : 'Execution History'
-
-    default: return locale === 'zh' ? '任务面板' : 'Tasks Panel'
-  }
+  return destination === 'tasks'
+    ? locale.startsWith('zh') ? '任务面板' : 'Tasks Panel'
+    : operationsLabel(destination, locale)
 }

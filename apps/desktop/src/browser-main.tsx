@@ -205,7 +205,7 @@ function WorkspaceRoute({ View, signedWorkspaceScope }: {
   const operationsPreviewChatRail = useStore($operationsPreviewChatRail)
   const operationsPreview = getRendererHost()?.operationsPreview
   const isOperationsWorkbench = operationsPreview?.path === pathname
-  const isOperationsPreview = isOperationsWorkbench && operationsPreview?.mode !== 'signed-read'
+  const isOperationsPreview = isOperationsWorkbench && operationsPreview?.mode === undefined
 
   const operationsTaskChat = useMemo<OperationsTaskChat | undefined>(() => {
     const host = getRendererHost()

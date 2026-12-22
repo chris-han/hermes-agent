@@ -43,6 +43,7 @@ import type { SidebarActions, WiringActions } from './types'
 const ArtifactsView = lazy(async () => ({ default: (await import('../artifacts')).ArtifactsView }))
 const MessagingView = lazy(async () => ({ default: (await import('../messaging')).MessagingView }))
 const CronView = lazy(async () => ({ default: (await import('../cron')).CronView }))
+const DesktopOperationsView = lazy(async () => ({ default: (await import('../operations')).DesktopOperationsView }))
 const CapabilitiesView = lazy(async () => ({ default: (await import('../capabilities')).CapabilitiesView }))
 
 function CapabilitiesRoute() {
@@ -247,6 +248,9 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
       <Route element={null} path="agents" />
       <Route element={null} path="command-center" />
       <Route element={page(<CronView onOpenSession={(id, session) => actions.onResumeSession(id, session)} />)} path="cron" />
+      <Route element={getRendererHost()?.operationsPreview?.mode === 'native-local'
+        ? page(<DesktopOperationsView onOpenSession={(id, session) => actions.onResumeSession(id, session)} />)
+        : <Navigate replace to={NEW_CHAT_ROUTE} />} path="operations" />
       <Route element={null} path="profiles" />
       <Route element={null} path="settings" />
       <Route element={null} path="starmap" />

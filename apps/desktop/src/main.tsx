@@ -24,6 +24,7 @@ import { createRoot } from 'react-dom/client'
 import { HashRouter } from 'react-router'
 
 import App from './app'
+import { NATIVE_OPERATIONS_ROUTE } from './app/routes'
 import { RootErrorBoundary } from './components/error-boundary'
 import { openSource, revealTaskPane } from './components/pane-shell/reveal-task-pane'
 import { createTaskPanes } from './components/pane-shell/task-panes'
@@ -39,7 +40,12 @@ if (window.hermesDesktop?.semantierUi) {
   const workspaceTaskPanes = createTaskPanes()
   workspaceTaskPanes.bind(revealTaskPane)
   document.getElementById('root')?.addEventListener('click', openSource, true)
-  installRendererHost({ ...window.hermesDesktop, workspaceTaskPanes })
+  installRendererHost({
+    ...window.hermesDesktop,
+    workspaceTaskPanes,
+    operationsPreview: { mode: 'native-local', path: NATIVE_OPERATIONS_ROUTE, workspaces: [] },
+    workspaceRoutePaths: new Set([NATIVE_OPERATIONS_ROUTE]),
+  })
 }
 
 installClipboardShim()

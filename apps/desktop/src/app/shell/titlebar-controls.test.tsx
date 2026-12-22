@@ -9,6 +9,7 @@ import { registry } from '@/contrib/registry'
 import { I18nProvider } from '@/i18n'
 import { AsimovIconContext } from '@/lib/icons'
 import { installRendererHost } from '@/renderer-host'
+import { $connection } from '@/store/session'
 import { setTitlebarAppActionsSide } from '@/store/titlebar-app-actions'
 
 import { ROUTES_AREA, SIDEBAR_NAV_AREA } from '../routes'
@@ -190,6 +191,7 @@ describe('TitlebarControls fixed clusters', () => {
   })
 
   it.each([
+    { path: '/operations', mode: 'native-local' as const },
     { path: '/operations-dev', mode: 'signed-read' as const },
     { path: '/operations-preview', mode: undefined },
   ])('uses the exact host-registered Operations route at $path', async ({ path, mode }) => {
@@ -198,6 +200,12 @@ describe('TitlebarControls fixed clusters', () => {
       operationsPreview: { path, mode, workspaces: [] },
       workspaceRoutePaths: new Set([path]),
     })
+
+    const originalConnection = $connection.get()
+
+    if (mode === 'native-local') {
+      $connection.set({ baseUrl: 'http://localhost', mode: 'local' } as NonNullable<typeof originalConnection>)
+    }
 
     try {
       renderControls(path + '?destination=execution-history', { asimov: true })
@@ -210,6 +218,49 @@ describe('TitlebarControls fixed clusters', () => {
       expect(within(menu).getByRole('menuitem', { name: 'Tasks' })).toBeTruthy()
       expect(within(menu).getByRole('menuitem', { name: 'Schedules' })).toBeTruthy()
     } finally {
+      $connection.set(originalConnection)
+      uninstallHost()
+    }
+  })
+
+  it('labels the native local navigation 运营 in Chinese', () => {
+    const uninstallHost = installRendererHost({
+      ...createBrowserWorkspaceHost(),
+      operationsPreview: { path: '/operations', mode: 'native-local', workspaces: [] },
+      workspaceRoutePaths: new Set(['/operations']),
+    })
+
+    const originalConnection = $connection.get()
+
+    $connection.set({ baseUrl: 'http://localhost', mode: 'local' } as NonNullable<typeof originalConnection>)
+
+    try {
+      renderControls('/operations', { asimov: true }, 'zh')
+      expect(screen.getByRole('button', { name: '运营' }).getAttribute('aria-current')).toBe('page')
+      expect(screen.queryByRole('button', { name: '作业' })).toBeNull()
+    } finally {
+      cleanup()
+      $connection.set(originalConnection)
+      uninstallHost()
+    }
+  })
+
+  it.each(['semantier-workspace-http', undefined])('preserves Job on unqualified remote connections (%s)', transport => {
+    const uninstallHost = installRendererHost({
+      ...createBrowserWorkspaceHost(),
+      operationsPreview: { path: '/operations', mode: 'native-local', workspaces: [] },
+      workspaceRoutePaths: new Set(['/operations']),
+    })
+
+    const originalConnection = $connection.get()
+    $connection.set({ baseUrl: 'https://example.test', mode: 'remote', transport } as NonNullable<typeof originalConnection>)
+
+    try {
+      renderControls('/cron', { asimov: true })
+      expect(screen.getByRole('button', { name: 'Job' }).getAttribute('aria-current')).toBe('page')
+      expect(screen.queryByRole('button', { name: 'Operations' })).toBeNull()
+    } finally {
+      $connection.set(originalConnection)
       uninstallHost()
     }
   })

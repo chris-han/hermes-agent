@@ -15,9 +15,9 @@ export interface WorkspaceViews {
     applicationPaths: readonly string[]
     sidebarTitle: ComponentType<{ fallback: string }>
   }
-  /** Only installed by the opt-in DEVELOPMENT Workspace Workbench, never as identity authority. */
+  /** A registered Operations presentation. The host's real connection owns authority. */
   operationsPreview?: {
-    mode?: 'signed-read'
+    mode?: 'signed-read' | 'native-local'
     path: string
     workspaces: readonly { id: string; title: string }[]
     cockpitChatPath?: string

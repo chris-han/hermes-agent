@@ -1,0 +1,120 @@
+// Starts the compiled Electron entry with its genuine preload and an isolated
+// Hermes backend. Only profile data is seeded; no request is intercepted.
+import { spawnSync } from 'node:child_process'
+import * as path from 'node:path'
+
+import { writeEnvFile, writeMockProviderConfig } from '../../../tests-js/scripts/mock-provider-config'
+import { startMockServer } from '../../../tests-js/scripts/mock-server'
+
+import { stopFixtureGateway } from './fixture-session'
+import { buildAppEnv, createSandbox, launchDesktop, waitForAppReady } from './fixtures'
+import { type ElectronApplication, expect, test } from './test'
+
+const root = path.resolve(import.meta.dirname, '..', '..', '..')
+const scheduleName = 'Native operations retained schedule'
+const taskName = 'Native operations board item'
+const retained = 'Native operations retained output'
+
+function seed(env: Record<string, string>) {
+  const python = env.HERMES_DESKTOP_PYTHON || path.join(root, '.venv',
+    process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python')
+
+  const program = [
+    'import sys',
+    'from cron.jobs import create_job, save_job_output',
+    'from hermes_cli.kanban_db import create_task',
+    'from hermes_cli.kanban_db_connect import connect_closing',
+    'from hermes_constants import get_hermes_home',
+    'title, schedule_name, retained = sys.argv[1:]',
+    "with connect_closing(board='default') as board:",
+    "    create_task(board, title=title, initial_status='blocked', board='default')",
+    "folder = get_hermes_home() / 'scripts'",
+    'folder.mkdir(parents=True, exist_ok=True)',
+    "(folder / 'operations-proof.py').write_text('print(1)\\n', encoding='utf-8')",
+    "job = create_job(prompt=None, script='operations-proof.py', no_agent=True, schedule='24h',",
+    "                 name=schedule_name, deliver='local')",
+    "save_job_output(job['id'], retained + '\\n')",
+  ].join('\n')
+
+  const result = spawnSync(python, ['-c', program, taskName, scheduleName, retained], {
+    cwd: root,
+    encoding: 'utf8',
+    env: { ...env, PYTHONPATH: root },
+  })
+
+  if (result.status !== 0) {
+    throw new Error('Could not seed isolated native owner: ' + (result.error?.message ?? result.stderr))
+  }
+}
+
+test('native Desktop Operations opens the real board, schedules and retained runs', async () => {
+  test.setTimeout(180_000)
+  const sandbox = createSandbox('native-operations')
+  const inference = await startMockServer()
+  let app: ElectronApplication | undefined
+  const env = buildAppEnv(sandbox)
+
+  try {
+    writeMockProviderConfig(sandbox.hermesHome, inference.url)
+    writeEnvFile(sandbox.hermesHome)
+    seed(env)
+    const launched = await launchDesktop(env)
+
+    app = launched.app
+    const { page } = launched
+
+    await waitForAppReady(launched, 100_000)
+    await page.setViewportSize({ width: 1500, height: 860 })
+    const navigation = page.getByRole('navigation', { name: 'Navigation', exact: true })
+    const operations = navigation.getByRole('button', { name: 'Operations', exact: true })
+
+    await expect(operations).toBeVisible()
+    await expect(navigation.getByRole('button', { name: 'Job', exact: true })).toHaveCount(0)
+    await operations.click()
+    await page.getByRole('menuitem', { name: 'Tasks', exact: true }).click()
+    await expect(page).toHaveURL(/#\/operations$/)
+    const tasks = page.getByRole('region', { name: 'Tasks', exact: true })
+
+    await expect(tasks.getByRole('status')).toContainText('Kanban is not enabled')
+    await operations.click()
+    await page.getByRole('menuitem', { name: 'Schedules', exact: true }).click()
+    await expect(page).toHaveURL(/#\/operations\?destination=schedules/)
+    const schedules = page.getByRole('region', { name: 'Schedules', exact: true })
+
+    await schedules.getByRole('button', { name: scheduleName, exact: true }).click()
+    const details = page.getByLabel('Schedule details', { exact: true })
+
+    await expect(details).toBeVisible()
+    await details.getByRole('button', { name: 'Pause', exact: true }).click()
+    const resume = details.getByRole('button', { name: 'Resume', exact: true })
+
+    await expect(resume).toBeVisible()
+    await resume.click()
+    await expect(details.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
+    await details.getByRole('button', { name: 'View executions for this schedule', exact: true }).click()
+    await expect(page).toHaveURL(/#\/operations\?destination=execution-history/)
+    const history = page.getByRole('region', { name: 'Execution History', exact: true })
+
+    await history.getByRole('button', { name: new RegExp(retained) }).click()
+    await expect(page.getByRole('region', { name: 'Execution details', exact: true })).toContainText(retained)
+    await expect(page.getByRole('button', { name: 'Open original session', exact: true })).toHaveCount(0)
+
+    await operations.click()
+    await page.getByRole('menuitem', { name: 'Tasks', exact: true }).click()
+    await tasks.getByRole('button', { name: 'Open Plugins', exact: true }).click()
+    await expect(page).toHaveURL(/#\/capabilities\?tab=plugins/)
+    const kanban = page.getByRole('switch', { name: 'Desktop: Kanban', exact: true })
+
+    await expect(kanban).toBeVisible()
+    await kanban.click()
+    await expect(kanban).toBeChecked()
+    await operations.click()
+    await page.getByRole('menuitem', { name: 'Tasks', exact: true }).click()
+    await expect(tasks.getByText(taskName, { exact: true })).toBeVisible({ timeout: 20_000 })
+  } finally {
+    await app?.close().catch(() => undefined)
+    await inference.close()
+    await stopFixtureGateway(root, sandbox, env)
+    sandbox.cleanup()
+  }
+})
