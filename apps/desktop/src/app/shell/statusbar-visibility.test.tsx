@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 
 import { StatusbarControls, type StatusbarItem } from '@/app/shell/statusbar-controls'
+import { $workbenchChrome } from '@/app/shell/workbench-chrome'
 import { AsimovIconContext } from '@/lib/icons'
 import {
   $statusbarHiddenIds,
@@ -48,6 +49,28 @@ function openContextMenu(target: HTMLElement) {
 }
 
 describe('statusbar item visibility', () => {
+  it('animates one shell meter while any graph load is outstanding, even without a browser', () => {
+    render(
+      <MemoryRouter>
+        <AsimovIconContext.Provider value={true}>
+          <StatusbarControls />
+        </AsimovIconContext.Provider>
+      </MemoryRouter>
+    )
+    let endFirst!: () => void
+    let endSecond!: () => void
+    act(() => {
+      endFirst = $workbenchChrome.get().beginLoading()
+      endSecond = $workbenchChrome.get().beginLoading()
+    })
+    const meter = screen.getByRole('progressbar')
+    expect(meter.querySelector('[data-indeterminate="true"]')).toBeTruthy()
+    act(() => { endFirst(); endFirst() })
+    expect(screen.getByRole('progressbar')).toBe(meter)
+    act(() => endSecond())
+    expect(document.querySelector('[data-indeterminate="true"]')).toBeNull()
+  })
+
   it('groups visible Asimov footer actions without requiring the Electron preload', () => {
     render(
       <MemoryRouter>

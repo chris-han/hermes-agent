@@ -4984,8 +4984,28 @@ html[data-hud-window] [data-slot='popover-content'] {
 :root[data-hermes-design='asimov'] [data-asimov-rail-header='true'],
 :root[data-hermes-design='asimov'][data-native-desktop] [data-slot='asimov-center-rail-footer'] {
   height: var(--asimov-rail-band-h);
-  padding-inline: 8px;
   background: var(--asimov-rail-band-bg);
+}
+
+:root[data-hermes-design='asimov'] [data-asimov-rail-header='true'] {
+  padding-inline: 8px;
+}
+
+/* Shared table roles resolve through the native surface and interaction palette. */
+:root[data-hermes-design='asimov'][data-native-desktop] table {
+  --asimov-table-header-surface: var(--ui-bg-input);
+  --asimov-table-row-highlight-surface: var(--ui-row-active-background);
+}
+
+:root[data-hermes-design='asimov'][data-native-desktop] table > thead {
+  background-color: var(--asimov-table-header-surface);
+}
+
+:root[data-hermes-design='asimov'][data-native-desktop] :is(
+  :is([data-slot='table'], [data-slot='data-grid']) > tbody > tr:hover,
+  table > tbody > tr:is([aria-selected='true'], [data-selected='true'], [data-state='selected'], [data-highlighted='true'])
+) {
+  background-color: var(--asimov-table-row-highlight-surface);
 }
 
 /* Shared Asimov primitives render with the native Hermes theme, not a second palette. */
@@ -5003,13 +5023,14 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 :root[data-hermes-design='asimov'][data-native-desktop] [data-slot='asimov-center-rail-footer'] {
   flex-shrink: 0;
+  padding-inline: var(--asimov-canvas-footer-pad-inline, 12px);
   border-top: 1px solid var(--asimov-outline-variant);
 }
 
 :root[data-hermes-design='asimov'][data-native-desktop] [data-slot='asimov-center-rail-divider'] {
+  flex: none;
   width: 1px;
-  align-self: stretch;
-  margin-block: calc(var(--spacing) * 1.5);
+  height: 12px;
   background: var(--asimov-outline-variant);
 }
 
@@ -5309,4 +5330,34 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 @keyframes semantier-environment-sweep {
   to { background-position: 0; }
+}
+
+@media (max-width: 740px) {
+  [data-slot='statusbar']:has([data-slot='shell-workbench-status']:not(:empty)) [data-slot='browser-status']:not(:has([aria-live], [data-state='active'])) {
+    display: none;
+  }
+
+  [data-slot='statusbar']:has([data-slot='shell-workbench-status']:not(:empty)) [data-slot='statusbar-chevron'] {
+    display: none;
+  }
+}
+
+[data-slot='shell-workbench-status']:empty {
+  display: none;
+}
+
+[data-slot='shell-workbench-status']:not(:empty) {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  background: transparent;
+}
+
+[data-slot='shell-workbench-status']:not(:empty)::before {
+  content: '';
+  flex: none;
+  width: 1px;
+  height: 12px;
+  margin-inline-end: 12px;
+  background: var(--ui-stroke-secondary);
 }

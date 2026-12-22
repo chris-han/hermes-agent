@@ -12,6 +12,7 @@ import App from './app'
 import { OperationsPreviewChatComposer } from './app/contrib/operations-preview-chat-composer'
 import { $operationsPreviewChatRail, $operationsPreviewInspectorRail, $operationsPreviewRail, bindOperationsPreviewChatMenu, OperationsPreviewChatSlot, OperationsPreviewChatTitle } from './app/contrib/operations-preview-rail'
 import { ROUTES_AREA, SIDEBAR_NAV_AREA } from './app/routes'
+import { $workbenchChrome, type WorkbenchChrome } from './app/shell/workbench-chrome'
 import { createBrowserWorkspaceHost } from './browser-workspace-host'
 import { RootErrorBoundary } from './components/error-boundary'
 import { openSource, revealTaskPane } from './components/pane-shell/reveal-task-pane'
@@ -29,6 +30,7 @@ import { $connection } from './store/session'
 export { useContributions } from './contrib/react/use-contributions'
 
 export interface BrowserWorkspaceRouteProps {
+  workbenchChrome?: WorkbenchChrome
   search: string
   navigate: (to: string, replace?: boolean) => void
   onSearchChange: (search: string, replace: boolean) => void
@@ -205,6 +207,7 @@ function WorkspaceRoute({ View, signedWorkspaceScope }: {
   signedWorkspaceScope?: string
 }) {
   const { pathname, search } = useLocation()
+  const workbenchChrome = useStore($workbenchChrome)
   const navigate = useNavigate()
   const operationsPreviewRail = useStore($operationsPreviewRail)
   const operationsPreviewInspectorRail = useStore($operationsPreviewInspectorRail)
@@ -344,6 +347,7 @@ function WorkspaceRoute({ View, signedWorkspaceScope }: {
       revealOperationsPreviewChat={isOperationsWorkbench ? revealOperationsPreviewChat : undefined}
       revealOperationsPreviewInspector={isOperationsWorkbench ? revealOperationsPreviewInspector : undefined}
       search={search}
+      workbenchChrome={workbenchChrome}
     />
   )
 }

@@ -29,6 +29,8 @@ import {
   toggleStatusbarVisible
 } from '@/store/statusbar-prefs'
 
+import { $workbenchLoads, setWorkbenchStatus } from './workbench-chrome'
+
 // Shared chrome styling for interactive statusbar items (button / link / menu
 // trigger). The 'text' variant intentionally omits hover/transition/disabled.
 const STATUSBAR_ACTION_CLASS =
@@ -104,12 +106,15 @@ export function StatusbarControls({ className, leftItems = [], items = [], ...pr
     !item.hidden && (item.lockedVisible || !item.toggleLabel || !hiddenIds.includes(item.id))
 
   const visibleLeft = leftItems.filter(visible)
+
   const footerGroups = [
     { id: 'personal', ids: ['account-menu'] },
     { id: 'execution', ids: ['gateway-switcher', 'approval-mode'] },
     { id: 'interface', ids: ['theme', 'hud', 'layout-menu'] }
   ]
+
   const groupedIds = new Set(footerGroups.flatMap(group => group.ids))
+
   const groups = [
     ...footerGroups.map(group => ({ id: group.id, items: visibleLeft.filter(item => group.ids.includes(item.id)) })),
     { id: 'additional', items: visibleLeft.filter(item => !groupedIds.has(item.id)) }
@@ -147,6 +152,11 @@ export function StatusbarControls({ className, leftItems = [], items = [], ...pr
                 <StatusbarItemView item={item} key={`right:${item.id}`} navigate={navigate} />
               ))}
           </div>
+          <div
+            className="asimov-minimalism semantica-showcase-reference"
+            data-slot="shell-workbench-status"
+            ref={setWorkbenchStatus}
+          />
           {asimov && <AsimovBrowserStatus />}
           {clientVersion && (
             <div className="flex shrink-0 items-center gap-1">
@@ -173,6 +183,8 @@ function AsimovBrowserStatus() {
 
   const browser = tab ? navigation[tab.id] : undefined
   const status = browser?.state
+  const workbenchLoading = useStore($workbenchLoads) > 0
+  const loading = workbenchLoading || status === 'loading'
 
   const statusText =
     status === 'loading'
@@ -184,17 +196,17 @@ function AsimovBrowserStatus() {
           : undefined
 
   return (
-    <div className="ml-auto grid min-w-min grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 font-mono text-[10px]">
+    <div className="ml-auto grid min-w-min grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 font-mono text-[10px]" data-slot="browser-status">
       {statusText && (
         <span aria-live="polite" className="col-start-1 truncate" title={statusText}>
           {statusText}
         </span>
       )}
-      {status && (
+      {(status || workbenchLoading) && (
         <AsimovProgressRail
           className="col-start-2"
           label={t.preview.loading}
-          state={status === 'loading' ? 'active' : 'idle'}
+          state={loading ? 'active' : 'idle'}
         />
       )}
     </div>
