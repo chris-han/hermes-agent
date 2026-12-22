@@ -16,7 +16,9 @@ test('Main Chat adapts one mounted prompt and keeps voice settings separate from
     const voiceSettings = entry.locator('button:has([data-slot="voice-settings-waveform"])')
 
     await expect(input).toBeVisible()
-    await expect(input).toHaveAttribute('data-placeholder', /Shift\+Enter/)
+    // Readiness is intentionally separate from first render: drafting remains
+    // possible while the local Gateway reconnects.
+    await expect(input).toHaveAttribute('data-placeholder', /Shift\+Enter/, { timeout: 30_000 })
     await expect(primary).toHaveAccessibleName(/dictat/i)
     await expect(voiceSettings).toHaveCount(1)
     await expect(controls.getByRole('button', { name: /approval mode/i })).toBeVisible()
