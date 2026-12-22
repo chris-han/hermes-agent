@@ -368,7 +368,8 @@ def _prepare(request: BuildRequest) -> Path:
         _write(request_file, request.data())
         from scripts.bundles.runtime_cache import diagnostic
         diagnostic(request.cache, stage="manager.launch", result="START")
-        status = run_preparation(request.source, request.work, request.cache, request_file)
+        status = run_preparation(request.source, request.work, request.cache, request_file,
+                                 revision=request.commit)
         if status:
             result.unlink(missing_ok=True)
             raise RuntimeError(f"desktop dependency preparation failed (exit {status}); see provider output above")

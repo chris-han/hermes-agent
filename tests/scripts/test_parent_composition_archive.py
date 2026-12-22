@@ -1,0 +1,125 @@
+"""Real Git archive checks for the Windows product composition before PM starts."""
+import hashlib
+import io
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+
+import pytest
+
+from scripts.bundles.desktop_toolchain import bootstrap_environment, run_preparation
+from scripts.bundles.parent_composition import verify
+from scripts.bundles.payload import INERT_SNAPSHOT_DIRS, snapshot
+
+
+_NOTICE = b"Model license notice\nExact bytes required\n"
+_REPO = Path(__file__).resolve().parents[2]
+_PROFILE = b"""
+[project.optional-dependencies]
+fixture = []
+[tool.hermes.windows-cpu-distribution]
+extras = ["fixture"]
+"""
+
+
+def _git(repository, *arguments, env=None):
+    return subprocess.check_output(
+        ["git", *arguments], cwd=repository, env=env, stderr=subprocess.PIPE,
+    )
+
+
+def _source(tmp_path, *, digest):
+    source = tmp_path / "source"
+    parent = source / "semantier-runtime"
+    parent.mkdir(parents=True)
+    (source / "pyproject.toml").write_bytes(_PROFILE)
+    helpers = source / "ui-tui/scripts"
+    helpers.mkdir(parents=True)
+    for name in ("gateway_bootstrap.py", "clipboard_image.py"):
+        (helpers / name).write_bytes(b"#!/usr/bin/env python3\n# Linux helper\n")
+    (parent / "MODEL-NOTICE.txt").write_bytes(_NOTICE)
+    (parent / "composition.json").write_text(json.dumps({
+        "files": [{"path": "MODEL-NOTICE.txt", "sha256": digest}],
+    }), encoding="utf-8")
+    return source
+
+
+def _commit(source):
+    _git(source, "init", "-q")
+    _git(source, "add", ".")
+    _git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+         "commit", "-qm", "pinned Windows composition")
+    return _git(source, "rev-parse", "HEAD").decode().strip()
+
+
+@pytest.fixture
+def isolated_git_defaults(tmp_path, monkeypatch):
+    # This is a process-scoped test system file, not the host's Git config.
+    system = tmp_path / "gitconfig-system"
+    system.write_text("[core]\n  autocrlf = true\n  eol = crlf\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(system))
+    for key in ("GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_COUNT",
+                "GIT_CONFIG_PARAMETERS", "SEMANTIER_WSL_GIT_DISTRO"):
+        monkeypatch.delenv(key, raising=False)
+    home = tmp_path / "ambient-home"
+    home.mkdir()
+    user = home / ".gitconfig"
+    user.write_text("[core]\n  autocrlf = false\n  eol = lf\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    import os
+    return dict(os.environ)
+
+
+def test_snapshot_preserves_manifest_bytes_when_worker_loses_user_git_defaults(
+    tmp_path, monkeypatch, isolated_git_defaults,
+):
+    digest = hashlib.sha256(_NOTICE).hexdigest()
+    source = _source(tmp_path, digest=digest)
+    revision = _commit(source)
+    environment = bootstrap_environment(
+        source, tmp_path / "work", tmp_path / "cache", isolated_git_defaults,
+    )
+    Path(environment["HOME"]).mkdir(parents=True)
+    for name in ("HOME", "USERPROFILE", "XDG_CONFIG_HOME"):
+        monkeypatch.setenv(name, environment[name])
+    assert _git(source, "config", "--show-scope", "--get", "core.autocrlf").strip() == b"system\ttrue"
+    unguarded = _git(source, "archive", revision, "--", "semantier-runtime")
+    with tarfile.open(fileobj=io.BytesIO(unguarded)) as archive:
+        assert archive.extractfile("semantier-runtime/MODEL-NOTICE.txt").read() == _NOTICE.replace(
+            b"\n", b"\r\n",
+        )
+    staged = tmp_path / "payload"
+    snapshot(source, revision, staged, exclude=INERT_SNAPSHOT_DIRS)
+    assert verify(staged / "semantier-runtime")["files"][0]["sha256"] == digest
+    assert (staged / "semantier-runtime/MODEL-NOTICE.txt").read_bytes() == _NOTICE
+    assert (staged / "ui-tui/scripts/gateway_bootstrap.py").read_bytes() == b"#!/usr/bin/env python3\n# Linux helper\n"
+    assert _git(source, "config", "--show-scope", "--get", "core.autocrlf").strip() == b"system\ttrue"
+
+
+def test_bad_composition_stops_the_isolated_launcher_before_pm_bootstrap(
+    tmp_path, isolated_git_defaults, capfd,
+):
+    source = _source(tmp_path, digest="0" * 64)
+    modules = ("scripts/bundles/payload.py", "scripts/bundles/git_command.py",
+               "scripts/bundles/parent_composition.py", "pm/features.py")
+    for name in modules:
+        target = source / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(_REPO / name, target)
+    (source / "pm/__init__.py").write_text(
+        "def current_target(): return 'win32-x64'\n", encoding="utf-8",
+    )
+    (source / "pm/runtime.py").write_text(
+        "raise AssertionError('PM must not run on a rejected snapshot')\n", encoding="utf-8",
+    )
+    revision = _commit(source)
+    request = tmp_path / "request.json"
+    request.write_text("{}", encoding="utf-8")
+    assert run_preparation(source, tmp_path / "work", tmp_path / "cache", request,
+                           revision=revision) != 0
+    error = capfd.readouterr().err
+    assert "parent composition integrity mismatch: MODEL-NOTICE.txt" in error
+    assert "PM must not run" not in error

@@ -47,7 +47,8 @@ def prepare(source: Path, work: Path, cache: Path, out: Path, ref: str) -> Path:
         request = work / "request.json"
         _write(request, {"source": str(source), "work": str(work), "cache": str(cache),
                          "out": str(out), "ref": revision})
-        status = run_preparation(source, work, cache, request, worker=Path(__file__).resolve())
+        status = run_preparation(source, work, cache, request, revision=revision,
+                                 worker=Path(__file__).resolve())
         if status:
             result.unlink(missing_ok=True)
             raise RuntimeError(f"native preparation failed (exit {status})")

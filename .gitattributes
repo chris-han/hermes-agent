@@ -35,3 +35,9 @@ docker/entrypoint.sh text eol=lf
 *.html  text eol=lf
 *.svg   text eol=lf
 *.ps1   text eol=crlf
+
+# Generated parent-composition manifests bind the embedded files by byte hash.
+# Python, JS, shell and other source formats already use the rules above.
+/semantier-runtime/**/*.txt text eol=lf
+/semantier-runtime/**/*.sql text eol=lf
+/semantier-runtime/**/LICENSE text eol=lf

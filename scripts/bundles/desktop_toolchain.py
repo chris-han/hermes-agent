@@ -63,20 +63,24 @@ def bootstrap_environment(source: Path, work: Path, cache: Path,
 
 
 def run_preparation(source: Path, work: Path, cache: Path, request_file: Path,
-                    *, worker: Path | None = None) -> int:
+                    *, revision: str | None = None, worker: Path | None = None) -> int:
     """Bootstrap PM after process isolation, then run the preparation worker.
 
-    The request contains paths/selection only; credentials stay in the inherited
-    child environment. Return the worker's exit status without hiding failures.
+    Product callers supply the pinned revision so the isolated launcher can
+    verify its archive before bootstrapping PM. The request contains paths and
+    selection only; credentials stay in the inherited child environment.
     """
     source, work, cache = source.resolve(), work.resolve(), cache.resolve()
     environment = bootstrap_environment(source, work, cache, os.environ)
     Path(environment["HOME"]).mkdir(parents=True, exist_ok=True)
     launcher = (
         "import subprocess, sys; from pathlib import Path; "
-        "source, cache, request, entry, worker = map(Path, sys.argv[1:]); "
-        "sys.path.insert(0, str(source)); from pm.runtime import runtime_command; "
-        "command = runtime_command(entry, "
+        "source, cache, request, entry, worker = map(Path, sys.argv[1:6]); "
+        "sys.path.insert(0, str(source)); "
+        + ("from pm import current_target; "
+           "from scripts.bundles.parent_composition import preflight_snapshot; "
+           "preflight_snapshot(source, sys.argv[6], target=current_target()); " if revision else "")
+        + "from pm.runtime import runtime_command; command = runtime_command(entry, "
         "[str(worker), '--request', str(request), '--worker'], "
         "cache=cache / 'python/runtime'); "
         "sys.exit(subprocess.run(command, stdin=subprocess.DEVNULL).returncode)"
@@ -84,7 +88,7 @@ def run_preparation(source: Path, work: Path, cache: Path, request_file: Path,
     return subprocess.run(
         [sys.executable, "-I", "-S", "-B", "-c", launcher,
          str(source), str(cache), str(request_file.resolve()), str(Path(__file__).resolve()),
-         str(worker or source / "scripts/bundles/desktop_prepare.py")],
+         str(worker or source / "scripts/bundles/desktop_prepare.py"), revision or ""],
         cwd=source, env=environment, stdin=subprocess.DEVNULL,
         check=False,
     ).returncode

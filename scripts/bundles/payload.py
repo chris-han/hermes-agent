@@ -30,31 +30,37 @@ INERT_SNAPSHOT_DIRS = (
 )
 
 
-def snapshot(repo: Path, ref: str, destination: Path, exclude: tuple[str, ...] = ()) -> None:
+def snapshot(repo: Path, ref: str, destination: Path, exclude: tuple[str, ...] = (),
+             *, include: tuple[str, ...] = ()) -> None:
     """Archive a resolved git revision without carrying checkout metadata."""
     repo, destination = repo.resolve(), destination.resolve()
     if repo == destination or repo.is_relative_to(destination):
         raise ValueError("the snapshot destination must not contain the source checkout")
     with tempfile.TemporaryDirectory(prefix="hermes-archive-") as temp:
         archive = Path(temp) / "source.tar"
-        pathspecs = [f":(exclude){name}" for name in exclude]
+        pathspecs = [*include, *(f":(exclude){name}" for name in exclude)]
         from scripts.bundles.git_command import git_command
-        subprocess.run(
-            git_command(repo, "archive", "--format=tar", "--output", str(archive), ref, "--", *pathspecs),
-            cwd=repo, check=True)
+
+        def write_archive(paths):
+            # Git archive applies checkout conversions. The isolated build HOME
+            # may drop user config; a machine default must not change sealed bytes.
+            subprocess.run(git_command(
+                repo, "-c", "core.autocrlf=false", "-c", "core.eol=lf",
+                "archive", "--format=tar", "--output", str(archive), ref, "--", *paths,
+            ), cwd=repo, check=True)
+
+        write_archive(pathspecs)
         if destination.exists():
             from pm.filesystem import remove_tree
             remove_tree(destination)
         destination.mkdir(parents=True)
         with tarfile.open(archive) as source:
             source.extractall(destination, filter="data")
-        if "ui-tui" in exclude:
+        if not include and "ui-tui" in exclude:
             # The built TUI invokes these Python helpers at runtime. Keep them
             # from the same frozen revision, without shipping the source tree.
             helpers = ("ui-tui/scripts/gateway_bootstrap.py", "ui-tui/scripts/clipboard_image.py")
-            subprocess.run(
-                git_command(repo, "archive", "--format=tar", "--output", str(archive), ref, "--", *helpers),
-                cwd=repo, check=True)
+            write_archive(helpers)
             with tarfile.open(archive) as source:
                 source.extractall(destination, filter="data")
 

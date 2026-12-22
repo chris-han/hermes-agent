@@ -22,6 +22,22 @@ def verify(parent: Path):
     return manifest
 
 
+def preflight_snapshot(source: Path, revision: str, *, target: str) -> None:
+    """Verify the frozen product inputs through the same archive as packaging."""
+    from tempfile import TemporaryDirectory
+
+    from pm.features import distribution_extras
+    from scripts.bundles.payload import snapshot
+
+    if distribution_extras(source, target=target) is None:
+        return
+    with TemporaryDirectory(prefix="hermes-composition-preflight-") as directory:
+        staged = Path(directory) / "snapshot"
+        snapshot(source, revision, staged, include=("semantier-runtime",))
+        manifest = verify(staged / "semantier-runtime")
+        print(f"Parent composition preflight: {len(manifest['files'])} files verified", flush=True)
+
+
 if __name__ == '__main__':
     import argparse
     parser = argparse.ArgumentParser()
