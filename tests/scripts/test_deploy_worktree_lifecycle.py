@@ -200,3 +200,38 @@ Save-RuntimeChanges $Runtime
         assert run_git('show', 'HEAD:untracked') == 'preserve me'
         assert run_git('show', 'HEAD:base') == 'tracked change'
     assert not run_git('status', '--porcelain')
+
+@pytest.mark.parametrize("missing", [None, "operations", "pdf"])
+def test_managed_msix_refuses_standalone_renderer(tmp_path, missing):
+    pwsh = shutil.which("pwsh") or shutil.which("pwsh.exe")
+    if not pwsh:
+        pytest.skip("PowerShell 7 unavailable")
+    package = tmp_path / "runtime.msix"
+    prefix = "app/resources/app.asar.unpacked/dist/"
+    with zipfile.ZipFile(package, "w") as archive:
+        if missing != "operations":
+            archive.writestr(prefix + "assets/native-operations-read-view-proof.js", "render")
+        if missing != "pdf":
+            archive.writestr(prefix + "vendor/pdf/pdf.worker.mjs", "worker")
+    harness = tmp_path / "check.ps1"
+    harness.write_text(r'''
+$ErrorActionPreference='Stop'
+$RuntimeRoot='pinned'
+$ast=[Management.Automation.Language.Parser]::ParseFile($args[0],[ref]$null,[ref]$null)
+$helper=$ast.Find({param($n)
+  $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
+  $n.Name -eq 'Assert-MsixPinnedWorkspaceRenderer'
+},$true)
+. ([scriptblock]::Create($helper.Extent.Text))
+Assert-MsixPinnedWorkspaceRenderer $args[1]
+''')
+    operator = Path(__file__).resolve().parents[2] / "scripts/deploy-ecs.ps1"
+    result = subprocess.run(
+        [pwsh, "-NoProfile", "-File", str(harness), str(operator), str(package)],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    if missing is None:
+        assert result.returncode == 0, result.stdout + result.stderr
+    else:
+        assert result.returncode != 0
+        assert "Final MSIX lost its Workspace Operations or Office/PDF renderer" in result.stderr

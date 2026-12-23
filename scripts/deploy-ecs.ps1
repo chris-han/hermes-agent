@@ -2289,6 +2289,56 @@ function Assert-MsixWithoutUvCache([string]$Path) {
     }
   } finally {$archive.Dispose()}
 }
+
+function Initialize-PinnedWorkspaceRenderer([string]$Source) {
+  if(!$RuntimeRoot -or $WhatIfPreference){return}
+  $workspace=Join-Path $RuntimeRoot 'hermes-workspace'
+  $gitlink=& git.exe -C $RuntimeRoot ls-tree $script:SourceBinding.runtimeHead -- hermes-workspace
+  if($LASTEXITCODE -ne 0 -or $gitlink -cnotmatch '^160000 commit ([a-f0-9]{40})\s+hermes-workspace$'){
+    throw 'Runtime release has no pinned Workspace renderer source.'
+  }
+  $expected=$Matches[1]
+  $head=& git.exe -C $workspace rev-parse HEAD
+  if($LASTEXITCODE -ne 0 -or $head -cne $expected){
+    throw 'Initialize the exact Runtime-pinned Workspace checkout before packaging Desktop.'
+  }
+  $tracked=& git.exe -C $workspace status --porcelain --untracked-files=no
+  if($LASTEXITCODE -ne 0 -or $tracked){throw 'Workspace renderer has tracked changes; pin the clean release source.'}
+  foreach($file in @('src/screens/operations-workbench/native-operations-read-view.tsx',
+                     'src/screens/source-evidence/office-document-renderer-slot.tsx',
+                     'scripts/pdf-renderer-assets.mjs')){
+    if(!(Test-Path -LiteralPath (Join-Path $workspace $file) -PathType Leaf)){throw "Pinned Workspace renderer source missing: $file"}
+  }
+  if(!(Test-Path -LiteralPath (Join-Path $workspace 'node_modules') -PathType Container)){
+    throw 'Install the pinned Workspace renderer dependencies using its lockfile before packaging Desktop.'
+  }
+  $target=[IO.Path]::GetFullPath($workspace).TrimEnd('\')
+  $sibling=Join-Path (Split-Path -Parent $Source) 'hermes-workspace'
+  if(!(Test-Path -LiteralPath $sibling)){
+    $null=New-Item -ItemType Junction -Path $sibling -Target $target
+  }
+  $link=Get-Item -LiteralPath $sibling -Force
+  if($link.LinkType -cne 'Junction' -or @($link.Target).Count -ne 1 -or
+      [IO.Path]::GetFullPath([string]$link.Target).TrimEnd('\') -ine $target){
+    throw 'Desktop build Workspace sibling is not the exact Runtime-pinned checkout; preserve and inspect it.'
+  }
+  $script:SourceBinding['workspaceGitlink']=$expected
+}
+function Assert-MsixPinnedWorkspaceRenderer([string]$Path) {
+  if(!$RuntimeRoot){return}
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $archive=[IO.Compression.ZipFile]::OpenRead($Path)
+  try {
+    $root='app/resources/app.asar.unpacked/dist/'
+    $pdf=$archive.GetEntry($root+'vendor/pdf/pdf.worker.mjs')
+    $operations=@($archive.Entries | Where-Object {
+      $_.FullName -cmatch ('^'+[regex]::Escape($root)+'assets/native-operations-read-view-[^/]+\.js$') -and $_.Length -gt 0
+    })
+    if(!$pdf -or !$pdf.Length -or $operations.Count -ne 1){
+      throw 'Final MSIX lost its Workspace Operations or Office/PDF renderer; refuse the standalone fallback for a Runtime release.'
+    }
+  } finally {$archive.Dispose()}
+}
 function Assert-MsixTenderRuntimeClosure([string]$Path) {
   # Validate the actual final unsigned package, including on same-run resume.
   Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -2411,6 +2461,7 @@ function Build-CommitPackage {
   $source=if($record){[string]$record.source}else{$BuildSource}
   $null=Assert-LocalWindowsPath $source
   Initialize-LocalBuildSource $source $Commit
+  Initialize-PinnedWorkspaceRenderer $source
   if($script:nativePreflight){Write-RunEvent @{type='native-preflight';preflight=$script:nativePreflight;at=[DateTime]::UtcNow.ToString('o')}}
   Reset-StalePreparation (Get-DeploymentPath $Output 'desktop-job\prepared.json')
   if(!$record){
@@ -2440,6 +2491,7 @@ function Build-CommitPackage {
     if($BuildMode -eq 'Prod' -and (Hash $record.msix) -cne $record.sha256){throw 'Checkpoint unsigned MSIX integrity mismatch.'}
     Assert-MsixWithoutUvCache $record.msix
     Assert-MsixTenderRuntimeClosure $record.msix
+    Assert-MsixPinnedWorkspaceRenderer $record.msix
     if($electronIdentity){Initialize-CommitInputs $record $electronIdentity}
     elseif(!$BuildOnly -and !$AcceptanceNodeModules -and !$ExpressLocalUpdate){Initialize-CommitInputs $record}
     Report-Status 'Reusing checkpointed unsigned MSIX; no rebuild.'
@@ -2502,6 +2554,7 @@ function Build-CommitPackage {
   }
   Assert-MsixWithoutUvCache $packages[0].FullName
   Assert-MsixTenderRuntimeClosure $packages[0].FullName
+  Assert-MsixPinnedWorkspaceRenderer $packages[0].FullName
   Copy-Item -LiteralPath $packages[0].FullName -Destination $record.msix
   $record.sha256=Hash $record.msix;$record.stage='built'
   Write-RunEvent @{type='build';build=$record;at=[DateTime]::UtcNow.ToString('o')}
