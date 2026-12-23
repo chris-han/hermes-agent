@@ -1,3 +1,4 @@
+import { decodeHostedProjectFileResponse, hostedProjectOwnerPath, isHostedProjectEndpoint } from '../../shared/src/hosted-project-transport'
 import {
   assertWorkspaceScope,
   createWorkspaceSessionReads,
@@ -277,8 +278,12 @@ export function createBrowserWorkspaceHost(): RendererHost {
 
       if (scope) {assertWorkspaceScope(await readIdentity(), scope)}
       const method = request.method || (request.body || request.upload ? 'POST' : 'GET')
-      const path = request.path === '/api/system/plugins' && method === 'GET' && !request.body && !request.upload
-        ? '/api/semantier-proxy/system/plugins' : workspaceApiPath(request.path)
+      const projectRequest = isHostedProjectEndpoint(request.path)
+      const projectPath = projectRequest && hostedProjectOwnerPath(request.path, method, request.body)
+      if (projectRequest && (!projectPath || !request.workspaceScope || request.upload ||
+          (request.profile && request.profile !== 'default'))) {throw new Error('Unsupported hosted project operation.')}
+      const path = projectPath || (request.path === '/api/system/plugins' && method === 'GET' && !request.body && !request.upload
+        ? '/api/semantier-proxy/system/plugins' : workspaceApiPath(request.path))
       const requested = new URL(request.path, window.location.origin)
 
       if (requested.pathname === '/api/profiles/sessions/sidebar') {
@@ -304,6 +309,11 @@ export function createBrowserWorkspaceHost(): RendererHost {
       }
 
       const headers = new Headers()
+      if (projectRequest && scope) {
+        headers.set('X-Semantier-User-Id', scope.userId)
+        headers.set('X-Semantier-Organization-Id', scope.organizationId)
+        headers.set('X-Semantier-Workspace-Id', scope.workspaceId)
+      }
       let body: BodyInit | undefined
 
       if (request.upload) {
@@ -326,6 +336,12 @@ export function createBrowserWorkspaceHost(): RendererHost {
         ...(request.timeoutMs ? { signal: AbortSignal.timeout(request.timeoutMs) } : {})
       })
 
+      if(projectRequest) {
+        if(!response.ok) {throw apiError(response,await response.json().catch(()=>null))}
+        const value=await decodeHostedProjectFileResponse(path,method,response)
+        if(scope){assertWorkspaceScope(await readIdentity(),scope)}
+        return value as T
+      }
       const contentType = response.headers.get('content-type') || ''
 
       const value =

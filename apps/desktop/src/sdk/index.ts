@@ -1799,9 +1799,13 @@ export function getTaskPanes() {
 
   if (!panes) {return undefined}
 
-  const { Rail, Inspector, Files, captureDeliveryIntent, reveal } = panes
+  const { Rail, Inspector, Files, captureDeliveryIntent, reveal, bindProjectFileIntake,
+    subscribeHostedProject, getHostedProject, captureHostedProject, readHostedTaskBinding,
+    bindHostedTask, readHostedProjectFileSelection } = panes
 
-  return { Rail, Inspector, Files, captureDeliveryIntent, reveal }
+  return { Rail, Inspector, Files, captureDeliveryIntent, reveal, bindProjectFileIntake,
+    subscribeHostedProject, getHostedProject, captureHostedProject, readHostedTaskBinding,
+    bindHostedTask, readHostedProjectFileSelection }
 }
 
 export { Badge } from '@/components/ui/badge'

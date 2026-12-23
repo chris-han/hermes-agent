@@ -2,6 +2,8 @@ import { createHash, randomBytes } from 'node:crypto'
 
 import { BrowserWindow, ipcMain, session } from 'electron'
 
+import { isHostedProjectEndpoint } from '../../shared/src/hosted-project-transport'
+
 import { launchCloudWorkerTurn } from './cloud-worker-turn'
 import type {ManagedDeviceEnrollment} from './managed-device-enrollment'
 import type {PersonalCapabilitySync,PersonalPin,PersonalSnapshot} from './personal-capability-sync'
@@ -169,7 +171,7 @@ export async function readScopedWorkspaceDesktop(
   const sessionDetail = /^\/api\/sessions\/[^/]+(?:\/messages)?$/.test(url.pathname)
   const operationsRead = desktopOperationsOwnerPath(url) !== null
   const protectedRead = startupReadPaths.has(url.pathname) || sessionDetail || operationsRead
-  const checkBeforeRead = !resolvedScope || protectedRead
+  const checkBeforeRead = !resolvedScope || protectedRead || isHostedProjectEndpoint(path)
 
   const read = async (initialCheckFinished?: () => void) => {
     try {

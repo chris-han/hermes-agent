@@ -1,5 +1,7 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
+import { hostedProjectOwnerPath, isHostedProjectEndpoint } from '../../shared/src/hosted-project-transport'
+
 import { formatApiRequestFailure } from './api-request-failure'
 import { cloudWorkerEnvironment } from './cloud-worker-turn'
 import { createFileSyncIpc } from './file-sync-ipc'
@@ -465,10 +467,10 @@ import { registerPreparedSubmissions } from './prepared-submissions'
 import { capturePreviewContents } from './preview-capture'
 import { onPreviewWatchOwnerDestroyed, sendPreviewFileChangedToOwner } from './preview-file-watch'
 import { registerPreviewFramesIpc } from './preview-frame-access'
-import { registerPreviewPopupIpc } from './preview-popup'
 import { hasClosePreviewFlag, previewGuestInputAction } from './preview-guest-escape'
 import { commandFocusedGuest, notePreviewGuestHidden } from './preview-guest-offscreen'
 import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
+import { registerPreviewPopupIpc } from './preview-popup'
 import { PreviewReachRegistry } from './preview-reach'
 import { previewHttpUrlTarget } from './preview-url-target'
 import {
@@ -16794,6 +16796,20 @@ async function dispatchRegistryApiRequest(
     const method = (request?.method || 'GET').toUpperCase()
     const path = new URL(request.path, 'https://desktop.invalid').pathname
 
+    if (isHostedProjectEndpoint(request.path)) {
+      if (connection.profile !== 'default' || !request.workspaceScope || request.upload ||
+          !hostedProjectOwnerPath(request.path, method, request.body)) {
+        throw new Error('Unsupported hosted project operation.')
+      }
+      const { client } = semantierWorkspace(connection.baseUrl)
+      const expected = connection.workspaceScope
+      if (request.workspaceScope.userId !== expected.userId || request.workspaceScope.organizationId !== expected.organizationId ||
+          request.workspaceScope.workspaceId !== expected.workspaceId) {throw new Error('Workspace project scope changed.')}
+      assertWorkspaceScope(await client.identity(), expected)
+      const result = await client.hostedProjectOperation(request.path, method, expected, request.body as Record<string, unknown> | undefined)
+      assertWorkspaceScope(await client.identity(), expected)
+      return result
+    }
     if (method !== 'GET' && !(method === 'POST' && path === '/api/model/set' && connection.profile === 'default')) {
       throw new Error('This Semantier Workspace Desktop mutation is not implemented.')
     }

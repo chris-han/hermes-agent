@@ -36,12 +36,14 @@ import { installRendererAnimationPauseState } from './lib/renderer-loop-pause'
 import { installSelectionCopyColorGuard } from './lib/selection-copy-colors'
 import { installRendererHost } from './renderer-host'
 import { DesktopRendererProviders } from './renderer-root'
+import { hostedProjectAccess } from './store/hosted-projects'
 
 if (window.hermesDesktop?.semantierUi) {
   document.documentElement.dataset.nativeDesktop = 'true'
 
   const workspaceTaskPanes = createTaskPanes()
   workspaceTaskPanes.bind(revealTaskPane, captureDeliveryIntent)
+  workspaceTaskPanes.bindHostedProjectAccess(hostedProjectAccess)
   document.getElementById('root')?.addEventListener('click', openSource, true)
   installRendererHost({
     ...window.hermesDesktop,

@@ -6,6 +6,7 @@ import { desktopFsCacheKey } from '@/lib/desktop-fs'
 import { $connection } from '@/store/session'
 import { $workspaceChangeTick, consumeWorkspaceChange } from '@/store/workspace-events'
 
+import { HOSTED_TREE_PREFIX } from './hosted-project-dir'
 import { clearProjectDirCache, type ProjectTreeEntry, readProjectDir } from './ipc'
 import { $showIgnoredRoots, setShowIgnoredFiles, showsIgnoredFiles } from './prefs'
 
@@ -258,7 +259,7 @@ async function loadRoot(
   let error: string | undefined
 
   try {
-    ;({ entries, error } = await readProjectDir(cwd, cwd))
+    ;({ entries, error } = await readProjectDir(cwd, cwd, scopeKey))
 
     if (error && !scopeKey && $projectTree.get().requestId === requestId && desktopFsCacheKey() === connectionKey) {
       const fallback = await fallbackRootFor(cwd, sourceIsRemote)
@@ -348,7 +349,7 @@ async function revalidateTree(
     const reads = await Promise.all(
       targets.map(async dir => ({
         dir,
-        ...(await readProjectDir(dir, rootPath))
+        ...(await readProjectDir(dir, rootPath, state.scopeKey))
       }))
     )
 
@@ -387,7 +388,7 @@ async function revalidateTree(
   // Opaque fallback: reconcile every loaded dir. Siblings read concurrently
   // (Promise.all keeps order); loaded subfolders recurse.
   const reconcile = async (dirPath: string, existing: TreeNode[]): Promise<TreeNode[]> => {
-    const { entries, error } = await readProjectDir(dirPath, rootPath)
+    const { entries, error } = await readProjectDir(dirPath, rootPath, state.scopeKey)
 
     if (error) {
       return existing
@@ -455,7 +456,7 @@ export function useProjectTree(cwd: string, scopeKey = ''): UseProjectTreeResult
   // and the subtrees on screen both survive.
   const setShowIgnored = useCallback(
     (show: boolean) => {
-      if ($projectTree.get().scopeKey !== scopeKey || !setShowIgnoredFiles(effectiveCwd, show)) {
+      if (scopeKey.startsWith(HOSTED_TREE_PREFIX) || $projectTree.get().scopeKey !== scopeKey || !setShowIgnoredFiles(effectiveCwd, show)) {
         return
       }
 
@@ -534,7 +535,7 @@ export function useProjectTree(cwd: string, scopeKey = ''): UseProjectTreeResult
       let error: string | undefined
 
       try {
-        ;({ entries, error } = await readProjectDir(id, rootPath))
+        ;({ entries, error } = await readProjectDir(id, rootPath, scopeKey))
       } catch (cause) {
         error = readError(cause)
       } finally {
@@ -556,12 +557,13 @@ export function useProjectTree(cwd: string, scopeKey = ''): UseProjectTreeResult
 
         return {
           ...current,
+          ...(error && scopeKey.startsWith(HOSTED_TREE_PREFIX) ? {data:[],rootError:error,rootLoading:false} : {
           data: patchNode(current.data, id, n => ({
             ...n,
             loading: false,
             error: error || undefined,
             children: error ? [errorChild(n.id, error)] : entries.map(e => makeNode(e.path, e.name, e.isDirectory))
-          }))
+          }))})
         }
       })
     },
@@ -572,7 +574,8 @@ export function useProjectTree(cwd: string, scopeKey = ''): UseProjectTreeResult
   // very first render: tick 0 is the initial value, not a real change).
   useEffect(() => {
     if (workspaceTick > 0 && matchesScope) {
-      void revalidateTree(cwd, consumeWorkspaceChange(), connectionKey)
+      if(scopeKey.startsWith(HOSTED_TREE_PREFIX)) {void loadRoot(cwd,{connectionKey,scopeKey,force:true,reset:true})}
+      else {void revalidateTree(cwd, consumeWorkspaceChange(), connectionKey)}
     }
   }, [connectionKey, cwd, scopeKey, matchesScope, workspaceTick])
 

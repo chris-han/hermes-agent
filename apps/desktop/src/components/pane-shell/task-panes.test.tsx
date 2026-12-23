@@ -167,3 +167,70 @@ it('keeps ordinary Files when only the left task rail is published and projects 
   view.rerender(<Body />)
   expect(screen.getByText('Authorized project files')).toBeTruthy()
 })
+
+it('chooses a typed hosted file only in the matching current task project-files pane',()=>{
+  const panes=createTaskPanes(),choose=vi.fn()
+  const app=(scope:string)=><>
+    <panes.Pane side="files"><span>Existing project files</span></panes.Pane>
+    <panes.Files labels={{deliverables:'Deliverables',projectFiles:'Project files'}} scope={scope}>Task outputs</panes.Files>
+  </>
+  const view=render(app('task1'))
+  const dispose=panes.bindProjectFileIntake('task1',choose)
+  const selection={kind:'file' as const,projectId:'p_1234abcd',bindingRevision:2,scopeEpoch:7,
+    relativePath:'inputs/note.docx',name:'note.docx'}
+  expect(panes.chooseProjectFile(selection)).toBe(false)
+  fireEvent.click(screen.getByText('Project files'))
+  expect(panes.chooseProjectFile(selection)).toBe(true)
+  expect(choose).toHaveBeenCalledExactlyOnceWith(selection)
+  view.rerender(app('task2'))
+  fireEvent.click(screen.getByText('Project files'))
+  expect(panes.chooseProjectFile(selection)).toBe(false)
+  dispose()
+})
+
+it('injects one hosted project owner into the existing panes; late results and old cleanup cannot cross hosts', async () => {
+  const panes = createTaskPanes()
+  const notice = vi.fn()
+  const stop = panes.subscribeHostedProject(notice)
+  const empty = panes.getHostedProject()
+  expect(empty.status).toBe('unavailable')
+  expect(panes.captureHostedProject()).toBeNull()
+  await expect(panes.readHostedTaskBinding('task')).rejects.toThrow('Project scope unavailable')
+
+  const project = {logical_project_id:'p_12345678',name:'Exact',binding_state:'BOUND' as const,binding_revision:1}
+  const state = {key:'host-A',epoch:1,selected:project.logical_project_id,projects:[project],status:'ready' as const}
+  const task = {logical_project_id:project.logical_project_id,session_ref:'task',revision:1,project_binding_revision:1}
+  let finish!: (v:typeof task)=>void
+  const pending = new Promise<typeof task>(resolve=>{finish=resolve})
+  let notify!: ()=>void
+  const unlisten = vi.fn()
+  const port = {
+    subscribeHostedProject: (listener:()=>void) => {notify=listener; return unlisten},
+    getHostedProject: () => state,
+    captureHostedProject: () => ({key:'exact',project,isCurrent:()=>true}),
+    readHostedTaskBinding: vi.fn(()=>pending),
+    bindHostedTask: vi.fn(async()=>task),
+    readHostedProjectFileSelection: vi.fn(async()=>({file:new File([],'a.docx'),hash:'sha256:abc',binding:task})),
+  }
+  const detachA = panes.bindHostedProjectAccess(port)
+  expect(panes.getHostedProject()).toBe(state)
+  expect(notice).toHaveBeenCalledTimes(1)
+  notify()
+  expect(notice).toHaveBeenCalledTimes(2)
+  const capture = panes.captureHostedProject()!
+  const read = panes.readHostedTaskBinding('task')
+  expect(capture.isCurrent()).toBe(true)
+  const detachB = panes.bindHostedProjectAccess(port)
+  expect(capture.isCurrent()).toBe(false)
+  expect(unlisten).toHaveBeenCalledTimes(1)
+  detachA()
+  expect(panes.getHostedProject()).toBe(state)
+  finish(task)
+  await expect(read).rejects.toThrow('Project scope changed')
+  await expect(panes.bindHostedTask('task',0)).resolves.toEqual(task)
+  expect(port.bindHostedTask).toHaveBeenCalledWith('task',0)
+  detachB()
+  expect(panes.getHostedProject()).toBe(empty)
+  expect(panes.captureHostedProject()).toBeNull()
+  stop()
+})

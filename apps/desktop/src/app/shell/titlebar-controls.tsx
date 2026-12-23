@@ -48,6 +48,7 @@ import {
 } from '@/store/layout'
 import { $contextualBrowserRail, openBrowserAddress } from '@/store/preview'
 import { openRouteTile } from '@/store/route-tiles'
+import { $connection } from '@/store/session'
 import { $unreadSessionCount } from '@/store/session-dot-state'
 import { $titlebarAppActionsSide, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-app-actions'
 import { useTheme } from '@/themes'
@@ -57,6 +58,7 @@ import { OPERATIONS_DESTINATIONS, operationsDestination, operationsLabel } from 
 import { appViewForPath, CAPABILITIES_ROUTE, hidesFixedTitlebarClusters, isOverlayView, MESSAGING_ROUTE, NATIVE_OPERATIONS_ROUTE, navigateToWorkspacePage, NEW_CHAT_ROUTE, PROFILES_ROUTE, routePathname, SETTINGS_ROUTE, WEBHOOKS_ROUTE } from '../routes'
 
 import { AsimovProjectSelector } from './asimov-project-selector'
+import { HostedProjectSelector } from './hosted-project-selector'
 import {
   TITLEBAR_CHROME_CHANGED_EVENT,
   TITLEBAR_ICON_BADGE_SCALE,
@@ -169,6 +171,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   const chatPath = useRef(NEW_CHAT_ROUTE)
   const asimov = useContext(AsimovIconContext)
   const browserRail = useStore($contextualBrowserRail)
+  const connection = useStore($connection)
   const modHeld = useModifierHeld()
   const contextualLaneOpen = useStore($asimovRightLaneOpen)
   const fileBrowserOpen = useStore($fileBrowserOpen)
@@ -411,7 +414,9 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
             Journey ? "w-fit max-w-[min(260px,19vw)] min-w-0 shrink" : "w-[min(260px,19vw)] min-w-16 shrink",
             semantierUi && "max-[850px]:w-10 max-[850px]:min-w-0"
           )} data-slot="shell-default-workspace">
-            {nativeWorkspace ? (
+            {connection?.transport === 'semantier-workspace-http' || !supportsNativeRuntimeControl() ? (
+              <HostedProjectSelector />
+            ) : nativeWorkspace ? (
               <AsimovSelect
                 label={locale.startsWith('zh') ? '工作区' : 'Workspace'}
                 onValueChange={() => {}}

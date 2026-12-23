@@ -5,6 +5,7 @@ import { desktopFsCacheKey, desktopGitRoot, readDesktopDir, readDesktopFileDataU
 import { ALWAYS_EXCLUDED, SHOW_IGNORED_EXCLUDED } from '@/lib/excluded-paths'
 import { cleanPath, comparisonPath, isUnderPath } from '@/lib/path-compare'
 
+import { HOSTED_TREE_PREFIX, readHostedProjectDirectory } from './hosted-project-dir'
 import { showsIgnoredFiles } from './prefs'
 
 export type ProjectTreeEntry = HermesReadDirEntry
@@ -198,7 +199,8 @@ async function filterIgnored(entries: HermesReadDirEntry[], rootPath: string, di
   return visible.filter((entry): entry is HermesReadDirEntry => entry !== null)
 }
 
-export async function readProjectDir(dirPath: string, rootPath = dirPath): Promise<HermesReadDirResult> {
+export async function readProjectDir(dirPath: string, rootPath = dirPath, scopeKey = ''): Promise<HermesReadDirResult> {
+  if (scopeKey.startsWith(HOSTED_TREE_PREFIX)) {return readHostedProjectDirectory(dirPath,rootPath,scopeKey)}
   if (!window.hermesDesktop) {
     return { entries: [], error: 'no-bridge' }
   }

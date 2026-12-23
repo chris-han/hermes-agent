@@ -9,6 +9,8 @@ import { createPortal } from 'react-dom'
 
 import { Button } from '@/components/ui/button'
 
+import { type HostedProjectAccess, type HostedProjectFileSelection, type HostedProjectState, isHostedProjectFileSelection } from '../../../../shared/src/hosted-project-transport'
+
 // Each signed renderer owns its own outlets. Keeping the portal target when a
 // pane folds preserves the clause search, reading position and unfinished note.
 export function createTaskPanes(RailFrame: ComponentType<{ children: ReactNode }> = Fragment) {
@@ -20,7 +22,55 @@ export function createTaskPanes(RailFrame: ComponentType<{ children: ReactNode }
   let show: ((side: Side) => void) | null = null
   let hostDeliveryIntent: (() => () => boolean) | null = null
   let fileProjection: FileProjection | null = null
+  let projectFileIntake: {scope:string;owner:symbol;choose:(selection:HostedProjectFileSelection)=>void}|null=null
   const listeners = new Set<() => void>()
+  let hostedProjectAccess: HostedProjectAccess | null = null
+  let releaseHostedProject: (() => void) | null = null
+  let hostedProjectBinding = 0
+  const unboundHostedProject: HostedProjectState = {
+    key: '', epoch: 0, selected: '__select_project__', projects: [], status: 'unavailable',
+  }
+  const hostedProjectListeners = new Set<() => void>()
+  const notifyHostedProject = () => hostedProjectListeners.forEach(listener => listener())
+  function bindHostedProjectAccess(port: HostedProjectAccess) {
+    releaseHostedProject?.()
+    const binding = ++hostedProjectBinding
+    hostedProjectAccess = port
+    releaseHostedProject = port.subscribeHostedProject(notifyHostedProject)
+    notifyHostedProject()
+    return () => {
+      if (hostedProjectBinding !== binding) {return}
+      ++hostedProjectBinding
+      releaseHostedProject?.()
+      releaseHostedProject = null
+      hostedProjectAccess = null
+      notifyHostedProject()
+    }
+  }
+  const subscribeHostedProject = (listener: () => void) => {
+    hostedProjectListeners.add(listener)
+    return () => { hostedProjectListeners.delete(listener) }
+  }
+  const getHostedProject = () => hostedProjectAccess?.getHostedProject() ?? unboundHostedProject
+  const unavailable = () => Promise.reject(new Error('Project scope unavailable'))
+  const captureHostedProject: HostedProjectAccess['captureHostedProject'] = () => {
+    const captured = hostedProjectAccess?.captureHostedProject()
+    const binding = hostedProjectBinding
+    return captured ? { ...captured, isCurrent: () => hostedProjectBinding === binding && captured.isCurrent() } : null
+  }
+  async function currentHostedProject<T>(call: (port: HostedProjectAccess) => Promise<T>): Promise<T> {
+    const port = hostedProjectAccess, binding = hostedProjectBinding
+    if (!port) {return unavailable()}
+    const result = await call(port)
+    if (hostedProjectBinding !== binding) {throw new Error('Project scope changed')}
+    return result
+  }
+  const readHostedTaskBinding: HostedProjectAccess['readHostedTaskBinding'] = (session) =>
+    currentHostedProject(port => port.readHostedTaskBinding(session))
+  const bindHostedTask: HostedProjectAccess['bindHostedTask'] = (session, expectedRevision) =>
+    currentHostedProject(port => port.bindHostedTask(session, expectedRevision))
+  const readHostedProjectFileSelection: HostedProjectAccess['readHostedProjectFileSelection'] = (descriptor, session, signal) =>
+    currentHostedProject(port => port.readHostedProjectFileSelection(descriptor, session, signal))
 
   const subscribe = (listener: () => void) => {
     listeners.add(listener)
@@ -160,6 +210,22 @@ export function createTaskPanes(RailFrame: ComponentType<{ children: ReactNode }
     return createPortal(<RailFrame>{children}</RailFrame>, slots.files.element)
   }
 
+  function hasProjectFileIntake() {
+    return !!projectFileIntake && fileProjection?.scope===projectFileIntake.scope && fileProjection.mode==='project'
+  }
+  function bindProjectFileIntake(scope:string,choose:(selection:HostedProjectFileSelection)=>void) {
+    const owner=Symbol(scope)
+    projectFileIntake={scope,owner,choose}
+    notify()
+    return ()=>{
+      if(projectFileIntake?.owner===owner){projectFileIntake=null;notify()}
+    }
+  }
+  function chooseProjectFile(selection:HostedProjectFileSelection) {
+    if(!hasProjectFileIntake()||!isHostedProjectFileSelection(selection)){return false}
+    projectFileIntake!.choose(selection)
+    return true
+  }
   function captureDeliveryIntent() {
     const captured = fileProjection
     const allow = hostDeliveryIntent?.()
@@ -173,6 +239,17 @@ export function createTaskPanes(RailFrame: ComponentType<{ children: ReactNode }
     Inspector,
     Files,
     captureDeliveryIntent,
+    bindHostedProjectAccess,
+    subscribeHostedProject,
+    getHostedProject,
+    captureHostedProject,
+    readHostedTaskBinding,
+    bindHostedTask,
+    readHostedProjectFileSelection,
+    bindProjectFileIntake,
+    chooseProjectFile,
+    hasProjectFileIntake,
+    subscribeProjectFileIntake: subscribe,
     bind: (reveal: typeof show, capture: typeof hostDeliveryIntent = null) => {
       show = reveal
       hostDeliveryIntent = capture

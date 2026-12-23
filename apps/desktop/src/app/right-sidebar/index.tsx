@@ -16,17 +16,19 @@ import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { refreshRepoStatus, registerRepoStatusCwd } from '@/store/coding-status'
+import { $hostedProjectState, HOSTED_PROJECT_ALL, selectedHostedProject } from '@/store/hosted-projects'
 import { $panesFlipped } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { openPreview } from '@/store/preview'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
 import { $projectTree, openFolderAsProject, projectRootCwd } from '@/store/projects'
-import { $busy, $selectedStoredSessionId } from '@/store/session'
+import { $busy, $connection, $selectedStoredSessionId } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $focusedRuntimeId, $focusedSessionState, $focusedWorkspaceCwd } from '@/store/session-states'
 
 import { SidebarPanelLabel } from '../shell/sidebar-label'
 
+import { hostedTreeContext } from './files/hosted-project-dir'
 import { ProjectTree } from './files/tree'
 import { useProjectTree } from './files/use-project-tree'
 
@@ -44,11 +46,17 @@ export function RightSidebarPane({ changeSessionCwd, onActivateFile, onActivateF
   const focusedCwd = useStore($focusedWorkspaceCwd)
   const projectScope = useStore($projectScope)
   const projects = useStore($projectTree)
-  const scoped = projectScope !== ALL_PROJECTS
+  const connection = useStore($connection)
+  const hostedState = useStore($hostedProjectState)
+  const hosted = connection?.transport === 'semantier-workspace-http'
+  const hostedSelected = hosted && (hostedState.status !== 'ready' || hostedState.selected !== HOSTED_PROJECT_ALL)
+  const hostedScope = hostedSelected ? hostedTreeContext() : null
+  const scoped = hosted ? hostedSelected : projectScope !== ALL_PROJECTS
   const project = projects.find(row => row.id === projectScope && !row.archived && !row.isAuto && !row.isNoProject)
   // The selected persisted project owns the root. Never reuse a previously
   // focused session's cwd or derive the selected identity from a host path.
-  const targetCwd = scoped ? (projectScope.startsWith('p_') ? projectRootCwd(project) : '') : focusedCwd
+  const targetCwd = hosted ? (hostedSelected ? hostedScope?.root || '' : focusedCwd) :
+    scoped ? (projectScope.startsWith('p_') ? projectRootCwd(project) : '') : focusedCwd
   const hasWorkspace = Boolean(targetCwd)
   const focusedStoredSessionId = useStore($focusedStoredSessionId)
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
@@ -60,7 +68,7 @@ export function RightSidebarPane({ changeSessionCwd, onActivateFile, onActivateF
 
   const changeWorkspace = useChangeWorkspaceItem(
     changeSessionCwd,
-    targetCwd,
+    hostedSelected ? '' : targetCwd,
     primaryFocused ? primaryBusy : focusedBusy,
     {
       focusedRowConnectionId,
@@ -82,28 +90,28 @@ export function RightSidebarPane({ changeSessionCwd, onActivateFile, onActivateF
     setNodeOpen,
     setShowIgnored,
     showIgnored
-  } = useProjectTree(hasWorkspace ? targetCwd : '', scoped ? projectScope : '')
+  } = useProjectTree(hasWorkspace ? targetCwd : '', hostedSelected ? hostedScope?.scopeKey || 'hosted:unavailable' : scoped ? projectScope : '')
 
   useEffect(() => {
     const activeCwd = effectiveCwd || (hasWorkspace ? targetCwd : '')
 
-    if (!activeCwd) {
+    if (hostedSelected || !activeCwd) {
       return
     }
 
     return registerRepoStatusCwd(activeCwd)
-  }, [effectiveCwd, hasWorkspace, targetCwd])
+  }, [effectiveCwd, hasWorkspace, targetCwd, hostedSelected])
 
   const handleRefresh = useCallback(() => {
     void refreshRoot()
     const activeCwd = effectiveCwd || (hasWorkspace ? targetCwd : '')
 
-    if (activeCwd) {
+    if (activeCwd && !hostedSelected) {
       void refreshRepoStatus(activeCwd)
     }
-  }, [effectiveCwd, hasWorkspace, refreshRoot, targetCwd])
+  }, [effectiveCwd, hasWorkspace, refreshRoot, targetCwd,hostedSelected])
 
-  const cwdName =
+  const cwdName = hostedSelected ? selectedHostedProject(hostedState)?.name || 'Project unavailable' :
     effectiveCwd
       .split(/[\\/]+/)
       .filter(Boolean)
@@ -112,6 +120,7 @@ export function RightSidebarPane({ changeSessionCwd, onActivateFile, onActivateF
   const canCollapse = Object.values(openState).some(Boolean)
 
   const previewFile = async (path: string) => {
+    if(hostedSelected) {return}
     try {
       const preview = await normalizeOrLocalPreviewTarget(path, effectiveCwd || undefined)
 
@@ -146,9 +155,10 @@ export function RightSidebarPane({ changeSessionCwd, onActivateFile, onActivateF
         data={data}
         error={rootError}
         hasWorkspace={hasWorkspace}
+        hostedReadOnly={hostedSelected}
         loading={rootLoading}
-        onActivateFile={onActivateFile}
-        onActivateFolder={onActivateFolder}
+        onActivateFile={hostedSelected ? () => {} : onActivateFile}
+        onActivateFolder={hostedSelected ? () => {} : onActivateFolder}
         onCollapseAll={collapseAll}
         onLoadChildren={loadChildren}
         onNodeOpenChange={setNodeOpen}
@@ -185,6 +195,7 @@ const HEADER_ACTION_LABEL_REVEAL = `${HEADER_ACTION_CLASS} pointer-events-none o
 function FilesystemTab({
   canCollapse,
   scoped,
+  hostedReadOnly,
   changeWorkspace,
   collapseNonce,
   cwd,
@@ -258,7 +269,7 @@ function FilesystemTab({
               </Tip>
             )}
           </div>
-          <Tip label={showIgnored ? r.hideIgnored : r.showIgnored}>
+          {!hostedReadOnly && <Tip label={showIgnored ? r.hideIgnored : r.showIgnored}>
             <Button
               aria-label={showIgnored ? r.hideIgnored : r.showIgnored}
               aria-pressed={showIgnored}
@@ -271,7 +282,7 @@ function FilesystemTab({
             >
               <Codicon name={showIgnored ? 'eye' : 'eye-closed'} size="0.8125rem" />
             </Button>
-          </Tip>
+          </Tip>}
           <Tip label={r.refreshTree}>
             <Button
               aria-label={r.refreshTree}
@@ -305,6 +316,7 @@ function FilesystemTab({
             cwd={cwd}
             data={data}
             error={error}
+            hostedReadOnly={hostedReadOnly}
             loading={loading}
             onActivateFile={onActivateFile}
             onActivateFolder={onActivateFolder}
@@ -329,6 +341,7 @@ export function RightSidebarSectionHeader({ children, className, ...props }: Com
 }
 
 interface FileTreeBodyProps {
+  hostedReadOnly?: boolean
   collapseNonce: number
   cwd: string
   data: ReturnType<typeof useProjectTree>['data']
@@ -346,6 +359,7 @@ interface FileTreeBodyProps {
 }
 
 function FileTreeBody({
+  hostedReadOnly,
   collapseNonce,
   cwd,
   data,
@@ -415,6 +429,7 @@ function FileTreeBody({
         collapseNonce={collapseNonce}
         cwd={cwd}
         data={data}
+        hostedReadOnly={hostedReadOnly}
         onActivateFile={onActivateFile}
         onActivateFolder={onActivateFolder}
         onLoadChildren={onLoadChildren}

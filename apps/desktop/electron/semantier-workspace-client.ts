@@ -352,6 +352,8 @@ export function desktopOperationsOwnerPath(url: URL): string | null {
     : null
 }
 
+import { decodeHostedProjectFileResponse, hostedProjectOwnerPath } from '../../shared/src/hosted-project-transport'
+
 export function createSemantierWorkspaceClient(origin: string, fetchSession: (input: string, init?: RequestInit) => Promise<Response>) {
   const base = new URL(normalizeSemantierWorkspaceOrigin(origin))
 
@@ -369,7 +371,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     const timeout = AbortSignal.timeout(timeoutMs)
 
     const response = await fetchSession(new URL(path, base.origin).href, {
-      method: body ? method : 'GET',
+      method: body ? method : method === 'HEAD' ? 'HEAD' : 'GET',
       credentials: 'include',
       cache: 'no-store',
       redirect: 'error',
@@ -414,6 +416,11 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
   }
 
   return {
+    async hostedProjectOperation(path: string, method: string, scope: WorkspaceScope, body?: Record<string, unknown>) {
+      const resource = hostedProjectOwnerPath(path, method, body)
+      if (!resource) {throw new Error('Unsupported hosted project operation.')}
+      return decodeHostedProjectFileResponse(resource,method,await request(resource, body, method, undefined, scope))
+    },
     async operationsRead(path: string, scope: WorkspaceScope) {
       const resource = desktopOperationsOwnerPath(new URL(path, 'https://desktop.invalid'))
 
@@ -1115,6 +1122,9 @@ export async function workspaceDesktopRead(
   const url = new URL(path, 'https://desktop.invalid')
   const pathname = url.pathname
   const operations = desktopOperationsOwnerPath(url)
+  if (scope && (!routeProfile || routeProfile === 'default') && hostedProjectOwnerPath(path, 'GET')) {
+    return client.hostedProjectOperation(path, 'GET', scope)
+  }
 
   if (operations && scope && (!routeProfile || routeProfile === 'default')) {
     return client.operationsRead(operations, scope)

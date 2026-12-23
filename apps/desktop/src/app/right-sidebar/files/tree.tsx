@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useMemo } from 'react'
 import { type NodeApi, type NodeRendererProps, type RowRendererProps, Tree, type TreeApi } from 'react-arborist'
 
@@ -7,16 +7,23 @@ import { TreeSkeleton } from '@/components/chat/skeletons'
 import { Codicon } from '@/components/ui/codicon'
 import { markRightPanePerf } from '@/debug/right-pane-events'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
+import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
+import { getRendererHost } from '@/renderer-host'
 import { type RepoChangeKind, repoChangeKindForPath } from '@/store/coding-status'
 import { $renamingPath, beginInlineRename } from '@/store/file-actions'
+import { selectHostedFile } from '@/store/hosted-projects'
 import { $revealInTreeRequest } from '@/store/layout'
 
+import { HOSTED_PROJECT_FILE_MIME } from '../../../../../shared/src/hosted-project-transport'
 import { FileEntryContextMenu, InlineRenameInput, isRenameShortcut } from '../file-actions'
 
 import { getFileTreeDndManager } from './dnd-manager'
+import { relativeHostedNode } from './hosted-project-dir'
 import type { TreeNode } from './use-project-tree'
 
+const noSubscribe = () => () => {}
+const noIntake = () => false
 const ROW_HEIGHT = 22
 const INDENT = 10
 /** Fixed base inset (`px-6.5`) layered on top of arborist's depth indent. */
@@ -35,6 +42,7 @@ function withTreeInset(paddingLeft: number | string | undefined): string {
 }
 
 interface ProjectTreeProps {
+  hostedReadOnly?: boolean
   collapseNonce: number
   cwd: string
   data: TreeNode[]
@@ -47,6 +55,7 @@ interface ProjectTreeProps {
 }
 
 export function ProjectTree({
+  hostedReadOnly=false,
   collapseNonce,
   cwd,
   data,
@@ -136,14 +145,14 @@ export function ProjectTree({
   useEffect(
     () =>
       $revealInTreeRequest.subscribe(path => {
-        if (!path) {
+        if (hostedReadOnly || !path) {
           return
         }
 
         $revealInTreeRequest.set(null)
         void revealNode(path)
       }),
-    [revealNode]
+    [revealNode,hostedReadOnly]
   )
 
   const handleActivate = useCallback(
@@ -162,7 +171,7 @@ export function ProjectTree({
   // beats arborist's own Enter-to-activate; skipped while an edit is in progress
   // (the editor input owns Enter/Esc then) and for placeholder rows.
   const handleRenameShortcut = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (!isRenameShortcut(event) || $renamingPath.get()) {
+    if (hostedReadOnly || !isRenameShortcut(event) || $renamingPath.get()) {
       return
     }
 
@@ -175,7 +184,7 @@ export function ProjectTree({
     event.preventDefault()
     event.stopPropagation()
     beginInlineRename(node.data.id)
-  }, [])
+  }, [hostedReadOnly])
 
   return (
     <div
@@ -208,6 +217,7 @@ export function ProjectTree({
           {props => (
             <ProjectTreeRow
               {...props}
+              hostedReadOnly={hostedReadOnly}
               onAttachFile={onActivateFile}
               onAttachFolder={onActivateFolder}
               onPreviewFile={onPreviewFile}
@@ -275,6 +285,7 @@ const CHANGE_TINT: Record<RepoChangeKind, string> = {
 
 function ProjectTreeRow({
   dragHandle,
+  hostedReadOnly,
   node,
   onAttachFile,
   onAttachFolder,
@@ -286,8 +297,13 @@ function ProjectTreeRow({
   onAttachFolder: (path: string) => void
   onPreviewFile?: (path: string) => void
   relativeTo?: null | string
+  hostedReadOnly?: boolean
 }) {
   const renamingPath = useStore($renamingPath)
+  const { locale }=useI18n()
+  const projectPanes=getRendererHost()?.workspaceTaskPanes
+  const intakeAvailable=useSyncExternalStore(projectPanes?.subscribeProjectFileIntake??noSubscribe,
+    projectPanes?.hasProjectFileIntake??noIntake)
   const path = node.data?.id ?? ''
   const changeStore = useMemo(() => repoChangeKindForPath(path), [path])
   const changeKind: RepoChangeKind | undefined = useStore(changeStore)
@@ -301,7 +317,13 @@ function ProjectTreeRow({
   const isFolder = node.data.isDirectory
   const isPlaceholder = Boolean(node.data.placeholder)
   const isErrorPlaceholder = node.data.placeholder === 'error'
-  const editing = !isPlaceholder && renamingPath === node.data.id
+  const editing = !hostedReadOnly && !isPlaceholder && renamingPath === node.data.id
+  const chooseHosted = () => {
+    const relative=relativeHostedNode(relativeTo||'',node.data.id)
+    return relative ? selectHostedFile(relative,node.data.name) : null
+  }
+  const canIntake=Boolean(hostedReadOnly && intakeAvailable && !isFolder && !isPlaceholder)
+  const chooseLabel=locale.startsWith('zh')?'\u9009\u7528\u6b64\u9879\u76ee\u6587\u4ef6':'Use this project file'
 
   const row = (
     <div
@@ -312,7 +334,7 @@ function ProjectTreeRow({
         node.isSelected && 'bg-(--ui-row-active-background) text-foreground',
         isPlaceholder && 'pointer-events-none italic text-muted-foreground/70'
       )}
-      draggable={!isPlaceholder && !editing}
+      draggable={canIntake || !hostedReadOnly && !isPlaceholder && !editing}
       onClick={event => {
         event.stopPropagation()
 
@@ -323,7 +345,7 @@ function ProjectTreeRow({
           return
         }
 
-        if (event.shiftKey) {
+        if (!hostedReadOnly && event.shiftKey) {
           ;(isFolder ? onAttachFolder : onAttachFile)(node.data.id)
 
           return
@@ -338,11 +360,22 @@ function ProjectTreeRow({
       onDoubleClick={event => {
         event.stopPropagation()
 
-        if (!isFolder && !isPlaceholder && $renamingPath.get() !== node.data.id) {
+        if (!hostedReadOnly && !isFolder && !isPlaceholder && $renamingPath.get() !== node.data.id) {
           onPreviewFile?.(node.data.id)
         }
       }}
       onDragStart={event => {
+        if(hostedReadOnly){
+          const selected=canIntake?chooseHosted():null
+          if(!selected){event.preventDefault();return}
+          event.dataTransfer.effectAllowed='copy'
+          event.dataTransfer.setData(HOSTED_PROJECT_FILE_MIME,JSON.stringify(selected))
+          // React-Arborist's global HTML5Backend cancels custom native MIME
+          // when no internal Tree drag source can begin. This is an external
+          // read-only intake gesture, not a tree move: keep that backend out.
+          event.stopPropagation()
+          return
+        }
         if (isPlaceholder || $renamingPath.get() === node.data.id) {
           event.preventDefault()
 
@@ -360,7 +393,7 @@ function ProjectTreeRow({
         ...style,
         paddingLeft: withTreeInset(style.paddingLeft)
       }}
-      title={node.data.id}
+      title={hostedReadOnly ? node.data.name : node.data.id}
     >
       {/* No chevron column — the folder icon (open/closed) already carries the
           expand state, so the extra glyph was pure noise. */}
@@ -380,12 +413,18 @@ function ProjectTreeRow({
       ) : (
         // Git decoration (VS Code-style): tint changed files; the explicit color
         // wins over the row's hover/selected text color, so it persists.
-        <span className={cn('min-w-0 flex-1 truncate', changeKind && CHANGE_TINT[changeKind])}>{node.data.name}</span>
+        <span className={cn('min-w-0 flex-1 truncate', !hostedReadOnly && changeKind && CHANGE_TINT[changeKind])}>{node.data.name}</span>
       )}
+      {canIntake && <button aria-label={chooseLabel+' '+node.data.name} className="shrink-0 rounded px-1 text-xs hover:bg-muted focus-visible:ring"
+        onClick={event=>{event.stopPropagation();const selected=chooseHosted();if(selected){projectPanes?.chooseProjectFile(selected)}}} onPointerDown={event=>event.stopPropagation()}
+        title={chooseLabel}
+        type="button">
+        <Codicon name="add" size="0.75rem"/>
+      </button>}
     </div>
   )
 
-  if (isPlaceholder) {
+  if (hostedReadOnly || isPlaceholder) {
     return row
   }
 

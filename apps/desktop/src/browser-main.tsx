@@ -22,6 +22,7 @@ import { registry } from './contrib/registry'
 import { getRendererHost, installRendererHost, type RendererHost, type WorkspaceViews } from './renderer-host'
 import { DesktopRendererProviders } from './renderer-root'
 import { wipeSessionListsForGatewaySwitch } from './store/gateway-switch'
+import { hostedProjectAccess } from './store/hosted-projects'
 import { revealAsimovPaneOnNarrow } from './store/layout'
 import { $previewTabs, closeRightRailTab, isWorkspaceSourceAddress, openPreview } from './store/preview'
 import { PREVIEW_TILE_PREFIX } from './store/preview-explicit'
@@ -129,6 +130,7 @@ function mountWorkspaceRenderer(
   ]))
 
   views.workspaceTaskPanes?.bind(revealTaskPane, captureDeliveryIntent)
+  const releaseHostedProject = views.workspaceTaskPanes?.bindHostedProjectAccess(hostedProjectAccess)
 
   target.addEventListener('click', openSource, true)
   const root = createRoot(target)
@@ -149,6 +151,7 @@ function mountWorkspaceRenderer(
 
   return () => {
     target.removeEventListener('click', openSource, true)
+    releaseHostedProject?.()
     views.workspaceTaskPanes?.bind(null)
     root.unmount()
     // The next signed Workspace mounts here in the same document.
