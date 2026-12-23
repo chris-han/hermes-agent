@@ -17,8 +17,13 @@ class DashScopeProfile(ProviderProfile):
 
     def build_api_kwargs_extras(self, *, model: str | None = None, reasoning_config=None, **context: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         extras = dashscope_preserve_thinking_extras(model)
-        if (str(model).lower().rsplit("/", 1)[-1].startswith("qwen3.5")
-                and reasoning_config is not None and reasoning_config.get("enabled") is False):
+        model_id = str(model).lower().rsplit("/", 1)[-1]
+        # DashScope uses enable_thinking for these hybrid models. Preserve its
+        # defaults unless the caller explicitly requests reasoning off.
+        supports_thinking_switch = model_id.startswith("qwen3.5") or model_id in {
+            "qwen3.8-max", "qwen3.8-max-0902",
+        }
+        if supports_thinking_switch and reasoning_config is not None and reasoning_config.get("enabled") is False:
             extras["enable_thinking"] = False
         return extras, {}
 
