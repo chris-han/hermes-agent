@@ -89,6 +89,14 @@ def test_ws_transport_records_only_server_authenticated_identity():
 
 
 def test_cloud_agent_context_binds_registration_principal_and_transport_family():
+    from contextvars import copy_context
+
+    # clear_session_vars deliberately shadows environment defaults in its
+    # calling task. Keep that terminal state local to this gateway turn.
+    copy_context().run(_check_registration_context)
+
+
+def _check_registration_context():
     from gateway.session_context import clear_session_vars, get_session_env
 
     identity = {"user_id": "user-fixture", "provider": "provider-fixture"}

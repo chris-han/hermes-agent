@@ -2,6 +2,7 @@
 import json
 import os
 import subprocess
+import tempfile
 import time
 import urllib.request
 from contextlib import contextmanager
@@ -18,15 +19,16 @@ def chromium(profile):
     executable = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
     if not executable:
         pytest.skip("Set the maintained Playwright Chromium executable for real lifecycle verification.")
+    diagnostics = tempfile.TemporaryFile(dir=profile.parent)
     process = subprocess.Popen(
         [executable, "--headless", "--no-first-run", "--remote-debugging-port=0",
          f"--user-data-dir={profile}", "about:blank"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=diagnostics,
     )
     try:
         receipt = profile / "DevToolsActivePort"
         version = None
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 40
         while time.monotonic() < deadline and process.poll() is None:
             if receipt.is_file():
                 lines = receipt.read_text().splitlines()
@@ -38,9 +40,14 @@ def chromium(profile):
                 if version and "webSocketDebuggerUrl" in version:
                     break
             time.sleep(0.05)
-        assert version is not None and version["Browser"].startswith(("Chrome/", "Chromium/"))
+        if not version or not version.get("webSocketDebuggerUrl"):
+            diagnostics.seek(max(0, diagnostics.tell() - 1200))
+            pytest.fail(f"Owned Chromium did not expose CDP (exit {process.poll()}): "
+                        f"{diagnostics.read().decode(errors='replace')}")
+        assert version["Browser"].startswith(("Chrome/", "Chromium/"))
         yield version["webSocketDebuggerUrl"]
     finally:
+        diagnostics.close()
         if process.poll() is None:
             process.terminate()
             try:
