@@ -78,7 +78,12 @@ function mergeChildren(existing: TreeNode[], entries: ProjectTreeEntry[]): TreeN
 }
 
 function placeholderChild(parentId: string): TreeNode {
-  return { id: `${parentId}::${PLACEHOLDER_ID}`, isDirectory: false, name: 'Loading…', placeholder: 'loading' }
+  return {
+    id: `${parentId}::${PLACEHOLDER_ID}`,
+    isDirectory: false,
+    name: 'Loading…',
+    placeholder: 'loading'
+  }
 }
 
 function errorChild(parentId: string, error: string | undefined): TreeNode {
@@ -121,6 +126,8 @@ interface ProjectTreeState {
   loaded: boolean
   openState: Record<string, boolean>
   requestId: number
+  scopeKey: string
+  connectionKey: string
   /** Directory the displayed entries were read from ('' until first load). */
   resolvedCwd: string
   rootError: string | null
@@ -134,6 +141,8 @@ const initialState: ProjectTreeState = {
   loaded: false,
   openState: {},
   requestId: 0,
+  scopeKey: '',
+  connectionKey: '',
   resolvedCwd: '',
   rootError: null,
   rootLoading: false
@@ -189,8 +198,14 @@ async function loadRoot(
   {
     connectionKey = desktopFsCacheKey(),
     force = false,
-    reset = false
-  }: { connectionKey?: string; force?: boolean; reset?: boolean } = {}
+    reset = false,
+    scopeKey = ''
+  }: {
+    connectionKey?: string
+    force?: boolean
+    reset?: boolean
+    scopeKey?: string
+  } = {}
 ) {
   if (!cwd) {
     clearProjectTree()
@@ -200,7 +215,8 @@ async function loadRoot(
 
   const current = $projectTree.get()
 
-  if (!force && current.cwd === cwd && (current.loaded || current.rootLoading)) {
+  const sameScope = current.scopeKey === scopeKey && current.connectionKey === connectionKey
+  if (!force && sameScope && current.cwd === cwd && (current.loaded || current.rootLoading)) {
     return
   }
 
@@ -208,7 +224,7 @@ async function loadRoot(
   nextRootRequestId = requestId
   inflight.clear()
 
-  if (force || current.cwd !== cwd) {
+  if (force || !sameScope || current.cwd !== cwd) {
     clearProjectDirCache(cwd)
   }
 
@@ -220,7 +236,7 @@ async function loadRoot(
   // `resolvedCwd` dropped back to the raw cwd and returned. Only a different
   // root (or a different backend, via `reset`) may clear, where the previous
   // project's tree would otherwise linger under the new one.
-  const keepVisible = current.cwd === cwd && !reset
+  const keepVisible = sameScope && current.cwd === cwd && !reset
 
   $projectTree.set({
     collapseNonce: current.collapseNonce,
@@ -229,6 +245,8 @@ async function loadRoot(
     loaded: false,
     openState: keepVisible ? current.openState : {},
     requestId,
+    scopeKey,
+    connectionKey,
     resolvedCwd: keepVisible ? current.resolvedCwd : '',
     rootError: keepVisible ? current.rootError : null,
     rootLoading: true
@@ -242,10 +260,10 @@ async function loadRoot(
   try {
     ;({ entries, error } = await readProjectDir(cwd, cwd))
 
-    if (error && desktopFsCacheKey() === connectionKey) {
+    if (error && !scopeKey && $projectTree.get().requestId === requestId && desktopFsCacheKey() === connectionKey) {
       const fallback = await fallbackRootFor(cwd, sourceIsRemote)
 
-      if (fallback) {
+      if (fallback && $projectTree.get().requestId === requestId && desktopFsCacheKey() === connectionKey) {
         const retry = await readProjectDir(fallback, fallback)
 
         if (!retry.error) {
@@ -260,7 +278,12 @@ async function loadRoot(
   }
 
   setProjectTree(latest => {
-    if (latest.cwd !== cwd || latest.requestId !== requestId || desktopFsCacheKey() !== connectionKey) {
+    if (
+      latest.cwd !== cwd ||
+      latest.scopeKey !== scopeKey ||
+      latest.requestId !== requestId ||
+      desktopFsCacheKey() !== connectionKey
+    ) {
       return latest
     }
 
@@ -322,7 +345,12 @@ async function revalidateTree(
       return
     }
 
-    const reads = await Promise.all(targets.map(async dir => ({ dir, ...(await readProjectDir(dir, rootPath)) })))
+    const reads = await Promise.all(
+      targets.map(async dir => ({
+        dir,
+        ...(await readProjectDir(dir, rootPath))
+      }))
+    )
 
     setProjectTree(latest => {
       if (
@@ -400,7 +428,7 @@ async function revalidateTree(
  * disclosure caret shows for unloaded folders. `refreshRoot` invalidates the
  * whole tree (used after cwd change or manual refresh).
  */
-export function useProjectTree(cwd: string): UseProjectTreeResult {
+export function useProjectTree(cwd: string, scopeKey = ''): UseProjectTreeResult {
   const state = useStore($projectTree)
   const connection = useStore($connection)
   const workspaceTick = useStore($workspaceChangeTick)
@@ -409,10 +437,14 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
   // through showsIgnoredFiles so every caller shares one resolver.
   useStore($showIgnoredRoots)
 
-  const effectiveCwd = state.cwd === cwd && state.resolvedCwd ? state.resolvedCwd : cwd
+  const matchesScope = state.cwd === cwd && state.scopeKey === scopeKey && state.connectionKey === connectionKey
+  const effectiveCwd = matchesScope && state.resolvedCwd ? state.resolvedCwd : cwd
   const showIgnored = showsIgnoredFiles(effectiveCwd)
 
-  const refreshRoot = useCallback(() => loadRoot(cwd, { connectionKey, force: true }), [connectionKey, cwd])
+  const refreshRoot = useCallback(
+    () => loadRoot(cwd, { connectionKey, scopeKey, force: true }),
+    [connectionKey, cwd, scopeKey]
+  )
 
   // Flipping the filter changes what every already-read directory contains, so
   // every loaded listing is stale by construction. `loadRoot(force)` is the
@@ -423,19 +455,19 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
   // and the subtrees on screen both survive.
   const setShowIgnored = useCallback(
     (show: boolean) => {
-      if (!setShowIgnoredFiles(effectiveCwd, show)) {
+      if ($projectTree.get().scopeKey !== scopeKey || !setShowIgnoredFiles(effectiveCwd, show)) {
         return
       }
 
       void revalidateTree(cwd, { dirs: [], full: true }, connectionKey)
     },
-    [connectionKey, cwd, effectiveCwd]
+    [connectionKey, cwd, effectiveCwd, scopeKey]
   )
 
   const setNodeOpen = useCallback(
     (id: string, open: boolean) => {
       setProjectTree(current => {
-        if (current.cwd !== cwd || current.openState[id] === open) {
+        if (current.cwd !== cwd || current.scopeKey !== scopeKey || current.openState[id] === open) {
           return current
         }
 
@@ -448,7 +480,7 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
         }
       })
     },
-    [cwd]
+    [cwd, scopeKey]
   )
 
   // Clears the recorded open state and bumps the nonce; the tree is keyed on
@@ -456,13 +488,17 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
   // cached in `data`, just hidden).
   const collapseAll = useCallback(() => {
     setProjectTree(current => {
-      if (current.cwd !== cwd) {
+      if (current.cwd !== cwd || current.scopeKey !== scopeKey) {
         return current
       }
 
-      return { ...current, collapseNonce: current.collapseNonce + 1, openState: {} }
+      return {
+        ...current,
+        collapseNonce: current.collapseNonce + 1,
+        openState: {}
+      }
     })
-  }, [cwd])
+  }, [cwd, scopeKey])
 
   const loadChildren = useCallback(
     async (id: string) => {
@@ -471,20 +507,24 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
       // entry and result must not be released or replaced by the old read.
       const inflightKey = `${connectionKey}:${requestId}:${id}`
 
-      if (!cwd || inflight.has(inflightKey)) {
+      if (!cwd || $projectTree.get().scopeKey !== scopeKey || inflight.has(inflightKey)) {
         return
       }
 
       inflight.add(inflightKey)
 
       setProjectTree(current => {
-        if (current.cwd !== cwd || desktopFsCacheKey() !== connectionKey) {
+        if (current.cwd !== cwd || current.scopeKey !== scopeKey || desktopFsCacheKey() !== connectionKey) {
           return current
         }
 
         return {
           ...current,
-          data: patchNode(current.data, id, n => ({ ...n, loading: true, children: [placeholderChild(n.id)] }))
+          data: patchNode(current.data, id, n => ({
+            ...n,
+            loading: true,
+            children: [placeholderChild(n.id)]
+          }))
         }
       })
 
@@ -506,6 +546,7 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
         // show-ignored toggle must not land after it.
         if (
           current.cwd !== cwd ||
+          current.scopeKey !== scopeKey ||
           current.requestId !== requestId ||
           desktopFsCacheKey() !== connectionKey ||
           showsIgnoredFiles(rootPath) !== filterAtRead
@@ -524,16 +565,16 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
         }
       })
     },
-    [connectionKey, cwd]
+    [connectionKey, cwd, scopeKey]
   )
 
   // Live, non-destructive refresh when the agent touches the tree (skip the
   // very first render: tick 0 is the initial value, not a real change).
   useEffect(() => {
-    if (workspaceTick > 0) {
+    if (workspaceTick > 0 && matchesScope) {
       void revalidateTree(cwd, consumeWorkspaceChange(), connectionKey)
     }
-  }, [connectionKey, cwd, workspaceTick])
+  }, [connectionKey, cwd, scopeKey, matchesScope, workspaceTick])
 
   useEffect(() => {
     const connectionChanged = lastConnectionKey !== '' && lastConnectionKey !== connectionKey
@@ -543,31 +584,34 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
       clearProjectDirCache()
       // Same path, different machine: what is on screen was read from the old
       // backend, so it has to go even though the cwd string is unchanged.
-      void loadRoot(cwd, { connectionKey, force: true, reset: true })
+      void loadRoot(cwd, { connectionKey, scopeKey, force: true, reset: true })
 
       return
     }
 
-    void loadRoot(cwd, { connectionKey })
-  }, [connectionKey, cwd])
+    void loadRoot(cwd, { connectionKey, scopeKey })
+  }, [connectionKey, cwd, scopeKey])
 
   // Self-heal: an errored root re-probes every few seconds while the tree is
   // mounted. Each attempt bumps requestId, so a persistent error re-arms the
   // timer; a success clears rootError and stops it.
   useEffect(() => {
-    if (!cwd || state.cwd !== cwd || !state.rootError) {
+    if (!cwd || !matchesScope || !state.rootError) {
       return
     }
 
-    const timer = window.setTimeout(() => void loadRoot(cwd, { connectionKey, force: true }), ROOT_ERROR_RETRY_MS)
+    const timer = window.setTimeout(
+      () => void loadRoot(cwd, { connectionKey, scopeKey, force: true }),
+      ROOT_ERROR_RETRY_MS
+    )
 
     return () => window.clearTimeout(timer)
-  }, [connectionKey, cwd, state.cwd, state.requestId, state.rootError])
+  }, [connectionKey, cwd, scopeKey, matchesScope, state.requestId, state.rootError])
 
   // While showing the fallback root, quietly re-probe the session's real cwd
   // (a worktree re-created, a checkout restored) and switch back when it
   // reappears. The probe never touches state, so there's no flicker.
-  const usingFallback = state.cwd === cwd && Boolean(state.resolvedCwd) && state.resolvedCwd !== cwd
+  const usingFallback = !scopeKey && matchesScope && Boolean(state.resolvedCwd) && state.resolvedCwd !== cwd
 
   useEffect(() => {
     if (!cwd || !usingFallback) {
@@ -580,7 +624,7 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
       void readProjectDir(cwd, cwd)
         .then(({ error }) => {
           if (!cancelled && !error && desktopFsCacheKey() === connectionKey) {
-            void loadRoot(cwd, { connectionKey, force: true })
+            void loadRoot(cwd, { connectionKey, scopeKey, force: true })
           }
         })
         .catch(() => undefined)
@@ -590,19 +634,19 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
       cancelled = true
       window.clearInterval(timer)
     }
-  }, [connectionKey, cwd, usingFallback])
+  }, [connectionKey, cwd, scopeKey, usingFallback])
 
   return useMemo(
     () => ({
       collapseAll,
-      collapseNonce: state.cwd === cwd ? state.collapseNonce : 0,
-      data: state.cwd === cwd ? state.data : [],
+      collapseNonce: matchesScope ? state.collapseNonce : 0,
+      data: matchesScope ? state.data : [],
       effectiveCwd,
       loadChildren,
-      openState: state.cwd === cwd ? state.openState : {},
+      openState: matchesScope ? state.openState : {},
       refreshRoot,
-      rootError: state.cwd === cwd ? state.rootError : null,
-      rootLoading: state.cwd === cwd ? state.rootLoading : Boolean(cwd),
+      rootError: matchesScope ? state.rootError : null,
+      rootLoading: matchesScope ? state.rootLoading : Boolean(cwd),
       setNodeOpen,
       setShowIgnored,
       showIgnored
@@ -617,7 +661,7 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
       setShowIgnored,
       showIgnored,
       state.collapseNonce,
-      state.cwd,
+      matchesScope,
       state.data,
       state.openState,
       state.rootError,

@@ -4714,6 +4714,7 @@ export const frOverrides = {
     noProjectTitle: 'Aucun projet',
     noProjectBody: 'Ouvrez un projet pour parcourir ses fichiers et revoir les modifications.',
     noProjectOpen: 'Aucun projet ouvert',
+    projectRootUnavailable: 'Dossier du projet indisponible',
     noDiffs: 'Aucune différence',
     unreadableTitle: 'Illisible',
     unreadableBody: error => `Impossible de lire ce dossier (${error}).`,

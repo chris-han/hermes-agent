@@ -4323,6 +4323,7 @@ export const en: Translations = {
     noProjectTitle: 'No project',
     noProjectBody: 'Open a project to browse its files and review changes.',
     noProjectOpen: 'No project open',
+    projectRootUnavailable: 'Project folder unavailable',
     noDiffs: 'No diffs',
     unreadableTitle: 'Unreadable',
     unreadableBody: error => `Could not read this folder (${error}).`,

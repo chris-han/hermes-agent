@@ -436,6 +436,7 @@ export const zhHantChrome = {
     noProjectTitle: '沒有專案',
     noProjectBody: '開啟一個專案以瀏覽檔案並檢視變更。',
     noProjectOpen: '未開啟專案',
+    projectRootUnavailable: '專案資料夾無法使用',
     noDiffs: '無差異',
     unreadableTitle: '無法讀取',
     unreadableBody: error => `無法讀取此資料夾 (${error})。`,

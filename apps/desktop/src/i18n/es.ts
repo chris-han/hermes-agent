@@ -4698,6 +4698,7 @@ export const esOverrides = {
     noProjectTitle: 'Sin proyecto',
     noProjectBody: 'Define un directorio de trabajo desde la barra de estado para explorar archivos.',
     noProjectOpen: 'Ningún proyecto abierto',
+    projectRootUnavailable: 'Carpeta del proyecto no disponible',
     noDiffs: 'Sin diferencias',
     unreadableTitle: 'No legible',
     unreadableBody: error => `No se pudo leer esta carpeta (${error}).`,

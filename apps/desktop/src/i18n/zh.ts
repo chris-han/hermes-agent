@@ -4168,6 +4168,7 @@ export const zhOverrides = {
     noProjectTitle: '没有项目',
     noProjectBody: '打开一个项目以浏览文件并查看更改。',
     noProjectOpen: '未打开项目',
+    projectRootUnavailable: '项目文件夹不可用',
     noDiffs: '无差异',
     unreadableTitle: '无法读取',
     unreadableBody: error => `无法读取此文件夹 (${error})。`,

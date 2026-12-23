@@ -3071,6 +3071,7 @@ export const jaOverrides = {
     noProjectTitle: 'プロジェクトなし',
     noProjectBody: 'プロジェクトを開くと、ファイルの閲覧と変更の確認ができます。',
     noProjectOpen: 'プロジェクト未選択',
+    projectRootUnavailable: 'プロジェクトフォルダーを利用できません',
     noDiffs: '差分なし',
     unreadableTitle: '読み取り不可',
     unreadableBody: error => `このフォルダーを読み取れませんでした (${error})。`,

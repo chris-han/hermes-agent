@@ -74,7 +74,10 @@ describe('useProjectTree', () => {
 
   it('does not fall back after a failed root read from a superseded connection', async () => {
     let resolveRootFromA: ((result: HermesReadDirResult) => void) | undefined
-    const sanitizeWorkspaceCwd = vi.fn(async () => ({ cwd: '/fallback', sanitized: true }))
+    const sanitizeWorkspaceCwd = vi.fn(async () => ({
+      cwd: '/fallback',
+      sanitized: true
+    }))
     readDir.mockImplementationOnce(
       () =>
         new Promise<HermesReadDirResult>(resolve => {
@@ -82,15 +85,28 @@ describe('useProjectTree', () => {
         })
     )
     readDir.mockResolvedValueOnce(ok([{ name: 'from-b', path: '/shared/from-b', isDirectory: false }]))
-    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { readDir, sanitizeWorkspaceCwd }
-    $connection.set({ baseUrl: 'local-a', connectionId: 'connection-a', mode: 'local', profile: 'default' } as never)
+    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
+      readDir,
+      sanitizeWorkspaceCwd
+    }
+    $connection.set({
+      baseUrl: 'local-a',
+      connectionId: 'connection-a',
+      mode: 'local',
+      profile: 'default'
+    } as never)
 
     const { result } = renderHook(() => useProjectTree('/shared'))
 
     await waitFor(() => expect(readDir).toHaveBeenCalledTimes(1))
 
     act(() => {
-      $connection.set({ baseUrl: 'local-b', connectionId: 'connection-b', mode: 'local', profile: 'default' } as never)
+      $connection.set({
+        baseUrl: 'local-b',
+        connectionId: 'connection-b',
+        mode: 'local',
+        profile: 'default'
+      } as never)
     })
     await waitFor(() => expect(readDir).toHaveBeenCalledTimes(2))
 
@@ -175,13 +191,21 @@ describe('useProjectTree', () => {
       if (path === '/repo/src') {
         return ok([
           { name: 'app.ts', path: '/repo/src/app.ts', isDirectory: false },
-          { name: 'ignored.log', path: '/repo/src/ignored.log', isDirectory: false }
+          {
+            name: 'ignored.log',
+            path: '/repo/src/ignored.log',
+            isDirectory: false
+          }
         ])
       }
 
       throw new Error(`unexpected path ${path}`)
     })
-    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { gitRoot, readDir, readFileDataUrl }
+    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
+      gitRoot,
+      readDir,
+      readFileDataUrl
+    }
 
     $connection.set({ baseUrl: 'local-a', mode: 'local' } as never)
     await expect(readProjectDir('/repo/src', '/repo')).resolves.toMatchObject({
@@ -234,13 +258,19 @@ describe('useProjectTree', () => {
       await result.current.loadChildren('/p/src')
     })
 
-    expect(result.current.data[0]).toMatchObject({ error: 'child request aborted', loading: false })
+    expect(result.current.data[0]).toMatchObject({
+      error: 'child request aborted',
+      loading: false
+    })
 
     await act(async () => {
       await result.current.loadChildren('/p/src')
     })
 
-    expect(result.current.data[0]).toMatchObject({ error: undefined, loading: false })
+    expect(result.current.data[0]).toMatchObject({
+      error: undefined,
+      loading: false
+    })
     expect(result.current.data[0].children?.map(node => node.name)).toEqual(['index.ts'])
   })
 
@@ -275,7 +305,11 @@ describe('useProjectTree', () => {
     'keeps $read results within the root generation (refresh=$refresh)',
     async ({ read, refresh }) => {
       const src = { name: 'src', path: '/p/src', isDirectory: true }
-      const fresh = { name: 'fresh.txt', path: '/p/fresh.txt', isDirectory: false }
+      const fresh = {
+        name: 'fresh.txt',
+        path: '/p/fresh.txt',
+        isDirectory: false
+      }
       let resolveOld!: (value: HermesReadDirResult) => void
 
       const oldRead = new Promise<HermesReadDirResult>(resolve => {
@@ -314,7 +348,13 @@ describe('useProjectTree', () => {
 
       await act(async () => {
         resolveOld(
-          ok([{ name: 'stale.txt', path: read === 'child' ? '/p/src/stale.txt' : '/p/stale.txt', isDirectory: false }])
+          ok([
+            {
+              name: 'stale.txt',
+              path: read === 'child' ? '/p/src/stale.txt' : '/p/stale.txt',
+              isDirectory: false
+            }
+          ])
         )
       })
 
@@ -475,7 +515,9 @@ describe('useProjectTree', () => {
       resolveChildFromA?.(ok([{ name: 'from-a', path: '/shared/src/from-a', isDirectory: false }]))
     })
 
-    expect(result.current.data[0]).not.toMatchObject({ children: [{ name: 'from-a' }] })
+    expect(result.current.data[0]).not.toMatchObject({
+      children: [{ name: 'from-a' }]
+    })
   })
 
   it('discards a stale root read after the active registered connection changes', async () => {
@@ -516,7 +558,9 @@ describe('useProjectTree', () => {
     readDir.mockResolvedValueOnce(ok([{ name: 'one', path: '/a/one', isDirectory: false }]))
     readDir.mockResolvedValueOnce(ok([{ name: 'two', path: '/b/two', isDirectory: false }]))
 
-    const { rerender, result } = renderHook(({ cwd }) => useProjectTree(cwd), { initialProps: { cwd: '/a' } })
+    const { rerender, result } = renderHook(({ cwd }) => useProjectTree(cwd), {
+      initialProps: { cwd: '/a' }
+    })
 
     await waitFor(() => expect(result.current.data[0]?.name).toBe('one'))
 
@@ -526,8 +570,49 @@ describe('useProjectTree', () => {
     expect(readDir).toHaveBeenLastCalledWith('/b')
   })
 
+  it('drops slow results when distinct project identities share the same physical root', async () => {
+    let resolveA: ((result: HermesReadDirResult) => void) | undefined
+    readDir.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveA = resolve
+        })
+    )
+    readDir.mockResolvedValueOnce(ok([{ name: 'B-only.md', path: '/same/B-only.md', isDirectory: false }]))
+    const { result, rerender } = renderHook(({ project }) => useProjectTree('/same', project), {
+      initialProps: { project: 'p_a' }
+    })
+    await waitFor(() => expect(readDir).toHaveBeenCalledTimes(1))
+    rerender({ project: 'p_b' })
+    await waitFor(() => expect(result.current.data.map(node => node.name)).toEqual(['B-only.md']))
+    await act(async () => {
+      resolveA?.(ok([{ name: 'A-only.md', path: '/same/A-only.md', isDirectory: false }]))
+    })
+    expect(result.current.data.map(node => node.name)).toEqual(['B-only.md'])
+    expect(readDir).toHaveBeenCalledTimes(2)
+  })
+
+  it('never substitutes a different directory for an explicitly scoped project', async () => {
+    const sanitizeWorkspaceCwd = vi.fn(async () => ({
+      cwd: '/fallback',
+      sanitized: true
+    }))
+    readDir.mockResolvedValue({ entries: [], error: 'ENOENT' })
+    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
+      readDir,
+      sanitizeWorkspaceCwd
+    }
+    const { result } = renderHook(() => useProjectTree('/project-b', 'p_b'))
+    await waitFor(() => expect(result.current.rootError).toBe('ENOENT'))
+    expect(result.current.data).toEqual([])
+    expect(sanitizeWorkspaceCwd).not.toHaveBeenCalled()
+  })
+
   it('falls back to the sanitized workspace dir when the session cwd is gone', async () => {
-    const sanitizeWorkspaceCwd = vi.fn(async () => ({ cwd: '/home/me/projects', sanitized: true }))
+    const sanitizeWorkspaceCwd = vi.fn(async () => ({
+      cwd: '/home/me/projects',
+      sanitized: true
+    }))
     readDir.mockImplementation(async path => {
       if (path === '/deleted/worktree') {
         return { entries: [], error: 'ENOENT' }
@@ -539,7 +624,10 @@ describe('useProjectTree', () => {
 
       throw new Error(`unexpected path ${path}`)
     })
-    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { readDir, sanitizeWorkspaceCwd }
+    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
+      readDir,
+      sanitizeWorkspaceCwd
+    }
 
     const { result } = renderHook(() => useProjectTree('/deleted/worktree'))
 
@@ -552,9 +640,15 @@ describe('useProjectTree', () => {
   })
 
   it('keeps the root error when sanitize offers no usable fallback', async () => {
-    const sanitizeWorkspaceCwd = vi.fn(async () => ({ cwd: '/deleted/worktree', sanitized: false }))
+    const sanitizeWorkspaceCwd = vi.fn(async () => ({
+      cwd: '/deleted/worktree',
+      sanitized: false
+    }))
     readDir.mockResolvedValue({ entries: [], error: 'ENOENT' })
-    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { readDir, sanitizeWorkspaceCwd }
+    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
+      readDir,
+      sanitizeWorkspaceCwd
+    }
 
     const { result } = renderHook(() => useProjectTree('/deleted/worktree'))
 
@@ -634,7 +728,12 @@ describe('useProjectTree', () => {
 
   it('clears the rows when the same path is re-read from another backend', async () => {
     readDir.mockResolvedValueOnce(ok([{ name: 'from-a', path: '/shared/from-a', isDirectory: false }]))
-    $connection.set({ baseUrl: 'local-a', connectionId: 'connection-a', mode: 'local', profile: 'default' } as never)
+    $connection.set({
+      baseUrl: 'local-a',
+      connectionId: 'connection-a',
+      mode: 'local',
+      profile: 'default'
+    } as never)
 
     const { result } = renderHook(() => useProjectTree('/shared'))
 
@@ -650,7 +749,12 @@ describe('useProjectTree', () => {
     )
 
     act(() => {
-      $connection.set({ baseUrl: 'local-b', connectionId: 'connection-b', mode: 'local', profile: 'default' } as never)
+      $connection.set({
+        baseUrl: 'local-b',
+        connectionId: 'connection-b',
+        mode: 'local',
+        profile: 'default'
+      } as never)
     })
 
     // The path is unchanged but the machine is not, so the old machine's
@@ -690,7 +794,11 @@ describe('useProjectTree', () => {
 
       return ok([])
     })
-    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { gitRoot, readDir, readFileDataUrl }
+    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
+      gitRoot,
+      readDir,
+      readFileDataUrl
+    }
 
     const { result } = renderHook(() => useProjectTree('/p'))
 
@@ -755,7 +863,11 @@ describe('useProjectTree', () => {
 
       return ok([])
     })
-    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { gitRoot, readDir, readFileDataUrl }
+    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
+      gitRoot,
+      readDir,
+      readFileDataUrl
+    }
 
     const { result } = renderHook(() => useProjectTree('/p'))
 

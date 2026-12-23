@@ -3636,6 +3636,7 @@ export interface Translations extends NoticeTranslations {
     noProjectTitle: string
     noProjectBody: string
     noProjectOpen: string
+    projectRootUnavailable: string
     noDiffs: string
     unreadableTitle: string
     unreadableBody: (error: string) => string

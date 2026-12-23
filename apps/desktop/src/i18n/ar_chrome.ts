@@ -499,6 +499,7 @@ export const arChrome = {
     noProjectTitle: 'لا يوجد مشروع',
     noProjectBody: 'اختر مجلد عمل لعرض الملفات.',
     noProjectOpen: 'لا يوجد مشروع مفتوح',
+    projectRootUnavailable: 'مجلد المشروع غير متاح',
     noDiffs: 'لا توجد فروقات',
     unreadableTitle: 'تعذر قراءة المجلد',
     unreadableBody: error => `السبب: ${error}`,

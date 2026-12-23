@@ -4702,6 +4702,7 @@ export const deOverrides = {
     noProjectTitle: 'Kein Projekt',
     noProjectBody: 'Öffnen Sie ein Projekt, um seine Dateien zu durchsuchen und Änderungen zu prüfen.',
     noProjectOpen: 'Kein Projekt geöffnet',
+    projectRootUnavailable: 'Projektordner nicht verfügbar',
     noDiffs: 'Keine Diffs',
     unreadableTitle: 'Nicht lesbar',
     unreadableBody: error => `Dieser Ordner konnte nicht gelesen werden (${error}).`,

@@ -19,7 +19,8 @@ import { refreshRepoStatus, registerRepoStatusCwd } from '@/store/coding-status'
 import { $panesFlipped } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { openPreview } from '@/store/preview'
-import { openFolderAsProject } from '@/store/projects'
+import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
+import { $projectTree, openFolderAsProject, projectRootCwd } from '@/store/projects'
 import { $busy, $selectedStoredSessionId } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $focusedRuntimeId, $focusedSessionState, $focusedWorkspaceCwd } from '@/store/session-states'
@@ -40,7 +41,14 @@ export function RightSidebarPane({ changeSessionCwd, onActivateFile, onActivateF
   const asimov = useContext(AsimovIconContext)
   const r = t.rightSidebar
   const panesFlipped = useStore($panesFlipped)
-  const targetCwd = useStore($focusedWorkspaceCwd)
+  const focusedCwd = useStore($focusedWorkspaceCwd)
+  const projectScope = useStore($projectScope)
+  const projects = useStore($projectTree)
+  const scoped = projectScope !== ALL_PROJECTS
+  const project = projects.find(row => row.id === projectScope && !row.archived && !row.isAuto && !row.isNoProject)
+  // The selected persisted project owns the root. Never reuse a previously
+  // focused session's cwd or derive the selected identity from a host path.
+  const targetCwd = scoped ? (projectScope.startsWith('p_') ? projectRootCwd(project) : '') : focusedCwd
   const hasWorkspace = Boolean(targetCwd)
   const focusedStoredSessionId = useStore($focusedStoredSessionId)
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
@@ -50,11 +58,16 @@ export function RightSidebarPane({ changeSessionCwd, onActivateFile, onActivateF
   const focusedBusy = useStoreSelector($focusedSessionState, state => Boolean(state?.busy))
   const { focusedRowConnectionId } = useFocusedSessionRow(focusedStoredSessionId)
 
-  const changeWorkspace = useChangeWorkspaceItem(changeSessionCwd, targetCwd, primaryFocused ? primaryBusy : focusedBusy, {
-    focusedRowConnectionId,
-    focusedRuntimeId,
-    primaryFocused
-  })
+  const changeWorkspace = useChangeWorkspaceItem(
+    changeSessionCwd,
+    targetCwd,
+    primaryFocused ? primaryBusy : focusedBusy,
+    {
+      focusedRowConnectionId,
+      focusedRuntimeId,
+      primaryFocused
+    }
+  )
 
   const {
     collapseAll,
@@ -69,7 +82,7 @@ export function RightSidebarPane({ changeSessionCwd, onActivateFile, onActivateF
     setNodeOpen,
     setShowIgnored,
     showIgnored
-  } = useProjectTree(hasWorkspace ? targetCwd : '')
+  } = useProjectTree(hasWorkspace ? targetCwd : '', scoped ? projectScope : '')
 
   useEffect(() => {
     const activeCwd = effectiveCwd || (hasWorkspace ? targetCwd : '')
@@ -117,14 +130,16 @@ export function RightSidebarPane({ changeSessionCwd, onActivateFile, onActivateF
       aria-label={asimov ? t.sidebar.files : r.aria}
       className={cn(
         'before:pointer-events-none relative flex h-full w-full min-w-0 flex-col overflow-hidden border-(--ui-stroke-secondary) bg-(--ui-sidebar-surface-background) pt-(--titlebar-height) text-(--ui-text-tertiary)',
-        asimov ? 'border-0 bg-transparent pt-0 shadow-none' : panesFlipped
-          ? 'border-r shadow-[inset_-0.0625rem_0_0_color-mix(in_srgb,white_18%,transparent)]'
-          : 'border-l shadow-[inset_0.0625rem_0_0_color-mix(in_srgb,white_18%,transparent)]'
+        asimov
+          ? 'border-0 bg-transparent pt-0 shadow-none'
+          : panesFlipped
+            ? 'border-r shadow-[inset_-0.0625rem_0_0_color-mix(in_srgb,white_18%,transparent)]'
+            : 'border-l shadow-[inset_0.0625rem_0_0_color-mix(in_srgb,white_18%,transparent)]'
       )}
     >
       <FilesystemTab
         canCollapse={canCollapse}
-        changeWorkspace={asimov && window.hermesDesktop?.semantierUi ? changeWorkspace : undefined}
+        changeWorkspace={!scoped && asimov && window.hermesDesktop?.semantierUi ? changeWorkspace : undefined}
         collapseNonce={collapseNonce}
         cwd={effectiveCwd}
         cwdName={cwdName}
@@ -141,6 +156,7 @@ export function RightSidebarPane({ changeSessionCwd, onActivateFile, onActivateF
         onRefresh={handleRefresh}
         onToggleShowIgnored={() => setShowIgnored(!showIgnored)}
         openState={openState}
+        scoped={scoped}
         showIgnored={showIgnored}
       />
     </aside>
@@ -149,6 +165,7 @@ export function RightSidebarPane({ changeSessionCwd, onActivateFile, onActivateF
 
 interface FilesystemTabProps extends FileTreeBodyProps {
   canCollapse: boolean
+  scoped?: boolean
   changeWorkspace?: StatusbarMenuItem
   cwdName: string
   hasWorkspace: boolean
@@ -167,6 +184,7 @@ const HEADER_ACTION_LABEL_REVEAL = `${HEADER_ACTION_CLASS} pointer-events-none o
 
 function FilesystemTab({
   canCollapse,
+  scoped,
   changeWorkspace,
   collapseNonce,
   cwd,
@@ -197,15 +215,21 @@ function FilesystemTab({
   // which upserts/enters the project and anchors a fresh session at the picked
   // folder — entirely decoupled from $currentCwd.
   const empty = !hasWorkspace ? (
-    <div className={cn(
-      'flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 text-center',
-      asimov && 'py-3'
-    )}>
-      <SidebarPanelLabel className="pl-0 text-(--ui-text-quaternary)">{r.noProjectOpen}</SidebarPanelLabel>
-      <Button className="h-7 gap-1.5 text-xs" onClick={() => void openFolderAsProject()} size="sm" variant="outline">
-        <Codicon name="folder-opened" size="0.8125rem" />
-        {r.openFolder}
-      </Button>
+    <div
+      className={cn(
+        'flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 text-center',
+        asimov && 'py-3'
+      )}
+    >
+      <SidebarPanelLabel className="pl-0 text-(--ui-text-quaternary)">
+        {scoped ? r.projectRootUnavailable : r.noProjectOpen}
+      </SidebarPanelLabel>
+      {!scoped && (
+        <Button className="h-7 gap-1.5 text-xs" onClick={() => void openFolderAsProject()} size="sm" variant="outline">
+          <Codicon name="folder-opened" size="0.8125rem" />
+          {r.openFolder}
+        </Button>
+      )}
     </div>
   ) : null
 

@@ -3392,6 +3392,7 @@ export const ruOverrides = {
     noProjectTitle: 'Проект не открыт',
     noProjectBody: 'Откройте проект, чтобы просматривать его файлы и проверять изменения.',
     noProjectOpen: 'Проект не открыт',
+    projectRootUnavailable: 'Папка проекта недоступна',
     noDiffs: 'Нет изменений',
     unreadableTitle: 'Недоступно',
     unreadableBody: error => `Не удалось прочитать эту папку (${error}).`,
