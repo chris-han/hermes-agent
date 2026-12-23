@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Sequence
 
 from hermes_constants import get_hermes_home
-from hermes_state_common import (FTS_CJK_STALE_KEY, FTS_STALE_KEY, _FTS_CJK_TRIGGERS, _FTS_TRIGGERS,
+from hermes_state_common import (FTS_CJK_ANALYZER_KEY, FTS_CJK_STALE_KEY, FTS_STALE_KEY, _FTS_CJK_TRIGGERS, _FTS_TRIGGERS,
     routed_sessions_setting)
 from hermes_state_errors import is_fts_scoped_corruption_error, is_sqlite_lock_error
 
@@ -107,6 +107,16 @@ def _cjk_fts_config_enabled() -> bool:
     """config.yaml ``sessions.cjk_fts`` (default on) for the profile being served."""
     value = routed_sessions_setting("cjk_fts", "HERMES_CJK_FTS")
     return value is None or str(value).strip().lower() not in ("0", "false", "off", "no")
+
+
+def fts5_cjk_analyzer_revision(conn: sqlite3.Connection) -> str | None:
+    """Semantic revision reported by the extension loaded on this connection."""
+    try:
+        row = conn.execute("SELECT hermes_fts5_cjk_revision()").fetchone()
+    except sqlite3.OperationalError:
+        return None  # missing or pre-versioned extension; do not assume compatibility
+    value = row[0] if row else None
+    return value if isinstance(value, str) and value.startswith("cjk_unicode61/") else None
 
 
 def load_fts5_cjk_extension(conn: sqlite3.Connection) -> bool:
@@ -240,82 +250,91 @@ class SessionFtsSetupMixin:
             exc,
         )
 
+    @staticmethod
+    def _detach_fts_cjk(cursor) -> None:
+        """Invalidate the derived CJK index before detaching its three triggers."""
+        cursor.execute(
+            "INSERT INTO state_meta (key, value) VALUES (?, '1') "
+            "ON CONFLICT(key) DO UPDATE SET value = '1'",
+            (FTS_CJK_STALE_KEY,),
+        )
+        for trigger in _FTS_CJK_TRIGGERS:
+            cursor.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+
+    def _guard_fts_cjk_write(self, conn: sqlite3.Connection) -> None:
+        """Do not write postings from a differently versioned live connection.
+
+        Called under the canonical write's BEGIN IMMEDIATE: another process
+        may have published a new CJK generation since this handle opened.
+        """
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'trigger' "
+            "AND name IN (?, ?, ?) AND ("
+            "NOT EXISTS (SELECT 1 FROM state_meta WHERE key = ? AND value = ?) "
+            "OR EXISTS (SELECT 1 FROM state_meta WHERE key = ?)) LIMIT 1",
+            (*_FTS_CJK_TRIGGERS, FTS_CJK_ANALYZER_KEY, self._fts_cjk_revision, FTS_CJK_STALE_KEY),
+        ).fetchone():
+            self._detach_fts_cjk(conn)
+
     def _ensure_fts_cjk_schema(self, cursor) -> None:
-        """Create / repair / self-heal the CJK-bigram index (see the module comment).
-        Sets ``_fts_cjk_available``; never raises. Loaded + absent → create (a
-        populated DB gets backfill markers and is NOT served until optimize-storage
-        backfills); loaded + present → ensure triggers, honour the stale breadcrumb;
-        NOT loaded + live triggers → drop them (INSERTs must not fail at trigger time)."""
+        """Publish matching CJK DDL, tokenizer identity and backfill state together."""
+        self._fts_cjk_available = False
+        presence_sql = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts_cjk'"
         try:
-            cjk_present = bool(cursor.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts_cjk'"
-            ).fetchone())
-            if not self._fts_cjk_loaded:
-                if cjk_present:
-                    live = [r[0] for r in cursor.execute(
-                        "SELECT name FROM sqlite_master WHERE type = 'trigger' "
-                        f"AND name IN ({','.join('?' for _ in _FTS_CJK_TRIGGERS)})",
-                        _FTS_CJK_TRIGGERS,
-                    ).fetchall()]
-                    if live:
-                        # Breadcrumb FIRST (a crash between the two is merely conservative).
-                        logger.warning(
-                            "messages_fts_cjk triggers present but the "
-                            "cjk_unicode61 tokenizer is unavailable (%s) — "
-                            "dropping the cjk triggers so message writes keep "
-                            "working. CJK search falls back to trigram/LIKE; "
-                            "run `hermes sessions optimize-storage` on a host "
-                            "with the extension to rebuild.",
-                            fts5_cjk_so_path(),
-                        )
-                        cursor.execute(
-                            "INSERT INTO state_meta (key, value) VALUES (?, '1') "
-                            "ON CONFLICT(key) DO UPDATE SET value = '1'",
-                            (FTS_CJK_STALE_KEY,),
-                        )
-                        for trig in live:
-                            cursor.execute(f"DROP TRIGGER IF EXISTS {trig}")
-                self._fts_cjk_available = False
+            present = cursor.execute(presence_sql).fetchone()
+            revision = self._fts_cjk_revision
+            if revision is None and not present:
                 return
-        except sqlite3.OperationalError:
-            logger.warning(
-                "messages_fts_cjk presence check failed; CJK search stays on "
-                "trigram/LIKE", exc_info=True,
-            )
-            self._fts_cjk_available = False
-            return
-        try:
-            cursor.executescript(FTS_CJK_TABLE_SQL)
-            if not cjk_present:
-                # An old stale breadcrumb refers to a table that no longer exists.
-                cursor.execute("DELETE FROM state_meta WHERE key = ?", (FTS_CJK_STALE_KEY,))
-                # Empty DB: complete by construction, no markers. Populated DB: the
-                # marker pair keeps the id-gated triggers correct until backfill.
-                if cursor.execute("SELECT COUNT(*) FROM messages WHERE role <> 'tool'").fetchone()[0] > 0:
-                    hw = cursor.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0]
-                    for k, v in (
-                        ("fts_cjk_rebuild_high_water", str(hw)), ("fts_cjk_rebuild_progress", "0"),
-                    ):
-                        cursor.execute(
+            cursor.execute("SAVEPOINT ensure_cjk_postings")
+            try:
+                present = cursor.execute(presence_sql).fetchone()
+                stale = cursor.execute(
+                    "SELECT 1 FROM state_meta WHERE key = ?", (FTS_CJK_STALE_KEY,),
+                ).fetchone()
+                if present:
+                    indexed = cursor.execute(
+                        "SELECT value FROM state_meta WHERE key = ?", (FTS_CJK_ANALYZER_KEY,),
+                    ).fetchone()
+                    if revision is None or not indexed or indexed[0] != revision:
+                        if not stale or cursor.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name IN (?, ?, ?) LIMIT 1",
+                            _FTS_CJK_TRIGGERS,
+                        ).fetchone():
+                            self._detach_fts_cjk(cursor)
+                            logger.warning("CJK tokenizer identity unavailable or mismatched; using trigram/LIKE.")
+                        return
+                    if stale:
+                        return
+                elif revision is not None:
+                    self._execute_ddl_script_transactional(cursor, FTS_CJK_TABLE_SQL)
+                    cursor.execute("DELETE FROM state_meta WHERE key = ?", (FTS_CJK_STALE_KEY,))
+                    cursor.execute(
+                        "INSERT INTO state_meta (key, value) VALUES (?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (FTS_CJK_ANALYZER_KEY, revision),
+                    )
+                    if cursor.execute("SELECT 1 FROM messages WHERE role <> 'tool' LIMIT 1").fetchone():
+                        high_water = cursor.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0]
+                        cursor.executemany(
                             "INSERT INTO state_meta (key, value) VALUES (?, ?) "
                             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                            (k, v),
+                            (("fts_cjk_rebuild_high_water", str(high_water)), ("fts_cjk_rebuild_progress", "0")),
                         )
-            if cursor.execute("SELECT 1 FROM state_meta WHERE key = ?", (FTS_CJK_STALE_KEY,)).fetchone():
-                # Gap of unknown extent: do NOT reinstall triggers (see module comment).
-                self._fts_cjk_available = False
-                return
-            cursor.executescript(FTS_CJK_TRIGGER_SQL)
-            backfill_pending = cursor.execute(
-                "SELECT 1 FROM state_meta WHERE key = 'fts_cjk_rebuild_high_water' LIMIT 1"
-            ).fetchone()
-            self._fts_cjk_available = not backfill_pending
-        except sqlite3.OperationalError:  # incl. "no such tokenizer" after a failed registration
-            logger.warning(
-                "messages_fts_cjk ensure failed; CJK search stays on "
-                "trigram/LIKE", exc_info=True,
-            )
+                else:
+                    return
+                self._execute_ddl_script_transactional(cursor, FTS_CJK_TRIGGER_SQL)
+                backfill = cursor.execute(
+                    "SELECT 1 FROM state_meta WHERE key = 'fts_cjk_rebuild_high_water' LIMIT 1",
+                ).fetchone()
+                self._fts_cjk_available = not backfill
+            except BaseException:
+                cursor.execute("ROLLBACK TO ensure_cjk_postings")
+                raise
+            finally:
+                cursor.execute("RELEASE ensure_cjk_postings")
+        except sqlite3.OperationalError:
             self._fts_cjk_available = False
+            logger.warning("CJK FTS setup failed; using trigram/LIKE.", exc_info=True)
 
     @staticmethod
     def _drop_fts_triggers(cursor: sqlite3.Cursor) -> None:

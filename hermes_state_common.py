@@ -1027,6 +1027,8 @@ _FTS_CJK_TRIGGERS = ("messages_fts_cjk_insert", "messages_fts_cjk_delete", "mess
 # Set when a tokenizer-less process dropped the cjk triggers to keep writes alive: the cjk index is missing rows
 # and must not serve reads until `hermes sessions optimize-storage` rebuilds it on a capable host.
 FTS_CJK_STALE_KEY = "fts_cjk_stale"
+# Identity of the tokenizer that built the CJK postings, not a database-layout version.
+FTS_CJK_ANALYZER_KEY = "fts_cjk_analyzer_revision"
 
 # Set when a base/trigram FTS index was detached after runtime corruption; startup must rebuild the complete
 # index before reinstalling sync triggers (rows written while they were absent leave an unknown gap).

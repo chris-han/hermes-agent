@@ -14,8 +14,10 @@ from typing import Any, Callable, Collection, Dict, List, Optional, Tuple
 
 from agent.skill_commands import describe_skill_invocation
 from hermes_state_errors import is_malformed_db_error
+from hermes_state_fts import fts5_cjk_analyzer_revision
 from hermes_state_common import (
-    FTS_CJK_STALE_KEY, FTS_SQL, FTS_STALE_KEY, FTS_STORAGE_VERSION, FTS_TOOL_CONTENT_PREFIX_CHARS,
+    FTS_CJK_ANALYZER_KEY, FTS_CJK_STALE_KEY, FTS_SQL, FTS_STALE_KEY, FTS_STORAGE_VERSION,
+    FTS_TOOL_CONTENT_PREFIX_CHARS,
     FTS_TRIGRAM_EXCLUDED_SOURCES, FTS_TRIGRAM_SQL,
     MAX_FTS5_QUERY_CHARS, SCHEMA_VERSION, _FTS_CJK_TRIGGERS,
     escape_like as _escape_like, fts_rebuild_admission, fts_trigram_session_sql, routed_sessions_setting,
@@ -295,17 +297,27 @@ class SessionSearchMixin:
         self._rebuild_finish("fts_rebuild", sweeps)
         logger.info("Deferred FTS rebuild complete — all messages indexed.")
 
+    def _current_cjk_rebuild(self, conn: sqlite3.Connection) -> bool:
+        revision = _meta_row(conn, FTS_CJK_ANALYZER_KEY)
+        return bool(
+            self._fts_cjk_revision is not None and revision is not None
+            and revision[0] == self._fts_cjk_revision
+            and _meta_row(conn, FTS_CJK_STALE_KEY) is None
+        )
+
     def _fts_cjk_rebuild_finish(self) -> None:
         """Boundary sweep + clear the cjk markers; index becomes servable."""
         sweep = self._BOUNDARY_SWEEP_SQL.format(table="messages_fts_cjk", extra="AND m.role <> 'tool' ")
-        self._rebuild_finish("fts_cjk_rebuild", [(sweep, False)])
-        self._fts_cjk_available = True
-        logger.info("CJK FTS index backfill complete — serving CJK search.")
+        if self._rebuild_finish("fts_cjk_rebuild", [(sweep, False)]):
+            self._fts_cjk_available = True
+            logger.info("CJK FTS index backfill complete — serving CJK search.")
 
-    def _rebuild_finish(self, prefix: str, sweep_sqls: list[tuple[str, bool]]) -> None:
+    def _rebuild_finish(self, prefix: str, sweep_sqls: list[tuple[str, bool]]) -> bool:
         """Sweep a generous window around the high-water boundary, then clear the markers.
         ``(sql, bounded)``: a bounded sweep takes the tool-content prefix_chars param first."""
         def _do(conn):
+            if prefix == "fts_cjk_rebuild" and not self._current_cjk_rebuild(conn):
+                return False
             hw_row = _meta_row(conn, f"{prefix}_high_water")
             if hw_row is not None:
                 hw = int(hw_row[0])
@@ -313,7 +325,8 @@ class SessionSearchMixin:
                     params = (FTS_TOOL_CONTENT_PREFIX_CHARS,) if bounded else ()
                     conn.execute(sql, (*params, hw - 1000, hw + 1000))
             _delete_meta(conn, f"{prefix}_high_water", f"{prefix}_progress")
-        self._execute_write(_do)
+            return True
+        return self._execute_write(_do)
 
     def fts_rebuild_step(self) -> bool:
         """Backfill one chunk of the deferred FTS rebuild; True while work remains. Chunks are
@@ -329,7 +342,7 @@ class SessionSearchMixin:
 
     def fts_cjk_rebuild_step(self) -> bool:
         """Backfill one chunk of the CJK index. True while work remains."""
-        if not self._fts_enabled or not self._fts_cjk_loaded:
+        if not self._fts_enabled or self._fts_cjk_revision is None:
             return False
         insert = self._CHUNK_INSERT_SQL.format(table="messages_fts_cjk", extra=" AND role <> 'tool'")
         return self._rebuild_step("fts_cjk_rebuild", [insert], finish=self._fts_cjk_rebuild_finish,
@@ -348,6 +361,8 @@ class SessionSearchMixin:
         def _do(conn):
             # Re-reading progress inside the BEGIN IMMEDIATE held by _execute_write IS
             # the claim: two workers cannot read the same value.
+            if prefix == "fts_cjk_rebuild" and not self._current_cjk_rebuild(conn):
+                return False
             row = _meta_row(conn, f"{prefix}_progress")
             if row is None:
                 return False  # finished (or cleared) by another process
@@ -443,7 +458,7 @@ class SessionSearchMixin:
     def _fts_cjk_reset_if_stale(self) -> None:
         """From-scratch rebuild of a stale cjk index (triggers were dropped, gap extent unknown):
         drop table + triggers, clear the breadcrumb, recreate (fresh backfill markers)."""
-        if not self._fts_cjk_loaded:
+        if self._fts_cjk_revision is None:
             return
 
         def _do(conn):
@@ -453,10 +468,12 @@ class SessionSearchMixin:
                 conn.execute(f"DROP TRIGGER IF EXISTS {trig}")
             conn.execute("DROP TABLE IF EXISTS messages_fts_cjk")
             conn.execute("DROP VIEW IF EXISTS messages_fts_cjk_src")
-            _delete_meta(conn, FTS_CJK_STALE_KEY, "fts_cjk_rebuild_high_water", "fts_cjk_rebuild_progress")
+            _delete_meta(conn, FTS_CJK_ANALYZER_KEY, FTS_CJK_STALE_KEY,
+                         "fts_cjk_rebuild_high_water", "fts_cjk_rebuild_progress")
             return True
         if self._execute_write(_do):
-            # Recreate OUTSIDE the write transaction: executescript() implicitly commits.
+            # The old generation is detached before trying to recreate. If this
+            # process stops here, startup creates an empty, marker-gated replacement.
             self._ensure_cjk_schema_committed()
 
     def _ensure_cjk_schema_committed(self) -> None:
@@ -644,10 +661,17 @@ class SessionSearchMixin:
             return "teardown_incomplete"
         if self._fts_external_index_empty_with_messages(conn):
             return "backfill_incomplete"
+        if self._cjk_optimization_pending(conn):
+            return "cjk_backfill_incomplete"
         self.set_meta("fts_storage_version", str(FTS_STORAGE_VERSION), cursor=conn)
         _delete_meta(conn, "fts_optimize_available")
         conn.execute("UPDATE schema_version SET version = ? WHERE version < ?", (SCHEMA_VERSION, SCHEMA_VERSION))
         return None
+
+    def _cjk_optimization_pending(self, conn: sqlite3.Connection) -> bool:
+        return self._fts_cjk_revision is not None and (
+            not self._current_cjk_rebuild(conn) or _meta_row(conn, "fts_cjk_rebuild_high_water") is not None
+        )
 
     def optimize_fts_storage(
         self, *, progress_cb: Optional[Callable[[dict[str, Any]], None]] = None, vacuum: bool = True
@@ -709,6 +733,9 @@ class SessionSearchMixin:
             still_pending = _meta_row(conn, "fts_rebuild_high_water") is not None
             still_trash = self._has_fts_trash(conn)
             empty_index = self._fts_external_index_empty_with_messages(conn)
+            cjk_pending = self._cjk_optimization_pending(conn)
+        if cjk_pending:
+            return {"ok": False, "reason": "cjk_backfill_incomplete", "vacuumed": None}
         if still_pending or still_trash or empty_index:
             reason = "backfill_incomplete" if still_pending or empty_index else "teardown_incomplete"
             logger.warning("FTS storage optimization did not settle (%s): pending=%s trash=%s empty_index=%s",
@@ -938,6 +965,32 @@ class SessionSearchMixin:
         )
         return sql, params
 
+    @staticmethod
+    def _read_cjk_index(conn: sqlite3.Connection, sql: str, params: list[Any]) -> Optional[list[sqlite3.Row]]:
+        """Check readiness and read postings from the same SQLite snapshot.
+
+        Another process can detach just CJK triggers or start its backfill
+        without updating this handle's cached flags. None asks for fallback;
+        an empty list is a valid result from an index known to be ready.
+        """
+        own_snapshot = not conn.in_transaction
+        if own_snapshot:
+            conn.execute("BEGIN")
+        try:
+            local_revision = fts5_cjk_analyzer_revision(conn)
+            built_revision = _meta_row(conn, FTS_CJK_ANALYZER_KEY)
+            if local_revision is None or built_revision is None or built_revision[0] != local_revision:
+                return None
+            if conn.execute(
+                "SELECT 1 FROM state_meta WHERE key IN (?, ?, ?) LIMIT 1",
+                (FTS_STALE_KEY, FTS_CJK_STALE_KEY, "fts_cjk_rebuild_high_water"),
+            ).fetchone():
+                return None
+            return conn.execute(sql, params).fetchall()
+        finally:
+            if own_snapshot:
+                conn.execute("ROLLBACK")
+
     def _match_rows(self, table: str, match_query: str, order_by_sql: str, *, fail_open: Optional[str] = None,
                     operational_debug: Optional[str] = None, **kwargs) -> Optional[list[dict[str, Any]]]:
         """Run one MATCH against *table*; ``None`` when the query cannot execute (tokenizer /
@@ -947,6 +1000,9 @@ class SessionSearchMixin:
         search never runs the unbounded rebuild. Other ``DatabaseError``s propagate."""
         sql, params = self._fts_match_sql(table, match_query, order_by_sql, **kwargs)
         try:
+            if table == "messages_fts_cjk":
+                rows = self._read_retrying_ioerr(lambda conn: self._read_cjk_index(conn, sql, params))
+                return None if rows is None else [dict(row) for row in rows]
             return [dict(row) for row in self._read_all(sql, params)]
         except sqlite3.OperationalError:
             if operational_debug:

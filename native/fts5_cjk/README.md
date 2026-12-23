@@ -22,3 +22,19 @@ to backfill it; new messages are indexed live either way. Set
 the .so location with `HERMES_FTS5_CJK_SO`.
 
 Contributed by Soju06 (PR #65544).
+
+## Persistent index compatibility
+
+The extension reports its term semantics via `hermes_fts5_cjk_revision()`.
+SessionDB records that revision with the CJK postings, separately from the
+FTS storage-layout version. Update the semantic revision when changing
+token boundaries, folding, or any behavior that changes which terms match.
+A rebuild of the binary alone does not require changing the revision.
+
+Missing or mismatched provenance does not certify old postings. SessionDB
+falls back to existing trigram/LIKE search, and `hermes sessions optimize-storage`
+rebuilds using the loaded, versioned extension. Canonical messages are kept.
+A version-aware reader will not read a differently versioned index. Before
+changing tokenizer semantics in a shared store, retire writers predating
+the version check; they only know the original CJK index contract.
+
