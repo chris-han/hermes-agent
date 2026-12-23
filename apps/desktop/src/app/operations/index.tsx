@@ -3,8 +3,8 @@ import { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router'
 
+import { AsimovLineTabs } from '@/components/asimov/asimov-line-tabs'
 import { Button } from '@/components/ui/button'
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { type SessionInfo } from '@/hermes'
@@ -75,20 +75,22 @@ export function DesktopOperationsView({ onOpenSession }: {
   return <>
     {rail && createPortal(
       <div className="flex h-full min-w-0 flex-col gap-3 overflow-auto px-3 py-2">
-        <Tabs onValueChange={value => {
-          const next = OPERATIONS_DESTINATIONS.find(option => option === value)
+        <AsimovLineTabs
+          activationMode="automatic"
+          distribution="equal"
+          label={zh ? '运营' : 'Operations'}
+          onValueChange={value => {
+            const next = OPERATIONS_DESTINATIONS.find(option => option === value)
 
-          if (next) {select(next)}
-        }} value={destination}>
-          <TabsList aria-label={zh ? '运营' : 'Operations'} className="h-8 w-full rounded-none bg-transparent p-0" data-line-tab-list="true">
-            {OPERATIONS_DESTINATIONS.map(value =>
-              <TabsTrigger aria-label={operationsLabel(value, locale)}
-                className="h-8 min-w-0 flex-1 rounded-none px-1 text-xs font-normal data-[state=active]:bg-transparent data-[state=active]:shadow-none"
-                key={value} value={value}>
-                <span className="truncate" data-slot="line-tab-label">{value === 'execution-history' && !zh ? 'History' : operationsLabel(value, locale)}</span>
-              </TabsTrigger>)}
-          </TabsList>
-        </Tabs>
+            if (next) {select(next)}
+          }}
+          options={OPERATIONS_DESTINATIONS.map(value => ({
+            value,
+            label: value === 'execution-history' && !zh ? 'History' : operationsLabel(value, locale),
+            accessibleLabel: operationsLabel(value, locale),
+          }))}
+          value={destination}
+        />
         <p className="px-1 text-xs text-muted-foreground">{zh ? '当前 Hermes 运行环境' : 'Current Hermes runtime'}</p>
         <div className="flex flex-col items-start gap-1">
           <Button onClick={() => navigateToWorkspacePage(navigate, ARTIFACTS_ROUTE)} size="xs" variant="ghost">

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-
+import { AsimovLineTabs } from './asimov-line-tabs'
 import { AsimovSelect, type AsimovSelectOption } from './asimov-select'
 
 /** Adapted from Workspace AsimovResponsiveOptionSwitch. The intrinsic list
@@ -62,20 +61,7 @@ export function AsimovResponsiveOptionSwitch({
           value={value}
         />
       ) : (
-        <Tabs activationMode="manual" className="h-full" onValueChange={onValueChange} value={value}>
-          <TabsList aria-label={label} className="h-full w-max gap-3 rounded-none bg-transparent p-0">
-            {options.map(option => (
-              <TabsTrigger
-                className="asimov-native-tab"
-                disabled={option.disabled}
-                key={option.value}
-                value={option.value}
-              >
-                <span data-slot="line-tab-label">{option.label}</span>
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </Tabs>
+        <AsimovLineTabs label={label} onValueChange={onValueChange} options={options} value={value} />
       )}
     </div>
   )

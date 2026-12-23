@@ -4906,6 +4906,11 @@ html[data-hud-window] [data-slot='popover-content'] {
   box-shadow: none;
 }
 
+:root[data-hermes-design='asimov'] [data-asimov-tab-distribution='equal'] > .asimov-native-tab {
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+
 /* Line indicators are anchored to the label, never the trigger's allocation. */
 .asimov-functional-tab-active > [data-slot='line-tab-label'],
 :root[data-hermes-design='asimov'] .asimov-native-tab > [data-slot='line-tab-label'],

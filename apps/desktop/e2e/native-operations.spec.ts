@@ -3,6 +3,8 @@
 import { spawnSync } from 'node:child_process'
 import * as path from 'node:path'
 
+import type { Page } from '@playwright/test'
+
 import { writeEnvFile, writeMockProviderConfig } from '../../../tests-js/scripts/mock-provider-config'
 import { startMockServer } from '../../../tests-js/scripts/mock-server'
 
@@ -47,6 +49,37 @@ function seed(env: Record<string, string>) {
   }
 }
 
+async function expectOperationsRailSelection(page: Page, active: string) {
+  const rail = page.getByRole('tablist', { name: 'Operations', exact: true })
+  const tabs = rail.getByRole('tab')
+
+  await expect(tabs).toHaveCount(3)
+  await expect(rail.getByRole('tab', { name: active, exact: true, selected: true })).toBeVisible()
+
+  const visual = await tabs.evaluateAll(elements => elements.map(tab => {
+    const label = tab.querySelector('[data-slot="line-tab-label"]')
+
+    if (!label) {throw new Error('Missing native line-tab label')}
+    const underline = getComputedStyle(label, '::after')
+
+    return {
+      selected: tab.getAttribute('aria-selected') === 'true',
+      painted: underline.content !== 'none' && parseFloat(underline.height) > 0
+        && underline.backgroundColor !== 'rgba(0, 0, 0, 0)',
+      paint: underline.backgroundColor,
+      labelWidth: label.getBoundingClientRect().width,
+      indicatorWidth: parseFloat(underline.width),
+      width: tab.getBoundingClientRect().width,
+    }
+  }))
+
+  expect(visual.map(tab => tab.painted)).toEqual(visual.map(tab => tab.selected))
+  const selected = visual.find(tab => tab.selected)!
+  expect(selected.paint).toBe('rgb(232, 201, 45)')
+  expect(Math.abs(selected.indicatorWidth - selected.labelWidth)).toBeLessThanOrEqual(1)
+  expect(Math.max(...visual.map(tab => tab.width)) - Math.min(...visual.map(tab => tab.width))).toBeLessThanOrEqual(1)
+}
+
 test('native Desktop Operations opens the real board, schedules and retained runs', async () => {
   test.setTimeout(180_000)
   const sandbox = createSandbox('native-operations')
@@ -76,11 +109,15 @@ test('native Desktop Operations opens the real board, schedules and retained run
     await page.getByRole('menuitem', { name: 'Tasks', exact: true }).click()
     await expect(page).toHaveURL(/#\/operations$/)
     const tasks = page.getByRole('region', { name: 'Tasks', exact: true })
+    const rail = page.getByRole('tablist', { name: 'Operations', exact: true })
+    await expectOperationsRailSelection(page, 'Tasks')
+    await page.screenshot({ path: test.info().outputPath('operations-tasks.png') })
 
     await expect(tasks.getByRole('status')).toContainText('Kanban is not enabled')
-    await operations.click()
-    await page.getByRole('menuitem', { name: 'Schedules', exact: true }).click()
+    await rail.getByRole('tab', { name: 'Tasks', exact: true }).focus()
+    await page.keyboard.press('ArrowRight')
     await expect(page).toHaveURL(/#\/operations\?destination=schedules/)
+    await expectOperationsRailSelection(page, 'Schedules')
     const schedules = page.getByRole('region', { name: 'Schedules', exact: true })
 
     await schedules.getByRole('button', { name: scheduleName, exact: true }).click()
@@ -96,6 +133,15 @@ test('native Desktop Operations opens the real board, schedules and retained run
     await details.getByRole('button', { name: 'View executions for this schedule', exact: true }).click()
     await expect(page).toHaveURL(/#\/operations\?destination=execution-history/)
     const history = page.getByRole('region', { name: 'Execution History', exact: true })
+    await expectOperationsRailSelection(page, 'Execution History')
+    await page.setViewportSize({ width: 980, height: 760 })
+    await expectOperationsRailSelection(page, 'Execution History')
+    const html = page.locator('html')
+    const nextTheme = await html.getAttribute('data-hermes-mode') === 'dark' ? 'Light' : 'Dark'
+    await page.getByRole('button', { name: nextTheme, exact: true }).click()
+    await expect(html).toHaveAttribute('data-hermes-mode', nextTheme.toLowerCase())
+    await expectOperationsRailSelection(page, 'Execution History')
+    await page.screenshot({ path: test.info().outputPath('operations-execution-history-opposite-theme.png') })
 
     await history.getByRole('button', { name: new RegExp(retained) }).click()
     await expect(page.getByRole('region', { name: 'Execution details', exact: true })).toContainText(retained)
