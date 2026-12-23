@@ -759,3 +759,19 @@ def test_projects_without_a_profile_stay_on_the_launch_home(monkeypatch, tmp_pat
     assert not (Path(os.environ["HERMES_HOME"]) / "projects.db").exists()
 
 
+
+
+def test_host_link_rpc_requires_exact_project_and_local_revision(tmp_path):
+    root = tmp_path / 'scope'
+    root.mkdir()
+    p = _call("projects.create", {"name": "Scope", "folders": [str(root)]})["project"]
+    link = dict(issuer="https://example.test", organization_id="org", workspace_id="ws",
+                actor_id="actor", remote_project_id="remote", remote_binding_revision="rev")
+    assert _call("projects.host_link.get", {"id": p["id"]}) == {"revision": 0, "link": None}
+    assert _call("projects.host_link.set", {"id": p["id"], "expected_revision": 0, "link": link}) == {"revision": 1, "link": link}
+    result = server._methods["projects.host_link.set"](1, {"id": p["id"], "expected_revision": 0, "link": None})
+    assert "error" in result
+    assert _call("projects.host_link.get", {"id": p["id"]})["link"] == link
+    assert _call("projects.host_link.set", {"id": p["id"], "expected_revision": 1, "link": None}) == {"revision": 2, "link": None}
+    result = server._methods["projects.host_link.get"](1, {"id": p["slug"]})
+    assert "error" in result

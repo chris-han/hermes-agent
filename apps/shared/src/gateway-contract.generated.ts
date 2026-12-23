@@ -2553,6 +2553,25 @@ export interface ProjectIdParams {
 export interface ProjectResult {
   project: ProjectInfo
 }
+export interface ProjectHostLinkResult {
+  revision: number
+  link?: ProjectHostLink | null
+}
+/** Opaque host-local correlation; never a remote grant or filesystem root. */
+export interface ProjectHostLink {
+  issuer: string
+  organization_id: string
+  workspace_id: string
+  actor_id: string
+  remote_project_id: string
+  remote_binding_revision: string
+}
+export interface ProjectHostLinkSetParams {
+  profile?: string | null
+  id: string
+  expected_revision: number
+  link?: ProjectHostLink | null
+}
 /** ``use`` also activates the new project. */
 export interface ProjectsCreateParams {
   profile?: string | null
@@ -6348,6 +6367,10 @@ export interface RpcMethods {
   'projects.for_cwd': { params: ProjectsForCwdParams; result: ProjectsForCwdResult }
   /** One stored project with its folders. */
   'projects.get': { params: ProjectIdParams; result: ProjectResult }
+  /** Read explicit host-local correlation metadata (never remote authorization). */
+  'projects.host_link.get': { params: ProjectIdParams; result: ProjectHostLinkResult }
+  /** Set or unlink explicit correlation metadata using its current local revision. */
+  'projects.host_link.set': { params: ProjectHostLinkSetParams; result: ProjectHostLinkResult }
   /** Every project of the profile (archived included) plus which one is active. */
   'projects.list': { params: ProfileParams; result: ProjectsPayload }
   /** Fully hydrated lanes for one project, from the same grouping as projects.tree. */
@@ -6712,6 +6735,8 @@ export const RPC_METHODS = [
   'projects.discover_repos',
   'projects.for_cwd',
   'projects.get',
+  'projects.host_link.get',
+  'projects.host_link.set',
   'projects.list',
   'projects.project_sessions',
   'projects.record_repos',

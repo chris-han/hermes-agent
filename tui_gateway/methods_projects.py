@@ -88,6 +88,20 @@ def _(rid, params, pdb, conn) -> dict:
     return _ok(rid, {"project": _require_project(pdb, conn, params).to_dict()})
 
 
+@_projects_method("projects.host_link.get")
+def _(rid, params, pdb, conn) -> dict:
+    return _ok(rid, pdb.get_host_link(conn, str(params.get("id") or "")))
+
+
+@_projects_method("projects.host_link.set")
+def _(rid, params, pdb, conn) -> dict:
+    if "link" not in params:
+        raise ValueError("PROJECT_HOST_LINK_INVALID")
+    return _ok(rid, pdb.set_host_link(
+        conn, str(params.get("id") or ""), expected_revision=params.get("expected_revision"),
+        link=params["link"]))
+
+
 @_projects_method("projects.create")
 def _(rid, params, pdb, conn) -> dict:
     pid = pdb.create_project(

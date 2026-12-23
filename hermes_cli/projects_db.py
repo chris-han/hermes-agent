@@ -7,6 +7,8 @@ opening an old DB is always safe.
 from __future__ import annotations
 
 import contextlib
+import json
+import hashlib
 import os
 import re
 import secrets
@@ -15,6 +17,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, List, Optional
+from urllib.parse import urlsplit
 
 from hermes_cli.sqlite_util import add_column_if_missing as _add_column_if_missing, open_db, write_txn as _sqlite_write_txn
 from hermes_constants import get_hermes_home
@@ -81,6 +84,11 @@ _OPTIONAL_PROJECT_COLUMNS = ("board_slug", "primary_path", "icon", "color")
 _OPTIONAL_ROW_FIELDS = ("description", "icon", "color", "board_slug", "primary_path")
 _ACTIVE_META_KEY = "active_id"
 _DISCOVERY_POLICY_META_KEY = "repo_discovery_policy"
+_HOST_LINK_PREFIX = "host_link:"
+_PROJECT_ROOT_PREFIX = "hosted_root:"
+_HOSTED_OWNER_PREFIX = "hosted_owner:"
+_HOSTED_TASK_PREFIX = "hosted_task:"
+_HOST_LINK_FIELDS = frozenset(("issuer", "organization_id", "workspace_id", "actor_id", "remote_project_id", "remote_binding_revision"))
 
 
 def _slugify(name: str) -> str:
@@ -153,9 +161,27 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
 @contextlib.contextmanager
 def write_txn(conn):
     """Use the native scoped writer fence; standalone retains its SQLite owner."""
-    transaction = native_write_transaction if is_postgres(conn) else _sqlite_write_txn
-    with transaction(conn):
-        yield conn
+    if is_postgres(conn) and getattr(conn,"hermes_projects_composed",False):
+        # The verified Workspace owner already holds its scoped transaction
+        # and writer fence. Compose a savepoint, not a second connection.
+        with native_write_transaction(conn, allow_nested=True):
+            yield conn
+    else:
+        transaction = native_write_transaction if is_postgres(conn) else _sqlite_write_txn
+        with transaction(conn):
+            yield conn
+
+
+@contextlib.contextmanager
+def scoped_connection(verified_store, *, read_only=False):
+    """Compose with an existing independently verified native Workspace store."""
+    from hermes_state_sql import _row_factory
+    with verified_store._transaction(read_only=read_only,row_factory=_row_factory) as conn:
+        conn.hermes_projects_composed=True
+        try:
+            yield conn
+        finally:
+            conn.hermes_projects_composed=False
 
 
 @contextlib.contextmanager
@@ -246,12 +272,17 @@ def create_project(
     conn: sqlite3.Connection, *, name: str, slug: Optional[str] = None, folders: Optional[Iterable[str]] = None,
     primary_path: Optional[str] = None, description: Optional[str] = None, icon: Optional[str] = None,
     color: Optional[str] = None, board_slug: Optional[str] = None, allow_duplicate_path: bool = False,
+    hosted_owner: dict | None = None,
 ) -> str:
     """Create a project and return its id. ``folders`` are normalized to absolute paths; ``primary_path``
     is added to the folder set (if absent) and marked primary, else the first folder becomes primary."""
     name = str(name or "").strip()
     if not name:
         raise ValueError("project name must not be empty")
+    if hosted_owner is not None:
+        hosted_owner = _validate_hosted_owner(hosted_owner)
+        if folders or primary_path:
+            raise ValueError("PROJECT_EXPLICIT_ROOT_BINDING_REQUIRED")
     slug_candidate = normalize_slug(slug) if slug else _slugify(name)
     pid = "p_" + secrets.token_hex(4)
     now = _now()
@@ -279,6 +310,8 @@ def create_project(
             _storage_statement(sqlite="INSERT INTO project_folders (project_id, path, label, is_primary, added_at) VALUES (?, ?, ?, ?, ?)", postgresql="INSERT INTO project_folders (project_id, path, label, is_primary, added_at) VALUES (%s, %s, %s, %s, %s)"),
             [(pid, path, None, 1 if path == primary else 0, now) for path in folder_paths],
         )
+        if hosted_owner is not None:
+            _upsert_meta_locked(conn, _HOSTED_OWNER_PREFIX + pid, json.dumps(hosted_owner, sort_keys=True))
     return pid
 
 
@@ -394,23 +427,264 @@ def restore_project(conn: sqlite3.Connection, project_id: str) -> bool:
 
 
 def delete_project(conn: sqlite3.Connection, project_id: str) -> bool:
-    """Hard-delete a project and its folders (cascade)."""
-    return _execute_rowcount(conn, _storage_statement(sqlite="DELETE FROM projects WHERE id = ?", postgresql="DELETE FROM projects WHERE id = %s"), (project_id,)) > 0
+    """Hard-delete a project and its folders (cascade), plus its local correlation."""
+    with write_txn(conn):
+        sql = _storage_statement(sqlite="DELETE FROM project_meta WHERE key = ?", postgresql="DELETE FROM project_meta WHERE key = %s")
+        for prefix in (_HOST_LINK_PREFIX, _PROJECT_ROOT_PREFIX, _HOSTED_OWNER_PREFIX):
+            conn.execute(sql, (prefix + project_id,))
+        return conn.execute(_storage_statement(sqlite="DELETE FROM projects WHERE id = ?", postgresql="DELETE FROM projects WHERE id = %s"), (project_id,)).rowcount > 0
 
 
 # --- Active-project pointer + discovery policy (project_meta KV) --------------
 
 def _upsert_meta_locked(conn: sqlite3.Connection, key: str, value: str) -> None:
     """Upsert a project_meta row (caller already holds a write txn)."""
-    conn.execute(
-        _storage_statement(sqlite="INSERT INTO project_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", postgresql="INSERT INTO project_meta (key, value) VALUES (%s, %s) ON CONFLICT(key) DO UPDATE SET value = excluded.value"),
-        (key, value),
-    )
+    # Pooled native metadata has a composite scope/key primary key. The
+    # already-held canonical writer fence serializes UPDATE then INSERT
+    # under RLS for both dedicated and pooled stores.
+    updated=conn.execute(_storage_statement(sqlite="UPDATE project_meta SET value=? WHERE key=?", postgresql="UPDATE project_meta SET value=%s WHERE key=%s"),(value,key))
+    if not updated.rowcount:
+        conn.execute(_storage_statement(sqlite="INSERT INTO project_meta (key,value) VALUES (?,?)", postgresql="INSERT INTO project_meta (key,value) VALUES (%s,%s)"),(key,value))
 
 
 def _get_meta(conn: sqlite3.Connection, key: str) -> Optional[str]:
     row = conn.execute(_storage_statement(sqlite="SELECT value FROM project_meta WHERE key = ?", postgresql="SELECT value FROM project_meta WHERE key = %s"), (key,)).fetchone()
     return row["value"] if row else None
+
+
+def _active_exact_project(conn, project_id: str) -> Project:
+    project = get_project(conn, project_id)
+    if project is None or project.archived or project.id != project_id:
+        raise ValueError("PROJECT_UNAVAILABLE")
+    return project
+
+
+def _validate_host_link(link: dict) -> dict:
+    if not isinstance(link, dict) or set(link) != _HOST_LINK_FIELDS:
+        raise ValueError("PROJECT_HOST_LINK_INVALID")
+    if any(not isinstance(value, str) or not value or len(value) > 512 or value != value.strip()
+           or any(ord(char) < 32 for char in value) for value in link.values()):
+        raise ValueError("PROJECT_HOST_LINK_INVALID")
+    try:
+        origin = urlsplit(link["issuer"])
+        # Only an origin, not a credential-bearing URL, request path, or file path.
+        if (not origin.hostname or origin.username or origin.password or origin.path or
+                origin.query or origin.fragment or origin.scheme not in {"https", "http"} or
+                link["issuer"] != f"{origin.scheme}://{origin.netloc}" or
+                (origin.scheme == "http" and origin.hostname not in {"localhost", "127.0.0.1", "::1"})):
+            raise ValueError
+        _ = origin.port
+    except ValueError:
+        raise ValueError("PROJECT_HOST_LINK_INVALID") from None
+    return dict(link)
+
+
+def _read_host_link(conn, project_id: str) -> dict:
+    raw = _get_meta(conn, _HOST_LINK_PREFIX + project_id)
+    if raw is None:
+        return {"revision": 0, "link": None}
+    try:
+        value = json.loads(raw)
+        if (not isinstance(value, dict) or set(value) != {"revision", "link"} or
+                type(value["revision"]) is not int or value["revision"] < 1):
+            raise ValueError
+        if value["link"] is not None:
+            value["link"] = _validate_host_link(value["link"])
+        return value
+    except (TypeError, ValueError):
+        raise ValueError("PROJECT_HOST_LINK_INVALID") from None
+
+
+def get_host_link(conn, project_id: str) -> dict:
+    """Host-local correlation metadata only; never a remote authorization grant."""
+    _active_exact_project(conn, project_id)
+    return _read_host_link(conn, project_id)
+
+
+def set_host_link(conn, project_id: str, *, expected_revision: int, link: dict | None) -> dict:
+    """Explicit local association, fenced against stale writes and duplicate mappings."""
+    if type(expected_revision) is not int or expected_revision < 0:
+        raise ValueError("PROJECT_HOST_LINK_REVISION_INVALID")
+    if link is not None:
+        link = _validate_host_link(link)
+    with write_txn(conn):
+        project = _active_exact_project(conn, project_id)
+        current = _read_host_link(conn, project_id)
+        if current["revision"] != expected_revision:
+            raise ValueError("PROJECT_HOST_LINK_STALE")
+        if link is not None:
+            primary = project.primary_path
+            if not primary or not any(folder.path == primary for folder in project.folders) or not Path(primary).is_dir():
+                raise ValueError("PROJECT_HOST_ROOT_UNAVAILABLE")
+            identity = lambda row: tuple(row[field] for field in sorted(_HOST_LINK_FIELDS - {"remote_binding_revision"}))
+            rows = conn.execute(_storage_statement(sqlite="SELECT key FROM project_meta WHERE key LIKE ?", postgresql="SELECT key FROM project_meta WHERE key LIKE %s"), (_HOST_LINK_PREFIX + "%",)).fetchall()
+            for row in rows:
+                other_id = row["key"][len(_HOST_LINK_PREFIX):]
+                if other_id == project_id:
+                    continue
+                other = _read_host_link(conn, other_id)["link"]
+                if other is not None and identity(other) == identity(link):
+                    raise ValueError("PROJECT_HOST_LINK_CONFLICT")
+        if current["link"] == link:
+            return current
+        updated = {"revision": expected_revision + 1, "link": link}
+        _upsert_meta_locked(conn, _HOST_LINK_PREFIX + project_id, json.dumps(updated, sort_keys=True))
+        return updated
+
+
+def _read_project_root_binding(conn, project_id: str) -> dict:
+    raw = _get_meta(conn, _PROJECT_ROOT_PREFIX + project_id)
+    if raw is None:
+        return {"revision": 0, "root": None}
+    try:
+        value = json.loads(raw)
+        if (not isinstance(value, dict) or set(value) != {"revision", "root"} or
+                type(value["revision"]) is not int or value["revision"] < 1 or
+                (value["root"] is not None and not isinstance(value["root"], str))):
+            raise ValueError
+        return value
+    except (TypeError, ValueError):
+        raise ValueError("PROJECT_ROOT_BINDING_INVALID") from None
+
+
+def get_project_root_binding(conn, project_id: str, *, require_current: bool = True) -> dict:
+    """Explicit hosted root only; never infer a binding from an existing primary folder."""
+    project = _active_exact_project(conn, project_id)
+    binding = _read_project_root_binding(conn, project_id)
+    root = binding["root"]
+    if root is not None and require_current:
+        if (root != project.primary_path or not any(f.path == root for f in project.folders)
+                or not Path(root).is_dir() or Path(root).resolve() != Path(root)):
+            raise ValueError("PROJECT_ROOT_CHANGED")
+    return binding
+
+
+def set_project_root_binding(conn, project_id: str, *, expected_revision: int, root: str | None) -> dict:
+    """Bind an already-authorized host-local root; caller must enforce filesystem authority."""
+    if type(expected_revision) is not int or expected_revision < 0:
+        raise ValueError("PROJECT_ROOT_REVISION_INVALID")
+    if root is not None:
+        if not isinstance(root, str) or not Path(root).is_absolute():
+            raise ValueError("PROJECT_ROOT_UNAVAILABLE")
+        path = Path(root)
+        try:
+            if not path.is_dir() or path.resolve(strict=True) != path:
+                raise ValueError
+        except (ValueError, OSError):
+            raise ValueError("PROJECT_ROOT_UNAVAILABLE") from None
+        root = str(path)
+    with write_txn(conn):
+        project = _active_exact_project(conn, project_id)
+        current = _read_project_root_binding(conn, project_id)
+        if current["revision"] != expected_revision:
+            raise ValueError("PROJECT_ROOT_STALE")
+        if root is not None:
+            incumbent = find_by_primary_path(conn, root, include_archived=True)
+            if incumbent is not None and incumbent.id != project_id:
+                raise ValueError("PROJECT_ROOT_CONFLICT")
+            rows = conn.execute(_storage_statement(sqlite="SELECT key FROM project_meta WHERE key LIKE ?", postgresql="SELECT key FROM project_meta WHERE key LIKE %s"), (_PROJECT_ROOT_PREFIX + "%",)).fetchall()
+            for row in rows:
+                other_id = row["key"][len(_PROJECT_ROOT_PREFIX):]
+                if other_id == project_id:
+                    continue
+                other = _read_project_root_binding(conn, other_id)["root"]
+                if other is not None and os.path.commonpath([other, root]) in {other, root}:
+                    raise ValueError("PROJECT_ROOT_CONFLICT")
+            conn.execute(_storage_statement(sqlite="INSERT OR IGNORE INTO project_folders (project_id, path, label, is_primary, added_at) VALUES (?, ?, ?, 0, ?)", postgresql="INSERT INTO project_folders (project_id, path, label, is_primary, added_at) VALUES (%s, %s, %s, 0, %s) ON CONFLICT DO NOTHING"), (project_id, root, None, _now()))
+            _set_primary_locked(conn, project_id, root)
+        if current["root"] == root and (root is None or project.primary_path == root):
+            return current
+        updated = {"revision": expected_revision + 1, "root": root}
+        _upsert_meta_locked(conn, _PROJECT_ROOT_PREFIX + project_id, json.dumps(updated, sort_keys=True))
+        return updated
+
+
+def _validate_hosted_owner(owner: dict) -> dict:
+    if not isinstance(owner, dict) or set(owner) != {"organization_id","workspace_id","actor_id"}:
+        raise ValueError("PROJECT_UNAVAILABLE")
+    if any(not isinstance(value,str) or not value or len(value)>512 or value!=value.strip()
+           or any(ord(c)<32 for c in value) for value in owner.values()):
+        raise ValueError("PROJECT_UNAVAILABLE")
+    return dict(owner)
+
+
+def get_hosted_project(conn, project_id: str, *, owner: dict) -> Project:
+    """Exact signed logical project owner claim, independent of native folder paths."""
+    project = _active_exact_project(conn, project_id)
+    expected = json.dumps(_validate_hosted_owner(owner), sort_keys=True)
+    if _get_meta(conn, _HOSTED_OWNER_PREFIX + project_id) != expected:
+        raise ValueError("PROJECT_UNAVAILABLE")
+    return project
+
+
+def list_hosted_projects(conn, *, owner: dict) -> list[Project]:
+    expected=json.dumps(_validate_hosted_owner(owner), sort_keys=True)
+    sql=_storage_statement(sqlite="SELECT p.* FROM projects p JOIN project_meta m ON m.key = ? || p.id WHERE p.archived=0 AND m.value=? ORDER BY p.created_at,p.id", postgresql="SELECT p.* FROM projects p JOIN project_meta m ON m.key = %s || p.id WHERE p.archived=0 AND m.value=%s ORDER BY p.created_at,p.id")
+    return [_load_project(conn,row) for row in conn.execute(sql,(_HOSTED_OWNER_PREFIX,expected)).fetchall()]
+
+
+def _hosted_task_key(session_id: str) -> str:
+    if not isinstance(session_id,str) or not session_id or len(session_id)>1024:
+        raise ValueError("PROJECT_TASK_UNAVAILABLE")
+    return _HOSTED_TASK_PREFIX+hashlib.sha256(session_id.encode()).hexdigest()
+
+
+def _read_hosted_task(conn,session_id):
+    raw=_get_meta(conn,_hosted_task_key(session_id))
+    if raw is None:
+        return None
+    try:
+        row=json.loads(raw)
+        if not isinstance(row,dict) or set(row)!={"project_id","owner","revision","project_binding_revision"}:
+            raise ValueError
+        if type(row["revision"]) is not int or row["revision"]<1 or type(row["project_binding_revision"]) is not int:
+            raise ValueError
+        return row
+    except (TypeError,ValueError):
+        raise ValueError("PROJECT_TASK_UNAVAILABLE") from None
+
+
+def get_hosted_project_task(conn,project_id:str,session_id:str,*,owner:dict)->dict:
+    get_hosted_project(conn,project_id,owner=owner)
+    project=get_project_root_binding(conn,project_id)
+    current=_read_hosted_task(conn,session_id)
+    if (current is None or current["owner"]!=owner or current["project_id"]!=project_id
+            or current["project_binding_revision"]!=project["revision"] or project["root"] is None):
+        raise ValueError("PROJECT_TASK_UNAVAILABLE")
+    return {"revision":current["revision"],"project_binding_revision":current["project_binding_revision"]}
+
+
+def get_hosted_session_project(conn,session_id:str,*,owner:dict)->dict:
+    """Reverse resolve one exact task under its current scoped root, no caller project claim."""
+    owner=_validate_hosted_owner(owner)
+    current=_read_hosted_task(conn,session_id)
+    if current is None or current["owner"]!=owner:
+        raise ValueError("PROJECT_TASK_UNAVAILABLE")
+    result=get_hosted_project_task(conn,current["project_id"],session_id,owner=owner)
+    return {"logical_project_id":current["project_id"],**result}
+
+
+def set_hosted_project_task(conn,project_id:str,session_id:str,*,owner:dict,expected_revision:int,project_binding_revision:int)->dict:
+    """Attach an existing authorized session explicitly; never re-home another project."""
+    owner=_validate_hosted_owner(owner)
+    if type(expected_revision) is not int or expected_revision<0 or type(project_binding_revision) is not int:
+        raise ValueError("PROJECT_TASK_STALE")
+    with write_txn(conn):
+        get_hosted_project(conn,project_id,owner=owner)
+        root=get_project_root_binding(conn,project_id)
+        if root["root"] is None or root["revision"]!=project_binding_revision:
+            raise ValueError("PROJECT_ROOT_STALE")
+        current=_read_hosted_task(conn,session_id)
+        if current is not None and (current["owner"]!=owner or current["project_id"]!=project_id):
+            raise ValueError("PROJECT_TASK_UNAVAILABLE")
+        revision=current["revision"] if current else 0
+        if revision!=expected_revision:
+            raise ValueError("PROJECT_TASK_STALE")
+        if current is None or current["project_binding_revision"]!=project_binding_revision:
+            revision+=1
+            _upsert_meta_locked(conn,_hosted_task_key(session_id),json.dumps(
+                {"project_id":project_id,"owner":owner,"revision":revision,"project_binding_revision":project_binding_revision},sort_keys=True))
+        return {"revision":revision,"project_binding_revision":project_binding_revision}
 
 
 def set_active(conn: sqlite3.Connection, project_id: Optional[str]) -> None:

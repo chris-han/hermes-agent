@@ -2833,6 +2833,42 @@
       }
     },
     {
+      "name": "projects.host_link.get",
+      "summary": "Read explicit host-local correlation metadata (never remote authorization).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProjectIdParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProjectHostLinkResult"
+        }
+      }
+    },
+    {
+      "name": "projects.host_link.set",
+      "summary": "Set or unlink explicit correlation metadata using its current local revision.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProjectHostLinkSetParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProjectHostLinkResult"
+        }
+      }
+    },
+    {
       "name": "projects.list",
       "summary": "Every project of the profile (archived included) plus which one is active.",
       "params": [
@@ -30945,6 +30981,115 @@
           "path"
         ],
         "title": "ProjectFolderParams",
+        "type": "object"
+      },
+      "ProjectHostLink": {
+        "additionalProperties": false,
+        "description": "Opaque host-local correlation; never a remote grant or filesystem root.",
+        "properties": {
+          "issuer": {
+            "title": "Issuer",
+            "type": "string"
+          },
+          "organization_id": {
+            "title": "Organization Id",
+            "type": "string"
+          },
+          "workspace_id": {
+            "title": "Workspace Id",
+            "type": "string"
+          },
+          "actor_id": {
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "remote_project_id": {
+            "title": "Remote Project Id",
+            "type": "string"
+          },
+          "remote_binding_revision": {
+            "title": "Remote Binding Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "issuer",
+          "organization_id",
+          "workspace_id",
+          "actor_id",
+          "remote_project_id",
+          "remote_binding_revision"
+        ],
+        "title": "ProjectHostLink",
+        "type": "object"
+      },
+      "ProjectHostLinkResult": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectHostLink"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "title": "ProjectHostLinkResult",
+        "type": "object"
+      },
+      "ProjectHostLinkSetParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectHostLink"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "id",
+          "expected_revision"
+        ],
+        "title": "ProjectHostLinkSetParams",
         "type": "object"
       },
       "ProjectIdParams": {

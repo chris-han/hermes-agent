@@ -69,6 +69,33 @@ method("projects.list", params=ProfileParams, result=ProjectsPayload,
 method("projects.get", params=ProjectIdParams, result=ProjectResult,
        doc="One stored project with its folders.")
 
+class ProjectHostLink(Params):
+    """Opaque host-local correlation; never a remote grant or filesystem root."""
+
+    issuer: str
+    organization_id: str
+    workspace_id: str
+    actor_id: str
+    remote_project_id: str
+    remote_binding_revision: str
+
+
+class ProjectHostLinkResult(Result):
+    revision: int = Field(ge=0)
+    link: ProjectHostLink | None = None
+
+
+class ProjectHostLinkSetParams(ProjectIdParams):
+    expected_revision: int = Field(ge=0)
+    link: ProjectHostLink | None = None
+
+
+method("projects.host_link.get", params=ProjectIdParams, result=ProjectHostLinkResult,
+       doc="Read explicit host-local correlation metadata (never remote authorization).")
+method("projects.host_link.set", params=ProjectHostLinkSetParams, result=ProjectHostLinkResult,
+       doc="Set or unlink explicit correlation metadata using its current local revision.")
+
+
 
 class ProjectsCreateParams(ProfileParams):
     """``use`` also activates the new project."""
