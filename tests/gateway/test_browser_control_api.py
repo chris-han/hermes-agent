@@ -242,6 +242,14 @@ def test_ws_sender_treats_wait_timeout_as_in_flight_and_real_error_as_failure(mo
 
 
 def test_api_agent_context_binds_server_principal_and_transport_family():
+    from contextvars import copy_context
+
+    # The API turn clears session variables at shutdown. Its empty values
+    # must not shadow environment defaults in a subsequent test.
+    copy_context().run(_check_registration_context)
+
+
+def _check_registration_context():
     from gateway.session_context import clear_session_vars, get_session_env
 
     adapter = _adapter()
