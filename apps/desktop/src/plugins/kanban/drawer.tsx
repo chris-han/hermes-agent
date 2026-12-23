@@ -830,7 +830,6 @@ function FeedTabs({
         <div className="flex justify-end">{help}</div>
         <AsimovLineTabs
           activationMode="automatic"
-          distribution="equal"
           label={k.operationsInspector}
           onValueChange={value => {
             const option = tabs.find(candidate => candidate.id === value)

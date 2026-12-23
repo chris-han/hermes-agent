@@ -1,6 +1,7 @@
 import { atom, computed } from 'nanostores'
 
 import { getProfiles } from '@/api/profiles'
+import { isNativeOperationsHash } from '@/app/operations/navigation'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { invalidateProfileScopedQueries } from '@/lib/query-client'
@@ -138,6 +139,15 @@ export function _resetConnectionsForTests(): void {
 // exactly, never a bare profile string. An older explicit agent route must not
 // override the selected source. The silent boot restore is not a user choice,
 // so it keeps a route the user pinned (gateway-group +) while it was in flight.
+function requestSourceSwitchDraft() {
+  // The switch barrier already clears the outgoing chat draft and scope. A
+  // connection change must not replace an open Operations destination with
+  // another surface; its own shell clears owner-specific detail separately.
+  if (typeof window === 'undefined' || !isNativeOperationsHash(window.location.hash)) {
+    requestFreshSession()
+  }
+}
+
 function rehomeNewChatDraft(profile: string, keepExplicitRoute = false): void {
   $newChatProfile.set(profile)
 
@@ -146,7 +156,7 @@ function rehomeNewChatDraft(profile: string, keepExplicitRoute = false): void {
   }
 
   captureNewChatSource()
-  requestFreshSession()
+  requestSourceSwitchDraft()
 }
 
 export function setConnectionsRegistry(registry: DesktopConnectionsRegistry): void {
@@ -611,7 +621,7 @@ export async function selectConnection(connectionId: string, options: SelectConn
         // lists (no scope moved): repaint it and land on a fresh draft there,
         // matching what a failed Settings apply leaves behind.
         recoverActiveSourceAfterFailedGatewaySwitch(token)
-        requestFreshSession()
+        requestSourceSwitchDraft()
       }
 
       throw error

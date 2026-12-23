@@ -1773,6 +1773,7 @@ export {
 } from '@/app/shell/model-menu-row-decorations'
 export type { StatusbarItem } from '@/app/shell/statusbar-controls'
 export type { TitlebarTool } from '@/app/shell/titlebar-controls'
+export { AsimovRailSearchField } from '@/components/asimov/asimov-allocated-rail'
 export { AsimovLineTabs } from '@/components/asimov/asimov-line-tabs'
 /** Canonical raw message renderer: applies Desktop message transforms (including
  * `MEDIA:` delivery directives) and the same rich Markdown/media components as

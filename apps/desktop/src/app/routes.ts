@@ -6,6 +6,8 @@ import { registry } from '@/contrib/registry'
 import type { Contribution } from '@/contrib/types'
 import type { InterfaceTier } from '@/store/interface-mode'
 
+import { NATIVE_OPERATIONS_ROUTE } from './operations/navigation'
+
 type NavigateLike = (to: string, options?: { replace?: boolean }) => void
 
 export const SESSION_ROUTE_PREFIX = '/'
@@ -17,7 +19,7 @@ export const CAPABILITIES_ROUTE = '/capabilities'
 export const MESSAGING_ROUTE = '/messaging'
 export const WEBHOOKS_ROUTE = '/webhooks'
 export const ARTIFACTS_ROUTE = '/artifacts'
-export const NATIVE_OPERATIONS_ROUTE = '/operations'
+export { NATIVE_OPERATIONS_ROUTE }
 export const OPERATIONS_SCHEDULES_ROUTE = '/operations?destination=schedules'
 const RETIRED_SCHEDULES_PATHS = new Set(['/cron', '/jobs', '/operations-dev'])
 export const PROFILES_ROUTE = '/profiles'

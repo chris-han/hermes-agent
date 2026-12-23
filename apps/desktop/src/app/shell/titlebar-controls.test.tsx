@@ -168,7 +168,7 @@ describe('TitlebarControls fixed clusters', () => {
     const chat = screen.getByRole('button', { name: 'Chat' })
     expect(work.getAttribute('aria-current')).toBe('page')
     expect(work.className).toContain('text-foreground')
-    expect(work.className).toContain('asimov-functional-tab-active')
+    expect(work.hasAttribute('data-asimov-rail-cell')).toBe(true)
     expect(work.querySelector('[data-slot="line-tab-label"]')?.textContent).toBe('Operations')
     expect(chat.getAttribute('aria-current')).toBeNull()
     expect(work.className).not.toContain('border-[var(--asimov-action)]')
@@ -298,7 +298,7 @@ describe('TitlebarControls fixed clusters', () => {
     const chat = screen.getByRole('button', { name: 'Chat' })
 
     expect(chat.getAttribute('aria-current')).toBe('page')
-    expect(chat.className).toContain('asimov-functional-tab-active')
+    expect(chat.hasAttribute('data-asimov-rail-cell')).toBe(true)
     expect(chat.querySelector('[data-slot="line-tab-label"]')?.textContent).toBe('Chat')
     expect(chat.className).not.toContain('border-[var(--asimov-action)]')
   })

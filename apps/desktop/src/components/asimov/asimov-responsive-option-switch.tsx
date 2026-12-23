@@ -61,7 +61,7 @@ export function AsimovResponsiveOptionSwitch({
           value={value}
         />
       ) : (
-        <AsimovLineTabs label={label} onValueChange={onValueChange} options={options} value={value} />
+        <AsimovLineTabs className="w-full min-w-0" label={label} onValueChange={onValueChange} options={options} value={value} />
       )}
     </div>
   )

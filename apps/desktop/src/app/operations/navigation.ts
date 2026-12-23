@@ -1,5 +1,11 @@
 import type { HermesConnection } from '@/global'
 
+export const NATIVE_OPERATIONS_ROUTE = '/operations'
+
+export function isNativeOperationsHash(hash: string) {
+  return hash.startsWith('#') && hash.slice(1).split('?', 1)[0] === NATIVE_OPERATIONS_ROUTE
+}
+
 export function desktopOperationsOwner(connection: HermesConnection | null, signedView: boolean) {
   if (!connection) {return null}
 

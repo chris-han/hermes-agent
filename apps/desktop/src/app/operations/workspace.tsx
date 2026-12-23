@@ -9,19 +9,19 @@ import { useI18n } from '@/i18n'
 import { getRendererHost } from '@/renderer-host'
 import { $connection } from '@/store/session'
 
-import { $operationsPreviewInspectorRail, $operationsPreviewRail } from '../contrib/operations-preview-rail'
+import { $operationsPreviewInspectorRail } from '../contrib/operations-preview-rail'
 import { NATIVE_OPERATIONS_ROUTE } from '../routes'
 
 import { desktopOperationsOwner, desktopOperationsScope } from './navigation'
 
 const revealInspector = () => { revealTaskPane('inspector') }
 
-export function SignedWorkspaceOperations({ search, scope }: { search: string; scope: string }) {
+export function SignedWorkspaceOperations({ search, scope, controls }: { search: string; scope: string; controls: HTMLDivElement | null }) {
   const { locale } = useI18n()
   const navigate = useNavigate()
-  const rail = useStore($operationsPreviewRail)
   const inspector = useStore($operationsPreviewInspectorRail)
   const load = getRendererHost()?.nativeWorkspaceOperations
+
   const SharedOperations = useMemo(() => load
     ? lazy(async () => ({ default: (await load()).NativeOperationsReadView }))
     : null, [load])
@@ -59,7 +59,7 @@ export function SignedWorkspaceOperations({ search, scope }: { search: string; s
         onSearchChange={(next, replace) => navigate(NATIVE_OPERATIONS_ROUTE + next, { replace })}
         operationsLocale={locale}
         operationsPreviewInspectorRail={inspector}
-        operationsPreviewRail={rail}
+        operationsPreviewRail={controls}
         operationsRead={read}
         revealOperationsPreviewInspector={revealInspector}
         search={search}

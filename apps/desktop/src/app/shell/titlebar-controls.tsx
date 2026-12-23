@@ -6,6 +6,7 @@ import { useLocation, useNavigate } from 'react-router'
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from '@/app/chat/sidebar/split-submenu'
 import { useSidebarNavigation } from '@/app/chat/sidebar/use-sidebar-navigation'
 import { hudTargetSessionId } from '@/app/hud/handoff'
+import { AsimovRailIndicator } from '@/components/asimov/asimov-allocated-rail'
 import { AsimovIconMenu } from '@/components/asimov/asimov-icon-menu'
 import { AsimovSelect } from '@/components/asimov/asimov-select'
 import { LanguageSwitcher } from '@/components/language-switcher'
@@ -21,6 +22,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { Slot } from '@/contrib/react/slot'
 import { useContributions } from '@/contrib/react/use-contributions'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
 import { useInventoryCopy } from '@/i18n/capability-inventory'
 import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
@@ -63,9 +65,6 @@ import {
   titlebarToolClusterClass
 } from './titlebar'
 import { LaneToggleIcon, TitlebarIcon } from './titlebar-icon'
-
-const activeFunctionalTabClass =
-  'asimov-functional-tab-active relative'
 
 export interface TitlebarTool extends Tiered {
   id: string
@@ -604,6 +603,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
 
   const navigationCopy = semantierWorkspaceCopy(locale)
   const semantierUi = getRendererHost()?.semantierUi === true
+  const compactViewport = useMediaQuery('(max-width: 850px)')
   const pathOf = (item: (typeof destinations)[number]) => routePathname(item.value)
   const previewPath = operations?.path ?? NATIVE_OPERATIONS_ROUTE
   const previewActive = previewPath === pathname
@@ -722,53 +722,65 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
     navigateToWorkspacePage(navigate, next === NEW_CHAT_ROUTE ? chatPath.current : next)
   }
 
+  const compact = semantierUi && compactViewport && groups.length > 0
+  const activeGroup = groups.findIndex(group => group.items.some(isDestinationActive))
+  const count = compact ? 2 : groups.length + 1
+  const selected = chat ? 0 : activeGroup < 0 ? -1 : compact ? 1 : activeGroup + 1
+
   return (
     <ContextMenu>
-      <ContextMenuTrigger asChild><nav aria-label={t.keybinds.categories.navigation} className="ml-auto flex h-full shrink-0 items-center gap-1">
-      <Button aria-current={chat ? 'page' : undefined} className={cn(titlebarButtonClass, 'text-(--ui-text-secondary)', chat && 'text-foreground', chat && groups.length > 0 && activeFunctionalTabClass)} onClick={() => navigateTo(NEW_CHAT_ROUTE)} size="sm" variant="ghost"><span data-slot="line-tab-label">{t.settings.sections.chat}</span></Button>
-      {semantierUi && groups.length > 0 && (
-        <div className="hidden max-[850px]:block">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button aria-current={groups.some(group => group.items.some(isDestinationActive)) ? 'page' : undefined}
-                className={cn(titlebarButtonClass, groups.some(group => group.items.some(isDestinationActive)) && activeFunctionalTabClass)}
-                size="sm" variant="ghost"><span data-slot="line-tab-label">{navigationCopy.navigationMore}</span></Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {groups.map((group, index) => (
-                <Fragment key={group.label}>
-                  {index > 0 && <DropdownMenuSeparator />}
-                  <DropdownMenuLabel>{group.label}</DropdownMenuLabel>
-                  {group.items.map((option, index) => (
-                    <Fragment key={option.value}>
-                      {previewSeparator(group.items, index) && <DropdownMenuSeparator />}
-                      <DropdownMenuItem aria-current={isDestinationActive(option) ? 'page' : undefined}
-                        onSelect={() => navigateTo(option.value)}>{option.label}</DropdownMenuItem>
-                    </Fragment>
-                  ))}
-                </Fragment>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      )}
-      <div className={cn('flex h-full items-center gap-1', semantierUi && 'max-[850px]:hidden')}>
-      {groups.map(group => {
-        const active = group.items.some(isDestinationActive)
-
-        return <DropdownMenu key={group.label}>
-        <DropdownMenuTrigger asChild><Button aria-current={active ? 'page' : undefined} aria-haspopup="menu" className={cn(titlebarButtonClass, 'text-(--ui-text-secondary)', active && ['text-foreground', activeFunctionalTabClass])} size="sm" variant="ghost"><span data-slot="line-tab-label">{group.label}</span></Button></DropdownMenuTrigger>
-        <DropdownMenuContent align="start">
-          {group.items.map((option, index) => <Fragment key={option.value}>
-            {previewSeparator(group.items, index) && <DropdownMenuSeparator />}
-            <DropdownMenuItem aria-current={isDestinationActive(option) ? 'page' : undefined}
-              onSelect={() => navigateTo(option.value)}>{option.label}</DropdownMenuItem>
-          </Fragment>)}
-        </DropdownMenuContent>
-      </DropdownMenu>
-      })}
-      </div>
-      </nav></ContextMenuTrigger>
+      <ContextMenuTrigger asChild>
+        <nav aria-label={t.keybinds.categories.navigation}
+          className="ml-auto min-w-0" data-asimov-allocated-rail="global"
+          style={{ '--asimov-global-rail-preferred': `${compact ? 220 : count * 122}px` } as CSSProperties}>
+          <Button aria-current={chat ? 'page' : undefined} className={titlebarButtonClass} data-asimov-rail-cell=""
+            onClick={() => navigateTo(NEW_CHAT_ROUTE)} size="sm" variant="ghost">
+            <span data-slot="line-tab-label">{t.settings.sections.chat}</span>
+          </Button>
+          {compact ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button aria-current={activeGroup >= 0 ? 'page' : undefined} className={titlebarButtonClass}
+                  data-asimov-rail-cell="" size="sm" title={navigationCopy.navigationMore} variant="ghost">
+                  <span data-slot="line-tab-label">{navigationCopy.navigationMore}</span>
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {groups.map((group, index) => (
+                  <Fragment key={group.label}>
+                    {index > 0 && <DropdownMenuSeparator />}
+                    <DropdownMenuLabel>{group.label}</DropdownMenuLabel>
+                    {group.items.map((option, index) => (
+                      <Fragment key={option.value}>
+                        {previewSeparator(group.items, index) && <DropdownMenuSeparator />}
+                        <DropdownMenuItem aria-current={isDestinationActive(option) ? 'page' : undefined}
+                          onSelect={() => navigateTo(option.value)}>{option.label}</DropdownMenuItem>
+                      </Fragment>
+                    ))}
+                  </Fragment>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : groups.map((group, index) => (
+            <DropdownMenu key={group.label}>
+              <DropdownMenuTrigger asChild>
+                <Button aria-current={activeGroup === index ? 'page' : undefined} className={titlebarButtonClass}
+                  data-asimov-rail-cell="" size="sm" title={group.label} variant="ghost">
+                  <span data-slot="line-tab-label">{group.label}</span>
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                {group.items.map((option, index) => <Fragment key={option.value}>
+                  {previewSeparator(group.items, index) && <DropdownMenuSeparator />}
+                  <DropdownMenuItem aria-current={isDestinationActive(option) ? 'page' : undefined}
+                    onSelect={() => navigateTo(option.value)}>{option.label}</DropdownMenuItem>
+                </Fragment>)}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ))}
+          <AsimovRailIndicator count={count} selected={selected} />
+        </nav>
+      </ContextMenuTrigger>
       <ContextMenuContent aria-label={t.keybinds.categories.navigation}>
         {destinations.map(option => <SplitSubmenu key={option.value} kit={CONTEXT_SPLIT_KIT} label={`${option.label} · ${t.sidebar.row.openInSplit}`} onSplit={direction => openRouteTile(option.value, direction)} />)}
       </ContextMenuContent>

@@ -10,6 +10,7 @@
  */
 
 import {
+  AsimovRailSearchField,
   Button,
   cn,
   Codicon,
@@ -1375,7 +1376,7 @@ export function KanbanBoardPage() {
   return (
     <div className="relative flex h-full flex-col overflow-hidden bg-(--ui-surface-background)">
       {rails?.controls && createPortal(<section className="flex min-w-0 flex-col gap-2 py-2">
-        <SearchField aria-label={k.operationsSearch} onChange={setSearch} placeholder={k.operationsSearch} value={search} />
+        <AsimovRailSearchField label={k.operationsSearch} onValueChange={setSearch} value={search} />
         <BoardSwitcher />
         {board && <FilterMenu archived={archived} assignee={assignee} board={board} onArchived={setArchived}
           onAssignee={setAssignee} onTenant={setTenant} tenant={tenant} />}

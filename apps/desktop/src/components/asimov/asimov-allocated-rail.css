@@ -1,0 +1,158 @@
+[data-asimov-allocated-rail] {
+  position: relative;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  align-items: stretch;
+  gap: 0;
+  inline-size: 100%;
+  min-inline-size: 0;
+  isolation: isolate;
+}
+
+[data-asimov-allocated-rail] [data-asimov-rail-cell] {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 0;
+  min-block-size: 28px;
+  padding-inline: 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ui-text-secondary, var(--asimov-muted, currentColor));
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 400;
+  white-space: nowrap;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+[data-asimov-allocated-rail] [data-asimov-rail-cell]:is([aria-current='page'], [aria-selected='true']) {
+  color: var(--ui-text-primary, var(--asimov-text, currentColor));
+}
+
+[data-asimov-allocated-rail] [data-asimov-rail-cell]:not(:disabled):is(:hover, [aria-expanded='true']) {
+  background: transparent;
+  color: var(--ui-text-primary, var(--asimov-text, currentColor));
+}
+
+[data-asimov-allocated-rail] [data-asimov-rail-cell]:focus-visible {
+  outline: 1px solid var(--theme-focus, var(--asimov-action, currentColor));
+  outline-offset: -2px;
+}
+
+[data-asimov-allocated-rail] [data-asimov-rail-cell]:disabled {
+  opacity: 0.64;
+  cursor: default;
+}
+
+[data-asimov-allocated-rail] [data-asimov-rail-cell] > [data-slot='line-tab-label'] {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-asimov-allocated-rail] > [data-slot='tab-indicator'] {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-start: 0;
+  z-index: 1;
+  inline-size: var(--rail-tab-width);
+  block-size: var(--asimov-line-tab-indicator-size, 2px);
+  background: var(--asimov-selection-indicator, var(--asimov-action));
+  translate: var(--rail-tab-offset) 0;
+  transition: translate var(--motion-default, 180ms) ease-in-out;
+  pointer-events: none;
+}
+
+[data-asimov-allocated-rail]:dir(rtl) > [data-slot='tab-indicator'] {
+  translate: calc(-1 * var(--rail-tab-offset)) 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-asimov-allocated-rail] > [data-slot='tab-indicator'] {
+    transition: none;
+  }
+}
+
+[data-slot='asimov-operations-rail'] {
+  display: flex;
+  block-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 0;
+  flex-direction: column;
+  gap: 8px;
+  overflow: auto;
+  padding: var(--asimov-panel-pad, 8px) 8px;
+}
+
+[data-slot='asimov-operations-rail-controls'],
+[data-slot='asimov-operations-rail-actions'] {
+  display: flex;
+  min-inline-size: 0;
+  flex-direction: column;
+  gap: 8px;
+}
+
+[data-slot='asimov-operations-rail-controls']:empty {
+  display: none;
+}
+
+[data-slot='asimov-operations-rail-scope'] {
+  margin: 0;
+  padding-inline: 4px;
+  color: var(--ui-text-secondary, var(--asimov-muted, currentColor));
+  font-size: 0.75rem;
+}
+
+[data-slot='asimov-rail-search'] {
+  display: flex;
+  align-items: center;
+  position: relative;
+  inline-size: 100%;
+  min-inline-size: 0;
+  block-size: 24px;
+  border: 1px solid var(--ui-stroke-secondary, var(--asimov-control-border, currentColor));
+  border-radius: var(--asimov-radius-control, 6px);
+  background: var(--ui-bg-input, var(--asimov-recessed, transparent));
+  color: var(--ui-text-secondary, var(--asimov-muted, currentColor));
+}
+
+[data-slot='asimov-rail-search'] svg {
+  position: absolute;
+  inset-inline-start: 8px;
+  pointer-events: none;
+}
+
+[data-slot='asimov-rail-search'] input {
+  inline-size: 100%;
+  block-size: 100%;
+  min-inline-size: 0;
+  padding: 0 8px;
+  padding-inline-start: 28px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--ui-text-primary, var(--asimov-text, currentColor));
+  font: inherit;
+  font-size: 0.75rem;
+  outline: none;
+}
+
+[data-slot='asimov-rail-search']:focus-within {
+  outline: 1px solid var(--theme-focus, var(--asimov-action, currentColor));
+  outline-offset: 1px;
+}
+
+[data-asimov-allocated-rail='global'] {
+  flex: 0 1 var(--asimov-global-rail-preferred, 610px);
+  inline-size: min(100%, var(--asimov-global-rail-preferred, 610px));
+  block-size: var(--asimov-global-header-control-size, 28px);
+}
+
+[data-asimov-allocated-rail='global'] > [data-slot='tab-indicator'] {
+  inset-block-end: calc((var(--asimov-global-header-control-size, 28px) - var(--asimov-select-height, 24px)) / 2);
+}

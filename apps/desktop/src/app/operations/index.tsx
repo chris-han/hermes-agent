@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router'
 
-import { AsimovLineTabs } from '@/components/asimov/asimov-line-tabs'
+import { AsimovOperationsRail, AsimovRailTabs } from '@/components/asimov/asimov-allocated-rail'
 import { revealTaskPane } from '@/components/pane-shell/reveal-task-pane'
 import { Button } from '@/components/ui/button'
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
@@ -11,6 +11,7 @@ import { useContributions } from '@/contrib/react/use-contributions'
 import { type SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { getRendererHost } from '@/renderer-host'
+import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $profileScope } from '@/store/profile'
 import { $connection } from '@/store/session'
 
@@ -30,10 +31,11 @@ export function DesktopOperationsView({ onOpenSession }: {
   const { search } = useLocation()
   const navigate = useNavigate()
   const connection = useStore($connection)
+  const switching = useStore($gatewaySwitching)
   const profile = useStore($profileScope)
   const rail = useStore($operationsPreviewRail)
   const inspector = useStore($operationsPreviewInspectorRail)
-  const [taskControls, setTaskControls] = useState<HTMLDivElement | null>(null)
+  const [ownerControls, setOwnerControls] = useState<HTMLDivElement | null>(null)
   const routeSnapshot = useContributions(ROUTES_AREA)
   const routes = contributedRoutes(routeSnapshot)
   const kanban = routes.find(route => route.path === '/kanban')
@@ -49,6 +51,12 @@ export function DesktopOperationsView({ onOpenSession }: {
 
   // eslint-disable-next-line no-restricted-syntax -- record the previous route owner; live requests read the connection directly
   useEffect(() => {
+    if (switching) {
+      if (search !== resetSearch) {navigate(NATIVE_OPERATIONS_ROUTE + resetSearch, { replace: true })}
+
+      return
+    }
+
     if (!scope || owner === 'unsupported') {return}
 
     const changed = lastScope.current && lastScope.current !== scope
@@ -58,60 +66,53 @@ export function DesktopOperationsView({ onOpenSession }: {
     if (changed && search !== resetSearch) {
       navigate(NATIVE_OPERATIONS_ROUTE + resetSearch, { replace: true })
     }
-  }, [navigate, owner, resetSearch, scope, search])
+  }, [navigate, owner, resetSearch, scope, search, switching])
 
   const select = (next: typeof destination, nextJob?: string) => {
     navigate(NATIVE_OPERATIONS_ROUTE + operationsSearch(search, next, nextJob))
   }
 
-  if (owner === 'unsupported') {
-    return <section aria-label={operationsLabel(destination, locale)} className="p-4 text-sm">
-      <p role="status">{zh
-        ? '当前连接未提供已授权的运营数据。请选择本机或已登录的工作区。'
-        : 'This connection does not provide authorized Operations data. Choose This device or a signed Workspace.'}</p>
-    </section>
-  }
-
-  if (owner === 'workspace') {
-    return <SignedWorkspaceOperations key={scope} scope={scope} search={changedScope ? resetSearch : search} />
-  }
-
+  // Destination and keyboard interaction belong to this desktop shell, not
+  // the connection being read. Replace only scoped content and controls.
   return <>
     {rail && createPortal(
-      <div className="flex h-full min-w-0 flex-col gap-3 overflow-auto px-3 py-2">
-        <AsimovLineTabs
+      <AsimovOperationsRail
+        controlsRef={setOwnerControls}
+        scope={switching ? undefined : owner === 'workspace' ? (zh ? '已认证工作区' : 'Signed Workspace')
+          : owner === 'native' ? (zh ? '当前 Hermes 运行环境' : 'Current Hermes runtime') : undefined}
+        tabs={<AsimovRailTabs
           activationMode="automatic"
-          distribution="equal"
           label={zh ? '运营' : 'Operations'}
-          onValueChange={value => {
-            const next = OPERATIONS_DESTINATIONS.find(option => option === value)
-
-            if (next) {select(next)}
-          }}
+          onValueChange={select}
           options={OPERATIONS_DESTINATIONS.map(value => ({
             value,
             label: value === 'execution-history' && !zh ? 'History' : operationsLabel(value, locale),
             accessibleLabel: operationsLabel(value, locale),
           }))}
           value={destination}
-        />
-        {destination === 'tasks' && <div ref={setTaskControls} />}
-        <p className="px-1 text-xs text-muted-foreground">{zh ? '当前 Hermes 运行环境' : 'Current Hermes runtime'}</p>
-        <div className="flex flex-col items-start gap-1">
-          <Button onClick={() => navigateToWorkspacePage(navigate, ARTIFACTS_ROUTE)} size="xs" variant="ghost">
-            {t.sidebar.nav.artifacts}
-          </Button>
-          {dashboard && <Button onClick={() => navigateToWorkspacePage(navigate, dashboard.path)} size="xs" variant="ghost">
-            {dashboard.title || (zh ? '仪表盘' : 'Dashboard')}
-          </Button>}
-        </div>
-      </div>, rail)}
-    <section aria-label={operationsLabel(destination, locale)} className="flex h-full min-h-0 min-w-0 flex-col" data-operations-owner="native">
+        />}
+      >
+        {!switching && owner === 'native' && <><Button onClick={() => navigateToWorkspacePage(navigate, ARTIFACTS_ROUTE)} size="xs" variant="ghost">
+          {t.sidebar.nav.artifacts}
+        </Button>
+        {dashboard && <Button onClick={() => navigateToWorkspacePage(navigate, dashboard.path)} size="xs" variant="ghost">
+          {dashboard.title || (zh ? '仪表盘' : 'Dashboard')}
+        </Button>}</>}
+      </AsimovOperationsRail>, rail)}
+    {switching ? <section aria-label={operationsLabel(destination, locale)} className="p-4 text-sm">
+      <p role="status">{zh ? '正在切换运营环境…' : 'Switching Operations environment…'}</p>
+    </section> : owner === 'unsupported' ? <section aria-label={operationsLabel(destination, locale)} className="p-4 text-sm">
+      <p role="status">{zh
+        ? '当前连接未提供已授权的运营数据。请选择本机或已登录的工作区。'
+        : 'This connection does not provide authorized Operations data. Choose This device or a signed Workspace.'}</p>
+    </section> : owner === 'workspace'
+      ? <SignedWorkspaceOperations controls={ownerControls} key={scope} scope={scope} search={changedScope ? resetSearch : search} />
+      : <section aria-label={operationsLabel(destination, locale)} className="flex h-full min-h-0 min-w-0 flex-col" data-operations-owner="native">
       {!connection ? <p className="p-4 text-sm text-muted-foreground" role="status">
         {zh ? '正在连接运行环境…' : 'Connecting to the runtime…'}
       </p> : destination === 'tasks' ? kanban ? (
         <ContribBoundary id={kanban.key} key={scope}>
-          <WorkspacePageRailSlotsContext.Provider value={{ controls: taskControls, inspector, revealInspector: () => revealTaskPane('inspector') }}>
+          <WorkspacePageRailSlotsContext.Provider value={{ controls: ownerControls, inspector, revealInspector: () => revealTaskPane('inspector') }}>
             <ContribRender render={kanban.render} />
           </WorkspacePageRailSlotsContext.Provider>
         </ContribBoundary>
@@ -131,6 +132,6 @@ export function DesktopOperationsView({ onOpenSession }: {
         operationsDestination={destination}
         operationsJobId={jobId}
       />}
-    </section>
+    </section>}
   </>
 }

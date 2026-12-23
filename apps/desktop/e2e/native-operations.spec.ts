@@ -3,13 +3,12 @@
 import { spawnSync } from 'node:child_process'
 import * as path from 'node:path'
 
-import type { Page } from '@playwright/test'
-
 import { writeEnvFile, writeMockProviderConfig } from '../../../tests-js/scripts/mock-provider-config'
 import { startMockServer } from '../../../tests-js/scripts/mock-server'
 
 import { stopFixtureGateway } from './fixture-session'
 import { buildAppEnv, createSandbox, launchDesktop, waitForAppReady } from './fixtures'
+import { expectOperationsRailSelection, expectTaskRailSearch } from './operations-rail-oracle'
 import { type ElectronApplication, expect, test } from './test'
 
 const root = path.resolve(import.meta.dirname, '..', '..', '..')
@@ -49,37 +48,6 @@ function seed(env: Record<string, string>) {
   }
 }
 
-async function expectOperationsRailSelection(page: Page, active: string) {
-  const rail = page.getByRole('tablist', { name: 'Operations', exact: true })
-  const tabs = rail.getByRole('tab')
-
-  await expect(tabs).toHaveCount(3)
-  await expect(rail.getByRole('tab', { name: active, exact: true, selected: true })).toBeVisible()
-
-  const visual = await tabs.evaluateAll(elements => elements.map(tab => {
-    const label = tab.querySelector('[data-slot="line-tab-label"]')
-
-    if (!label) {throw new Error('Missing native line-tab label')}
-    const underline = getComputedStyle(label, '::after')
-
-    return {
-      selected: tab.getAttribute('aria-selected') === 'true',
-      painted: underline.content !== 'none' && parseFloat(underline.height) > 0
-        && underline.backgroundColor !== 'rgba(0, 0, 0, 0)',
-      paint: underline.backgroundColor,
-      labelWidth: label.getBoundingClientRect().width,
-      indicatorWidth: parseFloat(underline.width),
-      width: tab.getBoundingClientRect().width,
-    }
-  }))
-
-  expect(visual.map(tab => tab.painted)).toEqual(visual.map(tab => tab.selected))
-  const selected = visual.find(tab => tab.selected)!
-  expect(selected.paint).toBe('rgb(232, 201, 45)')
-  expect(Math.abs(selected.indicatorWidth - selected.labelWidth)).toBeLessThanOrEqual(1)
-  expect(Math.max(...visual.map(tab => tab.width)) - Math.min(...visual.map(tab => tab.width))).toBeLessThanOrEqual(1)
-}
-
 test('native Desktop Operations opens the real board, schedules and retained runs', async () => {
   test.setTimeout(180_000)
   const sandbox = createSandbox('native-operations')
@@ -105,9 +73,61 @@ test('native Desktop Operations opens the real board, schedules and retained run
     await expect(environment.getByRole('button')).toHaveAccessibleName(/This device · Connected/, { timeout: 50_000 })
     await expect(operations).toBeVisible()
     await expect(navigation.getByRole('button', { name: 'Job', exact: true })).toHaveCount(0)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    const navMarker = navigation.locator('[data-slot="tab-indicator"]')
+
+    await expect(navMarker).toHaveCount(1)
+    const originalMarker = await navMarker.elementHandle()
+    await navigation.evaluate(nav => {
+      const line = nav.querySelector('[data-slot="tab-indicator"]')!
+      const from = line.getBoundingClientRect().left
+      line.addEventListener('transitionrun', () => {
+        const samples: number[] = []
+        const started = performance.now()
+
+        function sample() {
+          samples.push(line.getBoundingClientRect().left)
+
+          if (performance.now() - started < 420) {requestAnimationFrame(sample)}
+          else {nav.setAttribute('data-test-motion-samples', JSON.stringify({ from, samples }))}
+        }
+
+        requestAnimationFrame(sample)
+      }, { once: true })
+    })
     await operations.click()
     await page.getByRole('menuitem', { name: 'Tasks', exact: true }).click()
     await expect(page).toHaveURL(/#\/operations$/)
+    await expect(operations).toHaveAttribute('aria-current', 'page')
+    expect(await originalMarker?.evaluate(el => el.isConnected)).toBe(true)
+    await expect.poll(async () => {
+      const trace = await navigation.getAttribute('data-test-motion-samples')
+
+      if (!trace) {return false}
+      const { from, samples } = JSON.parse(trace) as { from: number; samples: number[] }
+      const to = samples.at(-1) ?? from
+      const bottom = Math.min(from, to) + 1
+      const top = Math.max(from, to) - 1
+
+      return samples.filter(sample => sample > bottom && sample < top).length >= 2
+    }).toBe(true)
+
+    const geometry = await navigation.evaluate(nav => {
+      const line = nav.querySelector('[data-slot="tab-indicator"]')?.getBoundingClientRect()
+      const active = nav.querySelector('[aria-current="page"]')?.getBoundingClientRect()
+      const widths = Array.from(nav.querySelectorAll('[data-asimov-rail-cell]'), cell => cell.getBoundingClientRect().width)
+
+      return line && active ? [Math.max(...widths) - Math.min(...widths), Math.abs(line.left - active.left),
+        Math.abs(line.width - active.width), line.height] : []
+    })
+
+    expect(geometry).toHaveLength(4)
+    expect(Math.max(...geometry.slice(0, 3))).toBeLessThanOrEqual(1)
+    expect(geometry[3]).toBe(2)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await expect.poll(() => navMarker.evaluate(line => Number.parseFloat(getComputedStyle(line).transitionDuration)))
+      .toBeLessThan(0.001)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
     const tasks = page.getByRole('region', { name: 'Tasks', exact: true })
     const rail = page.getByRole('tablist', { name: 'Operations', exact: true })
     await expectOperationsRailSelection(page, 'Tasks')
@@ -185,6 +205,7 @@ test('native Desktop Operations opens the real board, schedules and retained run
     const waiting = tasks.getByRole('group', { name: 'Waiting', exact: true })
     const card = waiting.getByRole('button').filter({ hasText: taskName })
     const search = page.getByLabel('Search tasks', { exact: true })
+    await expectTaskRailSearch(page)
 
     for (const name of ['Ready', 'Waiting', 'Running', 'Closed']) {
       await expect(tasks.getByRole('group', { name, exact: true })).toHaveCount(1)
@@ -227,9 +248,13 @@ test('native Desktop Operations opens the real board, schedules and retained run
     await page.keyboard.press('ArrowRight')
     await expect(activity).toHaveAttribute('aria-selected', 'true')
     await expect(detail.getByRole('tabpanel', { name: /^Activity/ })).toBeVisible()
-    expect(await activity.locator('[data-slot="line-tab-label"]').evaluate(label =>
-      getComputedStyle(label, '::after').backgroundColor,
-    )).toBe('rgb(232, 201, 45)')
+    const marker = feed.locator('[data-slot="tab-indicator"]')
+    await expect(marker).toHaveCSS('background-color', 'rgb(232, 201, 45)')
+    await expect.poll(async () => {
+      const [tab, line] = await Promise.all([activity.boundingBox(), marker.boundingBox()])
+
+      return tab && line ? Math.max(Math.abs(tab.x - line.x), Math.abs(tab.width - line.width)) : Infinity
+    }).toBeLessThanOrEqual(1)
     await comments.click()
     await expect(detail.getByRole('tabpanel', { name: /^Comments/ })).toBeVisible()
     await page.screenshot({ path: test.info().outputPath('operations-native-card-global-inspector.png') })
