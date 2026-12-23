@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 import * as path from 'node:path'
 
 import { buildAppEnv, launchDesktop, setupMockBackend, waitForAppReady } from './fixtures'
-import { expectOperationsRailSelection, expectTaskRailSearch } from './operations-rail-oracle'
+import { expectOperationsRailSelection, expectSharedOperationsSearch, expectTaskRailSearch } from './operations-rail-oracle'
 import { type ElectronApplication, expect, test } from './test'
 
 const origin = process.env.OPERATIONS_NATIVE_DESKTOP_ORIGIN
@@ -137,6 +137,7 @@ test('installed-entry renderer opens native Operations over genuine signed Works
     const schedules = signed.getByRole('table', { name: 'Schedule definitions' })
 
     await expect(schedules).toBeVisible({ timeout: 22_000 })
+    await expectSharedOperationsSearch(page, 'Search schedules')
     await schedules.getByRole('button', { name: title, exact: true }).click()
     await expect(inspector.getByText(workId, { exact: true })).toBeVisible()
     await inspector.getByRole('button', { name: /View this schedule.s attempts/ }).click()
@@ -148,6 +149,8 @@ test('installed-entry renderer opens native Operations over genuine signed Works
     await signed.getByRole('button', { name: title, exact: true }).click({ timeout: 35_000 })
     await expect(inspector.getByText(runId, { exact: true })).toBeVisible()
     await expectOperationsRailSelection(page, 'Execution History')
+    await expectSharedOperationsSearch(page, 'Search executions')
+    await expect(page.locator('[data-slot="asimov-operations-rail"]').getByText('Signed Workspace', { exact: true })).toHaveCount(1)
     const originalHistoryTab = await rails.getByRole('tab', { name: 'Execution History', exact: true }).elementHandle()
     await rails.screenshot({ path: test.info().outputPath('signed-operations-active-rail.png') })
 

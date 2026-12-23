@@ -27,11 +27,17 @@ export async function expectOperationsRailSelection(page: Page, displayName: str
   return rail
 }
 
-export async function expectTaskRailSearch(page: Page) {
-  const rail = page.locator('[data-slot="asimov-operations-rail"]')
-  const search = rail.getByRole('searchbox', { name: 'Search tasks', exact: true })
+export function expectTaskRailSearch(page: Page) {
+  return expectSharedOperationsSearch(page, 'Search tasks')
+}
+
+export async function expectSharedOperationsSearch(page: Page, label: string) {
+  const search = page.getByRole('searchbox', { name: label, exact: true })
+  const field = page.locator('[data-slot="asimov-rail-search"]').filter({ has: search })
+
+  await expect(search).toHaveCount(1)
   await expect(search).toBeVisible()
-  await expect(rail.locator('[data-slot="asimov-rail-search"]')).toHaveCSS('border-left-width', '1px')
+  await expect(field).toHaveCSS('border-left-width', '1px')
 
   const clearance = await search.evaluate(input => {
     const field = input.closest('[data-slot="asimov-rail-search"]')
