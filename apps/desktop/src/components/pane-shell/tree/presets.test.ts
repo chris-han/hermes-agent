@@ -178,3 +178,43 @@ describe('Asimov Default layout', () => {
     }
   })
 })
+
+it('explicit Show file browser restores the existing Asimov Files slot from Inspector and invalidates prior delivery focus', async () => {
+  const { ASIMOV_DEFAULT_TREE, BASIC_TREE, DEFAULT_TREE } = await import('@/app/contrib/layout-presets')
+  const { $hiddenTreePanes, $layoutTree, declareDefaultTree, isPaneVisible } = await import('./store')
+  const { allPaneIds, findGroupOfPane } = await import('./model')
+  const { captureDeliveryIntent, showFiles } = await import('../reveal-task-pane')
+  const { recordRightPaneChoice, rightPaneDeliveryIntent } = await import('../outbox-intent')
+  const { $fileBrowserOpen } = await import('@/store/layout')
+  const browser = 'preview-tile:url:default-browser'
+  const right = group(['files', 'inspector', 'terminal', browser], { id: 'grp-files', active: 'inspector' })
+
+  document.documentElement.dataset.hermesDesign = 'asimov'
+
+  try {
+    declareDefaultTree(DEFAULT_TREE, BASIC_TREE, ASIMOV_DEFAULT_TREE)
+    $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), right]))
+    $hiddenTreePanes.set(new Set(['files', 'terminal']))
+    $fileBrowserOpen.set(false)
+    recordRightPaneChoice('other')
+    const blocked = captureDeliveryIntent()
+    expect(blocked()).toBe(false)
+    expect(isPaneVisible('files')).toBe(false)
+    expect(isPaneVisible('inspector')).toBe(true)
+
+    showFiles()
+    expect(isPaneVisible('files')).toBe(true)
+    expect($fileBrowserOpen.get()).toBe(true)
+    expect(allPaneIds($layoutTree.get()!).filter(id=>id==='files')).toHaveLength(1)
+    expect(findGroupOfPane($layoutTree.get()!, browser)?.panes).toContain(browser)
+    expect(blocked()).toBe(false)
+    expect(rightPaneDeliveryIntent.capture()()).toBe(true)
+
+    const prior = captureDeliveryIntent()
+    showFiles()
+    expect(prior()).toBe(false)
+    expect(allPaneIds($layoutTree.get()!).filter(id=>id==='files')).toHaveLength(1)
+  } finally {
+    delete document.documentElement.dataset.hermesDesign
+  }
+})

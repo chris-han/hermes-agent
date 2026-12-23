@@ -15,6 +15,7 @@ import {
 } from '@/app/floating-hud'
 import { SESSION_IMPORT_ROUTE } from '@/app/routes'
 import { leaveIntro } from '@/components/onboarding/first-run/intro'
+import { showFiles } from '@/components/pane-shell/reveal-task-pane'
 import { codiconIcon } from '@/components/ui/codicon'
 import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { HighlightMatches } from '@/components/ui/highlight-matches'
@@ -1000,6 +1001,14 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             keywords: ['reload', 'window', 'refresh', 'restart', 'ui', 'stuck'],
             label: cc.reloadWindow,
             run: () => window.location.reload()
+          },
+          {
+            action: 'view.showFiles',
+            icon: codiconIcon('folder-opened'),
+            id: 'cc-open-files',
+            keywords: ['files', 'file browser', 'deliverables', 'outbox', 'folder', 'show', 'open', '文件', '交付物'],
+            label: t.keybinds.actions['view.showFiles'],
+            run: showFiles
           },
           {
             action: 'view.showBrowser',

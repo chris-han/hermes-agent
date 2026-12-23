@@ -14,17 +14,14 @@ const RELEASE_EVENT = 'hermes:release-typing-focus'
 /**
  * True while the pointer must be treated as absent.
  *
- * A list that opens under a parked cursor, or that re-flows under one as the
- * query filters it, fires pointerenter on whatever row happens to slide beneath
- * — and hover-selecting menus (Radix) or hover-highlighting lists take that as
- * intent, stealing the row the user typed toward. Nothing about that came from
- * the user.
+ * A list that opens under a parked cursor must not hover-select a row until
+ * the pointer actually moves. A deliberate stationary click/touch, however,
+ * is still real selection intent and must remain operable.
  *
  * So the pointer stays inert until it actually MOVES (or scrolls, which is also
  * a hand on the mouse). One real movement hands hover back for the rest of the
- * overlay's life. Spread the result as `pointer-events-none` on the list — the
- * blunt instrument is the right one here, because it suppresses the synthetic
- * enter events at the source rather than racing them.
+ * overlay's life. Command suppresses only pointer-move propagation while
+ * quiet, leaving click and keyboard activation live.
  *
  * Mount-scoped: overlays mount when they open, so "quiet until moved" needs no
  * knowledge of whether a hotkey or a click opened it.

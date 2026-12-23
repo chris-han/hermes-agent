@@ -8,6 +8,7 @@ import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { closeActiveTerminal, createTerminal, cycleTerminal } from '@/app/right-sidebar/terminal/terminals'
 import { appViewForPath, isOverlayView } from '@/app/routes'
 import { recordRightPaneChoice } from '@/components/pane-shell/outbox-intent'
+import { showFiles } from '@/components/pane-shell/reveal-task-pane'
 import {
   activateTreeTabSlot,
   asimovPaneSide,
@@ -47,7 +48,6 @@ import {
   cycleSidebarGrouping,
   layoutHasRightSide,
   requestSessionSearchFocus,
-  setFileBrowserOpen,
   togglePanesFlipped,
   toggleRightSide,
   toggleSidebarOpen
@@ -224,12 +224,6 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     } else {
       stepSession(direction)
     }
-  }
-
-  const showFiles = () => {
-    recordRightPaneChoice('files')
-    setFileBrowserOpen(true)
-    setTerminalTakeover(false)
   }
 
   // Reasoning level up/down (#71627): step the ACTIVE session one notch

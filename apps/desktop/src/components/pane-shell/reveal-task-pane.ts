@@ -1,3 +1,4 @@
+import { setTerminalTakeover } from '@/app/right-sidebar/store'
 import { supportsNativeRuntimeControl } from '@/renderer-host'
 import { revealAsimovPaneOnNarrow, setFileBrowserOpen, setSidebarOpen } from '@/store/layout'
 import { openPreview } from '@/store/preview'
@@ -12,6 +13,7 @@ export function captureDeliveryIntent() {
   const allowed = rightPaneDeliveryIntent.capture()
   const tree = $layoutTree.get()
   const narrow = $narrowPaneReveal.get()
+
   return () => allowed() && tree === $layoutTree.get() && narrow === $narrowPaneReveal.get()
 }
 
@@ -26,6 +28,14 @@ export function revealTaskPane(side: 'inspector' | 'canvas' | 'sidebar' | 'files
   } else if ($narrowViewport.get()) {
     setNarrowPaneReveal(null)
   }
+}
+
+/** Deliberate keyboard/palette navigation; unlike a background delivery,
+ * this is allowed to reopen Files and must invalidate earlier reveal intent. */
+export function showFiles() {
+  recordRightPaneChoice('files')
+  revealTaskPane('files')
+  setTerminalTakeover(false)
 }
 
 export function openSource(event: MouseEvent) {

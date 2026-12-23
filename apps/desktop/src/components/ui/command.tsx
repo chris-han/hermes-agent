@@ -17,8 +17,11 @@ const CommandVariantContext = React.createContext<CommandVariant>('default')
 function Command({
   className,
   variant = 'default',
+  onPointerMoveCapture,
   ...props
 }: React.ComponentProps<typeof CommandPrimitive> & { variant?: CommandVariant }) {
+  const pointerQuiet = usePointerQuiet()
+
   return (
     <CommandVariantContext.Provider value={variant}>
       <CommandPrimitive
@@ -28,6 +31,14 @@ function Command({
           className
         )}
         data-slot="command"
+        // cmdk captures disablePointerSelection in each Item render; changing
+        // it at the root alone leaves existing item handlers stale. Fence only
+        // its hover event at the root instead; click and keyboard remain live.
+        onPointerMoveCapture={event => {
+          onPointerMoveCapture?.(event)
+
+          if (pointerQuiet) {event.stopPropagation()}
+        }}
         {...props}
       />
     </CommandVariantContext.Provider>
@@ -81,18 +92,12 @@ function CommandInput({ className, right, ...props }: CommandInputProps) {
 
 function CommandList({ className, ...props }: React.ComponentProps<typeof CommandPrimitive.List>) {
   const variant = React.useContext(CommandVariantContext)
-  // cmdk selects on pointer-enter, so a list that opens under a parked cursor —
-  // or re-flows under one as the query narrows — hands the selection to
-  // whatever row slid beneath the mouse, and Enter commits THAT. Inert until
-  // the pointer actually moves (see usePointerQuiet).
-  const pointerQuiet = usePointerQuiet()
 
   return (
     <CommandPrimitive.List
       className={cn(
         'overflow-y-auto overflow-x-hidden',
         variant === 'menu' ? 'dt-portal-scrollbar max-h-72' : 'max-h-100',
-        pointerQuiet && 'pointer-events-none',
         className
       )}
       data-slot="command-list"
