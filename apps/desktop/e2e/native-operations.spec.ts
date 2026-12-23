@@ -141,6 +141,28 @@ test('native Desktop Operations opens the real board, schedules and retained run
     await page.getByRole('button', { name: nextTheme, exact: true }).click()
     await expect(html).toHaveAttribute('data-hermes-mode', nextTheme.toLowerCase())
     await expectOperationsRailSelection(page, 'Execution History')
+    const schedule = history.getByRole('combobox', { name: 'Select schedule', exact: true })
+
+    await expect(schedule).toBeVisible()
+
+    const bounds = await schedule.evaluate(trigger => {
+      const box = trigger.getBoundingClientRect()
+      const header = trigger.closest('header')!.getBoundingClientRect()
+      const panel = trigger.closest('[data-operations-owner]')!.getBoundingClientRect()
+
+      return {
+        height: box.height,
+        fits: box.right <= Math.min(header.right, panel.right) && box.left >= panel.left,
+      }
+    })
+
+    expect(bounds.height).toBe(24)
+    expect(bounds.fits).toBe(true)
+    await schedule.press('Space')
+    await expect(page.getByRole('option', { name: scheduleName, exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(schedule).toBeFocused()
+    await expect(page).toHaveURL(/#\/operations\?destination=execution-history/)
     await page.screenshot({ path: test.info().outputPath('operations-execution-history-opposite-theme.png') })
 
     await history.getByRole('button', { name: new RegExp(retained) }).click()
@@ -159,6 +181,8 @@ test('native Desktop Operations opens the real board, schedules and retained run
     await operations.click()
     await page.getByRole('menuitem', { name: 'Tasks', exact: true }).click()
     await expect(tasks.getByText(taskName, { exact: true })).toBeVisible({ timeout: 20_000 })
+    await expectOperationsRailSelection(page, 'Tasks')
+    await page.screenshot({ path: test.info().outputPath('operations-tasks-with-native-card.png') })
   } finally {
     await app?.close().catch(() => undefined)
     await inference.close()

@@ -5,6 +5,7 @@ import type * as React from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
+import { AsimovSelect } from '@/components/asimov/asimov-select'
 import { PageLoader } from '@/components/page-loader'
 import { revealTaskPane } from '@/components/pane-shell/reveal-task-pane'
 import { Button } from '@/components/ui/button'
@@ -755,15 +756,15 @@ function NativeCronView({ onClose, onOpenSession, operationsDestination, operati
 
     return <Panel>
       <PanelHeader actions={selectedJob && !loading && !loadFailed ? (
-        <Select onValueChange={selectJob} value={selectedJob.id}>
-          <SelectTrigger aria-label={zh ? '选择排程' : 'Select schedule'} className="w-40 max-w-full">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {visibleJobs.map(job => <SelectItem key={job.id} value={job.id}>{jobTitle(job)}</SelectItem>)}
-          </SelectContent>
-        </Select>
-      ) : undefined} title={operationsLabel(operationsDestination, locale)} />
+        <AsimovSelect
+          className="w-40 min-w-0 max-w-full"
+          label={zh ? '选择排程' : 'Select schedule'}
+          onValueChange={selectJob}
+          options={visibleJobs.map(job => ({ value: job.id, label: jobTitle(job) }))}
+          placement="adjacent"
+          value={selectedJob.id}
+        />
+      ) : undefined} embedded title={operationsLabel(operationsDestination, locale)} />
       {loading ? <PageLoader label={c.loading} /> : loadFailed ? <p className="text-xs text-muted-foreground" role="alert">{c.failedLoad}</p>
         : selectedJob ? <div className="min-h-0 flex-1 overflow-y-auto">
           <CronJobRuns c={c} jobId={selectedJob.id} key={`${profile}:${selectedJob.id}`}
@@ -782,7 +783,7 @@ function NativeCronView({ onClose, onOpenSession, operationsDestination, operati
 
   return (
     <Panel closeLabel={c.close} onClose={onClose}>
-      <PanelHeader actions={workbench && !loading && !loadFailed && totalCount > 0 ? <SearchField aria-label={c.search} onChange={setQuery} placeholder={c.search} value={query} /> : undefined} subtitle={c.count(totalCount)}
+      <PanelHeader actions={workbench && !loading && !loadFailed && totalCount > 0 ? <SearchField aria-label={c.search} onChange={setQuery} placeholder={c.search} value={query} /> : undefined} embedded={workbench} subtitle={c.count(totalCount)}
         title={workbench ? operationsLabel('schedules', locale) : c.title} />
 
       {workbench && loadFailed && <p className="text-xs text-muted-foreground" role="alert">{c.failedLoad}</p>}
