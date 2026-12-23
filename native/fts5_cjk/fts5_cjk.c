@@ -29,6 +29,9 @@ SQLITE_EXTENSION_INIT1
 #include <string.h>
 #include <stdlib.h>
 
+/* Bump only when emitted terms or their matching semantics change. */
+#define CJK_ANALYZER_REVISION "cjk_unicode61/1"
+
 /* ── CJK classification ──────────────────────────────────────────────── */
 
 static int cjk_is_cjk(unsigned int cp) {
@@ -225,12 +228,19 @@ static fts5_api *cjkFts5Api(sqlite3 *db) {
   return pRet;
 }
 
+static void cjkAnalyzerRevision(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
+  (void)argc;
+  (void)argv;
+  sqlite3_result_text(ctx, CJK_ANALYZER_REVISION, -1, SQLITE_STATIC);
+}
+
 #ifdef _WIN32
 __declspec(dllexport)
 #endif
 int sqlite3_ftscjk_init(sqlite3 *db, char **pzErrMsg,
                         const sqlite3_api_routines *pApi) {
   fts5_api *pFts;
+  int rc;
   static fts5_tokenizer tok = { cjkCreate, cjkDelete, cjkTokenize };
   SQLITE_EXTENSION_INIT2(pApi);
   (void)pzErrMsg;
@@ -239,7 +249,11 @@ int sqlite3_ftscjk_init(sqlite3 *db, char **pzErrMsg,
     if (pzErrMsg) *pzErrMsg = sqlite3_mprintf("fts5_cjk: FTS5 unavailable");
     return SQLITE_ERROR;
   }
-  return pFts->xCreateTokenizer(pFts, "cjk_unicode61", (void*)pFts, &tok, 0);
+  rc = pFts->xCreateTokenizer(pFts, "cjk_unicode61", (void*)pFts, &tok, 0);
+  if (rc != SQLITE_OK) return rc;
+  return sqlite3_create_function(db, "hermes_fts5_cjk_revision", 0,
+                                 SQLITE_UTF8 | SQLITE_DETERMINISTIC, 0,
+                                 cjkAnalyzerRevision, 0, 0);
 }
 
 /* Alias for callers that spell out the underscored basename. */

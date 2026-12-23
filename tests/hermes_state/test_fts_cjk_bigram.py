@@ -359,3 +359,100 @@ def test_open_cjk_peer_falls_back_after_a_sibling_detaches_its_index(db, tmp_pat
 
     assert {r["id"] for r in db.search_messages("广西", fields=["id"])} == {kept, added}
     assert {r["id"] for r in db.search_messages("湖南", fields=["id"])} == {edited}
+
+
+def _different_cjk_extension(tmp_path):
+    """Same SQLite tokenizer name, deliberately incompatible terms and revision."""
+    text = SRC.read_text()
+    match = "  return cjk_emit((CjkCallbackCtx*)pCtx, tflags, pToken, nToken, iStart, iEnd);"
+    assert match in text
+    replacement = """  CjkCallbackCtx *p = (CjkCallbackCtx*)pCtx;
+  char *out = sqlite3_malloc64((sqlite3_uint64)nToken + 1);
+  int rc;
+  if (!out) return SQLITE_NOMEM;
+  out[0] = 'v';
+  memcpy(out + 1, pToken, nToken);
+  rc = p->xOuterToken(p->pOuterCtx, tflags, out, nToken + 1, iStart, iEnd);
+  sqlite3_free(out);
+  return rc;"""
+    variant = text.replace(match, replacement).replace('"cjk_unicode61/1"', '"cjk_unicode61/2"')
+    assert variant != text and '"cjk_unicode61/2"' in variant
+    source = tmp_path / "fts5_cjk_variant.c"
+    source.write_text(variant)
+    library = tmp_path / "libfts5_cjk.so"
+    subprocess.run(
+        ["gcc", "-shared", "-fPIC", "-O2", f"-I{VENDOR}", str(source), "-o", str(library)],
+        check=True, capture_output=True,
+    )
+    return library
+
+
+def test_changed_cjk_revision_refuses_mixed_postings_and_recovers(db, tmp_path, monkeypatch):
+    key = "fts_cjk_analyzer_revision"
+    db_path = tmp_path / "state.db"
+    keep = db.append_message("s1", "user", "广西 Café retained")
+    edit = db.append_message("s1", "user", "广西 Cafe\u0301 original")
+    db.create_session(session_id="obsolete", source="cli")
+    obsolete = db.append_message("obsolete", "user", "广西 obsolete")
+    assert db.get_meta(key) == "cjk_unicode61/1"
+    assert {r["id"] for r in db.search_messages("广西", fields=["id"])} == {keep, edit, obsolete}
+    library = _different_cjk_extension(tmp_path)
+
+    with monkeypatch.context() as scope:
+        scope.setenv("HERMES_FTS5_CJK_SO", str(library))
+        upgraded = SessionDB(db_path=db_path)
+        try:
+            assert upgraded._fts_cjk_revision == "cjk_unicode61/2"
+            assert upgraded.get_meta(key) == "cjk_unicode61/1"
+            assert upgraded.get_meta(FTS_CJK_STALE_KEY) == "1"
+            assert not upgraded._fts_cjk_available
+            assert {r["id"] for r in upgraded.search_messages("广西", fields=["id"])} == {keep, edit, obsolete}
+
+            class IntentionalInterruption(RuntimeError):
+                pass
+
+            step = upgraded.fts_cjk_rebuild_step
+
+            def chunk_then_stop():
+                assert step(), "fixture must leave multiple chunks after the first commit"
+                raise IntentionalInterruption
+
+            with monkeypatch.context() as interrupt:
+                interrupt.setattr(upgraded, "_FTS_REBUILD_CHUNK_ROWS", 1)
+                interrupt.setattr(upgraded, "fts_cjk_rebuild_step", chunk_then_stop)
+                with pytest.raises(IntentionalInterruption):
+                    upgraded.optimize_fts_storage(vacuum=False)
+
+            progress = upgraded.get_meta("fts_cjk_rebuild_progress")
+            assert progress == "1"
+            assert upgraded.get_meta(key) == "cjk_unicode61/2"
+            assert {r["id"] for r in upgraded.search_messages("广西", fields=["id"])} == {keep, edit, obsolete}
+        finally:
+            upgraded.close()
+        resumed = SessionDB(db_path=db_path)
+        try:
+            assert resumed.get_meta("fts_cjk_rebuild_progress") == progress
+            assert resumed.set_user_message_content("s1", edit, "湖南 Cafe\u0301 edited") == 1
+            resumed.delete_session("obsolete")
+            assert resumed.optimize_fts_storage(vacuum=False)["ok"]
+            assert resumed.fts_cjk_rebuild_status() is None
+            assert resumed._fts_cjk_available
+            assert {r["id"] for r in resumed.search_messages("广西", fields=["id"])} == {keep}
+            assert {r["id"] for r in resumed.search_messages("湖南", fields=["id"])} == {edit}
+            assert resumed._read_one("SELECT content FROM messages WHERE id = ?", (edit,))[0] == "湖南 Cafe\u0301 edited"
+        finally:
+            resumed.close()
+
+    # This older, still-open connection must use its original library rather
+    # than the newer one even when it now consults the peer's new postings.
+    with db._read_ctx() as conn:
+        assert db._read_cjk_index(conn, "SELECT id FROM messages", []) is None
+    assert {r["id"] for r in db.search_messages("广西", fields=["id"])} == {keep}
+    added = db.append_message("s1", "user", "广西 later canonical write")
+    assert db.get_meta(FTS_CJK_STALE_KEY) == "1"
+    assert {r["id"] for r in db.search_messages("广西", fields=["id"])} == {keep, added}
+    # An explicit rebuild using the prior semantics is a safe rollback, not reuse of v2 postings.
+    assert db.optimize_fts_storage(vacuum=False)["ok"]
+    assert db.get_meta(key) == "cjk_unicode61/1"
+    assert db.get_meta(FTS_CJK_STALE_KEY) is None
+    assert {r["id"] for r in db.search_messages("广西", fields=["id"])} == {keep, added}

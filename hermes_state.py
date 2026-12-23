@@ -51,7 +51,7 @@ from hermes_state_guard import (
 from hermes_state_readpool import _READ_POOL_MAX, _proc_fd_targets, _read_budget_for
 from hermes_state_sessions import SessionSessionsMixin
 from hermes_state_projection import SessionProjectionMixin
-from hermes_state_fts import SessionFtsSetupMixin, load_fts5_cjk_extension
+from hermes_state_fts import SessionFtsSetupMixin, fts5_cjk_analyzer_revision, load_fts5_cjk_extension
 from hermes_state_portability import SessionPortabilityMixin
 from hermes_state_telegram import SessionTelegramTopicsMixin
 from hermes_state_profile_repair import SessionProfileRepairMixin
@@ -637,6 +637,7 @@ class SessionDB(
         # _fts_cjk_loaded: tokenizer on the writer connection; _fts_cjk_available: messages_fts_cjk
         # is queryable AND not marked stale.
         self._fts_cjk_loaded = self._fts_cjk_available = self._fts_unavailable_warned = False
+        self._fts_cjk_revision: str | None = None
         self._conn = None
         # Async token accounting; distinct from self._lock so enqueue/flush never contends with writes.
         self._token_queue: deque = deque()
@@ -809,6 +810,7 @@ class SessionDB(
             apply_database_pragmas(conn, db_label="state.db")
             conn.execute("PRAGMA foreign_keys=ON")
             self._fts_cjk_loaded = load_fts5_cjk_extension(conn)
+            self._fts_cjk_revision = fts5_cjk_analyzer_revision(conn) if self._fts_cjk_loaded else None
         except BaseException:
             self._close_connection_quietly(conn)
             raise
@@ -1034,6 +1036,7 @@ class SessionDB(
                         self._reopen_after_close_locked(context="write")
                     self._conn.execute("BEGIN IMMEDIATE")
                     try:
+                        self._guard_fts_cjk_write(self._conn)
                         fn_started = True
                         result = fn(self._conn)
                         self._conn.commit()
