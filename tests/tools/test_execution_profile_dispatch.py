@@ -5,7 +5,7 @@ import pytest
 from gateway.execution_boundary import BoundaryPolicy, ExecutionBoundary, bind_execution_boundary
 
 
-@pytest.mark.parametrize('name',['terminal','execute_code','delegate_task','memory','skill_view','tool_call','connectors__test__write'])
+@pytest.mark.parametrize('name',['terminal','execute_code','browser_exec','delegate_task','memory','skill_view','tool_call','connectors__test__write'])
 def test_profile_denies_all_execution_doors_even_with_skip_flags(name):
     from model_tools import handle_function_call
     from tools.registry import registry

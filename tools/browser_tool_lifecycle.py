@@ -428,6 +428,8 @@ def _browser_cleanup_thread_worker():
 
         try:
             _cleanup_inactive_browser_sessions()
+            from tools.browser_use_cli import _stop_idle_harness_daemons
+            _stop_idle_harness_daemons()
         except Exception as e:
             _bt.logger.warning("Cleanup thread error: %s", e)
 

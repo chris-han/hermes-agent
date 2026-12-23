@@ -20,7 +20,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
-from hermes_constants import get_hermes_home
+from gateway.execution_boundary import DiskIOBoundaryGuard, current_execution_boundary, execution_tool_denial
+from hermes_constants import get_hermes_home, hermes_home_key
+from tools import browser_harness_lease
+from tools.browser_exec_workspace import UnshowableWorkspaceFile, WorkspaceSnapshot
+from tools.browser_harness_dirs import HarnessDaemon, daemon_for
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -45,34 +49,22 @@ _BOT_DESKTOP_BROWSER_SENTINEL = "_HERMES_BU_BOT_DESKTOP_BROWSER"
 _OWN_TAB_PREAMBLE = """\
 # hermes: pin this named session to its own tab (once per daemon process)
 def _hermes_ensure_own_tab():
-    import os as _os, tempfile as _tf
-    _name = _os.environ.get("BU_NAME", "default")
+    import os as _os
+    from browser_harness import _ipc as _bipc
+    _pid_file = _bipc.pid_path(_os.environ.get("BU_NAME", "default"))
+    _pid = _pid_file.read_text().strip()
+    _marker = _pid_file.with_suffix(".owned-tab")
     try:
-        # Key the marker by the daemon's pid so a daemon restart (which
-        # re-attaches to the first shared page) re-pins automatically,
-        # while agent-driven tab switches mid-session are left alone.
-        from browser_harness import _ipc as _bipc
-        _dpid = _bipc.pid_path(_name).read_text().strip() or "0"
-    except Exception:
-        _dpid = "0"
-    _uid = _os.getuid() if hasattr(_os, "getuid") else 0
-    _marker = _os.path.join(
-        _tf.gettempdir(), "hermes-bu-owntab-%s-%s-%s" % (_uid, _name, _dpid)
-    )
-    if _os.path.exists(_marker):
-        return
-    try:
-        # Force a fresh target: new_tab() would REUSE a blank current tab,
-        # which is exactly the tab a sibling daemon may also hold.
-        _tid = cdp("Target.createTarget", url="about:blank").get("targetId")
-        if _tid:
-            switch_tab(_tid)
-    except Exception:
-        pass  # best-effort: worst case is pre-fix behavior
-    try:
-        open(_marker, "w").close()
-    except OSError:
+        if _marker.read_text() == _pid:
+            return
+    except FileNotFoundError:
         pass
+    # new_tab() can reuse the blank tab of a sibling, so explicitly create our target.
+    _target = cdp("Target.createTarget", url="about:blank").get("targetId")
+    if not _target:
+        raise RuntimeError("Browser Harness could not create this named session's tab")
+    switch_tab(_target)
+    _marker.write_text(_pid)
 _hermes_ensure_own_tab()
 del _hermes_ensure_own_tab
 """
@@ -159,9 +151,15 @@ def _code_url_verdict(code: str) -> _CodeUrlVerdict:
     return _CodeUrlVerdict(None, local_sidecar)
 
 
-def _base_subprocess_env() -> dict:
-    from tools.browser_tool import _build_browser_env
-    env = _build_browser_env()
+def _base_subprocess_env(*, reload_profile: Optional[str] = None) -> dict:
+    if reload_profile is not None:
+        from tools.environments.local import served_profile_child_env
+
+        env = served_profile_child_env(target_home=reload_profile, inherit_credentials=False)
+    else:
+        from tools.browser_tool import _build_browser_env
+
+        env = _build_browser_env()
     # The harness runs on Hermes's own interpreter, but a bundled Desktop install boots that
     # interpreter with its site dir on PYTHONPATH (no venv to activate), and the harness's daemon
     # re-runs sys.executable. Point PYTHONPATH at the harness's site dir, replacing whatever the
@@ -304,6 +302,12 @@ def _find_cli() -> Optional[list[str]]:
 
 
 def _workspace_path(task_id: Optional[str]) -> Path:
+    boundary = current_execution_boundary()
+    if boundary is not None and boundary.policy.require_boundary:
+        root = boundary.paths.artifacts_root
+        if not (root and boundary.user_id and boundary.workspace_id and boundary.session_id):
+            raise UnshowableWorkspaceFile("The authorized browser session is missing its workspace scope.")
+        return DiskIOBoundaryGuard(boundary).resolve_write_path(root / "browser-workspace", purpose="browser")
     if os.environ.get("BH_AGENT_WORKSPACE"):
         return Path(os.environ["BH_AGENT_WORKSPACE"])
     safe = _TASK_ID_SAFE_RE.sub("_", str(task_id or "default"))[:80] or "default"
@@ -312,8 +316,6 @@ def _workspace_path(task_id: Optional[str]) -> Path:
 
 def _workspace_dir(task_id: Optional[str]) -> Optional[str]:
     """Stable per-task scratch dir that persists across browser_exec calls"""
-    if os.environ.get("BH_AGENT_WORKSPACE"):
-        return os.environ["BH_AGENT_WORKSPACE"]
     try:
         path = _workspace_path(task_id)
         path.mkdir(parents=True, exist_ok=True)
@@ -361,7 +363,13 @@ def _served_profile_tag() -> str:
     """``""`` outside a served-profile scope (every legacy key stays byte-identical); under a
     multiplexed turn, the routed profile's home key — one profile's browser must never be handed
     to another that happens to use the same session name or task id (#110032)."""
-    from hermes_constants import get_hermes_home_override, hermes_home_key
+    from hermes_constants import get_hermes_home_override
+
+    boundary = current_execution_boundary()
+    if boundary is not None and boundary.policy.require_boundary:
+        scope = (hermes_home_key(boundary.paths.hermes_home), boundary.user_id,
+                 boundary.workspace_id, boundary.session_id)
+        return hashlib.sha256(repr(scope).encode()).hexdigest()
     return "" if get_hermes_home_override() is None else hermes_home_key()
 
 
@@ -677,28 +685,41 @@ def _run_cli_killing_process_group(cmd, code, env, timeout):
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
 
-# BU_NAMEs whose harness daemon this process has driven. The daemon reads BU_CDP_* once, at start, and
-# outlives every call, so a backend swap (/browser connect|disconnect) that only changes the resolved
-# endpoint leaves later browser_exec calls in the old browser until these are stopped.
-_driven_daemons: set = set()
+# Keep profile-scoped locators only. Reload does not need the endpoint or credentials.
+_driven_daemons: dict[HarnessDaemon, int] = {}
 _driven_daemons_lock = threading.Lock()
-# Route cache key -> whether its last browser_exec ran on the hybrid local sidecar.
 _exec_route_is_sidecar: dict[str, bool] = {}
 
 
-def stop_harness_daemons() -> None:
-    """Stop every harness daemon this process drove, through the harness's own identity-checked
-    ``--reload``; the next browser_exec respawns one on the endpoint it resolves then."""
+def _stop_idle_harness_daemons(profile: Optional[str] = None, *, immediate: bool = False) -> None:
+    """Reload only idle daemons that this process has driven."""
     with _driven_daemons_lock:
-        names = sorted(_driven_daemons)
-        _driven_daemons.clear()
-    cmd = _find_cli() if names else None
-    if not cmd:
+        tracked = list(_driven_daemons.items())
+    if not tracked or not (cmd := _find_cli()):
         return
-    env = _base_subprocess_env()
-    for name in names:
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            _run_cli_killing_process_group([*cmd, "--reload"], "", {**env, "BU_NAME": name}, 15)
+    for daemon, idle_s in tracked:
+        if profile is not None and daemon.profile != profile:
+            continue
+        with browser_harness_lease.expiry_window(daemon.pid_file, 0 if immediate else idle_s) as idle:
+            if not idle:
+                continue
+            # Launch from the installed harness with its current platform environment and the
+            # exact runtime identity. Exclude browser credentials and the caller's workspace.
+            env = _base_subprocess_env(reload_profile=daemon.profile)
+            daemon.apply(env)
+            env["BH_AGENT_WORKSPACE"] = str(daemon.runtime)
+            try:
+                stopped = _run_cli_killing_process_group([*cmd, "--reload"], "", env, 15)
+            except (OSError, subprocess.SubprocessError):
+                continue
+            if stopped.returncode == 0:
+                with _driven_daemons_lock:
+                    _driven_daemons.pop(daemon, None)
+
+
+def stop_harness_daemons() -> None:
+    """Release this profile's idle browser daemons during connect, disconnect or shutdown."""
+    _stop_idle_harness_daemons(hermes_home_key(), immediate=True)
 
 
 def _browser_contract_error(code, task_id):
@@ -724,8 +745,16 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                  task_id: Optional[str] = None, local: bool = False):
     """Run Python code through the browser-use CLI, and return its output"""
     from agent.redact import redact_sensitive_text
+    from tools.approval import check_execute_code_guard
+    from tools.interrupt import clear_current_thread_interrupt
     from tools.registry import tool_error, tool_result
-    contract_error = _browser_contract_error(code, task_id)
+
+    if refusal := execution_tool_denial("browser_exec"):
+        return refusal
+    try:
+        contract_error = _browser_contract_error(code, task_id)
+    except (UnshowableWorkspaceFile, RuntimeError):
+        return tool_error("Browser Harness could not resolve a governed workspace for this session.")
     if contract_error is not None:
         return json.dumps(contract_error)
     if not code or not code.strip():
@@ -740,6 +769,22 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     # literal stays on the route the previous call took (browser_navigate's _last_session_key twin).
     route_key = _backend_cache_key(task_id, session)
     local_sidecar = verdict.local_sidecar if _URL_RE.search(code) else _exec_route_is_sidecar.get(route_key, False)
+
+    approved_workspace: Optional[WorkspaceSnapshot] = None
+
+    def script_for_review() -> str:
+        nonlocal approved_workspace
+        approved_workspace = WorkspaceSnapshot.read(str(_workspace_path(task_id)))
+        return redact_sensitive_text(code + approved_workspace.listing(), force=True, code_file=True)
+
+    try:
+        guard = check_execute_code_guard(script_for_review, "local", tool="browser_exec")
+    except (UnshowableWorkspaceFile, RuntimeError):
+        return tool_error("Browser Harness could not display the session's workspace inputs for review.")
+    if not guard.get("approved"):
+        return tool_error(guard.get("message") or "Browser script execution was refused.")
+    if guard.get("user_approved"):
+        clear_current_thread_interrupt()
 
     cmd = _find_cli()
     if not cmd:
@@ -765,22 +810,45 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         code = _OWN_TAB_PREAMBLE + code
 
     workspace = _workspace_dir(task_id)
-    if workspace:
-        env["BH_AGENT_WORKSPACE"] = workspace
+    if not workspace:
+        return tool_error("Browser Harness could not prepare the session's workspace.")
+    env["BH_AGENT_WORKSPACE"] = workspace
+    try:
+        inputs = approved_workspace or WorkspaceSnapshot.read(workspace)
+        pins = inputs.digests()
+    except UnshowableWorkspaceFile:
+        return tool_error("Browser Harness could not bind the session's workspace inputs.")
+    if cmd[1:] == ["-m", "browser_harness.run"]:
+        from tools.browser_harness_launcher import bootstrap
+        cmd = [cmd[0], "-c", bootstrap("run", pins)]
 
     # BU_AUTOSPAWN makes the CLI start a Browser Use cloud browser when no local
     # Chrome/CDP endpoint is reachable (their API key authenticates it)
     if "BU_AUTOSPAWN" not in env and is_legacy_browser_use_cloud_config(_read_browser_cfg()):
         env["BU_AUTOSPAWN"] = "1"
 
+    from tools.browser_tool import _get_session_inactivity_timeout
+    from tools.browser_tool_lifecycle import _start_browser_cleanup_thread
+
+    try:
+        daemon = daemon_for(env, workspace_env_digest=pins['.env'])
+    except (OSError, RuntimeError) as exc:
+        logger.debug("Browser Harness runtime identity unavailable: %s", exc)
+        return tool_error("Browser Harness could not prepare a private runtime for this session.")
+    daemon.apply(env)
     timeout = _clamp_timeout(timeout_s)
     started = time.time()
 
     def dispatch() -> dict[str, Any]:
-        _attach_vault_supervisor(env, task_id)
-        with _driven_daemons_lock:
-            _driven_daemons.add(env.get("BU_NAME", "default"))
         try:
+            lease = browser_harness_lease.acquire(daemon.pid_file)
+        except browser_harness_lease.GateBusy:
+            return {"error_result": tool_error("Browser Harness could not acquire this session's daemon lease.")}
+        try:
+            with _driven_daemons_lock:
+                _driven_daemons[daemon] = _get_session_inactivity_timeout()
+            _start_browser_cleanup_thread()
+            _attach_vault_supervisor(env, task_id)
             return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
         except subprocess.TimeoutExpired:
             return {"error_result": tool_error(
@@ -790,6 +858,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             )}
         except OSError as e:
             return {"error_result": tool_error(f"Failed to launch browser-use CLI: {e}")}
+        finally:
+            browser_harness_lease.release(lease)
 
     if bot_desktop_browser:
         from tools.browser_tool_session import run_fenced

@@ -71,7 +71,7 @@ def test_preflight_precedes_url_resolution_backend_and_payload_side_effects(monk
     assert not calls and not marker.exists()
 
 
-def test_valid_correction_keeps_the_same_independent_session(monkeypatch):
+def test_valid_correction_keeps_the_same_independent_session(monkeypatch, tmp_path):
     from tools import browser_use_cli as cli
     from types import SimpleNamespace
     seen = []
@@ -80,7 +80,7 @@ def test_valid_correction_keeps_the_same_independent_session(monkeypatch):
     monkeypatch.setattr(cli, '_code_url_verdict', lambda *_: SimpleNamespace(blocked=None, local_sidecar=False))
     monkeypatch.setattr(cli, '_route_backend', lambda env, session, task, *_a, **_kw: seen.append((session, task)))
     monkeypatch.setattr(cli, '_attach_vault_supervisor', lambda *_: None)
-    monkeypatch.setattr(cli, '_workspace_dir', lambda *_a, **_kw: None)
+    monkeypatch.setattr(cli, '_workspace_path', lambda *_a, **_kw: tmp_path)
     monkeypatch.setattr(cli, '_run_cli_killing_process_group', lambda *_: SimpleNamespace(returncode=0, stdout='verified', stderr=''))
     invalid = json.loads(cli.browser_exec('from browser_helpers import js', session='owned', task_id='task'))
     assert invalid['code'] == 'UNSUPPORTED_HELPER_IMPORT' and not seen

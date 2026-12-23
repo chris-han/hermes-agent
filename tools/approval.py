@@ -11,13 +11,13 @@ Leaves read facade-owned state (``_lock``, queues, denial breaker) back through 
 call time; sibling-defined names are imported from their defining module.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import importlib
 import logging
 import os
 import threading
-from typing import Optional
+from typing import Callable, Literal, Optional
 
 from utils import env_var_enabled, is_truthy_value
 from agent.i18n import t
@@ -727,6 +727,15 @@ _EXECUTE_CODE_GATE = _GateSpec(
     ),
     smart_log="Smart approval: auto-approved execute_code for session {session_key}",
 )
+_BROWSER_EXEC_GATE = replace(
+    _EXECUTE_CODE_GATE,
+    notify_failed=_EXECUTE_CODE_GATE.notify_failed.replace("execute_code", "browser_exec"),
+    gateway_refused=_EXECUTE_CODE_GATE.gateway_refused.replace("execute_code", "browser_exec"),
+    transport_denied=_EXECUTE_CODE_GATE.transport_denied.replace("execute_code", "browser_exec"),
+    cli_denied=_EXECUTE_CODE_GATE.cli_denied.replace("execute_code", "browser_exec"),
+    smart_log=_EXECUTE_CODE_GATE.smart_log.replace("execute_code", "browser_exec"),
+)
+
 # Plugin-escalated tool calls / protected writes: no transport, no breaker,
 # no user_approved marker (parity with the historical gate).
 _ACTION_GATE = _GateSpec(
@@ -1184,7 +1193,10 @@ _EXECUTE_CODE_DESCRIPTION = (
 )
 
 
-def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = False) -> dict:
+def check_execute_code_guard(
+    code: str | Callable[[], str], env_type: str, has_host_access: bool = False, *,
+    tool: Literal["execute_code", "browser_exec"] = "execute_code",
+) -> dict:
     """Approve an execute_code script before its child process is spawned.
 
     The script can call ``subprocess``/``os.system``/``ctypes`` directly, none of which pass
@@ -1199,8 +1211,13 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
     arbitrary code headlessly without any approval surface is trusted-by-config (set a gateway/ask surface
     or ``approvals.cron_mode`` to require approval). See #30882.
     """
-    pattern_key = "execute_code"
+    pattern_key = tool
+    gate = _EXECUTE_CODE_GATE
     description = _EXECUTE_CODE_DESCRIPTION
+    if tool == "browser_exec":
+        gate = _BROWSER_EXEC_GATE
+        description = ("browser_exec runs a local Browser Harness script and loads its workspace inputs "
+                       "outside the terminal environment.")
 
     # Isolated backends already sandbox the child. vercel_sandbox has no host-bind concept so it stays always-skipped.
     if env_type == "vercel_sandbox":
@@ -1218,7 +1235,7 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
     for ctx in _unattended_contexts():
         if ctx.mode() == "deny":
             return _denied(
-                "BLOCKED: execute_code runs arbitrary local Python (including "
+                f"BLOCKED: {tool} runs arbitrary local Python (including "
                 "subprocess calls that bypass shell-string approval checks). " + ctx.exec_tail,
                 pattern_key=pattern_key, description=description, outcome="blocked", noun="code",
             )
@@ -1234,7 +1251,6 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
 
     session_key = get_current_session_key()
     # Built only past the early-return gates so common paths don't copy a potentially-large script into this string.
-    command = f"execute_code <<'PY'\n{code}\nPY"
 
     # Without this, "Approve session" / "Always" choices are stored but never
     # consulted, so every execute_code call re-prompts (#39275).
@@ -1245,12 +1261,14 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
     # run independently. The gateway renders the pending payload to Discord/Slack, so the script body is redacted for
     # display; the raw code is what gets assessed and run.
     from agent.redact import redact_sensitive_text
+    script = code() if callable(code) else code
+    command = f"{tool} <<'PY'\n{script}\nPY"
     return _human_decision(
-        _EXECUTE_CODE_GATE, command=command, description=description, pattern_key=pattern_key,
+        gate, command=command, description=description, pattern_key=pattern_key,
         pattern_keys=[pattern_key], session_key=session_key,
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         smart=approval_mode == "smart",
-        pending_body=lambda: f"**Code:**\n```python\n{redact_sensitive_text(code)}\n```",
+        pending_body=lambda: f"**Code:**\n```python\n{redact_sensitive_text(script, force=tool == 'browser_exec')}\n```",
     )
 
 
