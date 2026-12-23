@@ -5,6 +5,7 @@ instead of default browser tools
 """
 
 import contextlib
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -378,7 +379,11 @@ def _sidecar_daemon_name(name: str) -> str:
     """BU_NAME of the harness daemon serving the hybrid local sidecar. The daemon reads BU_CDP_* once at
     spawn and outlives the call, so sharing the cloud route's daemon would relay a private URL to the
     cloud browser it is already attached to. User session names cannot start with ``_``."""
-    return f"_local_{name or 'default'}"[:64]
+    daemon = f"_local_{name or 'default'}"
+    if len(daemon) <= 64:
+        return daemon
+    # The second underscore reserves a disjoint namespace from all valid short names.
+    return "_local__" + hashlib.sha224(name.encode()).hexdigest()
 
 
 def _resolve_lightpanda_cdp(env: dict, task_id: Optional[str], session_name: str = "",

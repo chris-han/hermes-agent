@@ -231,7 +231,8 @@ class TestToolSurfaceSwap:
         import model_tools
 
         defs = model_tools.get_tool_definitions(
-            enabled_toolsets=["browser", "terminal"], quiet_mode=False
+            enabled_toolsets=["browser", "terminal"], quiet_mode=False,
+            skip_tool_search_assembly=True,
         )
         names = {t["function"]["name"] for t in defs}
         assert "browser_exec" in names
@@ -1354,3 +1355,12 @@ class TestExecHybridPrivateUrlRouting:
         assert daemons == [want for _, want in steps]
         assert self.cloud_keys == ["t"]
         assert [k for k, *_ in self.local_keys] == ["t::local", "t::local"]
+
+
+def test_hybrid_daemon_names_keep_long_named_sessions_distinct():
+    prefix = "s" * 57
+    first = bu_cli._sidecar_daemon_name(prefix + "-first")
+    second = bu_cli._sidecar_daemon_name(prefix + "-second")
+    assert first != second
+    assert 0 < len(first) <= 64 and 0 < len(second) <= 64
+    assert bu_cli._sidecar_daemon_name("short-session") == "_local_short-session"
