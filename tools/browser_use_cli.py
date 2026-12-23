@@ -704,7 +704,7 @@ def _browser_contract_error(code, task_id):
 
 
 def _set_exec_session(env, session):
-    if session and not _SESSION_RE.match(session):
+    if session and not _SESSION_RE.fullmatch(session):
         return f"Invalid session name {session!r}: use 1-64 letters, digits, dashes, or underscores (e.g. 'r7k2')."
     if session:
         env['BU_NAME'] = _named_daemon(session)

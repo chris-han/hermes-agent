@@ -983,10 +983,11 @@ class TestBrowserExec:
         assert "bu:r7k2" in result["output"]
         assert result["session"] == "r7k2"
 
-    def test_invalid_session_name_rejected(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("invalid", ["bad name!", "default\n", "x" * 64 + "\n", "x" * 65])
+    def test_invalid_session_name_rejected(self, monkeypatch, tmp_path, invalid):
         cli = _fake_cli(tmp_path, "cat > /dev/null\n")
         monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
-        result = json.loads(bu_cli.browser_exec("print(1)", session="bad name!"))
+        result = json.loads(bu_cli.browser_exec("print(1)", session=invalid))
         assert "error" in result
         assert "session" in result["error"].lower()
 
