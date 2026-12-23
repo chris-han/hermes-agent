@@ -1773,6 +1773,7 @@ export {
 } from '@/app/shell/model-menu-row-decorations'
 export type { StatusbarItem } from '@/app/shell/statusbar-controls'
 export type { TitlebarTool } from '@/app/shell/titlebar-controls'
+export { AsimovLineTabs } from '@/components/asimov/asimov-line-tabs'
 /** Canonical raw message renderer: applies Desktop message transforms (including
  * `MEDIA:` delivery directives) and the same rich Markdown/media components as
  * core chat. Prefer this over raw Streamdown for transcript-style messages. */
@@ -1790,7 +1791,6 @@ export { PendingComparison, ReviewSummary, useSourceInspection } from '@/compone
 export type { FloatingAnchor } from '@/components/pane-shell/tree/renderer/floating-rect'
 export { PersistentFollowupPanel } from '@/components/persistent-followup-panel'
 export { StatusDot, type StatusTone } from '@/components/status-dot'
-export { Badge } from '@/components/ui/badge'
 
 /** Project the current route into the host's existing contextual panes. */
 export function getTaskPanes() {
@@ -1803,6 +1803,7 @@ export function getTaskPanes() {
   return { Rail, Inspector, reveal }
 }
 
+export { Badge } from '@/components/ui/badge'
 export { Button } from '@/components/ui/button'
 export { Checkbox } from '@/components/ui/checkbox'
 export { Codicon } from '@/components/ui/codicon'

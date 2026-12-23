@@ -6,6 +6,7 @@
  */
 
 import {
+  AsimovLineTabs,
   Badge,
   Button,
   cn,
@@ -687,6 +688,7 @@ function LinkChips({
 function FeedTabs({
   commentPending,
   detail,
+  inspector = false,
   log,
   onComment,
   onRequeue,
@@ -694,6 +696,7 @@ function FeedTabs({
 }: {
   commentPending: boolean
   detail: KanbanTaskDetail
+  inspector?: boolean
   log: null | WorkerLog
   onComment: (body: string) => void
   onRequeue: (body: string) => void
@@ -716,6 +719,8 @@ function FeedTabs({
       (t.id === 'activity' ? detail.events.length > 0 : t.id === 'runs' ? detail.runs.length > 0 : hasLog)
   )
 
+  const selected = tabs.some(option => option.id === tab) ? tab : 'comments'
+
   const help = (
     <Tip label={running ? k.commentsHelpRunning : k.commentsHelp}>
       <span className="grid size-5 place-items-center rounded text-(--ui-text-quaternary) hover:text-(--ui-text-secondary)">
@@ -726,7 +731,7 @@ function FeedTabs({
 
   const body = (
     <div className="flex flex-col gap-4">
-      {tab === 'comments' && (
+      {selected === 'comments' && (
         <>
           {detail.comments.length > 0 && (
             <ul className="flex flex-col gap-3">
@@ -744,7 +749,7 @@ function FeedTabs({
           <CommentComposer onRequeue={onRequeue} onSubmit={onComment} pending={commentPending} running={running} />
         </>
       )}
-      {tab === 'activity' && (
+      {selected === 'activity' && (
         <ScrollFade deps={detail.events.length} max="7rem">
           <ul className="flex flex-col gap-1">
             {detail.events.map(event => {
@@ -765,7 +770,7 @@ function FeedTabs({
           </ul>
         </ScrollFade>
       )}
-      {tab === 'runs' && (
+      {selected === 'runs' && (
         <ScrollFade max="11rem">
           <ul className="flex flex-col gap-1.5">
             {detail.runs.map(run => {
@@ -801,7 +806,7 @@ function FeedTabs({
           </ul>
         </ScrollFade>
       )}
-      {tab === 'log' && (
+      {selected === 'log' && (
         <ScrollFade deps={log?.content.length} max="12rem">
           <LogView className="border-0 px-0">{log!.content}</LogView>
         </ScrollFade>
@@ -819,10 +824,31 @@ function FeedTabs({
     )
   }
 
+  if (inspector) {
+    return (
+      <section className="flex min-w-0 flex-col">
+        <div className="flex justify-end">{help}</div>
+        <AsimovLineTabs
+          activationMode="automatic"
+          distribution="equal"
+          label={k.operationsInspector}
+          onValueChange={value => {
+            const option = tabs.find(candidate => candidate.id === value)
+
+            if (option) {setTab(option.id)}
+          }}
+          options={tabs.map(option => ({ value: option.id, label: option.label }))}
+          panel={body}
+          value={selected}
+        />
+      </section>
+    )
+  }
+
   return (
     <section className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-2">
-        <SegmentedControl onChange={setTab} options={tabs} value={tab} />
+        <SegmentedControl onChange={setTab} options={tabs} value={selected} />
         {help}
       </div>
       {body}
@@ -1089,6 +1115,7 @@ export function TaskDrawer({
                 <FeedTabs
                   commentPending={commentMut.isPending || requeueMut.isPending}
                   detail={detail}
+                  inspector={inspector}
                   log={log ?? null}
                   onComment={body => commentMut.mutate(body)}
                   onRequeue={body => requeueMut.mutate(body)}

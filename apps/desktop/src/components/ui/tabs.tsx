@@ -33,4 +33,6 @@ function TabsTrigger({ className, ...props }: React.ComponentProps<typeof TabsPr
   )
 }
 
-export { Tabs, TabsList, TabsTrigger }
+const TabsContent = TabsPrimitive.Content
+
+export { Tabs, TabsContent, TabsList, TabsTrigger }

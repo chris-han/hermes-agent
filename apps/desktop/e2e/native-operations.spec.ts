@@ -218,6 +218,20 @@ test('native Desktop Operations opens the real board, schedules and retained run
 
     await expect(detail.getByRole('heading', { name: taskName, exact: true })).toBeVisible()
     await expect(page.getByRole('dialog')).toHaveCount(0)
+    const feed = detail.getByRole('tablist', { name: 'Task Inspector', exact: true })
+    const comments = feed.getByRole('tab', { name: /^Comments/ })
+    const activity = feed.getByRole('tab', { name: /^Activity/ })
+
+    await expect(comments).toHaveAttribute('aria-selected', 'true')
+    await comments.focus()
+    await page.keyboard.press('ArrowRight')
+    await expect(activity).toHaveAttribute('aria-selected', 'true')
+    await expect(detail.getByRole('tabpanel', { name: /^Activity/ })).toBeVisible()
+    expect(await activity.locator('[data-slot="line-tab-label"]').evaluate(label =>
+      getComputedStyle(label, '::after').backgroundColor,
+    )).toBe('rgb(232, 201, 45)')
+    await comments.click()
+    await expect(detail.getByRole('tabpanel', { name: /^Comments/ })).toBeVisible()
     await page.screenshot({ path: test.info().outputPath('operations-native-card-global-inspector.png') })
   } finally {
     await app?.close().catch(() => undefined)

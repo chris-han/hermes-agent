@@ -1,10 +1,12 @@
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import type { ReactNode } from 'react'
+
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
 
 import type { AsimovSelectOption } from './asimov-select'
 
 export function AsimovLineTabs({
-  label, options, value, onValueChange, distribution = 'intrinsic', activationMode = 'manual',
+  label, options, value, onValueChange, distribution = 'intrinsic', activationMode = 'manual', panel,
 }: {
   label: string
   options: readonly (AsimovSelectOption & { accessibleLabel?: string })[]
@@ -12,6 +14,7 @@ export function AsimovLineTabs({
   onValueChange: (value: string) => void
   distribution?: 'intrinsic' | 'equal'
   activationMode?: 'manual' | 'automatic'
+  panel?: ReactNode
 }) {
   const equal = distribution === 'equal'
 
@@ -34,6 +37,7 @@ export function AsimovLineTabs({
           </TabsTrigger>
         ))}
       </TabsList>
+      {panel && <TabsContent className="min-w-0 outline-none" value={value}>{panel}</TabsContent>}
     </Tabs>
   )
 }
