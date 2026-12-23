@@ -457,7 +457,6 @@ class TestBackendCdpResolution:
         env = self._env()
         assert bu_cli._resolve_backend_cdp(env, "t1") is None
         assert env["BU_CDP_WS"] == "ws://127.0.0.1:47000/devtools/browser/t1"
-        assert env[bu_cli._PRIVATE_BROWSER_SENTINEL] == "1"
         assert _fake_managed_chromium == [("t1", "get", ("cdp-url",))]
         env = self._env()
         assert bu_cli._resolve_backend_cdp(env, "t1", session_name="r7k2") is None
@@ -643,11 +642,10 @@ class TestBackendCdpResolution:
         assert env["BU_CDP_WS"] == "wss://gateway.example/cdp/legacy"
 
 
-class TestOwnTabPreamble:
-    """Named sessions on SHARED browsers (a /browser connect CDP override) get the own-tab preamble
-    prepended; private per-name browsers (packaged Chromium, provider) and unnamed sessions do not."""
+class TestNativeTabOwnership:
+    """The pinned Browser Harness owns its tab from attach through daemon shutdown."""
 
-    def _run(self, tmp_path, monkeypatch, *, session="", private=False, provider=False, shared_cdp=""):
+    def _run(self, tmp_path, monkeypatch, *, session="", provider=False, shared_cdp=""):
 
         monkeypatch.setattr("tools.browser_tool_cdp._get_cdp_override", lambda: shared_cdp)
         if provider:
@@ -663,49 +661,23 @@ class TestOwnTabPreamble:
         monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
         return json.loads(bu_cli.browser_exec("print('payload')", session=session))
 
-    def test_named_shared_browser_gets_preamble(self, tmp_path, monkeypatch):
-        result = self._run(tmp_path, monkeypatch, session="r7k2", shared_cdp="http://127.0.0.1:9222")
+    @pytest.mark.parametrize(
+        "session, provider, override",
+        [("long-lived", False, "http://127.0.0.1:9222"), ("r7k2", False, ""), ("", False, ""),
+         ("r7k2", True, ""), ("default", False, "http://127.0.0.1:9222")],
+    )
+    def test_only_reviewed_code_reaches_the_harness(self, tmp_path, monkeypatch, session, provider, override):
+        result = self._run(tmp_path, monkeypatch, session=session, provider=provider, shared_cdp=override)
         assert result["success"] is True
-        assert "_hermes_ensure_own_tab" in result["output"]
-        # model code still present, after the preamble
-        assert result["output"].index("_hermes_ensure_own_tab") < result["output"].index("print('payload')")
+        assert result["output"].strip() == "print('payload')"
 
-    def test_named_packaged_chromium_skips_preamble(self, tmp_path, monkeypatch):
-        """Each named session launches its own packaged Chromium — nothing to share a tab with."""
-        result = self._run(tmp_path, monkeypatch, session="r7k2")
-        assert result["success"] is True
-        assert "_hermes_ensure_own_tab" not in result["output"]
-
-    def test_unnamed_session_gets_no_preamble(self, tmp_path, monkeypatch):
-        result = self._run(tmp_path, monkeypatch, session="")
-        assert result["success"] is True
-        assert "_hermes_ensure_own_tab" not in result["output"]
-
-    def test_named_provider_browser_skips_preamble(self, tmp_path, monkeypatch):
-        """Per-name provider browsers are private — preamble would leak a tab."""
-        result = self._run(tmp_path, monkeypatch, session="r7k2", provider=True)
-        assert result["success"] is True
-        assert "_hermes_ensure_own_tab" not in result["output"]
-
-    def test_sentinel_never_reaches_subprocess_env(self, tmp_path, monkeypatch):
-
-        monkeypatch.setattr("tools.browser_tool_cdp._get_cdp_override", lambda: "")
-        monkeypatch.setattr(bt_cloud, "_get_cloud_provider", lambda: object())
-        monkeypatch.setattr(
-            bt_session, "_get_session_info",
-            lambda key: {"cdp_url": "wss://browser.example/cdp/" + key},
-        )
-        cli = _fake_cli(tmp_path, 'cat > /dev/null\necho "sentinel:${_HERMES_BU_PRIVATE_BROWSER:-unset}"\n')
-        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
-        result = json.loads(bu_cli.browser_exec("print(1)", session="r7k2"))
-        assert "sentinel:unset" in result["output"]
-
-    def test_preamble_is_valid_python(self):
-        import ast
-
-        ast.parse(bu_cli._OWN_TAB_PREAMBLE)
-        # and composes with model code
-        ast.parse(bu_cli._OWN_TAB_PREAMBLE + "print('x')")
+    def test_explicit_default_is_distinct_from_the_harness_shared_default(self):
+        named, shared = {}, {}
+        assert bu_cli._set_exec_session(named, "default") is None
+        assert bu_cli._set_exec_session(shared, "") is None
+        assert named["BU_NAME"] != shared.get("BU_NAME", "default")
+        assert not bu_cli._SESSION_RE.fullmatch(named["BU_NAME"])
+        assert bu_cli._sidecar_daemon_name("default") != bu_cli._sidecar_daemon_name("")
 
 
 class TestProviderPickerIntegration:
@@ -1082,12 +1054,11 @@ class TestLightpandaBackendResolution:
         monkeypatch.setattr(bt_session, "_get_session_info", fake_session_info)
         return seen
 
-    def test_exports_bu_cdp_url_and_private_sentinel(self, monkeypatch):
+    def test_exports_bu_cdp_url(self, monkeypatch):
         seen = self._setup(monkeypatch)
         env = {}
         assert bu_cli._resolve_backend_cdp(env, "t1") is None
         assert env["BU_CDP_URL"] == "http://127.0.0.1:43111"
-        assert env[bu_cli._PRIVATE_BROWSER_SENTINEL] == "1"
         assert seen == ["t1"]
 
     def test_named_session_keys_its_own_process(self, monkeypatch):
@@ -1143,8 +1114,8 @@ class TestLightpandaBackendResolution:
         assert seen == ["t1"]  # provider path, same cache key
 
 
-class TestLightpandaPreamble:
-    def test_lightpanda_session_skips_own_tab_preamble(self, tmp_path, monkeypatch):
+class TestLightpandaNativeTab:
+    def test_lightpanda_session_preserves_reviewed_code(self, tmp_path, monkeypatch):
         """A Lightpanda process is private to its session: no sibling daemon
         to collide with, and Target.createTarget would fail anyway
         (lightpanda-io/browser#1962)."""
@@ -1159,8 +1130,7 @@ class TestLightpandaPreamble:
         monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
         result = json.loads(bu_cli.browser_exec("print('payload')", session="r7k2"))
         assert result["success"] is True
-        assert "_hermes_ensure_own_tab" not in result["output"]
-        assert "print('payload')" in result["output"]
+        assert result["output"].strip() == "print('payload')"
 
 
 class TestLightpandaHeader:

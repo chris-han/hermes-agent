@@ -64,6 +64,14 @@ def _observe(name):
     return data["output"].strip().splitlines()[-1] if data["output"].strip() else ""
 
 
+def _tab_titles(name):
+    code = """import json
+print(json.dumps([target["title"] for target in cdp("Target.getTargets")["targetInfos"] if target["type"] == "page"]))"""
+    data = json.loads(registry.dispatch("browser_exec", {"code": code, "session": name}, task_id="browser-lifecycle"))
+    assert data.get("success"), data
+    return json.loads(data["output"])
+
+
 def _set_title(name, title):
     expression = f"document.title = {json.dumps(title)}"
     code = f"cdp('Runtime.evaluate', expression={expression!r}, returnByValue=True)"
@@ -85,6 +93,8 @@ def test_real_named_tabs_idle_reload_and_endpoint_change(tmp_path, monkeypatch):
             _set_title(b, "second witness")
             assert _observe(a) == "first witness"
             assert _observe(b) == "second witness"
+            # Original blank tab plus one daemon-owned target for each of the two names.
+            assert len(_tab_titles(b)) == 3
 
             with browser_use_cli._driven_daemons_lock:
                 daemons = {daemon.name: daemon for daemon in browser_use_cli._driven_daemons if daemon.name in (a, b)}
@@ -95,6 +105,8 @@ def test_real_named_tabs_idle_reload_and_endpoint_change(tmp_path, monkeypatch):
             os.utime(stamp, (old, old))
             browser_use_cli._stop_idle_harness_daemons()
             assert _observe(b) == "second witness"
+            survivors = _tab_titles(b)
+            assert len(survivors) == 2 and "first witness" not in survivors
             _set_title(a, "first after restart")
             assert daemons[a].pid_file.read_text() != old_pid
             assert _observe(a) == "first after restart"

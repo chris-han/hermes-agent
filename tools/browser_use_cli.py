@@ -35,39 +35,9 @@ BACKEND_DISABLED = "off"
 # Cloud daemon names become the BU_NAME env var
 _SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
-# Set on the env dict by the CDP resolvers when the resolved browser is EXCLUSIVE to this named session
-# (per-name provider / named BU cloud / Lightpanda). Popped before the subprocess launches — never exported.
-_PRIVATE_BROWSER_SENTINEL = "_HERMES_BU_PRIVATE_BROWSER"
 # Internal route provenance: this exec resolved to a browser on the Bot Desktop display and must use
 # the same human-control lease fence as the built-in browser tools. Popped before launching the CLI.
 _BOT_DESKTOP_BROWSER_SENTINEL = "_HERMES_BU_BOT_DESKTOP_BROWSER"
-
-# Prepended to the model's code for named sessions on SHARED browsers (a /browser connect CDP override): the
-# harness daemon attaches to the first existing page at startup, so two fresh named daemons can land on the
-# SAME tab. Steering each onto a tab it created prevents clobbering. Runs once per daemon (marker keyed by
-# BU_NAME + daemon pid).
-_OWN_TAB_PREAMBLE = """\
-# hermes: pin this named session to its own tab (once per daemon process)
-def _hermes_ensure_own_tab():
-    import os as _os
-    from browser_harness import _ipc as _bipc
-    _pid_file = _bipc.pid_path(_os.environ.get("BU_NAME", "default"))
-    _pid = _pid_file.read_text().strip()
-    _marker = _pid_file.with_suffix(".owned-tab")
-    try:
-        if _marker.read_text() == _pid:
-            return
-    except FileNotFoundError:
-        pass
-    # new_tab() can reuse the blank tab of a sibling, so explicitly create our target.
-    _target = cdp("Target.createTarget", url="about:blank").get("targetId")
-    if not _target:
-        raise RuntimeError("Browser Harness could not create this named session's tab")
-    switch_tab(_target)
-    _marker.write_text(_pid)
-_hermes_ensure_own_tab()
-del _hermes_ensure_own_tab
-"""
 
 _DEFAULT_TIMEOUT_S = 300
 _MIN_TIMEOUT_S = 5
@@ -383,14 +353,21 @@ def _backend_cache_key(task_id: Optional[str], session_name: str = "", sidecar: 
     return f"{key}::local" if sidecar else key
 
 
+def _named_daemon(name: str) -> str:
+    # The pinned harness creates and reaps one tab for each named non-cloud
+    # daemon. Its literal "default" attaches to an existing tab instead.
+    # A leading underscore is outside the user session namespace.
+    return "_default" if name == "default" else name
+
+
 def _sidecar_daemon_name(name: str) -> str:
     """BU_NAME of the harness daemon serving the hybrid local sidecar. The daemon reads BU_CDP_* once at
     spawn and outlives the call, so sharing the cloud route's daemon would relay a private URL to the
     cloud browser it is already attached to. User session names cannot start with ``_``."""
-    daemon = f"_local_{name or 'default'}"
+    daemon = f"_local_{_named_daemon(name) or 'default'}"
     if len(daemon) <= 64:
         return daemon
-    # The second underscore reserves a disjoint namespace from all valid short names.
+    # The fixed-length digest cannot alias a short name or the reserved _default.
     return "_local__" + hashlib.sha224(name.encode()).hexdigest()
 
 
@@ -398,7 +375,7 @@ def _resolve_lightpanda_cdp(env: dict, task_id: Optional[str], session_name: str
                             sidecar: bool = False) -> Optional[str]:
     """Point the harness at a Hermes-spawned ``lightpanda serve`` (``browser.engine: lightpanda`` and
     nothing of higher precedence claimed the session). Each cache key gets its own process via the
-    legacy ``_get_session_info()`` (cache, reaper, atexit): private browser, own-tab preamble skipped."""
+    legacy ``_get_session_info()`` (cache, reaper, atexit): private browser per cache key."""
     try:
         from tools.browser_tool_session import _get_session_info
         from tools.browser_tool_lightpanda_fallback import _using_lightpanda_engine
@@ -414,7 +391,6 @@ def _resolve_lightpanda_cdp(env: dict, task_id: Optional[str], session_name: str
         "Lightpanda session returned no CDP endpoint. Set browser.engine to auto to use local Chrome.",
     )
     if err is None:
-        env[_PRIVATE_BROWSER_SENTINEL] = "1"
         env[_BOT_DESKTOP_BROWSER_SENTINEL] = "1"
     return err
 
@@ -467,7 +443,6 @@ def _resolve_managed_chromium_cdp(env: dict, task_id: Optional[str], session_nam
                 "Run `hermes tools` → Browser Automation to (re)install Chromium, or switch backends.")
     cdp = _reach_sandbox_cdp(cdp)
     _set_cdp_env(env, cdp)
-    env[_PRIVATE_BROWSER_SENTINEL] = "1"  # one Chromium per cache key: nothing to share a tab with
     env[_BOT_DESKTOP_BROWSER_SENTINEL] = "1"
     return None
 
@@ -527,7 +502,6 @@ def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = 
     # local-Chromium fallback) instead of leaving the harness to hunt for an installed Chrome.
     provider_key = str(getattr(provider, "name", "") or "").strip().lower()
     if provider_key == _BACKEND_KEY and not _use_gateway(_read_browser_cfg()) and _browser_use_api_key_set():
-        env[_PRIVATE_BROWSER_SENTINEL] = "1"  # named BU cloud browsers are exclusive to their daemon
         return None
 
     provider_name = type(provider).__name__
@@ -550,10 +524,6 @@ def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = 
         logger.warning("browser_exec: %s failed (%s); using local Chromium for this session",
                        provider_name, session.get("fallback_reason"))
         return _resolve_managed_chromium_cdp(env, task_id, session_name)
-    # A provider browser keyed bu-named-<name> is exclusive to this session — the
-    # own-tab preamble would just leak a blank tab into it.
-    if err is None and session_name:
-        env[_PRIVATE_BROWSER_SENTINEL] = "1"
     return err
 
 
@@ -737,7 +707,7 @@ def _set_exec_session(env, session):
     if session and not _SESSION_RE.match(session):
         return f"Invalid session name {session!r}: use 1-64 letters, digits, dashes, or underscores (e.g. 'r7k2')."
     if session:
-        env['BU_NAME'] = session
+        env['BU_NAME'] = _named_daemon(session)
     return None
 
 
@@ -802,12 +772,6 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         env["BU_NAME"] = _sidecar_daemon_name(session)
     _exec_route_is_sidecar[route_key] = local_sidecar
     bot_desktop_browser = bool(env.pop(_BOT_DESKTOP_BROWSER_SENTINEL, None))
-
-    # SHARED browser (/browser connect CDP override): pin each named session to its own tab (see
-    # _OWN_TAB_PREAMBLE). Private per-name browsers skip this — nothing to collide with.
-    private_browser = env.pop(_PRIVATE_BROWSER_SENTINEL, None)  # always pop: never exported to the CLI
-    if session and not private_browser:
-        code = _OWN_TAB_PREAMBLE + code
 
     workspace = _workspace_dir(task_id)
     if not workspace:
