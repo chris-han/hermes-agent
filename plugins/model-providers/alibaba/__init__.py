@@ -11,6 +11,17 @@ from agent.reasoning_effort import dashscope_preserve_thinking_extras
 from providers import register_provider
 from providers.base import ProviderProfile
 
+# DashScope documents these commercial Chat Completions model IDs as hybrid.
+# Do not use family prefixes: max-preview and 2026-05-17 require thinking.
+_HYBRID_CHAT_MODELS = frozenset({
+    "qwen3.6-plus", "qwen3.6-plus-2026-04-02",
+    "qwen3.6-flash", "qwen3.6-flash-2026-04-16",
+    "qwen3.7-max", "qwen3.7-max-2026-05-20", "qwen3.7-max-2026-06-08",
+    "qwen3.7-plus", "qwen3.7-plus-2026-05-26",
+    "qwen3.7-flash", "qwen3.7-flash-2026-07-15",
+    "qwen3.8-max", "qwen3.8-max-0902", "qwen3.8-flash",
+})
+
 
 class DashScopeProfile(ProviderProfile):
     """DashScope compatible-mode: ask the server to keep replayed prior-turn reasoning."""
@@ -20,9 +31,7 @@ class DashScopeProfile(ProviderProfile):
         model_id = str(model).lower().rsplit("/", 1)[-1]
         # DashScope uses enable_thinking for these hybrid models. Preserve its
         # defaults unless the caller explicitly requests reasoning off.
-        supports_thinking_switch = model_id.startswith("qwen3.5") or model_id in {
-            "qwen3.8-max", "qwen3.8-max-0902",
-        }
+        supports_thinking_switch = model_id.startswith("qwen3.5") or model_id in _HYBRID_CHAT_MODELS
         if supports_thinking_switch and reasoning_config is not None and reasoning_config.get("enabled") is False:
             extras["enable_thinking"] = False
         return extras, {}
