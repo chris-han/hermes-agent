@@ -1799,9 +1799,9 @@ export function getTaskPanes() {
 
   if (!panes) {return undefined}
 
-  const { Rail, Inspector, reveal } = panes
+  const { Rail, Inspector, Files, captureDeliveryIntent, reveal } = panes
 
-  return { Rail, Inspector, reveal }
+  return { Rail, Inspector, Files, captureDeliveryIntent, reveal }
 }
 
 export { Badge } from '@/components/ui/badge'

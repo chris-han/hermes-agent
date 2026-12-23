@@ -28,6 +28,7 @@ import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 
 import { PANE_TOGGLE_REVEAL_EVENT } from '../..'
 import { useWindowControlsOverlap } from '../../geometry'
+import { recordRightPaneChoice } from '../../outbox-intent'
 import { NO_PANE_GROUP } from '../../pane-visibility'
 import { allPaneIds, findGroupOfPane, type LayoutNode } from '../model'
 import {
@@ -162,6 +163,8 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
       }
 
       event.preventDefault()
+      const active = $narrowPaneReveal.get()?.id
+      if (active && asimovPaneSide(active) === 'right') {recordRightPaneChoice('closed')}
       setReveal(null)
     }
 
@@ -323,6 +326,7 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
                 }
 
                 const select = () => {
+                  if (asimovPaneSide(pane.id) === 'right') {recordRightPaneChoice(pane.id === 'files' ? 'files' : 'other')}
                   if (globalHeader && tree) {
                     const group = findGroupOfPane(tree, pane.id)
 
@@ -340,7 +344,7 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
                     aria-selected={pane.id === revealed.id}
                     data-narrow-overlay-tab={pane.id}
                     key={pane.id}
-                    onClose={asimovWorkStrip ? () => closeTabPane(pane.id) : undefined}
+                    onClose={asimovWorkStrip ? () => {recordRightPaneChoice('closed'); closeTabPane(pane.id)} : undefined}
                     onKeyDown={event => {
                       if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
                         event.preventDefault()

@@ -27,7 +27,7 @@ import { loadWorkspaceOperations } from 'virtual:semantier-workspace-operations'
 import App from './app'
 import { NATIVE_OPERATIONS_ROUTE } from './app/routes'
 import { RootErrorBoundary } from './components/error-boundary'
-import { openSource, revealTaskPane } from './components/pane-shell/reveal-task-pane'
+import { captureDeliveryIntent, openSource, revealTaskPane } from './components/pane-shell/reveal-task-pane'
 import { createTaskPanes } from './components/pane-shell/task-panes'
 import { SemantierFeedbackHost } from './components/semantier-feedback'
 import { WindowCloseChoiceHost } from './components/window-close-choice'
@@ -41,7 +41,7 @@ if (window.hermesDesktop?.semantierUi) {
   document.documentElement.dataset.nativeDesktop = 'true'
 
   const workspaceTaskPanes = createTaskPanes()
-  workspaceTaskPanes.bind(revealTaskPane)
+  workspaceTaskPanes.bind(revealTaskPane, captureDeliveryIntent)
   document.getElementById('root')?.addEventListener('click', openSource, true)
   installRendererHost({
     ...window.hermesDesktop,

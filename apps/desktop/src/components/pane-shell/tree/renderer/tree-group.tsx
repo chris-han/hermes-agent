@@ -47,6 +47,7 @@ import { effectiveTabStripMode } from '@/store/tabstrip-prefs'
 
 import { $layoutEditMode, $layoutEditRevealsHidden } from '../../edit-mode'
 import { useWindowControlsOverlap } from '../../geometry'
+import { recordRightPaneChoice } from '../../outbox-intent'
 import { emptyPaneLifecycleState, reconcilePaneLifecycle } from '../../pane-lifecycle'
 import { hiddenPaneProps, PaneGroupContext, PaneLifecycleContext, PaneVisibleContext } from '../../pane-visibility'
 import {
@@ -494,7 +495,10 @@ export function TreeGroup({
 
   // Middle-click / ⌘-click on a tab: one routing for every tab kind, the same
   // one the zone menu's Close and ⌘W use.
-  const closeTab = (paneId: string) => closeTabPane(paneId)
+  const closeTab = (paneId: string) => {
+    if (asimovPaneSide(paneId) === 'right') {recordRightPaneChoice('closed')}
+    closeTabPane(paneId)
+  }
 
   // A pane whose store owns Close keeps the gesture even when the pane itself
   // is uncloseable — the workspace tab empties to a fresh draft rather than
@@ -622,6 +626,7 @@ export function TreeGroup({
                     key={paneId}
                     onClick={event => {
                       event.stopPropagation()
+                      if (asimovPaneSide(paneId) === 'right') {recordRightPaneChoice(paneId === 'files' ? 'files' : 'other')}
                       restoreTreePane(paneId)
                     }}
                     onClose={closeable ? () => closeTab(paneId) : undefined}
@@ -752,6 +757,7 @@ export function TreeGroup({
                   const isSelected = tabSelection?.groupId === node.id && tabSelection.ids.has(paneId)
 
                   const onTap = () => {
+                    if (asimovPaneSide(paneId) === 'right') {recordRightPaneChoice(paneId === 'files' ? 'files' : 'other')}
                     clearTabSelection()
 
                     if (node.minimized) {

@@ -1,13 +1,25 @@
 import { supportsNativeRuntimeControl } from '@/renderer-host'
-import { revealAsimovPaneOnNarrow, setSidebarOpen } from '@/store/layout'
+import { revealAsimovPaneOnNarrow, setFileBrowserOpen, setSidebarOpen } from '@/store/layout'
 import { openPreview } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 
-import { $narrowViewport, revealTreePane, setNarrowPaneReveal } from './tree/store'
+import { recordRightPaneChoice, rightPaneDeliveryIntent } from './outbox-intent'
+import { $layoutTree, $narrowPaneReveal, $narrowViewport, revealTreePane, setNarrowPaneReveal } from './tree/store'
 
-export function revealTaskPane(side: 'inspector' | 'canvas' | 'sidebar') {
+// Conservative layout token additionally fences reactive mode/host changes.
+// The explicit intent revision catches same-tab clicks and close/reopen ABA.
+export function captureDeliveryIntent() {
+  const allowed = rightPaneDeliveryIntent.capture()
+  const tree = $layoutTree.get()
+  const narrow = $narrowPaneReveal.get()
+  return () => allowed() && tree === $layoutTree.get() && narrow === $narrowPaneReveal.get()
+}
+
+export function revealTaskPane(side: 'inspector' | 'canvas' | 'sidebar' | 'files') {
   if (side === 'sidebar') {
     setSidebarOpen(true)
+  } else if (side === 'files') {
+    setFileBrowserOpen(true)
   } else if (side === 'inspector') {
     revealTreePane('inspector')
     revealAsimovPaneOnNarrow('inspector')
@@ -30,6 +42,7 @@ export function openSource(event: MouseEvent) {
 
   if (!id) {return}
   const pane = PREVIEW_TILE_PREFIX + ':' + id
+  recordRightPaneChoice('other')
   event.preventDefault()
   event.stopPropagation()
   revealTreePane(pane)

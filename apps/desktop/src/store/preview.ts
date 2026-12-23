@@ -1,5 +1,6 @@
 import { atom, computed, map } from 'nanostores'
 
+import { recordRightPaneChoice } from '@/components/pane-shell/outbox-intent'
 import { allPaneIds, findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $hiddenTreePanes,
@@ -1087,6 +1088,7 @@ export function openBrowserTab() {
 }
 
 export function openBrowserAddress() {
+  recordRightPaneChoice('other')
   const id = openBrowserTab()
 
   if (id) { $browserAddressFocus.set(id) }
@@ -1102,11 +1104,13 @@ export function toggleBrowserTab() {
   const id = browserTabId($visiblePreviewTabs.get())
 
   if (isPaneVisible(`${PREVIEW_TILE_PREFIX}:${id}`)) {
+    recordRightPaneChoice('closed')
     dismissTreePane(`${PREVIEW_TILE_PREFIX}:${id}`)
 
     return
   }
 
+  recordRightPaneChoice('other')
   openBrowserTab()
 }
 
@@ -1203,6 +1207,7 @@ export function newBrowserTab({ background = false }: { background?: boolean } =
   const id = mintBrowserTabId()
 
   if (!background) {
+    recordRightPaneChoice('other')
     recordFeatureUse('browser_pane')
   }
 

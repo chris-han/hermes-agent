@@ -2,6 +2,7 @@ import { atom, computed, type ReadableAtom, type WritableAtom } from 'nanostores
 
 import { SIDEBAR_COLLAPSE_MEDIA_QUERY } from '@/app/layout-constants'
 import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
+import { recordRightPaneChoice } from '@/components/pane-shell/outbox-intent'
 import { allPaneIds, type GroupNode } from '@/components/pane-shell/tree/model'
 import {
   $collapsedTreeSides,
@@ -711,6 +712,7 @@ export function setFileBrowserOpen(open: boolean) {
 export function toggleAsimovFiles() {
   const visible = $narrowViewport.get() ? $narrowPaneReveal.get()?.id === 'files' : isPaneVisible('files')
 
+  recordRightPaneChoice(visible ? 'closed' : 'files')
   setFileBrowserOpen(!visible)
 }
 
@@ -751,6 +753,7 @@ export const $asimovRightLaneOpen = computed([$layoutTree, $collapsedTreeSides, 
 
 export function toggleAsimovRightLane() {
   if ($asimovRightLaneOpen.get()) {
+    recordRightPaneChoice('closed')
     setTreeSideCollapsed('right', true)
     const shown = $narrowPaneReveal.get()?.id
 
@@ -771,6 +774,7 @@ export function toggleAsimovRightLane() {
   const panes = track ? allPaneIds(track).filter(id => !$hiddenTreePanes.get().has(id)) : []
   const active = track?.type === 'group' && panes.includes(track.active) ? track.active : panes[0]
 
+  recordRightPaneChoice((active ?? 'files') === 'files' ? 'files' : 'other')
   revealAsimovPaneOnNarrow(active ?? 'files')
 }
 

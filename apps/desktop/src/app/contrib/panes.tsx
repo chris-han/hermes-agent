@@ -25,6 +25,7 @@ import { registry } from '@/contrib/registry'
 import { getLogs } from '@/hermes'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { cn } from '@/lib/utils'
+import { getRendererHost } from '@/renderer-host'
 import { openPreview } from '@/store/preview'
 import { $focusedWorkspaceCwd } from '@/store/session-states'
 
@@ -122,9 +123,11 @@ function previewFile(path: string) {
 const ZONE_CONTENT = 'h-full [&>aside]:h-full [&>aside]:w-full [&>aside]:pt-0'
 
 export function FilesPane({ changeSessionCwd }: { changeSessionCwd: (cwd: string, sessionId?: string) => Promise<void> }) {
+  const Pane = getRendererHost()?.workspaceTaskPanes?.Pane
+  const files = <RightSidebarPane changeSessionCwd={changeSessionCwd} onActivateFile={previewFile} onActivateFolder={previewFile} />
   return (
     <div className={ZONE_CONTENT}>
-      <RightSidebarPane changeSessionCwd={changeSessionCwd} onActivateFile={previewFile} onActivateFolder={previewFile} />
+      {Pane ? <Pane side="files">{files}</Pane> : files}
     </div>
   )
 }

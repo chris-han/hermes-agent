@@ -7,8 +7,10 @@ import { setTerminalTakeover } from '@/app/right-sidebar/store'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { closeActiveTerminal, createTerminal, cycleTerminal } from '@/app/right-sidebar/terminal/terminals'
 import { appViewForPath, isOverlayView } from '@/app/routes'
+import { recordRightPaneChoice } from '@/components/pane-shell/outbox-intent'
 import {
   activateTreeTabSlot,
+  asimovPaneSide,
   cycleTreeTabInFocusedZone,
   isPaneVisible,
   toggleTargetZoneTabStrip
@@ -198,6 +200,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         return false
       }
 
+      if (asimovPaneSide(pane) === 'right') {recordRightPaneChoice(pane === 'files' ? 'files' : 'other')}
       leavePageForWorkspaceChat(pane)
     }
   }
@@ -216,6 +219,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     const pane = cycleTreeTabInFocusedZone(direction)
 
     if (pane) {
+      if (asimovPaneSide(pane) === 'right') {recordRightPaneChoice(pane === 'files' ? 'files' : 'other')}
       leavePageForWorkspaceChat(pane)
     } else {
       stepSession(direction)
@@ -223,6 +227,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
   }
 
   const showFiles = () => {
+    recordRightPaneChoice('files')
     setFileBrowserOpen(true)
     setTerminalTakeover(false)
   }

@@ -15,7 +15,7 @@ import { NATIVE_OPERATIONS_ROUTE, ROUTES_AREA, SIDEBAR_NAV_AREA } from './app/ro
 import { $workbenchChrome, type WorkbenchChrome } from './app/shell/workbench-chrome'
 import { createBrowserWorkspaceHost } from './browser-workspace-host'
 import { RootErrorBoundary } from './components/error-boundary'
-import { openSource, revealTaskPane } from './components/pane-shell/reveal-task-pane'
+import { captureDeliveryIntent, openSource, revealTaskPane } from './components/pane-shell/reveal-task-pane'
 import { createTaskPanes } from './components/pane-shell/task-panes'
 import { $narrowPaneReveal, OPERATIONS_PREVIEW_CHAT_PANE, revealTreePane, setNarrowPaneReveal } from './components/pane-shell/tree/store'
 import { registry } from './contrib/registry'
@@ -128,7 +128,7 @@ function mountWorkspaceRenderer(
     }
   ]))
 
-  views.workspaceTaskPanes?.bind(revealTaskPane)
+  views.workspaceTaskPanes?.bind(revealTaskPane, captureDeliveryIntent)
 
   target.addEventListener('click', openSource, true)
   const root = createRoot(target)

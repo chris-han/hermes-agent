@@ -18,6 +18,8 @@ import { notify } from '@/store/notifications'
 import { clearAllPaneSizeOverrides } from '@/store/panes'
 import { isBrowserWindow, isSecondaryWindow } from '@/store/windows'
 
+import { recordRightPaneChoice } from '../outbox-intent'
+
 import {
   allPaneIds,
   anchorsFirst,
@@ -703,6 +705,7 @@ export function closeFocusedSessionTab(): boolean {
     return false
   }
 
+  if (asimovPaneSide(active) === 'right') {recordRightPaneChoice('closed')}
   closeTreePane(active)
 
   return true
@@ -750,6 +753,7 @@ export function closeFocusedToolTab(): boolean {
     return false
   }
 
+  if (asimovPaneSide(active) === 'right') {recordRightPaneChoice('closed')}
   closeToolPane(active)
 
   return true

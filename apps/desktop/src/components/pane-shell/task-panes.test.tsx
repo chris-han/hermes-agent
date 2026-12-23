@@ -133,3 +133,37 @@ it('distinguishes the proposed answer, current reviewer and superseded basis fro
   view.rerender(renderSummary(false))
   expect(screen.getByRole('status').textContent).toBe('Exception missing')
 })
+
+it('keeps ordinary Files when only the left task rail is published and projects task deliveries independently', () => {
+  const panes = createTaskPanes()
+  const allow = vi.fn(() => true)
+  const reveal = vi.fn()
+  panes.bind(reveal, () => allow)
+  function Body({ scope }: { scope?: string }) {
+    return <>
+      <panes.Rail title="Inputs">Materials</panes.Rail>
+      <panes.Pane side="files">Authorized project files</panes.Pane>
+      {scope && <panes.Files labels={{ deliverables: 'Deliverables', projectFiles: 'Project files' }} scope={scope}>
+        <span>Receipt {scope}</span>
+      </panes.Files>}
+    </>
+  }
+  const view = render(<Body />)
+  expect(screen.getByText('Authorized project files')).toBeTruthy()
+  view.rerender(<Body scope="A" />)
+  expect(screen.getByText('Receipt A').closest('[data-slot="workspace-global-task-files"]')).toBeTruthy()
+  expect(reveal).not.toHaveBeenCalled()
+  const before = panes.captureDeliveryIntent()
+  fireEvent.click(screen.getByRole('button', { name: 'Project files' }))
+  expect(screen.getByText('Authorized project files')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Deliverables' }))
+  expect(before()).toBe(false)
+  const old = panes.captureDeliveryIntent()
+  view.rerender(<Body scope="B" />)
+  expect(old()).toBe(false)
+  expect(screen.queryByText('Receipt A')).toBeNull()
+  expect(screen.getByText('Receipt B')).toBeTruthy()
+  expect(reveal).not.toHaveBeenCalled()
+  view.rerender(<Body />)
+  expect(screen.getByText('Authorized project files')).toBeTruthy()
+})
