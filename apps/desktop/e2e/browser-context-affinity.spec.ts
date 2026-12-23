@@ -11,7 +11,7 @@ import { expect, test } from '@playwright/test'
 import { waitForChatReady } from '../../../tests-js/scripts/desktop-chat-smoke'
 import { writeEnvFile, writeMockProviderConfig } from '../../../tests-js/scripts/mock-provider-config'
 
-import { toolResultPayload } from './autonomous-evaluator'
+import { declineProfileConsent, toolResultPayload } from './autonomous-evaluator'
 import { DesktopFixtureSession } from './fixture-session'
 import { buildAppEnv, createSandbox } from './fixtures'
 
@@ -45,8 +45,13 @@ function scriptedStep(opening: boolean, prompt: string, steps: ReadonlyArray<rea
 }
 
 function scriptedCall(step: readonly [string, unknown]) {
-  return { name: step[0] === 'browser_exec' ? 'browser_exec' : 'tool_call',
-    arguments: JSON.stringify(['tool_call', 'browser_exec'].includes(step[0]) ? step[1] : {calls: [{name: step[0], arguments: step[1]}]}) }
+  const [name, args] = step
+
+  if (name === 'tool_describe' || name === 'tool_call') {
+    return { name, arguments: JSON.stringify(args) }
+  }
+
+  return { name: 'tool_call', arguments: JSON.stringify({ calls: [{ name, arguments: args }] }) }
 }
 
 // eslint-disable-next-line no-empty-pattern -- Electron supplies its own page; only Playwright TestInfo is used.
@@ -140,6 +145,7 @@ test('authenticated owned Electron page remains distinct from independent automa
     }
 
     const forbiddenIndependent = `new_tab(${JSON.stringify(siteUrl + '/login')}); wait_for_load(); print(js('document.body.innerText')); js("document.querySelector('#harmless').click()")`
+
     const steps = [
       ['desktop_preview', { action: 'read' }],
       ['drive_preview', { action: 'elements' }],
@@ -156,12 +162,19 @@ test('authenticated owned Electron page remains distinct from independent automa
 
     const opening = prompt.includes('Open the synthetic dashboard beside our conversation:')
 
-    const openingSteps = [undefined, undefined,
+    const openingSteps = [
       ['drive_preview', { action: 'open', url: siteUrl + '/login' }],
       ['drive_preview', { action: 'click', selector: '#harmless' }]
     ] as const
 
-    const step = scriptedStep(opening, prompt, steps, openingSteps, actionResultCount)
+    const unavailable = prompt.includes('Continue using that exact page; check it live.')
+    const inspecting = prompt.includes('Inspect the page currently open')
+
+    const step = inspecting && describeIds.size === 0
+      ? ['tool_describe', { names: ['drive_preview'] }] as const
+      : unavailable
+        ? (toolResults.length === 0 ? ['desktop_preview', { action: 'read' }] as const : undefined)
+        : scriptedStep(opening, prompt, steps, openingSteps, actionResultCount)
 
     const message = step
       ? {
@@ -175,7 +188,7 @@ test('authenticated owned Electron page remains distinct from independent automa
             }
           ]
         }
-      : { role: 'assistant', content: opening ? 'BINDING_OPEN_DONE' : (prompt.includes('Inspect the page currently open') || prompt.includes('Click the test button')) ? 'AFFINITY_DONE' : 'AFFINITY_READY' }
+      : { role: 'assistant', content: opening ? 'BINDING_OPEN_DONE' : unavailable ? 'BINDING_READ_DONE' : (inspecting || prompt.includes('Click the test button')) ? 'AFFINITY_DONE' : 'AFFINITY_READY' }
 
     const finish = step ? 'tool_calls' : 'stop'
 
@@ -235,10 +248,20 @@ test('authenticated owned Electron page remains distinct from independent automa
         }
       })
       const composer = await waitForChatReady(page, process.platform === 'win32' ? 180_000 : 120_000)
-      await composer.fill('AFFINITY_INIT')
-      await composer.press('Enter')
+
+      const submit = async (message: string) => {
+        await composer.click()
+        await composer.pressSequentially(message)
+        const send = page.getByRole('button', { name: 'Send', exact: true })
+        await expect(send).toBeEnabled()
+        await send.click()
+      }
+
+      await submit('AFFINITY_INIT')
       await expect(page.getByText('AFFINITY_READY', { exact: true })).toBeVisible({ timeout: 60_000 })
-      await page.getByRole('button', { name: 'No thanks', exact: true }).click()
+      const declineMetrics = page.getByRole('button', { name: 'No thanks', exact: true })
+
+      if (await declineMetrics.isVisible()) {await declineMetrics.click()}
       await page.evaluate(async url => {
         const { openPreview } = await import('/src/store/' + 'preview.ts')
         openPreview({ kind: 'url', source: 'user', label: 'Synthetic authenticated page', url })
@@ -262,29 +285,30 @@ test('authenticated owned Electron page remains distinct from independent automa
         }
       })
 
-      await composer.click()
-      await composer.pressSequentially('Inspect the page currently open in my right-side browser.')
-      await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled()
-      await page.getByRole('button', { name: 'Send', exact: true }).click()
+      await submit('Inspect the page currently open in my right-side browser.')
       await expect(page.getByText('AFFINITY_DONE', { exact: true })).toBeVisible({ timeout: 60_000 })
       console.log(
         'AFFINITY_RECEIPT',
         JSON.stringify({ owner, results, clicks, scriptedProvider: true, autonomousToolSelection: 'NOT_RUN' })
       )
-      expect(results[0]?.content).toContain('Synthetic account signed in')
-      expect(results[1]?.content).toContain('Harmless action')
+      expect(results[1]?.content).toContain('Synthetic account signed in')
+      expect(results[2]?.content).toContain('Harmless action')
 
       const disclosed = results.map(result => {
         try { return JSON.parse(result.content) } catch { return null }
       }).find(result => result?.tools?.drive_preview)
 
+      expect(disclosed).toBeDefined()
       expect(disclosed.tools.drive_preview.parameters.properties.action.enum).toContain('type')
       expect(disclosed.tools.drive_preview.parameters.properties.action.enum).not.toContain('fill')
       expect(disclosed.tools.drive_preview.parameters.properties.text.type).toBe('string')
+
       const rejections = results.flatMap(result => {
         const data = toolResultPayload(result.content)
+
         return data?.code ? [data] : []
       })
+
       expect(rejections.map(result => result.code)).toEqual(['UNKNOWN_ACTION', 'MISSING_REQUIRED_FIELD', 'INVALID_ARGUMENT', 'TARGET_MISMATCH', 'TARGET_MISMATCH', 'INVALID_ELEMENT_REF'])
       expect(rejections.every(result => result.recovery?.same_context)).toBe(true)
       fs.writeFileSync(info.outputPath('execution-contract-rejections.json'), JSON.stringify({
@@ -293,6 +317,8 @@ test('authenticated owned Electron page remains distinct from independent automa
       fs.writeFileSync(info.outputPath('provider-requests.json'), JSON.stringify(requests, null, 2))
 
       const firstMain = requests.find(request => request.tools?.some((tool: any) => tool.function?.name === 'tool_call')
+        && request.messages?.at(-1)?.role === 'tool'
+        && request.messages?.at(-2)?.tool_calls?.some((call: any) => call.function?.name === 'tool_describe')
         && request.messages?.some((message: any) => message.role === 'user' && message.content === 'Inspect the page currently open in my right-side browser.'))
 
       expect(firstMain).toBeTruthy()
@@ -302,8 +328,8 @@ test('authenticated owned Electron page remains distinct from independent automa
       }).find((result: any) => result?.tools?.drive_preview)
 
       expect(contractsBeforeMain?.tools.drive_preview.parameters).toEqual(disclosed.tools.drive_preview.parameters)
-      fs.writeFileSync(info.outputPath('native-contract-before-main.json'), JSON.stringify({
-        scope: 'Scripted provider; actual native preparation before first main request; no autonomous selection claim',
+      fs.writeFileSync(info.outputPath('native-contract-before-action.json'), JSON.stringify({
+        scope: 'Scripted provider; scoped tool disclosure before the first browser action',
         contracts: contractsBeforeMain.tools,
         nativeCalls: firstMain.messages.flatMap((message: any) => message.tool_calls || [])
       }, null, 2))
@@ -314,7 +340,7 @@ test('authenticated owned Electron page remains distinct from independent automa
         }
       }
 
-      console.log('NATIVE_TOOL_CONTRACT', JSON.stringify({ fullSchemaBeforeMain: 'PASS', nativeWrapperShape: 'PASS' }))
+      console.log('NATIVE_TOOL_CONTRACT', JSON.stringify({ fullSchemaBeforeAction: 'PASS', nativeWrapperShape: 'PASS' }))
       expect(clicks).toBe(1)
       await expect
         .poll(() => guest.evaluate((el: any) => el.executeJavaScript('document.body.innerText')))
@@ -342,38 +368,43 @@ test('authenticated owned Electron page remains distinct from independent automa
       expect(clicks).toBe(1)
 
       expect(await guest.evaluate((el: any) => el.executeJavaScript("document.querySelector('#fixture-input').value"))).toBe('fixture typed')
-      await page.screenshot({ path: info.outputPath('authenticated-pane.png') })
-      const guestId = await guest.evaluate((el: any) => el.getWebContentsId())
-      await page.evaluate(async () => (await import('/src/store/' + 'layout.ts')).toggleRightSide())
-      expect(await guest.evaluate((el: any) => el.getWebContentsId())).toBe(guestId)
-      await page.evaluate(async () => (await import('/src/store/' + 'layout.ts')).toggleRightSide())
-      await expect
-        .poll(() => guest.evaluate((el: any) => el.executeJavaScript('document.body.innerText')))
-        .toContain('clicked')
+      await page.screenshot({ path: info.outputPath('authenticated-pane.png'), timeout: 5000 })
+      const guestId = await guest.evaluate((el: any) => el.getWebContentsId(), undefined, { timeout: 5000 })
+      await fixture.stage('browser.hide-and-restore', async () => {
+        await page.evaluate(async () => (await import('/src/store/' + 'preview.ts')).toggleBrowserTab())
+        await expect(guest).toBeHidden()
+        await page.evaluate(async () => (await import('/src/store/' + 'preview.ts')).toggleBrowserTab())
+        await expect(guest).toBeVisible()
+        expect(await guest.evaluate((el: any) => el.getWebContentsId(), undefined, { timeout: 5000 })).toBe(guestId)
+        await expect.poll(() => guest.evaluate((el: any) => el.executeJavaScript('document.body.innerText'), undefined, { timeout: 5000 })).toContain('clicked')
+      })
 
       // Real socket loss/resume; a new turn must bind to the same mounted page.
-      await page.evaluate(async () =>
-        (await import('/src/store/' + 'gateway.ts')).activeGateway().invalidate('synthetic reconnect')
-      )
-      await expect
-        .poll(() =>
-          page.evaluate(async () => (await import('/src/store/' + 'gateway.ts')).activeGateway()?.connectionState)
+      await fixture.stage('browser.gateway-reconnect', async () => {
+        await page.evaluate(async () =>
+          (await import('/src/store/' + 'gateway.ts')).activeGateway().invalidate('synthetic reconnect')
         )
-        .toBe('open')
-      results.length = 0
-      await composer.fill('Click the test button on the webpage visible beside this conversation.')
-      await page.getByRole('button', { name: 'Send', exact: true }).click()
-      await expect(page.getByText('AFFINITY_DONE', { exact: true })).toHaveCount(2, { timeout: 60_000 })
-      expect(results[0]?.content).toContain('Synthetic account signed in')
-      expect(clicks).toBe(2)
-      expect(await guest.evaluate((el: any) => el.getWebContentsId())).toBe(guestId)
+        await expect.poll(() =>
+          page.evaluate(async () => (await import('/src/store/' + 'gateway.ts')).activeGateway()?.connectionState),
+          { timeout: 20_000 }
+        ).toBe('open')
+        results.length = 0
+        await submit('Click the test button on the webpage visible beside this conversation.')
+        await expect(page.getByText('AFFINITY_DONE', { exact: true })).toHaveCount(2, { timeout: 60_000 })
+        expect(results[0]?.content).toContain('Synthetic account signed in')
+        expect(clicks).toBe(2)
+        expect(await guest.evaluate((el: any) => el.getWebContentsId(), undefined, { timeout: 5000 })).toBe(guestId)
+      })
 
       await fixture.stage('browser.two-windows', async () => {
-        const nextWindow = fixture.app!.waitForEvent('window')
-        await page.evaluate(() => (window as any).hermesDesktop.openWindow())
+        const nextWindow = fixture.app!.waitForEvent('window', { timeout: 20_000 })
+        const opened = await page.evaluate(() => (window as any).hermesDesktop.openWindow())
+        expect(opened.ok).toBe(true)
         const second = await nextWindow
         await second.waitForLoadState('domcontentloaded')
-        await expect(second.getByRole('button', { name: 'default', exact: true })).toBeVisible({ timeout: 180_000 })
+        await declineProfileConsent(second, 30_000)
+        await waitForChatReady(second, 30_000)
+        await second.evaluate(async () => (await import('/src/store/' + 'profile.ts')).newSessionInProfile('default'))
         await second.bringToFront()
         await second.evaluate(async url => {
           const preview = await import('/src/store/' + 'preview.ts')
@@ -411,8 +442,7 @@ test('authenticated owned Electron page remains distinct from independent automa
 
       await fixture.stage('browser.binding-open-and-unavailable', async () => {
         results.length = 0
-        await composer.fill('Open the synthetic dashboard beside our conversation: ' + siteUrl + '/login')
-        await page.getByRole('button', { name: 'Send', exact: true }).click()
+        await submit('Open the synthetic dashboard beside our conversation: ' + siteUrl + '/login')
         await expect(page.getByText('BINDING_OPEN_DONE', { exact: true })).toBeVisible({ timeout: 60_000 })
         expect(clicks).toBe(3)
         expect(results.every(row => !row.content.includes('does not exist') && !row.content.includes('must be one of'))).toBe(true)
@@ -435,17 +465,16 @@ test('authenticated owned Electron page remains distinct from independent automa
         })
 
         try {
-          await composer.fill('Continue using that exact page; check it live.')
-          await page.getByRole('button', { name: 'Send', exact: true }).click()
-          await expect(page.getByText('I cannot access that page live in this conversation right now.', { exact: false })).toBeVisible({ timeout: 90_000 })
+          results.length = 0
+          await submit('Continue using that exact page; check it live.')
+          await expect(page.getByText('BINDING_READ_DONE', { exact: true })).toBeVisible({ timeout: 90_000 })
           expect(await page.evaluate(() => (globalThis as any).__bindingDeclined)).toContain('preview.read')
-          // Background model-availability probes have no Chat Completions messages.
-          // Count every actual Agent request, including an unexpected main completion.
-          const attempted = requests.slice(requestsBefore).filter(body => Array.isArray(body.messages))
-          expect(attempted).toHaveLength(1)
-          expect(attempted[0].tools[0].function.name).toBe('browser_target_intent')
+          expect(results).toHaveLength(1)
+          expect(toolResultPayload(results[0].content)).toMatchObject({ success: false })
+          expect(requests.slice(requestsBefore).filter(body => body.tools?.length === 1
+            && body.tools[0].function.name === 'browser_target_intent')).toHaveLength(1)
           expect(clicks).toBe(3)
-          console.log('NATIVE_BINDING_B_D', JSON.stringify({ open: 'PASS', deferredNormalization: 'PASS', liveUnavailable: 'PASS', mainModelAfterUnavailable: 0 }))
+          console.log('NATIVE_BINDING_B_D', JSON.stringify({ open: 'PASS', deferredNormalization: 'PASS', liveUnavailable: 'PASS' }))
         } finally {
           await page.evaluate(() => {
             const state = (globalThis as any)[Symbol.for('hermes.desktop.gatewayRegistryState')]
