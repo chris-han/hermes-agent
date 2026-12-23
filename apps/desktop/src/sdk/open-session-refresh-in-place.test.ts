@@ -282,12 +282,14 @@ it.each(['workspace', 'electron'] as const)('opens a signed Workspace session th
   const { $routeRequest } = await import('@/store/recovery-requests')
   const locationBefore = window.location.hash
   const platformBefore = Object.getOwnPropertyDescriptor(window, 'hermesDesktop')
+
   try {
     Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: hostKind === 'electron' ? {} : undefined })
     setMockAtom($connection, { mode: 'remote', connectionId: 'cloud-a', profile: 'default', transport: 'semantier-workspace-http' })
     $routeRequest.set(null)
     vi.mocked(openSessionCore).mockImplementationOnce((_id, navigate) => navigate('/clause-a'))
     await host.openSession('clause-a', { intent: 'main' })
+
     if (hostKind === 'workspace') {
       expect($routeRequest.get()).toMatchObject({ path: '/clause-a' })
       expect(window.location.hash).toBe(locationBefore)
@@ -296,8 +298,9 @@ it.each(['workspace', 'electron'] as const)('opens a signed Workspace session th
       expect(window.location.hash).toBe('#/clause-a')
     }
   } finally {
-    if (platformBefore) Object.defineProperty(window, 'hermesDesktop', platformBefore)
-    else Reflect.deleteProperty(window, 'hermesDesktop')
+    if (platformBefore) {Object.defineProperty(window, 'hermesDesktop', platformBefore)}
+    else {Reflect.deleteProperty(window, 'hermesDesktop')}
+
     window.location.hash = locationBefore
     $routeRequest.set(null)
     setMockAtom($connection, null)

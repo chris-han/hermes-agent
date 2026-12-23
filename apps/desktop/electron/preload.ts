@@ -454,16 +454,19 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     onCreated: callback => {
       const listener = (_event, payload) => callback(payload)
       ipcRenderer.on('hermes:preview-popup:created', listener)
+
       return () => ipcRenderer.removeListener('hermes:preview-popup:created', listener)
     },
     onState: callback => {
       const listener = (_event, payload) => callback(payload)
       ipcRenderer.on('hermes:preview-popup:state', listener)
+
       return () => ipcRenderer.removeListener('hermes:preview-popup:state', listener)
     },
     onClosed: callback => {
       const listener = (_event, popupId) => callback(popupId)
       ipcRenderer.on('hermes:preview-popup:closed', listener)
+
       return () => ipcRenderer.removeListener('hermes:preview-popup:closed', listener)
     }
   },

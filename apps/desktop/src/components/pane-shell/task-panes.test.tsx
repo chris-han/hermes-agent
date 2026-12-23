@@ -34,6 +34,7 @@ it('preserves typed review drafts through folding and can inspect without steali
 
 it('places context in the global Inspector even when the page has no custom left rail', () => {
   const panes = createTaskPanes()
+
   const tree = (open: boolean) => <>
     <panes.Pane side="sidebar"><span>Sessions</span></panes.Pane>
     <panes.Pane side="inspector"><span>Default Inspector</span></panes.Pane>

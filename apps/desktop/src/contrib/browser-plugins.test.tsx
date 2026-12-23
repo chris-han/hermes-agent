@@ -85,16 +85,19 @@ it('loads a signed contribution only when its host route opens', async () => {
   vi.stubGlobal('hermesDesktop', undefined)
   identity.mockResolvedValue(signed)
   load.mockResolvedValue(tender.id)
+
   const plugin = {
     ...tender,
     rendererModule: { ...tender.rendererModule, contributionRoutes: ['/interaction-workbench'] }
   }
+
   const fetchInventory = vi.fn(async () => Response.json({ plugins: [plugin] }))
   vi.stubGlobal('fetch', fetchInventory)
 
   const { rerender } = renderHook(({ pathname }) => useBrowserPublishedPlugins(pathname), {
     initialProps: { pathname: '/chat' }
   })
+
   await vi.waitFor(() => expect(fetchInventory).toHaveBeenCalledWith(
     '/api/plugins?owner=renderer', expect.objectContaining({ credentials: 'same-origin' })
   ))

@@ -1174,14 +1174,17 @@ export function openPopupBrowserTab(parentId: string, popupId: string, url: stri
   const tabs = $previewTabs.get()
   const parent = tabs.find(tab => tab.id === parentId && tab.target.kind === 'url')
   const id = `url:browser-popup-${popupId}` as RightRailTabId
+
   if (!parent || tabs.some(tab => tab.id === id)) {return undefined}
 
   const owner = parent.pinned ? currentSessionId($focusedStoredSessionId.get()) : currentSessionId(parent.sessionId)
   const runtime = $pendingRuntimeByTab.get().get(parentId) ?? null
+
   const tab: PreviewTab = {
     id, pinned: false, sessionId: owner ?? undefined,
     target: { kind: 'url', label: 'Browser', source: url, url, transient: true }
   }
+
   $nativeBrowserPopups.set({ ...$nativeBrowserPopups.get(), [id]: popupId })
   $previewTabs.set([...tabs, tab])
   setPendingRuntime(id, owner === null ? runtime : null)
@@ -1193,6 +1196,7 @@ export function openPopupBrowserTab(parentId: string, popupId: string, url: stri
   } else {
     rememberActiveTab(owner, id)
   }
+
   return id
 }
 
@@ -1278,14 +1282,17 @@ function closeRightRailTabs(tabIds: ReadonlySet<string>) {
   const remaining = visible.filter(tab => !tabIds.has(tab.id))
 
   const popups = { ...$nativeBrowserPopups.get() }
+
   for (const tabId of tabIds) {
     forgetBrowserPage(tabId)
     const popupId = popups[tabId]
+
     if (popupId) {
       delete popups[tabId]
       void window.hermesDesktop?.previewPopups?.command({ action: 'close', popupId })
     }
   }
+
   $nativeBrowserPopups.set(popups)
 
   $previewTabs.set(next)

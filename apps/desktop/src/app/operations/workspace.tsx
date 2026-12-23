@@ -22,6 +22,7 @@ export function SignedWorkspaceOperations({ search, scope }: { search: string; s
   const rail = useStore($operationsPreviewRail)
   const inspector = useStore($operationsPreviewInspectorRail)
   const load = getRendererHost()?.nativeWorkspaceOperations
+
   const SharedOperations = useMemo(() => load
     ? lazy(async () => ({ default: (await load()).NativeOperationsReadView }))
     : null, [load])
