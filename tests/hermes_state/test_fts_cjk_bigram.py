@@ -335,3 +335,27 @@ def test_cjk_index_equal_rank_and_timestamp_paginates_stably(db):
         assert [db.search_messages('桂林', sort=sort, fields=['id'], limit=1, offset=i)[0]
                 for i in range(len(full))] == full
         assert db.search_messages('桂林', sort=sort, fields=['id'], limit=1, offset=2) == []
+
+
+def test_open_cjk_peer_falls_back_after_a_sibling_detaches_its_index(db, tmp_path, monkeypatch):
+    """The whole result set remains visible if only CJK becomes stale elsewhere."""
+    kept = db.append_message("s1", "user", "广西 retained evidence")
+    edited = db.append_message("s1", "user", "广西 original evidence")
+    db.create_session(session_id="obsolete", source="cli")
+    removed = db.append_message("obsolete", "user", "广西 obsolete evidence")
+    assert {r["id"] for r in db.search_messages("广西", fields=["id"])} == {kept, edited, removed}
+
+    with monkeypatch.context() as patch:
+        patch.setenv("HERMES_FTS5_CJK_SO", str(tmp_path / "missing.so"))
+        peer = SessionDB(db_path=tmp_path / "state.db")
+        try:
+            assert peer.get_meta(FTS_CJK_STALE_KEY) == "1"
+            assert peer.get_meta("fts_stale") is None
+            added = peer.append_message("s1", "user", "广西 newly added evidence")
+            assert peer.set_user_message_content("s1", edited, "湖南 revised evidence") == 1
+            peer.delete_session("obsolete")
+        finally:
+            peer.close()
+
+    assert {r["id"] for r in db.search_messages("广西", fields=["id"])} == {kept, added}
+    assert {r["id"] for r in db.search_messages("湖南", fields=["id"])} == {edited}

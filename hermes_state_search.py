@@ -938,6 +938,28 @@ class SessionSearchMixin:
         )
         return sql, params
 
+    @staticmethod
+    def _read_cjk_index(conn: sqlite3.Connection, sql: str, params: list[Any]) -> Optional[list[sqlite3.Row]]:
+        """Check readiness and read postings from the same SQLite snapshot.
+
+        Another process can detach just CJK triggers or start its backfill
+        without updating this handle's cached flags. None asks for fallback;
+        an empty list is a valid result from an index known to be ready.
+        """
+        own_snapshot = not conn.in_transaction
+        if own_snapshot:
+            conn.execute("BEGIN")
+        try:
+            if conn.execute(
+                "SELECT 1 FROM state_meta WHERE key IN (?, ?, ?) LIMIT 1",
+                (FTS_STALE_KEY, FTS_CJK_STALE_KEY, "fts_cjk_rebuild_high_water"),
+            ).fetchone():
+                return None
+            return conn.execute(sql, params).fetchall()
+        finally:
+            if own_snapshot:
+                conn.execute("ROLLBACK")
+
     def _match_rows(self, table: str, match_query: str, order_by_sql: str, *, fail_open: Optional[str] = None,
                     operational_debug: Optional[str] = None, **kwargs) -> Optional[list[dict[str, Any]]]:
         """Run one MATCH against *table*; ``None`` when the query cannot execute (tokenizer /
@@ -947,6 +969,9 @@ class SessionSearchMixin:
         search never runs the unbounded rebuild. Other ``DatabaseError``s propagate."""
         sql, params = self._fts_match_sql(table, match_query, order_by_sql, **kwargs)
         try:
+            if table == "messages_fts_cjk":
+                rows = self._read_retrying_ioerr(lambda conn: self._read_cjk_index(conn, sql, params))
+                return None if rows is None else [dict(row) for row in rows]
             return [dict(row) for row in self._read_all(sql, params)]
         except sqlite3.OperationalError:
             if operational_debug:
