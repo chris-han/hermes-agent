@@ -49,6 +49,7 @@ import {
   useQuery,
   useQueryClient,
   useValue,
+  useWorkspacePageRailSlots,
   WorkspacePageHeaderControl
 } from '@hermes/plugin-sdk'
 import {
@@ -60,6 +61,7 @@ import {
   useRef,
   useState
 } from 'react'
+import { createPortal } from 'react-dom'
 
 import {
   $boardSlug,
@@ -205,13 +207,13 @@ function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
           <span className="shrink-0 cursor-help font-medium text-amber-500">{k.noHeartbeat}</span>
         </Tip>
       )}
-      {task.status === 'blocked' && task.block_kind && (
+      {task.status === 'blocked' && (
         // #124391: say WHY the card is blocked — the kind arrives on every
         // card payload; without it every blocked card reads identically.
-        <Tip label={k.blockKindTip(task.block_kind)}>
+        <Tip label={task.block_kind ? k.blockKindTip(task.block_kind) : columnHelp(k, 'blocked')}>
           <span className="inline-flex shrink-0 cursor-help items-center gap-1 text-destructive">
             <Codicon name="debug-breakpoint-data-unverified" size="0.7rem" />
-            {task.block_kind}
+            {task.block_kind || columnLabel(k, 'blocked')}
           </span>
         </Tip>
       )}
@@ -276,7 +278,7 @@ function Card({
       <ContextMenuTrigger asChild>
         <div
           className={cn(
-            'group relative flex cursor-grab flex-col gap-2 rounded-md border border-(--ui-stroke-tertiary) border-l-2 bg-(--ui-bg-elevated) p-2.5',
+            'group relative flex cursor-grab flex-col gap-2 rounded-md border border-(--ui-stroke-tertiary) bg-(--ui-bg-elevated) p-2.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--dt-composer-ring)',
             // Hover matches the provider-picker rows: a quiet primary fill;
             // selected = the theme's focus color (same as a focused input).
             'transition-colors hover:bg-primary/[0.06] active:cursor-grabbing',
@@ -294,7 +296,15 @@ function Card({
             event.dataTransfer.setDragImage(event.currentTarget, event.nativeEvent.offsetX, event.nativeEvent.offsetY)
             setDragging(true)
           }}
-          style={{ '--kanban-tone': meta.tone, borderLeftColor: meta.tone } as CSSProperties}
+          onKeyDown={event => {
+            if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+              event.preventDefault()
+              onOpen(task.id)
+            }
+          }}
+          role="button"
+          style={{ '--kanban-tone': meta.tone } as CSSProperties}
+          tabIndex={0}
         >
           {/* Machine-activity arc: animates ONLY while an agent is actually on
               the card (claimed + working; amber when the heartbeat is gone).
@@ -347,6 +357,7 @@ function Column({
   collapsed,
   column,
   columns,
+  grouped = false,
   onAdd,
   onDelete,
   onDropTask,
@@ -357,6 +368,7 @@ function Column({
   selected
 }: {
   collapsed: boolean
+  grouped?: boolean
   column: { name: string; tasks: KanbanTask[] }
   columns: string[]
   onAdd: (status: string) => void
@@ -371,7 +383,10 @@ function Column({
   const k = useKanban()
   const [over, setOver] = useState(false)
   const meta = columnMeta(column.name)
-  const label = columnLabel(k, column.name)
+
+  const label = grouped && column.name === 'blocked' ? k.operationsWaiting
+    : grouped && column.name === 'done' ? k.operationsClosed : columnLabel(k, column.name)
+
   const locked = isLockedTarget(column.name)
   const byProfile = useValue($lanesByProfile)
 
@@ -452,24 +467,26 @@ function Column({
   return (
     <div
       {...dragHandlers}
-      className={cn('group/col flex h-full w-64 shrink-0 flex-col rounded-lg p-2 transition-colors', wash)}
+      aria-label={label}
+      className={cn('group/col flex h-full min-h-0 flex-col rounded-lg p-2 transition-colors', grouped ? 'min-w-0' : 'w-64 shrink-0', wash)}
+      role={grouped ? 'group' : undefined}
     >
       <header className="mb-1.5 flex h-5 items-center gap-1.5 px-1">
         <span className="size-1.5 rounded-full" style={{ backgroundColor: meta.tone }} />
-        <Tip label={columnHelp(k, column.name)}>
+        <Tip label={grouped ? label : columnHelp(k, column.name)}>
           <span className="cursor-help text-[0.6875rem] font-medium uppercase tracking-wide text-(--ui-text-tertiary)">
             {label}
           </span>
         </Tip>
         <span className="text-[0.625rem] tabular-nums text-(--ui-text-quaternary)">{column.tasks.length}</span>
-        <button
+        {!grouped && <button
           aria-label={k.collapse(label)}
           className="ml-auto grid size-5 place-items-center rounded text-(--ui-text-tertiary) opacity-0 transition-opacity hover:bg-(--chrome-action-hover) hover:text-foreground focus-visible:opacity-100 group-hover/col:opacity-100"
           onClick={onToggle}
           type="button"
         >
           <Codicon name="chevron-left" size="0.75rem" />
-        </button>
+        </button>}
       </header>
       <div className="relative flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
         {lanes
@@ -1091,7 +1108,20 @@ function SelectionBar({
 
 // ── page ─────────────────────────────────────────────────────────────────────
 
+// A display projection only. Native per-task state and explicit transitions
+// continue to use the existing Kanban owners.
+function operationsLane(status: string) {
+  if (status === 'running') {return 'running'}
+
+  if (status === 'done' || status === 'archived') {return 'done'}
+
+  if (status === 'triage' || status === 'ready') {return 'ready'}
+
+  return 'blocked'
+}
+
 export function KanbanBoardPage() {
+  const rails = useWorkspacePageRailSlots()
   const k = useKanban()
   const qc = useQueryClient()
   const scope = useKanbanScope()
@@ -1196,6 +1226,15 @@ export function KanbanBoardPage() {
     return { ...board, columns: board.columns.map(col => ({ ...col, tasks: col.tasks.filter(keep) })) }
   }, [board, search, tenant, assignee])
 
+  const presented = rails && filtered ? ['ready', 'blocked', 'running', 'done'].map(name => ({
+    name, tasks: filtered.columns.flatMap(column => column.tasks).filter(task => operationsLane(task.status) === name),
+  })) : filtered?.columns
+
+  const openTask = (id: string) => {
+    setOpenId(id)
+    rails?.revealInspector()
+  }
+
   const total = filtered?.columns.reduce((sum, col) => sum + col.tasks.length, 0) ?? 0
 
   const moveMut = useMutation({
@@ -1291,7 +1330,7 @@ export function KanbanBoardPage() {
   const [prevLanePhase, setPrevLanePhase] = useState<null | string>(null)
 
   useEffect(() => {
-    if (lanePhase === null || lanePhase === prevLanePhase) {
+    if (rails || lanePhase === null || lanePhase === prevLanePhase) {
       return
     }
 
@@ -1318,7 +1357,7 @@ export function KanbanBoardPage() {
     if (changed) {
       $collapsedLanes.set(overrides)
     }
-  }, [lanePhase, prevLanePhase])
+  }, [lanePhase, prevLanePhase, rails])
 
   const toggleLane = (name: string, auto: boolean) => {
     const overrides = { ...laneOverrides }
@@ -1335,7 +1374,15 @@ export function KanbanBoardPage() {
 
   return (
     <div className="relative flex h-full flex-col overflow-hidden bg-(--ui-surface-background)">
-      <header className="flex shrink-0 flex-wrap items-center gap-2 px-4 py-2">
+      {rails?.controls && createPortal(<section className="flex min-w-0 flex-col gap-2 py-2">
+        <SearchField aria-label={k.operationsSearch} onChange={setSearch} placeholder={k.operationsSearch} value={search} />
+        <BoardSwitcher />
+        {board && <FilterMenu archived={archived} assignee={assignee} board={board} onArchived={setArchived}
+          onAssignee={setAssignee} onTenant={setTenant} tenant={tenant} />}
+        <Button onClick={() => setAddStatus('triage')} size="sm" variant="outline">{k.newTask}</Button>
+        <Button onClick={() => setSettingsOpen(!settingsOpen)} size="sm" variant="ghost">{k.orchestrationSettings}</Button>
+      </section>, rails.controls)}
+      {!rails && <header className="flex shrink-0 flex-wrap items-center gap-2 px-4 py-2">
         <h1 className="text-sm font-semibold text-foreground">{k.title}</h1>
         <span className="rounded-full bg-(--ui-bg-quaternary) px-1.5 py-px text-[0.625rem] tabular-nums text-(--ui-text-tertiary)">
           {total}
@@ -1374,11 +1421,11 @@ export function KanbanBoardPage() {
             {k.newTask}
           </Button>
         </div>
-      </header>
+      </header>}
 
       {settingsOpen && <OrchestrationPanel />}
 
-      {board && <Intro />}
+      {!rails && board && <Intro />}
 
       {errorMessage && !board ? (
         <div className="grid flex-1 place-items-center">
@@ -1388,7 +1435,7 @@ export function KanbanBoardPage() {
         <div className="grid flex-1 place-items-center">
           <Loader type="lemniscate-bloom" />
         </div>
-      ) : total === 0 ? (
+      ) : !rails && total === 0 ? (
         <div className="grid flex-1 place-items-center px-4 text-center">
           <div className="flex flex-col items-center gap-2">
             <Codicon className="text-(--ui-text-quaternary)" name="project" size="1.25rem" />
@@ -1401,24 +1448,29 @@ export function KanbanBoardPage() {
         </div>
       ) : (
         <div
-          className={cn('flex flex-1 gap-2 overflow-x-auto px-4 pt-1 pb-3', grabbing && 'cursor-grabbing')}
+          className={cn('min-h-0 flex-1 gap-2 overflow-x-auto px-4 pt-1 pb-3',
+            rails ? 'grid grid-cols-[repeat(4,minmax(10rem,1fr))]' : 'flex', grabbing && 'cursor-grabbing')}
           onMouseDown={onMouseDown}
           ref={lanesRef}
         >
-          {filtered.columns.map(col => {
+          {presented?.map(col => {
             const auto = boardHasWork && col.tasks.length === 0
 
             return (
               <Column
-                collapsed={laneOverrides[col.name] ?? auto}
+                collapsed={!rails && (laneOverrides[col.name] ?? auto)}
                 column={col}
                 columns={columnNames}
+                grouped={Boolean(rails)}
                 key={col.name}
                 onAdd={setAddStatus}
                 onDelete={id => deleteMut.mutate(id)}
-                onDropTask={onMove}
+                onDropTask={(id, status) => {
+                  if (rails && col.tasks.some(task => task.id === id)) {return}
+                  onMove(id, status)
+                }}
                 onMove={onMove}
-                onOpen={setOpenId}
+                onOpen={openTask}
                 onToggle={() => toggleLane(col.name, auto)}
                 onToggleSelect={toggleSelect}
                 selected={selected}
@@ -1438,7 +1490,9 @@ export function KanbanBoardPage() {
       )}
 
       <NewTaskDialog onClose={() => setAddStatus(null)} parents={parentOptions} target={addStatus} />
-      <TaskDrawer columns={columnNames} id={openId} onClose={() => setOpenId(null)} onOpen={setOpenId} />
+      {rails ? rails.inspector && createPortal(
+        <TaskDrawer columns={columnNames} id={openId} inspector onClose={() => setOpenId(null)} onOpen={openTask} />, rails.inspector
+      ) : <TaskDrawer columns={columnNames} id={openId} onClose={() => setOpenId(null)} onOpen={openTask} />}
     </div>
   )
 }

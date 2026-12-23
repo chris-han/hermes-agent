@@ -1,9 +1,10 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router'
 
 import { AsimovLineTabs } from '@/components/asimov/asimov-line-tabs'
+import { revealTaskPane } from '@/components/pane-shell/reveal-task-pane'
 import { Button } from '@/components/ui/button'
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
@@ -13,7 +14,8 @@ import { getRendererHost } from '@/renderer-host'
 import { $profileScope } from '@/store/profile'
 import { $connection } from '@/store/session'
 
-import { $operationsPreviewRail } from '../contrib/operations-preview-rail'
+import { $operationsPreviewInspectorRail, $operationsPreviewRail } from '../contrib/operations-preview-rail'
+import { WorkspacePageRailSlotsContext } from '../contrib/workspace-page-header'
 import { CronView } from '../cron'
 import { ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, contributedRoutes, NATIVE_OPERATIONS_ROUTE, navigateToWorkspacePage, ROUTES_AREA } from '../routes'
 
@@ -30,6 +32,8 @@ export function DesktopOperationsView({ onOpenSession }: {
   const connection = useStore($connection)
   const profile = useStore($profileScope)
   const rail = useStore($operationsPreviewRail)
+  const inspector = useStore($operationsPreviewInspectorRail)
+  const [taskControls, setTaskControls] = useState<HTMLDivElement | null>(null)
   const routeSnapshot = useContributions(ROUTES_AREA)
   const routes = contributedRoutes(routeSnapshot)
   const kanban = routes.find(route => route.path === '/kanban')
@@ -91,6 +95,7 @@ export function DesktopOperationsView({ onOpenSession }: {
           }))}
           value={destination}
         />
+        {destination === 'tasks' && <div ref={setTaskControls} />}
         <p className="px-1 text-xs text-muted-foreground">{zh ? '当前 Hermes 运行环境' : 'Current Hermes runtime'}</p>
         <div className="flex flex-col items-start gap-1">
           <Button onClick={() => navigateToWorkspacePage(navigate, ARTIFACTS_ROUTE)} size="xs" variant="ghost">
@@ -106,7 +111,9 @@ export function DesktopOperationsView({ onOpenSession }: {
         {zh ? '正在连接运行环境…' : 'Connecting to the runtime…'}
       </p> : destination === 'tasks' ? kanban ? (
         <ContribBoundary id={kanban.key} key={scope}>
-          <ContribRender render={kanban.render} />
+          <WorkspacePageRailSlotsContext.Provider value={{ controls: taskControls, inspector, revealInspector: () => revealTaskPane('inspector') }}>
+            <ContribRender render={kanban.render} />
+          </WorkspacePageRailSlotsContext.Provider>
         </ContribBoundary>
       ) : <div className="flex flex-col items-start gap-3 p-4">
         <p className="text-sm text-muted-foreground" role="status">

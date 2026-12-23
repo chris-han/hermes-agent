@@ -85,6 +85,14 @@ test('installed-entry renderer opens native Operations over genuine signed Works
       .evaluate(el => window.getComputedStyle(el).height)
 
     await expect(signed.locator('[data-slot="asimov-center-rail-footer"]')).toHaveCSS('height', headerHeight)
+    const rails = page.getByRole('tablist', { name: 'Operations', exact: true })
+    const marker = rails.locator('[data-slot="tab-indicator"]')
+
+    await expect(rails).toHaveCSS('display', 'grid')
+    await expect(rails.getByRole('tab', { name: 'Tasks', exact: true, selected: true })).toBeVisible()
+    await expect(marker).toHaveCSS('background-color', 'rgb(232, 201, 45)')
+    await expect(marker).toHaveCSS('position', 'absolute')
+    expect((await marker.boundingBox())?.height).toBeGreaterThanOrEqual(2)
     await retained.click()
     await expect(inspector.getByText(workId, { exact: true })).toBeVisible()
     await expect(inspector.getByText('Verified source result', { exact: true })).toBeVisible()
@@ -110,11 +118,20 @@ test('installed-entry renderer opens native Operations over genuine signed Works
     })
     await signed.getByRole('button', { name: title, exact: true }).click({ timeout: 35_000 })
     await expect(inspector.getByText(runId, { exact: true })).toBeVisible()
+    await expect(rails.getByRole('tab', { name: 'Execution History', exact: true, selected: true })).toBeVisible()
+    const active = rails.getByRole('tab', { selected: true })
+
+    await expect.poll(async () => {
+      const [trigger, indicator] = await Promise.all([active.boundingBox(), marker.boundingBox()])
+
+      return trigger && indicator ? Math.abs(trigger.x - indicator.x) : null
+    }).toBeLessThanOrEqual(1)
+    await rails.screenshot({ path: test.info().outputPath('signed-operations-active-rail.png') })
     await inspector.getByRole('button', { name: 'Open exact task revision', exact: true }).click()
     await expect(inspector.getByText(workId, { exact: true })).toBeVisible()
     await inspector.getByRole('button', { name: 'Open original Chat', exact: true }).click()
     await expect(page).toHaveURL(new RegExp('#/' + chatId + '$'))
-    await expect(page.getByText('A harmless retained Chat for the operations result check.', { exact: true })).toBeVisible({ timeout: 25_000 })
+    await expect(page.locator('[data-slot="aui_directive-text"]').filter({ hasText: /^A harmless retained Chat for the operations result check\.$/ })).toBeVisible({ timeout: 25_000 })
 
     // After both modes are ready, switch through the normal footer selector in
     // this same Electron window. A remote read must not leak into local Tasks.

@@ -1688,7 +1688,7 @@ export { PALETTE_AREA, type PaletteContribution } from '@/app/command-palette/co
  *  rendered inline, in place, anywhere else (a split route tile). Prefer it
  *  over a raw `<Contribute area={WORKSPACE_PAGE_HEADER_AREA}>`, which nothing
  *  paints outside the workspace pane. */
-export { WorkspacePageHeaderControl } from '@/app/contrib/workspace-page-header'
+export { useWorkspacePageRailSlots, WorkspacePageHeaderControl } from '@/app/contrib/workspace-page-header'
 /** THE overdue test for a cron job's `next_run_at`: non-null once the stored slot
  *  sits past the scheduler grace and the job is expected to fire. Every surface
  *  that prints a next run switches its label on this (`t.cron.next` →

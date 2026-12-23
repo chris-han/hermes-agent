@@ -25,6 +25,10 @@ type KanbanMessages = {
   title: string
   orchestrationSettings: string
   newTask: string
+  operationsSearch: string
+  operationsWaiting: string
+  operationsClosed: string
+  operationsInspector: string
   filterCards: string
   noMatch: string
   noTasks: string
@@ -250,6 +254,10 @@ export const en: KanbanMessages = {
   title: 'Kanban',
   orchestrationSettings: 'Orchestration settings',
   newTask: 'New task',
+  operationsSearch: 'Search tasks',
+  operationsWaiting: 'Waiting',
+  operationsClosed: 'Closed',
+  operationsInspector: 'Task Inspector',
   filterCards: 'Filter cards…',
   noMatch: 'No tasks match the filters',
   noTasks: 'No tasks on this board',
@@ -478,6 +486,10 @@ const ja: KanbanMessages = {
   title: 'カンバン',
   orchestrationSettings: 'オーケストレーション設定',
   newTask: '新しいタスク',
+  operationsSearch: 'タスクを検索',
+  operationsWaiting: '待機中',
+  operationsClosed: '完了',
+  operationsInspector: 'タスクインスペクター',
   filterCards: 'カードを絞り込み…',
   noMatch: 'フィルタに一致するタスクはありません',
   noTasks: 'このボードにタスクはありません',
@@ -705,6 +717,10 @@ const zh: KanbanMessages = {
   title: '看板',
   orchestrationSettings: '编排设置',
   newTask: '新建任务',
+  operationsSearch: '搜索任务',
+  operationsWaiting: '等待',
+  operationsClosed: '已关闭',
+  operationsInspector: '任务检查器',
   filterCards: '筛选卡片…',
   noMatch: '没有符合筛选条件的任务',
   noTasks: '此面板暂无任务',
@@ -929,6 +945,10 @@ const zhHant: KanbanMessages = {
   title: '看板',
   orchestrationSettings: '編排設定',
   newTask: '新增任務',
+  operationsSearch: '搜尋任務',
+  operationsWaiting: '等待',
+  operationsClosed: '已關閉',
+  operationsInspector: '任務檢查器',
   filterCards: '篩選卡片…',
   noMatch: '沒有符合篩選條件的任務',
   noTasks: '此面板尚無任務',

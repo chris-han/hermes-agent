@@ -182,7 +182,43 @@ test('native Desktop Operations opens the real board, schedules and retained run
     await page.getByRole('menuitem', { name: 'Tasks', exact: true }).click()
     await expect(tasks.getByText(taskName, { exact: true })).toBeVisible({ timeout: 20_000 })
     await expectOperationsRailSelection(page, 'Tasks')
-    await page.screenshot({ path: test.info().outputPath('operations-tasks-with-native-card.png') })
+    const waiting = tasks.getByRole('group', { name: 'Waiting', exact: true })
+    const card = waiting.getByRole('button').filter({ hasText: taskName })
+    const search = page.getByLabel('Search tasks', { exact: true })
+
+    for (const name of ['Ready', 'Waiting', 'Running', 'Closed']) {
+      await expect(tasks.getByRole('group', { name, exact: true })).toHaveCount(1)
+    }
+
+    for (const name of ['Triage', 'Todo', 'Scheduled', 'Blocked']) {
+      await expect(tasks.getByRole('group', { name, exact: true })).toHaveCount(0)
+    }
+
+    await expect(search).toBeVisible()
+    await expect(tasks.getByLabel('Search tasks', { exact: true })).toHaveCount(0)
+    await expect(tasks.getByLabel('Filter cards…', { exact: true })).toHaveCount(0)
+    await search.fill('deliberately-no-match')
+    await expect(card).toHaveCount(0)
+    await search.clear()
+    await expect(card).toContainText('Blocked')
+
+    const edge = await card.evaluate(element => {
+      const style = getComputedStyle(element)
+
+      return [style.borderLeftWidth, style.borderRightWidth, style.borderLeftColor, style.borderRightColor]
+    })
+
+    expect(edge[0]).toBe(edge[1])
+    expect(edge[2]).toBe(edge[3])
+    await tasks.getByRole('group', { name: 'Closed', exact: true }).scrollIntoViewIfNeeded()
+    await expect(tasks.getByRole('group', { name: 'Closed', exact: true })).toBeInViewport()
+    await card.click()
+    const globalInspector = page.locator('[data-slot="operations-preview-inspector"]')
+    const detail = globalInspector.getByRole('region', { name: 'Task Inspector', exact: true })
+
+    await expect(detail.getByRole('heading', { name: taskName, exact: true })).toBeVisible()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await page.screenshot({ path: test.info().outputPath('operations-native-card-global-inspector.png') })
   } finally {
     await app?.close().catch(() => undefined)
     await inference.close()

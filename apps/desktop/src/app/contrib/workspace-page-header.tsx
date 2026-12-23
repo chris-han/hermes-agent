@@ -28,3 +28,14 @@ export function WorkspacePageHeaderControl({ children, id }: { children: ReactNo
     <>{children}</>
   )
 }
+
+/** Existing workbench rails for a contribution mounted by an owning page. */
+export const WorkspacePageRailSlotsContext = createContext<null | {
+  controls: HTMLElement | null
+  inspector: HTMLElement | null
+  revealInspector: () => void
+}>(null)
+
+export function useWorkspacePageRailSlots() {
+  return useContext(WorkspacePageRailSlotsContext)
+}

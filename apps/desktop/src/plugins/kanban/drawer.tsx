@@ -833,11 +833,13 @@ function FeedTabs({
 export function TaskDrawer({
   columns,
   id,
+  inspector = false,
   onClose,
   onOpen
 }: {
   columns: string[]
   id: null | string
+  inspector?: boolean
   onClose: () => void
   onOpen: (id: string) => void
 }) {
@@ -965,6 +967,222 @@ export function TaskDrawer({
   // The body box is split into two independently scrolling columns, so it
   // clips instead of scrolling itself; its height follows the content up to
   // the cap.
+  const Title = inspector ? 'h2' : DialogTitle
+
+  const content = (
+    <>
+      <header className="flex flex-col gap-2 px-5 pt-4 pb-3">
+        <div className="flex items-center gap-2">
+          {task ? (
+            <StatusMenu columns={columns} onMove={move} status={task.status} />
+          ) : (
+            <span className="font-mono text-sm text-(--ui-text-tertiary)">{shortId(id)}</span>
+          )}
+          {task && (
+            <span className="font-mono text-[0.625rem] text-(--ui-text-quaternary)" data-selectable-text="true">
+              {shortId(task.id)}
+            </span>
+          )}
+          <div className="ml-auto flex items-center gap-0.5">
+            {task && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button aria-label={k.taskActions} size="icon-xs" variant="ghost">
+                    <Codicon name="ellipsis" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      void navigator.clipboard.writeText(task.id)
+                      host.notify({ kind: 'info', message: k.copiedId(task.id) })
+                    }}
+                  >
+                    <Codicon name="copy" size="0.85rem" />
+                    {k.copyTaskId}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      void navigator.clipboard.writeText(task.title || task.id)
+                      host.notify({ kind: 'info', message: k.copiedTitle })
+                    }}
+                  >
+                    <Codicon name="copy" size="0.85rem" />
+                    {k.copyTitle}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={mutate(() => patchTask(task.id, { status: 'archived' }), onClose)}>
+                    <Codicon name="archive" size="0.85rem" />
+                    {k.archive}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    className="text-destructive"
+                    onSelect={mutate(() => deleteTask(task.id), onClose)}
+                  >
+                    <Codicon name="trash" size="0.85rem" />
+                    {k.delete}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+            <Button aria-label={k.close} onClick={onClose} size="icon-xs" variant="ghost">
+              <Codicon name="close" />
+            </Button>
+          </div>
+        </div>
+        <Title className="leading-snug" data-selectable-text="true">
+          {task ? task.title || task.id : shortId(id)}
+        </Title>
+      </header>
+
+      <div className="flex min-h-0 flex-1 flex-col" data-selectable-text="true">
+        {errorMessage ? (
+          <ErrorState title={errorMessage} />
+        ) : !detail || !task ? (
+          <div className="grid h-32 place-items-center">
+            <Loader type="lemniscate-bloom" />
+          </div>
+        ) : (
+          <div className={inspector ? "flex min-w-0 flex-col" : "flex min-h-0 flex-1"}>
+            <div className="min-w-0 flex-1 overflow-y-auto px-5 pb-5">
+              <div className="flex flex-col gap-5">
+                {task.status === 'ready' && !task.assignee && !defaultAssignee && (
+                  <Callout title={k.readyUnassignedTitle} tone={SEVERITY_TONE.warning}>
+                    <p className="text-[0.6875rem] leading-relaxed text-(--ui-text-secondary)">
+                      {k.readyUnassignedBody}
+                    </p>
+                  </Callout>
+                )}
+
+                {task.diagnostics && task.diagnostics.length > 0 && (
+                  <Section label={k.diagnosticsN(task.diagnostics.length)}>
+                    <Diagnostics
+                      items={task.diagnostics}
+                      onReclaim={() => void mutate(() => reclaimTask(task.id))()}
+                      onUnblock={() =>
+                        void mutate(
+                          () => patchTask(task.id, { status: 'ready' }),
+                          () => host.notify({ kind: 'success', message: k.unblockedMessage(shortId(task.id)) })
+                        )()
+                      }
+                    />
+                  </Section>
+                )}
+
+                <DescriptionSection
+                  body={task.body}
+                  onSave={body => void mutate(() => patchTask(task.id, { body }))()}
+                />
+
+                {task.result && (
+                  <Section label={k.result}>
+                    <TaskMarkdown text={task.result} />
+                  </Section>
+                )}
+
+                {task.latest_summary && !isAdminSummary(task.latest_summary) && (
+                  <Section label={k.latestSummary}>
+                    <TaskMarkdown text={task.latest_summary} />
+                  </Section>
+                )}
+
+                <FeedTabs
+                  commentPending={commentMut.isPending || requeueMut.isPending}
+                  detail={detail}
+                  log={log ?? null}
+                  onComment={body => commentMut.mutate(body)}
+                  onRequeue={body => requeueMut.mutate(body)}
+                  running={running}
+                />
+              </div>
+            </div>
+            <aside className={inspector ? "flex min-w-0 flex-col gap-4 border-t border-(--ui-stroke-tertiary) px-4 py-4" : "flex w-64 shrink-0 flex-col gap-4 overflow-y-auto border-l border-(--ui-stroke-tertiary) px-4 pb-5"}>
+              <MetaRow label={k.assignee}>
+                <AssigneeMenu
+                  current={task.assignee}
+                  onReassign={profile => void mutate(() => reassignTask(task.id, profile))()}
+                />
+              </MetaRow>
+              {typeof task.priority === 'number' && (
+                <MetaRow label={k.metaPriority}>
+                  <PriorityGlyph priority={task.priority} />
+                </MetaRow>
+              )}
+              {task.tenant && <MetaRow label={k.metaTenant}>{task.tenant}</MetaRow>}
+              {/* #124391 — block detail the API already returns. The kind is
+                  retained across unblock, so present it as CURRENT only
+                  while the card sits in the blocked column. */}
+              {task.status === 'blocked' && task.block_kind && (
+                <MetaRow label={k.blockReason}>
+                  <Tip label={k.blockKindTip(task.block_kind)}>
+                    <span className="cursor-help text-destructive">{task.block_kind}</span>
+                  </Tip>
+                </MetaRow>
+              )}
+              {typeof task.block_recurrences === 'number' && task.block_recurrences > 0 && (
+                <MetaRow label={k.blockRecurrences}>
+                  <Tip label={k.blockRecurrencesTip}>
+                    <span className="cursor-help">×{task.block_recurrences}</span>
+                  </Tip>
+                </MetaRow>
+              )}
+              {typeof task.consecutive_failures === 'number' && task.consecutive_failures > 0 && (
+                <MetaRow label={k.consecutiveFailures}>{task.consecutive_failures}</MetaRow>
+              )}
+              {task.last_failure_error && (
+                <MetaRow label={k.lastFailureError}>
+                  <span className="whitespace-pre-wrap font-mono text-[0.65rem] leading-snug text-(--ui-text-tertiary)">
+                    {task.last_failure_error}
+                  </span>
+                </MetaRow>
+              )}
+              {task.workspace_path && (
+                <MetaRow label={k.workspace}>
+                  <WorkspaceValue kind={task.workspace_kind} path={task.workspace_path} />
+                </MetaRow>
+              )}
+              <MetaRow label={k.model}>
+                <ModelOverrideField
+                  onChange={next => void mutate(() => patchTask(task.id, overridePatch(next)))()}
+                  value={{
+                    effort: task.reasoning_effort ?? '',
+                    model: task.model_override ?? '',
+                    provider: task.provider_override ?? ''
+                  }}
+                />
+              </MetaRow>
+              {(detail.links.parents.length > 0 || detail.links.children.length > 0) &&
+                (['parents', 'children'] as const).map(side =>
+                  detail.links[side].length > 0 ? (
+                    <MetaRow key={side} label={side === 'parents' ? k.blockedBy : k.blocks}>
+                      <LinkChips ids={detail.links[side]} linkTitles={linkTitles} onOpen={onOpen} />
+                    </MetaRow>
+                  ) : null
+                )}
+              {task.created_by && <MetaRow label={k.metaCreatedBy}>{task.created_by}</MetaRow>}
+              {ago(task.created_at) && <MetaRow label={k.metaCreated}>{ago(task.created_at)}</MetaRow>}
+              {running && task.worker_pid ? <MetaRow label={k.metaWorkerPid}>{task.worker_pid}</MetaRow> : null}
+              <EstimateSection id={task.id} />
+
+              {Array.isArray(detail.attachments) && (
+                <AttachmentsSection
+                  attachments={detail.attachments}
+                  onDownload={detail.downloadAttachment}
+                  onUpload={file => uploadMut.mutate(file)}
+                  pending={uploadMut.isPending}
+                />
+              )}
+            </aside>
+          </div>
+        )}
+      </div>
+    </>
+  )
+
+  if (inspector) {
+    return <section aria-label={k.operationsInspector} className="min-h-0 min-w-0 flex-1 overflow-y-auto">{content}</section>
+  }
+
   return (
     <Dialog onOpenChange={open => !open && onClose()} open>
       <DialogContent
@@ -973,211 +1191,7 @@ export function TaskDrawer({
         className="w-[min(62rem,94vw)] max-w-none"
         showCloseButton={false}
       >
-        <header className="flex flex-col gap-2 px-5 pt-4 pb-3">
-          <div className="flex items-center gap-2">
-            {task ? (
-              <StatusMenu columns={columns} onMove={move} status={task.status} />
-            ) : (
-              <span className="font-mono text-sm text-(--ui-text-tertiary)">{shortId(id)}</span>
-            )}
-            {task && (
-              <span className="font-mono text-[0.625rem] text-(--ui-text-quaternary)" data-selectable-text="true">
-                {shortId(task.id)}
-              </span>
-            )}
-            <div className="ml-auto flex items-center gap-0.5">
-              {task && (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button aria-label={k.taskActions} size="icon-xs" variant="ghost">
-                      <Codicon name="ellipsis" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem
-                      onSelect={() => {
-                        void navigator.clipboard.writeText(task.id)
-                        host.notify({ kind: 'info', message: k.copiedId(task.id) })
-                      }}
-                    >
-                      <Codicon name="copy" size="0.85rem" />
-                      {k.copyTaskId}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onSelect={() => {
-                        void navigator.clipboard.writeText(task.title || task.id)
-                        host.notify({ kind: 'info', message: k.copiedTitle })
-                      }}
-                    >
-                      <Codicon name="copy" size="0.85rem" />
-                      {k.copyTitle}
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem onSelect={mutate(() => patchTask(task.id, { status: 'archived' }), onClose)}>
-                      <Codicon name="archive" size="0.85rem" />
-                      {k.archive}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      className="text-destructive"
-                      onSelect={mutate(() => deleteTask(task.id), onClose)}
-                    >
-                      <Codicon name="trash" size="0.85rem" />
-                      {k.delete}
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              )}
-              <Button aria-label={k.close} onClick={onClose} size="icon-xs" variant="ghost">
-                <Codicon name="close" />
-              </Button>
-            </div>
-          </div>
-          <DialogTitle className="leading-snug" data-selectable-text="true">
-            {task ? task.title || task.id : shortId(id)}
-          </DialogTitle>
-        </header>
-
-        <div className="flex min-h-0 flex-1 flex-col" data-selectable-text="true">
-          {errorMessage ? (
-            <ErrorState title={errorMessage} />
-          ) : !detail || !task ? (
-            <div className="grid h-32 place-items-center">
-              <Loader type="lemniscate-bloom" />
-            </div>
-          ) : (
-            <div className="flex min-h-0 flex-1">
-              <div className="min-w-0 flex-1 overflow-y-auto px-5 pb-5">
-                <div className="flex flex-col gap-5">
-                  {task.status === 'ready' && !task.assignee && !defaultAssignee && (
-                    <Callout title={k.readyUnassignedTitle} tone={SEVERITY_TONE.warning}>
-                      <p className="text-[0.6875rem] leading-relaxed text-(--ui-text-secondary)">
-                        {k.readyUnassignedBody}
-                      </p>
-                    </Callout>
-                  )}
-
-                  {task.diagnostics && task.diagnostics.length > 0 && (
-                    <Section label={k.diagnosticsN(task.diagnostics.length)}>
-                      <Diagnostics
-                        items={task.diagnostics}
-                        onReclaim={() => void mutate(() => reclaimTask(task.id))()}
-                        onUnblock={() =>
-                          void mutate(
-                            () => patchTask(task.id, { status: 'ready' }),
-                            () => host.notify({ kind: 'success', message: k.unblockedMessage(shortId(task.id)) })
-                          )()
-                        }
-                      />
-                    </Section>
-                  )}
-
-                  <DescriptionSection
-                    body={task.body}
-                    onSave={body => void mutate(() => patchTask(task.id, { body }))()}
-                  />
-
-                  {task.result && (
-                    <Section label={k.result}>
-                      <TaskMarkdown text={task.result} />
-                    </Section>
-                  )}
-
-                  {task.latest_summary && !isAdminSummary(task.latest_summary) && (
-                    <Section label={k.latestSummary}>
-                      <TaskMarkdown text={task.latest_summary} />
-                    </Section>
-                  )}
-
-                  <FeedTabs
-                    commentPending={commentMut.isPending || requeueMut.isPending}
-                    detail={detail}
-                    log={log ?? null}
-                    onComment={body => commentMut.mutate(body)}
-                    onRequeue={body => requeueMut.mutate(body)}
-                    running={running}
-                  />
-                </div>
-              </div>
-              <aside className="flex w-64 shrink-0 flex-col gap-4 overflow-y-auto border-l border-(--ui-stroke-tertiary) px-4 pb-5">
-                <MetaRow label={k.assignee}>
-                  <AssigneeMenu
-                    current={task.assignee}
-                    onReassign={profile => void mutate(() => reassignTask(task.id, profile))()}
-                  />
-                </MetaRow>
-                {typeof task.priority === 'number' && (
-                  <MetaRow label={k.metaPriority}>
-                    <PriorityGlyph priority={task.priority} />
-                  </MetaRow>
-                )}
-                {task.tenant && <MetaRow label={k.metaTenant}>{task.tenant}</MetaRow>}
-                {/* #124391 — block detail the API already returns. The kind is
-                    retained across unblock, so present it as CURRENT only
-                    while the card sits in the blocked column. */}
-                {task.status === 'blocked' && task.block_kind && (
-                  <MetaRow label={k.blockReason}>
-                    <Tip label={k.blockKindTip(task.block_kind)}>
-                      <span className="cursor-help text-destructive">{task.block_kind}</span>
-                    </Tip>
-                  </MetaRow>
-                )}
-                {typeof task.block_recurrences === 'number' && task.block_recurrences > 0 && (
-                  <MetaRow label={k.blockRecurrences}>
-                    <Tip label={k.blockRecurrencesTip}>
-                      <span className="cursor-help">×{task.block_recurrences}</span>
-                    </Tip>
-                  </MetaRow>
-                )}
-                {typeof task.consecutive_failures === 'number' && task.consecutive_failures > 0 && (
-                  <MetaRow label={k.consecutiveFailures}>{task.consecutive_failures}</MetaRow>
-                )}
-                {task.last_failure_error && (
-                  <MetaRow label={k.lastFailureError}>
-                    <span className="whitespace-pre-wrap font-mono text-[0.65rem] leading-snug text-(--ui-text-tertiary)">
-                      {task.last_failure_error}
-                    </span>
-                  </MetaRow>
-                )}
-                {task.workspace_path && (
-                  <MetaRow label={k.workspace}>
-                    <WorkspaceValue kind={task.workspace_kind} path={task.workspace_path} />
-                  </MetaRow>
-                )}
-                <MetaRow label={k.model}>
-                  <ModelOverrideField
-                    onChange={next => void mutate(() => patchTask(task.id, overridePatch(next)))()}
-                    value={{
-                      effort: task.reasoning_effort ?? '',
-                      model: task.model_override ?? '',
-                      provider: task.provider_override ?? ''
-                    }}
-                  />
-                </MetaRow>
-                {(detail.links.parents.length > 0 || detail.links.children.length > 0) &&
-                  (['parents', 'children'] as const).map(side =>
-                    detail.links[side].length > 0 ? (
-                      <MetaRow key={side} label={side === 'parents' ? k.blockedBy : k.blocks}>
-                        <LinkChips ids={detail.links[side]} linkTitles={linkTitles} onOpen={onOpen} />
-                      </MetaRow>
-                    ) : null
-                  )}
-                {task.created_by && <MetaRow label={k.metaCreatedBy}>{task.created_by}</MetaRow>}
-                {ago(task.created_at) && <MetaRow label={k.metaCreated}>{ago(task.created_at)}</MetaRow>}
-                {running && task.worker_pid ? <MetaRow label={k.metaWorkerPid}>{task.worker_pid}</MetaRow> : null}
-                <EstimateSection id={task.id} />
-
-                {Array.isArray(detail.attachments) && (
-                  <AttachmentsSection
-                    attachments={detail.attachments}
-                    onDownload={detail.downloadAttachment}
-                    onUpload={file => uploadMut.mutate(file)}
-                    pending={uploadMut.isPending}
-                  />
-                )}
-              </aside>
-            </div>
-          )}
-        </div>
+        {content}
       </DialogContent>
     </Dialog>
   )
