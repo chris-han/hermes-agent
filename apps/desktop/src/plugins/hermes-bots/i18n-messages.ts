@@ -214,6 +214,7 @@ export type BotsMessages = {
     pickPet: string
     petLoadFailed: string
     imageTooLarge: string
+    svgInvalid: string
     generationFailed: string
     savedLocally: string
     savedLocallyDescriptionFailed: string

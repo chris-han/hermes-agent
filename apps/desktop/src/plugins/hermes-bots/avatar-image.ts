@@ -5,6 +5,7 @@
  */
 
 import { atom, host } from '@hermes/plugin-sdk'
+import DOMPurify from 'dompurify'
 
 import { getPluginCtx } from './shared'
 
@@ -38,11 +39,105 @@ export function normalizeAvatarImage(dataUrl: string, edge = 256): Promise<strin
   })
 }
 
+// Uploaded vector avatars are deliberately a bounded, standalone drawing:
+// reuse the existing sanitizer and image canvas, never mount uploaded markup
+// in the document, and never pass raw vectors to the profile asset owner.
+const AVATAR_SVG_TAGS = [
+  'body', // DOMPurify's inert HTML wrapper; only the SVG root is serialized.
+  'svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon',
+  'defs', 'linearGradient', 'radialGradient', 'stop', 'clipPath', 'mask', 'title', 'desc'
+]
+
+const AVATAR_SVG_ATTRS = [
+  'xmlns', 'viewBox', 'width', 'height', 'preserveAspectRatio', 'id', 'transform',
+  'x', 'y', 'x1', 'x2', 'y1', 'y2', 'cx', 'cy', 'r', 'rx', 'ry', 'fx', 'fy', 'fr',
+  'd', 'points', 'fill', 'fill-rule', 'fill-opacity', 'stroke', 'stroke-width',
+  'stroke-opacity', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray',
+  'stroke-dashoffset', 'stroke-miterlimit', 'opacity', 'stop-color', 'stop-opacity',
+  'offset', 'gradientUnits', 'gradientTransform', 'spreadMethod', 'clip-path',
+  'clip-rule', 'clipPathUnits', 'mask', 'maskUnits', 'maskContentUnits'
+]
+
+const SAFE_PAINT = /^(?:[a-z]+|#[0-9a-f]{3,8}|(?:rgb|rgba|hsl|hsla)\([\d.% ,+-]+\))$/i
+const LOCAL_REFERENCE = /^url\(#[A-Za-z_][A-Za-z0-9_.-]*\)$/
+const SVG_NS = 'http://www.w3.org/2000/svg'
+
+export function sanitizeAvatarSvg(source: string, edge = 256): null | string {
+  const fragment = DOMPurify.sanitize(source, {
+    ALLOWED_TAGS: AVATAR_SVG_TAGS,
+    ALLOWED_ATTR: AVATAR_SVG_ATTRS,
+    ALLOW_ARIA_ATTR: false,
+    ALLOW_DATA_ATTR: false,
+    RETURN_DOM_FRAGMENT: true
+  })
+
+  const root = fragment.firstElementChild
+
+  if (DOMPurify.removed.length || fragment.childElementCount !== 1 ||
+      root?.localName !== 'svg' || root.namespaceURI !== SVG_NS) {
+    return null
+  }
+
+  // URI-bearing presentation attributes are CSS, not DOMPurify's href policy.
+  // Permit simple paint and same-document fragments only, no URL escapes,
+  // remote resources, embedded data, or stylesheet/script execution.
+  for (const node of [root, ...root.querySelectorAll('*')]) {
+    for (const name of ['fill', 'stroke', 'stop-color', 'clip-path', 'mask']) {
+      const value = node.getAttribute(name)?.trim()
+
+      if (value === undefined) {continue}
+      const paint = name === 'fill' || name === 'stroke' || name === 'stop-color'
+
+      if (!(value === 'none' || (paint && SAFE_PAINT.test(value)) || LOCAL_REFERENCE.test(value))) {
+        return null
+      }
+    }
+  }
+
+  let viewBox = root.getAttribute('viewBox')
+
+  if (!viewBox) {
+    const width = root.getAttribute('width') ?? ''
+    const height = root.getAttribute('height') ?? ''
+
+    if (![width, height].every(value => /^\d+(?:\.\d+)?(?:px)?$/.test(value))) {
+      return null
+    }
+
+    viewBox = '0 0 ' + parseFloat(width) + ' ' + parseFloat(height)
+  }
+
+  const geometry = viewBox.trim().split(/[\s,]+/).map(Number)
+
+  if (geometry.length !== 4 || !geometry.every(Number.isFinite) || geometry[2] <= 0 || geometry[3] <= 0) {
+    return null
+  }
+
+  root.setAttribute('viewBox', geometry.join(' '))
+  root.setAttribute('xmlns', SVG_NS)
+  root.setAttribute('width', String(edge))
+  root.setAttribute('height', String(edge))
+  root.setAttribute('preserveAspectRatio', 'xMidYMid meet')
+
+  return new XMLSerializer().serializeToString(root)
+}
+
+export async function rasterizeSvgAvatar(source: string): Promise<null | string> {
+  const markup = sanitizeAvatarSvg(source)
+
+  if (!markup) {return null}
+  const png = await normalizeAvatarImage('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup))
+
+  // normalizeAvatarImage's ordinary raster fallback is intentionally not
+  // allowed to store or return an SVG data URL.
+  return png.startsWith('data:image/png;base64,') ? png : null
+}
+
 export function pickImageFromDevice(): Promise<null | string> {
   return new Promise(resolve => {
     const input = document.createElement('input')
     input.type = 'file'
-    input.accept = 'image/png,image/jpeg,image/webp,image/gif'
+    input.accept = 'image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.svg'
 
     input.onchange = () => {
       const file = input.files?.[0]
@@ -61,9 +156,28 @@ export function pickImageFromDevice(): Promise<null | string> {
       }
 
       const reader = new FileReader()
-      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null)
+      const svg = file.type === 'image/svg+xml' || /\.svg$/i.test(file.name)
+
+      reader.onload = async () => {
+        if (typeof reader.result !== 'string') {return resolve(null)}
+
+        if (!svg) {return resolve(reader.result)}
+        const png = await rasterizeSvgAvatar(reader.result).catch(() => null)
+
+        if (!png) {
+          host.notify({
+            kind: 'error',
+            message: getPluginCtx()?.i18n?.t('avatar.svgInvalid') ?? 'SVG avatar must be a self-contained static vector drawing.'
+          })
+        }
+
+        resolve(png)
+      }
+
       reader.onerror = () => resolve(null)
-      reader.readAsDataURL(file)
+
+      if (svg) {reader.readAsText(file)}
+      else {reader.readAsDataURL(file)}
     }
 
     input.click()
