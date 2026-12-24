@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
+
 import type { RendererWorkspacePort } from '@/renderer-host'
+
 import { signedOperationsTaskChat } from './operations-task-chat'
 
 const scope = { userId: 'user', organizationId: 'org', workspaceId: 'ws' }
@@ -11,6 +13,7 @@ describe('same signed Fidelis Chat owner', () => {
   it('retains the original session and confirms the one durable user request', async () => {
     const result = { sessionId: session, messages: [{ messageId: 'm', role: 'user',
       metadata: { durable_request_id: request } }] }
+
     const send = vi.fn(async () => result)
     const history = vi.fn(async () => result)
     const resolve = vi.fn(async () => owner)
@@ -25,6 +28,7 @@ describe('same signed Fidelis Chat owner', () => {
   it('does not redirect a result after the Workspace owner changes', async () => {
     const result = { sessionId: session, messages: [{ messageId: 'm', role: 'user',
       metadata: { durable_request_id: request } }] }
+
     const send = vi.fn(async () => result)
     const resolve = vi.fn().mockResolvedValueOnce(owner).mockRejectedValueOnce(new Error('owner changed'))
     const chat = signedOperationsTaskChat({ send } as unknown as RendererWorkspacePort, resolve)!

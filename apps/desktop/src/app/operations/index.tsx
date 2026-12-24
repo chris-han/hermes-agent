@@ -20,9 +20,9 @@ import { WorkspacePageRailSlotsContext } from '../contrib/workspace-page-header'
 import { CronView } from '../cron'
 import { ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, contributedRoutes, NATIVE_OPERATIONS_ROUTE, navigateToWorkspacePage, ROUTES_AREA } from '../routes'
 
+import { LocalProfileOperations } from './local'
 import { desktopOperationsOwner, desktopOperationsScope, OPERATIONS_DESTINATIONS, operationsDestination, operationsLabel, operationsSearch } from './navigation'
 import { SignedWorkspaceOperations } from './workspace'
-import { LocalProfileOperations } from './local'
 
 export function DesktopOperationsView({ onOpenSession }: {
   onOpenSession: (sessionId: string, session?: SessionInfo) => void
@@ -96,7 +96,7 @@ export function DesktopOperationsView({ onOpenSession }: {
         />}
       >
         {!switching && owner === 'native' && !agentScope && <>
-        {kanban && getRendererHost()?.nativeWorkspaceOperations && <Button size="xs" variant="ghost" onClick={() => navigate(NATIVE_OPERATIONS_ROUTE + '?agent-scope=')}>{zh ? 'Agent' : 'Agents'}</Button>}
+        {kanban && getRendererHost()?.nativeWorkspaceOperations && <Button onClick={() => navigate(NATIVE_OPERATIONS_ROUTE + '?agent-scope=')} size="xs" variant="ghost">{zh ? 'Agent' : 'Agents'}</Button>}
         <Button onClick={() => navigateToWorkspacePage(navigate, ARTIFACTS_ROUTE)} size="xs" variant="ghost">
           {t.sidebar.nav.artifacts}
         </Button>
@@ -115,8 +115,8 @@ export function DesktopOperationsView({ onOpenSession }: {
       : <section aria-label={operationsLabel(destination, locale)} className="flex h-full min-h-0 min-w-0 flex-col" data-operations-owner="native">
       {!connection ? <p className="p-4 text-sm text-muted-foreground" role="status">
         {zh ? '正在连接运行环境…' : 'Connecting to the runtime…'}
-      </p> : agentScope ? kanban && getRendererHost()?.nativeWorkspaceOperations ? <LocalProfileOperations key={scope} search={changedScope ? resetSearch : search} controls={ownerControls} />
-      : <p role="status" className="p-4 text-sm">{zh ? '原生 Agent 范围不可用。' : 'Native agent scope is unavailable.'}</p>
+      </p> : agentScope ? kanban && getRendererHost()?.nativeWorkspaceOperations ? <LocalProfileOperations controls={ownerControls} key={scope} search={changedScope ? resetSearch : search} />
+      : <p className="p-4 text-sm" role="status">{zh ? '原生 Agent 范围不可用。' : 'Native agent scope is unavailable.'}</p>
       : destination === 'tasks' ? kanban ? (
         <ContribBoundary id={kanban.key} key={scope}>
           <WorkspacePageRailSlotsContext.Provider value={{ controls: ownerControls, inspector, revealInspector: () => revealTaskPane('inspector') }}>

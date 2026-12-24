@@ -11,23 +11,29 @@ type ResolveOwner = (sessionId: string, signal: AbortSignal) =>
  * current owner independently before and after every asynchronous call. */
 export function signedOperationsTaskChat(port: RendererWorkspacePort, resolveOwner: ResolveOwner): Chat | undefined {
   const send = port.send
+
   if (!send) {return}
+
   return {
     async history(sessionId, signal) {
       const { origin, scope } = await resolveOwner(sessionId, signal)
       const retained = await port.history(origin, scope, sessionId)
       await resolveOwner(sessionId, signal)
+
       if (retained.sessionId !== sessionId) {throw new Error('The signed Chat changed.')}
+
       return retained
     },
     async send(sessionId, text, requestIdentity, signal) {
       const { origin, scope } = await resolveOwner(sessionId, signal)
       const retained = await send(origin, scope, sessionId, text, requestIdentity)
       await resolveOwner(sessionId, signal)
+
       if (retained.sessionId !== sessionId || retained.messages.filter(row =>
         row.role === 'user' && row.metadata?.durable_request_id === requestIdentity).length !== 1) {
         throw new Error('The original Chat did not confirm this message.')
       }
+
       return retained
     }
   }

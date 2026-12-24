@@ -1,22 +1,29 @@
 import { webcrypto } from 'node:crypto'
+
 import { describe, expect, it, vi } from 'vitest'
-import { createLocalAgentRead } from './local-agent-scope'
+
 import type { KanbanBoard, KanbanTaskDetail } from '@/plugins/kanban/types'
 import type { ProfileInfo } from '@/types/hermes'
+
+import { createLocalAgentRead } from './local-agent-scope'
 
 const profiles = [{name:'default',is_default:true},{name:'alpha',is_default:false},{name:'beta',is_default:false},{name:'empty',is_default:false}] as ProfileInfo[]
 const task = (id:string, assignee:string) => ({id,title:id,status:'ready',assignee})
 const board = (revision=7):KanbanBoard => ({columns:[{name:'ready',tasks:[task('a','alpha'),task('b','beta'),task('unassigned','')]}],assignees:['alpha','beta'],tenants:[],latest_event_id:revision,now:0})
+
 const fixture = () => {
   let selected = ''
   let owner = 'local-board'
   const fetchBoard = vi.fn(async()=>board())
   const fetchProfiles = vi.fn(async()=>profiles)
   const fetchTask = vi.fn(async(id:string) => ({task: task(id,'alpha'), links:{parents:['b'],children:[]},comments:[],events:[],runs:[]} as KanbanTaskDetail))
+
   const read = createLocalAgentRead({owner:'local-board',ownerNow:()=>owner,selected:()=>selected,fetchBoard,fetchProfiles,fetchTask,
     digest: bytes => webcrypto.subtle.digest('SHA-256',bytes)})
+
   return {read,choose:(ref:string)=>{selected=ref},replaceOwner:()=>{owner='foreign'},fetchBoard,fetchTask,fetchProfiles}
 }
+
 describe('native local profile scoped Operations',()=>{
   it('exposes real profile assignments and an exact board revision; default is not a subagent',async()=>{
     const f=fixture()
@@ -40,7 +47,9 @@ describe('native local profile scoped Operations',()=>{
     f.choose(scopes[0].scope_ref)
     f.fetchTask.mockResolvedValueOnce({task:task('a','beta'),links:{parents:[],children:[]},comments:[],events:[],runs:[]} as KanbanTaskDetail)
     await expect(f.read({workId:'a'})).rejects.toThrow()
-    f.fetchBoard.mockImplementationOnce(async()=>{f.replaceOwner();return board()})
+    f.fetchBoard.mockImplementationOnce(async()=>{f.replaceOwner();
+
+return board()})
     await expect(f.read('agents')).rejects.toThrow()
   })
   it('refuses when board event watermark changes while reading the task',async()=>{

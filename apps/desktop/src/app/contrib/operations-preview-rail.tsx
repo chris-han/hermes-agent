@@ -1,12 +1,12 @@
-import { useCallback, useLayoutEffect, useRef } from 'react'
 import { atom } from 'nanostores'
+import { useCallback, useLayoutEffect, useRef } from 'react'
 import { useLocation } from 'react-router'
 
 import { $narrowPaneReveal, OPERATIONS_PREVIEW_CHAT_PANE, revealTreePane, setNarrowPaneReveal } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
-import { revealAsimovPaneOnNarrow } from '@/store/layout'
 import { useI18n } from '@/i18n'
 import { getRendererHost } from '@/renderer-host'
+import { revealAsimovPaneOnNarrow } from '@/store/layout'
 
 import { operationsDestination, operationsLabel } from '../operations/navigation'
 

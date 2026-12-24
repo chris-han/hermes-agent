@@ -368,43 +368,57 @@ export function NativeProfileOperationsMonitor({ profile, destination, requested
   const [failed, setFailed] = useState(false)
   const [query, setQuery] = useState('')
   const [inspectedRun, setInspectedRun] = useState<SessionInfo | null>(null)
+
   const readJobs = useCallback(async () => {
     await ensureOwner()
     const own = await getCronJobs(profile)
     await ensureOwner()
-    if (new Set(own.map(job => job.id)).size !== own.length) throw new Error('Native schedule identities changed.')
+
+    if (new Set(own.map(job => job.id)).size !== own.length) {throw new Error('Native schedule identities changed.')}
+
     return own
   }, [ensureOwner, profile])
+
   useEffect(() => {
     let active = true
     let busy = false
+
     const load = async () => {
-      if (busy) return
+      if (busy) {return}
       busy = true
+
       try {
         const result = await readJobs()
+
         if (active) { setJobs(result); setFailed(false) }
       } catch {
         if (active) { setJobs(null); setFailed(true) }
       } finally { busy = false }
     }
+
     void load()
     const timer = window.setInterval(() => { void load() }, 5000)
+
     return () => { active = false; window.clearInterval(timer) }
   }, [readJobs])
   useEffect(() => setInspectedRun(null), [profile, requestedJob, destination])
   const selected = jobs?.find(job => job.id === requestedJob)
+
   const loadRuns = useCallback(async () => {
-    if (!requestedJob || !(await readJobs()).some(job => job.id === requestedJob)) throw new Error('Selected job is outside the native Profile.')
+    if (!requestedJob || !(await readJobs()).some(job => job.id === requestedJob)) {throw new Error('Selected job is outside the native Profile.')}
     const runs = await getCronJobRuns(requestedJob, 20, profile)
     await ensureOwner()
+
     if (runs.some(run => run.profile !== profile) || !(await readJobs()).some(job => job.id === requestedJob))
-      throw new Error('Native execution owner changed.')
+      {throw new Error('Native execution owner changed.')}
+
     return runs
   }, [profile, requestedJob, readJobs, ensureOwner])
+
   const history = destination === 'execution-history'
+
   const details = inspectedRun && inspectedRun.profile === profile && selected && history
-    ? <section className="space-y-2 p-3 text-sm" aria-label={tr('Execution details', '执行详情')}>
+    ? <section aria-label={tr('Execution details', '执行详情')} className="space-y-2 p-3 text-sm">
         <h2 className="font-semibold">{inspectedRun.title || inspectedRun.id}</h2>
         <dl className="grid gap-1 break-all">
           <dt>{tr('Native run ID', '原生运行 ID')}</dt><dd><code>{inspectedRun.id}</code></dd>
@@ -420,23 +434,24 @@ export function NativeProfileOperationsMonitor({ profile, destination, requested
           <dt>{tr('Schedule', '排程')}</dt><dd>{selected.schedule_display || selected.schedule?.display || tr('Unavailable', '不可用')}</dd>
           <dt>{tr('Next trigger', '下次触发')}</dt><dd>{selected.next_run_at || tr('Unavailable', '不可用')}</dd>
         </dl>
-        {!history && <Button variant="outline" size="xs" onClick={() => showHistory(selected.id)}>{tr('View executions', '查看执行记录')}</Button>}
+        {!history && <Button onClick={() => showHistory(selected.id)} size="xs" variant="outline">{tr('View executions', '查看执行记录')}</Button>}
       </section>
       : <p className="p-3 text-xs text-muted-foreground">{tr('Select an exact record to inspect it.', '选择明确记录以查看详情。')}</p>
-  return <section className="flex h-full min-h-0 min-w-0 flex-col" aria-label={operationsLabel(destination, locale)}>
-    <PanelHeader embedded title={operationsLabel(destination, locale)} actions={<SearchField aria-label={t.cron.search} placeholder={t.cron.search} value={query} onChange={setQuery} />} />
-    {failed ? <p role="alert" className="p-3 text-sm">{t.cron.failedLoad}</p>
+
+  return <section aria-label={operationsLabel(destination, locale)} className="flex h-full min-h-0 min-w-0 flex-col">
+    <PanelHeader actions={<SearchField aria-label={t.cron.search} onChange={setQuery} placeholder={t.cron.search} value={query} />} embedded title={operationsLabel(destination, locale)} />
+    {failed ? <p className="p-3 text-sm" role="alert">{t.cron.failedLoad}</p>
       : jobs === null ? <PageLoader label={t.cron.loading} />
-      : jobs.length === 0 ? <p role="status" className="p-3 text-sm">{tr('No schedules for this Profile.', '此 Profile 没有排程。')}</p>
+      : jobs.length === 0 ? <p className="p-3 text-sm" role="status">{tr('No schedules for this Profile.', '此 Profile 没有排程。')}</p>
       : <PanelBody>
-          <PanelList searchLabel={t.cron.search} searchValue={query} searchPlaceholder={t.cron.search}>
+          <PanelList searchLabel={t.cron.search} searchPlaceholder={t.cron.search} searchValue={query}>
             {jobs.filter(job => matchesQuery(job, query.trim())).map(job =>
-              <CronJobListRow key={job.id} job={job} active={selected?.id === job.id} onSelect={() => { chooseJob(job.id); revealCronInspector() }} />)}
+              <CronJobListRow active={selected?.id === job.id} job={job} key={job.id} onSelect={() => { chooseJob(job.id); revealCronInspector() }} />)}
           </PanelList>
           {history && selected && <div className="min-w-0 flex-1 p-3 overflow-y-auto">
-            <CronJobRuns key={profile + ':' + selected.id} c={t.cron} jobId={selected.id}
-              loadScopedRuns={loadRuns} onPendingRunSettled={noPendingScopedRun}
-              onInspectRun={run => { setInspectedRun(run); revealCronInspector() }} />
+            <CronJobRuns c={t.cron} jobId={selected.id} key={profile + ':' + selected.id}
+              loadScopedRuns={loadRuns} onInspectRun={run => { setInspectedRun(run); revealCronInspector() }}
+              onPendingRunSettled={noPendingScopedRun} />
           </div>}
         </PanelBody>}
     {inspector && createPortal(details, inspector)}

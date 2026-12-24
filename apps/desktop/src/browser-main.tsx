@@ -1,7 +1,7 @@
 import './styles.css'
 
 import { useStore } from '@nanostores/react'
-import { type ComponentType, useCallback, useLayoutEffect, useMemo, useRef } from 'react'
+import { type ComponentType, type ReactNode, useLayoutEffect, useMemo } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, HashRouter, useLocation, useNavigate } from 'react-router'
 
@@ -10,8 +10,8 @@ import type { WorkspaceHistory } from '../../shared/src/workspace-session'
 import { forgetWorkspaceReadScope } from './api/client'
 import App from './app'
 import { OperationsPreviewChatComposer } from './app/contrib/operations-preview-chat-composer'
-import { signedOperationsTaskChat } from './app/contrib/operations-task-chat'
 import { $operationsPreviewChatRail, $operationsPreviewInspectorRail, $operationsPreviewRail, bindOperationsPreviewChatMenu, useOperationsChatRail } from './app/contrib/operations-preview-rail'
+import { signedOperationsTaskChat } from './app/contrib/operations-task-chat'
 import { NATIVE_OPERATIONS_ROUTE, ROUTES_AREA, SIDEBAR_NAV_AREA } from './app/routes'
 import { $workbenchChrome, type WorkbenchChrome } from './app/shell/workbench-chrome'
 import { createBrowserWorkspaceHost } from './browser-workspace-host'
@@ -38,7 +38,7 @@ export interface BrowserWorkspaceRouteProps {
   onSearchChange: (search: string, replace: boolean) => void
   operationsRead?: (target: 'tasks' | 'monitoring' | 'agents' | { workId: string } | { agentScopeRef: string; purpose?: 'sitrep' }, signal?: AbortSignal) => Promise<unknown>
   operationsNativeProfile?: boolean
-  operationsLocalMonitor?: (profile: string, destination: 'schedules' | 'execution-history') => import('react').ReactNode
+  operationsLocalMonitor?: (profile: string, destination: 'schedules' | 'execution-history') => ReactNode
   operationsLocale?: string
   operationsPreviewInspectorRail?: HTMLElement | null
   operationsPreviewChatRail?: HTMLElement | null

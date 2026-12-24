@@ -9,8 +9,8 @@ import { useI18n } from '@/i18n'
 import { getRendererHost } from '@/renderer-host'
 import { $connection } from '@/store/session'
 
-import { $operationsPreviewChatRail, $operationsPreviewInspectorRail, bindOperationsPreviewChatMenu, useOperationsChatRail } from '../contrib/operations-preview-rail'
 import { OperationsPreviewChatComposer } from '../contrib/operations-preview-chat-composer'
+import { $operationsPreviewChatRail, $operationsPreviewInspectorRail, bindOperationsPreviewChatMenu, useOperationsChatRail } from '../contrib/operations-preview-rail'
 import { signedOperationsTaskChat } from '../contrib/operations-task-chat'
 import { NATIVE_OPERATIONS_ROUTE } from '../routes'
 
@@ -39,7 +39,8 @@ export function SignedWorkspaceOperations({ search, scope, controls }: { search:
       throw new Error('The signed Operations owner changed.')
     }
 
-    if (typeof target === 'object' && 'agentScopeRef' in target) throw new Error('Local Profile read is not a signed Workspace operation.')
+    if (typeof target === 'object' && 'agentScopeRef' in target) {throw new Error('Local Profile read is not a signed Workspace operation.')}
+
     const path = target === 'tasks' ? '/api/work-items?limit=25' : target === 'monitoring' ? '/api/scheduled-work'
       : target === 'agents' ? '/api/work-agent-scopes' : '/api/work-items/' + encodeURIComponent(target.workId)
 
@@ -57,18 +58,22 @@ export function SignedWorkspaceOperations({ search, scope, controls }: { search:
     const host = getRendererHost()
     const port = host?.workspace
     const send = port?.send
+
     if (!host || !port || !send) {return}
 
     const exactOwner = (sessionId: string, signal: AbortSignal) => {
       signal.throwIfAborted()
       const owner = $connection.get()
+
       if (host !== getRendererHost() || !/^[A-Za-z0-9_.:-]{1,128}$/.test(sessionId) ||
           desktopOperationsOwner(owner, Boolean(load)) !== 'workspace' ||
           !owner?.workspaceScope || desktopOperationsScope(owner) !== scope || owner.profile !== 'default') {
         throw new Error('The original signed Chat or Workspace changed.')
       }
+
       return { origin: owner.baseUrl, scope: owner.workspaceScope }
     }
+
     return signedOperationsTaskChat(port, exactOwner)
   }, [load, scope])
 
@@ -79,18 +84,18 @@ export function SignedWorkspaceOperations({ search, scope, controls }: { search:
       {locale.startsWith('zh') ? '正在加载工作区运营…' : 'Loading Workspace Operations…'}
     </p>}>
       <SharedOperations
+        bindOperationsPreviewChatMenu={bindOperationsPreviewChatMenu}
+        dismissOperationsPreviewChat={dismissOperationsPreviewChat}
         navigate={(path, replace) => navigate(path, { replace })}
         onSearchChange={(next, replace) => navigate(NATIVE_OPERATIONS_ROUTE + next, { replace })}
         operationsLocale={locale}
+        operationsPreviewChatRail={chatRail}
         operationsPreviewInspectorRail={inspector}
         operationsPreviewRail={controls}
-        operationsPreviewChatRail={chatRail}
+        operationsRead={read}
         operationsTaskChat={chat}
         OperationsTaskComposer={OperationsPreviewChatComposer}
-        bindOperationsPreviewChatMenu={bindOperationsPreviewChatMenu}
         revealOperationsPreviewChat={revealOperationsPreviewChat}
-        dismissOperationsPreviewChat={dismissOperationsPreviewChat}
-        operationsRead={read}
         revealOperationsPreviewInspector={revealInspector}
         search={search}
       />

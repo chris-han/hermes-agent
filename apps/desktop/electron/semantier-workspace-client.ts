@@ -420,7 +420,9 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
   return {
     async hostedProjectOperation(path: string, method: string, scope: WorkspaceScope, body?: Record<string, unknown>) {
       const resource = hostedProjectOwnerPath(path, method, body)
+
       if (!resource) {throw new Error('Unsupported hosted project operation.')}
+
       return decodeHostedProjectFileResponse(resource,method,await request(resource, body, method, undefined, scope))
     },
     async operationsRead(path: string, scope: WorkspaceScope) {
@@ -1124,6 +1126,7 @@ export async function workspaceDesktopRead(
   const url = new URL(path, 'https://desktop.invalid')
   const pathname = url.pathname
   const operations = desktopOperationsOwnerPath(url)
+
   if (scope && (!routeProfile || routeProfile === 'default') && hostedProjectOwnerPath(path, 'GET')) {
     return client.hostedProjectOperation(path, 'GET', scope)
   }
