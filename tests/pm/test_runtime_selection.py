@@ -25,7 +25,12 @@ def test_install_runtime_selection_is_scoped_and_read_only(tmp_path, monkeypatch
     }))
     assert runtime_paths.selected_venv(first) == generation
     assert runtime_paths.selected_venv(second) == second / ".venv"
-    monkeypatch.setenv("HERMES_HOME", str(home / "profiles" / "work"))
+    profile = home / "profiles" / "work"
+    profile.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    assert runtime_paths.selected_venv(first) == first / ".venv"  # path alone is not owner identity
+    (home / "config.yaml").write_text("{}\n", encoding="utf-8")
+    (profile / "config.yaml").write_text("{}\n", encoding="utf-8")
     assert runtime_paths.selected_venv(first) == generation
 
 

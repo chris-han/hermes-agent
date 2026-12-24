@@ -90,6 +90,51 @@ def test_sync_venv_allows_frozen_extras_when_lazy_off(rooted, monkeypatch):
         ensure_mod.sync_venv(["web"])
 
 
+@pytest.mark.parametrize("member", [False, True])
+def test_frozen_baked_selection_admits_only_unchanged_dependencies(rooted, monkeypatch, member):
+    """The native explicit Marketplace publication must not download a new member."""
+    from pm import install, paths, receipt
+    from pm.lock import Facts
+    from pm.package import InstallError
+    from pm.plugin_inputs import Selection
+
+    home = rooted / "home"
+    plugin = home / "plugins" / "candidate"
+    plugin.mkdir(parents=True)
+    config = home / "config.yaml"
+    config.write_text("{}\n", encoding="utf-8")
+    manifest = "name: candidate\n"
+    if member:
+        manifest += "python_dependencies: [new-required-package==1.0]\n"
+    (plugin / "plugin.yaml").write_text(manifest, encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    repo = rooted / "repo"
+    (repo / "venv").mkdir(parents=True)
+    (repo / "venv" / "pyvenv.cfg").write_text("home = fixture\n", encoding="utf-8")
+    (repo / "pyproject.toml").write_text('[project]\nname="base"\nversion="1"\n[project.optional-dependencies]\nfeishu=[]\n', encoding="utf-8")
+    (repo / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    monkeypatch.setattr(paths, "repo_root", lambda: repo)
+    feats.write_features(["feishu"])
+    package = install.get_package("venv")
+    fact_path = paths.facts_path()
+    Facts(fact_path).record_state("venv", package.expected_stamp(["feishu"], plugin_dirs=[]), ["feishu"])
+    before = fact_path.read_bytes()
+    monkeypatch.setattr(install, "lazy_installs_allowed", lambda: False)
+    monkeypatch.setattr(package, "apply", lambda *args, **kwargs: pytest.fail("frozen admission attempted a build"))
+    selection = Selection({"home": str(home), "enabled": ["candidate"], "disabled": [], "extra_dirs": []})
+    if member:
+        with pytest.raises(InstallError, match="frozen"):
+            install.sync_venv(explicit=True, plugins=selection)
+        assert config.read_text() == "{}\n"
+        assert receipt.latest()["outcome"] == "failed"
+    else:
+        install.sync_venv(explicit=True, plugins=selection)
+        assert "candidate" in config.read_text()
+        assert receipt.latest()["outcome"] == "ok"
+        assert not receipt.latest()["venv_rebuild"]["ok"]
+    assert fact_path.read_bytes() == before
+
+
 def test_lazy_sync_never_creates_the_first_selection_for_a_foreign_interpreter(rooted, monkeypatch):
     """A process running from an environment PM did not select (a build_environment test venv,
     a dev venv, nix) imports an adapter whose extra is missing. Letting that lazy sync commit

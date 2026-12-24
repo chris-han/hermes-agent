@@ -45,6 +45,8 @@ def test_named_context_profile_shares_its_install_root(tmp_path, monkeypatch):
     home = tmp_path / "home"
     profile = home / "profiles" / "worker"
     profile.mkdir(parents=True)
+    (home / "config.yaml").write_text("{}\n", encoding="utf-8")
+    (profile / "config.yaml").write_text("{}\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
     project = tmp_path / "repo"
     state = runtime_paths.install_state_dir(project)

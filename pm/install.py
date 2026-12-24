@@ -849,6 +849,8 @@ def sync_venv(extras: Optional[list[str]] = None, *, explicit: bool = False,
                 enabled, stamp, inputs = _target_selection(package, fact, extras=extras, inputs=inputs,
                                                            repair=repair, shipped=shipped, frozen=frozen)
                 current = not repair and _runtime_state_matches(fact, stamp)
+                if frozen is not None and not repair and not current and inputs.get("plugin_dirs"):
+                    raise _refuse_lazy("venv", "plugin dependencies are outside this bundle's frozen feature set")
                 if not current and not repair and not explicit and not lazy_installs_allowed():
                     raise _refuse_lazy("venv", str(extras) if extras else "venv out of sync")
                 receipt.record_feature_list(enabled)
