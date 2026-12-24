@@ -29,9 +29,8 @@
 
 import { actEngineSource, type PreviewActAction, type PreviewActResult } from '@/lib/preview-act/act-in-page'
 import { watchInPage } from '@/lib/preview-act/watch-in-page'
-import { ownerIdentity, type PreviewOwner } from '@/store/preview-ownership'
 import { captureHostedProject, readHostedProjectFileSelection, selectHostedFile } from '@/store/hosted-projects'
-import { resolveWordInputPin } from './preview-word-import'
+import { ownerIdentity, type PreviewOwner } from '@/store/preview-ownership'
 
 import {
   clearCharsBack,
@@ -47,6 +46,8 @@ import { activePreviewInput, type PreviewInputHandle } from './preview-input'
 import { activePreviewNav, type PreviewNavHandle } from './preview-nav'
 import { activePreviewBinding, bindingStatus, type PreviewBinding } from './preview-reader'
 import { activePreviewFrameRunner, activePreviewScriptRunner, type PreviewFrameRunner, type PreviewScriptRunner } from './preview-script-runner'
+import { compareWordDraftWitness, type NativeDraftInspection, nativeWordDraftScript, parseWordDraftWitness, wordDraftWitnessDigest } from './preview-word-draft-witness'
+import { encodeWordBytes, preparePinnedWordInput, resolveWordInputPin, validWordInputRequest, wordInputScript } from './preview-word-import'
 
 /** Verbs the pane owns; a guest page cannot drive its own history. */
 const NAV_ACTIONS: readonly (keyof PreviewNavHandle)[] = ['back', 'forward', 'reload']
@@ -877,7 +878,7 @@ async function frameInventory(frames: PreviewFrameRunner, action: PreviewActActi
 }
 
 export async function actOnActivePreview(
-  action: Omit<PreviewActAction, 'kind'> & { kind: string; expectedBinding?: PreviewBinding; wordSource?: unknown },
+  action: Omit<PreviewActAction, 'kind'> & { kind: string; expectedBinding?: PreviewBinding; wordInput?: unknown; wordSource?: unknown; wordInputAuthorized?: boolean; wordInputReceipt?: unknown; wordDraftWitness?: unknown },
   signal?: AbortSignal,
   owner?: PreviewOwner
 ): Promise<PreviewActResult> {
@@ -916,12 +917,6 @@ export async function actOnActivePreview(
     return { error: NOTHING_OPEN, success: false }
   }
 
-  // Only the read-only owner-issued file pin is qualified for this source
-  // integration. The original native file effect stays on the experimental
-  // candidate until its preview/save/cold-readback transaction is qualified.
-  if(action.kind==='import_word'||action.kind==='save_word_draft'){
-    return {success:false,code:'WORD_DRAFT_FLOW_UNQUALIFIED',error:'The complete draft-only flow is not available'}
-  }
   if(action.kind==='pin_word'){
     const session=ownerIdentity(owner??null).sessionId
     const captured=captureHostedProject()
@@ -935,6 +930,88 @@ export async function actOnActivePreview(
     } catch {
       return {success:false,code:'WORD_ARTIFACT_PIN_MISMATCH',error:'Exact selected project file or task binding unavailable'}
     }
+  }
+
+  if(action.kind==='import_word'){
+    // No inferred target or legacy/popped-out file resolver. The signed
+    // gateway grant and actual named request's stored task own this transfer.
+    const session=ownerIdentity(owner??null).sessionId
+    const captured=captureHostedProject()
+    const value=action.wordInput
+    const refuse=(code:string)=>({success:false,code,error:code})
+    if(!action.expectedBinding||!action.wordInputAuthorized||typeof action.wordInputReceipt!=='string'||!/^social-draft-[a-f0-9]{64}$/.test(action.wordInputReceipt)||!session||!captured||!validWordInputRequest(value)){
+      return refuse('WORD_INPUT_AUTHORITY_UNAVAILABLE')
+    }
+    const assertCurrent=()=>{
+      assertBoundPage()
+      if(!captured.isCurrent()){throw new Error('STALE_TARGET')}
+    }
+    const inspect=await runJson(run,wordInputScript(value.accountName))
+    if(inspect.kind!=='answered'){return refuse('NATIVE_WORD_INPUT_UNAVAILABLE')}
+    if(!inspect.result.success||inspect.result.code!=='NATIVE_WORD_INPUT_READY'){return inspect.result}
+    let pinned:Awaited<ReturnType<typeof preparePinnedWordInput>>
+    try{
+      pinned=await preparePinnedWordInput(value,session,readHostedProjectFileSelection,assertCurrent,signal)
+      assertCurrent()
+    } catch {return refuse('WORD_ARTIFACT_PIN_MISMATCH')}
+    // An unanswered mutating trip is unknown, never a retry instruction.
+    // The fixed guest function independently checks account/route/modal once
+    // more before setting the file. It never clicks save or publish.
+    try {
+      const payload={name:pinned.name,byteLength:pinned.bytes.length,bytesBase64:encodeWordBytes(pinned.bytes)}
+      const trip=await runJson(run,wordInputScript(value.accountName,payload))
+      if(trip.kind!=='answered'){return refuse('WORD_INPUT_OUTCOME_UNKNOWN')}
+      assertBoundPage()
+      return trip.result
+    } catch {return refuse('WORD_INPUT_OUTCOME_UNKNOWN')}
+  }
+
+  if(['verify_word_preview','save_word_draft','observe_word_draft_listing','verify_word_draft_readback'].includes(action.kind)){
+    const session=ownerIdentity(owner??null).sessionId
+    const captured=captureHostedProject()
+    const pin=action.wordInput
+    const refuse=(code:string):PreviewActResult=>({success:false,code,error:code})
+    const mutating=action.kind==='save_word_draft'
+    if(!action.expectedBinding||!session||!captured||!validWordInputRequest(pin)){return refuse('WORD_INPUT_AUTHORITY_UNAVAILABLE')}
+    if(mutating&&(!action.wordInputAuthorized||typeof action.wordInputReceipt!=='string'||!/^social-draft-[a-f0-9]{64}$/.test(action.wordInputReceipt)||typeof action.wordDraftWitness!=='string')){return refuse('WORD_INPUT_AUTHORITY_UNAVAILABLE')}
+    const assertCurrent=()=>{assertBoundPage();if(!captured.isCurrent()){throw new Error('STALE_TARGET')}}
+    const observe=async(mode:'preview'|'listing'|'readback'|'save_control',title:string)=>{
+      assertCurrent()
+      const trip=await runJson(run,nativeWordDraftScript(pin.accountName,mode,title))
+      assertCurrent()
+      if(trip.kind!=='answered'){throw new Error('NATIVE_DRAFT_OBSERVATION_UNAVAILABLE')}
+      return trip.result as unknown as NativeDraftInspection
+    }
+    try{
+      const source=await preparePinnedWordInput(pin,session,readHostedProjectFileSelection,assertCurrent,signal)
+      const expected=await parseWordDraftWitness(source.bytes)
+      const digest=await wordDraftWitnessDigest(expected)
+      const mode=action.kind==='observe_word_draft_listing'?'listing':action.kind==='verify_word_draft_readback'?'readback':'preview'
+      const actual=await observe(mode,expected.title)
+      if(!actual.success){return refuse(actual.code)}
+      if(mode==='listing'){return {success:true,code:'DRAFT_LIST_IDENTITY_VERIFIED',draft_ref:actual.draftRef,document_witness:digest}}
+      if(!actual.observed){return refuse('NATIVE_DRAFT_OBSERVATION_UNAVAILABLE')}
+      const mismatches=compareWordDraftWitness(expected,actual.observed)
+      if(mismatches.length){return {success:false,code:'DRAFT_STRUCTURE_MISMATCH',error:'Source/actual structure mismatch: '+mismatches.join(', ')}}
+      if(!mutating){return {success:true,code:mode==='readback'?'DRAFT_COLD_OBSERVATION':'DRAFT_PREVIEW_OBSERVATION',document_witness:digest,...(actual.draftRef?{draft_ref:actual.draftRef}:{})}}
+      if(action.wordDraftWitness!==digest){return refuse('DRAFT_PREVIEW_PIN_MISMATCH')}
+      const control=await observe('save_control',expected.title)
+      if(!control.success||!control.point){return refuse(control.code)}
+      const input=ownerCheckedInput(activePreviewInput(owner),expectedBinding,assertBoundPage)
+      if(!input){return refuse('NATIVE_DRAFT_INPUT_UNAVAILABLE')}
+      const x=Math.round(control.point.clientX),y=Math.round(control.point.clientY)
+      await input.send({type:'mouseMove',x,y})
+      // Check the unique native save control once again after movement; never
+      // dispatch an inferred element or target whose layout has changed.
+      const confirmed=await observe('save_control',expected.title)
+      if(!confirmed.success||!confirmed.point||Math.round(confirmed.point.clientX)!==x||Math.round(confirmed.point.clientY)!==y){return refuse('DRAFT_SAVE_CONTROL_MOVED')}
+      assertCurrent()
+      try{
+        await input.send({type:'mouseDown',button:'left',clickCount:1,x,y})
+        await input.send({type:'mouseUp',button:'left',clickCount:1,x,y})
+      }catch{return refuse('SAVE_OUTCOME_UNKNOWN')}
+      return {success:true,code:'SAVE_OUTCOME_UNKNOWN',note:'One nonpublic draft save requested; independently reconcile list and cold reopen. Never retry save.'}
+    }catch{return refuse(mutating?'SAVE_OUTCOME_UNKNOWN':'NATIVE_DRAFT_OBSERVATION_UNAVAILABLE')}
   }
 
   const typed = action as PreviewActAction
