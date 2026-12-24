@@ -92,7 +92,12 @@ export async function startFixtureRenderer(desktop, cacheDir) {
     root: desktop,
     ...(cacheDir ? { cacheDir } : {}),
     configFile: path.join(desktop, 'vite.config.ts'),
-    server: { middlewareMode: true, hmr: false, watch: null },
+    // Vite can invalidate the initial optimized-dependency graph when a
+    // shared Workspace lazy dependency is discovered. The renderer must get
+    // the ordinary Vite reload on that same private loopback server; disabling
+    // HMR leaves initial ES module URLs permanently stale (HTTP 504).
+    // Source watching stays disabled, and no separate listener is exposed.
+    server: { middlewareMode: true, ws: { server: http }, watch: null },
     clearScreen: false
   })
   http.on('request', vite.middlewares)

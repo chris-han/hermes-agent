@@ -1,5 +1,7 @@
 import { agentSitrepAction, requireAgentSitrepCompletion } from '../../shared/src/workspace-session'
 
+import { normalizeTenderWorkbenchCreate, normalizeTenderWorkbenchOperation } from './semantier-tender-workbench-transport'
+
 export const WORKSPACE_USER_STOP_ERROR = 'semantier.workspace.user_stop.v1'
 
 /** Semantier's existing Workspace HTTP resources, using an owned Electron session. */
@@ -362,7 +364,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
   async function request(path: string, body?: Record<string, unknown>, method = 'POST', signal?: AbortSignal, scope?: WorkspaceScope,
                          workbenchSession?: string,
-                         worker?: { claim: string; executionRef?: string; localTurn?: boolean }) {
+                         worker?: { claim: string; executionRef?: string; localTurn?: boolean }, returnStatus = false) {
     const timeoutMs = body ? 120_000
       : path.startsWith('/auth/weixin/login/status?') ? 25_000
       : workbenchSession ? 60_000
@@ -391,7 +393,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout
     })
 
-    if (!response.ok) {
+    if (!response.ok && !returnStatus) {
       if (response.status === 409 && path.startsWith(PROJECTS_PATH + '/')) {
         const error = await response.json().catch(() => null)
 
@@ -419,6 +421,16 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
   }
 
   return {
+    async tenderWorkbenchCreate(scope:WorkspaceScope,label:string,requestIdentity:string) {
+      const body=normalizeTenderWorkbenchCreate(label,requestIdentity)
+      return request('/api/sessions',body,'POST',undefined,scope,undefined,undefined,true)
+    },
+    async tenderWorkbenchOperation(path:string,method:string,scope:WorkspaceScope,session?:string,body?:Record<string,unknown>,signal?:AbortSignal) {
+      const selected=normalizeTenderWorkbenchOperation(path,method,session)
+      if (method==='POST'?(typeof body!=='object'||body===null||Array.isArray(body)||Buffer.byteLength(JSON.stringify(body),'utf8')>16*1024*1024+8192):body!==undefined) {throw Error('Invalid bounded Tender Workbench command.')}
+      const response = await request(selected.path,body,method,signal,scope,selected.session,undefined,true)
+      return {response,binary:selected.binary}
+    },
     async hostedProjectOperation(path: string, method: string, scope: WorkspaceScope, body?: Record<string, unknown>) {
       const resource = hostedProjectOwnerPath(path, method, body)
 

@@ -26,6 +26,7 @@ import {ManagedDeviceEnrollment} from './managed-device-enrollment'
 import {runManagedDeviceKey} from './managed-device-key-process'
 import { PersonalCapabilitySync } from './personal-capability-sync'
 import { tenderPluginPath, tenderWorkspaceRequest } from './semantier-tender-review'
+import { normalizeTenderWorkbenchCreate, normalizeTenderWorkbenchOperation, readTenderWorkbenchOperationResult, readTenderWorkbenchResult } from './semantier-tender-workbench-transport'
 import { assertWorkspaceScope, isUnsupportedWorkspaceStartupRequest, readPendingWorkspaceIdentity, readScopedWorkspaceDesktop, registerSemantierWorkspaceIpc, workspace as semantierWorkspace, type WorkspaceScope } from './semantier-workspace-ipc'
 import { registerSemantierFeedbackIpc } from './updater/semantier-feedback-ipc'
 
@@ -17150,6 +17151,44 @@ ipcMain.handle('hermes:workspace:tender-review', async (_event, origin: string, 
       path: tenderPluginPath + '/' + operation, body: payload
     })
   })
+})
+
+// Canonical shared Workbench reads use the current saved signed Workspace,
+// never the legacy plugin's separate REST adapter or a generic IPC proxy.
+const tenderWorkbenchRequests = new Map<string,AbortController>()
+ipcMain.handle('hermes:workspace:tender-workbench-operation-cancel',(event,requestId:string)=>{
+  if (typeof requestId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(requestId)) {tenderWorkbenchRequests.get(`${event.sender.id}:${requestId}`)?.abort()}
+})
+
+ipcMain.handle('hermes:workspace:tender-workbench-create',async (_event,origin:string,scope:WorkspaceScope,label:string,requestIdentity:string)=>{
+  normalizeTenderWorkbenchCreate(label,requestIdentity)
+  const saved=readDesktopConnectionsRegistry().connections.some(source=>source.transport==='semantier-workspace-http'&&new URL(source.url).origin===origin)
+  if (!saved) {throw new Error('A saved Workspace connection is required.')}
+  const {client}=semantierWorkspace(origin)
+  assertWorkspaceScope(await client.identity(),scope)
+  // Existing BFF owner uses the caller's stable request identity; no generic POST or model dispatch.
+  const result=await readTenderWorkbenchResult(await client.tenderWorkbenchCreate(scope,label,requestIdentity))
+  assertWorkspaceScope(await client.identity(),scope)
+  return result
+})
+
+ipcMain.handle('hermes:workspace:tender-workbench-operation',async(event,origin:string,scope:WorkspaceScope,path:string,method:string,requestId:string,reviewSession?:string,body?:Record<string,unknown>)=>{
+  normalizeTenderWorkbenchOperation(path,method,reviewSession)
+  if(typeof requestId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(requestId)){throw Error('Invalid Tender Workbench request identity.')}
+  const saved=readDesktopConnectionsRegistry().connections.some(source=>source.transport==='semantier-workspace-http'&&new URL(source.url).origin===origin)
+  if(!saved){throw Error('A saved Workspace connection is required.')}
+  const key=`${event.sender.id}:${requestId}`
+  if(tenderWorkbenchRequests.has(key)){throw Error('Duplicate Tender Workbench request.')}
+  const controller=new AbortController();tenderWorkbenchRequests.set(key,controller)
+  const onDestroyed=()=>controller.abort();event.sender.once('destroyed',onDestroyed)
+  try{
+    const {client}=semantierWorkspace(origin)
+    assertWorkspaceScope(await client.identity(),scope);controller.signal.throwIfAborted()
+    const {response,binary}=await client.tenderWorkbenchOperation(path,method,scope,reviewSession,body,controller.signal)
+    const result=await readTenderWorkbenchOperationResult(response,binary,method)
+    controller.signal.throwIfAborted();assertWorkspaceScope(await client.identity(),scope);controller.signal.throwIfAborted()
+    return result
+  }finally{event.sender.removeListener('destroyed',onDestroyed);tenderWorkbenchRequests.delete(key)}
 })
 
 // Speech claims outlive instant cues so throttled peer windows cannot replay a reply.

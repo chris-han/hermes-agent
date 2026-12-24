@@ -23,14 +23,17 @@ import '@/debug/dev-only'
 import { createRoot } from 'react-dom/client'
 import { HashRouter } from 'react-router'
 import { loadWorkspaceOperations } from 'virtual:semantier-workspace-operations'
+import { loadWorkspaceTender } from 'virtual:semantier-workspace-tender'
 
 import App from './app'
-import { NATIVE_OPERATIONS_ROUTE } from './app/routes'
+import { NATIVE_OPERATIONS_ROUTE, ROUTES_AREA, SIDEBAR_NAV_AREA } from './app/routes'
+import { NativeTenderWorkspaceRoute } from './app/tender/native-tender-workspace-route'
 import { RootErrorBoundary } from './components/error-boundary'
 import { captureDeliveryIntent, openSource, revealTaskPane } from './components/pane-shell/reveal-task-pane'
 import { createTaskPanes } from './components/pane-shell/task-panes'
 import { SemantierFeedbackHost } from './components/semantier-feedback'
 import { WindowCloseChoiceHost } from './components/window-close-choice'
+import {registry} from './contrib/registry'
 import { installClipboardShim } from './lib/clipboard'
 import { installRendererAnimationPauseState } from './lib/renderer-loop-pause'
 import { installSelectionCopyColorGuard } from './lib/selection-copy-colors'
@@ -52,6 +55,10 @@ if (window.hermesDesktop?.semantierUi) {
     operationsPreview: { mode: 'native-local', path: NATIVE_OPERATIONS_ROUTE, workspaces: [] },
     workspaceRoutePaths: new Set([NATIVE_OPERATIONS_ROUTE]),
   })
+  if(loadWorkspaceTender) {registry.registerMany([
+    {id:'native-canonical-tender-route',area:ROUTES_AREA,data:{path:'/tender-case-review'},render:()=> <NativeTenderWorkspaceRoute/>},
+    {id:'native-canonical-tender-nav',area:SIDEBAR_NAV_AREA,data:{path:'/tender-case-review',label:'Tender Law',icon:'law'}}
+  ])}
 }
 
 installClipboardShim()

@@ -48,3 +48,10 @@ declare module '*/semantier-runtime/src/plugins/tender_journey/desktop/plugin.js
     rest?: (path: string, options?: unknown) => Promise<unknown>
   ): (path: string, options?: { method?: string; body?: unknown }) => Promise<unknown>
 }
+
+
+declare module 'virtual:semantier-workspace-tender' {
+  import type { NativeTenderWorkspaceLoader } from '@/app/tender/native-tender-workspace-route'
+
+  export const loadWorkspaceTender: NativeTenderWorkspaceLoader | null
+}

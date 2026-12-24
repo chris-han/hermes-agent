@@ -199,6 +199,8 @@ const workspaceOfficeRoot = path.join(workspaceSrc, 'screens/source-evidence')
 const workspaceOperationsEntry = path.join(workspaceSrc, 'screens/operations-workbench/native-operations-read-view.tsx')
 const desktopSrc = path.join(__dirname, 'src')
 const workspaceOperationsId = 'virtual:semantier-workspace-operations'
+const workspaceTenderId = 'virtual:semantier-workspace-tender'
+const workspaceTenderEntry = path.join(workspaceSrc,'routes/-native-tender-workbench-view.tsx')
 
 function sharedAsimovSource(): Plugin {
   return {
@@ -206,6 +208,7 @@ function sharedAsimovSource(): Plugin {
     enforce: 'pre',
     resolveId(source, importer, options) {
       if (source === workspaceOperationsId) {return '\0' + workspaceOperationsId}
+      if (source === workspaceTenderId) {return '\0' + workspaceTenderId}
 
       if (!source.startsWith('@/')) {return null}
 
@@ -214,6 +217,7 @@ function sharedAsimovSource(): Plugin {
       return this.resolve(path.join(owner, source.slice(2)), importer, { ...options, skipSelf: true })
     },
     load(id) {
+      if(id==='\0'+workspaceTenderId){return fs.existsSync(workspaceTenderEntry) ? 'export const loadWorkspaceTender = () => import('+JSON.stringify(workspaceTenderEntry.replaceAll('\\','/'))+')' : 'export const loadWorkspaceTender = null'}
       if (id !== '\0' + workspaceOperationsId) {return null}
 
       if (!fs.existsSync(workspaceOperationsEntry)) {
@@ -226,7 +230,7 @@ function sharedAsimovSource(): Plugin {
     transform(code, id) {
       if (!fs.existsSync(workspaceOperationsEntry) || path.normalize(id) !== path.join(desktopSrc, 'styles.css')) {return null}
 
-      const folders = ['screens/operations-workbench', 'components/asimov', 'components/ui', 'screens/knowledge-base/graph/showcase']
+      const folders = ['screens/operations-workbench', 'components/asimov', 'components/ui', 'screens/knowledge-base/graph/showcase', ...(fs.existsSync(workspaceTenderEntry)?['screens/ontology-workbench2','screens/source-evidence','screens/tender-case-review']:[])]
 
       const directives = folders.map(folder =>
         '@source ' + JSON.stringify(path.relative(desktopSrc, path.join(workspaceSrc, folder)).replaceAll('\\', '/')) + ';')
@@ -395,6 +399,17 @@ export default defineConfig(({ command }) => ({
   // session. It's pure ESM with no CJS deps, so serving it unoptimized is
   // free. Query and bare forms all listed — exclusion matches exact ids.
   optimizeDeps: {
+    // The dev optimizer cannot discover the authored sibling renderer through
+    // a virtual lazy bridge during its initial index.html scan. Scan those
+    // exact existing entry owners as well; no alternate component or package.
+    entries: [
+      'index.html',
+      ...[
+        workspaceOperationsEntry,
+        workspaceTenderEntry,
+        path.join(workspaceOfficeRoot, 'office-document-renderer-slot.tsx')
+      ].filter(file => fs.existsSync(file)).map(file => path.relative(__dirname, file).replaceAll('\\', '/'))
+    ],
     exclude: [
       'driver.js',
       'driver.js/dist/driver.js.iife.js',
@@ -436,7 +451,8 @@ export default defineConfig(({ command }) => ({
     strictPort: true,
     fs: {
       allow: composeWorkspaceOffice
-        ? [...fsAllow, workspaceOfficeRoot, path.join(workspaceRoot, 'node_modules')]
+        ? [...new Set([...fsAllow, workspaceOfficeRoot, path.join(workspaceRoot, 'node_modules'),
+          real(path.join(workspaceRoot, 'node_modules'))].filter((p): p is string => p !== null))]
         : fsAllow
     }
   },

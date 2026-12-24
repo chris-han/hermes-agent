@@ -8,6 +8,7 @@ import { agentSitrepAction, assertAgentSitrepHistory } from '../../shared/src/wo
 import { launchCloudWorkerTurn } from './cloud-worker-turn'
 import type {ManagedDeviceEnrollment} from './managed-device-enrollment'
 import type {PersonalCapabilitySync,PersonalPin,PersonalSnapshot} from './personal-capability-sync'
+import type { TenderWorkbenchOperationResult, TenderWorkbenchReadResult } from './semantier-tender-workbench-transport'
 import type { TutorProgress } from './semantier-workspace-client'
 import { assertWorkspaceScope, createSemantierWorkspaceClient, desktopOperationsOwnerPath, type ManagedDeviceInventory, type ManagedDevicePermission, type PersistentFollowup, requireNativeCompletion, requireWorkspaceCompletion, type WingmanCapability, WORKSPACE_USER_STOP_ERROR, workspaceDesktopRead, type WorkspaceHistory, type WorkspaceIdentity, type WorkspaceMainContext, type WorkspaceNativeCancellation, type WorkspaceNativeSnapshot, type WorkspaceNativeSubmission, type WorkspaceScope, workspaceSidebarSessions, type WorkspaceWeixinApproval, type WorkspaceWeixinAssignment, type WorkspaceWeixinWork, type WorkspaceWingmanProfile } from './semantier-workspace-client'
 import type { WorkspaceProject, WorkspaceProjectCommit, WorkspaceProjectContinuation, WorkspaceProjectHead, WorkspaceProjectMaterials, WorkspaceProjectPin } from './semantier-workspace-client'
@@ -37,6 +38,9 @@ export interface DesktopWorkspaceApi {
   identity: (origin: string) => Promise<WorkspaceIdentity>
   maDueDiligence: (origin: string, scope: WorkspaceScope, command: Record<string, unknown>) => Promise<unknown>
   tenderReview: (origin: string, path: string, method?: string, body?: unknown) => Promise<unknown>
+  cancelTenderWorkbenchOperation: (requestId:string) => Promise<void>
+  tenderWorkbenchCreate: (origin:string,scope:WorkspaceScope,label:string,requestIdentity:string) => Promise<TenderWorkbenchReadResult>
+  tenderWorkbenchOperation: (origin:string,scope:WorkspaceScope,path:string,method:string,requestId:string,session?:string,body?:Record<string,unknown>) => Promise<TenderWorkbenchOperationResult>
   login: (origin: string) => Promise<WorkspaceIdentity>
   logout: (origin: string) => Promise<void>
   passwordLogin: (origin: string, login: string, password: string) => Promise<WorkspaceIdentity>

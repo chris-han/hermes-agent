@@ -224,6 +224,11 @@ export async function launchDesktop(
   assertDistBuilt(env.HERMES_DESKTOP_DEV_SERVER)
 
   const electronBin = findElectron()
+  const fixtureSpki = env.HERMES_FIXTURE_TRUSTED_TLS_SPKI
+  if (fixtureSpki && !/^[A-Za-z0-9+/]{43}=$/.test(fixtureSpki)) {
+    throw new Error('Invalid fixture TLS SPKI')
+  }
+
 
   // `electron .` loads from the package.json `main` field
   // (dist/electron-main.mjs after build).
@@ -233,6 +238,7 @@ export async function launchDesktop(
       DESKTOP_ROOT, // `electron .` — the `.` is the desktop package dir
       '--disable-gpu',
       '--no-sandbox',
+      ...(fixtureSpki ? ['--ignore-certificate-errors-spki-list=' + fixtureSpki] : []),
       ...(process.platform === 'linux' ? ['--ozone-platform=x11'] : []),
     ],
     env: { ...env, HERMES_DESKTOP_CDP_PORT: 'off' },
