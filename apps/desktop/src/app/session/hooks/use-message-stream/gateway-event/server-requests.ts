@@ -815,7 +815,7 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
     text: p.text as never,
     to: p.to as PreviewActAction['to'],
     ...(p.action==='pin_word'?{wordSource:p.word_source}:{}),
-    ...(['import_word','verify_word_preview','save_word_draft','observe_word_draft_listing','verify_word_draft_readback'].includes(String(p.action))?{wordInput:p.word_input,wordInputAuthorized:p.word_input_authorized===true,wordInputReceipt:p.word_input_receipt,wordDraftWitness:p.word_draft_witness}:{})
+    ...(['import_word','verify_word_preview','save_word_draft','observe_word_draft_listing','verify_word_draft_readback','open_word_draft_listing','open_verified_word_draft'].includes(String(p.action))?{wordInput:p.word_input,wordInputAuthorized:p.word_input_authorized===true,wordInputReceipt:p.word_input_receipt,wordDraftWitness:p.word_draft_witness,wordDraftRef:p.word_draft_ref}:{})
   }
 
   void (async () => {
@@ -826,7 +826,7 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
       // through to the local engine, which keeps the legacy NOTHING_OPEN
       // error for a genuinely closed pane.
       if (!hasLivePreviewSurface(owner)) {
-        if(['import_word','pin_word','verify_word_preview','save_word_draft','observe_word_draft_listing','verify_word_draft_readback'].includes(String(p.action))){
+        if(['import_word','pin_word','verify_word_preview','save_word_draft','observe_word_draft_listing','verify_word_draft_readback','open_word_draft_listing','open_verified_word_draft'].includes(String(p.action))){
           answerValue(request,{success:false,code:'WORD_INPUT_AUTHORITY_UNAVAILABLE',error:'Word import requires the current signed native pane and artifact owner.'})
           return
         }

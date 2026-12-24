@@ -641,7 +641,48 @@ export class HermesGateway extends JsonRpcGatewayClient {
         if (!identity) { throw new Error('A retained request identity is required to send a Cloud message.') }
 
         if (!bridge.send) { throw new Error('Cloud Workspace message streaming is unavailable in this host.') }
+        const socialPreviewOff = bridge.onSocialPreview?.(current => {
+          const pendingOwner = workspacePendingRequests.get(pendingKey)
+
+          if (generation !== this.connectionGeneration || pendingOwner?.owner !== this ||
+              pendingOwner.requestId !== identity ||
+              current.origin !== new URL(connection.origin).origin || current.sessionId !== sessionId ||
+              current.requestIdentity !== identity || current.scope.userId !== connection.scope.userId ||
+              current.scope.workspaceId !== connection.scope.workspaceId ||
+              current.scope.organizationId !== connection.scope.organizationId || !bridge.respondSocialPreview) {return}
+
+          if (current.method === 'request.cancel') {
+            this.workspaceEvents.dispatch({ type:'request.cancel', session_id:sessionId, profile:'default',
+              payload:{ id:current.id, reason:'interrupted' } })
+
+            return
+          }
+
+          if (pendingOwner.stopRequested) {return}
+          let settled = false
+          const answer = (value: unknown) => {
+            if (settled || generation !== this.connectionGeneration ||
+                workspacePendingRequests.get(pendingKey) !== pendingOwner || pendingOwner.stopRequested) {return}
+
+            settled = true
+            void bridge.respondSocialPreview?.(current.id, { value: typeof value === 'string' ? value : '' }).catch(() => {})
+          }
+          const request: ServerRequest = {
+            id: current.id, method: current.method, params: { ...current.params, session_id: sessionId },
+            respond: result => answer(current.method === 'approval' ? (result.choice === 'once' ? 'once' : 'deny') : result.value),
+            fail: () => answer(''), decline: () => answer('')
+          }
+
+          recordCanonicalOwner(request, connection.profile ?? 'default')
+
+          for (const handler of this.promptHandlers) {
+            if (handler(request) !== false) {return}
+          }
+          answer('')
+        })
+
         const snapshot = await bridge.send(connection.origin, connection.scope, sessionId, String(params.text || ''), identity)
+          .finally(() => socialPreviewOff?.())
         this.requireConnectionGeneration(generation)
         // IPC requires the completed server stream before returning real history.
         const rows = snapshot.messages.filter(message => message.role === 'user' && message.metadata?.durable_request_id === identity)

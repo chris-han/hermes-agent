@@ -48,7 +48,7 @@ export function validWordInputSource(value:unknown):value is WordInputSource {
 }
 export async function resolveWordInputPin(value:unknown,session:string,
   select:(path:string,name:string)=>HostedProjectFileSelection|null,read:ReadSelection,
-  assertCurrent:()=>void,signal?:AbortSignal):Promise<WordInputRequest>{
+  assertCurrent:()=>void,signal?:AbortSignal,qualify?:(bytes:Uint8Array)=>Promise<void>):Promise<WordInputRequest>{
   if(!validWordInputSource(value)||!session){throw new Error('INVALID_WORD_INPUT_SOURCE')}
   assertCurrent()
   const name=value.relativePath.split('/').at(-1)!
@@ -57,7 +57,10 @@ export async function resolveWordInputPin(value:unknown,session:string,
   const actual=await read(selection,session,signal)
   const pin={accountName:value.accountName,artifactSha256:value.artifactSha256,
     byteLength:value.byteLength,taskRevision:actual.binding.revision,selection}
-  await preparePinnedWordInput(pin,session,async()=>actual,assertCurrent,signal)
+  const verified=await preparePinnedWordInput(pin,session,async()=>actual,assertCurrent,signal)
+  await qualify?.(verified.bytes)
+  signal?.throwIfAborted()
+  assertCurrent()
   return pin
 }
 

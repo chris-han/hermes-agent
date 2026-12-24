@@ -84,7 +84,7 @@ def encode_frame(frame):
 
 
 def validate_bootstrap(frame):
-    if set(frame) - {'attachments_v1', 'sessiondb_transport', 'request_identity'} != BOOTSTRAP_FIELDS or frame['version'] != 1:
+    if set(frame) - {'attachments_v1', 'sessiondb_transport', 'request_identity', 'social_draft_qualification'} != BOOTSTRAP_FIELDS or frame['version'] != 1:
         raise ValueError('invalid_managed_worker_bootstrap')
     scope = frame['scope']
     fields = {'session_id', 'execution_id', 'generation', 'pid', 'epoch'}
@@ -101,6 +101,9 @@ def validate_bootstrap(frame):
             or type(frame['safe_mode']) is not bool or type(frame['ignore_user_config']) is not bool
             or (frame['safe_mode'] and not frame['ignore_user_config'])
             or (frame['api_key'] is not None and not isinstance(frame['api_key'], str))):
+        raise ValueError('invalid_managed_worker_bootstrap')
+    if 'social_draft_qualification' in frame and (transport != 'cloud-owner'
+            or frame['social_draft_qualification'] is not True):
         raise ValueError('invalid_managed_worker_bootstrap')
     if transport == 'cloud-owner' and (
         not isinstance(scope['session_id'], str) or not re.fullmatch(r'[A-Za-z0-9_.:-]+', scope['session_id'])
@@ -185,9 +188,11 @@ def _die_with_owner():
 
 
 class WorkerControls:
-    def __init__(self, channel, route, *, cloud_sessiondb=False):
+    def __init__(self, channel, route, *, cloud_sessiondb=False, social_scope=None):
         self.channel, self.route = channel, route
         self.cloud_sessiondb = cloud_sessiondb
+        self.social_scope = dict(social_scope or {})
+        self.social_waiter = None
         self.receipt_waiters = {}
         self.pipe_closed = False
         self.agent = None
@@ -204,6 +209,9 @@ class WorkerControls:
             from agent.interrupt_compat import request_hard_interrupt
             request_hard_interrupt(self.agent)  # parity with the canonical Stop (SessionAuthority.interrupt)
         with self.lock:
+            social = getattr(self, 'social_waiter', None)
+            if social is not None:
+                social['event'].set()
             for state in self.clarifications.values():
                 state['answer'] = _INTERRUPTED
                 state['event'].set()
@@ -220,6 +228,17 @@ class WorkerControls:
                     self.finish.set()
                     if not self.cloud_sessiondb:
                         return
+                    continue
+                if self.cloud_sessiondb and frame.get('type') == 'social.preview.response':
+                    if (set(frame) != {'type', 'id', 'result'} or not isinstance(frame['id'], str)
+                            or not isinstance(frame['result'], dict) or set(frame['result']) != {'value'}
+                            or not isinstance(frame['result']['value'], str)):
+                        raise ValueError('invalid_managed_social_response')
+                    with self.lock:
+                        pending = self.social_waiter
+                        if pending is not None and pending['id'] == frame['id'] and 'answer' not in pending:
+                            pending['answer'] = frame['result']['value']
+                            pending['event'].set()
                     continue
                 if self.cloud_sessiondb and frame.get('type') == 'sessiondb.receipt':
                     keys = set(frame)
@@ -282,6 +301,43 @@ class WorkerControls:
         finally:
             with self.lock:
                 self.receipt_waiters.pop(request_id, None)
+
+    def social_preview(self, method, params):
+        # Named Social operations only. Actual approval and effect authority
+        # remain with the signed origin-owner host; the worker never grants.
+        from uuid import uuid4
+        if (not self.cloud_sessiondb or set(self.social_scope) != {'session_id', 'execution_id', 'epoch', 'generation'}
+                or not isinstance(params, dict)
+                or not (method in ('preview.context', 'preview.read')
+                        or (method == 'social.approval' and params.get('action') in ('reserve_import', 'reserve_save'))
+                        or (method == 'preview.act' and params.get('action') in (
+                            'pin_word', 'elements', 'import_word', 'verify_word_preview', 'save_word_draft',
+                            'observe_word_draft_listing', 'verify_word_draft_readback', 'open_word_draft_listing', 'open_verified_word_draft')))):
+            return ''
+        if method == 'preview.context' and params:
+            return ''
+        if method == 'preview.read' and set(params) - {'start', 'count', 'expected_binding', 'require_live', 'refresh_binding'}:
+            return ''
+        if method in ('preview.act', 'social.approval'):
+            keys = {'action', 'expected_binding'}
+            if params['action'] != 'elements':
+                keys.add('word_source' if params['action'] == 'pin_word' else 'word_input')
+            if set(params) != keys or not isinstance(params['expected_binding'], dict):
+                return ''
+        pending = {'id': uuid4().hex, 'event': threading.Event()}
+        with self.lock:
+            if self.pipe_closed or self.stopped.is_set() or self.social_waiter is not None:
+                return ''
+            self.social_waiter = pending
+        try:
+            self.channel.send('social.preview.request', id=pending['id'], **self.social_scope,
+                              method=method, params=params)
+            pending['event'].wait(185 if method == 'social.approval' else 25)
+            return '' if self.stopped.is_set() else pending.get('answer', '')
+        finally:
+            with self.lock:
+                if self.social_waiter is pending:
+                    self.social_waiter = None
 
     def approval(self, data):
         from tools.approval import ack_gateway_approval
@@ -408,7 +464,7 @@ def execute(frame, channel):
     controls = None
     if cloud_sessiondb:
         scope.pop('pid')  # The bootstrap authenticates the process, not the durable journal scope.
-        controls = WorkerControls(channel, frame['route'], cloud_sessiondb=True)
+        controls = WorkerControls(channel, frame['route'], cloud_sessiondb=True, social_scope=scope)
         store = RuntimeSessionStore(controls.persist, scope, outbox_dir(frame['home'], scope['execution_id']),
                                     bind_delegation=False)
     else:
@@ -466,6 +522,8 @@ def execute(frame, channel):
             if cloud_sessiondb:
                 import hashlib
                 agent._semantier_cloud_revision = frame['cloud_revision']
+                from agent.managed_social_preview import wire_managed_social_draft
+                wire_managed_social_draft(agent, controls, scope, store if frame.get('social_draft_qualification') is True else None)
                 agent._semantier_cloud_turn_request = {
                     'durable_request_id': frame['request_identity'],
                     'durable_request_hash': hashlib.sha256(frame['text'].encode('utf-8')).hexdigest(),

@@ -41,3 +41,11 @@ describe('draft-only exact independent structural witness',()=>{
    await expect(parseWordDraftWitness(fixture(xml.replace('<w:tc>','<w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr>')))).rejects.toThrow()
  })
 })
+
+import { wordDraftUploadName } from './preview-word-draft-witness'
+it('derives an exact safe upload display name from the Word title without changing source bytes',()=>{
+  expect(wordDraftUploadName('AI 如何认识一个品牌？从答案到证据链')).toBe('AI 如何认识一个品牌？从答案到证据链.docx')
+  for(const invalid of ['../other','hidden/file','title?','title.','  title','bad'+String.fromCharCode(10)+'name']){
+    expect(()=>wordDraftUploadName(invalid)).toThrow('WORD_TITLE_FILENAME_UNQUALIFIED')
+  }
+})

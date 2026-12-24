@@ -14,6 +14,51 @@ verify_worker_process(int(sys.argv[1]), int(sys.argv[2]), json.loads(sys.argv[3]
 `
 type Frame = Record<string, unknown>
 
+function record(value: unknown): value is Frame {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value))
+}
+
+// Named Social actions only. Actual effect permission is never supplied by
+// this worker frame: the origin-owned host checks real viewer observations,
+// one-shot approval and its private signed receipt before dispatch.
+function validSocialPreview(frame: Frame, scope: Frame | undefined) {
+  const fields = ['type', 'id', 'session_id', 'execution_id', 'epoch', 'generation', 'method', 'params']
+  const { method, params } = frame
+
+  if (!scope || Object.keys(frame).length !== fields.length || !fields.every(key => key in frame) ||
+      typeof frame.id !== 'string' || !/^[a-f0-9]{32}$/.test(frame.id) ||
+      !['session_id', 'execution_id', 'epoch', 'generation'].every(key => frame[key] === scope[key]) ||
+      typeof scope.session_id !== 'string' || typeof scope.execution_id !== 'string' ||
+      !Number.isSafeInteger(scope.epoch) || !Number.isSafeInteger(scope.generation) || !record(params)) {return false}
+
+  if (method === 'preview.context') {return Object.keys(params).length === 0}
+  if (method === 'preview.read') {
+    return Object.keys(params).every(key => ['start', 'count', 'expected_binding', 'require_live', 'refresh_binding'].includes(key)) &&
+      ['start', 'count'].every(key => !(key in params) || params[key] === null || (typeof params[key] === 'number' &&
+        Number.isSafeInteger(params[key]) && Number(params[key]) >= 0)) &&
+      record(params.expected_binding) && params.require_live === true && typeof params.refresh_binding === 'boolean'
+  }
+
+  if (method === 'preview.act' && params.action === 'elements') {
+    return Object.keys(params).sort().join(',') === 'action,expected_binding' && record(params.expected_binding)
+  }
+
+  if (method === 'preview.act' && params.action === 'pin_word') {
+    return Object.keys(params).sort().join(',') === 'action,expected_binding,word_source' &&
+      record(params.expected_binding) && record(params.word_source)
+  }
+
+  if (method === 'social.approval' || method === 'preview.act') {
+    const actions = method === 'social.approval' ? ['reserve_import', 'reserve_save']
+      : ['import_word', 'verify_word_preview', 'save_word_draft', 'observe_word_draft_listing', 'verify_word_draft_readback', 'open_word_draft_listing', 'open_verified_word_draft']
+
+    return actions.includes(String(params.action)) && Object.keys(params).sort().join(',') === 'action,expected_binding,word_input' &&
+      record(params.expected_binding) && record(params.word_input)
+  }
+
+  return false
+}
+
 export function cloudWorkerEnvironment(runtime: NodeJS.ProcessEnv = {},
   parent: NodeJS.ProcessEnv = process.env, platform = process.platform): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
@@ -81,17 +126,21 @@ interface CloudWorkerTurn {
     retireUnstarted?: () => Promise<void>
   }
   onEvent: (frame: Frame) => Promise<void>
+  onSocialPreview?: (frame: Frame) => Promise<Frame>
+  onSocialReceipt?: (frame: Frame, relay: (frame: Frame) => Promise<Frame>) => Promise<Frame>
   requestStop?: () => void
 }
 
 export async function driveCloudWorkerTurn({ stdout, write, verifyWorker, turn, worker, onEvent,
-  requestStop }: CloudWorkerTurn) {
+  requestStop, onSocialPreview, onSocialReceipt }: CloudWorkerTurn) {
   let pid: number | undefined
   let ready = false
   let result: Frame | undefined
   let terminalReceipt = false
   let requestedReceipt = false
   let eventFailure: { error: unknown } | undefined
+  let admittedScope: Frame | undefined
+  const socialRequests = new Set<string>()
 
   for await (const frame of frames(stdout)) {
     if (pid === undefined) {
@@ -101,7 +150,10 @@ export async function driveCloudWorkerTurn({ stdout, write, verifyWorker, turn, 
       }
 
       pid = frame.pid
-      await write({ ...turn, ...worker.bootstrap(pid) })
+      const bootstrap = worker.bootstrap(pid)
+
+      if (record(bootstrap.scope)) {admittedScope = bootstrap.scope}
+      await write({ ...turn, ...bootstrap })
 
       continue
     }
@@ -111,6 +163,21 @@ export async function driveCloudWorkerTurn({ stdout, write, verifyWorker, turn, 
       throw new Error('The native profile could not start this Cloud turn.')
     }
 
+    if (frame.type === 'social.preview.request') {
+      if (!ready || result || eventFailure || !onSocialPreview || !validSocialPreview(frame, admittedScope) ||
+          socialRequests.size >= 256 || socialRequests.has(String(frame.id))) {
+        throw new Error('Invalid managed Social preview request.')
+      }
+
+      socialRequests.add(String(frame.id))
+      const observed = await onSocialPreview(frame)
+
+      if (!record(observed)) { throw new Error('Invalid managed Social preview response.') }
+      await write({ type: 'social.preview.response', id: frame.id, result: observed })
+
+      continue
+    }
+
     if (frame.type === 'sessiondb.persist') {
       requestedReceipt = true
 
@@ -118,7 +185,14 @@ export async function driveCloudWorkerTurn({ stdout, write, verifyWorker, turn, 
         throw new Error('Managed worker requested completion before publishing its result.')
       }
 
-      const receipt = await worker.relay(frame)
+      if (frame.operation === 'social.draft.receipt' && (!ready || !onSocialReceipt || eventFailure || result ||
+          !admittedScope || !['session_id', 'execution_id', 'epoch', 'generation'].every(key => frame[key] === admittedScope![key]))) {
+        throw new Error('Invalid managed Social receipt request.')
+      }
+
+      const receipt = frame.operation === 'social.draft.receipt'
+        ? await onSocialReceipt!(frame, request => worker.relay(request))
+        : await worker.relay(frame)
 
       if (frame.operation === 'execution.finish' && (receipt.result as Frame | undefined)?.status === 'terminal') {
         terminalReceipt = true
@@ -174,7 +248,7 @@ export async function driveCloudWorkerTurn({ stdout, write, verifyWorker, turn, 
   throw new Error('Managed worker stopped before its terminal receipt.')
 }
 
-interface CloudWorkerLaunch extends Pick<CloudWorkerTurn, 'turn' | 'worker' | 'onEvent'> {
+interface CloudWorkerLaunch extends Pick<CloudWorkerTurn, 'turn' | 'worker' | 'onEvent' | 'onSocialPreview' | 'onSocialReceipt'> {
   /** Trusted local runtime resolver supplies the exact Python interpreter and its environment. */
   python: string
   cwd: string

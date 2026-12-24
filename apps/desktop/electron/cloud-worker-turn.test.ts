@@ -240,3 +240,79 @@ it.skipIf(!process.env.PYTHON).each(['direct', 'via launcher'])('retires the pro
     await rm(cwd, { recursive: true, force: true })
   }
 })
+
+const socialScope = { session_id: 'ws:chat', execution_id: 'cloud:exec', epoch: 9, generation: 4 }
+const socialId = '1'.repeat(32)
+const socialFrame = { type: 'social.preview.request', id: socialId, ...socialScope,
+  method: 'preview.context', params: {} }
+
+async function exerciseSocialFrames(requests: Record<string, unknown>[], onSocialPreview?: (frame: Record<string, unknown>) => Promise<Record<string, unknown>>) {
+  async function* stdout() {
+    yield Buffer.from([
+      { type: 'hello', pid: 123 }, { type: 'ready', pid: 123 }, ...requests,
+      { type: 'result', result: { final_response: 'done' } },
+      { type: 'sessiondb.persist', id: 'terminal', operation: 'execution.finish' },
+      { type: 'finished' }
+    ].map(frame => JSON.stringify(frame) + '\n').join(''))
+  }
+
+  const write = vi.fn().mockResolvedValue(undefined)
+  const relay = vi.fn().mockResolvedValue({ type: 'sessiondb.receipt', id: 'terminal', result: { status: 'terminal' } })
+  const run = driveCloudWorkerTurn({
+    stdout: stdout(), write, verifyWorker: async () => true, turn: {},
+    worker: { bootstrap: pid => ({ scope: { ...socialScope, pid } }), relay },
+    onEvent: async () => {}, onSocialPreview
+  })
+
+  return { run, write, relay }
+}
+
+it('passes exactly one admitted Social context request to the owned callback, never the generic persistence relay', async () => {
+  const observe = vi.fn().mockResolvedValue({ value: 'actual owner response' })
+  const { run, write, relay } = await exerciseSocialFrames([socialFrame], observe)
+
+  await expect(run).resolves.toEqual({ final_response: 'done' })
+  expect(observe).toHaveBeenCalledExactlyOnceWith(socialFrame)
+  expect(write).toHaveBeenCalledWith({ type: 'social.preview.response', id: socialId, result: { value: 'actual owner response' } })
+  expect(relay).toHaveBeenCalledTimes(1)
+  expect(relay).toHaveBeenCalledWith(expect.objectContaining({ operation: 'execution.finish' }))
+})
+
+it.each([
+  [{ epoch: 10 }, 'wrong epoch'],
+  [{ generation: 5 }, 'wrong generation'],
+  [{ session_id: 'other:chat' }, 'foreign session'],
+  [{ execution_id: 'cloud:foreign' }, 'wrong execution'],
+  [{ method: 'window.read' }, 'generic window relay'],
+  [{ method: 'preview.act', params: { action: 'publish' } }, 'publication'],
+  [{ method: 'preview.act', params: { action: 'click' } }, 'generic click'],
+  [{ method: 'preview.act', params: { action: 'import_word', word_input_authorized: true } }, 'forged authorization'],
+  [{ method: 'preview.context', params: { guest_id: 99 } }, 'unowned context'],
+  [{ ignored: true }, 'unrecognized fields']
+])('refuses %s (%s) before any owned callback', async (overrides, _reason) => {
+  const observe = vi.fn().mockResolvedValue({})
+  const { run } = await exerciseSocialFrames([{ ...socialFrame, ...overrides }], observe)
+
+  await expect(run).rejects.toThrow('Invalid managed Social preview request')
+  expect(observe).not.toHaveBeenCalled()
+})
+
+it('refuses replay of the same Social correlation ID and absence of an actual owner callback', async () => {
+  const observe = vi.fn().mockResolvedValue({})
+  const repeated = await exerciseSocialFrames([socialFrame, socialFrame], observe)
+
+  await expect(repeated.run).rejects.toThrow('Invalid managed Social preview request')
+  expect(observe).toHaveBeenCalledTimes(1)
+
+  const unbound = await exerciseSocialFrames([socialFrame])
+  await expect(unbound.run).rejects.toThrow('Invalid managed Social preview request')
+})
+
+it('does not let the generic persistence relay forward a Social side-effect operation without its actual owner', async () => {
+  const receipt = { type: 'sessiondb.persist', id: '2'.repeat(32), ...socialScope,
+    operation:'social.draft.receipt', sequence:1, payload:{} }
+  const {run, relay} = await exerciseSocialFrames([receipt])
+
+  await expect(run).rejects.toThrow('Invalid managed Social receipt request')
+  expect(relay).not.toHaveBeenCalled()
+})

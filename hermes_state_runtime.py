@@ -820,16 +820,21 @@ def cloud_completion_on_connection(conn, *, execution_id, session_id, user_id):
 
 
 def mutate_worker_execution(db, *, epoch, execution_id, session_id, generation,
-                            sequence, operation, payload, adoption_secret=None):
+                            sequence, operation, payload, adoption_secret=None, social_draft_handler=None, social_replay_result=None):
     """Commit one operation and its receipt, optionally authenticating the producer claim.
 
     Transports that accept a producer credential pass their verified claim here.
     Trusted in-process callers already own the assignment.
     """
     handlers = worker_operation_handlers(execution_id)
+    if operation == 'social.draft.receipt' and social_draft_handler is not None:
+        handlers = {operation: social_draft_handler}
+    else:
+        social_replay_result = None
     return apply_worker_receipt(db, epoch=epoch, execution_id=execution_id, session_id=session_id,
                                 generation=generation, sequence=sequence, operation=operation,
-                                payload=payload, handlers=handlers, adoption_secret=adoption_secret)
+                                payload=payload, handlers=handlers, adoption_secret=adoption_secret,
+                                replay_result=social_replay_result)
 
 
 def worker_operation_handlers(execution_id):
@@ -857,7 +862,7 @@ def worker_operation_handlers(execution_id):
 
 
 def apply_worker_receipt(db, *, epoch, execution_id, session_id, generation, sequence,
-                         operation, payload, handlers, adoption_secret=None):
+                         operation, payload, handlers, adoption_secret=None, replay_result=None):
     """The one worker receipt transaction every ``worker.persist`` family shares.
 
     An exact (execution, sequence, digest) retry returns the stored result; otherwise the
@@ -890,7 +895,8 @@ def apply_worker_receipt(db, *, epoch, execution_id, session_id, generation, seq
             from hermes_state_runtime_workers import retired_receipt
             if retired_receipt(old['result_json']):
                 raise RuntimeStoreError('stale_generation')  # a terminal execution's read copy
-            return json.loads(old['result_json'])
+            retained = json.loads(old['result_json'])
+            return replay_result(retained) if replay_result is not None else retained
         if row['status'] not in ('registered', 'running'):
             raise RuntimeStoreError('stale_generation')
         if sequence != row['last_sequence'] + 1:

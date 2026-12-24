@@ -11,6 +11,7 @@ import type {PersonalCapabilitySync,PersonalPin,PersonalSnapshot} from './person
 import type { TutorProgress } from './semantier-workspace-client'
 import { assertWorkspaceScope, createSemantierWorkspaceClient, desktopOperationsOwnerPath, type ManagedDeviceInventory, type ManagedDevicePermission, type PersistentFollowup, requireNativeCompletion, requireWorkspaceCompletion, type WingmanCapability, WORKSPACE_USER_STOP_ERROR, workspaceDesktopRead, type WorkspaceHistory, type WorkspaceIdentity, type WorkspaceMainContext, type WorkspaceNativeCancellation, type WorkspaceNativeSnapshot, type WorkspaceNativeSubmission, type WorkspaceScope, workspaceSidebarSessions, type WorkspaceWeixinApproval, type WorkspaceWeixinAssignment, type WorkspaceWeixinWork, type WorkspaceWingmanProfile } from './semantier-workspace-client'
 import type { WorkspaceProject, WorkspaceProjectCommit, WorkspaceProjectContinuation, WorkspaceProjectHead, WorkspaceProjectMaterials, WorkspaceProjectPin } from './semantier-workspace-client'
+import { SocialDraftEffectOwner, SocialPreviewOwner, type SocialPreviewRequest } from './social-preview-owner'
 
 export { assertWorkspaceScope } from './semantier-workspace-client'
 export type { WorkspaceScope } from './semantier-workspace-client'
@@ -66,6 +67,8 @@ export interface DesktopWorkspaceApi {
   nativeHistory: (origin: string, scope: WorkspaceScope, sessionId: string) => Promise<WorkspaceNativeSnapshot>
   interrupt: (origin: string, scope: WorkspaceScope, sessionId: string, requestId: string) => Promise<{ cancel_requested: boolean; request_id?: string }>
   send: (origin: string, scope: WorkspaceScope, sessionId: string, message: string, requestIdentity: string) => Promise<WorkspaceHistory>
+  onSocialPreview: (callback: (request: SocialPreviewRequest) => void) => () => void
+  respondSocialPreview: (id: string, answer: Record<string, unknown>) => Promise<boolean>
 }
 
 const watchedIdentityPartitions = new WeakSet<Electron.Session>()
@@ -240,6 +243,12 @@ return personal}
     controller: AbortController; requestId: string; origin: string
     local: boolean; ownsWorkerAdmission: boolean; done: Promise<void>
   }>()
+
+  const socialOwner = new SocialPreviewOwner()
+
+  ipcMain.handle('hermes:workspace:social-preview-response', (event, id: string, answer: unknown) => {
+    return typeof id === 'string' && socialOwner.answer(event.sender.id, id, answer)
+  })
 
   async function changeAccount(origin: string) {
     const active = [...streams.values()].filter(stream => stream.origin === origin && stream.local)
@@ -709,6 +718,7 @@ return personal}
 
         admissionUnconfirmed = false
 
+        const socialEffect = new SocialDraftEffectOwner(worker.sessionId, sessionId, worker.socialDraftQualification)
         const completed = await launchCloudWorkerTurn({
           python: runtime.python, cwd: runtime.cwd, env: runtime.env,
           signal: stream.controller.signal, worker: { ...worker, retireUnstarted },
@@ -716,6 +726,51 @@ return personal}
             version: 1, home: runtime.home, api_key: null, text: message, route: 'cloud:' + executionRef,
             user_id: scope.userId, chat_id: worker.sessionId, turn_author: null,
             safe_mode: false, ignore_user_config: false
+          },
+          onSocialPreview: async frame => {
+            assertWorkspaceScope(await client.identity(), scope)
+            stream.controller.signal.throwIfAborted()
+
+            if (streams.get(key) !== stream || event.sender.isDestroyed()) {
+              throw new Error('Managed Social owner unavailable.')
+            }
+
+            const owned = socialEffect.preparePreview(frame)
+            const request: SocialPreviewRequest = {
+              id: String(frame.id), origin: stream.origin, scope: { ...scope },
+              sessionId, requestIdentity, method: owned.method, params: owned.params
+            }
+            const answer = await socialOwner.ask(event.sender.id, request, stream.controller.signal,
+              current => event.sender.send('hermes:workspace:social-preview', current),
+              owned.method === 'approval' ? 180_000 : 20_000).catch(error => {
+              // Reuse the existing renderer request.cancel handling, including
+              // stopping pending native input and removing a parked approval.
+              if (!event.sender.isDestroyed()) {
+                event.sender.send('hermes:workspace:social-preview',
+                  { ...request, method: 'request.cancel', params: { id: request.id, reason: 'interrupted' } })
+              }
+              throw error
+            })
+
+            assertWorkspaceScope(await client.identity(), scope)
+            stream.controller.signal.throwIfAborted()
+
+            socialEffect.observePreview(frame, answer)
+
+            return answer
+          },
+          onSocialReceipt: async (frame, relay) => {
+            assertWorkspaceScope(await client.identity(), scope)
+            stream.controller.signal.throwIfAborted()
+
+            if (streams.get(key) !== stream || event.sender.isDestroyed()) {
+              throw new Error('Managed Social owner unavailable.')
+            }
+
+            const receipt = await socialEffect.receipt(frame, relay)
+            stream.controller.signal.throwIfAborted()
+
+            return receipt
           },
           onEvent: async frame => {
             if (frame.type === 'approval' || frame.type === 'clarify') {
