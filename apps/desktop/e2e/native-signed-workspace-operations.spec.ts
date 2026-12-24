@@ -1,6 +1,8 @@
 import { spawnSync } from 'node:child_process'
 import * as path from 'node:path'
 
+import { readChatIdentity } from '../../../tests-js/scripts/desktop-chat-smoke'
+
 import { buildAppEnv, launchDesktop, setupMockBackend, waitForAppReady } from './fixtures'
 import { expectOperationsRailSelection, expectSharedOperationsSearch, expectTaskRailSearch } from './operations-rail-oracle'
 import { type ElectronApplication, expect, test } from './test'
@@ -55,7 +57,31 @@ test('installed-entry renderer opens native Operations over genuine signed Works
   const rendererErrors: string[] = []
 
   try {
-    await waitForAppReady(fixture)
+    if (process.env.OPERATIONS_ASSURANCE_NORMAL) {
+      // This acceptance is a read-only signed Workspace journey, not a
+      // Local mock-provider Chat test. Do require the actual native preload
+      // and source identity before authenticating through its own bridge.
+      await fixture.page.waitForFunction(() => {
+        const native = (window as Window & { hermesDesktop?: {
+          getVersion?: unknown; workspace?: {passwordLogin?: unknown};
+          connections?: {save?: unknown; setPrimary?: unknown; setLaunchMode?: unknown}
+        } }).hermesDesktop
+
+        return typeof native?.getVersion === 'function' &&
+          typeof native.workspace?.passwordLogin === 'function' &&
+          typeof native.connections?.save === 'function' &&
+          typeof native.connections?.setPrimary === 'function' &&
+          typeof native.connections?.setLaunchMode === 'function'
+      }, undefined, {timeout: 30_000})
+      const identity = await readChatIdentity(fixture.page)
+      expect(path.resolve(identity.hermesRoot)).toBe(path.resolve(import.meta.dirname, '..', '..', '..'))
+      await fixture.page.evaluate(() => {
+        localStorage.setItem('hermes-desktop-theme-v2', 'semantier')
+        localStorage.setItem('hermes-desktop-mode-v1', 'dark')
+      })
+    } else {
+      await waitForAppReady(fixture)
+    }
 
     const authorized = await fixture.page.evaluate(async credentials => {
       const native = (window as Window & { hermesDesktop?: {
@@ -120,6 +146,67 @@ test('installed-entry renderer opens native Operations over genuine signed Works
       .evaluate(el => window.getComputedStyle(el).height)
 
     await expect(signed.locator('[data-slot="asimov-center-rail-footer"]')).toHaveCSS('height', headerHeight)
+
+    // Exercise the actual shared Work renderer inside the native Electron
+    // connection and pane owner, with the same independently seeded Work
+    // acceptance facts as the ordinary Workspace fixture.
+    if (process.env.OPERATIONS_ASSURANCE_NORMAL) {
+      const ids = ['NORMAL', 'RISK', 'STALE', 'PENDING'].map(tag =>
+        process.env['OPERATIONS_ASSURANCE_' + tag] ?? '')
+
+      expect(ids.every(id => /^chat-delegation-[a-f0-9]{40}$/.test(id))).toBe(true)
+
+      for (const [index, id] of ids.entries()) {
+        await expect(signed.locator('[data-kanban-task="' + id + '"] [data-andon-health]')).toHaveAttribute(
+          'data-andon-health', ['normal', 'risk', 'unknown', 'unknown'][index])
+      }
+
+      const canvasWidth = () => board.evaluate(node =>
+        Math.round(node.closest('[data-tree-group]')?.getBoundingClientRect().width ?? node.getBoundingClientRect().width))
+
+      await signed.locator('[data-kanban-task="' + ids[0] + '"] [data-andon-health]').click()
+      const assurance = page.getByRole('region', {name: 'Operational assurance'})
+      await expect(assurance).toBeVisible()
+      await expect(assurance).toContainText('Accepted dependency only')
+      await expect(page.locator('html')).toHaveAttribute('data-hermes-design', 'asimov')
+      await expect(page.locator('html')).toHaveAttribute('data-hermes-mode', 'dark')
+      const wide = await canvasWidth()
+      expect(wide).toBeGreaterThanOrEqual(420)
+      await page.screenshot({path: test.info().outputPath('signed-pa-native-wide.png')})
+
+      // The right rail was explicitly opened at wide width. Resize the
+      // actual native renderer, then use its existing keyboard controls to
+      // close/reopen, never an invented Operations-local overlay.
+      await page.setViewportSize({width: 660, height: 920})
+      await expect.poll(canvasWidth, {timeout: 15_000}).toBeGreaterThanOrEqual(420)
+      const narrow = await canvasWidth()
+      const rightToggle = page.locator('[data-tour="right-pane-toggle"]')
+
+      if (await rightToggle.getAttribute('aria-pressed') === 'true') {
+        await rightToggle.focus()
+        await rightToggle.press('Enter')
+      }
+
+      await expect(rightToggle).toHaveAttribute('aria-pressed', 'false')
+      await page.mouse.move(330, 300)
+      await page.screenshot({path: test.info().outputPath('signed-pa-native-narrow.png')})
+      await rightToggle.focus()
+      await rightToggle.press('Enter')
+      await expect(rightToggle).toHaveAttribute('aria-pressed', 'true')
+      await expect(page.locator('[data-narrow-overlay]')).toBeVisible()
+      expect(await canvasWidth()).toBeGreaterThanOrEqual(420)
+      await rightToggle.focus()
+      await rightToggle.press('Enter')
+      await expect(rightToggle).toHaveAttribute('aria-pressed', 'false')
+      await expect(page.locator('[data-narrow-overlay]')).toHaveCount(0)
+      await page.setViewportSize({width: 1500, height: 860})
+      await expect(rightToggle).toHaveAttribute('aria-pressed', 'false')
+      expect(await canvasWidth()).toBeGreaterThanOrEqual(420)
+      console.log('Native signed PA canvas:', JSON.stringify({wide, narrow, returned: await canvasWidth()}))
+
+      return
+    }
+
     const rails = await expectOperationsRailSelection(page, 'Tasks')
     await expectTaskRailSearch(page)
     await retained.click()
