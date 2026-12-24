@@ -43,6 +43,8 @@ export function DesktopOperationsView({ onOpenSession }: {
   const destination = operationsDestination(search)
   const owner = desktopOperationsOwner(connection, Boolean(getRendererHost()?.nativeWorkspaceOperations))
   const scope = desktopOperationsScope(connection, profile)
+  const signedAgentScope = owner === 'workspace' && new URLSearchParams(search).has('agent-scope')
+  const signedAgentRoster = signedAgentScope && new URLSearchParams(search).get('agent-scope') === ''
   const resetSearch = operationsSearch('', destination)
 
   const lastScope = useRef(scope)
@@ -78,9 +80,9 @@ export function DesktopOperationsView({ onOpenSession }: {
     {rail && createPortal(
       <AsimovOperationsRail
         controlsRef={setOwnerControls}
-        scope={switching ? undefined : owner === 'workspace' ? (zh ? '已认证工作区' : 'Signed Workspace')
+        scope={switching || signedAgentScope ? undefined : owner === 'workspace' ? (zh ? '已认证工作区' : 'Signed Workspace')
           : owner === 'native' ? (zh ? '当前 Hermes 运行环境' : 'Current Hermes runtime') : undefined}
-        tabs={<AsimovRailTabs
+        tabs={signedAgentRoster ? null : <AsimovRailTabs
           activationMode="automatic"
           label={zh ? '运营' : 'Operations'}
           onValueChange={select}

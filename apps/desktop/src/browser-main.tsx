@@ -10,14 +10,15 @@ import type { WorkspaceHistory } from '../../shared/src/workspace-session'
 import { forgetWorkspaceReadScope } from './api/client'
 import App from './app'
 import { OperationsPreviewChatComposer } from './app/contrib/operations-preview-chat-composer'
-import { $operationsPreviewChatRail, $operationsPreviewInspectorRail, $operationsPreviewRail, bindOperationsPreviewChatMenu, OperationsPreviewChatSlot, OperationsPreviewChatTitle } from './app/contrib/operations-preview-rail'
+import { signedOperationsTaskChat } from './app/contrib/operations-task-chat'
+import { $operationsPreviewChatRail, $operationsPreviewInspectorRail, $operationsPreviewRail, bindOperationsPreviewChatMenu, useOperationsChatRail } from './app/contrib/operations-preview-rail'
 import { NATIVE_OPERATIONS_ROUTE, ROUTES_AREA, SIDEBAR_NAV_AREA } from './app/routes'
 import { $workbenchChrome, type WorkbenchChrome } from './app/shell/workbench-chrome'
 import { createBrowserWorkspaceHost } from './browser-workspace-host'
 import { RootErrorBoundary } from './components/error-boundary'
 import { captureDeliveryIntent, openSource, revealTaskPane } from './components/pane-shell/reveal-task-pane'
 import { createTaskPanes } from './components/pane-shell/task-panes'
-import { $narrowPaneReveal, OPERATIONS_PREVIEW_CHAT_PANE, revealTreePane, setNarrowPaneReveal } from './components/pane-shell/tree/store'
+import { revealTreePane } from './components/pane-shell/tree/store'
 import { registry } from './contrib/registry'
 import { getRendererHost, installRendererHost, type RendererHost, type WorkspaceViews } from './renderer-host'
 import { DesktopRendererProviders } from './renderer-root'
@@ -35,7 +36,7 @@ export interface BrowserWorkspaceRouteProps {
   search: string
   navigate: (to: string, replace?: boolean) => void
   onSearchChange: (search: string, replace: boolean) => void
-  operationsRead?: (target: 'tasks' | 'monitoring' | { workId: string }, signal?: AbortSignal) => Promise<unknown>
+  operationsRead?: (target: 'tasks' | 'monitoring' | 'agents' | { workId: string }, signal?: AbortSignal) => Promise<unknown>
   operationsLocale?: string
   operationsPreviewInspectorRail?: HTMLElement | null
   operationsPreviewChatRail?: HTMLElement | null
@@ -253,89 +254,11 @@ function WorkspaceRoute({ View, signedWorkspaceScope }: {
       return { origin: connection.baseUrl, scope }
     }
 
-    return {
-      async history(sessionId, signal) {
-        const { origin, scope } = await resolveOwner(sessionId, signal)
-        const retained = await port.history(origin, scope, sessionId)
-        ensureActive(sessionId, signal)
-
-        if (retained.sessionId !== sessionId) {throw new Error('The signed Chat changed.')}
-
-        return retained
-      },
-      async send(sessionId, text, requestIdentity, signal) {
-        const { origin, scope } = await resolveOwner(sessionId, signal)
-        // Share the ordinary Main history, send owner, and in-flight stream lock.
-        // No session creation, profile override, or secondary provider route.
-        const retained = await send(origin, scope, sessionId, text, requestIdentity)
-        ensureActive(sessionId, signal)
-        const rows = retained.messages.filter(row => row.role === 'user' && row.metadata?.durable_request_id === requestIdentity)
-
-        if (retained.sessionId !== sessionId || rows.length !== 1) {
-          throw new Error('The original Chat did not confirm this message.')
-        }
-
-        return retained
-      }
-    }
+    return signedOperationsTaskChat(port, resolveOwner)
   }, [isOperationsWorkbench, operationsPreview?.mode, signedWorkspaceScope])
 
   const isCockpitPreview = operationsPreview?.cockpitChatPath === pathname
-  const removePreviewChat = useRef<(() => void) | null>(null)
-  const stopChatFocusReturn = useRef<(() => void) | null>(null)
-
-  const dismissOperationsPreviewChat = useCallback(() => {
-    stopChatFocusReturn.current?.()
-    stopChatFocusReturn.current = null
-    setNarrowPaneReveal(current => current?.id === OPERATIONS_PREVIEW_CHAT_PANE ? null : current)
-    removePreviewChat.current?.()
-    removePreviewChat.current = null
-  }, [])
-
-  useLayoutEffect(() => dismissOperationsPreviewChat, [dismissOperationsPreviewChat, isOperationsWorkbench])
-
-  const revealOperationsPreviewChat = useCallback(() => {
-    if (!isOperationsWorkbench) {return}
-    const opener = document.activeElement
-    stopChatFocusReturn.current?.()
-    stopChatFocusReturn.current = null
-
-    if (!removePreviewChat.current) {
-      // Adopt a tab in the same global stack as Inspector, never a right-hand split.
-      revealTreePane('inspector')
-      removePreviewChat.current = registry.register({
-        id: OPERATIONS_PREVIEW_CHAT_PANE,
-        area: 'panes',
-        title: 'Chat',
-        data: {
-          placement: 'right', collapsible: true, dock: { pane: 'inspector', pos: 'center' },
-          tabTitle: () => <OperationsPreviewChatTitle />
-        },
-        render: () => <OperationsPreviewChatSlot />
-      })
-    }
-
-    revealTreePane(OPERATIONS_PREVIEW_CHAT_PANE)
-
-    if (revealAsimovPaneOnNarrow(OPERATIONS_PREVIEW_CHAT_PANE) && opener instanceof HTMLElement) {
-      stopChatFocusReturn.current = $narrowPaneReveal.listen(next => {
-        if (next?.id === OPERATIONS_PREVIEW_CHAT_PANE) {return}
-        stopChatFocusReturn.current?.()
-        stopChatFocusReturn.current = null
-
-        if (!next) {
-          window.requestAnimationFrame(() => {
-            const focused = document.activeElement
-
-            if (!$narrowPaneReveal.get() && opener.isConnected &&
-                (!focused || focused === document.body || focused.closest('[data-slot="operations-preview-chat"]'))) {
-              opener.focus({ preventScroll: true })
-            }
-          })
-        }
-      })
-    }
-  }, [isOperationsWorkbench])
+  const { revealOperationsPreviewChat, dismissOperationsPreviewChat } = useOperationsChatRail(isOperationsWorkbench)
 
   return (
     <View
