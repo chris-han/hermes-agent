@@ -455,6 +455,11 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
     // `harmonize`); a blue one turns the sidebar's finished dots teal rather
     // than leaving eight emerald spots fighting the theme.
     '--ui-success': semantierPalette ? (isDark ? '#c2c7ce' : '#43474e') : harmonize('#10b981', midground, 0.25),
+    // Andon is an independent exception signal, not lifecycle, focus, or identity.
+    '--asimov-andon-normal': isDark ? '#72d39b' : '#18794e',
+    '--asimov-andon-risk': isDark ? '#f0b65b' : '#935c00',
+    '--asimov-andon-exception': isDark ? '#ff838a' : '#b42332',
+    '--asimov-andon-unknown': 'var(--ui-text-secondary)',
     '--dt-font-sans': resolveChatFontFamily(chatFontFamily, typo.fontSans),
     '--dt-font-mono': typo.fontMono,
     '--noise-opacity-mul': isDark ? 'calc(0.04 / 0.21)' : 'calc(0.34 / 0.21)'
