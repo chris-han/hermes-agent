@@ -17,21 +17,46 @@ export function AsimovRailIndicator({ count, selected }: { count: number; select
   return <span aria-hidden="true" data-slot="tab-indicator" style={style} />
 }
 
-/** Menu cells are intrinsic, unlike allocated workbench tabs. Measure the
- * actual rendered active label; no equal-width assumption or header fraction. */
+/** The intrinsic visual slot extends to its neighboring label-gap midpoints.
+ * The outer two boundaries use the adjacent half-gap, clipped to the rail. */
 export function intrinsicRailGeometry(rail: HTMLElement, selected: number) {
-  const cell = rail.querySelectorAll<HTMLElement>('[data-asimov-rail-cell]')[selected]
-  const label = cell?.querySelector<HTMLElement>('[data-slot="line-tab-label"]')
+  const cells = Array.from(rail.querySelectorAll<HTMLElement>('[data-asimov-rail-cell]'))
+  const label = cells[selected]?.querySelector<HTMLElement>('[data-slot="line-tab-label"]')
+
   if (!label) {return null}
 
   const bounds = rail.getBoundingClientRect()
-  const text = label.getBoundingClientRect()
-  if (text.width <= 0 || bounds.width <= 0) {return null}
 
-  return { offset: text.left - bounds.left, width: text.width }
+  const labels = cells.flatMap(cell => {
+    const element = cell.querySelector<HTMLElement>('[data-slot="line-tab-label"]')
+
+    if (!element) {return []}
+    const rect = element.getBoundingClientRect()
+
+    return rect.width > 0 ? [{element, rect}] : []
+  }).sort((a, b) => a.rect.left - b.rect.left)
+
+  const index = labels.findIndex(item => item.element === label)
+  const text = labels[index]?.rect
+
+  if (!text || bounds.width <= 0) {return null}
+
+  const previous = labels[index - 1]?.rect
+  const next = labels[index + 1]?.rect
+
+  const leadingHalf = previous ? Math.max(0, text.left - previous.right) / 2
+    : next ? Math.max(0, next.left - text.right) / 2 : 0
+
+  const trailingHalf = next ? Math.max(0, next.left - text.right) / 2
+    : previous ? Math.max(0, text.left - previous.right) / 2 : 0
+
+  const left = Math.max(bounds.left, text.left - leadingHalf)
+  const right = Math.min(bounds.right, text.right + trailingHalf)
+
+  return right > left ? { offset: left - bounds.left, width: right - left } : null
 }
 
-/** The same persistent Asimov underline, now following both intrinsic offset
+/** The same persistent Asimov underline, following both optical-slot offset
  * and width in the global navigation. Resize/locale retarget this same node. */
 export function AsimovIntrinsicRailIndicator({ count, selected }: {
   count: number
@@ -42,10 +67,13 @@ export function AsimovIntrinsicRailIndicator({ count, selected }: {
 
   useLayoutEffect(() => {
     const root = indicator.current?.parentElement
+
     if (!root || count < 2 || selected < 0 || selected >= count) {
       setGeometry(null)
+
       return
     }
+
     const measure = () => {
       const next = intrinsicRailGeometry(root, selected)
       setGeometry(previous => previous?.offset === next?.offset && previous?.width === next?.width
@@ -55,19 +83,23 @@ export function AsimovIntrinsicRailIndicator({ count, selected }: {
     measure()
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
     observer?.observe(root)
+
     for (const cell of root.querySelectorAll<HTMLElement>('[data-asimov-rail-cell], [data-slot="line-tab-label"]')) {
       observer?.observe(cell)
     }
+
     return () => observer?.disconnect()
   }, [count, selected])
 
   if (count < 2) {return null}
+
   const style = {
     '--rail-tab-width': `${geometry?.width ?? 0}px`,
     '--rail-tab-offset': `${geometry?.offset ?? 0}px`,
   } as CSSProperties
-  return <span ref={indicator} aria-hidden="true" data-slot="tab-indicator" data-intrinsic-rail-indicator=""
-    data-indicator-positioned={geometry !== null} style={style} />
+
+  return <span aria-hidden="true" data-indicator-positioned={geometry !== null} data-intrinsic-rail-indicator="" data-slot="tab-indicator"
+    ref={indicator} style={style} />
 }
 
 /** Portable tab semantics with allocated equal interactive cells. */
