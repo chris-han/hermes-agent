@@ -333,6 +333,8 @@ function projectPath(ref: string): string {
 export function desktopOperationsOwnerPath(url: URL): string | null {
   if (url.pathname === '/api/scheduled-work' && !url.search) {return '/api/scheduled-work'}
 
+  if (url.pathname === '/api/work-agent-scopes' && !url.search) {return '/api/work-agent-scopes'}
+
   if (url.pathname === '/api/work-items' && url.search === '?limit=25') {return '/api/work-items?limit=25'}
 
   const match = !url.search && /^\/api\/work-items\/([^/]+)$/.exec(url.pathname)

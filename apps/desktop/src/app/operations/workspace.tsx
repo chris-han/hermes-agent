@@ -9,7 +9,9 @@ import { useI18n } from '@/i18n'
 import { getRendererHost } from '@/renderer-host'
 import { $connection } from '@/store/session'
 
-import { $operationsPreviewInspectorRail } from '../contrib/operations-preview-rail'
+import { $operationsPreviewChatRail, $operationsPreviewInspectorRail, bindOperationsPreviewChatMenu, useOperationsChatRail } from '../contrib/operations-preview-rail'
+import { OperationsPreviewChatComposer } from '../contrib/operations-preview-chat-composer'
+import { signedOperationsTaskChat } from '../contrib/operations-task-chat'
 import { NATIVE_OPERATIONS_ROUTE } from '../routes'
 
 import { desktopOperationsOwner, desktopOperationsScope } from './navigation'
@@ -20,6 +22,8 @@ export function SignedWorkspaceOperations({ search, scope, controls }: { search:
   const { locale } = useI18n()
   const navigate = useNavigate()
   const inspector = useStore($operationsPreviewInspectorRail)
+  const chatRail = useStore($operationsPreviewChatRail)
+  const { revealOperationsPreviewChat, dismissOperationsPreviewChat } = useOperationsChatRail(true)
   const load = getRendererHost()?.nativeWorkspaceOperations
 
   const SharedOperations = useMemo(() => load
@@ -36,7 +40,7 @@ export function SignedWorkspaceOperations({ search, scope, controls }: { search:
     }
 
     const path = target === 'tasks' ? '/api/work-items?limit=25' : target === 'monitoring' ? '/api/scheduled-work'
-      : '/api/work-items/' + encodeURIComponent(target.workId)
+      : target === 'agents' ? '/api/work-agent-scopes' : '/api/work-items/' + encodeURIComponent(target.workId)
 
     const payload = await hermesApiAs<unknown>({ connectionId: owner.connectionId, profile: 'default' }, { path })
     signal?.throwIfAborted()
@@ -46,6 +50,25 @@ export function SignedWorkspaceOperations({ search, scope, controls }: { search:
     }
 
     return payload
+  }, [load, scope])
+
+  const chat = useMemo<BrowserWorkspaceRouteProps['operationsTaskChat']>(() => {
+    const host = getRendererHost()
+    const port = host?.workspace
+    const send = port?.send
+    if (!host || !port || !send) {return}
+
+    const exactOwner = (sessionId: string, signal: AbortSignal) => {
+      signal.throwIfAborted()
+      const owner = $connection.get()
+      if (host !== getRendererHost() || !/^[A-Za-z0-9_.:-]{1,128}$/.test(sessionId) ||
+          desktopOperationsOwner(owner, Boolean(load)) !== 'workspace' ||
+          !owner?.workspaceScope || desktopOperationsScope(owner) !== scope || owner.profile !== 'default') {
+        throw new Error('The original signed Chat or Workspace changed.')
+      }
+      return { origin: owner.baseUrl, scope: owner.workspaceScope }
+    }
+    return signedOperationsTaskChat(port, exactOwner)
   }, [load, scope])
 
   if (!SharedOperations) {return null}
@@ -60,6 +83,12 @@ export function SignedWorkspaceOperations({ search, scope, controls }: { search:
         operationsLocale={locale}
         operationsPreviewInspectorRail={inspector}
         operationsPreviewRail={controls}
+        operationsPreviewChatRail={chatRail}
+        operationsTaskChat={chat}
+        OperationsTaskComposer={OperationsPreviewChatComposer}
+        bindOperationsPreviewChatMenu={bindOperationsPreviewChatMenu}
+        revealOperationsPreviewChat={revealOperationsPreviewChat}
+        dismissOperationsPreviewChat={dismissOperationsPreviewChat}
         operationsRead={read}
         revealOperationsPreviewInspector={revealInspector}
         search={search}
