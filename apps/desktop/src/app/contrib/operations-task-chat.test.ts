@@ -19,10 +19,46 @@ describe('same signed Fidelis Chat owner', () => {
     const resolve = vi.fn(async () => owner)
     const chat = signedOperationsTaskChat({ send, history } as unknown as RendererWorkspacePort, resolve)!
     const signal = new AbortController().signal
-    expect(await chat.history(session, signal)).toEqual(result)
-    expect(await chat.send(session, 'explicit scope message', request, signal)).toEqual(result)
+    expect(await chat.history(session, signal)).toEqual({...result, routeSessionId:session})
+    expect(await chat.send(session, 'explicit scope message', request, signal)).toEqual({...result, routeSessionId:session})
     expect(send).toHaveBeenCalledExactlyOnceWith(owner.origin, scope, session, 'explicit scope message', request)
     expect(resolve).toHaveBeenCalledTimes(4)
+  })
+
+  it('translates a canonical signed Main reference only within the current Workspace', async () => {
+    const internal = 'ws:' + session
+
+    const result = { sessionId: session, messages: [{ messageId: 'm', role: 'user',
+      metadata: { durable_request_id: request } }] }
+
+    const send = vi.fn(async () => result)
+    const history = vi.fn(async () => result)
+    const chat = signedOperationsTaskChat({ send, history } as unknown as RendererWorkspacePort, () => owner)!
+    const signal = new AbortController().signal
+    expect(await chat.history(internal, signal)).toEqual({...result, sessionId: internal, routeSessionId: session})
+    expect(await chat.send(internal, 'status', request, signal)).toEqual({...result, sessionId: internal, routeSessionId: session})
+    expect(history).toHaveBeenCalledExactlyOnceWith(owner.origin, scope, session)
+    expect(send).toHaveBeenCalledExactlyOnceWith(owner.origin, scope, session, 'status', request)
+    await expect(chat.history('foreign:' + session, signal)).rejects.toThrow('outside')
+    await expect(chat.send('foreign:' + session, 'status', request, signal)).rejects.toThrow('outside')
+    expect(history).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not adopt a different Main or changed signed Workspace after an owner read', async () => {
+    const internal = 'ws:' + session
+    const history = vi.fn(async () => ({sessionId: 'other', messages: []}))
+
+    const send = vi.fn(async () => ({sessionId: session, messages: [{ messageId: 'm', role: 'user',
+      metadata: { durable_request_id: request } }]}))
+
+    const signal = new AbortController().signal
+    const chat = signedOperationsTaskChat({ send, history } as unknown as RendererWorkspacePort, () => owner)!
+    await expect(chat.history(internal, signal)).rejects.toThrow('changed')
+    const resolve = vi.fn().mockResolvedValueOnce(owner).mockResolvedValueOnce({...owner,scope:{...scope,userId:'different'}})
+    const changed = signedOperationsTaskChat({ send, history } as unknown as RendererWorkspacePort, resolve)!
+    await expect(changed.send(internal, 'status', request, signal)).rejects.toThrow('changed')
+    expect(send).toHaveBeenCalledTimes(1)
   })
 
   it('does not redirect a result after the Workspace owner changes', async () => {

@@ -57,8 +57,8 @@ export type NativeWorkspaceOperationsLoader = () => Promise<{
 }>
 
 type OperationsTaskChat = {
-  history: (sessionId: string, signal: AbortSignal) => Promise<WorkspaceHistory>
-  send: (sessionId: string, text: string, requestIdentity: string, signal: AbortSignal) => Promise<WorkspaceHistory>
+  history: (sessionId: string, signal: AbortSignal) => Promise<WorkspaceHistory & { routeSessionId: string }>
+  send: (sessionId: string, text: string, requestIdentity: string, signal: AbortSignal) => Promise<WorkspaceHistory & { routeSessionId: string }>
 }
 
 type OperationsPreviewFile = { ref: string; label: string; markdown: string }
