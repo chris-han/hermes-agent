@@ -40,3 +40,13 @@
 [data-asimov-type='trace-heading'] {
   font: 600 14px/20px var(--font-ui);
 }
+
+/* An organizational wordmark remains identity even inside conversation content.
+ * The welcome guidance is functional UI, not a user-authored conversation. */
+[data-organization-wordmark] {
+  font-family: var(--font-identity, 'Manrope', 'Noto Sans SC', sans-serif);
+}
+
+[data-asimov-type='intro-guidance'] {
+  font-family: var(--font-ui, var(--dt-font-sans));
+}

@@ -52,6 +52,7 @@ export function OrganizationBrand({
               compact ? 'text-sm font-medium' : 'text-xl font-semibold',
               wordmarkClassName
             )}
+            data-organization-wordmark=""
           >
             {name}
           </span>

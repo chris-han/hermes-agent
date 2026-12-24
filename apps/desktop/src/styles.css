@@ -5261,7 +5261,6 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 [data-asimov-global-header] [data-organization-brand] span {
   overflow: hidden;
-  font-family: var(--font-identity);
   font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;

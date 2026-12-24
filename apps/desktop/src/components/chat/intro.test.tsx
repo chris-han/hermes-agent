@@ -98,6 +98,8 @@ it('welcome shows Chinese-only branding and localized Semantier defaults', async
   const { container } = render(<Fixture />)
   const brand = () => container.querySelector('[data-organization-brand]')!
   expect(brand().textContent).toBe('Semantier')
+  expect(brand().querySelector('[data-organization-wordmark]')?.textContent).toBe('Semantier')
+  expect(container.querySelector('[data-asimov-type="intro-guidance"]')?.textContent).toBeTruthy()
   expect(brand().querySelector('img')?.getAttribute('src')).toContain('semantier-logo.png')
   await act(() => i18n.setLocale('zh'))
   expect(brand().textContent).toBe('司序科技')
