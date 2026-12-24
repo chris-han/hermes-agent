@@ -227,3 +227,18 @@ it('reserves the localized application name before opening its first signed rout
   })
   expect(load).not.toHaveBeenCalled()
 })
+
+it('loads only an exact first-party-installed Next-Prompt on the real dynamic session route', async () => {
+  vi.stubGlobal('hermesDesktop', undefined)
+  identity.mockResolvedValue(signed)
+  const next = {
+    ...tender, id:'context_aware_next_prompt',sourceTier:'workspace',
+    rendererModule:{...tender.rendererModule,routes:[],contributionRoutes:['/chat'],firstPartyPinned:true}
+  }
+  vi.stubGlobal('fetch',vi.fn(async()=>Response.json({plugins:[next]})))
+  const {rerender}=renderHook(({path,chat})=>useBrowserPublishedPlugins(path,chat),{initialProps:{path:'/operations',chat:false}})
+  await vi.waitFor(()=>expect(fetch).toHaveBeenCalled())
+  expect(load).not.toHaveBeenCalled()
+  rerender({path:'/session_123',chat:true})
+  await vi.waitFor(()=>expect(load).toHaveBeenCalledWith('',next.id,expect.objectContaining({expectedPluginId:next.id})))
+})

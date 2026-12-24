@@ -809,7 +809,7 @@ registerPaneCloser('files', () =>
 export function ContribController() {
   const asimov = useContext(AsimovIconContext)
   const { pathname } = useLocation()
-  const discoveringBrowserRoutes = useBrowserPublishedPlugins(pathname)
+  const discoveringBrowserRoutes = useBrowserPublishedPlugins(pathname, Boolean(routeSessionId(pathname)))
   const globalHeader = asimov && !isOverlayView(appViewForPath(pathname))
   const sidebarOpen = useStore($sidebarOpen)
   const statusbarVisible = useStore($statusbarVisible)

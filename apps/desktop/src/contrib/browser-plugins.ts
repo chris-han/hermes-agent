@@ -31,7 +31,8 @@ function publishedPlugins(value: unknown, locale: string): PublishedPlugin[] {
     const contributionRoutes = module?.contributionRoutes ?? []
 
     if (
-      item?.sourceTier !== 'application' ||
+      (item?.sourceTier !== 'application' && !(item?.sourceTier === 'workspace' &&
+        item.id === 'context_aware_next_prompt' && module?.firstPartyPinned === true)) ||
       item.enabled !== true ||
       typeof item.id !== 'string' ||
       !/^[a-z0-9][a-z0-9_-]*$/.test(item.id) ||
@@ -95,7 +96,7 @@ function createBrowserPluginDiscovery(
     return status?.authenticated && userId && workspaceId && organizationId ? { userId, workspaceId, organizationId } : null
   }
 
-  const refresh = async (pathname: string, locale: string) => {
+  const refresh = async (pathname: string, locale: string, chatRoute = false) => {
     if (locked) {return false}
 
     const request = ++sequence
@@ -176,7 +177,7 @@ function createBrowserPluginDiscovery(
       }
 
       const routeOwners = inventory.filter(plugin => plugin.routes.includes(pathname))
-      const contributors = inventory.filter(plugin => plugin.contributionRoutes.includes(pathname))
+      const contributors = inventory.filter(plugin => plugin.contributionRoutes.includes(pathname) || (chatRoute && plugin.contributionRoutes.includes("/chat")))
       const candidates = new Set(routeOwners.length === 1 ? [...routeOwners, ...contributors] : contributors)
       for (const plugin of candidates) {
         if (request !== sequence) {return false}
@@ -237,7 +238,7 @@ function createBrowserPluginDiscovery(
 
 /** Native discovery uses the Electron preload. A Workspace renderer only
  * evaluates a published module on a declared navigation target. */
-export function useBrowserPublishedPlugins(pathname: string): boolean {
+export function useBrowserPublishedPlugins(pathname: string, chatRoute = false): boolean {
   const { locale } = useI18n()
   const host = typeof window.hermesDesktop === 'undefined' ? getRendererHost() : undefined
   const workspace = host?.workspace
@@ -251,7 +252,7 @@ export function useBrowserPublishedPlugins(pathname: string): boolean {
   const [ready, setReady] = useState<typeof discovery>(undefined)
 
   const refreshCurrentRoute = useEffectEvent(async () => {
-    if (discovery && await discovery.refresh(pathname, locale)) {setReady(discovery)}
+    if (discovery && await discovery.refresh(pathname, locale, chatRoute)) {setReady(discovery)}
   })
 
   useEffect(() => {
@@ -281,12 +282,12 @@ export function useBrowserPublishedPlugins(pathname: string): boolean {
   useEffect(() => {
     if (!discovery) {return}
     let current = true
-    void discovery.refresh(pathname, locale).then(resolved => {
+    void discovery.refresh(pathname, locale, chatRoute).then(resolved => {
       if (current && resolved) {setReady(discovery)}
     })
 
     return () => { current = false }
-  }, [discovery, pathname, locale])
+  }, [discovery, pathname, locale, chatRoute])
 
   return Boolean(discovery && ready !== discovery && !workspaceRoutePaths?.has(pathname))
 }

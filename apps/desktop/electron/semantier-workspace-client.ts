@@ -575,6 +575,9 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
       return Buffer.from(bytes)
     },
+    async nextPrompt(scope: WorkspaceScope, command: Record<string, unknown>) {
+      return (await request('/api/semantier-proxy/api/plugins/context_aware_next_prompt/v1', command, 'POST', undefined, scope)).json()
+    },
     async maDueDiligence(scope: WorkspaceScope, command: Record<string, unknown>) {
       return (await request('/api/semantier-proxy/api/plugins/ma_due_diligence/v1', command, 'POST', undefined, scope)).json()
     },

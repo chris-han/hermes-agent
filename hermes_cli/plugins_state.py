@@ -8,7 +8,7 @@ import re
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Mapping
+from typing import Any, Callable, Dict, Mapping
 
 from hermes_constants import get_hermes_home
 from hermes_cli.plugins_manifest import _portable_skill_namespace
@@ -178,9 +178,14 @@ class PluginState:
 
     def set(self, key: str, value: Any) -> None:
         """Atomically set one JSON value without dropping concurrent updates."""
+        self.update(key, lambda _prior: value)
+
+    def update(self, key: str, updater: Callable[[Any], Any], default: Any = None) -> Any:
+        """Atomically read-modify-write one value under the existing profile file lock."""
         self._validate_key(key)
         with _locked_plugin_state(self.path):
             data = self._read_unlocked()
+            value = updater(data.get(key, default))
             data[key] = value
             try:
                 encoded = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
@@ -193,3 +198,4 @@ class PluginState:
                 )
             from utils import atomic_json_write
             atomic_json_write(self.path, data, mode=0o600)
+            return value

@@ -453,7 +453,7 @@ def _last_turn_reasoning(messages) -> Optional[Any]:
 
 def _apply_output_hooks(
     agent, final_response, logger, *, platform, effective_task_id, turn_id, original_user_message,
-    messages, memory_review_due=False, skill_review_due=False,
+    messages, memory_review_due=False, skill_review_due=False, completed_success=False,
 ) -> tuple[Any, bool, Optional[Any]]:
     """Resolve the turn's ``transform_llm_output`` outcome, then fire ``post_llm_call`` once per
     turn after the tool loop. Returns ``(final_response, transformed, pre_transform_response)``.
@@ -482,6 +482,8 @@ def _apply_output_hooks(
             model=agent.model,
             platform=platform,
             review_signals=review_signals,
+            completed_success=completed_success,
+            turn_author=getattr(agent, "_turn_author", None),
         )
     return final_response, transformed, pre_transform
 
@@ -667,6 +669,7 @@ def finalize_turn(
             agent, final_response, logger, platform=_platform, effective_task_id=effective_task_id,
             turn_id=turn_id, original_user_message=original_user_message, messages=messages,
             memory_review_due=_should_review_memory, skill_review_due=_should_review_skills,
+            completed_success=not failed and not interrupted and str(_turn_exit_reason).startswith("text_response"),
         )
 
     # Context engine observation hook: the turn finished with the finalized transcript.

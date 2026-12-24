@@ -6,7 +6,7 @@ import { getRendererHost } from '@/renderer-host'
 
 import { assertWorkspaceScope, type WorkspaceScope } from '../../../shared/src/workspace-session'
 
-import { getApiRequestConnection, getApiRequestProfile, hermesApi, profileScoped } from './client'
+import { getApiRequestConnection, getApiRequestProfile, hermesApi, ownerScoped, profileScoped } from './client'
 
 /** Resolve the ACTIVE backend's connection descriptor, (connectionId,
  *  profile)-scoped — mirroring how store/profile resolves $connection: a
@@ -50,6 +50,7 @@ export interface PluginRestOptions {
   /** Single-file multipart upload (see HermesApiRequest.upload). */
   upload?: { filename: string; contentType?: string; bytes: ArrayBuffer }
   timeoutMs?: number
+  owner?: { connectionId: string; profile: string }
 }
 
 // Normalize `path` to a leading-slash suffix relative to `/api/plugins/<id>`.
@@ -82,7 +83,7 @@ export async function pluginRest<T>(
     const host = getRendererHost()
     const workspace = host?.workspace
 
-    if (pluginId === 'ma_due_diligence' && suffix === '/v1' && workspace && scope &&
+    if (['ma_due_diligence', 'context_aware_next_prompt'].includes(pluginId) && suffix === '/v1' && workspace && scope &&
         opts.method === 'POST' && !opts.upload && opts.body && typeof opts.body === 'object') {
       const identity = () => workspace.identity(window.location.origin)
 
@@ -122,7 +123,7 @@ export async function pluginRest<T>(
     body: opts.body,
     upload: opts.upload,
     timeoutMs: opts.timeoutMs,
-    ...profileScoped()
+    ...(pluginId === 'context_aware_next_prompt' && opts.owner?.connectionId && opts.owner?.profile ? ownerScoped(opts.owner) : profileScoped())
   })
 }
 

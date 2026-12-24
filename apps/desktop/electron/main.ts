@@ -16811,6 +16811,21 @@ async function dispatchRegistryApiRequest(
       assertWorkspaceScope(await client.identity(), expected)
       return result
     }
+    if (method === 'POST' && path === '/api/plugins/context_aware_next_prompt/v1') {
+      const expected = connection.workspaceScope
+      const body = request.body as Record<string, unknown>
+      if (connection.profile !== 'default' || !request.workspaceScope || request.upload || !body ||
+          !['read', 'dismiss'].includes(String(body.operation)) || typeof body.session_id !== 'string' ||
+          request.workspaceScope.userId !== expected.userId || request.workspaceScope.workspaceId !== expected.workspaceId ||
+          request.workspaceScope.organizationId !== expected.organizationId) {
+        throw new Error('Unsupported or changed Workspace Next-Prompt scope.')
+      }
+      const { client } = semantierWorkspace(connection.baseUrl)
+      assertWorkspaceScope(await client.identity(), expected)
+      const result = await client.nextPrompt(expected, body)
+      assertWorkspaceScope(await client.identity(), expected)
+      return result
+    }
     if (method !== 'GET' && !(method === 'POST' && path === '/api/model/set' && connection.profile === 'default')) {
       throw new Error('This Semantier Workspace Desktop mutation is not implemented.')
     }
