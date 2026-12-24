@@ -1,6 +1,6 @@
 import { atom, computed, type ReadableAtom, type WritableAtom } from 'nanostores'
 
-import { SIDEBAR_COLLAPSE_MEDIA_QUERY } from '@/app/layout-constants'
+import { SIDEBAR_DEFAULT_WIDTH } from '@/app/layout-constants'
 import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
 import { recordRightPaneChoice } from '@/components/pane-shell/outbox-intent'
 import { allPaneIds, type GroupNode } from '@/components/pane-shell/tree/model'
@@ -28,7 +28,6 @@ import {
   type TreeSide,
   usesAsimovPaneLayout
 } from '@/components/pane-shell/tree/store'
-import { matchesQuery } from '@/hooks/use-media-query'
 import { connectionScopedAtom } from '@/lib/connection-scoped'
 import { LAYOUT_KEYS } from '@/lib/layout-persistence'
 import { type Codec, Codecs, persistentAtom } from '@/lib/persisted'
@@ -41,7 +40,7 @@ import { $showAllProfiles, setShowAllProfiles } from './profile'
 import type { PullRequestBucket } from './pull-requests'
 import type { SessionStatusBucket } from './session-dot-state'
 
-export const SIDEBAR_DEFAULT_WIDTH = 237
+export { SIDEBAR_DEFAULT_WIDTH }
 export const SIDEBAR_MAX_WIDTH = 360
 /** Default Asimov rail-to-header alignment. Pane cards leave a 4px lane gap
  *  centered on the root track seam; the independent sash retains its grab band. */
@@ -579,7 +578,7 @@ export function setSidebarWidth(width: number) {
 // caller (titlebar, keybinds, session-search, reveal-file) inherits it instead
 // of re-deriving the narrow branch. Returns true when it handled the intent.
 function revealNarrowPane(id: string, mode: 'close' | 'open' | 'toggle'): boolean {
-  if (typeof window === 'undefined' || !matchesQuery(SIDEBAR_COLLAPSE_MEDIA_QUERY)) {
+  if (typeof window === 'undefined' || !$narrowViewport.get()) {
     return false
   }
 
@@ -758,7 +757,10 @@ export function toggleAsimovRightLane() {
     const shown = $narrowPaneReveal.get()?.id
 
     if (shown && asimovPaneSide(shown) === 'right') {
-      revealNarrowPane(shown, 'close')
+      // Closing the second docked side can itself restore the wider fit mode
+      // before a reveal event listener runs. Clear this exact temporary
+      // overlay directly so a later resize cannot reopen an explicitly closed rail.
+      setNarrowPaneReveal(current => current?.id === shown ? null : current)
     }
 
     return

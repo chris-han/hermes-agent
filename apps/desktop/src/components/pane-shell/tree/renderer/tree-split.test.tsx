@@ -9,7 +9,7 @@ import { $paneStates, setPaneWidthOverride } from '@/store/panes'
 
 import type { LayoutNode } from '../model'
 import { group, split } from '../model'
-import { $layoutTree, $narrowViewport } from '../store'
+import { $collapsedTreeSides, $layoutTree, $narrowViewport, refreshAsimovDockFit, setAsimovDockFitContainer } from '../store'
 
 import { TreeSplit } from './tree-split'
 
@@ -310,5 +310,65 @@ it('releases the entire Sessions track on compact Asimov windows rather than all
     $narrowViewport.set(wasNarrow)
     $layoutTree.set(previous)
     dispose.forEach(remove => remove())
+  }
+})
+
+it('uses actual Asimov two-sided dock demand at 660px and immediately keeps a user-closed single rail dockable', () => {
+  const left = 'fixture:fit-left'
+  const right = 'fixture:fit-right'
+  const layout = split('row', [
+    group([left], { id: 'fit-left' }), group(['workspace'], { id: 'fit-middle' }),
+    group([right], { id: 'fit-right' }),
+  ])
+  const previousTree = $layoutTree.get()
+  const previousSides = $collapsedTreeSides.get()
+  const previousNarrow = $narrowViewport.get()
+  const previousDesign = document.documentElement.dataset.hermesDesign
+  const previousThrow = panesMock.throwOnOverride.current
+  panesMock.throwOnOverride.current = false
+  const oldWidth = $paneStates.get()[left]?.widthOverride
+  const registered = [
+    registry.register({id:left, area:'panes', title:'Left', data:{placement:'left', width:'237px', collapsible:true}}),
+    registry.register({id:'workspace', area:'panes', title:'Canvas', data:{placement:'main'}}),
+    registry.register({id:right, area:'panes', title:'Right', data:{placement:'right', width:'272px', collapsible:true}}),
+  ]
+  const container = document.createElement('div')
+  let width = 660
+  vi.spyOn(container, 'getBoundingClientRect').mockImplementation(() => DOMRect.fromRect({ width, height: 920 }))
+  try {
+    document.documentElement.dataset.hermesDesign = 'asimov'
+    $layoutTree.set(layout)
+    $collapsedTreeSides.set(new Set())
+    setAsimovDockFitContainer(container)
+    expect($narrowViewport.get()).toBe(true)
+    expect($layoutTree.get()).toBe(layout)
+    expect($collapsedTreeSides.get()).toEqual(new Set())
+
+    $collapsedTreeSides.set(new Set(['right']))
+    expect($narrowViewport.get()).toBe(false)
+    expect($layoutTree.get()).toBe(layout)
+    expect($collapsedTreeSides.get()).toEqual(new Set(['right']))
+    $collapsedTreeSides.set(new Set())
+    expect($narrowViewport.get()).toBe(true)
+
+    width = 1000
+    refreshAsimovDockFit()
+    expect($narrowViewport.get()).toBe(false)
+    setPaneWidthOverride(left, 360)
+    expect($narrowViewport.get()).toBe(true)
+    setPaneWidthOverride(left, oldWidth)
+    expect($narrowViewport.get()).toBe(false)
+    expect($layoutTree.get()).toBe(layout)
+    expect($collapsedTreeSides.get()).toEqual(new Set())
+  } finally {
+    if (previousDesign === undefined) {delete document.documentElement.dataset.hermesDesign}
+    else {document.documentElement.dataset.hermesDesign = previousDesign}
+    setPaneWidthOverride(left, oldWidth)
+    $collapsedTreeSides.set(previousSides)
+    $layoutTree.set(previousTree)
+    setAsimovDockFitContainer(null)
+    $narrowViewport.set(previousNarrow)
+    panesMock.throwOnOverride.current = previousThrow
+    registered.forEach(remove => remove())
   }
 })

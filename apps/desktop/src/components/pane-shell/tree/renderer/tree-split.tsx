@@ -7,7 +7,7 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type PointerEvent as ReactPointerEvent, useCallback, useContext, useMemo, useRef, useSyncExternalStore } from 'react'
+import { type PointerEvent as ReactPointerEvent, useCallback, useContext, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 
 import { beginSashDrag, endSashDrag } from '@/components/pane-shell/geometry'
 import { useContributions } from '@/contrib/react/use-contributions'
@@ -25,10 +25,13 @@ import {
   $hiddenTreePanes,
   $narrowViewport,
   asimovPaneSide,
+  rootRow as currentRootRow,
   isCollapsePane,
   paneRootSide,
   persistTree,
   presetSplitWeights,
+  refreshAsimovDockFit,
+  setAsimovDockFitContainer,
   setTreeGroupMinimized,
   setTreeSplitWeights
 } from '../store'
@@ -118,6 +121,19 @@ export function TreeSplit({
   const asimov = useContext(AsimovIconContext)
   const horizontal = node.orientation === 'row'
   const axis = node.orientation
+
+  const fitOwner = asimov && rootRow && horizontal && currentRootRow()?.id === node.id
+  useLayoutEffect(() => {
+    const container = containerRef.current
+    if (!fitOwner || !container) {return}
+    setAsimovDockFitContainer(container)
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(refreshAsimovDockFit) : null
+    observer?.observe(container)
+    return () => {
+      observer?.disconnect()
+      setAsimovDockFitContainer(null)
+    }
+  }, [fitOwner])
 
   // When the root is a column (Terminal deck, Quad), the root ROW — the one
   // the side-collapse system operates on — is a row child containing main.

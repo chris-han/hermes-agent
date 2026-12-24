@@ -27,6 +27,16 @@ export const PAGE_MAX_W = 'max-w-[75rem]'
 // paying for itself around here — while still leaving an overlay band down to the
 // window's own 400px minimum. Expressed as a dock floor rather than a collapse
 // ceiling so half-screen splits stay docked on common laptop widths (1280 → 640).
+export const SIDEBAR_DEFAULT_WIDTH = 237
 export const SIDEBAR_DOCK_MIN_WIDTH_PX = 640
+/** The same readable center allowance used by the one-rail dock rationale.
+ * Two live side tracks cannot share that single-rail breakpoint. */
+export const ASIMOV_DOCK_CENTER_MIN_PX = 420
+
+export function requiresAsimovDockOverlay(availablePx: number, leftPx: number, rightPx: number): boolean {
+  return Number.isFinite(availablePx) && availablePx > 0 &&
+    leftPx > 0 && rightPx > 0 &&
+    availablePx < leftPx + rightPx + ASIMOV_DOCK_CENTER_MIN_PX + 2
+}
 // `max-width` is inclusive: shave a hair so an exactly-640px window docks.
 export const SIDEBAR_COLLAPSE_MEDIA_QUERY = `(max-width: ${SIDEBAR_DOCK_MIN_WIDTH_PX - 0.02}px)`
