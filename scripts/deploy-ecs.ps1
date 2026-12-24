@@ -2290,6 +2290,24 @@ function Assert-MsixWithoutUvCache([string]$Path) {
   } finally {$archive.Dispose()}
 }
 
+function Initialize-PinnedWorkspaceAgentDependencies {
+  if(!$RuntimeRoot -or $WhatIfPreference){return}
+  # Workspace is linked from its canonical checkout. Shared renderer imports
+  # resolve from the physical sibling Agent, not the detached packaging source.
+  $agent=Join-Path $RuntimeRoot 'hermes-agent'
+  $head=& git.exe -C $agent rev-parse HEAD
+  if($LASTEXITCODE -ne 0 -or $head -cne $script:SourceBinding.hermesGitlink){
+    throw 'Initialize the exact Runtime-pinned Agent checkout for shared renderer dependencies.'
+  }
+  $tracked=& git.exe -C $agent status --porcelain --untracked-files=no
+  if($LASTEXITCODE -ne 0 -or $tracked){throw 'Shared renderer Agent checkout has tracked changes.'}
+  $driver=Join-Path $agent 'scripts/build/node-deps.mjs'
+  if(!(Test-Path -LiteralPath $driver -PathType Leaf)){throw 'Pinned Agent dependency driver is missing.'}
+  Run $Node @($driver,'--source',$agent,'--reuse','--workspace','apps/desktop','--workspace','ui-tui','--workspace','web')
+  # Probe the actual cross-checkout importer rather than the build working dir.
+  $probe="const p=require('node:path'),root=process.argv[1],resolved=require('node:module').createRequire(p.join(root,'apps/desktop/src/components/asimov/asimov-allocated-rail.tsx')).resolve('@phosphor-icons/react'),rel=p.relative(root,resolved);if(p.isAbsolute(rel)||rel.split(p.sep)[0]==='..')throw Error('Shared renderer dependency escaped pinned Agent checkout')"
+  Run $Node @('-e',$probe,$agent)
+}
 function Initialize-PinnedWorkspaceRenderer([string]$Source) {
   if(!$RuntimeRoot -or $WhatIfPreference){return}
   $workspace=Join-Path $RuntimeRoot 'hermes-workspace'
@@ -2358,6 +2376,7 @@ function Assert-MsixTenderRuntimeClosure([string]$Path) {
 function Initialize-CommitInputs($record,$ElectronIdentity) {
   $source=[string]$record.source
   Initialize-BuildPreflight -NativeOnly:($BuildMode -ne 'Prod')
+  Initialize-PinnedWorkspaceAgentDependencies
   if(!(Test-Path -LiteralPath $record.request)){
     Run $BuildPython @('-B',(Join-Path $source 'scripts\releases\semantier_windows.py'),
       '--source',$source,'--commit',$Commit,'--controller',$Commit,'--version',$record.version,

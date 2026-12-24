@@ -13,7 +13,7 @@ python3 scripts/build_hermes_windows.py --thumbprint EXPLICIT_CERTIFICATE_THUMBP
 
 该命令使用 Windows 原生 PowerShell、Git 和依赖，将精确的已提交 Hermes HEAD 通过本地 bundle 传输到独立 Windows 工作树，调用现有 `scripts\build-bundle.ps1`，再调用本文的签名脚本。保留原始 Windows 检出及其未提交工作、专用工作树缓存、未签名 MSIX 和收据。无需远程 push。每次输出使用新目录，失败会留下日志，证书指纹必须明确指定。
 
-`--preflight` 仅检查传输、证书和工具；`--unsigned-receipt 'D:\path\unsigned-build-receipt.json'` 校验已有构建收据及散列后，仅重新签名/打包，不重新构建。完整构建仍沿用原有干净打包流程。详细参数、缓存及清理说明见父仓库 `docs/operational/hermes-windows-build.md`。签名脚本直接读取 MSIX 内的清单，无需解包整个运行时。
+`--preflight` 仅检查传输、证书和工具；`--unsigned-receipt 'D:\path\unsigned-build-receipt.json'` 校验已有构建收据及散列后，仅重新签名/打包，不重新构建。完整构建仍沿用原有干净打包流程。 Runtime 固定的 Workspace 通过 NTFS junction 进入 Desktop 临时构建树；共享渲染组件从物理相邻的 Runtime-pinned Agent 源码解析依赖。原生工具链预检后，正式构建在该干净 Agent 检出使用现有 lockfile dependency driver（可复用校验过的缓存），并检查实际共享组件导入，再准备后端 payload；禁止从另一个版本借用 node_modules。详细参数、缓存及清理说明见父仓库 `docs/operational/hermes-windows-build.md`。签名脚本直接读取 MSIX 内的清单，无需解包整个运行时。
 
 本地 Semantier 完整构建的界面名称为 `Semantier Agent <版本>`，可执行文件为 `Semantier Agent.exe`，分发 ZIP 为 `SemantierAgent-<版本>-win-<架构>.zip`。版本从 `0.0.1` 开始，每次正式构建尝试自动递增补丁号，保存在工作目录旁的 `D:\repo\semantier-agent-build-version.json`；失败的正式构建也消耗编号。预检查和仅重新签名不递增。保留此计数器，不因清理构建输出而重置。MSIX 使用对应四段版本（例如 `0.0.1.0`），上游 Python 运行时版本仍独立记录。名称定制不改变包 Identity、ApplicationID 或内部状态隔离名称。Semantier 本地版本使用 `CN=Semantier Technology, O=Semantier Technology` 签名发布者及 `Semantier Technology` 显示名；上游和 Store 发布者保持原值。更换 Publisher 会改变 Windows 包家族，旧版不能作为同一包家族原地升级。
 
