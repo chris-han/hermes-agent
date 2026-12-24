@@ -22,10 +22,12 @@ export function AsimovRailIndicator({ count, selected }: { count: number; select
 export function intrinsicRailGeometry(rail: HTMLElement, selected: number) {
   const cell = rail.querySelectorAll<HTMLElement>('[data-asimov-rail-cell]')[selected]
   const label = cell?.querySelector<HTMLElement>('[data-slot="line-tab-label"]')
+
   if (!label) {return null}
 
   const bounds = rail.getBoundingClientRect()
   const text = label.getBoundingClientRect()
+
   if (text.width <= 0 || bounds.width <= 0) {return null}
 
   return { offset: text.left - bounds.left, width: text.width }
@@ -42,10 +44,13 @@ export function AsimovIntrinsicRailIndicator({ count, selected }: {
 
   useLayoutEffect(() => {
     const root = indicator.current?.parentElement
+
     if (!root || count < 2 || selected < 0 || selected >= count) {
       setGeometry(null)
+
       return
     }
+
     const measure = () => {
       const next = intrinsicRailGeometry(root, selected)
       setGeometry(previous => previous?.offset === next?.offset && previous?.width === next?.width
@@ -55,19 +60,23 @@ export function AsimovIntrinsicRailIndicator({ count, selected }: {
     measure()
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
     observer?.observe(root)
+
     for (const cell of root.querySelectorAll<HTMLElement>('[data-asimov-rail-cell], [data-slot="line-tab-label"]')) {
       observer?.observe(cell)
     }
+
     return () => observer?.disconnect()
   }, [count, selected])
 
   if (count < 2) {return null}
+
   const style = {
     '--rail-tab-width': `${geometry?.width ?? 0}px`,
     '--rail-tab-offset': `${geometry?.offset ?? 0}px`,
   } as CSSProperties
-  return <span ref={indicator} aria-hidden="true" data-slot="tab-indicator" data-intrinsic-rail-indicator=""
-    data-indicator-positioned={geometry !== null} style={style} />
+
+  return <span aria-hidden="true" data-indicator-positioned={geometry !== null} data-intrinsic-rail-indicator="" data-slot="tab-indicator"
+    ref={indicator} style={style} />
 }
 
 /** Portable tab semantics with allocated equal interactive cells. */

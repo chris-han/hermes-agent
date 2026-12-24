@@ -178,8 +178,10 @@ function createBrowserPluginDiscovery(
       const routeOwners = inventory.filter(plugin => plugin.routes.includes(pathname))
       const contributors = inventory.filter(plugin => plugin.contributionRoutes.includes(pathname))
       const candidates = new Set(routeOwners.length === 1 ? [...routeOwners, ...contributors] : contributors)
+
       for (const plugin of candidates) {
         if (request !== sequence) {return false}
+
         if (active.has(plugin.id)) {continue}
         active.set(plugin.id, plugin)
         const isCurrentGeneration = () => scope === signedScope && active.get(plugin.id) === plugin

@@ -626,6 +626,7 @@ export function TreeGroup({
                     key={paneId}
                     onClick={event => {
                       event.stopPropagation()
+
                       if (asimovPaneSide(paneId) === 'right') {recordRightPaneChoice(paneId === 'files' ? 'files' : 'other')}
                       restoreTreePane(paneId)
                     }}

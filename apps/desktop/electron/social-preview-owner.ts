@@ -33,13 +33,17 @@ export class SocialPreviewOwner {
 
         if (answer) {resolve(answer)} else {reject(new Error('Managed Social owner unavailable.'))}
       }
+
       const answerOnce: Pending = answer => finish(answer)
       const cancel = () => finish()
       const timer = setTimeout(cancel, timeoutMs)
 
       this.pending.set(key, answerOnce)
       signal.addEventListener('abort', cancel, { once: true })
-      if (signal.aborted) {cancel(); return}
+
+      if (signal.aborted) {cancel();
+
+ return}
 
       try {deliver(request)} catch {cancel()}
     })
@@ -65,29 +69,38 @@ const effectOperation = 'social.draft.receipt'
 const witnessPattern = /^sha256:[a-f0-9]{64}$/
 const workPattern = /^social-draft-[a-f0-9]{64}$/
 const draftPattern = /^[0-9]{1,32}$/
+
 const observeAction: Record<string, { code: string; receipt: string }> = {
   verify_word_preview: { code: 'DRAFT_PREVIEW_OBSERVATION', receipt: 'attest_prefilled' },
   observe_word_draft_listing: { code: 'DRAFT_LIST_IDENTITY_VERIFIED', receipt: 'attest_listing' },
   verify_word_draft_readback: { code: 'DRAFT_COLD_OBSERVATION', receipt: 'attest_readback' }
 }
+
 const dispatchAction: Record<string, string> = { import_word: 'reserve_import', save_word_draft: 'reserve_save' }
 const object = (value: unknown): value is Obj => Boolean(value && typeof value === 'object' && !Array.isArray(value))
+
 function canonical(value: unknown): string {
   if (Array.isArray(value)) {return '[' + value.map(canonical).join(',') + ']'}
+
   if (object(value)) {return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonical(value[key])).join(',') + '}'}
 
   return JSON.stringify(value) ?? 'null'
 }
+
 const same = (left: unknown, right: unknown) => canonical(left) === canonical(right)
+
 const refused = () => {throw new Error('Managed Social owner evidence refused.')}
+
 function parsed(answer: Obj): Obj | undefined {
   if (typeof answer.value !== 'string') {return undefined}
+
   try {
     const value: unknown = JSON.parse(answer.value)
 
     return object(value) && value.success === true ? value : undefined
   } catch {return undefined}
 }
+
 interface Pinned { pin: Obj; page: Obj }
 interface Observation extends Pinned { action: string; witness: string; draft: string | null }
 interface Permit extends Pinned { action: string; work: string; witness?: string }
@@ -140,6 +153,7 @@ export class SocialDraftEffectOwner {
           (action === 'reserve_save' && !this.previewWitness)) {return refused()}
 
       const selection = pin.selection as Obj
+
       const text = action === 'reserve_import'
         ? 'Import this exact Word file into the selected private official-account draft (no publication)'
         : 'Save exactly one verified nonpublic draft (never publish or send)'
@@ -155,25 +169,31 @@ export class SocialDraftEffectOwner {
     const action = String(params.action)
 
     if (action === 'pin_word') {return { method, params }}
+
     if (!this.qualificationEnabled) {return refused()}
+
     if (action === 'elements') {
       if (!this.pin) {return refused()}
 
       return { method, params }
     }
+
     const pin = this.exactPin(params.word_input)
 
     if (action in observeAction) {return { method, params }}
+
     if (action === 'open_word_draft_listing') {
       if (!this.saveAttempted) {return refused()}
 
       return { method, params }
     }
+
     if (action === 'open_verified_word_draft') {
       if (!this.listedDraft) {return refused()}
 
       return { method, params: { ...params, word_draft_ref: this.listedDraft } }
     }
+
     const permit = this.permit
 
     if (!permit || dispatchAction[action] !== permit.action || !same(permit.pin, pin) || !same(permit.page, page)) {return refused()}
@@ -181,6 +201,7 @@ export class SocialDraftEffectOwner {
     // Consume before entering the native surface. Timeout, disconnect or a lost
     // click acknowledgement must never create a second dispatch opportunity.
     this.permit = undefined
+
     if (action === 'save_word_draft') {this.saveAttempted = true}
 
     return { method, params: { ...params, word_input_authorized: true, word_input_receipt: permit.work,
@@ -254,6 +275,7 @@ export class SocialDraftEffectOwner {
 
     if (!observation) {return}
     this.observed = undefined
+
     if (value?.code !== observation.code || typeof value.document_witness !== 'string' ||
         !witnessPattern.test(value.document_witness) ||
         (observation.receipt !== 'attest_prefilled' && (typeof value.draft_ref !== 'string' || !draftPattern.test(value.draft_ref)))) {return}
@@ -290,12 +312,14 @@ export class SocialDraftEffectOwner {
       if (!approved || approved.action !== action || !same(approved.pin, pin) || !same(approved.page, page) ||
           (action === 'reserve_save' && (payload.witness !== this.previewWitness || !this.previewWitness)) ||
           (action === 'reserve_import' && payload.witness !== null) || payload.draft_ref !== null) {return refused()}
+
       this.approved = undefined
     } else {
       const observed = this.observed
 
       if (!observed || observed.action !== action || !same(observed.pin, pin) || !same(observed.page, page) ||
           observed.witness !== payload.witness || observed.draft !== payload.draft_ref) {return refused()}
+
       this.observed = undefined
     }
 

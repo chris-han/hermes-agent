@@ -423,12 +423,15 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
   return {
     async tenderWorkbenchCreate(scope:WorkspaceScope,label:string,requestIdentity:string) {
       const body=normalizeTenderWorkbenchCreate(label,requestIdentity)
+
       return request('/api/sessions',body,'POST',undefined,scope,undefined,undefined,true)
     },
     async tenderWorkbenchOperation(path:string,method:string,scope:WorkspaceScope,session?:string,body?:Record<string,unknown>,signal?:AbortSignal) {
       const selected=normalizeTenderWorkbenchOperation(path,method,session)
+
       if (method==='POST'?(typeof body!=='object'||body===null||Array.isArray(body)||Buffer.byteLength(JSON.stringify(body),'utf8')>16*1024*1024+8192):body!==undefined) {throw Error('Invalid bounded Tender Workbench command.')}
       const response = await request(selected.path,body,method,signal,scope,selected.session,undefined,true)
+
       return {response,binary:selected.binary}
     },
     async hostedProjectOperation(path: string, method: string, scope: WorkspaceScope, body?: Record<string, unknown>) {
@@ -1023,6 +1026,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     },
     async explicitSitrep(sessionKey: string, message: string, requestIdentity: string, scope: WorkspaceScope, signal?: AbortSignal) {
       const toolAction = agentSitrepAction(message)
+
       if (!toolAction) {throw new Error('Invalid SITREP request.')}
 
       const path = '/api/sessions/' + encodeURIComponent(sessionKey) + '/chat'

@@ -28,6 +28,7 @@ vi.mock('@/store/gateway', async importOriginal => ({
 it('exposes the shared Office viewer only in the Semantier composition', () => {
   const workspaceOfficeSource = resolve(dirname(fileURLToPath(import.meta.url)),
     '../../../../../hermes-workspace/src/screens/source-evidence/office-document-renderer-slot.tsx')
+
   if (existsSync(workspaceOfficeSource)) {
     expect(typeof OfficeDocumentRendererSlot).toBe('function')
   } else {

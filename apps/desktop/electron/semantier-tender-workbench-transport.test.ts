@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 
 import { normalizeTenderWorkbenchOperation } from './semantier-tender-workbench-transport'
 
-const normalizeTenderWorkbenchRead=(path:string,session?:string)=>{const selected=normalizeTenderWorkbenchOperation(path,'GET',session);return selected.session?{path:selected.path,session:selected.session}:{path:selected.path}}
+const normalizeTenderWorkbenchRead=(path:string,session?:string)=>{const selected=normalizeTenderWorkbenchOperation(path,'GET',session);
+
+return selected.session?{path:selected.path,session:selected.session}:{path:selected.path}}
 
 describe('canonical Tender native scoped read transport', () => {
   it('allows only current canonical U1 read routes and exact session binding', () => {
@@ -34,6 +36,7 @@ it('names explicit canonical review operations without admitting a generic proxy
   expect(normalizeTenderWorkbenchOperation('/api/semantier-proxy/api/tender-review/reports','POST','ws:session').binary).toBe(false)
   expect(normalizeTenderWorkbenchOperation('/api/semantier-proxy/api/tender-review/reports/tender-review-report%3Aabc/export?hash=abc&format=docx','GET','ws:session').binary).toBe(true)
   expect(normalizeTenderWorkbenchOperation('/api/contextgraph/source-documents/source%3Aabc/content','HEAD').binary).toBe(false)
+
   for(const [path,method] of [['/api/semantier-proxy/api/tender-review/arbitrary','POST'],['/api/semantier-proxy/api/tender-review/reports','DELETE'],['/api/semantier-proxy/api/tender-review/reports/%2fadmin/export','GET'],['/api/send-stream?owner=sessiondb','POST'],['/api/semantier-proxy/api/settings','GET']]){expect(()=>normalizeTenderWorkbenchOperation(path,method,'ws:session')).toThrow()}
 })
 

@@ -1,5 +1,6 @@
 import { render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
 import { AsimovIntrinsicRailIndicator, AsimovRailIndicator } from './asimov-allocated-rail'
 
 const rectangle = (left: number, width: number) =>
@@ -7,8 +8,8 @@ const rectangle = (left: number, width: number) =>
 
 function Global({ active, labels }: { active: number; labels: string[] }) {
   return <nav data-global-test="">
-    {labels.map((label, i) => <button key={i} data-asimov-rail-cell="">
-      <span data-slot="line-tab-label" data-cell={i}>{label}</span>
+    {labels.map((label, i) => <button data-asimov-rail-cell="" key={i}>
+      <span data-cell={i} data-slot="line-tab-label">{label}</span>
     </button>)}
     <AsimovIntrinsicRailIndicator count={labels.length} selected={active} />
   </nav>
@@ -19,9 +20,12 @@ describe('intrinsic global navigation and allocated workbench tabs', () => {
 
   it('tracks actual unequal label geometry on one persistent indicator', () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      if (this.hasAttribute('data-global-test')) return rectangle(100, 300)
-      if (this.getAttribute('data-cell') === '0') return rectangle(108, 30)
-      if (this.getAttribute('data-cell') === '1') return rectangle(162, 77)
+      if (this.hasAttribute('data-global-test')) {return rectangle(100, 300)}
+
+      if (this.getAttribute('data-cell') === '0') {return rectangle(108, 30)}
+
+      if (this.getAttribute('data-cell') === '1') {return rectangle(162, 77)}
+
       return rectangle(0, 0)
     })
     const rendered = render(<Global active={0} labels={['Chat', 'Capabilities']} />)

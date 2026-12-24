@@ -7,6 +7,7 @@ type Port=Pick<DesktopWorkspaceApi,'tenderWorkbenchOperation'|'cancelTenderWorkb
  * canonical view, never selected from a request's path or headers. */
 export function createNativeTenderWorkbenchPort(port:Port,origin:string,scope:WorkspaceScope,isCurrent:()=>boolean){
   const assertCurrent=()=>{if(!isCurrent()){throw Error('The signed Tender Workspace changed.')}}
+
   return {
     async request(path:string,init:RequestInit={}):Promise<Response>{
       assertCurrent();init.signal?.throwIfAborted()
@@ -14,17 +15,25 @@ export function createNativeTenderWorkbenchPort(port:Port,origin:string,scope:Wo
       const headers=new Headers(init.headers)
       const session=headers.get('X-Workbench-Session-Ref')??undefined
       let body:Record<string,unknown>|undefined
+
       if(init.body!==undefined&&init.body!==null){
         if(typeof init.body!=='string'){throw Error('Unsupported native Tender body.')}
         body=JSON.parse(init.body)
       }
+
       const requestId=crypto.randomUUID()
+
       const cancel=()=>{void port.cancelTenderWorkbenchOperation(requestId).catch(()=>{})}
       init.signal?.addEventListener('abort',cancel,{once:true})
+
       try{
         const result=await port.tenderWorkbenchOperation(origin,scope,path,method,requestId,session,body)
         assertCurrent();init.signal?.throwIfAborted()
-        if('bytes' in result){const exact=Uint8Array.from(result.bytes);return new Response(method==='HEAD'?null:exact.buffer,{status:result.status,headers:result.headers})}
+
+        if('bytes' in result){const exact=Uint8Array.from(result.bytes);
+
+return new Response(method==='HEAD'?null:exact.buffer,{status:result.status,headers:result.headers})}
+
         return new Response([204,205,304].includes(result.status)?null:JSON.stringify(result.body),{status:result.status,headers:{'Content-Type':'application/json'}})
       }finally{init.signal?.removeEventListener('abort',cancel)}
     },
@@ -32,6 +41,7 @@ export function createNativeTenderWorkbenchPort(port:Port,origin:string,scope:Wo
       assertCurrent()
       const result=await port.tenderWorkbenchCreate(origin,scope,label,requestIdentity)
       assertCurrent()
+
       return new Response([204,205,304].includes(result.status)?null:JSON.stringify(result.body),{status:result.status,headers:{'Content-Type':'application/json'}})
     },
   }
