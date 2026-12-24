@@ -507,7 +507,7 @@ export const jaOverrides = {
       terminalFontReset: '既定値を使用',
       chatFontTitle: 'チャットフォント',
       chatFontDesc:
-        'チャットとアプリ全体に使うインストール済みフォントを選択します。OpenDyslexic などの読みやすいフォントに便利です。空欄ならテーマのフォントを使います。',
+        'チャット本文と入力欄に使うインストール済みフォントを選択します。OpenDyslexic などの読みやすいフォントに便利です。空欄ならテーマのフォントを使います。',
       chatFontPlaceholder: 'OpenDyslexic または CSS フォントスタック',
       chatFontPreview: 'プレビュー',
       chatFontSample: 'いろはにほへと ちりぬるを 0123456789',

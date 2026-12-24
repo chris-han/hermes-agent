@@ -1013,7 +1013,7 @@ export const deOverrides = {
       terminalFontReset: 'Standard verwenden',
       chatFontTitle: 'Chat-Schrift',
       chatFontDesc:
-        'Wählen Sie eine installierte Schrift für den Chat und den Rest der App. Praktisch für Lesbarkeitsschriften wie OpenDyslexic; lassen Sie das Feld leer, um die Schrift des Themes zu verwenden.',
+        'Wählen Sie eine installierte Schrift für Chat-Inhalte und den Eingabebereich. Praktisch für Lesbarkeitsschriften wie OpenDyslexic; lassen Sie das Feld leer, um die Schrift des Themes zu verwenden.',
       chatFontPlaceholder: 'OpenDyslexic oder ein CSS-Font-Stack',
       chatFontPreview: 'Vorschau',
       chatFontSample: 'Franz jagt im komplett verwahrlosten Taxi quer durch Bayern. 0123456789',

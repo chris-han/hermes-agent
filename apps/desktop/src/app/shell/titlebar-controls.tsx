@@ -457,7 +457,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
             <AsimovFunctionalNavigation chatPath={chatPath} />
           </div>
         </div>
-        <span aria-hidden="true" className="h-3 w-px shrink-0 bg-border" />
+        <span aria-hidden="true" data-asimov-global-nav-divider="" />
         <div className={cn('flex shrink-0 items-center', semantierUi && 'mr-1')}>
           <Slot area="titleBar.right" />
           {tools.filter(visibleTool).map(tool => (
@@ -736,7 +736,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <nav aria-label={t.keybinds.categories.navigation}
-          className="mx-auto min-w-0" data-asimov-allocated-rail="global">
+          className="min-w-0" data-asimov-allocated-rail="global">
           <Button aria-current={chat ? 'page' : undefined} className={titlebarButtonClass} data-asimov-rail-cell=""
             onClick={() => navigateTo(NEW_CHAT_ROUTE)} size="sm" variant="ghost">
             <span data-slot="line-tab-label">{t.settings.sections.chat}</span>

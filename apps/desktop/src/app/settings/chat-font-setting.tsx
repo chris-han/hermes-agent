@@ -28,9 +28,9 @@ function fontFamilyFromConfig(config: HermesConfigRecord): string {
 }
 
 /**
- * Chat / UI face picker. Same seed → autosave → rollback contract as
+ * Conversation face picker. Same seed → autosave → rollback contract as
  * `TerminalFontSetting`; the live value publishes through `$chatFontFamily`
- * so the theme paint (`--dt-font-sans`) follows every keystroke.
+ * so the chat typography (`--dt-font-chat`) follows every keystroke; shell typography is unchanged.
  */
 export function ChatFontSetting() {
   const { t } = useI18n()
@@ -143,10 +143,11 @@ export function ChatFontSetting() {
               {copy.chatFontReset}
             </Button>
           </div>
-          {/* Inherits --dt-font-sans, so it IS the live result, not a simulation. */}
+          {/* Use the same chat role as transcript and composer, not shell typography. */}
           <div
             aria-label={copy.chatFontPreview}
             className="overflow-hidden px-1 py-2 text-sm text-(--ui-text-secondary)"
+            style={{ fontFamily: 'var(--font-chat, var(--dt-font-sans))' }}
           >
             <span className="mr-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
               {copy.chatFontPreview}

@@ -306,7 +306,7 @@ export const zhHantSettings = {
       terminalFontPreview: '字形預覽',
       terminalFontReset: '使用預設字型',
       chatFontTitle: '聊天字型',
-      chatFontDesc: '為聊天與應用程式介面選擇已安裝的字型，適合 OpenDyslexic 等易讀字型；留空則使用主題字型。',
+      chatFontDesc: '為聊天內容與輸入區選擇已安裝的字型，適合 OpenDyslexic 等易讀字型；留空則使用主題字型。',
       chatFontPlaceholder: 'OpenDyslexic 或 CSS 字型堆疊',
       chatFontPreview: '預覽',
       chatFontSample: '敏捷的棕色狐狸跳過懶狗。0123456789',

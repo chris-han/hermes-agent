@@ -1019,7 +1019,7 @@ export const frOverrides = {
       terminalFontReset: 'Utiliser la valeur par défaut',
       chatFontTitle: 'Police de la conversation',
       chatFontDesc:
-        "Choisissez une police installée pour la conversation et le reste de l'application. Pratique pour des polices plus lisibles comme OpenDyslexic ; laissez vide pour utiliser celle du thème.",
+        "Choisissez une police installée pour le contenu de la conversation et la zone de saisie. Pratique pour des polices plus lisibles comme OpenDyslexic ; laissez vide pour utiliser celle du thème.",
       chatFontPlaceholder: 'OpenDyslexic ou une pile de polices CSS',
       chatFontPreview: 'Aperçu',
       chatFontSample: 'Portez ce vieux whisky au juge blond qui fume. 0123456789',

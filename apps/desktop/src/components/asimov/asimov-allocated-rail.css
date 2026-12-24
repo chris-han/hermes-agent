@@ -147,17 +147,26 @@
   outline-offset: 1px;
 }
 
-/* Global functional navigation is a compact intrinsic group. Equal allocated
-   slots remain the intentional rule for the other workbench tab rails. */
+/* Global functional navigation is intrinsic and anchored at the right-side
+   utility divider. Equal allocated slots remain intentional for workbench tabs. */
 [data-asimov-allocated-rail='global'] {
   display: flex;
   flex: 0 1 auto;
   inline-size: max-content;
   max-inline-size: 100%;
-  margin-inline: auto;
+  margin-inline-start: auto;
+  margin-inline-end: 0;
   align-items: center;
   gap: 8px;
   block-size: var(--asimov-global-header-control-size, 28px);
+}
+
+[data-asimov-global-nav-divider] {
+  flex: 0 0 1px;
+  inline-size: 1px;
+  block-size: 12px;
+  align-self: center;
+  background: var(--asimov-outline-variant, var(--ui-border, currentColor));
 }
 
 [data-asimov-allocated-rail='global'] [data-asimov-rail-cell] {
@@ -172,6 +181,7 @@
   inset-block-end: calc((var(--asimov-global-header-control-size, 28px) - var(--asimov-select-height, 24px)) / 2);
   inset-inline: auto;
   left: 0;
+  block-size: 2px;
   translate: var(--rail-tab-offset) 0;
   transition: translate var(--motion-default, 180ms) ease-in-out,
               inline-size var(--motion-default, 180ms) ease-in-out;

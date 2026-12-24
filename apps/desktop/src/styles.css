@@ -1967,11 +1967,11 @@ body.guest-pointer-lock :is(webview, iframe) {
 /* Simplified Chinese shares the Latin-first functional font stack. Keep
    traditional Chinese and Japanese overrides for their distinct glyph forms. */
 [data-slot='composer-rich-input']:lang(zh-hant) {
-  font-family: 'PingFang TC', 'Microsoft JhengHei', 'Noto Sans CJK TC', var(--dt-font-sans);
+  font-family: 'PingFang TC', 'Microsoft JhengHei', 'Noto Sans CJK TC', var(--font-chat, var(--dt-font-sans));
 }
 
 [data-slot='composer-rich-input']:lang(ja) {
-  font-family: 'Hiragino Sans', 'Yu Gothic UI', 'Noto Sans CJK JP', var(--dt-font-sans);
+  font-family: 'Hiragino Sans', 'Yu Gothic UI', 'Noto Sans CJK JP', var(--font-chat, var(--dt-font-sans));
 }
 
 /* Appearance → Text direction. An explicit RTL/LTR choice stamps dir on the
@@ -4155,7 +4155,7 @@ html[data-hud-window] [data-slot='popover-content'] {
   --conversation-base-line-height: 1.4375rem;
   --font-identity: 'Manrope', 'Noto Sans SC', sans-serif;
   --font-ui: var(--dt-font-sans);
-  --font-chat: var(--font-ui);
+  --font-chat: var(--dt-font-chat, var(--font-ui));
   --font-report-ui: var(--font-ui);
   --asimov-select-height: 24px;
   --dt-radius-control: 4px;

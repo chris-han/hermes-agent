@@ -1017,7 +1017,7 @@ export const esOverrides = {
       terminalFontReset: 'Usar la predeterminada',
       chatFontTitle: 'Fuente del chat',
       chatFontDesc:
-        'Elige una fuente instalada para el chat y el resto de la app. Útil para fuentes de lectura como OpenDyslexic; déjalo en blanco para usar la fuente del tema.',
+        'Elige una fuente instalada para el contenido del chat y el cuadro de entrada. Útil para fuentes de lectura como OpenDyslexic; déjalo en blanco para usar la fuente del tema.',
       chatFontPlaceholder: 'OpenDyslexic o una pila de fuentes CSS',
       chatFontPreview: 'Vista previa',
       chatFontSample: 'El veloz murciélago hindú comía feliz cardillo y kiwi. 0123456789',

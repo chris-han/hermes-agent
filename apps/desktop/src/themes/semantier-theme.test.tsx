@@ -7,6 +7,7 @@ import { installRendererHost } from '@/renderer-host'
 import { $activeGatewayProfile } from '@/store/profile'
 
 import { __resetBackendSkinSync, ingestBackendSkin } from './backend-sync'
+import { $chatFontFamily } from './chat-font'
 import { skinPref, ThemeProvider, useTheme } from './context'
 import { BUILTIN_THEMES, DEFAULT_SKIN_NAME } from './presets'
 import { useSkinCommand } from './use-skin-command'
@@ -23,6 +24,7 @@ function Probe() {
 
 beforeEach(() => {
   localStorage.clear()
+  $chatFontFamily.set('')
   $activeGatewayProfile.set('default')
   __resetBackendSkinSync()
 })
@@ -129,5 +131,32 @@ describe('Semantier desktop appearance', () => {
       expect(seed.terminal?.foreground).toBeTruthy()
       expect(seed.darkTerminal?.foreground).toBeTruthy()
     }
+  })
+})
+
+describe('Chat font versus Asimov shell role', () => {
+  it('keeps the theme UI and machine font while custom chat glyphs remain available in both modes', () => {
+    render(<ThemeProvider><Probe /></ThemeProvider>)
+    const root = window.document.documentElement
+
+    for (const mode of ['light', 'dark'] as const) {
+      act(() => theme.setMode(mode))
+      const sans = root.style.getPropertyValue('--dt-font-sans')
+      const mono = root.style.getPropertyValue('--dt-font-mono')
+      expect(sans).toMatch(/^"Source Sans 3", "Noto Sans SC"/)
+      act(() => $chatFontFamily.set('Courier New'))
+      expect(root.style.getPropertyValue('--dt-font-sans')).toBe(sans)
+      expect(root.style.getPropertyValue('--dt-font-mono')).toBe(mono)
+      expect(root.style.getPropertyValue('--dt-font-chat')).toBe("'Courier New', " + sans)
+      act(() => $chatFontFamily.set(''))
+      expect(root.style.getPropertyValue('--dt-font-chat')).toBe(sans)
+    }
+
+    act(() => theme.setTheme('mono'))
+    const alternative = root.style.getPropertyValue('--dt-font-sans')
+    act(() => $chatFontFamily.set('Courier New'))
+    expect(root.style.getPropertyValue('--dt-font-sans')).toBe(alternative)
+    expect(root.style.getPropertyValue('--dt-font-chat')).toBe("'Courier New', " + alternative)
+    act(() => $chatFontFamily.set(''))
   })
 })

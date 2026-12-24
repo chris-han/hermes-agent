@@ -787,7 +787,7 @@ export const zhOverrides = {
       terminalFontPreview: '字形预览',
       terminalFontReset: '使用默认字体',
       chatFontTitle: '聊天字体',
-      chatFontDesc: '为聊天及应用界面选择已安装的字体，适合 OpenDyslexic 等易读字体；留空则使用主题字体。',
+      chatFontDesc: '为聊天内容与输入区选择已安装的字体，适合 OpenDyslexic 等易读字体；留空则使用主题字体。',
       chatFontPlaceholder: 'OpenDyslexic 或 CSS 字体栈',
       chatFontPreview: '预览',
       chatFontSample: '敏捷的棕色狐狸跳过懒狗。0123456789',

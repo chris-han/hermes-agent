@@ -460,7 +460,9 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
     '--asimov-andon-risk': isDark ? '#f0b65b' : '#935c00',
     '--asimov-andon-exception': isDark ? '#ff838a' : '#b42332',
     '--asimov-andon-unknown': 'var(--ui-text-secondary)',
-    '--dt-font-sans': resolveChatFontFamily(chatFontFamily, typo.fontSans),
+    // The theme owns functional chrome; the profile preference affects conversation text only.
+    '--dt-font-sans': typo.fontSans,
+    '--dt-font-chat': resolveChatFontFamily(chatFontFamily, typo.fontSans),
     '--dt-font-mono': typo.fontMono,
     '--noise-opacity-mul': isDark ? 'calc(0.04 / 0.21)' : 'calc(0.34 / 0.21)'
   }
