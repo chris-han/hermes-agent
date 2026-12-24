@@ -1102,6 +1102,18 @@ body:has([data-compact-sessions-header], [data-narrow-sessions-header]) [data-ti
   user-select: none;
 }
 
+/* A single suggested next prompt shares the existing painted placeholder.
+   Reserve only the in-field hint controls; keep the input height/caret and
+   Composer dock geometry unchanged, including the narrow two-row layout. */
+[data-slot='composer-rich-input'][data-next-prompt-hint]:is(:empty, [data-empty])::before {
+  inset-inline-end: 4.75rem;
+  color: var(--ui-text-secondary);
+}
+[data-slot='composer-next-prompt-actions'] { display: none; }
+[data-slot='composer-rich-input'][data-next-prompt-hint]:is(:empty, [data-empty]) + [data-slot='composer-next-prompt-actions'] {
+  display: flex;
+}
+
 /* Primitive-level pointer cursor for every interactive control (buttons,
    selects, menu items, switches, tabs, summaries). Keeps individual
    components from having to hardcode `cursor-pointer`; explicit cursor

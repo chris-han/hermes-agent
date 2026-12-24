@@ -32,6 +32,7 @@ export const COMPOSER_AREAS = {
   top: 'composer.top',
   bottom: 'composer.bottom',
   underside: 'composer.underside',
+  hint: 'composer.hint',
   leading: 'composer.leading',
   actions: 'composer.actions',
   middleware: 'composer.middleware',
@@ -224,4 +225,57 @@ export function useComposerModelPillLabel({
 
     return null
   }, [contributions, compact, model, reasoningEffort])
+}
+
+/** Optional one-at-a-time, session-scoped NEXT PROMPT ghost text. The
+ * composer owns its presentation and acceptance; a data provider never
+ * renders its own editor or receives the draft/send capability here. */
+export interface ComposerHintContext {
+  sessionId: string
+  profile: string | null
+  connectionId: string | null
+  surfaceId: string | null
+}
+
+export interface ComposerHint {
+  id: string
+  text: string
+  acceptLabel: string
+  dismissLabel: string
+  basis?: { label: string; title: string; text: string; source: string }
+  consume: (reason: 'accepted' | 'dismissed' | 'edited') => void
+}
+
+export interface ComposerHintProvider {
+  resolve: (context: ComposerHintContext) => ComposerHint | null
+}
+
+/** Refuse conflicting simultaneous providers instead of picking a hidden
+ * priority; the display promise is one hint, or none. Re-resolve on accept. */
+export function resolveComposerHint(
+  context: ComposerHintContext | null,
+  contributions = registry.getArea(COMPOSER_AREAS.hint)
+): ComposerHint | null {
+  if (!context?.sessionId) { return null }
+  const hints: ComposerHint[] = []
+
+  for (const contribution of contributions) {
+    try {
+      const provider = contribution.data as ComposerHintProvider | undefined
+      const hint = provider?.resolve?.(context)
+
+      if (hint && typeof hint.id === 'string' && hint.id && typeof hint.text === 'string' &&
+          hint.text.trim() === hint.text && hint.text.length > 0 && hint.text.length <= 160 &&
+          !/\r|\n/.test(hint.text) && typeof hint.consume === 'function' &&
+          typeof hint.acceptLabel === 'string' && typeof hint.dismissLabel === 'string') {
+        hints.push(hint)
+      }
+    } catch { /* an unavailable contribution is not a broken composer */ }
+  }
+
+  return hints.length === 1 ? hints[0]! : null
+}
+
+export function useComposerHint(context: ComposerHintContext | null): ComposerHint | null {
+  return resolveComposerHint(context, useContributions(COMPOSER_AREAS.hint))
 }

@@ -20,6 +20,9 @@ import { composerFloatingStrip, composerInputBacking } from '@/components/chat/c
 import { useSetupChatView } from '@/components/onboarding/first-run/assembly'
 import { ModelServiceNotice } from '@/components/onboarding/model-service-notice'
 import { OnboardingSkip } from '@/components/onboarding/skip-setup'
+import { Button } from '@/components/ui/button'
+import { Codicon } from '@/components/ui/codicon'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Slot as ContribSlot } from '@/contrib/react/slot'
 import { useI18n } from '@/i18n'
 import { chatMessageText } from '@/lib/chat-messages'
@@ -62,7 +65,7 @@ import {
   slashArgStage
 } from './composer-utils'
 import { ContextMenu } from './context-menu'
-import { COMPOSER_AREAS } from './contrib'
+import { COMPOSER_AREAS, resolveComposerHint, useComposerHint } from './contrib'
 import { ComposerControls } from './controls'
 import { ComposerDirectiveActions } from './directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-affordance'
@@ -889,6 +892,26 @@ export function ChatBar({
       }
     }
 
+    // Optional next prompt, after native @/slash completion. Plain Tab on the
+    // exact empty editor is an explicit draft insertion; modified Tab and IME
+    // stay native, and a nonempty input never yields to a recommendation.
+    if (!trigger && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey &&
+        !event.repeat && event.keyCode !== 229) {
+      if (event.key === 'Tab' && acceptComposerHint()) {
+        event.preventDefault()
+        triggerKeyConsumedRef.current = true
+
+        return
+      }
+
+      if (event.key === 'Escape' && composerHint && dismissComposerHint()) {
+        event.preventDefault()
+        triggerKeyConsumedRef.current = true
+
+        return
+      }
+    }
+
     // ArrowUp/ArrowDown navigate, in priority order: the queue (edit entries in
     // place) then sent-message history. The history ring is derived from live
     // session messages each press — single source of truth, no mirror.
@@ -1106,6 +1129,53 @@ export function ChatBar({
   // dispatchSubmitRef — no effect needed for a plain mirror.
   voiceStopRef.current = { active: voiceConversationActive, end: endConversation }
 
+  const hintContext = sessionId ? { sessionId, profile: scope.profile ?? profile ?? null,
+    connectionId: scope.connectionId ?? null, surfaceId } : null
+
+  const candidateHint = useComposerHint(hintContext)
+
+  const hintEligible = !busy && !disabled && !inputDisabled && !hasComposerPayload &&
+    !awaitingInput && !blockingPrompt && !compacting && !trigger && !queueEdit &&
+    queuedPrompts.length === 0 && !isHelpHint && voiceStatus === 'idle' && !voiceConversationActive
+
+  const composerHint = hintEligible ? candidateHint : null
+
+  useEffect(() => {
+    if (hasComposerPayload && candidateHint) {
+      try { candidateHint.consume('edited') } catch { /* keep user draft */ }
+    }
+  }, [hasComposerPayload, candidateHint])
+
+  function dismissComposerHint(): boolean {
+    if (!composerHint) { return false }
+    const current = resolveComposerHint(hintContext)
+
+    if (!current || current.id !== composerHint.id || current.text !== composerHint.text) { return false }
+
+    try { current.consume('dismissed') } catch { return false }
+
+    return true
+  }
+
+  function acceptComposerHint(): boolean {
+    if (!composerHint || !hintEligible || composingRef.current || !editorRef.current ||
+        liveComposerDraft(editorRef.current, draftRef.current) !== '') { return false }
+
+    const current = resolveComposerHint(hintContext)
+
+    if (!current || current.id !== composerHint.id || current.text !== composerHint.text) { return false }
+    recordUndoPoint()
+    syncDraftFromEditor()
+    // Native mounted draft engine, with synchronous live emptiness and scope
+    // check. Insertion is never a submit or queue request.
+    insertText(current.text)
+    focusInput()
+
+    try { current.consume('accepted') } catch { /* the accepted draft remains editable */ }
+
+    return true
+  }
+
   const contextMenu = (
     <ContextMenu
       onInsertText={insertText}
@@ -1158,7 +1228,9 @@ export function ChatBar({
       <div
         aria-describedby={newlineHintId}
         aria-disabled={inputDisabled ? true : undefined}
+        aria-keyshortcuts={composerHint ? 'Tab Escape' : undefined}
         aria-label={t.composer.message}
+        aria-placeholder={composerHint?.text ?? placeholder}
         autoCapitalize="off"
         // Chromium's macOS text-replacement path shares the autocorrect gate.
         // Keeping spellcheck off below still excludes smart quotes and dashes.
@@ -1174,7 +1246,8 @@ export function ChatBar({
           hudNativeDrag && '[-webkit-app-region:no-drag]'
         )}
         contentEditable={!inputDisabled}
-        data-placeholder={placeholder}
+        data-next-prompt-hint={composerHint?.id}
+        data-placeholder={composerHint?.text ?? placeholder}
         data-slot={RICH_INPUT_SLOT}
         dir={textDirection}
         onBeforeInput={handleEditorBeforeInput}
@@ -1228,7 +1301,29 @@ export function ChatBar({
         role="textbox"
         spellCheck={false}
         suppressContentEditableWarning
+        title={composerHint?.text}
       />
+      {composerHint && (
+        <div className="absolute end-0 top-0 bottom-0 items-center gap-0.5 pe-0.5" data-slot="composer-next-prompt-actions">
+          <Button aria-label={composerHint.acceptLabel} className="h-5 px-1.5 text-[0.6875rem] text-(--ui-text-secondary)" onClick={() => { acceptComposerHint() }} size="xs"
+            title={composerHint.acceptLabel} type="button"
+            variant="outline">Tab</Button>
+          {composerHint.basis && (
+            <Popover><PopoverTrigger asChild>
+              <Button aria-label={composerHint.basis.label} size="icon-xs" title={composerHint.basis.label} type="button" variant="ghost">
+                <Codicon name="info" />
+              </Button>
+            </PopoverTrigger><PopoverContent align="end" className="text-[0.8125rem]" data-testid="next-prompt-basis" side="top">
+              <div className="font-medium">{composerHint.basis.title}</div>
+              <p className="mt-1 text-(--ui-text-primary)">{composerHint.text}</p>
+              <p className="mt-1 text-(--ui-text-secondary)">{composerHint.basis.text}</p>
+              <p className="mt-1 text-(--ui-text-tertiary)">{composerHint.basis.source}</p>
+            </PopoverContent></Popover>
+          )}
+          <Button aria-label={composerHint.dismissLabel} onClick={() => { dismissComposerHint(); focusInput() }} size="icon-xs" title={composerHint.dismissLabel} type="button"
+            variant="ghost"><Codicon name="close" /></Button>
+        </div>
+      )}
       <ComposerDirectiveActions editorRef={editorRef} />
       {/* assistant-ui requires ComposerPrimitive.Input somewhere in the tree
         so the composer-state binding (text + IME + paste + form-submit hookup)
