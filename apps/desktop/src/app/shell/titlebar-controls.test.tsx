@@ -303,12 +303,14 @@ describe('TitlebarControls fixed clusters', () => {
     expect(chat.className).not.toContain('border-[var(--asimov-action)]')
   })
 
-  it('pushes the functional navigation to the trailing edge of the flexible center slot', () => {
+  it('keeps the intrinsic functional navigation centered in the flexible center slot', () => {
     renderControls('/', { asimov: true })
 
     const nav = screen.getByRole('button', { name: 'Operations' }).closest('nav')
 
-    expect(nav?.classList.contains('ml-auto')).toBe(true)
+    expect(nav?.classList.contains('mx-auto')).toBe(true)
+    expect(nav?.getAttribute('style') ?? '').not.toContain('--asimov-global-rail-preferred')
+    expect(nav?.querySelector('[data-intrinsic-rail-indicator]')).not.toBeNull()
     expect(nav?.parentElement?.classList.contains('flex')).toBe(true)
   })
 

@@ -1,7 +1,7 @@
 import './asimov-allocated-rail.css'
 
 import { MagnifyingGlass } from '@phosphor-icons/react'
-import { type CSSProperties, type KeyboardEvent, type ReactNode, type Ref, useId, useRef } from 'react'
+import { type CSSProperties, type KeyboardEvent, type ReactNode, type Ref, useId, useLayoutEffect, useRef, useState } from 'react'
 
 type RailOption<Value extends string> = { value: Value; label: string; accessibleLabel?: string; disabled?: boolean }
 
@@ -17,7 +17,60 @@ export function AsimovRailIndicator({ count, selected }: { count: number; select
   return <span aria-hidden="true" data-slot="tab-indicator" style={style} />
 }
 
-/** Portable tab semantics; a navigation menu can reuse the same allocation and indicator without becoming a tablist. */
+/** Menu cells are intrinsic, unlike allocated workbench tabs. Measure the
+ * actual rendered active label; no equal-width assumption or header fraction. */
+export function intrinsicRailGeometry(rail: HTMLElement, selected: number) {
+  const cell = rail.querySelectorAll<HTMLElement>('[data-asimov-rail-cell]')[selected]
+  const label = cell?.querySelector<HTMLElement>('[data-slot="line-tab-label"]')
+  if (!label) {return null}
+
+  const bounds = rail.getBoundingClientRect()
+  const text = label.getBoundingClientRect()
+  if (text.width <= 0 || bounds.width <= 0) {return null}
+
+  return { offset: text.left - bounds.left, width: text.width }
+}
+
+/** The same persistent Asimov underline, now following both intrinsic offset
+ * and width in the global navigation. Resize/locale retarget this same node. */
+export function AsimovIntrinsicRailIndicator({ count, selected }: {
+  count: number
+  selected: number
+}) {
+  const indicator = useRef<HTMLSpanElement>(null)
+  const [geometry, setGeometry] = useState<{ offset: number; width: number } | null>(null)
+
+  useLayoutEffect(() => {
+    const root = indicator.current?.parentElement
+    if (!root || count < 2 || selected < 0 || selected >= count) {
+      setGeometry(null)
+      return
+    }
+    const measure = () => {
+      const next = intrinsicRailGeometry(root, selected)
+      setGeometry(previous => previous?.offset === next?.offset && previous?.width === next?.width
+        ? previous : next)
+    }
+
+    measure()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    observer?.observe(root)
+    for (const cell of root.querySelectorAll<HTMLElement>('[data-asimov-rail-cell], [data-slot="line-tab-label"]')) {
+      observer?.observe(cell)
+    }
+    return () => observer?.disconnect()
+  }, [count, selected])
+
+  if (count < 2) {return null}
+  const style = {
+    '--rail-tab-width': `${geometry?.width ?? 0}px`,
+    '--rail-tab-offset': `${geometry?.offset ?? 0}px`,
+  } as CSSProperties
+  return <span ref={indicator} aria-hidden="true" data-slot="tab-indicator" data-intrinsic-rail-indicator=""
+    data-indicator-positioned={geometry !== null} style={style} />
+}
+
+/** Portable tab semantics with allocated equal interactive cells. */
 export function AsimovRailTabs<Value extends string = string>({
   label, options, value, onValueChange, activationMode = 'automatic', className, panel,
 }: {
