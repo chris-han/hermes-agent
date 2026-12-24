@@ -22,6 +22,7 @@ import { ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, contributedRoutes, NATIVE_OPERATIO
 
 import { desktopOperationsOwner, desktopOperationsScope, OPERATIONS_DESTINATIONS, operationsDestination, operationsLabel, operationsSearch } from './navigation'
 import { SignedWorkspaceOperations } from './workspace'
+import { LocalProfileOperations } from './local'
 
 export function DesktopOperationsView({ onOpenSession }: {
   onOpenSession: (sessionId: string, session?: SessionInfo) => void
@@ -43,8 +44,8 @@ export function DesktopOperationsView({ onOpenSession }: {
   const destination = operationsDestination(search)
   const owner = desktopOperationsOwner(connection, Boolean(getRendererHost()?.nativeWorkspaceOperations))
   const scope = desktopOperationsScope(connection, profile)
-  const signedAgentScope = owner === 'workspace' && new URLSearchParams(search).has('agent-scope')
-  const signedAgentRoster = signedAgentScope && new URLSearchParams(search).get('agent-scope') === ''
+  const agentScope = (owner === 'workspace' || owner === 'native') && new URLSearchParams(search).has('agent-scope')
+  const agentRoster = agentScope && new URLSearchParams(search).get('agent-scope') === ''
   const resetSearch = operationsSearch('', destination)
 
   const lastScope = useRef(scope)
@@ -80,9 +81,9 @@ export function DesktopOperationsView({ onOpenSession }: {
     {rail && createPortal(
       <AsimovOperationsRail
         controlsRef={setOwnerControls}
-        scope={switching || signedAgentScope ? undefined : owner === 'workspace' ? (zh ? '已认证工作区' : 'Signed Workspace')
+        scope={switching || agentScope ? undefined : owner === 'workspace' ? (zh ? '已认证工作区' : 'Signed Workspace')
           : owner === 'native' ? (zh ? '当前 Hermes 运行环境' : 'Current Hermes runtime') : undefined}
-        tabs={signedAgentRoster ? null : <AsimovRailTabs
+        tabs={agentRoster ? null : <AsimovRailTabs
           activationMode="automatic"
           label={zh ? '运营' : 'Operations'}
           onValueChange={select}
@@ -94,7 +95,9 @@ export function DesktopOperationsView({ onOpenSession }: {
           value={destination}
         />}
       >
-        {!switching && owner === 'native' && <><Button onClick={() => navigateToWorkspacePage(navigate, ARTIFACTS_ROUTE)} size="xs" variant="ghost">
+        {!switching && owner === 'native' && !agentScope && <>
+        {kanban && getRendererHost()?.nativeWorkspaceOperations && <Button size="xs" variant="ghost" onClick={() => navigate(NATIVE_OPERATIONS_ROUTE + '?agent-scope=')}>{zh ? 'Agent' : 'Agents'}</Button>}
+        <Button onClick={() => navigateToWorkspacePage(navigate, ARTIFACTS_ROUTE)} size="xs" variant="ghost">
           {t.sidebar.nav.artifacts}
         </Button>
         {dashboard && <Button onClick={() => navigateToWorkspacePage(navigate, dashboard.path)} size="xs" variant="ghost">
@@ -112,7 +115,9 @@ export function DesktopOperationsView({ onOpenSession }: {
       : <section aria-label={operationsLabel(destination, locale)} className="flex h-full min-h-0 min-w-0 flex-col" data-operations-owner="native">
       {!connection ? <p className="p-4 text-sm text-muted-foreground" role="status">
         {zh ? '正在连接运行环境…' : 'Connecting to the runtime…'}
-      </p> : destination === 'tasks' ? kanban ? (
+      </p> : agentScope ? kanban && getRendererHost()?.nativeWorkspaceOperations ? <LocalProfileOperations key={scope} search={changedScope ? resetSearch : search} controls={ownerControls} />
+      : <p role="status" className="p-4 text-sm">{zh ? '原生 Agent 范围不可用。' : 'Native agent scope is unavailable.'}</p>
+      : destination === 'tasks' ? kanban ? (
         <ContribBoundary id={kanban.key} key={scope}>
           <WorkspacePageRailSlotsContext.Provider value={{ controls: ownerControls, inspector, revealInspector: () => revealTaskPane('inspector') }}>
             <ContribRender render={kanban.render} />

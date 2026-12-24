@@ -39,6 +39,7 @@ export function SignedWorkspaceOperations({ search, scope, controls }: { search:
       throw new Error('The signed Operations owner changed.')
     }
 
+    if (typeof target === 'object' && 'agentScopeRef' in target) throw new Error('Local Profile read is not a signed Workspace operation.')
     const path = target === 'tasks' ? '/api/work-items?limit=25' : target === 'monitoring' ? '/api/scheduled-work'
       : target === 'agents' ? '/api/work-agent-scopes' : '/api/work-items/' + encodeURIComponent(target.workId)
 

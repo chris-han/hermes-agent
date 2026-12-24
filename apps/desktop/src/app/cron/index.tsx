@@ -42,6 +42,7 @@ import {
   getAutomationBlueprints,
   getCronDeliveryTargets,
   getCronJobRuns,
+  getCronJobs,
   instantiateAutomationBlueprint,
   pauseCronJob,
   resumeCronJob,
@@ -342,6 +343,104 @@ export function CronView(props: CronViewProps) {
       />
     </Panel>
   )
+}
+
+
+const noPendingScopedRun = () => undefined
+
+/** Reuse the native Cron rows/history under an explicit selected Profile.
+ * Never repoint the application's shared cron atom, activate another Profile,
+ * or expose mutation controls solely because an agent scope was selected. */
+export function NativeProfileOperationsMonitor({ profile, destination, requestedJob, chooseJob,
+  showHistory, ensureOwner }: {
+  profile: string
+  destination: 'schedules' | 'execution-history'
+  requestedJob: string | null
+  chooseJob: (id: string) => void
+  showHistory: (id: string) => void
+  ensureOwner: () => Promise<void>
+}) {
+  const { locale, t } = useI18n()
+  const zh = locale.startsWith('zh')
+  const tr = (en: string, cn: string) => zh ? cn : en
+  const inspector = useStore($operationsPreviewInspectorRail)
+  const [jobs, setJobs] = useState<CronJob[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [query, setQuery] = useState('')
+  const [inspectedRun, setInspectedRun] = useState<SessionInfo | null>(null)
+  const readJobs = useCallback(async () => {
+    await ensureOwner()
+    const own = await getCronJobs(profile)
+    await ensureOwner()
+    if (new Set(own.map(job => job.id)).size !== own.length) throw new Error('Native schedule identities changed.')
+    return own
+  }, [ensureOwner, profile])
+  useEffect(() => {
+    let active = true
+    let busy = false
+    const load = async () => {
+      if (busy) return
+      busy = true
+      try {
+        const result = await readJobs()
+        if (active) { setJobs(result); setFailed(false) }
+      } catch {
+        if (active) { setJobs(null); setFailed(true) }
+      } finally { busy = false }
+    }
+    void load()
+    const timer = window.setInterval(() => { void load() }, 5000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [readJobs])
+  useEffect(() => setInspectedRun(null), [profile, requestedJob, destination])
+  const selected = jobs?.find(job => job.id === requestedJob)
+  const loadRuns = useCallback(async () => {
+    if (!requestedJob || !(await readJobs()).some(job => job.id === requestedJob)) throw new Error('Selected job is outside the native Profile.')
+    const runs = await getCronJobRuns(requestedJob, 20, profile)
+    await ensureOwner()
+    if (runs.some(run => run.profile !== profile) || !(await readJobs()).some(job => job.id === requestedJob))
+      throw new Error('Native execution owner changed.')
+    return runs
+  }, [profile, requestedJob, readJobs, ensureOwner])
+  const history = destination === 'execution-history'
+  const details = inspectedRun && inspectedRun.profile === profile && selected && history
+    ? <section className="space-y-2 p-3 text-sm" aria-label={tr('Execution details', '执行详情')}>
+        <h2 className="font-semibold">{inspectedRun.title || inspectedRun.id}</h2>
+        <dl className="grid gap-1 break-all">
+          <dt>{tr('Native run ID', '原生运行 ID')}</dt><dd><code>{inspectedRun.id}</code></dd>
+          <dt>{tr('Profile', '执行 Profile')}</dt><dd>{profile}</dd>
+          <dt>{tr('Actual start', '实际开始')}</dt><dd>{inspectedRun.started_at ? formatRunTime(inspectedRun.started_at) : tr('Unavailable', '不可用')}</dd>
+        </dl>
+      </section>
+    : selected ? <section aria-label={tr('Schedule details', '排程详情')} className="space-y-2 p-3 text-sm">
+        <h2 className="font-semibold">{jobTitle(selected)}</h2>
+        <dl className="grid gap-1 break-all">
+          <dt>{tr('Native job ID', '原生排程 ID')}</dt><dd><code>{selected.id}</code></dd>
+          <dt>{tr('Profile', '执行 Profile')}</dt><dd>{profile}</dd>
+          <dt>{tr('Schedule', '排程')}</dt><dd>{selected.schedule_display || selected.schedule?.display || tr('Unavailable', '不可用')}</dd>
+          <dt>{tr('Next trigger', '下次触发')}</dt><dd>{selected.next_run_at || tr('Unavailable', '不可用')}</dd>
+        </dl>
+        {!history && <Button variant="outline" size="xs" onClick={() => showHistory(selected.id)}>{tr('View executions', '查看执行记录')}</Button>}
+      </section>
+      : <p className="p-3 text-xs text-muted-foreground">{tr('Select an exact record to inspect it.', '选择明确记录以查看详情。')}</p>
+  return <section className="flex h-full min-h-0 min-w-0 flex-col" aria-label={operationsLabel(destination, locale)}>
+    <PanelHeader embedded title={operationsLabel(destination, locale)} actions={<SearchField aria-label={t.cron.search} placeholder={t.cron.search} value={query} onChange={setQuery} />} />
+    {failed ? <p role="alert" className="p-3 text-sm">{t.cron.failedLoad}</p>
+      : jobs === null ? <PageLoader label={t.cron.loading} />
+      : jobs.length === 0 ? <p role="status" className="p-3 text-sm">{tr('No schedules for this Profile.', '此 Profile 没有排程。')}</p>
+      : <PanelBody>
+          <PanelList searchLabel={t.cron.search} searchValue={query} searchPlaceholder={t.cron.search}>
+            {jobs.filter(job => matchesQuery(job, query.trim())).map(job =>
+              <CronJobListRow key={job.id} job={job} active={selected?.id === job.id} onSelect={() => { chooseJob(job.id); revealCronInspector() }} />)}
+          </PanelList>
+          {history && selected && <div className="min-w-0 flex-1 p-3 overflow-y-auto">
+            <CronJobRuns key={profile + ':' + selected.id} c={t.cron} jobId={selected.id}
+              loadScopedRuns={loadRuns} onPendingRunSettled={noPendingScopedRun}
+              onInspectRun={run => { setInspectedRun(run); revealCronInspector() }} />
+          </div>}
+        </PanelBody>}
+    {inspector && createPortal(details, inspector)}
+  </section>
 }
 
 function revealCronInspector() {
@@ -1091,10 +1190,12 @@ function CronJobRuns({
   onOpenSession,
   onPendingRunSettled,
   pendingJobKey,
-  pendingRunAt
+  pendingRunAt,
+  loadScopedRuns
 }: {
   c: Translations['cron']
   jobId: string
+  loadScopedRuns?: () => Promise<SessionInfo[]>
   onInspectRun?: (run: SessionInfo) => void
   onOpenSession?: (sessionId: string, session?: SessionInfo) => void
   onPendingRunSettled: (key: string, requestedAt: number) => void
@@ -1112,7 +1213,7 @@ function CronJobRuns({
     let cancelled = false
 
     const load = () =>
-      getCronJobRuns(jobId)
+      (loadScopedRuns ? loadScopedRuns() : getCronJobRuns(jobId))
         .then(result => {
           if (!cancelled) {
             // A fresh poll re-evaluates every run already opened (#88443),
@@ -1140,7 +1241,7 @@ function CronJobRuns({
         })
         .catch(() => {
           if (!cancelled) {
-            setRuns(prev => prev ?? [])
+            setRuns(loadScopedRuns ? [] : prev => prev ?? [])
             setFailed(true)
           }
         })
@@ -1174,7 +1275,7 @@ function CronJobRuns({
       document.removeEventListener('visibilitychange', onVisible)
     }
     // cronChangeTick: a fired run moves jobs.json bookkeeping → reload now.
-  }, [changeEventsAvailable, cronChangeTick, jobId, onPendingRunSettled, pending, pendingJobKey, pendingRunAt])
+  }, [changeEventsAvailable, cronChangeTick, jobId, onPendingRunSettled, pending, pendingJobKey, pendingRunAt, loadScopedRuns])
 
   // Bounded life for the queued row: even on an event-capable backend (where
   // the fast poll above may be the only prober), the feedback disappears and
