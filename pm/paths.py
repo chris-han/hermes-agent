@@ -64,7 +64,9 @@ def facts_path() -> Path:
 
 
 def writable_store_root() -> Path:
-    if not (store_root().parent / "manifest.json").is_file():
+    from pm.install import immutable_host_venv
+
+    if not (store_root().parent / "manifest.json").is_file() and not immutable_host_venv():
         return store_root()
     from hermes_constants import get_default_hermes_root
 

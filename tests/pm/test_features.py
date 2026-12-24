@@ -160,6 +160,23 @@ def test_immutable_host_refuses_missing_base_and_explicit_repair(rooted, monkeyp
         install.sync_venv(explicit=True, repair=True)
 
 
+def test_immutable_host_preserves_scoped_writable_tool_fallback(rooted, monkeypatch):
+    from pm import paths
+
+    repo = rooted / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(paths, "repo_root", lambda: repo)
+    assert paths.writable_store_root() == paths.store_root()
+    (repo / "install-stamp.json").write_text('{"distribution":"docker","dependencyEnvironment":"immutable-host"}', encoding="utf-8")
+    first, second = rooted / "owner-a", rooted / "owner-b"
+    for home in (first, second):
+        home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        assert paths.writable_store_root() == home / "tools"
+        assert paths.store_root() == rooted / "tools"
+    assert not (first / "tools").exists() and not (second / "tools").exists()
+
+
 def test_immutable_host_sync_worker_never_bootstraps(rooted, monkeypatch):
     from pm import client, paths
     from pm.worker_operations import OPERATIONS
