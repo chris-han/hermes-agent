@@ -22,6 +22,89 @@ test('Main Chat adapts one mounted prompt and keeps voice settings separate from
     await expect(primary).toHaveAccessibleName(/dictat/i)
     await expect(voiceSettings).toHaveCount(1)
     await expect(controls.getByRole('button', { name: /approval mode/i })).toBeVisible()
+    const model = controls.locator('[data-composer-select="model"]')
+    await expect(model).toBeVisible()
+
+    // The painted guidance is functional UI, not a draft: it shares the
+    // ordinary control typography even if the actual editor is larger.
+    const measureTypography = () => entry.evaluate(node => {
+      const editor = node.querySelector('[data-slot="composer-rich-input"]')!
+      const a = node.querySelector('[data-composer-select="approval"]')!
+      const m = node.querySelector('[data-composer-select="model"]')!
+      const hint = getComputedStyle(editor, '::before')
+      const ac = getComputedStyle(a)
+      const mc = getComputedStyle(m)
+
+      const verticalCenter = (element: Element) => {
+        const rect = element.getBoundingClientRect()
+
+        return rect.y + rect.height / 2
+      }
+
+      return {
+        hintSize: hint.fontSize, approvalSize: ac.fontSize, modelSize: mc.fontSize,
+        family: hint.fontFamily, controlFamily: ac.fontFamily,
+        alignContent: hint.alignContent,
+        centerError: Math.abs(verticalCenter(editor) - verticalCenter(a)),
+        inline: !node.hasAttribute('data-multiline')
+      }
+    })
+
+    const typography = await measureTypography()
+    console.log('NATIVE_COMPOSER_TYPE_WITNESS', JSON.stringify(typography))
+    expect(typography.hintSize).toBe(typography.approvalSize)
+    expect(typography.hintSize).toBe(typography.modelSize)
+    expect(typography.hintSize).toBe('12px')
+    expect(typography.family).toBe(typography.controlFamily)
+    expect(typography.alignContent).toBe('center')
+
+    if (typography.inline) {expect(typography.centerError).toBeLessThanOrEqual(1)}
+
+    // CSS negative control in the actual mounted native renderer, without
+    // injecting a suggestion into the conversation owner or invoking a model.
+    const ghostControl = await input.evaluate(editor => {
+      const probe = editor.cloneNode(false) as HTMLElement
+      probe.setAttribute('aria-hidden', 'true')
+      probe.setAttribute('data-empty', '')
+      probe.setAttribute('data-next-prompt-hint', 'visual-negative-control')
+      probe.style.setProperty('--font-chat', '"Courier New", monospace')
+      probe.style.setProperty('--chat-text-scale', '1.25')
+      probe.style.visibility = 'hidden'
+      probe.style.position = 'absolute'
+      editor.parentElement!.append(probe)
+
+      try {
+        const draft = getComputedStyle(probe)
+        const ghost = getComputedStyle(probe, '::before')
+        const ghostResult = { size: ghost.fontSize, family: ghost.fontFamily }
+        const draftResult = { size: draft.fontSize, family: draft.fontFamily }
+        probe.removeAttribute('data-next-prompt-hint')
+        const guide = getComputedStyle(probe, '::before')
+
+        return { ghost: ghostResult, draft: draftResult, guide: { size: guide.fontSize, family: guide.fontFamily } }
+      } finally {
+        probe.remove()
+      }
+    })
+
+    expect(ghostControl.ghost).toEqual(ghostControl.draft)
+    expect(ghostControl.draft.family).toContain('Courier New')
+    expect(ghostControl.guide).toEqual({ size: '12px', family: typography.controlFamily })
+    console.log('NATIVE_GHOST_STYLE_NEGATIVE_CONTROL', JSON.stringify(ghostControl))
+
+    const viewport = page.viewportSize()
+
+    if (viewport && viewport.width > 1000) {
+      await page.setViewportSize({ width: 820, height: viewport.height })
+      await expect(input).toBeVisible()
+      await expect(primary).toBeInViewport()
+      expect(await input.evaluate(el => getComputedStyle(el, '::before').fontSize)).toBe('12px')
+      await page.screenshot({ path: test.info().outputPath('composer-narrow-guidance.png') })
+      await page.setViewportSize(viewport)
+    }
+
+    await page.screenshot({ path: test.info().outputPath('composer-wide-guidance.png') })
+
     await expect(page.locator('footer').getByRole('button', { name: /approval mode/i })).toHaveCount(0)
 
     await voiceSettings.click()

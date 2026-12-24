@@ -3,6 +3,7 @@
 :root {
   --asimov-footer-action-font: 500 11px/1.15 var(--font-ui);
   --asimov-rail-tab-font: 500 13px/1.25 var(--font-ui);
+  --asimov-composer-chrome-font: 400 12px var(--font-ui);
   --asimov-section-cap-font: 400 10px/16px var(--font-mono);
   --asimov-machine-value-font: 400 12px/16px var(--font-mono);
 }
@@ -49,4 +50,21 @@
 
 [data-asimov-type='intro-guidance'] {
   font-family: var(--font-ui, var(--dt-font-sans));
+}
+
+
+/* Empty-editor guidance is functional chrome, not authored chat. Keep the
+ * same size and face as the controls while preserving the editor's own
+ * user-selected draft font/scale and the suggested-prompt preview. */
+:root[data-hermes-design='asimov'] [data-slot='composer-entry']
+  [data-slot='composer-rich-input']:not([data-next-prompt-hint]):is(:empty, [data-empty])::before {
+  font: var(--asimov-composer-chrome-font);
+  align-content: center;
+}
+
+/* The same adaptive composer also accepts textarea bindings. The supported
+ * direct Workspace chat entry consumes this shared typography owner. */
+:root[data-hermes-design='asimov'] [data-slot='composer-entry'] textarea::placeholder,
+.asimov-minimalism .asimov-composer-entry [data-slot='borderless-textarea']::placeholder {
+  font: var(--asimov-composer-chrome-font);
 }

@@ -5123,7 +5123,7 @@ html[data-hud-window] [data-slot='popover-content'] {
   border-color: transparent;
   background: transparent;
   box-shadow: none;
-  font: 400 12px var(--dt-font-sans);
+  font: var(--asimov-composer-chrome-font);
   letter-spacing: normal;
 }
 

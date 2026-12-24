@@ -102,10 +102,25 @@ test('actual canonical Native dashboard hint is read and adopted without send',a
       await expect(ghost).toHaveAttribute('data-next-prompt-hint',seeded!.generation,{timeout:20_000})
       await expect(ghost).toHaveAttribute('data-placeholder',seeded!.suggestion.text)
       await expect(ghost).toHaveText('')
+
+      const ghostType=await ghost.evaluate(el=>{
+        const hint=getComputedStyle(el,'::before'),draft=getComputedStyle(el)
+
+        return {ghost:{fontSize:hint.fontSize,fontFamily:hint.fontFamily},draft:{fontSize:draft.fontSize,fontFamily:draft.fontFamily}}
+      })
+
+      expect(ghostType.ghost).toEqual(ghostType.draft)
+
       await page.screenshot({path:info.outputPath('actual-native-route-ghost.png')})
       await ghost.focus();await page.keyboard.press('Tab')
       const editor=page.locator('[contenteditable="true"]').first()
       await expect(editor).toHaveText(seeded!.suggestion.text)
+      expect(await editor.evaluate(el=>{
+        const type=getComputedStyle(el)
+
+        return {fontSize:type.fontSize,fontFamily:type.fontFamily}
+      })).toEqual(ghostType.draft)
+
       await expect(editor).not.toHaveAttribute('data-next-prompt-hint',seeded!.generation)
       await page.screenshot({path:info.outputPath('actual-native-route-draft.png')})
 
