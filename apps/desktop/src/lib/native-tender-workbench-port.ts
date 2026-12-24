@@ -15,8 +15,23 @@ export function createNativeTenderWorkbenchPort(port:Port,origin:string,scope:Wo
       const session=headers.get('X-Workbench-Session-Ref')??undefined
       let body:Record<string,unknown>|undefined
       if(init.body!==undefined&&init.body!==null){
-        if(typeof init.body!=='string'){throw Error('Unsupported native Tender body.')}
-        body=JSON.parse(init.body)
+        if(init.body instanceof FormData){
+          // A single canonical material upload only. Never serialize arbitrary
+          // FormData, local paths, authority headers or unrelated file input.
+          if(path!=='/api/semantier-proxy/api/workbench/artifacts'||method!=='POST'||
+              [...init.body.keys()].sort().join(',')!=='command,file'){throw Error('Unsupported native Tender material body.')}
+          const commandText=init.body.get('command'),file=init.body.get('file')
+          if(typeof commandText!=='string'||!(file instanceof File)||file.size<1||file.size>20*1024*1024){
+            throw Error('Expected bounded Tender source file.')
+          }
+          const command=JSON.parse(commandText)
+          const bytes=new Uint8Array(await file.arrayBuffer())
+          assertCurrent();init.signal?.throwIfAborted()
+          body={command,file:{name:file.name,mime:file.type||command.declared_media_type,bytes}}
+        }else{
+          if(typeof init.body!=='string'){throw Error('Unsupported native Tender body.')}
+          body=JSON.parse(init.body)
+        }
       }
       const requestId=crypto.randomUUID()
       const cancel=()=>{void port.cancelTenderWorkbenchOperation(requestId).catch(()=>{})}

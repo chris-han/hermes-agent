@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
+import { basename } from 'node:path'
 
 import { setupMockBackend } from './fixtures'
 import { expect, test } from './test'
@@ -7,6 +9,7 @@ const accountFile = process.env.VV_TENDER_ACCOUNT_FILE
 const reviewFile = process.env.VV_TENDER_REVIEW_FILE
 const retainedHistory = process.env.VV_TENDER_RETAINED_HISTORY === '1'
 const customCaseSha = process.env.VV_TENDER_CUSTOM_CASE_SHA
+const standardSource = process.env.VV_TENDER_STANDARD_SOURCE_FILE
 const spki = process.env.VV_TENDER_TLS_SPKI
 test.skip(!accountFile || (!retainedHistory && !customCaseSha && !reviewFile) || !spki, 'Requires authorized existing isolated signed fixture')
 test.use({ screenshot: 'off', trace: 'off', video: 'off' })
@@ -198,5 +201,48 @@ test('canonical native Tender entry reads the existing signed owner', async () =
     await page.evaluate(search => {location.hash='/tender-case-review'+search},search)
     await expect(page.getByTestId('tender-review-stage')).toBeVisible({timeout:30000})
     await page.screenshot({path:info.outputPath('actual-native-existing-review.png')})
+    if(standardSource){
+      const sourceName=basename(standardSource)
+      const sourceHash='sha256:'+createHash('sha256').update(readFileSync(standardSource)).digest('hex')
+      const materialState=()=>page.evaluate(async ({origin,session,sourceName,sourceHash})=>{
+        const api=window.hermesDesktop!.workspace!
+        const identity=await api.identity(origin)
+        if(!identity.authenticated||identity.dataset_type!=='DEVELOPMENT'||!identity.user?.user_id||!identity.workspace?.id||!identity.organization_id||!session.startsWith(identity.workspace.id+':')){throw Error('Existing native DEVELOPMENT review owner is required')}
+        const scope={userId:identity.user.user_id,workspaceId:identity.workspace.id,organizationId:identity.organization_id}
+        const result=await api.tenderWorkbenchOperation(origin,scope,'/api/semantier-proxy/api/workbench/artifacts','GET',crypto.randomUUID(),session)
+        if(result.status!==200||!('body' in result)){throw Error('Signed review material projection unavailable')}
+        const p=result.body as {organization_id:string;workspace_id:string;artifacts:Array<{artifact:{original_name:string;content_hash:string;artifact_ref:string;artifact_hash:string};access_state:string}>;preparations:Array<{artifact_pin:{artifact_ref:string;artifact_hash:string};preparation_ref:string;preparation_hash:string;purpose:string;outcome:string}>;runtime_target:{entries:Array<{artifact_pin:{artifact_ref:string;artifact_hash:string};preparation_pin:{artifact_ref:string;artifact_hash:string}}>};workspace_runtime_target_head?:{binding_set_hash:string}}
+        if(p.organization_id!==scope.organizationId||p.workspace_id!==scope.workspaceId){throw Error('Material projection scope mismatch')}
+        const sameName=p.artifacts.filter(item=>item.artifact.original_name===sourceName)
+        const matched=sameName.filter(item=>item.artifact.content_hash===sourceHash&&item.access_state==='AVAILABLE')
+        const artifact=matched[0]?.artifact,target=p.runtime_target.entries[0]
+        const exactTarget=!!artifact&&target?.artifact_pin.artifact_ref===artifact.artifact_ref&&target.artifact_pin.artifact_hash===artifact.artifact_hash
+        const preparation=exactTarget&&target?.preparation_pin&&p.preparations.find(item=>item.preparation_ref===target.preparation_pin.artifact_ref&&item.preparation_hash===target.preparation_pin.artifact_hash&&item.purpose==='RUNTIME_TARGET'&&item.outcome==='READY')
+        return {matched:matched.length,sameName:sameName.length,targets:p.runtime_target.entries.length,exactTarget,preparationReady:!!preparation,workspaceHead:p.workspace_runtime_target_head?.binding_set_hash??null}
+      },{origin,session:review.session_ref,sourceName,sourceHash})
+      const before=await materialState()
+      if(before.sameName!==before.matched||before.matched>1||before.targets>1||(before.targets&&!before.exactTarget)){throw Error('Existing review scope contains unrelated source; refuse replacement')}
+      const rail=page.locator('[data-workspace-artifacts]').filter({has:page.getByLabel(/Upload tender PDF|上传招标 PDF/)})
+      await expect(rail).toHaveCount(1,{timeout:30000})
+      if(!before.matched){
+        await rail.locator('input[type=file]').setInputFiles(standardSource)
+      }
+      await expect(rail.getByText(sourceName,{exact:true})).toBeVisible({timeout:45000})
+      await expect.poll(async()=>(await materialState()).matched,{timeout:30000}).toBe(1)
+      const afterUpload=await materialState()
+      if(!afterUpload.exactTarget){
+        const row=rail.locator('li').filter({has:page.getByText(sourceName,{exact:true})})
+        await expect(row).toHaveCount(1)
+        await row.getByRole('button',{name:/Review this document|审阅此文件/}).press('Enter')
+      }
+      await expect.poll(async()=>(await materialState()).preparationReady,{timeout:45000}).toBe(true)
+      const after=await materialState()
+      expect(after.matched).toBe(1)
+      expect(after.targets).toBe(1)
+      expect(after.exactTarget).toBe(true)
+      expect(after.workspaceHead).toBe(before.workspaceHead)
+      await page.screenshot({path:info.outputPath('actual-native-standard-source-bound.png')})
+      writeFileSync(info.outputPath('standard-source-proof.json'),JSON.stringify({sourceHash,exactTarget:true,preparationReady:true,oneArtifact:true,workspaceHeadUnchanged:true,reused:before.matched===1},null,2),{mode:0o600})
+    }
   } finally { await probe('final').catch(()=>undefined); if(customCaseSha) {await page.screenshot({path:info.outputPath('actual-native-final-diagnostic.png')}).catch(()=>undefined);} await fixture.cleanup() }
 })

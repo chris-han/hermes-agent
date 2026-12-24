@@ -1,6 +1,6 @@
 import { agentSitrepAction, requireAgentSitrepCompletion } from '../../shared/src/workspace-session'
 
-import { normalizeTenderWorkbenchCreate, normalizeTenderWorkbenchOperation } from './semantier-tender-workbench-transport'
+import { normalizeTenderWorkbenchBody, normalizeTenderWorkbenchCreate, normalizeTenderWorkbenchOperation } from './semantier-tender-workbench-transport'
 
 export const WORKSPACE_USER_STOP_ERROR = 'semantier.workspace.user_stop.v1'
 
@@ -364,8 +364,9 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
   async function request(path: string, body?: Record<string, unknown>, method = 'POST', signal?: AbortSignal, scope?: WorkspaceScope,
                          workbenchSession?: string,
-                         worker?: { claim: string; executionRef?: string; localTurn?: boolean }, returnStatus = false) {
-    const timeoutMs = body ? 120_000
+                         worker?: { claim: string; executionRef?: string; localTurn?: boolean }, returnStatus = false, multipart?:FormData) {
+    const hasBody=body!==undefined||multipart!==undefined
+    const timeoutMs = hasBody ? 120_000
       : path.startsWith('/auth/weixin/login/status?') ? 25_000
       : workbenchSession ? 60_000
       : path === '/auth/context' ? 35_000
@@ -376,12 +377,13 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     const timeout = AbortSignal.timeout(timeoutMs)
 
     const response = await fetchSession(new URL(path, base.origin).href, {
-      method: body ? method : method === 'HEAD' ? 'HEAD' : 'GET',
+      method: hasBody ? method : method === 'HEAD' ? 'HEAD' : 'GET',
       credentials: 'include',
       cache: 'no-store',
       redirect: 'error',
       headers: {
-        ...(body ? { 'Content-Type': 'application/json', Origin:base.origin, 'X-Semantier-CSRF':'1' } : {}),
+        ...(hasBody ? { Origin:base.origin, 'X-Semantier-CSRF':'1' } : {}),
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
         ...(workbenchSession ? { 'X-Workbench-Session-Ref': workbenchSession } : {}),
         ...(worker ? { 'X-Semantier-Worker-Claim': worker.claim } : {}),
         ...(worker?.executionRef ? { 'X-Semantier-Worker-Execution': worker.executionRef } : {}),
@@ -389,7 +391,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
         ...(scope ? { 'X-Semantier-User-Id': scope.userId, 'X-Semantier-Workspace-Id': scope.workspaceId,
           'X-Semantier-Organization-Id': scope.organizationId } : {})
       },
-      body: body ? JSON.stringify(body) : undefined,
+      body: multipart ?? (body ? JSON.stringify(body) : undefined),
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout
     })
 
@@ -427,8 +429,8 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     },
     async tenderWorkbenchOperation(path:string,method:string,scope:WorkspaceScope,session?:string,body?:Record<string,unknown>,signal?:AbortSignal) {
       const selected=normalizeTenderWorkbenchOperation(path,method,session)
-      if (method==='POST'?(typeof body!=='object'||body===null||Array.isArray(body)||Buffer.byteLength(JSON.stringify(body),'utf8')>16*1024*1024+8192):body!==undefined) {throw Error('Invalid bounded Tender Workbench command.')}
-      const response = await request(selected.path,body,method,signal,scope,selected.session,undefined,true)
+      const payload=normalizeTenderWorkbenchBody(selected,body)
+      const response = await request(selected.path,payload.json,method,signal,scope,selected.session,undefined,true,payload.multipart)
       return {response,binary:selected.binary}
     },
     async hostedProjectOperation(path: string, method: string, scope: WorkspaceScope, body?: Record<string, unknown>) {

@@ -42,3 +42,55 @@ it('retains only exact pinned byte/hash response, never credentials or arbitrary
   const bytes=Uint8Array.from([1,2,3]);const wire=new Response(bytes,{headers:{'content-type':'application/pdf','x-source-hash':'sha256:fixture','set-cookie':'test-not-shared'}})
   expect(await readTenderWorkbenchOperationResult(wire,true,'GET')).toEqual({status:200,headers:{'content-type':'application/pdf','x-source-hash':'sha256:fixture'},bytes})
 })
+
+
+it('names only the standard review material owner operations and exact current session',()=>{
+  const scope='ws:session'
+  const base='/api/semantier-proxy/api/workbench'
+  expect(normalizeTenderWorkbenchOperation(base+'/artifacts?cursor_ref=cursor%3Aone','GET',scope).binary).toBe(false)
+  expect(normalizeTenderWorkbenchOperation(base+'/artifacts','POST',scope).artifactUpload).toBe(true)
+  expect(normalizeTenderWorkbenchOperation(base+'/artifacts/prepare','POST',scope).binary).toBe(false)
+  expect(normalizeTenderWorkbenchOperation(base+'/artifact-bindings/RUNTIME/TARGET','PUT',scope).binary).toBe(false)
+  expect(normalizeTenderWorkbenchOperation(base+'/artifact-bindings/RUNTIME/TARGET','DELETE',scope).binary).toBe(false)
+  for(const [path,method,session] of [[base+'/artifacts','GET',undefined],[base+'/artifacts?cursor_ref=a&cursor_ref=b','GET',scope],[base+'/artifacts?organization=foreign','POST',scope],[base+'/artifacts/select','POST',scope],[base+'/artifacts/text','POST',scope],[base+'/artifact-bindings/DESIGN/SOURCE','PUT',scope],[base+'/artifact-bindings/RUNTIME/TARGET','POST',scope]]) {
+    expect(()=>normalizeTenderWorkbenchOperation(path!,method!,session)).toThrow()
+  }
+})
+
+
+import {createHash} from 'node:crypto'
+
+import {normalizeTenderWorkbenchBody} from './semantier-tender-workbench-transport'
+it('validates exact synthetic upload command, bounded bytes and one safe DOCX/PDF form in Main',async()=>{
+  const selected=normalizeTenderWorkbenchOperation('/api/semantier-proxy/api/workbench/artifacts','POST','ws:session')
+  const bytes=Uint8Array.from([1,2,3])
+  const name='synthetic.docx'
+  const mime='application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  const command={schema_version:'upload_workspace_artifact_command.v1',request_id:'request_1',idempotency_key:'request_1',ingress:'DIRECT',expected_collection_revision:0,original_name:name,declared_media_type:mime,byte_length:bytes.length,byte_hash:'sha256:'+createHash('sha256').update(bytes).digest('hex')}
+  const body={command,file:{name,mime,bytes}}
+  const form=normalizeTenderWorkbenchBody(selected,body).multipart!
+  expect(JSON.parse(String(form.get('command')))).toEqual(command)
+  const file=form.get('file') as File
+  expect(file.name).toBe(name)
+  expect(new Uint8Array(await file.arrayBuffer())).toEqual(bytes)
+  const invalid=[
+    {...body,command:{...command,byte_hash:'sha256:'+'a'.repeat(64)}},
+    {...body,command:{...command,byte_length:4}},
+    {...body,command:{...command,idempotency_key:'other'}},
+    {...body,file:{...body.file,name:'../outside.docx'}},
+    {...body,file:{...body.file,mime:'text/plain'}},
+    {...body,file:{...body.file,bytes:Uint8Array.from([])}},
+    {...body,unrelated:'raw path'},
+  ]
+  for(const candidate of invalid){expect(()=>normalizeTenderWorkbenchBody(selected,candidate)).toThrow()}
+})
+it('keeps preparation and target binding scoped to this runtime session, never workspace/design mutation',()=>{
+  const base='/api/semantier-proxy/api/workbench'
+  const prepare=normalizeTenderWorkbenchOperation(base+'/artifacts/prepare','POST','ws:session')
+  expect(()=>normalizeTenderWorkbenchBody(prepare,{schema_version:'prepare_workspace_artifact_command.v1',purpose:'DESIGN_SOURCE'})).toThrow()
+  expect(normalizeTenderWorkbenchBody(prepare,{schema_version:'prepare_workspace_artifact_command.v1',purpose:'RUNTIME_TARGET'}).json?.purpose).toBe('RUNTIME_TARGET')
+  const bind=normalizeTenderWorkbenchOperation(base+'/artifact-bindings/RUNTIME/TARGET','PUT','ws:session')
+  const command={schema_version:'bind_lifecycle_artifact_command.v1',lifecycle:'RUNTIME',role:'TARGET',binding_scope:'SESSION',select_after_bind:false,expected_selection_pin:null,expected_selection_revision:null}
+  expect(normalizeTenderWorkbenchBody(bind,command).json).toEqual(command)
+  for(const bad of [{...command,binding_scope:'WORKSPACE'},{...command,select_after_bind:true},{...command,lifecycle:'DESIGN'},{...command,expected_selection_pin:'other'}]){expect(()=>normalizeTenderWorkbenchBody(bind,bad)).toThrow()}
+})

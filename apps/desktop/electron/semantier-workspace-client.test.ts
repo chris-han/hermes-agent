@@ -681,3 +681,31 @@ it('projects only a selected signed Social development qualification into the pr
   expect(worker.bootstrap(1234)).toMatchObject({social_draft_qualification:true,scope:{pid:1234,session_id:'workspace:session'}})
   expect(JSON.stringify(worker.bootstrap(1234))).not.toContain(claim)
 })
+
+
+import {createHash} from 'node:crypto'
+it('sends canonical review artifact as bounded multipart through saved exact origin and current scope',async()=>{
+ const transport=vi.fn<typeof fetch>().mockResolvedValue(Response.json({receipt:true},{status:201}))
+ const client=createSemantierWorkspaceClient('https://cloud.example',transport)
+ const scope={organizationId:'org',workspaceId:'workspace',userId:'owner'}
+ const bytes=Uint8Array.from([1,2,3]),name='synthetic.pdf',mime='application/pdf'
+ const command={schema_version:'upload_workspace_artifact_command.v1',request_id:'fixture:source',idempotency_key:'fixture:source',ingress:'DIRECT',expected_collection_revision:0,original_name:name,declared_media_type:mime,byte_length:bytes.length,byte_hash:'sha256:'+createHash('sha256').update(bytes).digest('hex')}
+ const result=await client.tenderWorkbenchOperation('/api/semantier-proxy/api/workbench/artifacts','POST',scope,'workspace:session',{command,file:{name,mime,bytes}})
+ expect(result.response.status).toBe(201)
+ expect(transport).toHaveBeenCalledTimes(1)
+ const [url,options]=transport.mock.calls[0]
+ expect(url).toBe('https://cloud.example/api/semantier-proxy/api/workbench/artifacts')
+ expect(options?.method).toBe('POST')
+ expect(options?.redirect).toBe('error')
+ const headers=new Headers(options?.headers)
+ expect(headers.get('X-Workbench-Session-Ref')).toBe('workspace:session')
+ expect(headers.get('X-Semantier-User-Id')).toBe('owner')
+ expect(headers.get('X-Semantier-CSRF')).toBe('1')
+ expect(headers.has('Content-Type')).toBe(false)
+ expect(options?.body).toBeInstanceOf(FormData)
+ const form=options?.body as FormData
+ expect(JSON.parse(String(form.get('command')))).toEqual(command)
+ expect(new Uint8Array(await (form.get('file') as File).arrayBuffer())).toEqual(bytes)
+ await expect(client.tenderWorkbenchOperation('/api/semantier-proxy/api/workbench/artifact-bindings/RUNTIME/TARGET','PUT',scope,'workspace:session',{schema_version:'bind_lifecycle_artifact_command.v1',lifecycle:'RUNTIME',role:'TARGET',binding_scope:'WORKSPACE',select_after_bind:true})).rejects.toThrow()
+ expect(transport).toHaveBeenCalledTimes(1)
+})
