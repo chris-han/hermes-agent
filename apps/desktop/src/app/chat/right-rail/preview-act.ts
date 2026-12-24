@@ -29,7 +29,9 @@
 
 import { actEngineSource, type PreviewActAction, type PreviewActResult } from '@/lib/preview-act/act-in-page'
 import { watchInPage } from '@/lib/preview-act/watch-in-page'
-import type { PreviewOwner } from '@/store/preview-ownership'
+import { ownerIdentity, type PreviewOwner } from '@/store/preview-ownership'
+import { captureHostedProject, readHostedProjectFileSelection, selectHostedFile } from '@/store/hosted-projects'
+import { encodeWordBytes, preparePinnedWordInput, resolveWordInputPin, validWordInputRequest, wordInputScript } from './preview-word-import'
 
 import {
   clearCharsBack,
@@ -875,7 +877,7 @@ async function frameInventory(frames: PreviewFrameRunner, action: PreviewActActi
 }
 
 export async function actOnActivePreview(
-  action: Omit<PreviewActAction, 'kind'> & { kind: string; expectedBinding?: PreviewBinding },
+  action: Omit<PreviewActAction, 'kind'> & { kind: string; expectedBinding?: PreviewBinding; wordInput?: unknown; wordSource?: unknown; wordInputAuthorized?: boolean; wordInputReceipt?: unknown },
   signal?: AbortSignal,
   owner?: PreviewOwner
 ): Promise<PreviewActResult> {
@@ -912,6 +914,55 @@ export async function actOnActivePreview(
 
   if (!run) {
     return { error: NOTHING_OPEN, success: false }
+  }
+
+  if(action.kind==='pin_word'){
+    const session=ownerIdentity(owner??null).sessionId
+    const captured=captureHostedProject()
+    if(!action.expectedBinding||!session||!captured){
+      return {success:false,code:'WORD_INPUT_AUTHORITY_UNAVAILABLE',error:'Current signed project task required'}
+    }
+    const assertCurrent=()=>{assertBoundPage();if(!captured.isCurrent()){throw new Error('STALE_TARGET')}}
+    try{
+      const pin=await resolveWordInputPin(action.wordSource,session,selectHostedFile,readHostedProjectFileSelection,assertCurrent,signal)
+      return {success:true,code:'WORD_INPUT_PIN_READY',word_input:pin,note:'Read-only exact project/file pin; no upload or draft'}
+    } catch {
+      return {success:false,code:'WORD_ARTIFACT_PIN_MISMATCH',error:'Exact selected project file or task binding unavailable'}
+    }
+  }
+
+  if(action.kind==='import_word'){
+    // No inferred target or legacy/popped-out file resolver. The signed
+    // gateway grant and actual named request's stored task own this transfer.
+    const session=ownerIdentity(owner??null).sessionId
+    const captured=captureHostedProject()
+    const value=action.wordInput
+    const refuse=(code:string)=>({success:false,code,error:code})
+    if(!action.expectedBinding||!action.wordInputAuthorized||typeof action.wordInputReceipt!=='string'||!/^social-draft-[a-f0-9]{64}$/.test(action.wordInputReceipt)||!session||!captured||!validWordInputRequest(value)){
+      return refuse('WORD_INPUT_AUTHORITY_UNAVAILABLE')
+    }
+    const assertCurrent=()=>{
+      assertBoundPage()
+      if(!captured.isCurrent()){throw new Error('STALE_TARGET')}
+    }
+    const inspect=await runJson(run,wordInputScript(value.accountName))
+    if(inspect.kind!=='answered'){return refuse('NATIVE_WORD_INPUT_UNAVAILABLE')}
+    if(!inspect.result.success||inspect.result.code!=='NATIVE_WORD_INPUT_READY'){return inspect.result}
+    let pinned:Awaited<ReturnType<typeof preparePinnedWordInput>>
+    try{
+      pinned=await preparePinnedWordInput(value,session,readHostedProjectFileSelection,assertCurrent,signal)
+      assertCurrent()
+    } catch {return refuse('WORD_ARTIFACT_PIN_MISMATCH')}
+    // An unanswered mutating trip is unknown, never a retry instruction.
+    // The fixed guest function independently checks account/route/modal once
+    // more before setting the file. It never clicks save or publish.
+    try {
+      const payload={name:pinned.name,byteLength:pinned.bytes.length,bytesBase64:encodeWordBytes(pinned.bytes)}
+      const trip=await runJson(run,wordInputScript(value.accountName,payload))
+      if(trip.kind!=='answered'){return refuse('WORD_INPUT_OUTCOME_UNKNOWN')}
+      assertBoundPage()
+      return trip.result
+    } catch {return refuse('WORD_INPUT_OUTCOME_UNKNOWN')}
   }
 
   const typed = action as PreviewActAction

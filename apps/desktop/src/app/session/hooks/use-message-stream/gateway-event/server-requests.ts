@@ -813,7 +813,9 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
     selector: p.selector as never,
     submit: p.submit as never,
     text: p.text as never,
-    to: p.to as PreviewActAction['to']
+    to: p.to as PreviewActAction['to'],
+    ...(p.action==='pin_word'?{wordSource:p.word_source}:{}),
+    ...(p.action==='import_word'?{wordInput:p.word_input,wordInputAuthorized:p.word_input_authorized===true,wordInputReceipt:p.word_input_receipt}:{})
   }
 
   void (async () => {
@@ -824,6 +826,10 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
       // through to the local engine, which keeps the legacy NOTHING_OPEN
       // error for a genuinely closed pane.
       if (!hasLivePreviewSurface(owner)) {
+        if(p.action==='import_word'||p.action==='pin_word'){
+          answerValue(request,{success:false,code:'WORD_INPUT_AUTHORITY_UNAVAILABLE',error:'Word import requires the current signed native pane and artifact owner.'})
+          return
+        }
         const remote = await requestPopoutPreviewAct(action, owner)
 
         if (remote) {

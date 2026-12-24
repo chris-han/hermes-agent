@@ -291,7 +291,32 @@ def wire(turn, agent):
         # Close verifies the bound page live before dispatch. An element
         # inventory is only needed for actions that address an element.
         agent.close_preview_callback=lambda args:close_live(state,raw_read,lambda params:_ask(turn,agent,'preview.close',params,10),args,authorize=lambda expected: state.operation == 'close' and expected is not None)
-        agent.drive_preview_callback=lambda payload: (legacy_act(payload) if state.kind == "NONE" else act_live(state,raw_read,raw_act,dict(payload or {})))
+        def authorize_word_input(pin,expected):
+            from tools.approval import request_tool_approval,approval_context,_yolo_active
+            if approval_context._get_approval_mode()=='off' or _yolo_active():
+                return False  # A blanket approval cannot authorize document egress.
+            selection=pin['selection']
+            reason=("Send exactly one existing Word file to the visible WeChat draft-only import control (no publication): "
+                    f"account {pin['accountName']}; project {selection['projectId']} revision {selection['bindingRevision']}; "
+                    f"task revision {pin['taskRevision']}; file {selection['relativePath']}; {pin['artifactSha256']}; {pin['byteLength']} bytes.")
+            # A unique generation/page-bound approval reason cannot authorize another
+            # artifact or arbitrary host file input. Keep the existing approval UI.
+            reason+=f" Scoped turn {state.binding.turn_id}; guest {expected['guest_id']}; page {expected['page_epoch']}."
+            decision=request_tool_approval('drive_preview',reason)
+            return decision.get('approved') is True and _live_turn(turn,agent)
+        def reserve_word_input(pin,expected):
+            from agents.hermes_business_adapter import reserve_native_social_draft_effect
+            if not _live_turn(turn,agent):
+                raise PermissionError("native turn closed")
+            return reserve_native_social_draft_effect(pin,expected)
+        def drive_scoped(payload):
+            payload=dict(payload or {})
+            if state.kind=="NONE":
+                if payload.get('action') in ('import_word','pin_word'):
+                    return json.dumps({'success':False,'code':'WORD_INPUT_AUTHORITY_UNAVAILABLE','error':'The signed native Browser target is required.'})
+                return legacy_act(payload)
+            return act_live(state,raw_read,raw_act,payload,authorize_word_input=authorize_word_input,reserve_word_input=reserve_word_input)
+        agent.drive_preview_callback=drive_scoped
     return key, publish
 
 

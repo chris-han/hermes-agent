@@ -1,6 +1,7 @@
 """Generation-fenced Desktop bridge operations for a native per-turn binding."""
 from __future__ import annotations
 import json
+from urllib.parse import parse_qs, urlsplit
 from agent.desktop_browser_target import BrowserTurnState, failure, parse_result
 
 def read_live(state,raw_request,*,start=None,count=None,refresh=True,_renewed=False):
@@ -31,9 +32,13 @@ def open_live(state,raw_request,args):
     return json.dumps(error) if error else raw
 
 
-def act_live(state,raw_read,raw_act,payload):
+def act_live(state,raw_read,raw_act,payload,*,authorize_word_input=None,reserve_word_input=None):
     error=state.guard('drive_preview',payload)
     if error:return json.dumps(error)
+    if payload.get('action')=='pin_word' and state.kind!='VISIBLE_PANE':return json.dumps(failure('WORD_INPUT_AUTHORITY_UNAVAILABLE'))
+    is_word=payload.get('action')=='import_word'
+    if is_word and (state.kind!='VISIBLE_PANE' or not callable(authorize_word_input) or not callable(reserve_word_input)):
+        return json.dumps(failure('WORD_INPUT_AUTHORITY_UNAVAILABLE'))
     is_inventory=payload.get('action')=='elements'
     raw=read_live(state,raw_read,refresh=is_inventory and state.preflight_complete)
     result=parse_result(raw)
@@ -44,9 +49,61 @@ def act_live(state,raw_read,raw_act,payload):
     action_payload=dict(payload)
     if state.binding_revision and action_payload.get('ref'):
         action_payload['ref']=action_payload['ref'].removeprefix(f'binding:{state.binding_revision}:')
+    if is_word:
+        from tools.drive_preview_tool import valid_word_input
+        pin=payload.get('word_input')
+        if not valid_word_input(pin) or set(payload)!={'action','word_input'}:
+            return json.dumps(failure('INVALID_WORD_INPUT_PIN'))
+        url=urlsplit(state.current_url)
+        query=parse_qs(url.query,keep_blank_values=True)
+        if url.scheme!='https' or url.netloc!='mp.weixin.qq.com' or url.path!='/cgi-bin/appmsg' or query.get('action')!=['edit'] or query.get('isNew')!=['1']:
+            return json.dumps(failure('WORD_TARGET_MISMATCH'))
+        expected=state.expected_page()
+        if not expected or not expected.get('profile_id') or state.inventory!=(state.binding.guest_id,state.binding.page_epoch):
+            return json.dumps(failure('STALE_TARGET'))
+        # Only the existing exact human-approval owner can authorize egress.
+        # Do not hold the turn lock across human input; re-read after approval.
+        with state._lock:
+            if any(r.get('phase')=='word_input_reserved' for r in state.receipts):
+                return json.dumps({**failure('WORD_INPUT_OUTCOME_UNKNOWN'),'retryable':False})
+        if authorize_word_input(pin,expected) is not True:
+            return json.dumps(failure('USER_INTENT_REQUIRED'))
+        reread=read_live(state,raw_read,refresh=False)
+        verified=parse_result(reread)
+        if not isinstance(verified,dict) or verified.get('success') is False or revision!=state.binding_revision or expected!=state.expected_page():
+            return json.dumps(failure('STALE_TARGET'))
+        # The existing signed Core Work owner is the durable reservation. A
+        # missing/uncertain response is never permission to issue native input.
+        try:
+            reservation=reserve_word_input(pin,expected)
+        except PermissionError:
+            return json.dumps(failure('WORD_INPUT_AUTHORITY_UNAVAILABLE'))
+        except Exception:
+            return json.dumps({**failure('WORD_INPUT_OUTCOME_UNKNOWN'),'retryable':False})
+        if not isinstance(reservation,dict) or reservation.get('dispatch') is not True:
+            return json.dumps({**failure('WORD_INPUT_OUTCOME_UNKNOWN'),'retryable':False,
+                'work_ref':reservation.get('work_ref') if isinstance(reservation,dict) else None})
+        work_ref=reservation.get('work_ref')
+        if (reservation.get('status')!='IMPORT_UNKNOWN' or not isinstance(work_ref,str)
+                or not work_ref.startswith('social-draft-') or revision!=state.binding_revision
+                or expected!=state.expected_page() or (state.live_check and not state.live_check())):
+            return json.dumps({**failure('WORD_INPUT_OUTCOME_UNKNOWN'),'retryable':False,'work_ref':work_ref})
+        with state._lock:
+            if any(r.get('phase')=='word_input_reserved' for r in state.receipts):
+                return json.dumps({**failure('WORD_INPUT_OUTCOME_UNKNOWN'),'retryable':False,'work_ref':work_ref})
+            state.receipts.append({'phase':'word_input_reserved','artifact_sha256':pin['artifactSha256'],'binding':expected,'work_ref':work_ref})
+        action_payload['word_input_authorized']=True
+        action_payload['word_input_receipt']=work_ref
     result=raw_act({**action_payload,'expected_binding':state.expected_page()})
     if revision != state.binding_revision:return json.dumps(failure('STALE_TARGET'))
     value=parse_result(result)
+    if is_word:
+        if not isinstance(value,dict) or value.get('code')=='WORD_INPUT_OUTCOME_UNKNOWN':
+            return json.dumps({**failure('WORD_INPUT_OUTCOME_UNKNOWN'),'retryable':False,'work_ref':work_ref})
+        # A native input delivery is not a save or preview acceptance. Retain
+        # the one exact owner reference for independent read-only reconciliation.
+        value={**value,'work_ref':work_ref}
+        result=json.dumps(value)
     if isinstance(value,dict) and value.get('success') is False and (value.get('code') in ('INVALID_ELEMENT_REF', 'INVALID_SELECTOR') or (value.get('code') == 'INVALID_ARGUMENT' and value.get('path') == 'arguments.selector')):
         with state._lock:
             state.inventory = None
