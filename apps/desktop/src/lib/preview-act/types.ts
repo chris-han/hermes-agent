@@ -101,6 +101,9 @@ export interface PreviewActResult {
   note?: string
   /** Read-only owner-issued Word artifact pin; no file bytes or authority grant. */
   word_input?: unknown
+  /** Independently observed document witness; no textual article content in receipt. */
+  document_witness?: string
+  draft_ref?: string
   /** Viewport centre of a located target, for aiming real pointer input at it. */
   point?: { x: number; y: number }
   success: boolean

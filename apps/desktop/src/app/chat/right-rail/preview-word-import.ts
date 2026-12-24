@@ -3,7 +3,7 @@
  * WeChat Word-import qualification. No path, arbitrary script or final-publish
  * action crosses this boundary. This receipt is NOT a saved draft.
  */
-import { HOSTED_PROJECT_FILE_MAX_BYTES, isHostedProjectFileSelection, type HostedProjectFileSelection, type HostedProjectTaskBinding } from '../../../../../shared/src/hosted-project-transport'
+import { HOSTED_PROJECT_FILE_MAX_BYTES, type HostedProjectFileSelection, type HostedProjectTaskBinding, isHostedProjectFileSelection } from '../../../../../shared/src/hosted-project-transport'
 
 export interface WordInputRequest {
   accountName: string
@@ -22,7 +22,7 @@ export function validWordInputRequest(value: unknown): value is WordInputRequest
   const keys=['accountName','artifactSha256','byteLength','taskRevision','selection']
   return Object.keys(v).length===keys.length && keys.every(k=>Object.hasOwn(v,k)) &&
     typeof v.accountName==='string' && v.accountName.trim()===v.accountName && v.accountName.length>0 && v.accountName.length<=128 &&
-    !/[\u0000-\u001f\u007f]/.test(v.accountName) && typeof v.artifactSha256==='string' &&
+    !Array.from(v.accountName, c=>c.charCodeAt(0)).some(n=>n<32||n===127) && typeof v.artifactSha256==='string' &&
     /^sha256:[a-f0-9]{64}$/.test(v.artifactSha256) &&
     Number.isSafeInteger(v.byteLength) && v.byteLength>0 && v.byteLength<=HOSTED_PROJECT_FILE_MAX_BYTES &&
     Number.isSafeInteger(v.taskRevision) && v.taskRevision>0 &&
@@ -113,8 +113,16 @@ export function nativeWordInput(doc: Document, accountName: string, payload?: {n
     const text=(el:Element)=>String((el as HTMLElement).innerText ?? el.textContent ?? '').trim()
     // The authenticated editor has to provide an independent account marker,
     // not merely text which the article is about or an agent-supplied label.
-    const account=Array.from(doc.querySelectorAll('header *, nav *, [role="banner"] *, .weui-desktop-head *, .weui-desktop-header *'))
+    let account=Array.from(doc.querySelectorAll('header *, nav *, [role="banner"] *, .weui-desktop-head *, .weui-desktop-header *'))
       .some(el=>visible(el)&&text(el)===accountName&&!el.closest('[contenteditable="true"],dialog,[role="dialog"]'))
+    const preview=doc.getElementById('js_appmsg_preview'),editor=doc.getElementById('js_appmsg_editor'),menu=doc.getElementById('js_btn_account_opr')
+    if(!account&&preview&&editor&&menu&&visible(menu)){
+      for(let holder:Element|null=preview.parentElement;holder&&holder!==doc.body&&!holder.contains(editor);holder=holder.parentElement){
+        if(Array.from(holder.querySelectorAll('span,div,p,strong')).some(el=>!preview.contains(el)&&visible(el)&&text(el)===accountName&&!el.closest('[contenteditable="true"]'))){
+          account=true;break
+        }
+      }
+    }
     if (!account) {return refuse('WORD_ACCOUNT_UNVERIFIED')}
     const titleNodes=Array.from(doc.querySelectorAll('h1,h2,h3,h4,div,span,p,[role="heading"]'))
       .filter(el=>visible(el)&&text(el)==='文档导入')
