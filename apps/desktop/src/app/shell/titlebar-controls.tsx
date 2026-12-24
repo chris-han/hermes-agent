@@ -6,7 +6,7 @@ import { useLocation, useNavigate } from 'react-router'
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from '@/app/chat/sidebar/split-submenu'
 import { useSidebarNavigation } from '@/app/chat/sidebar/use-sidebar-navigation'
 import { hudTargetSessionId } from '@/app/hud/handoff'
-import { AsimovRailIndicator } from '@/components/asimov/asimov-allocated-rail'
+import { AsimovIntrinsicRailIndicator } from '@/components/asimov/asimov-allocated-rail'
 import { AsimovIconMenu } from '@/components/asimov/asimov-icon-menu'
 import { AsimovSelect } from '@/components/asimov/asimov-select'
 import { LanguageSwitcher } from '@/components/language-switcher'
@@ -736,8 +736,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <nav aria-label={t.keybinds.categories.navigation}
-          className="ml-auto min-w-0" data-asimov-allocated-rail="global"
-          style={{ '--asimov-global-rail-preferred': `${compact ? 220 : count * 122}px` } as CSSProperties}>
+          className="mx-auto min-w-0" data-asimov-allocated-rail="global">
           <Button aria-current={chat ? 'page' : undefined} className={titlebarButtonClass} data-asimov-rail-cell=""
             onClick={() => navigateTo(NEW_CHAT_ROUTE)} size="sm" variant="ghost">
             <span data-slot="line-tab-label">{t.settings.sections.chat}</span>
@@ -783,7 +782,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
               </DropdownMenuContent>
             </DropdownMenu>
           ))}
-          <AsimovRailIndicator count={count} selected={selected} />
+          <AsimovIntrinsicRailIndicator count={count} selected={selected} />
         </nav>
       </ContextMenuTrigger>
       <ContextMenuContent aria-label={t.keybinds.categories.navigation}>

@@ -147,12 +147,47 @@
   outline-offset: 1px;
 }
 
+/* Global functional navigation is a compact intrinsic group. Equal allocated
+   slots remain the intentional rule for the other workbench tab rails. */
 [data-asimov-allocated-rail='global'] {
-  flex: 0 1 var(--asimov-global-rail-preferred, 610px);
-  inline-size: min(100%, var(--asimov-global-rail-preferred, 610px));
+  display: flex;
+  flex: 0 1 auto;
+  inline-size: max-content;
+  max-inline-size: 100%;
+  margin-inline: auto;
+  align-items: center;
+  gap: 8px;
   block-size: var(--asimov-global-header-control-size, 28px);
 }
 
-[data-asimov-allocated-rail='global'] > [data-slot='tab-indicator'] {
+[data-asimov-allocated-rail='global'] [data-asimov-rail-cell] {
+  flex: 0 1 auto;
+  padding-inline: 8px;
+  min-inline-size: 0;
+  min-block-size: var(--asimov-global-header-control-size, 28px);
+  block-size: var(--asimov-global-header-control-size, 28px);
+}
+
+[data-asimov-allocated-rail='global'] > [data-intrinsic-rail-indicator] {
   inset-block-end: calc((var(--asimov-global-header-control-size, 28px) - var(--asimov-select-height, 24px)) / 2);
+  inset-inline: auto;
+  left: 0;
+  translate: var(--rail-tab-offset) 0;
+  transition: translate var(--motion-default, 180ms) ease-in-out,
+              inline-size var(--motion-default, 180ms) ease-in-out;
+}
+
+[data-asimov-allocated-rail='global']:dir(rtl) > [data-intrinsic-rail-indicator] {
+  translate: var(--rail-tab-offset) 0;
+}
+
+[data-asimov-allocated-rail='global'] > [data-indicator-positioned='false'] {
+  visibility: hidden;
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-asimov-allocated-rail='global'] > [data-intrinsic-rail-indicator] {
+    transition: none;
+  }
 }
