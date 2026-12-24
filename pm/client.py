@@ -49,11 +49,16 @@ def _refuse_cold_runtime(cold: InstallError, arguments) -> InstallError:
 
 def _worker_command(spec, arguments, worker: Path, environment: dict) -> list[str]:
     """How to start the worker; may disable lazy installs in *environment*."""
-    from pm.install import lazy_installs_allowed
+    from pm.install import immutable_host_venv, lazy_installs_allowed
     from pm.registry import get_package
 
     # Bootstrap precedes dispatch and must share the operation's selected cache.
     cache = Path(arguments["cache"]) if arguments.get("cache") is not None else None
+    if spec is OPERATIONS["sync_venv"] and immutable_host_venv():
+        try:
+            return runtime_command(worker, bootstrap=False, cache=cache)
+        except InstallError as cold:
+            raise _refuse_cold_runtime(cold, arguments) from None
     state_sync = spec.bootstrap == "policy" or (
         spec.bootstrap == "state" and isinstance(get_package(arguments["name"]), StatePackage))
     if (state_sync and not arguments.get("explicit") and not arguments.get("repair")

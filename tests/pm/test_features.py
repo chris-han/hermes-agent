@@ -91,7 +91,8 @@ def test_sync_venv_allows_frozen_extras_when_lazy_off(rooted, monkeypatch):
 
 
 @pytest.mark.parametrize("member", [False, True])
-def test_frozen_baked_selection_admits_only_unchanged_dependencies(rooted, monkeypatch, member):
+@pytest.mark.parametrize("immutable_host", [False, True])
+def test_frozen_baked_selection_admits_only_unchanged_dependencies(rooted, monkeypatch, member, immutable_host):
     """The native explicit Marketplace publication must not download a new member."""
     from pm import install, paths, receipt
     from pm.lock import Facts
@@ -115,11 +116,13 @@ def test_frozen_baked_selection_admits_only_unchanged_dependencies(rooted, monke
     (repo / "uv.lock").write_text("version = 1\n", encoding="utf-8")
     monkeypatch.setattr(paths, "repo_root", lambda: repo)
     feats.write_features(["feishu"])
+    if immutable_host:
+        (repo / "install-stamp.json").write_text('{"distribution":"docker","dependencyEnvironment":"immutable-host"}', encoding="utf-8")
     package = install.get_package("venv")
     fact_path = paths.facts_path()
     Facts(fact_path).record_state("venv", package.expected_stamp(["feishu"], plugin_dirs=[]), ["feishu"])
     before = fact_path.read_bytes()
-    monkeypatch.setattr(install, "lazy_installs_allowed", lambda: False)
+    monkeypatch.setattr(install, "lazy_installs_allowed", lambda: immutable_host)
     monkeypatch.setattr(package, "apply", lambda *args, **kwargs: pytest.fail("frozen admission attempted a build"))
     selection = Selection({"home": str(home), "enabled": ["candidate"], "disabled": [], "extra_dirs": []})
     if member:
@@ -133,6 +136,49 @@ def test_frozen_baked_selection_admits_only_unchanged_dependencies(rooted, monke
         assert receipt.latest()["outcome"] == "ok"
         assert not receipt.latest()["venv_rebuild"]["ok"]
     assert fact_path.read_bytes() == before
+
+
+def test_immutable_host_refuses_missing_base_and_explicit_repair(rooted, monkeypatch):
+    from pm import install, paths
+    from pm.package import InstallError
+
+    repo = rooted / "repo"
+    repo.mkdir()
+    (repo / "install-stamp.json").write_text('{"distribution":"docker","dependencyEnvironment":"immutable-host"}', encoding="utf-8")
+    (repo / "pyproject.toml").write_text('[project]\nname="base"\nversion="1"\n[project.optional-dependencies]\nfeishu=[]\n', encoding="utf-8")
+    (repo / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    monkeypatch.setattr(paths, "repo_root", lambda: repo)
+    monkeypatch.setattr(install, "lazy_installs_allowed", lambda: True)
+    package = install.get_package("venv")
+    monkeypatch.setattr(package, "apply", lambda *args, **kwargs: pytest.fail("immutable host attempted a build"))
+    with pytest.raises(InstallError, match="immutable"):
+        install.sync_venv(explicit=True)
+    feats.write_features(["feishu"])
+    with pytest.raises(InstallError, match="immutable"):
+        install.sync_venv(explicit=True)
+    with pytest.raises(InstallError, match="immutable"):
+        install.sync_venv(explicit=True, repair=True)
+
+
+def test_immutable_host_sync_worker_never_bootstraps(rooted, monkeypatch):
+    from pm import client, paths
+    from pm.worker_operations import OPERATIONS
+
+    repo = rooted / "repo"
+    repo.mkdir()
+    (repo / "install-stamp.json").write_text('{"distribution":"docker","dependencyEnvironment":"immutable-host"}', encoding="utf-8")
+    monkeypatch.setattr(paths, "repo_root", lambda: repo)
+    calls = []
+    def command(worker, **kwargs):
+        calls.append(kwargs)
+        return ["resident-worker"]
+    monkeypatch.setattr(client, "runtime_command", command)
+    env = {}
+    assert client._worker_command(OPERATIONS["sync_venv"], {"explicit": True}, repo, env)==["resident-worker"]
+    assert calls[-1]["bootstrap"] is False
+    assert "HERMES_DISABLE_LAZY_INSTALLS" not in env
+    client._worker_command(OPERATIONS["build_environment"], {"explicit": True}, repo, env)
+    assert "bootstrap" not in calls[-1]  # unrelated tool/staging policy unchanged
 
 
 def test_lazy_sync_never_creates_the_first_selection_for_a_foreign_interpreter(rooted, monkeypatch):

@@ -671,6 +671,16 @@ def venv_is_current(*, extras: list[str] | None = None, plugins: Members | Candi
     return _runtime_state_matches(fact, stamp, project_root=root)
 
 
+def immutable_host_venv() -> bool:
+    """Only a trusted Docker source install stamp can freeze the host dependency generation."""
+    try:
+        stamp = json.loads((paths.repo_root() / "install-stamp.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+    return (isinstance(stamp, dict) and stamp.get("distribution") == "docker"
+            and stamp.get("dependencyEnvironment") == "immutable-host")
+
+
 def _feature_policy(extras: Optional[list[str]], *, repair: bool) -> tuple[list[str] | None, list[str] | None]:
     """Refuse extras this platform or a frozen bundle cannot carry; return (shipped, frozen)."""
     from pm.features import read_features
@@ -683,10 +693,13 @@ def _feature_policy(extras: Optional[list[str]], *, repair: bool) -> tuple[list[
             raise InstallError("venv", f"extras {unsupported} are not supported by this Python/platform",
                                "choose a supported provider; no dependency environment was changed")
     shipped = read_features()
+    immutable = immutable_host_venv()
+    if immutable and shipped is None:
+        raise InstallError("venv", "immutable host is missing its baked feature declaration", "rebuild the host image")
     frozen = shipped
     # Without a frozen declaration, explicit source setup needs no policy
     # read: the config loader initializes/chmods unrelated user state.
-    if frozen is not None and not repair and lazy_installs_allowed():
+    if frozen is not None and not repair and not immutable and lazy_installs_allowed():
         frozen = None
     if frozen is not None and extras:
         outside = sorted(set(extras) - set(frozen))
@@ -823,6 +836,9 @@ def sync_venv(extras: Optional[list[str]] = None, *, explicit: bool = False,
     token = receipt.begin("sync")
     outcome = "failed"
     try:
+        immutable = immutable_host_venv()
+        if immutable and (repair or evict_incompatible_plugins):
+            raise InstallError("venv", "immutable host cannot replace its dependency generation", "rebuild the host image")
         if repair and (extras is not None or plugins is not None):
             raise ValueError("repair restores the recorded environment; it cannot change features or plugins")
         if evict_incompatible_plugins and (repair or plugins is not None or not explicit):
@@ -849,6 +865,9 @@ def sync_venv(extras: Optional[list[str]] = None, *, explicit: bool = False,
                 enabled, stamp, inputs = _target_selection(package, fact, extras=extras, inputs=inputs,
                                                            repair=repair, shipped=shipped, frozen=frozen)
                 current = not repair and _runtime_state_matches(fact, stamp)
+                if immutable and not current:
+                    raise InstallError("venv", "immutable host dependency selection differs from its frozen base",
+                                       "rebuild the host image or remove the dependency-bearing selection")
                 if frozen is not None and not repair and not current and inputs.get("plugin_dirs"):
                     raise _refuse_lazy("venv", "plugin dependencies are outside this bundle's frozen feature set")
                 if not current and not repair and not explicit and not lazy_installs_allowed():
