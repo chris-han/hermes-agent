@@ -279,14 +279,14 @@ function SessionInspectorPane() {
     : ''
 
   return (
-    <section aria-label="Execution trace" className="h-full min-h-0 overflow-y-auto px-3 py-3 text-sm">
-      <h2 className="mb-1 font-medium">Execution trace</h2>
+    <section aria-label="Execution trace" className="h-full min-h-0 overflow-y-auto px-3 py-3 text-sm" data-asimov-type="trace-body">
+      <h2 className="mb-1 font-medium" data-asimov-type="trace-heading">Execution trace</h2>
       {status ? <p className="text-muted-foreground" role="status">{status}</p> : (trace || liveTurn.length > 0) && (
         <>
           {turns.length > 1 && (
             <label className="mb-2 grid gap-1 text-xs">
-              Turn
-              <select className="w-fit rounded border bg-background" onChange={event => setSelected({ key, promptId: turns[Number(event.target.value)]?.[0].row.id })}
+              <span data-asimov-type="section-cap">Turn</span>
+              <select className="w-fit rounded border bg-background" data-asimov-type="machine-value" onChange={event => setSelected({ key, promptId: turns[Number(event.target.value)]?.[0].row.id })}
                 value={turnIndex}>
                 {turns.map((_, index) => <option key={index} value={index}>Turn {index + 1}{index === latest ? ' (latest)' : ''}</option>)}
               </select>
@@ -294,7 +294,7 @@ function SessionInspectorPane() {
           )}
           <p className="mb-3 text-xs text-muted-foreground">
             {activeTurn ? 'Running' : failed ? 'Failed' : finished ? 'Complete' : coreState === 'uncertain' ? 'Outcome uncertain' : 'Completion unrecorded'}
-            {' · '}{total === undefined ? 'Total duration unavailable' : `Observed total ${durationText(total)}`}
+            {' · '}{total === undefined ? 'Total duration unavailable' : <>Observed total <span data-asimov-type="machine-value">{durationText(total)}</span></>}
           </p>
           {steps.some(step => step.duration !== undefined) && (
             <div aria-label="Observed activity durations in execution order" className="mb-3 min-w-0 overflow-x-auto" role="group">
@@ -305,7 +305,7 @@ function SessionInspectorPane() {
                     <div aria-hidden="true" className="flex h-10 w-full items-end border-b">
                       {duration !== undefined && <span className={category === 'Tool' ? 'w-full bg-(--ui-green)' : 'w-full bg-(--ui-blue)'} style={{ height: `${duration / maxDuration * 100}%` }} />}
                     </div>
-                    <span aria-hidden="true">{index + 1}</span>
+                    <span aria-hidden="true" data-asimov-type="machine-meta">{index + 1}</span>
                   </li>
                 ))}
               </ol>
@@ -317,12 +317,12 @@ function SessionInspectorPane() {
                 <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3">
                   <details className="min-w-0">
                     <InspectorDisclosureSummary className="[overflow-wrap:anywhere]" label={`${index + 1}. ${label}`} />
-                    <p className="my-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                    <p className="my-1 text-xs text-muted-foreground [overflow-wrap:anywhere]" data-asimov-type="machine-meta">
                       {recordedTime(row.timestamp)} · Row {row.id ?? 'unavailable'}{row.tool_call_id && ` · Call ${row.tool_call_id}`}
                     </p>
                     <pre className="whitespace-pre-wrap text-xs [overflow-wrap:anywhere]">{detail || 'Content unavailable'}</pre>
                   </details>
-                  <span className="text-xs tabular-nums text-muted-foreground">{duration === undefined ? 'Duration unavailable' : durationText(duration)}</span>
+                  <span className="text-xs tabular-nums text-muted-foreground" data-asimov-type={duration === undefined ? undefined : "machine-value"}>{duration === undefined ? 'Duration unavailable' : durationText(duration)}</span>
                 </div>
               </li>
             ))}

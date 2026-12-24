@@ -1,7 +1,10 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import type { HermesConfigRecord } from '@/hermes'
+import { I18nProvider, localeMeta } from '@/i18n'
+import { withConfigDisplayLanguage } from '@/i18n/context'
 import { AsimovIconContext } from '@/lib/icons'
 
 import { SidebarAccountMenu } from './sidebar-account-menu'
@@ -13,6 +16,7 @@ afterEach(() => {
 
 function RouteReadout() {
   const { pathname, search } = useLocation()
+
   return <output>{pathname}{search}</output>
 }
 
@@ -72,4 +76,40 @@ it('renders the signed-out footer account control with the canonical Phosphor Th
   expect(globalThis.document.activeElement).toBe(trigger)
   fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
   expect(await screen.findByRole('menu')).toBeTruthy()
+})
+
+it('offers language directly from Account and updates the existing application locale', async () => {
+  vi.stubGlobal('hermesDesktop', { workspace: { identity: async () => ({ authenticated: false }) } })
+  const initial: HermesConfigRecord = { display: { language: 'en' }, unrelated: 'preserved' }
+  let persisted = initial
+
+  const client = {
+    getConfig: vi.fn(async () => persisted),
+    saveConfig: vi.fn(async (config: HermesConfigRecord) => { persisted = config;
+
+ return { ok: true } }),
+  }
+
+  const app = () => <I18nProvider configClient={client} initialLocale="en">
+    <MemoryRouter><SidebarAccountMenu collapsed statusbar /><RouteReadout /></MemoryRouter>
+  </I18nProvider>
+
+  const mounted = render(app())
+  await waitFor(() => expect(client.getConfig).toHaveBeenCalled())
+  const trigger = await screen.findByRole('button', { name: 'Account menu' })
+  fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+  const direct = await screen.findByRole('menuitem', { name: /Language.*English/ })
+  direct.focus()
+  fireEvent.keyDown(direct, { key: 'ArrowRight' })
+  const english = await screen.findByRole('menuitemradio', { name: 'English' })
+  expect(english.getAttribute('aria-checked')).toBe('true')
+  fireEvent.click(await screen.findByRole('menuitemradio', { name: localeMeta('zh').endonym }))
+  expect(await screen.findByRole('button', { name: '账号菜单' })).toBeTruthy()
+  await waitFor(() => expect(client.saveConfig).toHaveBeenCalledTimes(1))
+  expect(persisted).toEqual(withConfigDisplayLanguage(initial, 'zh', 'en'))
+  expect(screen.getByText('/')).toBeTruthy()
+  mounted.unmount()
+  render(app())
+  expect(await screen.findByRole('button', { name: '账号菜单' })).toBeTruthy()
+  expect(client.saveConfig).toHaveBeenCalledTimes(1)
 })

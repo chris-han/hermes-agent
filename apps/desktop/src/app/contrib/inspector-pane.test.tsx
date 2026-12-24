@@ -15,6 +15,7 @@ const fixture = vi.hoisted(() => ({
 vi.mock('@nanostores/react', () => ({ useStore: (read: () => unknown) => read() }))
 vi.mock('@/api/client', () => ({ $apiRequestScope: () => ({ connectionId: fixture.connectionId, profile: 'default' }) }))
 vi.mock('@/components/pane-shell/tree/store', () => ({ $paneVisible: () => () => true }))
+vi.mock('./operations-preview-rail', () => ({ OperationsPreviewInspectorSlot: () => null, useOperationsPreviewLocation: () => false }))
 vi.mock('@/hermes', () => ({ getLogs: vi.fn(), getSessionMessages: fixture.getSessionMessages }))
 vi.mock('@/store/session-focus', () => ({ $focusedStoredSessionId: () => fixture.sessionId }))
 vi.mock('@/store/session-owner-resolution', () => ({ assertSessionOwnerResolved: vi.fn() }))
@@ -71,6 +72,9 @@ it('shows separately labeled tool and model observations with a shared duration 
   const tool = await screen.findByLabelText('Activity 2: Tool, 2.000 s')
   const model = screen.getByLabelText('Activity 3: Model observation, 1.000 s')
 
+  expect(tool.querySelector('[data-asimov-type=machine-meta]')?.textContent).toBe('2')
+  expect(screen.getByText('2.000 s').getAttribute('data-asimov-type')).toBe('machine-value')
+  expect(screen.getByRole('heading', { name: 'Execution trace' }).getAttribute('data-asimov-type')).toBe('trace-heading')
   expect(tool.querySelector('[style]')?.getAttribute('style')).toContain('100%')
   expect(model.querySelector('[style]')?.getAttribute('style')).toContain('50%')
   expect(screen.getByLabelText('Activity 1: duration unavailable').querySelector('[style]')).toBeNull()

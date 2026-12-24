@@ -1,0 +1,42 @@
+/* Asimov shell typography. Theme providers continue owning the font stacks.
+ * Functional controls are not machine metadata merely because they are in chrome. */
+:root {
+  --asimov-footer-action-font: 500 11px/1.15 var(--font-ui);
+  --asimov-rail-tab-font: 500 13px/1.25 var(--font-ui);
+  --asimov-section-cap-font: 400 10px/16px var(--font-mono);
+  --asimov-machine-value-font: 400 12px/16px var(--font-mono);
+}
+
+[data-asimov-type='section-cap'],
+[data-asimov-type='machine-meta'],
+[data-asimov-type='footer-meta'] {
+  font: var(--asimov-section-cap-font);
+  font-variant-numeric: tabular-nums slashed-zero;
+  font-feature-settings: 'zero' 1;
+}
+
+[data-asimov-type='section-cap'] {
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+[data-asimov-type='footer-meta'] {
+  letter-spacing: 0.14em;
+}
+
+[data-asimov-type='machine-value'] {
+  font: var(--asimov-machine-value-font);
+  font-variant-numeric: tabular-nums slashed-zero;
+  font-feature-settings: 'zero' 1;
+}
+
+[data-asimov-type='trace-body'] {
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
+}
+
+[data-asimov-type='trace-heading'] {
+  font: 600 14px/20px var(--font-ui);
+}

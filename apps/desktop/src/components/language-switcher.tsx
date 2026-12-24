@@ -39,35 +39,42 @@ interface LanguageCommandProps {
   variant?: 'default' | 'menu'
 }
 
-export function LanguageSwitcher({ className, collapsed = false, dropUp = false, icon }: LanguageSwitcherProps) {
+/** Existing locale registry and persistence action, shared by both entry points. */
+export function useInterfaceLanguage() {
   const { isSavingLocale, locale, setLocale, t } = useI18n()
-  const [open, setOpen] = useState(false)
-  const isMobile = useIsMobile()
-  const useMobileSheet = Boolean(dropUp && isMobile)
-  // Bundled ∪ plugin-registered ∪ backend `i18n.languages`; the registry
-  // version re-lists when a pack lands after first paint.
   const registryVersion = useStore($appLocaleVersion)
   // eslint-disable-next-line react-hooks/exhaustive-deps -- registryVersion is the registry's change token
   const allLocales = useMemo(() => languageOptions(), [registryVersion])
   const current = allLocales.find(option => option.id === locale) ?? { id: locale, ...localeMeta(locale) }
-  const title = t.language.switchTo
 
-  const selectLocale = async (code: Locale) => {
-    if (code === locale || isSavingLocale) {
-      setOpen(false)
-
-      return
-    }
-
+  const selectLocale = async (code: Locale): Promise<boolean> => {
+    if (code === locale || isSavingLocale) {return true}
     triggerHaptic('selection')
 
     try {
       await setLocale(code)
-      setOpen(false)
       triggerHaptic('success')
+
+      return true
     } catch (error) {
       notifyError(error, t.language.saveError)
+
+      return false
     }
+  }
+
+  return { allLocales, current, isSavingLocale, locale, selectLocale, t }
+}
+
+export function LanguageSwitcher({ className, collapsed = false, dropUp = false, icon }: LanguageSwitcherProps) {
+  const { allLocales, current, isSavingLocale, locale, selectLocale: changeLocale, t } = useInterfaceLanguage()
+  const [open, setOpen] = useState(false)
+  const isMobile = useIsMobile()
+  const useMobileSheet = Boolean(dropUp && isMobile)
+  const title = t.language.switchTo
+
+  const selectLocale = async (code: Locale) => {
+    if (await changeLocale(code)) {setOpen(false)}
   }
 
   const trigger = (

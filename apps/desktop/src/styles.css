@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import './components/asimov/asimov-shell-typography.css';
 @plugin '@tailwindcss/typography';
 /* Workspace builds this stylesheet from outside the Desktop source tree. */
 @source './';
@@ -4298,9 +4299,8 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 :root[data-hermes-design='asimov'] [data-slot='sidebar-panel-label'] {
   color: var(--ui-text-secondary);
-  font-family: var(--font-mono);
-  font-weight: 400;
-  letter-spacing: 0.1em;
+  font: var(--asimov-section-cap-font);
+  letter-spacing: 0.12em;
 }
 
 :root[data-hermes-design='asimov'] [data-slot='sidebar-panel-label-mark'] {
@@ -4615,7 +4615,7 @@ html[data-hud-window] [data-slot='popover-content'] {
   align-items: center;
   gap: 4px;
   padding-inline: 6px;
-  font: 500 12px/1 var(--font-ui);
+  font: var(--asimov-footer-action-font);
   color: var(--ui-text-tertiary);
   background: transparent;
   box-shadow: none;
@@ -5040,7 +5040,7 @@ html[data-hud-window] [data-slot='popover-content'] {
 }
 
 :root[data-hermes-design='asimov'] [data-asimov-rail-header='true'] [data-slot='pane-tab'] {
-  font-size: 13px;
+  font: var(--asimov-rail-tab-font);
 }
 
 :root[data-hermes-design='asimov'] [data-sessions-rail-tabs='true'] [data-slot='pane-tab'] {
@@ -5053,7 +5053,7 @@ html[data-hud-window] [data-slot='popover-content'] {
 }
 
 :root[data-hermes-design='asimov'] [data-asimov-rail-header='true'] [data-slot='pane-tab'] .pane-tab-content > span > span {
-  font-weight: 500;
+  font: var(--asimov-rail-tab-font);
   letter-spacing: normal;
   text-transform: none;
 }

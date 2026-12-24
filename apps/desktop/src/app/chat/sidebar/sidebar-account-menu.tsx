@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router'
 
 import { SETTINGS_ROUTE } from '@/app/routes'
 import { AsimovIconMenu } from '@/components/asimov/asimov-icon-menu'
+import { useInterfaceLanguage } from '@/components/language-switcher'
 import { AvatarChip } from '@/components/ui/avatar-chip'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -11,6 +12,8 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -18,7 +21,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
-import { useI18n } from '@/i18n'
+import { type Locale, useI18n } from '@/i18n'
 import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
 import { UserCircle } from '@/lib/icons'
 import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin, workspaceAccountScope } from '@/lib/semantier-workspace-connection'
@@ -27,6 +30,26 @@ import { $previewTabs, closeRightRailTab, openBrowserTab, openPreview } from '@/
 import type { WorkspaceIdentity } from '../../../../electron/semantier-workspace-client'
 
 import { CloudAccountDialog } from './cloud-account-dialog'
+
+function AccountLanguageMenu() {
+  const { allLocales, current, isSavingLocale, locale, selectLocale, t } = useInterfaceLanguage()
+
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger disabled={isSavingLocale}>
+        <span className="flex-1">{t.language.label}</span>
+        <span className="max-w-28 truncate text-muted-foreground">{current.endonym}</span>
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className="w-56 max-h-[min(320px,var(--radix-dropdown-menu-content-available-height))] overflow-y-auto">
+        <DropdownMenuRadioGroup onValueChange={value => void selectLocale(value as Locale)} value={locale}>
+          {allLocales.map(option => (
+            <DropdownMenuRadioItem disabled={isSavingLocale} key={option.id} value={option.id}>{option.endonym}</DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
+  )
+}
 
 export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, settingsItems = [] }: {
   collapsed: boolean
@@ -132,6 +155,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
   const hasAvatar = Boolean((photo && photo !== failedImage) || user?.name?.trim())
 
   const scope = workspaceAccountScope(identity)
+
   const accountTooltip = identity?.authenticated ? name
     : identityCheck === 'checking' ? copy.checking
     : identityCheck === 'unavailable' ? (zh ? '账户状态不可用' : 'Account unavailable')
@@ -212,6 +236,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
                 ))}
               </DropdownMenuSubContent>
             </DropdownMenuSub>
+            <AccountLanguageMenu />
             {user && settingsItems.filter(item => item.id === 'billing').map(item => (
               <DropdownMenuItem key={item.id} onSelect={() => navigate(item.to)}>{item.label}</DropdownMenuItem>
             ))}
@@ -272,6 +297,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
             <DropdownMenuItem disabled={busy || !api} onSelect={openSignIn}>{signIn}</DropdownMenuItem>
           )}
           <DropdownMenuItem disabled={!onEditAgent} onSelect={onEditAgent}>{editAgent}</DropdownMenuItem>
+          <AccountLanguageMenu />
           {user && <>
             <DropdownMenuSeparator />
             <DropdownMenuItem disabled={busy || !api} onSelect={() => {

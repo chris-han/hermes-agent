@@ -327,7 +327,7 @@ const StatusbarItemView = memo(function StatusbarItemView({
   const content = (
     <>
       {item.icon && (asimov ? <span className="inline-grid size-3.5 shrink-0 place-items-center" data-slot="statusbar-glyph">{item.icon}</span> : item.icon)}
-      {item.label && <span className="truncate leading-none" data-slot="statusbar-label">{item.label}</span>}
+      {item.label && <span className="truncate leading-none" data-asimov-type={item.id.startsWith("version-") ? "footer-meta" : undefined} data-slot="statusbar-label">{item.label}</span>}
       {item.detail && <span className={cn('truncate leading-none', detailTextClass)} data-slot="statusbar-detail">{item.detail}</span>}
     </>
   )
