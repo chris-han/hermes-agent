@@ -224,7 +224,36 @@ test('canonical native Tender entry reads the existing signed owner', async () =
       if(before.sameName!==before.matched||before.matched>1||before.targets>1||(before.targets&&!before.exactTarget)){throw Error('Existing review scope contains unrelated source; refuse replacement')}
       const rail=page.locator('[data-workspace-artifacts]').filter({has:page.getByLabel(/Upload tender PDF|上传招标 PDF/)})
       await expect(rail).toHaveCount(1,{timeout:30000})
+      const disclosure=page.locator('details[data-slot=disclosure]').filter({has:rail})
+      await expect(disclosure).toHaveCount(1)
+      const summary=disclosure.locator('summary[data-slot=disclosure-summary]')
+      await expect(summary).toBeVisible()
+      await expect(summary).toHaveText(/Tender materials|招标材料/)
+      const marker=()=>summary.evaluate(element=>{const style=getComputedStyle(element,'::before');return {content:style.content,display:style.display,mask:style.maskImage,rotation:style.transform,color:style.backgroundColor,summaryColor:getComputedStyle(element).color}})
+      const closed=await marker();expect(closed.content).not.toBe('none');expect(closed.display).toBe('inline-block');expect(closed.mask).toContain('data:image/svg+xml')
+      if(!await disclosure.evaluate((element:HTMLDetailsElement)=>element.open)){
+        await summary.focus();await summary.press('Enter')
+      }
+      await expect.poll(()=>disclosure.evaluate((element:HTMLDetailsElement)=>element.open)).toBe(true)
+      await expect.poll(async()=>(await marker()).rotation).not.toBe('none')
+      await expect(rail).toBeVisible()
+      await summary.click();await expect.poll(()=>disclosure.evaluate((element:HTMLDetailsElement)=>element.open)).toBe(false)
+      await expect(rail).not.toBeVisible();await summary.click();await expect.poll(()=>disclosure.evaluate((element:HTMLDetailsElement)=>element.open)).toBe(true)
+      const theme=page.locator('[data-slot=statusbar]').getByRole('button',{name:/^(Dark|Light|深色|浅色|淺色)$/})
+      await expect(theme).toHaveCount(1)
+      const currentTheme=await theme.getAttribute('aria-label')
+      const originalMarker=await marker();expect(originalMarker.color).toBe(originalMarker.summaryColor)
+      await theme.click()
+      await expect.poll(()=>theme.getAttribute('aria-label')).not.toBe(currentTheme)
+      await expect.poll(async()=>(await marker()).summaryColor).not.toBe(originalMarker.summaryColor)
+      const alternateMarker=await marker();expect(alternateMarker.mask).toBe(originalMarker.mask);expect(alternateMarker.color).toBe(alternateMarker.summaryColor)
+      await page.screenshot({path:info.outputPath('actual-native-disclosure-alternate-theme.png')})
+      await theme.click();await expect.poll(()=>theme.getAttribute('aria-label')).toBe(currentTheme)
+      await expect.poll(async()=>(await marker()).summaryColor).toBe(originalMarker.summaryColor)
+      if(!await disclosure.evaluate((element:HTMLDetailsElement)=>element.open)){await summary.press('Enter')}
+      await expect(rail).toBeVisible()
       if(!before.matched){
+        if(process.env.VV_TENDER_STANDARD_REUSE_ONLY==='1'){throw Error('Previously admitted exact source is absent; refuse duplicate upload')}
         await rail.locator('input[type=file]').setInputFiles(standardSource)
       }
       await expect(rail.getByText(sourceName,{exact:true})).toBeVisible({timeout:45000})
@@ -244,5 +273,5 @@ test('canonical native Tender entry reads the existing signed owner', async () =
       await page.screenshot({path:info.outputPath('actual-native-standard-source-bound.png')})
       writeFileSync(info.outputPath('standard-source-proof.json'),JSON.stringify({sourceHash,exactTarget:true,preparationReady:true,oneArtifact:true,workspaceHeadUnchanged:true,reused:before.matched===1},null,2),{mode:0o600})
     }
-  } finally { await probe('final').catch(()=>undefined); if(customCaseSha) {await page.screenshot({path:info.outputPath('actual-native-final-diagnostic.png')}).catch(()=>undefined);} await fixture.cleanup() }
+  } finally { await probe('final').catch(()=>undefined); if(customCaseSha||standardSource) {await page.screenshot({path:info.outputPath('actual-native-final-diagnostic.png')}).catch(()=>undefined);} await fixture.cleanup() }
 })
