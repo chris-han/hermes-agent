@@ -2,17 +2,19 @@ import { readFileSync, writeFileSync } from 'node:fs'
 
 import { setupMockBackend } from './fixtures'
 import { expect, test } from './test'
-const origin = 'https://localhost:31443'
+const origin = process.env.VV_TENDER_TARGET === '4473' ? 'https://localhost:4473' : 'https://localhost:31443'
 const accountFile = process.env.VV_TENDER_ACCOUNT_FILE
 const reviewFile = process.env.VV_TENDER_REVIEW_FILE
+const retainedHistory = process.env.VV_TENDER_RETAINED_HISTORY === '1'
+const customCaseSha = process.env.VV_TENDER_CUSTOM_CASE_SHA
 const spki = process.env.VV_TENDER_TLS_SPKI
-test.skip(!accountFile || !reviewFile || !spki, 'Requires authorized existing isolated signed fixture')
+test.skip(!accountFile || (!retainedHistory && !customCaseSha && !reviewFile) || !spki, 'Requires authorized existing isolated signed fixture')
 test.use({ screenshot: 'off', trace: 'off', video: 'off' })
 test('canonical native Tender entry reads the existing signed owner', async () => {
   const info = test.info()
   test.setTimeout(180_000)
   const account = JSON.parse(readFileSync(accountFile!, 'utf8'))
-  const review = JSON.parse(readFileSync(reviewFile!, 'utf8'))
+  const review = retainedHistory || customCaseSha ? null : JSON.parse(readFileSync(reviewFile!, 'utf8'))
   const fixture = await setupMockBackend({prepareSandbox: () => ({HERMES_FIXTURE_TRUSTED_TLS_SPKI:spki!})})
   const page = fixture.page
   const errors: string[] = []
@@ -36,6 +38,11 @@ test('canonical native Tender entry reads the existing signed owner', async () =
       nativeBridge: Boolean(window.hermesDesktop?.workspace),
       semantierUi: window.hermesDesktop?.semantierUi === true,
       mountedRoot: Boolean(document.getElementById('root')?.childElementCount),
+      customCaseVisible:Boolean(document.querySelector('[data-testid=custom-tender]')),
+      graphNodes:document.querySelector('.tp-graph')?.getAttribute('data-nodes'),
+      graphEdges:document.querySelector('.tp-graph')?.getAttribute('data-edges'),
+      caseStatus:['open...','REQUEST_FAILED','ACCESS_DENIED','No law','Awaiting policy','Loading graph'].filter(value=>document.body.innerText.includes(value)),
+      browserCaseReads: performance.getEntriesByType('resource').map(entry=>new URL(entry.name)).filter(url=>url.pathname.startsWith('/api/semantier-proxy/api/tender-review/custom-review')).map(url=>url.pathname.endsWith('/catalogue')?'catalogue':'case'),
       viewport:{width:window.innerWidth,height:window.innerHeight},
       navVisible: Boolean(document.querySelector('nav[aria-label]')),
       navButtons: Array.from(document.querySelectorAll('nav[aria-label] button'))
@@ -74,9 +81,122 @@ test('canonical native Tender entry reads the existing signed owner', async () =
     await expect(page.getByRole('region',{name:/Recent reviews|最近审阅/})).toBeVisible({timeout:45000})
     await expect(page.getByRole('button',{name:/New review|新建审阅/})).toBeVisible()
     await page.screenshot({path:info.outputPath('actual-native-canonical-entry.png')})
+    if (customCaseSha) {
+      const chosen=await page.evaluate(async ({origin,expectedHash})=>{
+        const api=window.hermesDesktop!.workspace!
+        const identity=await api.identity(origin)
+        if(!identity.authenticated||!identity.user?.user_id||!identity.workspace?.id||!identity.organization_id) {throw Error('Missing signed owner')}
+        const scope={userId:identity.user.user_id,workspaceId:identity.workspace.id,organizationId:identity.organization_id}
+        const result=await api.tenderWorkbenchOperation(origin,scope,'/api/semantier-proxy/api/tender-review/custom-review/catalogue','GET',crypto.randomUUID())
+        if(result.status!==200||!('body' in result)) {throw Error('Signed catalogue unavailable')}
+        const rows=(result.body as {cases:Array<{name:string;detail:string;session:string;caseId:string}>}).cases
+        const hash=async (value:string)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)))).map(b=>b.toString(16).padStart(2,'0')).join('')
+        for(const row of rows){
+          if(await hash(row.caseId)!==expectedHash) {continue}
+          const persisted=await api.tenderWorkbenchOperation(origin,scope,'/api/semantier-proxy/api/tender-review/custom-review?case='+encodeURIComponent(row.caseId),'GET',crypto.randomUUID(),row.session)
+          if(persisted.status!==200||!('body' in persisted)) {throw Error('Exact signed case read unavailable')}
+          const body=persisted.body as {current:string;revisions:Array<{id:string;clauses:unknown[];reviews:unknown[]}>;deliveries:unknown[]}
+          const revision=body.revisions.find(r=>r.id===body.current)
+          if(!revision?.reviews.length||!body.deliveries.length) {throw Error('Required retained case proof unavailable')}
+          return {name:row.name,detail:row.detail,caseHash:expectedHash,revisionCount:body.revisions.length,reviewCount:revision.reviews.length,clauses:revision.clauses.length,deliveries:body.deliveries.length}
+        }
+        throw Error('Exact case absent from current signed owner catalogue')
+      },{origin,expectedHash:customCaseSha})
+      const saved=page.locator('details').filter({has:page.getByText(/Saved custom reviews|已保存的自定义审查/)})
+      // The native shell may surface a persistent diagnostic notification over
+      // the entry. Preserve it and use the actual keyboard-accessible path.
+      await saved.locator('summary').press('Enter')
+      const target=saved.getByRole('button').filter({hasText:chosen.name+' · '+chosen.detail})
+      await expect(target).toHaveCount(1)
+      await target.press('Enter')
+      await expect(page.getByTestId('custom-tender')).toBeVisible({timeout:45000})
+      await page.screenshot({path:info.outputPath('actual-native-existing-custom-case.png')})
+      await probe('custom-case-open')
+      const view=page.getByTestId('tender-view-select')
+      await view.click()
+      await page.getByRole('menuitemradio',{name:/Knowledge graph|知识图谱/}).click()
+      const wrapper=page.locator('.tp-graph[data-nodes][data-edges]')
+      await expect(wrapper).toBeVisible({timeout:30000})
+      await page.screenshot({path:info.outputPath('actual-native-custom-graph-default.png')})
+      await probe('custom-graph-visible')
+      await expect.poll(async()=>Number(await wrapper.getAttribute('data-edges')),{timeout:30000}).toBeGreaterThan(0)
+      const graph=page.getByTestId('signed-tender-focal-graph')
+      const fallback=page.getByText(/Node-link graph is unavailable|节点连线图不可用/)
+      if(!await graph.isVisible()){
+        const projection=page.getByRole('button',{name:/Graph presentation|图谱呈现/})
+        await expect(projection).toBeVisible()
+        await projection.click()
+        await page.getByRole('menuitemradio',{name:/^Relationships$|^关系表$/}).click()
+      }
+      await expect(graph).toBeVisible({timeout:30000})
+      const graphEdges=Number(await graph.getAttribute('data-edges'))
+      const graphNodes=Number(await graph.getAttribute('data-nodes'))
+      expect(graphEdges).toBeGreaterThan(0)
+      expect(await graph.locator('[data-relationship]').count()).toBe(graphEdges)
+      const graphFallback=await fallback.isVisible()
+      await page.screenshot({path:info.outputPath('actual-native-custom-case-graph.png')})
+      writeFileSync(info.outputPath('custom-graph-proof.json'),JSON.stringify({caseHash:chosen.caseHash,graphNodes,graphEdges,graphFallback,projection:'relationships'},null,2),{mode:0o600})
+      await view.click()
+      const sourceOption=page.getByRole('menuitemradio',{name:/^Source$|^原文$/})
+      await expect(sourceOption).toBeVisible()
+      const portal=await sourceOption.evaluate(option=>{
+        const popup=option.closest('.asimov-select-floating-menu')!
+        const positioner=option.closest('.asimov-select-floating-positioner')!
+        const rect=option.getBoundingClientRect()
+        const hit=document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)
+        return {pointerOwnsOption:!!hit&&option.contains(hit),background:getComputedStyle(popup).backgroundColor,
+          zIndex:getComputedStyle(positioner).zIndex,borderRadius:getComputedStyle(popup).borderRadius}
+      })
+      expect(portal.pointerOwnsOption).toBe(true)
+      expect(portal.background).not.toBe('rgba(0, 0, 0, 0)')
+      expect(Number(portal.zIndex)).toBeGreaterThan(0)
+      writeFileSync(info.outputPath('custom-source-menu-proof.json'),JSON.stringify(portal,null,2),{mode:0o600})
+      await sourceOption.click()
+      const source=page.getByRole('region',{name:/Open-source unified document canvas|开源统一文档画布/})
+      await expect(source).toHaveAttribute('data-document-state','ready',{timeout:30000})
+      await expect(source).toHaveAttribute('data-flyfish-module-state','ready',{timeout:30000})
+      await expect(source.locator('[data-flyfish-mount-point]')).toBeVisible({timeout:30000})
+      await page.screenshot({path:info.outputPath('actual-native-custom-case-source.png')})
+      await view.press('Enter')
+      await page.getByRole('menuitemradio',{name:/Knowledge graph|知识图谱/}).press('Enter')
+      await expect(page.locator('.tp-graph[data-nodes][data-edges]')).toHaveAttribute('data-edges',String(graphEdges))
+      writeFileSync(info.outputPath('custom-retained-proof.json'),JSON.stringify({caseHash:chosen.caseHash,revisionCount:chosen.revisionCount,reviewCount:chosen.reviewCount,clauses:chosen.clauses,deliveries:chosen.deliveries,normalCatalogue:true,graphNodes,graphEdges,graphFallback,sourceBytesReady:true,flyfishMounted:true,sourcePointerAccepted:true,keyboardGraphReturn:true},null,2),{mode:0o600})
+      return
+    }
+    if (retainedHistory) {
+      // The exact prior report comes from the signed owner's *actual* history;
+      // no guessed IDs, copied historic artifact or new review generation.
+      const saved=await page.evaluate(async origin=>{
+        const api=window.hermesDesktop!.workspace!
+        const identity=await api.identity(origin)
+        if(!identity.authenticated||!identity.user?.user_id||!identity.workspace?.id||!identity.organization_id) {throw Error('Missing signed owner')}
+        const scope={userId:identity.user.user_id,workspaceId:identity.workspace.id,organizationId:identity.organization_id}
+        const result=await api.tenderWorkbenchOperation(origin,scope,'/api/semantier-proxy/api/tender-review/history','GET',crypto.randomUUID())
+        if(result.status!==200||!('body' in result)) {throw Error('Signed retained history unavailable')}
+        const items=(result.body as {items:Array<{document:string;label:string;session:string;reports:Array<{ref:string;hash:string;subject:string}>}>}).items
+        const row=items.find(row=>row.reports.length&&items.filter(candidate=>(candidate.document||candidate.label)===(row.document||row.label)).length===1)
+        if(!row) {throw Error('No unique authorized saved-report history row in this actual owner')}
+        return {title:row.document||row.label,session:row.session,report:row.reports[0]}
+      },origin)
+      const history=page.getByRole('region',{name:/Recent reviews|最近审阅/})
+      const row=history.locator('li').filter({has:page.getByText(saved.title,{exact:true})})
+      await expect(row).toHaveCount(1)
+      await row.getByRole('button',{expanded:false}).click()
+      const report=row.getByRole('button',{name:/Open report|打开报告/}).first()
+      await report.click()
+      await expect(page.getByText(/Review report \(frozen\)|审阅报告（已冻结）/)).toBeVisible({timeout:45000})
+      const route=await page.evaluate(()=>location.hash)
+      const params=new URLSearchParams(route.split('?')[1])
+      expect(params.get('tenderReviewSessionRef')).toBe(saved.session)
+      expect(params.get('tenderReviewReportRef')).toBe(saved.report.ref)
+      expect(params.get('tenderReviewReportHash')).toBe(saved.report.hash)
+      await page.screenshot({path:info.outputPath('actual-native-retained-frozen-report.png')})
+      writeFileSync(info.outputPath('retained-report-proof.json'),JSON.stringify({normalHistory:true,scopePinned:true,reportHash:saved.report.hash},null,2),{mode:0o600})
+      return
+    }
     const search = new URL(review.route,origin).search
     await page.evaluate(search => {location.hash='/tender-case-review'+search},search)
     await expect(page.getByTestId('tender-review-stage')).toBeVisible({timeout:30000})
     await page.screenshot({path:info.outputPath('actual-native-existing-review.png')})
-  } finally { await probe('final').catch(()=>undefined); await fixture.cleanup() }
+  } finally { await probe('final').catch(()=>undefined); if(customCaseSha) {await page.screenshot({path:info.outputPath('actual-native-final-diagnostic.png')}).catch(()=>undefined);} await fixture.cleanup() }
 })

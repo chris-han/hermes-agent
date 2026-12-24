@@ -5018,6 +5018,17 @@ html[data-hud-window] [data-slot='popover-content'] {
   --asimov-panel: var(--ui-bg-card);
   --asimov-recessed: var(--ui-bg-input);
   --asimov-outline-variant: var(--ui-stroke-secondary);
+  /* The shared Workspace select portals to body; resolve its authored tokens
+     at the native theme root. Keep native overlay precedence and opaque menu
+     surface, not an independent component stylesheet or fixed palette. */
+  --z-dropdown: var(--z-menu);
+  --asimov-menu-bg: var(--dt-popover);
+  --asimov-menu-hover: var(--theme-secondary);
+  --asimov-text: var(--theme-foreground);
+  --asimov-outline: var(--dt-input);
+  --asimov-action-ring: var(--asimov-control-border-focus);
+  --asimov-radius-control: var(--dt-radius-control);
+  --asimov-radius-popup: var(--dt-radius-popup);
   --asimov-muted: var(--ui-text-secondary);
   --asimov-panel-pad: calc(var(--spacing) * 2);
   --asimov-font-ui: var(--font-sans);
