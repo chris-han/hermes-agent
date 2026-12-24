@@ -99,6 +99,8 @@ export interface PreviewActResult {
   path?: string
   recovery?: { same_context: boolean; next_action: string }
   note?: string
+  /** Read-only owner-issued Word artifact pin; no file bytes or authority grant. */
+  word_input?: unknown
   /** Viewport centre of a located target, for aiming real pointer input at it. */
   point?: { x: number; y: number }
   success: boolean

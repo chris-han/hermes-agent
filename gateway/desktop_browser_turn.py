@@ -34,6 +34,10 @@ def open_live(state,raw_request,args):
 def act_live(state,raw_read,raw_act,payload):
     error=state.guard('drive_preview',payload)
     if error:return json.dumps(error)
+    if payload.get('action') in ('import_word','save_word_draft'):
+        return json.dumps(failure('WORD_DRAFT_FLOW_UNQUALIFIED'))
+    if payload.get('action')=='pin_word' and state.kind!='VISIBLE_PANE':
+        return json.dumps(failure('WORD_INPUT_AUTHORITY_UNAVAILABLE'))
     is_inventory=payload.get('action')=='elements'
     raw=read_live(state,raw_read,refresh=is_inventory and state.preflight_complete)
     result=parse_result(raw)

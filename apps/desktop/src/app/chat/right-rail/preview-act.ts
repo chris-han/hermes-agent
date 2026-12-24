@@ -29,7 +29,9 @@
 
 import { actEngineSource, type PreviewActAction, type PreviewActResult } from '@/lib/preview-act/act-in-page'
 import { watchInPage } from '@/lib/preview-act/watch-in-page'
-import type { PreviewOwner } from '@/store/preview-ownership'
+import { ownerIdentity, type PreviewOwner } from '@/store/preview-ownership'
+import { captureHostedProject, readHostedProjectFileSelection, selectHostedFile } from '@/store/hosted-projects'
+import { resolveWordInputPin } from './preview-word-import'
 
 import {
   clearCharsBack,
@@ -875,7 +877,7 @@ async function frameInventory(frames: PreviewFrameRunner, action: PreviewActActi
 }
 
 export async function actOnActivePreview(
-  action: Omit<PreviewActAction, 'kind'> & { kind: string; expectedBinding?: PreviewBinding },
+  action: Omit<PreviewActAction, 'kind'> & { kind: string; expectedBinding?: PreviewBinding; wordSource?: unknown },
   signal?: AbortSignal,
   owner?: PreviewOwner
 ): Promise<PreviewActResult> {
@@ -912,6 +914,27 @@ export async function actOnActivePreview(
 
   if (!run) {
     return { error: NOTHING_OPEN, success: false }
+  }
+
+  // Only the read-only owner-issued file pin is qualified for this source
+  // integration. The original native file effect stays on the experimental
+  // candidate until its preview/save/cold-readback transaction is qualified.
+  if(action.kind==='import_word'||action.kind==='save_word_draft'){
+    return {success:false,code:'WORD_DRAFT_FLOW_UNQUALIFIED',error:'The complete draft-only flow is not available'}
+  }
+  if(action.kind==='pin_word'){
+    const session=ownerIdentity(owner??null).sessionId
+    const captured=captureHostedProject()
+    if(!action.expectedBinding||!session||!captured){
+      return {success:false,code:'WORD_INPUT_AUTHORITY_UNAVAILABLE',error:'Current signed project task required'}
+    }
+    const assertCurrent=()=>{assertBoundPage();if(!captured.isCurrent()){throw new Error('STALE_TARGET')}}
+    try{
+      const pin=await resolveWordInputPin(action.wordSource,session,selectHostedFile,readHostedProjectFileSelection,assertCurrent,signal)
+      return {success:true,code:'WORD_INPUT_PIN_READY',word_input:pin,note:'Read-only exact project/file pin; no upload or draft'}
+    } catch {
+      return {success:false,code:'WORD_ARTIFACT_PIN_MISMATCH',error:'Exact selected project file or task binding unavailable'}
+    }
   }
 
   const typed = action as PreviewActAction

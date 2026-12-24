@@ -813,7 +813,8 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
     selector: p.selector as never,
     submit: p.submit as never,
     text: p.text as never,
-    to: p.to as PreviewActAction['to']
+    to: p.to as PreviewActAction['to'],
+    ...(p.action==='pin_word'?{wordSource:p.word_source}:{})
   }
 
   void (async () => {
@@ -824,6 +825,10 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
       // through to the local engine, which keeps the legacy NOTHING_OPEN
       // error for a genuinely closed pane.
       if (!hasLivePreviewSurface(owner)) {
+        if(p.action==='pin_word'){
+          answerValue(request,{success:false,code:'WORD_INPUT_AUTHORITY_UNAVAILABLE',error:'Current signed project owner and pane required'})
+          return
+        }
         const remote = await requestPopoutPreviewAct(action, owner)
 
         if (remote) {
