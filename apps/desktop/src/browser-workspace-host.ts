@@ -1,7 +1,10 @@
 import { decodeHostedProjectFileResponse, hostedProjectOwnerPath, isHostedProjectEndpoint } from '../../shared/src/hosted-project-transport'
 import {
+  agentSitrepAction,
+  assertAgentSitrepHistory,
   assertWorkspaceScope,
   createWorkspaceSessionReads,
+  requireAgentSitrepCompletion,
   requireWorkspaceCompletion,
   WORKSPACE_USER_STOP_ERROR,
   workspaceDesktopSessions,
@@ -186,6 +189,7 @@ function createWorkspacePort(wingmanEnabled: boolean): RendererWorkspacePort {
     },
     async send(origin, scope, sessionId, message, requestIdentity) {
       if (!requestIdentity.trim()) {throw new Error('A message request identity is required.')}
+      const sitrepAction = agentSitrepAction(message)
       const key = streamKey(scope, sessionId)
 
       if (streams.has(key)) {throw new Error('A Main stream is already pending in this renderer.')}
@@ -194,6 +198,19 @@ function createWorkspacePort(wingmanEnabled: boolean): RendererWorkspacePort {
 
       try {
         await assertSignedScope(origin, scope)
+
+        if (sitrepAction) {
+          const response = await successfulWorkspaceRequest(workspaceApiPath('/api/sessions/' + encodeURIComponent(sessionId) + '/chat'), {
+            method: 'POST',
+            body: JSON.stringify({message, requestIdentity, tool_action: sitrepAction}),
+            signal: stream.controller.signal
+          })
+          await requireAgentSitrepCompletion(response, sessionId, requestIdentity)
+
+          const retained = await history(origin, scope, sessionId)
+          assertAgentSitrepHistory(retained, requestIdentity)
+          return retained
+        }
 
         const response = await successfulWorkspaceRequest('/api/send-stream?owner=sessiondb', {
           method: 'POST',

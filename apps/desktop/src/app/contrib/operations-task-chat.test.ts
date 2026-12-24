@@ -61,6 +61,16 @@ describe('same signed Fidelis Chat owner', () => {
     expect(send).toHaveBeenCalledTimes(1)
   })
 
+  it('exposes an explicit SITREP capability that cannot send arbitrary Chat text', async () => {
+    const result = {sessionId:session,messages:[{messageId:'m',role:'user',metadata:{durable_request_id:request}}]}
+    const send = vi.fn(async()=>result)
+    const chat = signedOperationsTaskChat({send} as unknown as RendererWorkspacePort,()=>owner)!
+    const signal = new AbortController().signal
+    await expect(chat.sitrep!('ws:'+session,'ordinary text',request,signal)).rejects.toThrow('Invalid SITREP')
+    await expect(chat.sitrep!('ws:'+session,'/sitrep all '+'a'.repeat(64),request,signal)).resolves.toMatchObject({sessionId:'ws:'+session})
+    expect(send).toHaveBeenCalledExactlyOnceWith(owner.origin,scope,session,'/sitrep all '+'a'.repeat(64),request)
+  })
+
   it('does not redirect a result after the Workspace owner changes', async () => {
     const result = { sessionId: session, messages: [{ messageId: 'm', role: 'user',
       metadata: { durable_request_id: request } }] }

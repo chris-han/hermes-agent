@@ -1,6 +1,8 @@
 import type { BrowserWorkspaceRouteProps } from '@/browser-main'
 import type { RendererWorkspacePort } from '@/renderer-host'
 
+import { agentSitrepAction } from '../../../../shared/src/workspace-session'
+
 type Chat = NonNullable<BrowserWorkspaceRouteProps['operationsTaskChat']>
 type BoundOwner = Parameters<RendererWorkspacePort['history']>
 type SignedOwner = { origin: BoundOwner[0]; scope: BoundOwner[1] }
@@ -34,19 +36,7 @@ export function signedOperationsTaskChat(port: RendererWorkspacePort, resolveOwn
 
   if (!send) {return}
 
-  return {
-    async history(sessionId, signal) {
-      const owner = await resolveOwner(sessionId, signal)
-      const key = signedMainKey(sessionId, owner)
-      const retained = await port.history(owner.origin, owner.scope, key)
-
-      sameOwner(owner, await resolveOwner(sessionId, signal))
-
-      if (retained.sessionId !== key) {throw new Error('The signed Chat changed.')}
-
-      return { ...retained, sessionId, routeSessionId: key }
-    },
-    async send(sessionId, text, requestIdentity, signal) {
+  const sendBound: Chat['send'] = async (sessionId, text, requestIdentity, signal) => {
       const owner = await resolveOwner(sessionId, signal)
       const key = signedMainKey(sessionId, owner)
       const retained = await send(owner.origin, owner.scope, key, text, requestIdentity)
@@ -59,6 +49,25 @@ export function signedOperationsTaskChat(port: RendererWorkspacePort, resolveOwn
       }
 
       return { ...retained, sessionId, routeSessionId: key }
+      }
+
+  return {
+    async history(sessionId, signal) {
+      const owner = await resolveOwner(sessionId, signal)
+      const key = signedMainKey(sessionId, owner)
+      const retained = await port.history(owner.origin, owner.scope, key)
+
+      sameOwner(owner, await resolveOwner(sessionId, signal))
+
+      if (retained.sessionId !== key) {throw new Error('The signed Chat changed.')}
+
+      return { ...retained, sessionId, routeSessionId: key }
+    },
+    send: sendBound,
+    async sitrep(sessionId, text, requestIdentity, signal) {
+      if (!agentSitrepAction(text)) {throw new Error('Invalid SITREP request.')}
+
+      return sendBound(sessionId, text, requestIdentity, signal)
     }
   }
 }

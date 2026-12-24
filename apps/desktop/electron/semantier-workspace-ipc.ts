@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { BrowserWindow, ipcMain, session } from 'electron'
 
 import { isHostedProjectEndpoint } from '../../shared/src/hosted-project-transport'
+import { agentSitrepAction, assertAgentSitrepHistory } from '../../shared/src/workspace-session'
 
 import { launchCloudWorkerTurn } from './cloud-worker-turn'
 import type {ManagedDeviceEnrollment} from './managed-device-enrollment'
@@ -637,13 +638,14 @@ return personal}
   ipcMain.handle('hermes:workspace:send', async (event, origin: string, scope: WorkspaceScope, sessionId: string, message: string, requestIdentity: string) => {
     const { client } = workspace(origin)
     const key = streamKey(event.sender.id, origin, scope, sessionId)
+    const sitrepAction = agentSitrepAction(message)
 
     if (streams.has(key)) {throw new Error('A Main stream is already pending in this renderer.')}
     let settled!: () => void
     const done = new Promise<void>(resolve => {settled = resolve})
 
     const stream = { controller: new AbortController(), requestId: requestIdentity, origin: new URL(origin).origin,
-      local: Boolean(resolveCloudLocalRuntime && !/^\/followup(?:\s|$)/.test(message)), ownsWorkerAdmission: false, done }
+      local: Boolean(resolveCloudLocalRuntime && !sitrepAction && !/^\/followup(?:\s|$)/.test(message)), ownsWorkerAdmission: false, done }
 
     let admissionUnconfirmed = false
 
@@ -653,7 +655,7 @@ return personal}
       assertWorkspaceScope(await client.identity(), scope)
       stream.controller.signal.throwIfAborted()
 
-      const localCloudTurn = resolveCloudLocalRuntime && !/^\/followup(?:\s|$)/.test(message)
+      const localCloudTurn = resolveCloudLocalRuntime && !sitrepAction && !/^\/followup(?:\s|$)/.test(message)
       let cloudAnswer: string | undefined
 
       if (localCloudTurn) {
@@ -728,6 +730,8 @@ return personal}
         }
 
         cloudAnswer = completed.final_response
+      } else if (sitrepAction) {
+        await client.explicitSitrep(sessionId, message, requestIdentity, scope, stream.controller.signal)
       } else if (/^\/followup(?:\s|$)/.test(message)) {
         await client.explicitWork(sessionId, message, requestIdentity, scope, stream.controller.signal)
       } else {
@@ -739,6 +743,7 @@ return personal}
       assertWorkspaceScope(await client.identity(), scope)
       const result = await client.history(sessionId)
       assertWorkspaceScope(await client.identity(), scope)
+      if (sitrepAction) {assertAgentSitrepHistory(result, requestIdentity)}
 
       if (cloudAnswer !== undefined) {
         const requestHash = createHash('sha256').update(message).digest('hex')

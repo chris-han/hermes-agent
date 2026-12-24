@@ -276,3 +276,45 @@ it('reads the existing signed Runtime inventory and drops a response after a Wor
   })
   await expect(host.api(request)).rejects.toThrow('account or workspace changed')
 })
+
+
+it('routes SITREP only to the protected explicit signed Main action, and confirms its durable no-model receipt', async () => {
+  const sessionId = 'original'
+  const requestIdentity = 'report-one'
+  const digest = 'a'.repeat(64)
+  const message = '/sitrep all ' + digest
+  const scope = { userId: 'user-a', workspaceId: 'workspace-a', organizationId: 'org-a' }
+  const actionPath = '/api/semantier-proxy/api/sessions/original/chat'
+  const report = { request_ref: requestIdentity, target: 'all', status: 'partial', scopes: [] }
+  const posts: string[] = []
+  let oldBackend = false
+  const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname
+    if (path === '/auth/context') {return Response.json(identity)}
+    if (init?.method === 'POST') {
+      posts.push(path)
+      expect(path).toBe(actionPath)
+      expect(JSON.parse(String(init.body))).toEqual({
+        message, requestIdentity, tool_action: { name: 'agent_sitrep', arguments: { target: 'all', membership_sha256: digest } }
+      })
+      if (oldBackend) {return Response.json({detail: 'Explicit chat tool unavailable'}, {status:400})}
+      return Response.json({ok:true,session_id:sessionId,receipt_kind:'agent-sitrep-v1',request_id:requestIdentity,model_ran:false})
+    }
+    if (path.endsWith('/messages')) {return Response.json({session_id:sessionId,messages:[
+      {id:1,role:'user',content:message,metadata:{durable_request_id:requestIdentity}},
+      {id:2,role:'assistant',content:'Read-only report',metadata:{sitrep_request_id:requestIdentity,model_ran:false,sitrep_report:report}}
+    ]})}
+    throw new Error('Unexpected request '+path)
+  })
+  vi.stubGlobal('fetch',fetch)
+  const send = createBrowserWorkspaceHost().workspace!.send!
+  await expect(send(window.location.origin,scope,sessionId,message,requestIdentity)).resolves.toMatchObject({sessionId,messages:[{role:'user'},{role:'assistant',metadata:{sitrep_request_id:requestIdentity}}]})
+  expect(posts).toEqual([actionPath])
+  oldBackend = true
+  await expect(send(window.location.origin,scope,sessionId,message,requestIdentity)).rejects.toThrow('Explicit chat tool unavailable')
+  expect(posts).toEqual([actionPath,actionPath])
+  await expect(send(window.location.origin,scope,sessionId,'/sitrep bad',requestIdentity)).rejects.toThrow('Invalid SITREP')
+  await expect(send(window.location.origin,scope,sessionId,'  /sitrep all '+digest,requestIdentity)).rejects.toThrow('Invalid SITREP')
+  await expect(send(window.location.origin,scope,sessionId,'Fidelis SITREP — user requested a read-only status report.',requestIdentity)).rejects.toThrow('Invalid SITREP')
+  expect(posts).toHaveLength(2)
+})

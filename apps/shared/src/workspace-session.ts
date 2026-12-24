@@ -163,6 +163,41 @@ export function createWorkspaceSessionReads(
   }
 }
 
+/** A reserved status command must not fall through to a model/worker. */
+export function agentSitrepAction(message: string) {
+  if (message.startsWith('Fidelis SITREP — user requested a read-only status report.')) {
+    throw new Error('Invalid SITREP request: the explicit read-only action is required.')
+  }
+  if (!/^\/sitrep(?:\s|$)/.test(message.trimStart())) { return undefined }
+  const match = /^\/sitrep (all|agent_(?:scope|profile_scope)_[a-f0-9]{32}) ([a-f0-9]{64})$/.exec(message)
+  if (!match) { throw new Error('Invalid SITREP request.') }
+  return { name: 'agent_sitrep', arguments: { target: match[1], membership_sha256: match[2] } }
+}
+
+/** Still the signed Main owner, but an explicit deterministic action rather
+ * than streaming a model turn. Older owners reject the unknown action. */
+export async function requireAgentSitrepCompletion(response: Response, sessionId: string, requestId: string) {
+  const body = await response.json()
+  if (!body || body.ok !== true || body.session_id !== sessionId ||
+    body.receipt_kind !== 'agent-sitrep-v1' || body.request_id !== requestId || body.model_ran !== false) {
+    throw new Error('The original Main SITREP receipt is unavailable.')
+  }
+}
+
+export function assertAgentSitrepHistory(history: WorkspaceHistory, requestId: string) {
+  const users = history.messages.flatMap((row, i) =>
+    row.role === 'user' && row.metadata?.durable_request_id === requestId ? [i] : [])
+  const reports = history.messages.flatMap((row, i) =>
+    row.role === 'assistant' && row.metadata?.sitrep_request_id === requestId ? [i] : [])
+  const report = history.messages[reports[0]]
+  const data = report?.metadata?.sitrep_report
+  if (users.length !== 1 || reports.length !== 1 || reports[0] !== users[0] + 1 ||
+      report.metadata?.model_ran !== false || !data || typeof data !== 'object' ||
+      (data as { request_ref?: unknown }).request_ref !== requestId) {
+    throw new Error('The original Main SITREP report is not durably confirmed.')
+  }
+}
+
 /** A lost or error terminal event is not a successful send, and never authorizes retry. */
 export async function requireWorkspaceCompletion(response: Response): Promise<void> {
   const stream = (await response.text()).replace(/\r\n/g, '\n')

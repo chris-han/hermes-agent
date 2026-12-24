@@ -653,3 +653,36 @@ it('retires an admitted but unstarted Cloud worker before sign-out', async () =>
   expect(launchCloudWorkerTurn).not.toHaveBeenCalled()
   expect(order).toEqual(['retired', 'FileX account change', 'logout'])
 })
+
+
+it('does not launch a local Cloud worker or normal stream for a signed SITREP', async () => {
+  const requestIdentity = 'report-one'
+  const digest = 'a'.repeat(64)
+  const message = '/sitrep all ' + digest
+  const history = {sessionId:'original',messages:[
+    {messageId:'1',role:'user',text:message,metadata:{durable_request_id:requestIdentity}},
+    {messageId:'2',role:'assistant',text:'Verified report',metadata:{sitrep_request_id:requestIdentity,model_ran:false,sitrep_report:{request_ref:requestIdentity}}}
+  ]}
+  const posts: string[] = []
+  const fetch = vi.fn(async (url:string, init?:RequestInit) => {
+    if (url.endsWith('/auth/context')) {return Response.json(identity)}
+    if (init?.method === 'POST') {
+      posts.push(new URL(url).pathname)
+      expect(new URL(url).pathname).toBe('/api/sessions/original/chat')
+      expect(JSON.parse(String(init.body))).toEqual({message,requestIdentity,tool_action:{name:'agent_sitrep',arguments:{target:'all',membership_sha256:digest}}})
+      return Response.json({ok:true,session_id:'original',receipt_kind:'agent-sitrep-v1',request_id:requestIdentity,model_ran:false})
+    }
+    if (url.includes('/api/history?')) {return Response.json(history)}
+    throw new Error('Unexpected request '+url)
+  })
+  vi.mocked(session.fromPartition).mockReturnValue({fetch} as never)
+  vi.mocked(ipcMain.handle).mockClear()
+  vi.mocked(launchCloudWorkerTurn).mockClear()
+  const resolveLocal=vi.fn(async()=>({python:'python',cwd:'/source',home:'/profile',workDir:'/workspace',env:{}}))
+  registerSemantierWorkspaceIpc(undefined,undefined,undefined,undefined,resolveLocal)
+  const handler=vi.mocked(ipcMain.handle).mock.calls.find(([name])=>name==='hermes:workspace:send')![1]
+  await expect(handler({sender:{id:99}} as never,'https://cloud.example',scope,'original',message,requestIdentity)).resolves.toEqual(history)
+  expect(posts).toEqual(['/api/sessions/original/chat'])
+  expect(resolveLocal).not.toHaveBeenCalled()
+  expect(launchCloudWorkerTurn).not.toHaveBeenCalled()
+})

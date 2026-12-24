@@ -1,3 +1,4 @@
+import { agentSitrepAction, requireAgentSitrepCompletion } from '../../shared/src/workspace-session'
 
 export const WORKSPACE_USER_STOP_ERROR = 'semantier.workspace.user_stop.v1'
 
@@ -1005,6 +1006,14 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       }
 
       return result
+    },
+    async explicitSitrep(sessionKey: string, message: string, requestIdentity: string, scope: WorkspaceScope, signal?: AbortSignal) {
+      const toolAction = agentSitrepAction(message)
+      if (!toolAction) {throw new Error('Invalid SITREP request.')}
+
+      const path = '/api/sessions/' + encodeURIComponent(sessionKey) + '/chat'
+      const response = await request(path, { message, requestIdentity, tool_action: toolAction }, 'POST', signal, scope)
+      await requireAgentSitrepCompletion(response, sessionKey, requestIdentity)
     },
     async explicitWork(sessionKey: string, message: string, requestIdentity: string, scope: WorkspaceScope, signal?: AbortSignal) {
       const path = '/api/sessions/' + encodeURIComponent(sessionKey) + '/chat'
