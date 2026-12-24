@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 import { createBrandingBridge } from './desktop-branding-bridge'
 import type { DesktopProfileRoute } from './desktop-profile'
 import type { HudModifierApi, HudModifierStatus } from './hud-modifier-types'
+import type { SocialPreviewRequest } from './social-preview-owner'
 import { customWindowControlsEnabled } from './window-controls'
 
 // Which translucency the OS can back. Asked synchronously because the renderer
@@ -398,7 +399,15 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     cancelNative: (origin, scope, sessionId, admissionId) => ipcRenderer.invoke('hermes:workspace:cancel-native', origin, scope, sessionId, admissionId),
     nativeHistory: (origin, scope, sessionId) => ipcRenderer.invoke('hermes:workspace:native-history', origin, scope, sessionId),
     interrupt: (origin, scope, sessionId, requestId) => ipcRenderer.invoke('hermes:workspace:interrupt', origin, scope, sessionId, requestId),
-    send: (origin, scope, sessionId, message, requestIdentity) => ipcRenderer.invoke('hermes:workspace:send', origin, scope, sessionId, message, requestIdentity)
+    send: (origin, scope, sessionId, message, requestIdentity) => ipcRenderer.invoke('hermes:workspace:send', origin, scope, sessionId, message, requestIdentity),
+    onSocialPreview: callback => {
+      const listener = (_event: Electron.IpcRendererEvent, request: SocialPreviewRequest) => callback(request)
+
+      ipcRenderer.on('hermes:workspace:social-preview', listener)
+
+      return () => ipcRenderer.removeListener('hermes:workspace:social-preview', listener)
+    },
+    respondSocialPreview: (id, answer) => ipcRenderer.invoke('hermes:workspace:social-preview-response', id, answer)
   },
   profile: {
     getDefault: () => ipcRenderer.invoke('hermes:profile:default:get'),

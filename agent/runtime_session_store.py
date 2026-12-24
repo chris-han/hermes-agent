@@ -223,6 +223,11 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             self.journal = candidate
             return self.retry_pending()[0]
 
+    def social_draft_receipt(self, payload):
+        # The Cloud origin owner independently checks the native viewer and
+        # one-shot approval. Reuse this worker's existing durable sequence.
+        return self._apply('social.draft.receipt', payload)
+
     def retry_pending(self):
         with self.lock:
             results = []

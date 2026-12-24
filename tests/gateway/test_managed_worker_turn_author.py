@@ -36,6 +36,12 @@ def test_bootstrap_frame_carries_the_admitted_author(tmp_path, monkeypatch):
         'generation': 0, 'epoch': 1, 'pid': os.getpid(),
     }}
     assert validate_bootstrap(cloud) is cloud
+    qualified = {**cloud, 'social_draft_qualification': True}
+    assert validate_bootstrap(qualified) is qualified
+    with pytest.raises(ValueError):
+        validate_bootstrap({**wire, 'social_draft_qualification': True})
+    with pytest.raises(ValueError):
+        validate_bootstrap({**cloud, 'social_draft_qualification': False})
     for origin in ('http://127.0.0.1:8901', 'http://[::1]:8901', 'http://localhost:8901'):
         local_cloud = {**cloud, 'policy': {**cloud['policy'], 'origin': origin}}
         assert validate_bootstrap(local_cloud) is local_cloud

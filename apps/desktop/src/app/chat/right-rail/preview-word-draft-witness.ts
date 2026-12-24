@@ -131,6 +131,17 @@ export async function parseWordDraftWitness(bytes:Uint8Array):Promise<WordDraftW
 }
 
 
+/** Native WeChat imports use the uploaded filename as their initial title.
+ *  Derive an in-memory display name from the exact Word Title without changing
+ *  or moving the pinned source file, artifact bytes, hash or stored identity.
+ *  Unsupported title syntax fails before the file input receives bytes. */
+export function wordDraftUploadName(title:string):string{
+  if(!title||title.length>128||title.trim()!==title||Array.from(title).some(c=>c.charCodeAt(0)<32||
+    c.charCodeAt(0)===127||c.charCodeAt(0)===92||'/:*?"<>|'.includes(c))||
+    title.endsWith('.')||title.startsWith('.')){throw new Error('WORD_TITLE_FILENAME_UNQUALIFIED')}
+  return title+'.docx'
+}
+
 export type NativeDraftInspection={
   success:boolean
   code:string
@@ -144,7 +155,7 @@ export type NativeDraftInspection={
  * model, no saved draft claim from a native click, and no publish control.
  */
 export async function nativeWordDraftInspect(doc:Document,account:string,
-  mode:'preview'|'save_control'|'listing'|'readback',title?:string):Promise<NativeDraftInspection>{
+  mode:'preview'|'save_control'|'listing'|'readback'|'listing_link'|'readback_link',title?:string,expectedDraftRef?:string,followVerifiedLink=false):Promise<NativeDraftInspection>{
   const fail=(code:string):NativeDraftInspection=>({success:false,code})
   try{
     const win=doc.defaultView
@@ -177,19 +188,52 @@ export async function nativeWordDraftInspect(doc:Document,account:string,
     }
     if(!accountMatches){return fail('DRAFT_ACCOUNT_UNVERIFIED')}
     const query=url.searchParams
-    if(mode==='listing'){
+    const linkPoint=(link:HTMLAnchorElement,code:string,draftRef?:string):NativeDraftInspection=>{
+      const rect=link.getBoundingClientRect()
+      const point={clientX:Math.round(rect.left+rect.width/2),clientY:Math.round(rect.top+rect.height/2)}
+      const hit=doc.elementFromPoint(point.clientX,point.clientY)
+      if(rect.width<=0||rect.height<=0||!hit||!link.contains(hit)){return fail('DRAFT_NAVIGATION_LINK_UNVERIFIED')}
+      if(followVerifiedLink){
+        // Normal read-only GET navigation to the actual verified visible anchor.
+        // Never return any account-private URL to the model or invent a target.
+        doc.location.assign(link.href)
+        return {success:true,code:'DRAFT_NAVIGATION_REQUESTED',...(draftRef?{draftRef}:{})}
+      }
+      return {success:true,code,point,...(draftRef?{draftRef}:{})}
+    }
+    if(mode==='listing_link'){
+      if(query.getAll('action').length!==1){return fail('DRAFT_LIST_TARGET_UNVERIFIED')}
+      if(query.get('action')==='list'){return {success:true,code:'DRAFT_LIST_ALREADY_OPEN'}}
+      if(query.get('action')!=='edit'){return fail('DRAFT_LIST_TARGET_UNVERIFIED')}
+      const links=Array.from(doc.querySelectorAll<HTMLAnchorElement>('a[href]')).filter(el=>{
+        if(!visible(el)||!['草稿箱','草稿','返回草稿箱'].includes(text(el))){return false}
+        const target=new URL(el.href,doc.location.href)
+        return target.origin===url.origin&&target.pathname===url.pathname&&
+          target.searchParams.getAll('action').length===1&&target.searchParams.get('action')==='list'
+      })
+      if(links.length!==1){return fail('DRAFT_LIST_NAVIGATION_UNAVAILABLE')}
+      return linkPoint(links[0],'DRAFT_LIST_NAVIGATION_LINK_READY')
+    }
+    if(mode==='listing'||mode==='readback_link'){
       if(query.getAll('action').length!==1||query.get('action')!=='list'||!title){return fail('DRAFT_LIST_TARGET_UNVERIFIED')}
       const matches=new Set<string>()
+      const links:HTMLAnchorElement[]=[]
       for(const el of Array.from(doc.querySelectorAll<HTMLAnchorElement>('a[href]'))){
         if(!visible(el)||text(el)!==title){continue}
         const target=new URL(el.href,doc.location.href),ref=target.searchParams.get('appmsgid')
         if(target.origin===url.origin&&target.pathname===url.pathname&&target.searchParams.get('action')==='edit'&&
           target.searchParams.getAll('appmsgid').length===1&&ref&&/^[0-9]{1,32}$/.test(ref)&&target.searchParams.get('isNew')!=='1'){
           matches.add(ref)
+          links.push(el)
         }
       }
       if(matches.size!==1){return fail('DRAFT_LIST_IDENTITY_UNVERIFIED')}
-      return {success:true,code:'DRAFT_LIST_IDENTITY_VERIFIED',draftRef:Array.from(matches)[0]}
+      const draftRef=Array.from(matches)[0]
+      if(mode==='readback_link'){
+        if(expectedDraftRef!==draftRef||links.length!==1){return fail('DRAFT_COLD_NAVIGATION_IDENTITY_MISMATCH')}
+        return linkPoint(links[0],'DRAFT_COLD_NAVIGATION_LINK_READY',draftRef)
+      }
+      return {success:true,code:'DRAFT_LIST_IDENTITY_VERIFIED',draftRef}
     }
     if(query.getAll('action').length!==1||query.get('action')!=='edit'||!preview||!editor){return fail('DRAFT_EDITOR_UNVERIFIED')}
     let draftRef:string|undefined
@@ -289,7 +333,7 @@ export async function nativeWordDraftInspect(doc:Document,account:string,
   }catch{return fail('DRAFT_OBSERVATION_UNAVAILABLE')}
 }
 
-export function nativeWordDraftScript(account:string,mode:'preview'|'save_control'|'listing'|'readback',title?:string):string{
+export function nativeWordDraftScript(account:string,mode:'preview'|'save_control'|'listing'|'readback'|'listing_link'|'readback_link',title?:string,expectedDraftRef?:string,followVerifiedLink=false):string{
   return 'JSON.stringify(await ('+nativeWordDraftInspect.toString()+')(document,'+JSON.stringify(account)+','+
-    JSON.stringify(mode)+','+(title===undefined?'undefined':JSON.stringify(title))+'))'
+    JSON.stringify(mode)+','+(title===undefined?'undefined':JSON.stringify(title))+','+(expectedDraftRef===undefined?'undefined':JSON.stringify(expectedDraftRef))+','+JSON.stringify(followVerifiedLink)+'))'
 }

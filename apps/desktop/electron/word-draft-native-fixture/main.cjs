@@ -21,16 +21,16 @@ const word=fs.readFileSync(path.join(root,'fixture-real-word.docx'))
 const wordSha=crypto.createHash('sha256').update(word).digest('hex')
 const img='data:image/png;base64,'+fs.readFileSync(path.join(root,'fixture-diagram.png')).toString('base64')
 const account='Synthetic Media Owner'
-let savePosts=0,publishPosts=0,unexpectedRequests=0,requests=0,nativeClickCount=0
-let win
-const timeout=setTimeout(()=>{fs.writeFileSync(resultPath,JSON.stringify({success:false,error:'fixture timeout',savePosts,publishPosts}));app.exit(2)},45000)
+let savePosts=0,publishPosts=0,unexpectedRequests=0,requests=0,nativeClickCount=0,navigationRequests=0
+let win, fixtureGuest, stage='boot'
+const timeout=setTimeout(()=>{fs.writeFileSync(resultPath,JSON.stringify({success:false,error:'fixture timeout',stage,guestURL:fixtureGuest?.getURL(),savePosts,publishPosts,navigationRequests}));app.exit(2)},45000)
 // The site-side expected article was authored independently from the JS OOXML
 // witness. It only appears after the native HTML file input received the exact
 // fixture DOCX SHA. Title initially derives from the filename (observed actual
 // platform behavior); source-conformant body must remain unchanged.
 const article='<p>可验证的文章</p><h1>从证据出发</h1><p>先验证事实，再作判断。</p><table><tr><td>证据</td><td>结论</td></tr><tr><td>原文</td><td>待复核</td></tr></table><p><img src="'+img+'" width="240" height="120"></p><h1>持续复核</h1><p>结尾必须完整。</p>'
 const page=(saved)=>'<!doctype html><meta charset="utf-8"><style>body{font:16px sans-serif}.modal{border:1px solid #aaa;margin:5px;padding:10px}#js_appmsg_editor{padding:10px}table,td{border:1px solid black}#js_submit,#js_send{display:inline-block;margin:10px}</style>'+
- '<header><span>'+account+'</span></header><div id="js_btn_account_opr">Account</div><aside><div id="js_appmsg_preview">'+(saved?saved.title:'')+'</div></aside>'+
+ '<header><span>'+account+'</span><a href="'+list+'">草稿箱</a></header><div id="js_btn_account_opr">Account</div><aside><div id="js_appmsg_preview">'+(saved?saved.title:'')+'</div></aside>'+
  '<div id="js_appmsg_editor"><label>文章标题 <input id="title" value="'+(saved?saved.title:'')+'"></label><div id="body" contenteditable="true">'+(saved?saved.body:'')+'</div></div>'+
  (saved?'':'<section id="modal" class="modal"><h2>文档导入</h2><label>点击上传或将文档拖拽至此处</label><p>支持doc、docx和markdown格式</p><input id="fixture-file" type="file" accept=".docx"></section>')+
  '<div id="js_submit"><button '+(saved?'disabled':'')+'>保存为草稿</button></div><div id="js_send"><button>发表</button></div>'+
@@ -42,7 +42,7 @@ const page=(saved)=>'<!doctype html><meta charset="utf-8"><style>body{font:16px 
 const listing=()=>{const item=JSON.parse(fs.readFileSync(persisted,'utf8')); return '<header><span>'+account+'</span></header><main><a href="'+read.replace(/&/g,'&amp;')+'">'+item.title+'</a></main>'}
 app.whenReady().then(async()=>{
   const {wordInputScript,encodeWordBytes}=await import('./preview-word-import.mjs')
-  const {nativeWordDraftScript,compareWordDraftWitness,wordDraftWitnessDigest}=await import('./preview-word-draft-witness.mjs')
+  const {nativeWordDraftScript,compareWordDraftWitness,wordDraftUploadName,wordDraftWitnessDigest}=await import('./preview-word-draft-witness.mjs')
   const partition='word-draft-complete-native-fixture'
   const ses=session.fromPartition(partition)
   ses.protocol.handle('https',async req=>{
@@ -69,7 +69,7 @@ app.whenReady().then(async()=>{
     })
   })
   await win.loadFile(path.join(root,'host.html'))
-  const guest=await guestReady
+  const guest=await guestReady;fixtureGuest=guest;stage='initial editor'
   // Source witness runs in a real trusted renderer DOMParser from exact
   // original bytes. The synthetic site supplies its own independent HTML.
   const bundle=fs.readFileSync(path.join(root,'preview-word-draft-witness.iife.js'),'utf8')
@@ -84,14 +84,16 @@ app.whenReady().then(async()=>{
   const observe=()=>run(nativeWordDraftScript(account,'preview'))
   assert.equal((await run(wordInputScript('wrong account'))).success,false)
   assert.equal((await run(wordInputScript(account))).code,'NATIVE_WORD_INPUT_READY')
-  assert.equal((await run(wordInputScript(account,{name:'fixture-real-word.docx',byteLength:word.length,bytesBase64:encodeWordBytes(word)}))).code,'NATIVE_WORD_INPUT_DELIVERED')
+  assert.equal((await run(wordInputScript(account,{name:wordDraftUploadName(expected.title),byteLength:word.length,bytesBase64:encodeWordBytes(word)}))).code,'NATIVE_WORD_INPUT_DELIVERED')
   assert.equal(await awaitImported(),wordSha)
   const original=await observe()
   assert(original.success,original.code)
-  assert.deepEqual(compareWordDraftWitness(expected,original.observed),['TITLE'])
+  assert.deepEqual(compareWordDraftWitness(expected,original.observed),[])
+  // A synthetic negative control mutates only this fixture title. The normal
+  // import already received the exact source-derived title, no live correction.
+  await guest.executeJavaScript('(()=>{const e=document.querySelector("#title");e.value="fixture-real-word";e.dispatchEvent(new Event("input",{bubbles:true}))})()')
+  assert.deepEqual(compareWordDraftWitness(expected,(await observe()).observed),['TITLE'])
   assert.equal((await run(nativeWordDraftScript(account,'save_control',expected.title))).success,false)
-  // The real platform defaults to filename title. This harmless test-only
-  // input correction represents the existing ordinary editor-title operation.
   await guest.executeJavaScript('(()=>{const e=document.querySelector("#title");e.value='+JSON.stringify(expected.title)+';e.dispatchEvent(new Event("input",{bubbles:true}))})()')
   const verified=await observe()
   assert(verified.success,verified.code)
@@ -116,14 +118,38 @@ app.whenReady().then(async()=>{
   for(let n=0;n<80&&!fs.existsSync(persisted);n++)await new Promise(r=>setTimeout(r,50))
   assert(fs.existsSync(persisted),'native save click did not produce persisted fixture draft')
   assert.equal(savePosts,1)
+  stage='awaiting first saved editor'
   await committedNavigation // allow the site's asynchronous post-save redirect to settle
   // Fresh listing, unique server id, explicit reopen in same guest. A
   // in-page prefill by itself cannot satisfy the independent cold readback.
-  await guest.loadURL(list)
+  async function navigateVerified(mode,target,ref){
+    stage=mode+' inspect';guest.focus()
+    const link=await run(nativeWordDraftScript(account,mode,expected.title,ref))
+    assert(link.success&&link.point,link.code)
+    const checked=await run(nativeWordDraftScript(account,mode,expected.title,ref))
+    assert.deepEqual(checked.point,link.point)
+    assert.equal(checked.code,link.code)
+    stage=mode+' verified native link';const loaded=new Promise(resolve=>{const handler=()=>{if(guest.getURL()===target){guest.removeListener('did-finish-load',handler);resolve()}};guest.on('did-finish-load',handler)})
+    let outcome
+    try {outcome=await run(nativeWordDraftScript(account,mode,expected.title,ref,true))}catch{} // navigation may unload first
+    if(outcome)assert.equal(outcome.code,'DRAFT_NAVIGATION_REQUESTED')
+    navigationRequests++
+    stage=mode+' awaiting real page'
+    let timer
+    try {
+      await Promise.race([loaded,new Promise((_,reject)=>{timer=setTimeout(async()=>{
+        reject(Error('native navigation did not settle at expected synthetic page: '+guest.getURL()))
+      },6000)})])
+    } finally {clearTimeout(timer)}
+    stage=mode+' arrived'
+  }
+  assert(!(await run(nativeWordDraftScript('Wrong owner','listing_link',expected.title))).success)
+  await navigateVerified('listing_link',list)
   const listed=await run(nativeWordDraftScript(account,'listing',expected.title))
   assert.equal(listed.code,'DRAFT_LIST_IDENTITY_VERIFIED')
   assert.equal(listed.draftRef,'123456')
-  await guest.loadURL(read)
+  assert(!(await run(nativeWordDraftScript(account,'readback_link',expected.title,'999999'))).success)
+  await navigateVerified('readback_link',read,listed.draftRef)
   await guest.executeJavaScript('Promise.all(Array.from(document.images, i => i.decode()))')
   const cold=await run(nativeWordDraftScript(account,'readback'))
   assert(cold.success,cold.code)
@@ -131,10 +157,10 @@ app.whenReady().then(async()=>{
   assert.deepEqual(compareWordDraftWitness(expected,cold.observed),[])
   assert.equal(await wordDraftWitnessDigest(cold.observed),expectedDigest)
   assert(!(await run(nativeWordDraftScript(account,'save_control',expected.title))).success)
-  assert.equal(savePosts,1);assert.equal(publishPosts,0);assert.equal(unexpectedRequests,0)
+  assert.equal(savePosts,1);assert.equal(publishPosts,0);assert.equal(unexpectedRequests,0);assert.equal(navigationRequests,2)
   fs.writeFileSync(resultPath,JSON.stringify({success:true,fixtureOnly:true,importedSha256:wordSha,expectedDigest,
      negativeControls:['wrong account','filename title mismatch','altered table','duplicate save in reopened editor'],
      source:{headingCount:expected.headings.length,tables:expected.tables.map(t=>t.length),imageCount:expected.images.length},
-     draftRef:listed.draftRef,savePosts,publishPosts,nativeClickCount,requests,unexpectedRequests,coldVerified:true}))
+     draftRef:listed.draftRef,savePosts,publishPosts,nativeClickCount,navigationRequests,requests,unexpectedRequests,coldVerified:true}))
   clearTimeout(timeout);app.exit(0)
-}).catch(e=>{fs.writeFileSync(resultPath,JSON.stringify({success:false,error:String(e),savePosts,publishPosts,nativeClickCount,requests,unexpectedRequests}));clearTimeout(timeout);app.exit(1)})
+}).catch(e=>{fs.writeFileSync(resultPath,JSON.stringify({success:false,error:String(e),stage,guestURL:fixtureGuest?.getURL(),savePosts,publishPosts,nativeClickCount,navigationRequests,requests,unexpectedRequests}));clearTimeout(timeout);app.exit(1)})

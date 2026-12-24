@@ -667,3 +667,17 @@ it('binds diligence to a single signed Workspace POST with no caller-supplied ro
     })
   )
 })
+
+it('projects only a selected signed Social development qualification into the private worker bootstrap', async()=>{
+  const executionRef='a'.repeat(32)
+  const claim='b'.repeat(43)
+  const scope={userId:'owner',workspaceId:'workspace',organizationId:'org'}
+  const client=createSemantierWorkspaceClient('https://cloud.example',vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({
+    session_id:'workspace:session',execution_id:'cloud:'+executionRef,owner_epoch:3,generation:2,
+    launch:{model:'pinned-model',account_id:'payer',revision:'pinned-revision',social_draft_qualification:true}
+  })))
+  const worker=await client.openCloudWorker('session',scope,executionRef,claim,'/owned/local','submit')
+  expect(worker.socialDraftQualification).toBe(true)
+  expect(worker.bootstrap(1234)).toMatchObject({social_draft_qualification:true,scope:{pid:1234,session_id:'workspace:session'}})
+  expect(JSON.stringify(worker.bootstrap(1234))).not.toContain(claim)
+})

@@ -46,7 +46,7 @@ import { activePreviewInput, type PreviewInputHandle } from './preview-input'
 import { activePreviewNav, type PreviewNavHandle } from './preview-nav'
 import { activePreviewBinding, bindingStatus, type PreviewBinding } from './preview-reader'
 import { activePreviewFrameRunner, activePreviewScriptRunner, type PreviewFrameRunner, type PreviewScriptRunner } from './preview-script-runner'
-import { compareWordDraftWitness, type NativeDraftInspection, nativeWordDraftScript, parseWordDraftWitness, wordDraftWitnessDigest } from './preview-word-draft-witness'
+import { compareWordDraftWitness, type NativeDraftInspection, nativeWordDraftScript, parseWordDraftWitness, wordDraftUploadName, wordDraftWitnessDigest } from './preview-word-draft-witness'
 import { encodeWordBytes, preparePinnedWordInput, resolveWordInputPin, validWordInputRequest, wordInputScript } from './preview-word-import'
 
 /** Verbs the pane owns; a guest page cannot drive its own history. */
@@ -878,7 +878,7 @@ async function frameInventory(frames: PreviewFrameRunner, action: PreviewActActi
 }
 
 export async function actOnActivePreview(
-  action: Omit<PreviewActAction, 'kind'> & { kind: string; expectedBinding?: PreviewBinding; wordInput?: unknown; wordSource?: unknown; wordInputAuthorized?: boolean; wordInputReceipt?: unknown; wordDraftWitness?: unknown },
+  action: Omit<PreviewActAction, 'kind'> & { kind: string; expectedBinding?: PreviewBinding; wordInput?: unknown; wordSource?: unknown; wordInputAuthorized?: boolean; wordInputReceipt?: unknown; wordDraftWitness?: unknown; wordDraftRef?: unknown },
   signal?: AbortSignal,
   owner?: PreviewOwner
 ): Promise<PreviewActResult> {
@@ -925,7 +925,8 @@ export async function actOnActivePreview(
     }
     const assertCurrent=()=>{assertBoundPage();if(!captured.isCurrent()){throw new Error('STALE_TARGET')}}
     try{
-      const pin=await resolveWordInputPin(action.wordSource,session,selectHostedFile,readHostedProjectFileSelection,assertCurrent,signal)
+      const pin=await resolveWordInputPin(action.wordSource,session,selectHostedFile,readHostedProjectFileSelection,assertCurrent,signal,
+        async bytes=>{wordDraftUploadName((await parseWordDraftWitness(bytes)).title)})
       return {success:true,code:'WORD_INPUT_PIN_READY',word_input:pin,note:'Read-only exact project/file pin; no upload or draft'}
     } catch {
       return {success:false,code:'WORD_ARTIFACT_PIN_MISMATCH',error:'Exact selected project file or task binding unavailable'}
@@ -958,7 +959,10 @@ export async function actOnActivePreview(
     // The fixed guest function independently checks account/route/modal once
     // more before setting the file. It never clicks save or publish.
     try {
-      const payload={name:pinned.name,byteLength:pinned.bytes.length,bytesBase64:encodeWordBytes(pinned.bytes)}
+      const sourceWitness=await parseWordDraftWitness(pinned.bytes)
+      const name=wordDraftUploadName(sourceWitness.title)
+      assertCurrent()
+      const payload={name,byteLength:pinned.bytes.length,bytesBase64:encodeWordBytes(pinned.bytes)}
       const trip=await runJson(run,wordInputScript(value.accountName,payload))
       if(trip.kind!=='answered'){return refuse('WORD_INPUT_OUTCOME_UNKNOWN')}
       assertBoundPage()
@@ -966,7 +970,7 @@ export async function actOnActivePreview(
     } catch {return refuse('WORD_INPUT_OUTCOME_UNKNOWN')}
   }
 
-  if(['verify_word_preview','save_word_draft','observe_word_draft_listing','verify_word_draft_readback'].includes(action.kind)){
+  if(['verify_word_preview','save_word_draft','observe_word_draft_listing','verify_word_draft_readback','open_word_draft_listing','open_verified_word_draft'].includes(action.kind)){
     const session=ownerIdentity(owner??null).sessionId
     const captured=captureHostedProject()
     const pin=action.wordInput
@@ -975,9 +979,9 @@ export async function actOnActivePreview(
     if(!action.expectedBinding||!session||!captured||!validWordInputRequest(pin)){return refuse('WORD_INPUT_AUTHORITY_UNAVAILABLE')}
     if(mutating&&(!action.wordInputAuthorized||typeof action.wordInputReceipt!=='string'||!/^social-draft-[a-f0-9]{64}$/.test(action.wordInputReceipt)||typeof action.wordDraftWitness!=='string')){return refuse('WORD_INPUT_AUTHORITY_UNAVAILABLE')}
     const assertCurrent=()=>{assertBoundPage();if(!captured.isCurrent()){throw new Error('STALE_TARGET')}}
-    const observe=async(mode:'preview'|'listing'|'readback'|'save_control',title:string)=>{
+    const observe=async(mode:'preview'|'listing'|'readback'|'save_control'|'listing_link'|'readback_link',title:string,ref?:string)=>{
       assertCurrent()
-      const trip=await runJson(run,nativeWordDraftScript(pin.accountName,mode,title))
+      const trip=await runJson(run,nativeWordDraftScript(pin.accountName,mode,title,ref))
       assertCurrent()
       if(trip.kind!=='answered'){throw new Error('NATIVE_DRAFT_OBSERVATION_UNAVAILABLE')}
       return trip.result as unknown as NativeDraftInspection
@@ -986,6 +990,25 @@ export async function actOnActivePreview(
       const source=await preparePinnedWordInput(pin,session,readHostedProjectFileSelection,assertCurrent,signal)
       const expected=await parseWordDraftWitness(source.bytes)
       const digest=await wordDraftWitnessDigest(expected)
+      if(action.kind==='open_word_draft_listing'||action.kind==='open_verified_word_draft'){
+        const mode=action.kind==='open_word_draft_listing'?'listing_link':'readback_link'
+        const ref=typeof action.wordDraftRef==='string'?action.wordDraftRef:undefined
+        if(mode==='readback_link'&&(!ref||!/^\d{1,32}$/.test(ref))){return refuse('DRAFT_COLD_NAVIGATION_IDENTITY_MISMATCH')}
+        const link=await observe(mode,expected.title,ref)
+        if(link.success&&link.code==='DRAFT_LIST_ALREADY_OPEN'){return {success:true,code:link.code}}
+        const ready=mode==='listing_link'?'DRAFT_LIST_NAVIGATION_LINK_READY':'DRAFT_COLD_NAVIGATION_LINK_READY'
+        if(!link.success||link.code!==ready||!link.point){return refuse(link.code)}
+        // Native pointer delivery to an otherwise valid link failed in a
+        // hidden Electron guest. For this nonmutating navigation use the
+        // ordinary href of the exact visible account/link, requalified inside
+        // the same current selected guest. Never provide an arbitrary URL.
+        assertCurrent()
+        try {
+          const trip=await runJson(run,nativeWordDraftScript(pin.accountName,mode,expected.title,ref,true))
+          if(trip.kind==='answered'&&trip.result.code!=='DRAFT_NAVIGATION_REQUESTED'){return refuse(trip.result.code??'DRAFT_NAVIGATION_UNAVAILABLE')}
+        } catch {return refuse('DRAFT_NAVIGATION_OUTCOME_UNKNOWN')}
+        return {success:true,code:'DRAFT_NAVIGATION_REQUESTED',note:'Only normal visible read-only draft navigation requested; verify the actual new page.'}
+      }
       const mode=action.kind==='observe_word_draft_listing'?'listing':action.kind==='verify_word_draft_readback'?'readback':'preview'
       const actual=await observe(mode,expected.title)
       if(!actual.success){return refuse(actual.code)}

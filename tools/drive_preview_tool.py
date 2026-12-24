@@ -14,7 +14,7 @@ import re
 from tools.desktop_ui import passthrough_json
 from tools.registry import registry, tool_error
 
-ACTIONS = ("elements", "click", "hover", "type", "scroll", "press", "strobe", "back", "forward", "reload", "pin_word", "import_word", "verify_word_preview", "save_word_draft", "observe_word_draft_listing", "verify_word_draft_readback")
+ACTIONS = ("elements", "click", "hover", "type", "scroll", "press", "strobe", "back", "forward", "reload", "pin_word", "import_word", "verify_word_preview", "save_word_draft", "observe_word_draft_listing", "verify_word_draft_readback", "open_word_draft_listing", "open_verified_word_draft")
 SCROLL_TO = ("top", "bottom")
 
 # Verbs that need something to act on — a ref from the last inventory, or a
@@ -67,7 +67,7 @@ def drive_preview_tool(
     verb = (action or "").strip().lower()
     if verb not in ACTIONS:
         return tool_error(f"action must be one of: {', '.join(ACTIONS)}.")
-    if verb in ("import_word", "verify_word_preview", "save_word_draft", "observe_word_draft_listing", "verify_word_draft_readback"):
+    if verb in ("import_word", "verify_word_preview", "save_word_draft", "observe_word_draft_listing", "verify_word_draft_readback", "open_word_draft_listing", "open_verified_word_draft"):
         if not valid_word_input(word_input) or any(v is not None for v in (ref,selector,text,key,submit,amount,to,limit,full,allow_shortcut,word_source)):
             return tool_error("Native Word draft action requires only the exact signed project Word input pin; no host path, selectors, or submit.")
     elif verb=="pin_word":
@@ -131,7 +131,7 @@ ACT_PREVIEW_SCHEMA = {
         "browser: browser_* tools. pin_word resolves the current signed project/task and verified document bytes without upload. "
         "import_word uses only an exact signed project/task Word file "
         "pin with the existing visible native WeChat new-draft import dialog. No file path or save/publish. "
-        "verify_word_preview compares source and actual editor and records the exact receipt; save_word_draft saves one verified draft only; observe_word_draft_listing requires unique matching native draft identity; verify_word_draft_readback independently compares the reopened native draft with source. A delivered input or attempted save is not a saved draft; unknown outcomes require read-only reconciliation."
+        "verify_word_preview compares source and actual editor and records the exact receipt; save_word_draft saves one verified draft only; observe_word_draft_listing requires unique matching native draft identity; verify_word_draft_readback independently compares the reopened native draft with source. open_word_draft_listing follows only an actually visible exact draft-list link, and open_verified_word_draft follows only the uniquely observed authorized draft from its independent listing. A delivered input or attempted save is not a saved draft; unknown outcomes require read-only reconciliation."
     ),
     "parameters": {
         "type": "object",
@@ -211,7 +211,7 @@ ACT_PREVIEW_SCHEMA = {
              "then": {"anyOf": [{"required": ["ref"]}, {"required": ["selector"]}]}},
             {"if": {"properties": {"action": {"const": "type"}}, "required": ["action"]}, "then": {"required": ["text"]}},
             {"if": {"properties": {"action": {"const": "press"}}, "required": ["action"]}, "then": {"required": ["key"]}},
-            {"if": {"properties": {"action": {"enum": ["import_word", "verify_word_preview", "save_word_draft", "observe_word_draft_listing", "verify_word_draft_readback"]}}, "required": ["action"]}, "then": {"required": ["word_input"]}},
+            {"if": {"properties": {"action": {"enum": ["import_word", "verify_word_preview", "save_word_draft", "observe_word_draft_listing", "verify_word_draft_readback", "open_word_draft_listing", "open_verified_word_draft"]}}, "required": ["action"]}, "then": {"required": ["word_input"]}},
             {"if": {"properties": {"action": {"const": "pin_word"}}, "required": ["action"]}, "then": {"required": ["word_source"]}},
         ],
     },

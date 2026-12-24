@@ -507,6 +507,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
       return {
         sessionId: canonicalId,
+        socialDraftQualification: launch.social_draft_qualification === true,
         persist: (sequence: number, operation: string, payload: Record<string, unknown>) =>
           persist(canonicalId, sequence, operation, payload),
         async retireUnstarted() {
@@ -519,6 +520,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
         bootstrap(pid: number) {
           return {
             sessiondb_transport: 'cloud-owner', request_identity: requestIdentity,
+            ...(launch.social_draft_qualification === true ? { social_draft_qualification: true } : {}),
             policy: { model: launch.model, account_id: launch.account_id, revision: launch.revision, origin: base.origin, cwd },
             scope: { session_id: canonicalId, execution_id, epoch, generation, pid }
           }

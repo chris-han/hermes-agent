@@ -62,6 +62,8 @@ export interface RendererWorkspacePort {
   interrupt?: DesktopWorkspaceApi['interrupt']
   sendNative?: DesktopWorkspaceApi['sendNative']
   send?: DesktopWorkspaceApi['send']
+  onSocialPreview?: DesktopWorkspaceApi['onSocialPreview']
+  respondSocialPreview?: DesktopWorkspaceApi['respondSocialPreview']
 }
 
 /** Host services consumed by the shared renderer; native capabilities stay optional. */
