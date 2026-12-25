@@ -7,6 +7,7 @@ import { useComposerVoice } from './use-composer-voice'
 const mocks = vi.hoisted(() => ({
   clearDraft: vi.fn(),
   conversationSubmits: [] as Array<(text: string) => Promise<void>>,
+  conversationParking: [] as Array<{ focusInput?: () => void; parkText?: (text: string) => void }>,
   onSubmit: vi.fn(async () => true),
   resetBrowseState: vi.fn(),
   triggerHaptic: vi.fn()
@@ -96,8 +97,13 @@ vi.mock('./use-auto-speak-replies', () => ({
 }))
 
 vi.mock('./use-voice-conversation', () => ({
-  useVoiceConversation: ({ onSubmit }: { onSubmit: (text: string) => Promise<void> }) => {
+  useVoiceConversation: ({ focusInput, onSubmit, parkText }: {
+    focusInput?: () => void
+    onSubmit: (text: string) => Promise<void>
+    parkText?: (text: string) => void
+  }) => {
     mocks.conversationSubmits.push(onSubmit)
+    mocks.conversationParking.push({ focusInput, parkText })
 
     return {
       end: vi.fn(async () => undefined),
@@ -124,6 +130,37 @@ describe('useComposerVoice voice submission', () => {
     cleanup()
     vi.clearAllMocks()
     mocks.conversationSubmits.length = 0
+    mocks.conversationParking.length = 0
+  })
+
+  it('preserves a busy-timeout barge transcript in the same editable draft without submitting', () => {
+    const focusInput = vi.fn()
+    const insertText = vi.fn()
+    renderHook(() =>
+      useComposerVoice({
+        busy: true,
+        clearDraft: mocks.clearDraft,
+        disabled: false,
+        focusInput,
+        insertText,
+        maxRecordingSeconds: 60,
+        onSubmit: mocks.onSubmit,
+        onTranscribeAudio: vi.fn(async () => ''),
+        sessionId: 'session-1',
+        target: 'tile:test'
+      })
+    )
+
+    const timeoutOwner = mocks.conversationParking[0]
+    // Mirrors the real chained hook's timeout callback after waiting for the
+    // active turn's interruption to settle.
+    timeoutOwner.parkText?.('等等，我想改一下。')
+    timeoutOwner.focusInput?.()
+
+    expect(insertText).toHaveBeenCalledExactlyOnceWith('等等，我想改一下。')
+    expect(focusInput).toHaveBeenCalledTimes(1)
+    expect(mocks.clearDraft).not.toHaveBeenCalled()
+    expect(mocks.onSubmit).not.toHaveBeenCalled()
   })
 
   it('uses live busy state when a retained voice callback submits after barge-in', async () => {
