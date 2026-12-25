@@ -174,3 +174,11 @@ export async function decodeHostedProjectFileResponse(resource:string, method:st
   if(digest!==hash){throw new Error('Project file bytes mismatch')}
   return {hash,bytes:raw.buffer,contentType:geo ? 'text/markdown' : response.headers.get('content-type')||'application/octet-stream'}
 }
+
+/** Operation names for the existing owner transport. Full request validation remains mandatory. */
+export function applicationOperation(path: string, method: string): string | null {
+  const endpoint = path.split('?')[0]
+  if (method === 'GET' && (endpoint === '/api/geo/cases' || endpoint === '/api/geo/observations' ||
+      /^\/api\/geo\/reviews\/[a-f0-9]{64}$/.test(endpoint))) {return 'geo.read'}
+  return method === 'POST' && endpoint === '/api/geo/reviews' ? 'geo.review' : null
+}

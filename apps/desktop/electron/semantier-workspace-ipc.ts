@@ -18,6 +18,10 @@ export { assertWorkspaceScope } from './semantier-workspace-client'
 export type { WorkspaceScope } from './semantier-workspace-client'
 
 export interface DesktopWorkspaceApi {
+  applicationInventory?: (origin: string, scope: WorkspaceScope) => Promise<unknown>
+  applicationModule?: (origin: string, scope: WorkspaceScope, id: string, digest: string) => Promise<string>
+  applicationProject?: (origin: string, scope: WorkspaceScope, id: string, revision: string, path: string,
+    method: string, body?: Record<string, unknown>) => Promise<unknown>
   projectMaterials: (origin: string, scope: WorkspaceScope) => Promise<WorkspaceProjectMaterials>
   projects: (origin: string, scope: WorkspaceScope) => Promise<WorkspaceProject[]>
   createProject: (origin: string, scope: WorkspaceScope, graph: WorkspaceProjectPin, consent: true) => Promise<WorkspaceProject>
@@ -321,6 +325,13 @@ return personal}
     return result
   }
 
+  ipcMain.handle('hermes:workspace:application-inventory', (_event, origin: string, scope: WorkspaceScope) =>
+    withProjectScope(origin, scope, client => client.applicationInventory(scope)))
+  ipcMain.handle('hermes:workspace:application-module', (_event, origin: string, scope: WorkspaceScope, id: string, digest: string) =>
+    withProjectScope(origin, scope, client => client.applicationModule(scope, id, digest)))
+  ipcMain.handle('hermes:workspace:application-project', (_event, origin: string, scope: WorkspaceScope,
+    id: string, revision: string, path: string, method: string, body?: Record<string, unknown>) =>
+    withProjectScope(origin, scope, client => client.applicationProject(scope, id, revision, path, method, body)))
   ipcMain.handle('hermes:workspace:project-materials', (_event, origin: string, scope: WorkspaceScope) =>
     withProjectScope(origin, scope, client => client.projectMaterials()))
   ipcMain.handle('hermes:workspace:projects', (_event, origin: string, scope: WorkspaceScope) =>

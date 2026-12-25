@@ -357,14 +357,14 @@ export function desktopOperationsOwnerPath(url: URL): string | null {
     : null
 }
 
-import { decodeHostedProjectFileResponse, hostedProjectOwnerPath } from '../../shared/src/hosted-project-transport'
+import { applicationOperation, decodeHostedProjectFileResponse, hostedProjectOwnerPath } from '../../shared/src/hosted-project-transport'
 
 export function createSemantierWorkspaceClient(origin: string, fetchSession: (input: string, init?: RequestInit) => Promise<Response>) {
   const base = new URL(normalizeSemantierWorkspaceOrigin(origin))
 
   async function request(path: string, body?: Record<string, unknown>, method = 'POST', signal?: AbortSignal, scope?: WorkspaceScope,
                          workbenchSession?: string,
-                         worker?: { claim: string; executionRef?: string; localTurn?: boolean }, returnStatus = false, multipart?:FormData) {
+                         worker?: { claim: string; executionRef?: string; localTurn?: boolean }, returnStatus = false, multipart?:FormData, application?: {id:string; revision:string}) {
     const hasBody=body!==undefined||multipart!==undefined
     const timeoutMs = hasBody ? 120_000
       : path.startsWith('/auth/weixin/login/status?') ? 25_000
@@ -384,6 +384,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       headers: {
         ...(hasBody ? { Origin:base.origin, 'X-Semantier-CSRF':'1' } : {}),
         ...(body ? { 'Content-Type': 'application/json' } : {}),
+        ...(application ? { 'X-Semantier-Application': application.id, 'X-Semantier-Installation': application.revision } : {}),
         ...(workbenchSession ? { 'X-Workbench-Session-Ref': workbenchSession } : {}),
         ...(worker ? { 'X-Semantier-Worker-Claim': worker.claim } : {}),
         ...(worker?.executionRef ? { 'X-Semantier-Worker-Execution': worker.executionRef } : {}),
@@ -432,6 +433,32 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       const payload=normalizeTenderWorkbenchBody(selected,body)
       const response = await request(selected.path,payload.json,method,signal,scope,selected.session,undefined,true,payload.multipart)
       return {response,binary:selected.binary}
+    },
+    async applicationInventory(scope: WorkspaceScope) {
+      const response = await request('/api/plugins?owner=renderer', undefined, 'GET', undefined, scope)
+      return response.json()
+    },
+    async applicationModule(scope: WorkspaceScope, id: string, digest: string) {
+      if (!/^[a-z0-9][a-z0-9_-]*$/.test(id) || !/^[a-f0-9]{64}$/.test(digest)) {
+        throw Error('Invalid application module')
+      }
+      const response = await request('/api/semantier-proxy/system/plugins/' + id + '/ui-module/' + digest,
+        undefined, 'GET', undefined, scope)
+      const bytes = await response.arrayBuffer()
+      const hash = await crypto.subtle.digest('SHA-256', bytes)
+      if (Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('') !== digest) {
+        throw Error('Application module changed')
+      }
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    },
+    async applicationProject(scope: WorkspaceScope, id: string, revision: string, path: string,
+                             method: string, body?: Record<string, unknown>) {
+      const resource = hostedProjectOwnerPath(path, method, body)
+      if (!resource || !applicationOperation(path, method) || !/^[a-z0-9][a-z0-9_-]*$/.test(id) ||
+          !/^[a-zA-Z0-9.:+_-]{1,128}$/.test(revision)) {throw Error('Unsupported application operation')}
+      const response = await request(resource, body, method, undefined, scope, undefined,
+        undefined, false, undefined, { id, revision })
+      return decodeHostedProjectFileResponse(resource,method,response)
     },
     async hostedProjectOperation(path: string, method: string, scope: WorkspaceScope, body?: Record<string, unknown>) {
       const resource = hostedProjectOwnerPath(path, method, body)

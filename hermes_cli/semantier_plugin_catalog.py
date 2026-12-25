@@ -8,6 +8,31 @@ REPO = "chris-han/semantier-skills"
 INDEX = f"https://api.github.com/repos/{REPO}/contents/marketplace/index.json?ref=main"
 
 
+def approved_application_releases(row):
+    """Only immutable alternates for the same first-party application are eligible."""
+    keys = ("id", "source", "path", "version", "package_ref", "content_hash")
+    primary = {k: row[k] for k in keys}
+    history = row.get("approved_releases", [])
+    policy = row.get("application")
+    if (not isinstance(policy, dict) or not isinstance(policy.get("routes"), list)
+            or not policy["routes"] or not isinstance(policy.get("roles"), list)
+            or not policy["roles"] or not isinstance(policy.get("operations"), list)
+            or not isinstance(history, list)):
+        raise ValueError("Invalid application publication")
+    versions, refs = set(), set()
+    for release in [primary, *history]:
+        if (not isinstance(release, dict) or set(release) != set(keys)
+                or any(release[k] != primary[k] for k in keys[:3])
+                or not all(isinstance(release[k], str) and release[k] for k in keys)
+                or not re.fullmatch("[a-f0-9]{40}", release["package_ref"])
+                or not re.fullmatch("sha256:[a-f0-9]{64}", release["content_hash"])
+                or release["version"] in versions or release["package_ref"] in refs):
+            raise ValueError("Invalid application release")
+        versions.add(release["version"])
+        refs.add(release["package_ref"])
+    return [primary, *history]
+
+
 def load_semantier_plugin_catalog():
     with urlopen(Request(INDEX, headers={"Accept": "application/vnd.github.raw+json"}), timeout=10) as response:
         document = json.load(response)
@@ -28,6 +53,8 @@ def load_semantier_plugin_catalog():
         release = {key: row[key] for key in ("id", "source", "path", "version", "package_ref", "content_hash")}
         rows[name] = {"name": name, "repo": REPO, "sha": row["package_ref"], "subdir": path,
                       "provider": "semantier", "release": release, "description": row.get("description", "")}
+        if "application" in row:
+            rows[name]["approved_releases"] = approved_application_releases(row)[1:]
     return rows
 
 
@@ -35,10 +62,10 @@ def resolve_selected_release(selection, identifier, ref):
     if not isinstance(selection, dict):
         raise ValueError("Invalid Semantier selection")
     rows = load_semantier_plugin_catalog()
-    row = next((r for r in rows.values() if r["release"] == selection), None)
-    if not row or identifier != f"{REPO}#{row['subdir']}" or ref != row["sha"]:
+    row = next((r for r in rows.values() if r["release"] == selection or selection in r.get("approved_releases", [])), None)
+    if not row or identifier != f"{REPO}#{row['subdir']}" or ref != selection["package_ref"]:
         raise ValueError("Selected Semantier release is unavailable")
-    return row["release"]
+    return dict(selection)
 
 
 def verify_release_tree(release, manifest, root):

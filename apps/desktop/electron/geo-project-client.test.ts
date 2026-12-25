@@ -20,3 +20,21 @@ it('uses the saved origin, signed owner and CSRF without retrying uncertain inte
     })
   }))
 })
+
+it('checks Workspace app module bytes, rejects an unknown route and keeps the signed binding', async () => {
+  const transport = vi.fn<typeof fetch>().mockImplementation(async () => new Response('draft'))
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+  const scope = { userId: 'actor', organizationId: 'org', workspaceId: 'workspace' }
+  const hash = '7743ce348d9284d677a185f33295b92266cc435a5b5f775029b300066d26693a'
+  await expect(client.applicationModule(scope, '../foreign', hash)).rejects.toThrow()
+  await expect(client.applicationProject(scope,'example','r1','/api/plugins/other','GET')).rejects.toThrow()
+  expect(transport).not.toHaveBeenCalled()
+  expect(await client.applicationModule(scope,'example',hash)).toBe('draft')
+  await expect(client.applicationModule(scope,'example','b'.repeat(64))).rejects.toThrow()
+  transport.mockResolvedValueOnce(Response.json({ cases: [] }))
+  await client.applicationProject(scope,'example','r1','/api/geo/cases?project=p_12345678&revision=1','GET')
+  expect(transport.mock.calls[2][1]?.headers).toMatchObject({
+    'X-Semantier-User-Id': 'actor', 'X-Semantier-Workspace-Id': 'workspace',
+    'X-Semantier-Installation':'r1','X-Semantier-Application':'example'
+  })
+})

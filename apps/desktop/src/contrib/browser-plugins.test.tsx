@@ -242,3 +242,70 @@ it('loads only an exact first-party-installed Next-Prompt on the real dynamic se
   rerender({path:'/session_123',chat:true})
   await vi.waitFor(()=>expect(load).toHaveBeenCalledWith('',next.id,expect.objectContaining({expectedPluginId:next.id})))
 })
+
+it('requires a bound first-party Workspace installation, rechecks registration and retires same-byte reinstalls', async () => {
+  vi.stubGlobal('hermesDesktop', undefined)
+  identity.mockResolvedValue(signed)
+  const id = 'review_example'
+  const path = '/review-example'
+  const release = {
+    id: 'chris-han/semantier-skills/plugins/' + id, path: 'plugins/' + id,
+    source: 'custom-marketplace', package_ref: '1'.repeat(40), content_hash: 'sha256:' + '2'.repeat(64), version: '0.1.0'
+  }
+  const module = {
+    ...tender.rendererModule, firstPartyPinned: true, routes: [path], operations: [], generation: 'one', release
+  }
+  const item = { id, sourceTier: 'workspace', enabled: true, rendererModule: module }
+  let plugins = [item]
+  vi.stubGlobal('fetch', async () => Response.json({ plugins }))
+  load.mockResolvedValue(id)
+  const { rerender } = renderHook(({ pathname }) => useBrowserPublishedPlugins(pathname), { initialProps: { pathname: '/chat' } })
+  await vi.waitFor(() => expect(registry.getArea(SIDEBAR_NAV_AREA).some(c => c.id === 'browser-inventory:' + id)).toBe(true))
+  expect(load).not.toHaveBeenCalled()
+  rerender({ pathname: path })
+  await vi.waitFor(() => expect(load).toHaveBeenCalledOnce())
+  const opts = load.mock.calls[0][2]
+  expect(opts.application.routes).toEqual([path])
+  expect(await opts.authorizeRegistration()).toBe(true)
+  module.generation = 'two'
+  expect(await opts.authorizeRegistration()).toBe(false)
+  act(() => window.dispatchEvent(new Event('focus')))
+  await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2))
+  expect(load.mock.calls[1][2].moduleGeneration).not.toBe(opts.moduleGeneration)
+  plugins = [{ ...item, rendererModule: { ...module, release: { ...release, path: 'plugins/foreign' } } }]
+  act(() => window.dispatchEvent(new Event('focus')))
+  await vi.waitFor(() => expect(registry.getArea(SIDEBAR_NAV_AREA).some(c => c.id === 'browser-inventory:' + id)).toBe(false))
+})
+
+it('discovers only verified signed applications on the native connection and fences a switch', async () => {
+  const id = 'review_example'
+  const path = '/review-example'
+  const release = {
+    id: 'chris-han/semantier-skills/plugins/' + id, path: 'plugins/' + id,
+    source: 'custom-marketplace', package_ref: '1'.repeat(40), content_hash: 'sha256:' + '2'.repeat(64), version: '0.1.0'
+  }
+  const app = { id, sourceTier: 'workspace', enabled: true, rendererModule: {
+    ...tender.rendererModule, firstPartyPinned: true, routes: [path], operations: ['geo.read'], generation: 'rev1', release
+  } }
+  const applicationInventory = vi.fn().mockResolvedValue({ plugins: [app, tender] })
+  const applicationModule = vi.fn().mockResolvedValue('signed source')
+  vi.stubGlobal('hermesDesktop', { workspace: { applicationInventory, applicationModule, applicationProject: vi.fn() } })
+  const origin = 'https://cloud.example'
+  const workspaceScope = { userId: 'signed-user', workspaceId: 'signed-workspace', organizationId: 'signed-org' }
+  const connection = { transport: 'semantier-workspace-http', connectionId: 'cloud', baseUrl: origin, workspaceScope } as import('@/global').HermesConnection
+  identity.mockResolvedValue(signed)
+  load.mockResolvedValue(id)
+  const { rerender } = renderHook(({ pathname }) => useBrowserPublishedPlugins(pathname, false, connection), {
+    initialProps: { pathname: '/tender-law-review' }
+  })
+  await vi.waitFor(() => expect(applicationInventory).toHaveBeenCalledWith(origin, workspaceScope))
+  expect(applicationModule).not.toHaveBeenCalled()
+  rerender({ pathname: path })
+  await vi.waitFor(() => expect(load).toHaveBeenCalledOnce())
+  expect(applicationModule).toHaveBeenCalledWith(origin, workspaceScope, id, digest)
+  const [bytes, plugin, opts] = load.mock.calls[0]
+  expect([bytes, plugin, opts.application.nativeOrigin]).toEqual(['signed source', id, origin])
+  identity.mockResolvedValue({ ...signed, organization_id: 'other' })
+  expect(await opts.authorizeRegistration()).toBe(false)
+  expect(opts.isCurrentGeneration()).toBe(false)
+})
