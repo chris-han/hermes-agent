@@ -35,6 +35,31 @@ class TestSentenceChunker:
         assert c.flush() == ["And"]
 
 
+    def test_cjk_streams_without_whitespace_and_preserves_short_mixed_fragments(self):
+        c = ts.SentenceChunker.from_config({"streaming": {"min_len": 6}})
+        assert c.feed("好。我们已经准备好了。e.g. use version 3.14 now. 继续。") == [
+            "好。我们已经准备好了。", "e.g. use version 3.14 now. "
+        ]
+        assert c.flush() == ["继续。"]
+        assert c.flush() == []
+
+    def test_cjk_closing_quotes_and_split_reasoning(self):
+        c = ts.SentenceChunker(6)
+        assert c.feed("<think>这是不应该朗读的推理。") == []
+        assert c.feed("</think>他说：“现在已经完成了吗？”我想确认一下！") == [
+            "他说：“现在已经完成了吗？”", "我想确认一下！"
+        ]
+        assert c.flush() == []
+
+    def test_cjk_long_sentences_emit_incrementally_without_eof(self):
+        c = ts.SentenceChunker()
+        first = "我会先核实实际运行过程，并且把已经完成的事项和正在等待的事项明确区分。"
+        second = "如果你需要我继续研究，我会保留对话上下文，并将新的任务交给正确负责的执行者！"
+        assert c.feed(first[:10]) == []
+        assert c.feed(first[10:] + second[:12]) == [first]
+        assert c.feed(second[12:]) == [second]
+        assert c.flush() == []
+
     def test_think_blocks_are_stripped_even_across_deltas(self):
         c = ts.SentenceChunker()
         assert c.feed("<think>secret reason") == []

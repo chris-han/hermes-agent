@@ -248,7 +248,9 @@ function normalizeLineBreaks(text: string): string {
 // the incomplete tail, flush everything on finish.
 // ---------------------------------------------------------------------------
 
-const SENTENCE_CUT_RE = /[.!?…。！？]+["'”’)\]]*\s+/g
+// CJK sentence punctuation does not require a following space; keep
+// whitespace-delimited ASCII punctuation to retain abbreviation handling.
+const SENTENCE_CUT_RE = /(?:[。！？]+["'”’）】』」)\]]*\s*|[.!?…]+["'”’)\]]*\s+)/g
 const MIN_SENTENCE_CHARS = 24
 
 export function cutSentences(

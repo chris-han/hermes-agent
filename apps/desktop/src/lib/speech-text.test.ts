@@ -258,6 +258,18 @@ describe('cutSentences', () => {
     expect(sentences).toHaveLength(2)
   })
 
+  it('streams Mandarin without spaces and keeps short Chinese and English fragments together', () => {
+    const text = '好。我们已经准备好了。e.g. use version 3.14 now. 继续。'
+    expect(cutSentences(text, false, 6)).toEqual({
+      sentences: ['好。我们已经准备好了。', 'e.g. use version 3.14 now.'],
+      rest: '继续。'
+    })
+    expect(cutSentences('他说：“现在已经完成了吗？”我想确认一下！', false, 6)).toEqual({
+      sentences: ['他说：“现在已经完成了吗？”', '我想确认一下！'],
+      rest: ''
+    })
+  })
+
   it('cuts a short CJK opener alone when the backend sends tts.streaming.min_len', () => {
     const text = '记得，叫团团。 然后我们再说第二句话，这一句要长一些才行。 '
 
@@ -272,6 +284,18 @@ describe('cutSentences', () => {
 })
 
 describe('IncrementalSpeechSentenceBuffer', () => {
+  it('streams long Chinese sentences split across deltas before finishing the reply', () => {
+    const buffer = new IncrementalSpeechSentenceBuffer()
+    const first = '我会先核实实际运行过程，并且把已经完成的事项和正在等待的事项明确区分。'
+    const second = '如果你需要我继续研究，我会保留对话上下文，并将新的任务交给正确负责的执行者！'
+
+    expect(buffer.append(first.slice(0, 10))).toEqual([])
+    expect(buffer.append(first.slice(10) + second.slice(0, 12))).toEqual([first])
+    expect(buffer.append(second.slice(12))).toEqual([second])
+    expect(buffer.flush()).toEqual([])
+    expect(buffer.flush()).toEqual([])
+  })
+
   it('does not hold later sentences when prose mentions a <thinking tag', () => {
     const buffer = new IncrementalSpeechSentenceBuffer()
 
