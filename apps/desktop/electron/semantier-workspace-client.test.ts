@@ -16,6 +16,7 @@ it('opens the exact signed SessionDB session and refuses a different owner proje
       sessions: [{ key: 'session_owned', label: 'Tender review', updatedAt: 1700000000000 }],
     },
   }))
+
   const client = createSemantierWorkspaceClient('https://cloud.example', transport)
 
   await expect(workspaceDesktopRead(client, '/api/sessions/session_owned')).resolves.toMatchObject({
@@ -107,6 +108,7 @@ it.each([
   const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({
     sessionId, messages: [{ messageId, linkedAttemptId: 'run', role: 'user' }]
   }))
+
   const client = createSemantierWorkspaceClient('https://cloud.example', transport)
 
   const page = await workspaceDesktopRead(client, `/api/sessions/${sessionId}/messages?order=latest&inspect_activity=1`)
@@ -154,8 +156,10 @@ it('uses server-owned keyset cursors without changing conversation identity', as
 it('addresses retained SessionDB history explicitly and preserves the Core history owner', async () => {
   const transport = vi.fn<typeof fetch>().mockImplementation(async input => {
     const url = new URL(String(input))
+
     return Response.json({ sessionId: url.searchParams.get('sessionKey'), messages: [] })
   })
+
   const client = createSemantierWorkspaceClient('https://cloud.example', transport)
 
   await client.history('session_original', '218')
@@ -470,14 +474,17 @@ it('waits for the Workspace proxy to read the signed schedule projection', async
 
 it('reads prepared source bytes through the signed scoped route and verifies the revision', async () => {
   const scope = { userId: 'user', workspaceId: 'workspace', organizationId: 'org' }
+
   const source = {
     sourceIdentityRef: 'governed-source:prepared_123',
     sourceHash: 'sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
     mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
   }
+
   const transport = vi.fn<typeof fetch>().mockImplementation(async () =>
     new Response('abc', { headers: { 'Content-Type': source.mediaType } })
   )
+
   const client = createSemantierWorkspaceClient('https://cloud.example', transport)
 
   await expect(client.readPreparedSourceDocument(scope, 'session_123', source)).resolves.toEqual(Buffer.from('abc'))
@@ -581,12 +588,14 @@ it('recovers a lost Cloud admission response with the exact same claim and execu
   const executionRef = 'e'.repeat(32)
   const claim = 'f'.repeat(43)
   const scope = { userId: 'owner', workspaceId: 'workspace', organizationId: 'org' }
+
   const transport = vi.fn<typeof fetch>()
     .mockRejectedValueOnce(new TypeError('Connection lost after admission'))
     .mockResolvedValueOnce(Response.json({
       session_id: 'workspace:session', execution_id: 'cloud:' + executionRef, owner_epoch: 3, generation: 2,
       launch: { model: 'pinned-model', account_id: 'payer', revision: 'pinned-revision' }
     }))
+
   const client = createSemantierWorkspaceClient('https://cloud.example', transport)
   const worker = await client.openCloudWorker('session', scope, executionRef, claim, '/owned/local', 'submission-1')
 
@@ -626,12 +635,14 @@ it('uses the existing read-only Runtime inventory for the selected Workspace', a
 
 it('projects signed SessionDB tool pairs for Inspector without changing the ordinary transcript', async () => {
   const sessionId = 'session_a15'
+
   const messages = [
     { messageId: '21', role: 'assistant', text: '', content: [
       { type: 'toolCall', id: 'call-1', name: 'read_file', arguments: {} },
     ] },
     { messageId: '22', role: 'toolResult', text: 'retained result', toolCallId: 'call-1' },
   ]
+
   const transport = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ sessionId, messages }))
   const client = createSemantierWorkspaceClient('https://cloud.example', transport)
   const path = `/api/sessions/${sessionId}/messages?order=latest`
@@ -672,10 +683,12 @@ it('projects only a selected signed Social development qualification into the pr
   const executionRef='a'.repeat(32)
   const claim='b'.repeat(43)
   const scope={userId:'owner',workspaceId:'workspace',organizationId:'org'}
+
   const client=createSemantierWorkspaceClient('https://cloud.example',vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({
     session_id:'workspace:session',execution_id:'cloud:'+executionRef,owner_epoch:3,generation:2,
     launch:{model:'pinned-model',account_id:'payer',revision:'pinned-revision',social_draft_qualification:true}
   })))
+
   const worker=await client.openCloudWorker('session',scope,executionRef,claim,'/owned/local','submit')
   expect(worker.socialDraftQualification).toBe(true)
   expect(worker.bootstrap(1234)).toMatchObject({social_draft_qualification:true,scope:{pid:1234,session_id:'workspace:session'}})

@@ -221,6 +221,7 @@ describe('watchRuntimePlugins dir watch (#66899)', () => {
     watchDirectory.mockResolvedValue({ id: 'watch-1' })
 
     let finishBundledLoad = () => {}
+
     const bundledReady = new Promise<void>(resolve => {
       finishBundledLoad = resolve
     })
@@ -1071,6 +1072,7 @@ describe('loader hardening: hangs, leaks, duplicate ids, stale incarnations', ()
     const restore = withBlobReroute()
     let current = true
     const id = 'generation-import-failure'
+
     let releaseImport = () => {}
     vi.stubGlobal(
       '__previousPluginImport',
@@ -1086,6 +1088,7 @@ describe('loader hardening: hangs, leaks, duplicate ids, stale incarnations', ()
         id,
         { isCurrentGeneration: () => current }
       )
+
       current = false
       await expect(loadRuntimePlugin(`export default { id: '${id}', register() {} }`, id)).resolves.toBe(id)
       releaseImport()

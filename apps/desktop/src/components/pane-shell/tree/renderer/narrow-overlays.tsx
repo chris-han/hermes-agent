@@ -164,6 +164,7 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
 
       event.preventDefault()
       const active = $narrowPaneReveal.get()?.id
+
       if (active && asimovPaneSide(active) === 'right') {recordRightPaneChoice('closed')}
       setReveal(null)
     }
@@ -327,6 +328,7 @@ export function NarrowOverlays({ globalHeader = false }: { globalHeader?: boolea
 
                 const select = () => {
                   if (asimovPaneSide(pane.id) === 'right') {recordRightPaneChoice(pane.id === 'files' ? 'files' : 'other')}
+
                   if (globalHeader && tree) {
                     const group = findGroupOfPane(tree, pane.id)
 

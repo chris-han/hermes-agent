@@ -217,6 +217,7 @@ async function loadRoot(
   const current = $projectTree.get()
 
   const sameScope = current.scopeKey === scopeKey && current.connectionKey === connectionKey
+
   if (!force && sameScope && current.cwd === cwd && (current.loaded || current.rootLoading)) {
     return
   }

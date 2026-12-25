@@ -141,6 +141,7 @@ it('keeps a signed project selectable when its materials request times out', asy
   const scrollIntoView = vi.fn()
   const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
   Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView })
+
   try {
     fireEvent.keyDown(await screen.findByRole('combobox', { name: 'Project' }), { key: 'Enter' })
     expect(await screen.findByRole('option', { name: projectRef })).toBeTruthy()

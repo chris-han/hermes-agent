@@ -44,6 +44,7 @@ it('uses the selected report pin for historical source bytes and rejects a subst
     artifact_ref: 'tender-review-report:original',
     artifact_hash: 'sha256:' + 'a'.repeat(64)
   }
+
   const historic = { ...context, report_pin: reportPin }
   const tender = vi.fn().mockResolvedValue(historic)
   const client = { readPreparedSourceDocument: vi.fn().mockResolvedValue(Buffer.from('abc')) }

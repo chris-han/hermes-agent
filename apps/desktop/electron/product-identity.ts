@@ -30,8 +30,10 @@ export const PRODUCT_IDENTITY: Readonly<ProductIdentity> =
 export function ensureDesktopOwnedDirectory(directory: string, resources?: string): void {
   if (process.platform !== 'win32' || !resources) {
     mkdirSync(directory, { recursive: true })
+
     return
   }
+
   if (existsSync(directory)) { return }
 
   const command = String.raw`
@@ -42,6 +44,7 @@ $p=[Console]::In.ReadToEnd()|ConvertFrom-Json
 $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 if(!(Test-Path -LiteralPath $p.directory)){New-NativeOwnedDirectory $p.directory $sid}
 `
+
   execFileSync(
     path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe'),
     ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(command, 'utf16le').toString('base64')],

@@ -74,10 +74,12 @@ describe('useProjectTree', () => {
 
   it('does not fall back after a failed root read from a superseded connection', async () => {
     let resolveRootFromA: ((result: HermesReadDirResult) => void) | undefined
+
     const sanitizeWorkspaceCwd = vi.fn(async () => ({
       cwd: '/fallback',
       sanitized: true
     }))
+
     readDir.mockImplementationOnce(
       () =>
         new Promise<HermesReadDirResult>(resolve => {
@@ -305,11 +307,13 @@ describe('useProjectTree', () => {
     'keeps $read results within the root generation (refresh=$refresh)',
     async ({ read, refresh }) => {
       const src = { name: 'src', path: '/p/src', isDirectory: true }
+
       const fresh = {
         name: 'fresh.txt',
         path: '/p/fresh.txt',
         isDirectory: false
       }
+
       let resolveOld!: (value: HermesReadDirResult) => void
 
       const oldRead = new Promise<HermesReadDirResult>(resolve => {
@@ -579,9 +583,11 @@ describe('useProjectTree', () => {
         })
     )
     readDir.mockResolvedValueOnce(ok([{ name: 'B-only.md', path: '/same/B-only.md', isDirectory: false }]))
+
     const { result, rerender } = renderHook(({ project }) => useProjectTree('/same', project), {
       initialProps: { project: 'p_a' }
     })
+
     await waitFor(() => expect(readDir).toHaveBeenCalledTimes(1))
     rerender({ project: 'p_b' })
     await waitFor(() => expect(result.current.data.map(node => node.name)).toEqual(['B-only.md']))
@@ -597,6 +603,7 @@ describe('useProjectTree', () => {
       cwd: '/fallback',
       sanitized: true
     }))
+
     readDir.mockResolvedValue({ entries: [], error: 'ENOENT' })
     ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
       readDir,
@@ -613,6 +620,7 @@ describe('useProjectTree', () => {
       cwd: '/home/me/projects',
       sanitized: true
     }))
+
     readDir.mockImplementation(async path => {
       if (path === '/deleted/worktree') {
         return { entries: [], error: 'ENOENT' }
@@ -644,6 +652,7 @@ describe('useProjectTree', () => {
       cwd: '/deleted/worktree',
       sanitized: false
     }))
+
     readDir.mockResolvedValue({ entries: [], error: 'ENOENT' })
     ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
       readDir,
