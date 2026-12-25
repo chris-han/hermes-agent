@@ -13,6 +13,7 @@ vi.mock('@/api/client',()=>({hermesApiAs:m.api}))
 vi.mock('@/renderer-host',()=>({getRendererHost:()=>({getConnectionFor:m.remote})}))
 vi.mock('@/store/gateway',()=>{
   const gateway={connectionState:'open',request:m.request}
+
   return {activeGateway:()=>gateway,gatewayActivationEpoch:()=>m.epoch}
 })
 vi.mock('@/store/session',async()=>({$connection:(await import('nanostores')).atom<unknown>(null)}))
@@ -21,11 +22,15 @@ vi.mock('@/store/projects',async()=>({$projectTree:(await import('nanostores')).
   projectRootCwd:(value:{root?:string}|undefined)=>value?.root??''}))
 vi.mock('@/store/connection-registry-state',async()=>({$connectionsRegistry:(await import('nanostores')).atom<unknown>(null)}))
 const local='p_1234abcd',remoteId='p_2345abcd'
+
 const remote={connectionId:'cloud',transport:'semantier-workspace-http',profile:'default',baseUrl:'https://cloud.test',
   workspaceScope:{userId:'a',organizationId:'o',workspaceId:'w'}}
+
 const chosen={logical_project_id:remoteId,name:'Same',binding_state:'BOUND' as const,binding_revision:9}
+
 const catalog=(revision=9)=>({scope:{actor_id:'a',organization_id:'o',workspace_id:'w'},
   projects:[{...chosen,binding_revision:revision},{...chosen,logical_project_id:'p_2345abce',name:'Same',binding_state:'UNBOUND'}]})
+
 beforeEach(()=>{
   m.api.mockReset();m.remote.mockReset();m.request.mockReset();m.epoch=1
   $projectScope.set(local)
@@ -41,8 +46,10 @@ it('explicitly correlates exact signed remote id and revision via captured local
   m.api.mockResolvedValue(catalog())
   const candidates=await readLinkableHostedProjects(ctx,'cloud')
   expect(candidates.projects).toEqual([chosen])
+
   const link={issuer:'https://cloud.test',actor_id:'a',organization_id:'o',workspace_id:'w',
     remote_project_id:remoteId,remote_binding_revision:'9'}
+
   m.request.mockResolvedValueOnce({revision:4,link})
   expect(await saveLocalProjectLink(ctx,3,candidates,chosen)).toEqual({revision:4,link})
   expect(m.request).toHaveBeenLastCalledWith('projects.host_link.set',{id:local,expected_revision:3,link})

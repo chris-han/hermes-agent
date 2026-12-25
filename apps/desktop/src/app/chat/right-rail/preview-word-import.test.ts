@@ -1,13 +1,17 @@
-// @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest'
+import { File as NodeFile } from 'node:buffer'
+
 // @ts-expect-error jsdom is the existing test runtime; the workspace does not ship its declarations.
 import { JSDOM } from 'jsdom'
-import { File as NodeFile } from 'node:buffer'
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from 'vitest'
+
 import { nativeWordInput, preparePinnedWordInput, resolveWordInputPin, validWordInputRequest } from './preview-word-import'
 
 const hash='sha256:8dcc7e601606217f3b754766511182a916b17e9a26a94c9d887104eba92e9bb2'
+
 const request={accountName:'系统之美',artifactSha256:hash,byteLength:4,taskRevision:3,selection:{
  kind:'file' as const,projectId:'p_1234abcd',bindingRevision:2,scopeEpoch:5,relativePath:'outbox/article.docx',name:'article.docx'}}
+
 const binding={logical_project_id:'p_1234abcd',session_ref:'ws:task',revision:3,project_binding_revision:2}
 const file=new NodeFile([new Uint8Array([80,75,3,4])],'article.docx',{type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}) as unknown as File
 const url='https://mp.weixin.qq.com/cgi-bin/appmsg?action=edit&isNew=1'
@@ -27,11 +31,12 @@ describe('selected native Word input',()=>{
  })
  it('rejects path, revision and exact-schema substitutions',()=>{
   expect(validWordInputRequest(request)).toBe(true)
+
   for(const pin of [{...request,artifactSha256:'bad'}, {...request,taskRevision:0},
     {...request,selection:{...request.selection,relativePath:'../article.docx'}},
     {...request,selection:{...request.selection,relativePath:'C:/article.docx'}},
     {...request,selection:{...request.selection,name:'a.pdf'}},
-    {...request,arbitraryPath:'C:/article.docx'}]) expect(validWordInputRequest(pin)).toBe(false)
+    {...request,arbitraryPath:'C:/article.docx'}]) {expect(validWordInputRequest(pin)).toBe(false)}
  })
  it('calls the real selection owner only for the exact session and current project',async()=>{
   const read=vi.fn(async()=>({file,hash,binding}))

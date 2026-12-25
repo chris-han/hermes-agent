@@ -121,8 +121,10 @@ export function createWorkspaceSessionReads(
     },
     async history(sessionKey: string, afterId?: string): Promise<WorkspaceHistory> {
       if (afterId !== undefined && !/^\d+$/.test(afterId)) { throw new Error('Invalid message cursor.') }
+
       const nativeHistory = async (): Promise<WorkspaceHistory> => {
         const nativeQuery = afterId === undefined ? '' : '?after_id=' + encodeURIComponent(afterId)
+
         const snapshot = await (await request(
           '/api/sessions/' + encodeURIComponent(sessionKey) + '/messages' + nativeQuery
         )).json()
@@ -168,9 +170,12 @@ export function agentSitrepAction(message: string) {
   if (message.startsWith('Fidelis SITREP — user requested a read-only status report.')) {
     throw new Error('Invalid SITREP request: the explicit read-only action is required.')
   }
+
   if (!/^\/sitrep(?:\s|$)/.test(message.trimStart())) { return undefined }
   const match = /^\/sitrep (all|agent_(?:scope|profile_scope)_[a-f0-9]{32}) ([a-f0-9]{64})$/.exec(message)
+
   if (!match) { throw new Error('Invalid SITREP request.') }
+
   return { name: 'agent_sitrep', arguments: { target: match[1], membership_sha256: match[2] } }
 }
 
@@ -178,6 +183,7 @@ export function agentSitrepAction(message: string) {
  * than streaming a model turn. Older owners reject the unknown action. */
 export async function requireAgentSitrepCompletion(response: Response, sessionId: string, requestId: string) {
   const body = await response.json()
+
   if (!body || body.ok !== true || body.session_id !== sessionId ||
     body.receipt_kind !== 'agent-sitrep-v1' || body.request_id !== requestId || body.model_ran !== false) {
     throw new Error('The original Main SITREP receipt is unavailable.')
@@ -187,10 +193,13 @@ export async function requireAgentSitrepCompletion(response: Response, sessionId
 export function assertAgentSitrepHistory(history: WorkspaceHistory, requestId: string) {
   const users = history.messages.flatMap((row, i) =>
     row.role === 'user' && row.metadata?.durable_request_id === requestId ? [i] : [])
+
   const reports = history.messages.flatMap((row, i) =>
     row.role === 'assistant' && row.metadata?.sitrep_request_id === requestId ? [i] : [])
+
   const report = history.messages[reports[0]]
   const data = report?.metadata?.sitrep_report
+
   if (users.length !== 1 || reports.length !== 1 || reports[0] !== users[0] + 1 ||
       report.metadata?.model_ran !== false || !data || typeof data !== 'object' ||
       (data as { request_ref?: unknown }).request_ref !== requestId) {

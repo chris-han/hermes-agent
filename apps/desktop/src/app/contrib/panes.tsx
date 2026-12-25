@@ -125,6 +125,7 @@ const ZONE_CONTENT = 'h-full [&>aside]:h-full [&>aside]:w-full [&>aside]:pt-0'
 export function FilesPane({ changeSessionCwd }: { changeSessionCwd: (cwd: string, sessionId?: string) => Promise<void> }) {
   const Pane = getRendererHost()?.workspaceTaskPanes?.Pane
   const files = <RightSidebarPane changeSessionCwd={changeSessionCwd} onActivateFile={previewFile} onActivateFolder={previewFile} />
+
   return (
     <div className={ZONE_CONTENT}>
       {Pane ? <Pane side="files">{files}</Pane> : files}

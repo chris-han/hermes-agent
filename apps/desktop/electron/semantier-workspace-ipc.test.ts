@@ -659,22 +659,29 @@ it('does not launch a local Cloud worker or normal stream for a signed SITREP', 
   const requestIdentity = 'report-one'
   const digest = 'a'.repeat(64)
   const message = '/sitrep all ' + digest
+
   const history = {sessionId:'original',messages:[
     {messageId:'1',role:'user',text:message,metadata:{durable_request_id:requestIdentity}},
     {messageId:'2',role:'assistant',text:'Verified report',metadata:{sitrep_request_id:requestIdentity,model_ran:false,sitrep_report:{request_ref:requestIdentity}}}
   ]}
+
   const posts: string[] = []
+
   const fetch = vi.fn(async (url:string, init?:RequestInit) => {
     if (url.endsWith('/auth/context')) {return Response.json(identity)}
+
     if (init?.method === 'POST') {
       posts.push(new URL(url).pathname)
       expect(new URL(url).pathname).toBe('/api/sessions/original/chat')
       expect(JSON.parse(String(init.body))).toEqual({message,requestIdentity,tool_action:{name:'agent_sitrep',arguments:{target:'all',membership_sha256:digest}}})
+
       return Response.json({ok:true,session_id:'original',receipt_kind:'agent-sitrep-v1',request_id:requestIdentity,model_ran:false})
     }
+
     if (url.includes('/api/history?')) {return Response.json(history)}
     throw new Error('Unexpected request '+url)
   })
+
   vi.mocked(session.fromPartition).mockReturnValue({fetch} as never)
   vi.mocked(ipcMain.handle).mockClear()
   vi.mocked(launchCloudWorkerTurn).mockClear()

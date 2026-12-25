@@ -1433,7 +1433,9 @@ export function setAsimovDockFitContainer(container: HTMLElement | null) {
   const hadFit = measuredDockFit
   asimovDockContainer = container
   measuredDockFit = false
+
   if (container) {refreshAsimovDockFit()}
+
   if (hadFit && !measuredDockFit) {$narrowViewport.set(Boolean(narrowQuery?.matches))}
 }
 
@@ -1441,43 +1443,55 @@ export function refreshAsimovDockFit() {
   // No dock-fitting owner outside a mounted, measurable Asimov root. The
   // original media-query owner is unchanged in other windows and non-DOM paths.
   const viewport = asimovDockContainer?.getBoundingClientRect().width ?? 0
+
   if (!asimovDockContainer || viewport <= 0 || !usesAsimovPaneLayout()) {return}
   measuredDockFit = true
   let narrow = Boolean(narrowQuery?.matches)
+
   if (!narrow) {
     const root = rootRow()
     const middle = root?.children.findIndex(child => allPaneIds(child).includes('workspace')) ?? -1
+
     if (root && middle >= 0) {
       const registered = registry.getArea('panes')
       const hidden = $hiddenTreePanes.get()
       const dismissed = $dismissedPanes.get()
       const collapsed = $collapsedTreeSides.get()
       const container = asimovDockContainer ?? document.body
+
       const ctx: TrackContext = {
         paneFor: id => registered.find(pane => pane.id === id),
         paneGone: id => hidden.has(id) || dismissed.has(id) || !registered.some(pane => pane.id === id),
         overrides: $paneStates.get()
       }
+
       const px = (css: string | null | undefined): number | null => {
         if (!css) {return null}
+
         if (/^\d+(?:\.\d+)?px$/.test(css)) {return Number.parseFloat(css)}
+
         return container ? resolveCssPx(container, css, true) : null
       }
+
       const demand = (child: LayoutNode): number => {
         if (subtreeGone(child, ctx) || (child.type === 'group' && child.minimized)) {return 0}
         // Flex browser tiles can be physically in the right lane without a
         // declared sidebar width. Use the existing rail fallback, not a new
         // route-specific width or a stale override for a flex-at-heart pane.
         const fixed = px(fixedTrackSize(child, 'row', ctx)) ?? SIDEBAR_DEFAULT_WIDTH
+
         const minima = allPaneIds(child).filter(id => !ctx.paneGone(id))
           .map(id => px(paneChrome(ctx.paneFor(id)).minWidth) ?? 0)
+
         return Math.max(fixed, ...minima)
       }
+
       const left = collapsed.has('left') ? 0 : root.children.slice(0, middle).reduce((sum, child) => sum + demand(child), 0)
       const right = collapsed.has('right') ? 0 : root.children.slice(middle + 1).reduce((sum, child) => sum + demand(child), 0)
       narrow = requiresAsimovDockOverlay(viewport, left, right)
     }
   }
+
   if ($narrowViewport.get() !== narrow) {$narrowViewport.set(narrow)}
 }
 
@@ -1485,6 +1499,7 @@ narrowQuery?.addEventListener('change', () => {
   if (measuredDockFit) {refreshAsimovDockFit()}
   else {$narrowViewport.set(Boolean(narrowQuery.matches))}
 })
+
 if (typeof window !== 'undefined') {
   window.addEventListener('resize', refreshAsimovDockFit)
   // These are the incumbent layout inputs. In particular a user explicitly

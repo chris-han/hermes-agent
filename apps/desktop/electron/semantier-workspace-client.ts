@@ -366,6 +366,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
                          workbenchSession?: string,
                          worker?: { claim: string; executionRef?: string; localTurn?: boolean }, returnStatus = false, multipart?:FormData) {
     const hasBody=body!==undefined||multipart!==undefined
+
     const timeoutMs = hasBody ? 120_000
       : path.startsWith('/auth/weixin/login/status?') ? 25_000
       : workbenchSession ? 60_000
@@ -425,12 +426,14 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
   return {
     async tenderWorkbenchCreate(scope:WorkspaceScope,label:string,requestIdentity:string) {
       const body=normalizeTenderWorkbenchCreate(label,requestIdentity)
+
       return request('/api/sessions',body,'POST',undefined,scope,undefined,undefined,true)
     },
     async tenderWorkbenchOperation(path:string,method:string,scope:WorkspaceScope,session?:string,body?:Record<string,unknown>,signal?:AbortSignal) {
       const selected=normalizeTenderWorkbenchOperation(path,method,session)
       const payload=normalizeTenderWorkbenchBody(selected,body)
       const response = await request(selected.path,payload.json,method,signal,scope,selected.session,undefined,true,payload.multipart)
+
       return {response,binary:selected.binary}
     },
     async hostedProjectOperation(path: string, method: string, scope: WorkspaceScope, body?: Record<string, unknown>) {
@@ -1028,6 +1031,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     },
     async explicitSitrep(sessionKey: string, message: string, requestIdentity: string, scope: WorkspaceScope, signal?: AbortSignal) {
       const toolAction = agentSitrepAction(message)
+
       if (!toolAction) {throw new Error('Invalid SITREP request.')}
 
       const path = '/api/sessions/' + encodeURIComponent(sessionKey) + '/chat'
