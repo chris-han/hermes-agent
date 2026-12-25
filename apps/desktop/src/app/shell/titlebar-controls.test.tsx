@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
 import { useEffect } from 'react'
 import { MemoryRouter, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useSidebarNavigation } from '@/app/chat/sidebar/use-sidebar-navigation'
+import { PALETTE_AREA, usePaletteContributions } from '@/app/command-palette/contrib'
 import { createBrowserWorkspaceHost } from '@/browser-workspace-host'
 import { registry } from '@/contrib/registry'
 import { I18nProvider } from '@/i18n'
@@ -118,29 +120,54 @@ describe('TitlebarControls fixed clusters', () => {
     }
   })
 
-  it('keeps Knowledge and Applications distinct with contributed routes', async () => {
-    const uninstallHost = installRendererHost(createBrowserWorkspaceHost())
-
+  it.each(['native', 'workspace'])('shows exactly one canonical Tender entry in the %s host', async (host) => {
+    const uninstallHost = installRendererHost({
+      ...createBrowserWorkspaceHost(),
+      ...(host === 'workspace' ? { workspaceNavigation: { applicationPaths: ['/tender-case-review'], sidebarTitle: ({ fallback }) => <>{fallback}</> } } : {})
+    })
     const disposeNav = registry.registerMany([
       { area: SIDEBAR_NAV_AREA, id: 'asset-nav', data: { path: '/knowledge-assets', label: 'My Assets' } },
-      { area: SIDEBAR_NAV_AREA, id: 'tender-nav', data: { path: '/tender-law-review', label: 'Tender Review' } }
+      { area: SIDEBAR_NAV_AREA, id: 'canonical-tender-nav', data: { path: '/tender-case-review', label: 'Tender Law' } },
+      { area: SIDEBAR_NAV_AREA, id: 'tender-nav', source: 'plugin:tender_journey', data: { path: '/tender-law-review', label: 'Tender Law Review' } },
+      { area: SIDEBAR_NAV_AREA, id: 'browser-inventory:tender_journey', source: 'browser:tender_journey', data: { path: '/tender-law-review', label: 'Tender Review loading' } },
+      { area: ROUTES_AREA, id: 'historical-tender-route', data: { path: '/tender-law-review' }, render: () => null }
     ])
 
     try {
-      renderControls('/tender-law-review', { asimov: true })
+      const nav = renderHook(() => useSidebarNavigation('advanced'))
+      expect(nav.result.current.map(item => item.route)).not.toContain('/tender-law-review')
+      expect(nav.result.current.filter(item => item.route === '/tender-case-review')).toHaveLength(1)
+      expect(registry.getArea(ROUTES_AREA).some(entry => entry.id === 'historical-tender-route')).toBe(true)
+      renderControls('/tender-case-review', { asimov: true })
       expect(screen.getByRole('button', { name: 'Applications' }).getAttribute('aria-current')).toBe('page')
-      expect(screen.getByRole('button', { name: 'Knowledge' }).getAttribute('aria-current')).toBeNull()
       fireEvent.pointerDown(screen.getByRole('button', { name: 'Knowledge' }), { button: 0, pointerType: 'mouse' })
       let menu = await screen.findByRole('menu')
       expect(within(menu).getByRole('menuitem', { name: 'My Assets' })).toBeTruthy()
-      expect(within(menu).queryByRole('menuitem', { name: 'Tender Review' })).toBeNull()
+      expect(within(menu).queryByRole('menuitem', { name: 'Tender Law' })).toBeNull()
       fireEvent.keyDown(menu, { key: 'Escape' })
       fireEvent.pointerDown(screen.getByRole('button', { name: 'Applications' }), { button: 0, pointerType: 'mouse' })
       menu = await screen.findByRole('menu')
-      expect(within(menu).getByRole('menuitem', { name: 'Tender Review' }).getAttribute('aria-current')).toBe('page')
-      expect(within(menu).queryByRole('menuitem', { name: 'My Assets' })).toBeNull()
+      expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Tender Law'])
     } finally {
       disposeNav()
+      uninstallHost()
+    }
+  })
+
+  it('retires only the stale legacy Tender command even if an old plugin is loaded', () => {
+    const uninstallHost = installRendererHost(createBrowserWorkspaceHost())
+    const run = vi.fn()
+    const dispose = registry.registerMany([
+      { area: PALETTE_AREA, id: 'tender-open', source: 'plugin:tender_journey', data: { id: 'tender-law-review.open', label: 'Open Tender Law Review', run } },
+      { area: PALETTE_AREA, id: 'knowledge-open', data: { id: 'knowledge.open', label: 'Open Knowledge', run } }
+    ])
+    try {
+      const { result } = renderHook(() => usePaletteContributions())
+      expect(result.current.map(item => item.id)).not.toContain('tender-law-review.open')
+      expect(result.current.map(item => item.id)).toContain('knowledge.open')
+      expect(run).not.toHaveBeenCalled()
+    } finally {
+      dispose()
       uninstallHost()
     }
   })

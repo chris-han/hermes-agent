@@ -6,6 +6,7 @@
 
 import { useContributions } from '@/contrib/react/use-contributions'
 import type { IconComponent } from '@/lib/icons'
+import { getRendererHost } from '@/renderer-host'
 
 export const PALETTE_AREA = 'palette'
 
@@ -32,9 +33,11 @@ export interface PaletteContribution {
 
 /** Contributed palette rows, with stable render keys. */
 export function usePaletteContributions(): Array<PaletteContribution & { key: string }> {
+  const semantierUi = getRendererHost()?.semantierUi === true
+
   return useContributions(PALETTE_AREA)
     .map(c => ({ key: `${c.source ?? 'core'}:${c.id}`, ...(c.data as PaletteContribution) }))
-    .filter(item => Boolean(item.label && item.run))
+    .filter(item => Boolean(item.label && item.run) && !(semantierUi && item.id === 'tender-law-review.open'))
 }
 
 /**

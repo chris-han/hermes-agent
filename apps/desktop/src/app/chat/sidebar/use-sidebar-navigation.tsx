@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { useContributions } from '@/contrib/react/use-contributions'
+import { getRendererHost } from '@/renderer-host'
 import { type InterfaceMode, shownInMode } from '@/store/interface-mode'
 import { applySidebarNavPrefs, SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 
@@ -9,6 +10,7 @@ import {
   ARTIFACTS_ROUTE,
   CAPABILITIES_ROUTE,
   MESSAGING_ROUTE,
+  routePathname,
   SIDEBAR_NAV_AREA,
   type SidebarNavContribution
 } from '../../routes'
@@ -54,6 +56,7 @@ export function useSidebarNavigation(interfaceMode: InterfaceMode) {
   // Contributed nav rows (plugins pairing a page with a sidebar entry) render
   // below the built-ins with the same chrome; active = at their route.
   const navContributions = useContributions(SIDEBAR_NAV_AREA)
+  const semantierUi = getRendererHost()?.semantierUi === true
 
   const contributedNav = useMemo<SidebarNavItem[]>(
     () =>
@@ -61,6 +64,12 @@ export function useSidebarNavigation(interfaceMode: InterfaceMode) {
         const data = c.data as Partial<SidebarNavContribution> | undefined
 
         if (!data?.path?.startsWith('/') || !data.label) {
+          return []
+        }
+
+        // The historical review route stays registered, but the canonical Tender
+        // application alone owns navigation (including signed inventory placeholders).
+        if (semantierUi && routePathname(data.path) === '/tender-law-review') {
           return []
         }
 
@@ -76,7 +85,7 @@ export function useSidebarNavigation(interfaceMode: InterfaceMode) {
           }
         ]
       }),
-    [navContributions]
+    [navContributions, semantierUi]
   )
 
   // Nav preferences (`sidebarNav.prefs` contributions): a plugin may hide rows
