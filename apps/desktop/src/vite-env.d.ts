@@ -55,9 +55,3 @@ declare module 'virtual:semantier-workspace-tender' {
 
   export const loadWorkspaceTender: NativeTenderWorkspaceLoader | null
 }
-
-declare module 'virtual:semantier-workspace-geo' {
-  import type { NativeGeoWorkspaceLoader } from '@/app/geo/native-geo-workspace-route'
-
-  export const loadWorkspaceGeo: NativeGeoWorkspaceLoader | null
-}

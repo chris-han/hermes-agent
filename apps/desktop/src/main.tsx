@@ -23,12 +23,10 @@ import '@/debug/dev-only'
 import { createRoot } from 'react-dom/client'
 import { HashRouter } from 'react-router'
 import { loadWorkspaceOperations } from 'virtual:semantier-workspace-operations'
-import { loadWorkspaceGeo } from 'virtual:semantier-workspace-geo'
 import { loadWorkspaceTender } from 'virtual:semantier-workspace-tender'
 
 import App from './app'
 import { NATIVE_OPERATIONS_ROUTE, ROUTES_AREA, SIDEBAR_NAV_AREA } from './app/routes'
-import { NativeGeoWorkspaceRoute } from './app/geo/native-geo-workspace-route'
 import { NativeTenderWorkspaceRoute } from './app/tender/native-tender-workspace-route'
 import { RootErrorBoundary } from './components/error-boundary'
 import { captureDeliveryIntent, openSource, revealTaskPane } from './components/pane-shell/reveal-task-pane'
@@ -57,10 +55,6 @@ if (window.hermesDesktop?.semantierUi) {
     operationsPreview: { mode: 'native-local', path: NATIVE_OPERATIONS_ROUTE, workspaces: [] },
     workspaceRoutePaths: new Set([NATIVE_OPERATIONS_ROUTE]),
   })
-  if (loadWorkspaceGeo) {registry.registerMany([
-    {id:'native-canonical-geo-route',area:ROUTES_AREA,data:{path:'/geo'},render:()=> <NativeGeoWorkspaceRoute/>},
-    {id:'native-canonical-geo-nav',area:SIDEBAR_NAV_AREA,data:{path:'/geo',label:'GEO',icon:'globe'}}
-  ])}
   if(loadWorkspaceTender) {registry.registerMany([
     {id:'native-canonical-tender-route',area:ROUTES_AREA,data:{path:'/tender-case-review'},render:()=> <NativeTenderWorkspaceRoute/>},
     {id:'native-canonical-tender-nav',area:SIDEBAR_NAV_AREA,data:{path:'/tender-case-review',label:'Tender Law',icon:'law'}}

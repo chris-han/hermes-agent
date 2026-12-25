@@ -659,7 +659,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
     pathOf(item) !== previewPath && pathOf(item) !== cockpitChatPath && !hiddenPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(pathOf(item))
   )
 
-  const applications = getRendererHost()?.workspaceNavigation?.applicationPaths ?? ['/tender-case-review', '/geo']
+  const applications = getRendererHost()?.workspaceNavigation?.applicationPaths ?? ['/tender-case-review']
 
   const groups = [
     {

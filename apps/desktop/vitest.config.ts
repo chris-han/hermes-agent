@@ -5,8 +5,6 @@ const reactUi: TestProjectConfiguration = {
   extends: './vite.config.ts',
   test: {
     name: 'ui',
-    // Linked Workspace dependencies must use the same React singleton as the desktop renderer.
-    server: { deps: { inline: [/@base-ui\//] } },
     environment: 'jsdom',
     // Keep padding regressions observable instead of mocking the stylesheet away.
     css: { include: [/status-stack\.css$/] },
