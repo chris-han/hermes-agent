@@ -302,8 +302,10 @@ function ProjectTreeRow({
   const renamingPath = useStore($renamingPath)
   const { locale }=useI18n()
   const projectPanes=getRendererHost()?.workspaceTaskPanes
+
   const intakeAvailable=useSyncExternalStore(projectPanes?.subscribeProjectFileIntake??noSubscribe,
     projectPanes?.hasProjectFileIntake??noIntake)
+
   const path = node.data?.id ?? ''
   const changeStore = useMemo(() => repoChangeKindForPath(path), [path])
   const changeKind: RepoChangeKind | undefined = useStore(changeStore)
@@ -318,10 +320,13 @@ function ProjectTreeRow({
   const isPlaceholder = Boolean(node.data.placeholder)
   const isErrorPlaceholder = node.data.placeholder === 'error'
   const editing = !hostedReadOnly && !isPlaceholder && renamingPath === node.data.id
+
   const chooseHosted = () => {
     const relative=relativeHostedNode(relativeTo||'',node.data.id)
+
     return relative ? selectHostedFile(relative,node.data.name) : null
   }
+
   const canIntake=Boolean(hostedReadOnly && intakeAvailable && !isFolder && !isPlaceholder)
   const chooseLabel=locale.startsWith('zh')?'\u9009\u7528\u6b64\u9879\u76ee\u6587\u4ef6':'Use this project file'
 
@@ -367,15 +372,21 @@ function ProjectTreeRow({
       onDragStart={event => {
         if(hostedReadOnly){
           const selected=canIntake?chooseHosted():null
-          if(!selected){event.preventDefault();return}
+
+          if(!selected){event.preventDefault();
+
+return}
+
           event.dataTransfer.effectAllowed='copy'
           event.dataTransfer.setData(HOSTED_PROJECT_FILE_MIME,JSON.stringify(selected))
           // React-Arborist's global HTML5Backend cancels custom native MIME
           // when no internal Tree drag source can begin. This is an external
           // read-only intake gesture, not a tree move: keep that backend out.
           event.stopPropagation()
+
           return
         }
+
         if (isPlaceholder || $renamingPath.get() === node.data.id) {
           event.preventDefault()
 
@@ -416,7 +427,9 @@ function ProjectTreeRow({
         <span className={cn('min-w-0 flex-1 truncate', !hostedReadOnly && changeKind && CHANGE_TINT[changeKind])}>{node.data.name}</span>
       )}
       {canIntake && <button aria-label={chooseLabel+' '+node.data.name} className="shrink-0 rounded px-1 text-xs hover:bg-muted focus-visible:ring"
-        onClick={event=>{event.stopPropagation();const selected=chooseHosted();if(selected){projectPanes?.chooseProjectFile(selected)}}} onPointerDown={event=>event.stopPropagation()}
+        onClick={event=>{event.stopPropagation();const selected=chooseHosted();
+
+if(selected){projectPanes?.chooseProjectFile(selected)}}} onPointerDown={event=>event.stopPropagation()}
         title={chooseLabel}
         type="button">
         <Codicon name="add" size="0.75rem"/>

@@ -321,16 +321,19 @@ describe('native bound preview lease', () => {
       try {
         const binding = activePreviewBinding(undefined, true)!
         const pending = readActivePreview({ require_live: true, expected_binding: binding, refresh_binding: true })
+
         const result = outcome === 'loaded'
           ? expect(pending).resolves.toMatchObject({
             text: 'refreshed document', binding: { tab_id: tabId, guest_id: 17, page_epoch: 2 }
           })
           : expect(pending).rejects.toThrow(outcome === 'guest replaced' ? 'STALE_TARGET' : 'PAGE_LOADING')
+
         expect(reader).not.toHaveBeenCalled()
 
         if (outcome !== 'still loading') {
           identity = { guest_id: outcome === 'loaded' ? 17 : 18, page_epoch: 2, loading: false }
         }
+
         await Promise.all([result, vi.runAllTimersAsync()])
         expect(reader).toHaveBeenCalledTimes(outcome === 'loaded' ? 1 : 0)
       } finally {
@@ -346,13 +349,17 @@ describe('native bound preview lease', () => {
     const url = 'http://localhost/read-during-refresh'
     const tabId = openPreview(urlTarget(url))!
     let epoch = 1
+
     const reader = vi.fn(async () => {
       if (epoch === 1) {
         epoch = 2
+
         return { text: 'old document', title: 'Refresh', url }
       }
+
       return { text: 'new document', title: 'Refresh', url }
     })
+
     const unregister = registerPreviewPageReader(tabId, reader, () => ({ guest_id: 17, page_epoch: epoch }))
 
     try {

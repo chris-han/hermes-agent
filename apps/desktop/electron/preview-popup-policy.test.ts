@@ -27,6 +27,7 @@ describe('preview popup policy', () => {
     for (const url of ['file:///secret', 'javascript:alert(1)', 'data:text/html,x', 'custom://x', 'https://user:pass@identity.example']) {
       expect(canOpenPreviewPopup({ ...request, url })).toBe(false)
     }
+
     expect(canOpenPreviewPopup({ ...request, workspaceOrigin: 'https://app.example' })).toBe(false)
     expect(canOpenPreviewPopup({ ...request, url: 'https://app.example/next', workspaceOrigin: 'https://app.example' })).toBe(true)
   })

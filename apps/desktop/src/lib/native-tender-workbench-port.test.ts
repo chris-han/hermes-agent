@@ -10,7 +10,9 @@ it('sends exact captured scope, never headers as authority, and preserves pinned
  expect(r.headers.get('x-content-sha256')).toBe('sha256:fixture');expect([...(new Uint8Array(await r.arrayBuffer()))]).toEqual([1,2,3])
 })
 it('discards a delayed old-scope response and refuses future calls',async()=>{
- let current=true;let release:(value:any)=>void=()=>{}
+ let current=true;
+
+let release:(value:any)=>void=()=>{}
  const operation=vi.fn(()=>new Promise<any>(resolve=>{release=resolve}))
  const port=createNativeTenderWorkbenchPort({tenderWorkbenchOperation:operation,cancelTenderWorkbenchOperation:vi.fn(async()=>{}),tenderWorkbenchCreate:vi.fn()},'https://example.invalid',scope,()=>current)
  const pending=port.request('/api/semantier-proxy/api/tender-review/history');current=false;release({status:200,body:{items:[1]}})

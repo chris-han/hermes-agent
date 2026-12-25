@@ -8,15 +8,18 @@ export function canOpenPreviewPopup(request: {
   workspaceOrigin?: string
 }): boolean {
   const { url, openerOrigin, referrer, inputAt, now, workspaceOrigin } = request
+
   if (inputAt === null || now < inputAt || now - inputAt > 5000 || !openerOrigin || openerOrigin === 'null') {
     return false
   }
 
   try {
     if (referrer && new URL(referrer).origin !== openerOrigin) {return false}
+
     if (url === 'about:blank') {return true}
 
     const target = new URL(url)
+
     return (target.protocol === 'https:' || target.protocol === 'http:') &&
       !target.username && !target.password && (!workspaceOrigin || target.origin === workspaceOrigin)
   } catch {

@@ -828,8 +828,10 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
       if (!hasLivePreviewSurface(owner)) {
         if(['import_word','pin_word','verify_word_preview','save_word_draft','observe_word_draft_listing','verify_word_draft_readback','open_word_draft_listing','open_verified_word_draft'].includes(String(p.action))){
           answerValue(request,{success:false,code:'WORD_INPUT_AUTHORITY_UNAVAILABLE',error:'Word import requires the current signed native pane and artifact owner.'})
+
           return
         }
+
         const remote = await requestPopoutPreviewAct(action, owner)
 
         if (remote) {

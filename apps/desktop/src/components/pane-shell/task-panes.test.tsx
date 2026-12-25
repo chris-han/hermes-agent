@@ -34,6 +34,7 @@ it('preserves typed review drafts through folding and can inspect without steali
 
 it('places context in the global Inspector even when the page has no custom left rail', () => {
   const panes = createTaskPanes()
+
   const tree = (open: boolean) => <>
     <panes.Pane side="sidebar"><span>Sessions</span></panes.Pane>
     <panes.Pane side="inspector"><span>Default Inspector</span></panes.Pane>
@@ -139,6 +140,7 @@ it('keeps ordinary Files when only the left task rail is published and projects 
   const allow = vi.fn(() => true)
   const reveal = vi.fn()
   panes.bind(reveal, () => allow)
+
   function Body({ scope }: { scope?: string }) {
     return <>
       <panes.Rail title="Inputs">Materials</panes.Rail>
@@ -148,6 +150,7 @@ it('keeps ordinary Files when only the left task rail is published and projects 
       </panes.Files>}
     </>
   }
+
   const view = render(<Body />)
   expect(screen.getByText('Authorized project files')).toBeTruthy()
   view.rerender(<Body scope="A" />)
@@ -170,14 +173,18 @@ it('keeps ordinary Files when only the left task rail is published and projects 
 
 it('chooses a typed hosted file only in the matching current task project-files pane',()=>{
   const panes=createTaskPanes(),choose=vi.fn()
+
   const app=(scope:string)=><>
     <panes.Pane side="files"><span>Existing project files</span></panes.Pane>
     <panes.Files labels={{deliverables:'Deliverables',projectFiles:'Project files'}} scope={scope}>Task outputs</panes.Files>
   </>
+
   const view=render(app('task1'))
   const dispose=panes.bindProjectFileIntake('task1',choose)
+
   const selection={kind:'file' as const,projectId:'p_1234abcd',bindingRevision:2,scopeEpoch:7,
     relativePath:'inputs/note.docx',name:'note.docx'}
+
   expect(panes.chooseProjectFile(selection)).toBe(false)
   fireEvent.click(screen.getByText('Project files'))
   expect(panes.chooseProjectFile(selection)).toBe(true)
@@ -204,14 +211,18 @@ it('injects one hosted project owner into the existing panes; late results and o
   const pending = new Promise<typeof task>(resolve=>{finish=resolve})
   let notify!: ()=>void
   const unlisten = vi.fn()
+
   const port = {
-    subscribeHostedProject: (listener:()=>void) => {notify=listener; return unlisten},
+    subscribeHostedProject: (listener:()=>void) => {notify=listener;
+
+ return unlisten},
     getHostedProject: () => state,
     captureHostedProject: () => ({key:'exact',project,isCurrent:()=>true}),
     readHostedTaskBinding: vi.fn(()=>pending),
     bindHostedTask: vi.fn(async()=>task),
     readHostedProjectFileSelection: vi.fn(async()=>({file:new File([],'a.docx'),hash:'sha256:abc',binding:task})),
   }
+
   const detachA = panes.bindHostedProjectAccess(port)
   expect(panes.getHostedProject()).toBe(state)
   expect(notice).toHaveBeenCalledTimes(1)
