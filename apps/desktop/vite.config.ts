@@ -199,7 +199,9 @@ const workspaceOfficeRoot = path.join(workspaceSrc, 'screens/source-evidence')
 const workspaceOperationsEntry = path.join(workspaceSrc, 'screens/operations-workbench/native-operations-read-view.tsx')
 const desktopSrc = path.join(__dirname, 'src')
 const workspaceOperationsId = 'virtual:semantier-workspace-operations'
+const workspaceGeoId = 'virtual:semantier-workspace-geo'
 const workspaceTenderId = 'virtual:semantier-workspace-tender'
+const workspaceGeoEntry = path.join(workspaceSrc,'routes/-native-geo-workbench-view.tsx')
 const workspaceTenderEntry = path.join(workspaceSrc,'routes/-native-tender-workbench-view.tsx')
 
 function sharedAsimovSource(): Plugin {
@@ -208,6 +210,7 @@ function sharedAsimovSource(): Plugin {
     enforce: 'pre',
     resolveId(source, importer, options) {
       if (source === workspaceOperationsId) {return '\0' + workspaceOperationsId}
+      if (source === workspaceGeoId) {return '\0' + workspaceGeoId}
       if (source === workspaceTenderId) {return '\0' + workspaceTenderId}
 
       if (!source.startsWith('@/')) {return null}
@@ -217,6 +220,7 @@ function sharedAsimovSource(): Plugin {
       return this.resolve(path.join(owner, source.slice(2)), importer, { ...options, skipSelf: true })
     },
     load(id) {
+      if(id==='\0'+workspaceGeoId){return fs.existsSync(workspaceGeoEntry) ? 'export const loadWorkspaceGeo = () => import('+JSON.stringify(workspaceGeoEntry.replaceAll('\\','/'))+')' : 'export const loadWorkspaceGeo = null'}
       if(id==='\0'+workspaceTenderId){return fs.existsSync(workspaceTenderEntry) ? 'export const loadWorkspaceTender = () => import('+JSON.stringify(workspaceTenderEntry.replaceAll('\\','/'))+')' : 'export const loadWorkspaceTender = null'}
       if (id !== '\0' + workspaceOperationsId) {return null}
 
@@ -230,7 +234,7 @@ function sharedAsimovSource(): Plugin {
     transform(code, id) {
       if (!fs.existsSync(workspaceOperationsEntry) || path.normalize(id) !== path.join(desktopSrc, 'styles.css')) {return null}
 
-      const folders = ['screens/operations-workbench', 'components/asimov', 'components/ui', 'screens/knowledge-base/graph/showcase', ...(fs.existsSync(workspaceTenderEntry)?['screens/ontology-workbench2','screens/source-evidence','screens/tender-case-review']:[])]
+      const folders = [...(fs.existsSync(workspaceGeoEntry)?['screens/geo','screens/source-evidence']:[]),'screens/operations-workbench', 'components/asimov', 'components/ui', 'screens/knowledge-base/graph/showcase', ...(fs.existsSync(workspaceTenderEntry)?['screens/ontology-workbench2','screens/source-evidence','screens/tender-case-review']:[])]
 
       const directives = folders.map(folder =>
         '@source ' + JSON.stringify(path.relative(desktopSrc, path.join(workspaceSrc, folder)).replaceAll('\\', '/')) + ';')
@@ -406,6 +410,7 @@ export default defineConfig(({ command }) => ({
       'index.html',
       ...[
         workspaceOperationsEntry,
+        workspaceGeoEntry,
         workspaceTenderEntry,
         path.join(workspaceOfficeRoot, 'office-document-renderer-slot.tsx')
       ].filter(file => fs.existsSync(file)).map(file => path.relative(__dirname, file).replaceAll('\\', '/'))
