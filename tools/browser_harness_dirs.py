@@ -27,7 +27,10 @@ class HarnessDaemon:
         return self.runtime / f"bu-{self.name}.pid"
 
     def apply(self, env: dict) -> None:
-        env.update(BU_NAME=self.name, BH_RUNTIME_DIR=str(self.runtime), BH_RUNTIME_DIR_SHARED="1",
+        # Keep the PID/lease name on cold local starts (0.1.16 otherwise
+        # aliases it to an owner on "default"). Never opt into cloud solving.
+        env.update(BH_NAMED_LOCAL_DAEMON="1", BU_CAPTCHA_SOLVER="off",
+                   BU_NAME=self.name, BH_RUNTIME_DIR=str(self.runtime), BH_RUNTIME_DIR_SHARED="1",
                    BH_TMP_DIR=str(self.temporary), BH_TMP_DIR_SHARED="1")
 
 

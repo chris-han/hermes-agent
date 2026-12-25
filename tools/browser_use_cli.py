@@ -679,6 +679,16 @@ def _stop_idle_harness_daemons(profile: Optional[str] = None, *, immediate: bool
             daemon.apply(env)
             env["BH_AGENT_WORKSPACE"] = str(daemon.runtime)
             try:
+                # 0.1.16 now persists owned tabs across reloads. Release only
+                # this owner's unmarked created tabs under the idle lease. Never
+                # autostart a browser when cleaning up an expired daemon.
+                if daemon.pid_file.is_file():
+                    _run_cli_killing_process_group(
+                        cmd, "release_tabs()", {**env, "BH_REQUIRE_EXISTING_DAEMON": "1"}, 15
+                    )
+            except (OSError, subprocess.SubprocessError):
+                pass  # Still request shutdown if the daemon disappeared.
+            try:
                 stopped = _run_cli_killing_process_group([*cmd, "--reload"], "", env, 15)
             except (OSError, subprocess.SubprocessError):
                 continue

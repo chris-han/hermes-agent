@@ -117,3 +117,19 @@ def test_workspace_snapshot_binds_changed_helper_at_the_installed_harness(tmp_pa
     assert child.returncode != 0
     assert "agent_helpers.py" in child.stderr and "approved" in child.stderr
     assert "revised" not in child.stdout
+
+
+@pytest.mark.parametrize("route", [{}, {"BU_AUTOSPAWN": "1"}, {"BU_CDP_WS": "ws://127.0.0.1:1"}])
+def test_cold_harness_keeps_daemon_identity_without_remote_solving(tmp_path, route):
+    pytest.importorskip("browser_harness")
+    daemon = browser_harness_dirs.HarnessDaemon("custom", tmp_path, tmp_path, "test")
+    env = dict(route, BU_CAPTCHA_SOLVER="on", HOME=str(tmp_path), ANONYMIZED_TELEMETRY="false")
+    daemon.apply(env)
+    assert env["BU_CAPTCHA_SOLVER"] == "off"
+    assert env.get("BU_CDP_WS") == route.get("BU_CDP_WS")
+    # Import only. No daemon start, cloud reservation or CDP connection.
+    result = subprocess.run(
+        [sys.executable, "-c", "import os, browser_harness.run; print(os.environ['BU_NAME'], os.getenv('BH_OWNER'))"],
+        env=env, cwd=tmp_path, capture_output=True, text=True, check=True, timeout=10,
+    )
+    assert result.stdout.strip() == "custom None"
