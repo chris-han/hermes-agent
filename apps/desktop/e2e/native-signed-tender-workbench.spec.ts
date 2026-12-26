@@ -4,6 +4,37 @@ import { basename } from 'node:path'
 
 import { setupMockBackend } from './fixtures'
 import { expect, test } from './test'
+
+// Playwright evaluates these callbacks in the native page. Keep the preload
+// subset local to this spec: the E2E project excludes the renderer graph.
+interface SignedWorkspaceIdentity {
+  authenticated: boolean
+  dataset_type?: string | null
+  organization_id?: string | null
+  user?: { user_id: string } | null
+  workspace?: { id: string } | null
+}
+
+declare const window: Window & {
+  hermesDesktop?: {
+    semantierUi?: boolean
+    connections: {
+      save(input: { kind: 'cloud'; label: string; transport: 'semantier-workspace-http'; url: string }):
+        Promise<{ ok: boolean; connection: { id: string } }>
+      setPrimary(id: string): Promise<{ ok: boolean }>
+    }
+    workspace?: {
+      passwordLogin(origin: string, login: string, password: string): Promise<SignedWorkspaceIdentity>
+      identity(origin: string): Promise<SignedWorkspaceIdentity>
+      tenderWorkbenchOperation(
+        origin: string,
+        scope: { userId: string; workspaceId: string; organizationId: string },
+        path: string, method: 'GET', requestId: string, session?: string
+      ): Promise<{ status: number; body: unknown } | { status: number; bytes: Uint8Array }>
+    }
+  }
+}
+
 const origin = process.env.VV_TENDER_TARGET === '4473' ? 'https://localhost:4473' : 'https://localhost:31443'
 const accountFile = process.env.VV_TENDER_ACCOUNT_FILE
 const reviewFile = process.env.VV_TENDER_REVIEW_FILE
