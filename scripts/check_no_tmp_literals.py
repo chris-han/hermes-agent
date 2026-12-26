@@ -178,9 +178,9 @@ def _git_ignored(root: Path) -> set[Path]:
     return {root / rel for rel in out.split("\0") if rel}
 
 
-def iter_files(root: Path | None = None):
+def iter_files(root: Path | None = None, *, tracked_snapshot=False):
     root = (root or ROOT).resolve()
-    ignored = _git_ignored(root)
+    ignored = set() if tracked_snapshot else _git_ignored(root)
     for dirpath, dirnames, filenames in os.walk(root):
         here = Path(dirpath)
         rel_here = here.relative_to(root) if here != root else Path()
@@ -194,18 +194,20 @@ def iter_files(root: Path | None = None):
                 yield path
 
 
-def scan(paths=None, root: Path | None = None) -> dict[str, list[tuple[int, str]]]:
+def scan(paths=None, root: Path | None = None, *, strict=False) -> dict[str, list[tuple[int, str]]]:
     """Repo-relative POSIX path -> [(lineno, line)] for every file with at least one hit."""
     root = (root or ROOT).resolve()
     hits: dict[str, list[tuple[int, str]]] = {}
-    files = list(paths) if paths else list(iter_files(root))
+    files = list(paths) if paths else list(iter_files(root, tracked_snapshot=strict))
     for path in files:
         path = Path(path).resolve()
         if paths and _skip_file(path):
             continue
         try:
-            text = path.read_text(encoding="utf-8-sig", errors="ignore")
+            text = path.read_text(encoding="utf-8-sig", errors="strict" if strict else "ignore")
         except OSError:
+            if strict:
+                raise
             continue
         found = list(_iter_lines_with_hits(text, path.suffix))
         if found:

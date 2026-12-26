@@ -260,7 +260,8 @@ def test_pre_push_judges_a_checker_branch_pushed_from_an_older_checkout(tmp_path
 
 
 def test_hooks_prefer_the_repo_virtualenv_over_path_python(tmp_path):
-    repo = _engine_repo(tmp_path)
+    repo, _ = _pushable(tmp_path)
+    _branch_with_checker(repo, "feature", {})
     assert _check(repo, "--install-hook", "pre-commit").returncode == 0
     fake = tmp_path / "fakebin"
     fake.mkdir()
@@ -270,7 +271,7 @@ def test_hooks_prefer_the_repo_virtualenv_over_path_python(tmp_path):
         (fake / name).chmod(0o755)
     env = _env()
     env["PATH"] = f"{fake}{os.pathsep}{env['PATH']}"
-    (repo / ".venv").symlink_to(Path(sys.prefix), target_is_directory=True)
+    assert (repo / ".venv").resolve() == Path(sys.prefix).resolve()
     _write(repo, {"pkg/b.py": "def b():\n    return 2\n"})
     _git(repo, "add", "--", "pkg/b.py")
     proc = _sh(repo, "git", "commit", "-q", "-m", "venv", env=env)
@@ -452,3 +453,9 @@ def test_tooling_failure_exits_2_without_a_traceback(tmp_path, monkeypatch, caps
     assert cli.main(["--base", base, "--head", "HEAD"]) == 2
     err = capsys.readouterr().err
     assert err.startswith("code health:") and "npm" in err
+
+
+def test_immutable_python_checks_require_baseline(tmp_path):
+    repo = _engine_repo(tmp_path)
+    proc = _check(repo, "--staged", "--only", "ruff,footguns,no-tmp")
+    assert proc.returncode != 0 and "refs/remotes/origin/main" in proc.stderr

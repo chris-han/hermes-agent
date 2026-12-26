@@ -392,7 +392,7 @@ def test_native_manifest_refuses_incompatible_or_unbound_inputs(damage):
         'graph-key': (package['native']['graph'], 'key', package['feed']['key']+'.other'),
         'oversized-root': (package['artifact'], 'size', 480000001),
         'chunks': (package['artifact'], 'chunks', {}),
-        'darwin': (package, 'platform', 'darwin'),
+        'darwin': (package, 'platform', 'darwin'),  # os-marker: ok — manifest platform is test data, not the host OS
         'duplicate-platform': (manifest, 'packages', [package, deepcopy(package)]),
     }
     container, key, damaged_value = mutations[damage]

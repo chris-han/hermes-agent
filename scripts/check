@@ -38,7 +38,7 @@ if sys.version_info < (3, 11):
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-from scripts.code_health import gitio  # noqa: E402
+from scripts.code_health import gitio, python_gate  # noqa: E402
 from scripts.code_health.ruff_runner import resolve_ruff  # noqa: E402
 
 _HOOK_MARK = "# hermes-agent scripts/check hook"
@@ -203,7 +203,24 @@ def _run_all(args: argparse.Namespace) -> dict[str, tuple[int, str]]:
         head = gitio.resolve_rev(REPO, args.commit)
         tree = gitio.resolve_tree(REPO, head)
     with _tree_snapshot(tree) as (root, env):
-        return _run_jobs(_jobs(args.only, args.base, head, root, env))
+        names = args.only
+        results = {}
+        selected = python_gate.CHECKS.intersection(names)
+        if selected:
+            # A branch introducing the engine must still satisfy the absolute guards.
+            base = gitio.resolve_rev(REPO, "refs/remotes/origin/main")
+            if gitio.git(REPO, "ls-tree", base, "--", "scripts/code_health/python_gate.py"):
+                base = python_gate.trusted_base(REPO, head, args.staged, args.base)
+                verdict = python_gate.judge(REPO, base, head, root, _tree_snapshot, selected)
+                if verdict is not None:
+                    results["python-delta"] = verdict
+                    mandatory = python_gate.remaining(names)
+                    names = [name for name in names if name in mandatory]
+                else:
+                    results["python-delta"] = (1, "Policy/config changed: comparison incompatible. "
+                                               "Full checks follow. Independent approval required.")
+        results.update(_run_jobs(_jobs(names, args.base, head, root, env)))
+        return results
 
 
 def _hooks_dir() -> Path:
@@ -276,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
     # A passing health run still carries advisories and comment-allowed findings that the
     # reviewer must see, so its report is always shown.
     for name, (code, output) in results.items():
-        if code != 0 or name == "health":
+        if code != 0 or name in {"health", "python-delta"}:
             label = "failed" if code != 0 else "ok"
             print(f"\n=== {name} ({label}) ===\n{output.rstrip()}")
     status = "FAILED: " + ", ".join(failed) if failed else "ok"

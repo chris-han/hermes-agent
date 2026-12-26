@@ -3,8 +3,7 @@ name: Lint (ruff + ty)
 # Three things here:
 #   1. Advisory diff — ruff + ty diagnostics as a diff vs the target branch.
 #      Writes a Markdown summary to the run page. Exit zero always.
-#   2. Blocking ``ruff check .`` — enforces the explicit rules in
-#      ``[tool.ruff.lint.select]`` (currently PLW1514). Failure blocks merge.
+#   2. Blocking immutable Python comparison (absolute on policy changes).
 #      Separate job so the advisory diff still runs even when enforcement
 #      fails.
 #   3. Blocking code-health ratchet (``scripts/code_health``) for Python and TypeScript.
@@ -138,12 +137,6 @@ jobs:
         uses: ./.github/actions/check-clean-worktree
 
   ruff-blocking:
-    # Enforce the rules in pyproject.toml [tool.ruff.lint.select]. Currently
-    # PLW1514 (unspecified-encoding) — catches bare ``open()`` /
-    # ``read_text()`` / ``write_text()`` calls that default to locale
-    # encoding on Windows. Failure here blocks merge; the advisory
-    # ``lint-diff`` job above runs independently so reviewers still get
-    # the diff comment even when enforcement fails.
     name: ruff enforcement (blocking)
     if: inputs.python
     runs-on: ubuntu-latest
@@ -152,6 +145,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
+          fetch-depth: 0
           ref: ${{ inputs.commit }}
 
       - uses: ./.github/actions/setup-pm
@@ -164,11 +158,15 @@ jobs:
         with:
           command: python -m scripts.ci.python_packages "$(python -m scripts.code_health --print-pins)"
 
-      - name: ruff check  .
-        # No --exit-zero, no || true. Exit code propagates to the job,
-        # which propagates to the required-check gate.
+      - name: Check Ruff, Windows portability and temporary paths
+        env:
+          PYTHON_GATE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          ruff check .
+          if [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME" == push ]]; then
+            python scripts/check --commit HEAD --only ruff,footguns,no-tmp
+          else
+            python scripts/check --only ruff,footguns,no-tmp
+          fi
 
       - name: Check the checkout is clean
         # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that
@@ -233,19 +231,8 @@ jobs:
           cache-python: true
           prune-python-cache: true
 
-      - name: Run footgun checker
-        run: python scripts/check-windows-footguns.py --all
-
       - name: Require portable Bash shebangs
         run: python scripts/check_bash_shebangs.py
-
-      # /tmp is not portable (Termux has none, native Windows has none, macOS aliases it to
-      # /private/tmp, Linux mounts it as a small tmpfs). Production code resolves scratch space
-      # through the scratch-dir helper; skills, docs and prompts must not teach the model a
-      # literal /tmp either. `no-tmp: ok — <why>` marks a deliberate line; _BASELINE in the
-      # script is the burn-down list of pre-existing hits.
-      - name: Forbid literal /tmp paths outside the baseline
-        run: python scripts/check_no_tmp_literals.py
 
       # config.yaml is hand-edited and commented; a PyYAML dump of it destroys every comment
       # (#92554, regressed repeatedly). All writers go through the hermes_cli.config writer seam.

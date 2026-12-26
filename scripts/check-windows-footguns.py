@@ -748,11 +748,13 @@ def _is_write_shaped(line: str) -> bool:
     return False
 
 
-def scan_file(path: Path, footguns: list[Footgun]) -> list[tuple[int, str, Footgun]]:
+def scan_file(path: Path, footguns: list[Footgun], *, strict=False) -> list[tuple[int, str, Footgun]]:
     """Return a list of (line_number, line, footgun) for unsuppressed matches."""
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = path.read_text(encoding="utf-8", errors="strict" if strict else "replace")
     except OSError:
+        if strict:
+            raise
         return []
     matches: list[tuple[int, str, Footgun]] = []
 
@@ -818,6 +820,8 @@ def scan_file(path: Path, footguns: list[Footgun]) -> list[tuple[int, str, Footg
                     if not fg.post_filter(match, line):
                         continue
                 except (IndexError, AttributeError):
+                    if strict:
+                        raise
                     # Post-filter assumed a named group that isn't there — skip.
                     continue
             matches.append((i, line.rstrip(), fg))
@@ -889,6 +893,21 @@ def print_rules() -> None:
         print()
 
 
+def scan_roots():
+    roots = [
+        REPO_ROOT / "hermes_cli",
+        REPO_ROOT / "gateway",
+        REPO_ROOT / "tools",
+        REPO_ROOT / "cron",
+        REPO_ROOT / "agent",
+        REPO_ROOT / "plugins",
+        REPO_ROOT / "scripts",
+        REPO_ROOT / "acp_adapter",
+    ]
+    roots = [r for r in roots if r.exists()]
+    return roots
+
+
 def main(argv: list[str]) -> int:
     # Windows terminals default to cp1252, which can't encode the ✓/✗
     # characters used in the output. Reconfigure streams to UTF-8 so the
@@ -906,17 +925,7 @@ def main(argv: list[str]) -> int:
 
     if args.all:
         # Scan main Python packages + scripts
-        roots = [
-            REPO_ROOT / "hermes_cli",
-            REPO_ROOT / "gateway",
-            REPO_ROOT / "tools",
-            REPO_ROOT / "cron",
-            REPO_ROOT / "agent",
-            REPO_ROOT / "plugins",
-            REPO_ROOT / "scripts",
-            REPO_ROOT / "acp_adapter",
-        ]
-        roots = [r for r in roots if r.exists()]
+        roots = scan_roots()
     elif args.diff:
         roots = get_diff_files(args.diff)
     elif args.paths:
