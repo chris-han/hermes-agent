@@ -121,6 +121,7 @@ describe('DesktopInstallOverlay first-run setup', () => {
     render(<DesktopInstallOverlay />)
 
     expect(await screen.findByText('Set up Semantier Agent')).toBeTruthy()
+    expect(screen.getByText('This device')).toBeTruthy()
     expect(screen.getByText('Connect to existing Hermes')).toBeTruthy()
     expect(screen.getByText('Install Hermes locally')).toBeTruthy()
     expect(screen.getByText(/Will install to/i)).toBeTruthy()

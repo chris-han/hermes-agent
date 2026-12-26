@@ -1023,12 +1023,18 @@ export function selectProfile(name: string): void {
   // IPC instead (#79886). Registry-source picks name ANOTHER source's
   // profiles, so only a primary-backend activation updates the startup
   // preference.
-  const onPrimary = activeGatewayConnectionId() == null
+  const selectedSource = activeGatewayConnectionId()
+  const onPrimary = selectedSource == null
 
   const shouldRememberStartupProfile = onPrimary ? isLocalDesktopProfile(target) : Promise.resolve(false)
 
   void Promise.all([activateOnCurrentSource(target), shouldRememberStartupProfile])
     .then(([, shouldRemember]) => {
+      if (selectedSource && activeGatewayConnectionId() === selectedSource && $activeGatewayProfile.get() === target) {
+        // Persist only the activated profile, never a hover/prewarm request.
+        return window.hermesDesktop?.connections?.setLastUsed?.(selectedSource).then(() => undefined, () => undefined)
+      }
+
       if (shouldRemember) {
         return window.hermesDesktop?.profile?.remember(target)
       }

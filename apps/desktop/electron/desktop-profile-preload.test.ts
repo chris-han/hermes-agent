@@ -29,6 +29,8 @@ test('the native preload exposes routed peer opening and default preference even
   assert.deepEqual(electron.ipcRenderer.invoke.mock.lastCall, ['hermes:window:openInstance', undefined])
   await bridge.profile.setDefault(route)
   assert.deepEqual(electron.ipcRenderer.invoke.mock.lastCall, ['hermes:profile:default:set', route])
+  await bridge.profile.getStartup()
+  assert.deepEqual(electron.ipcRenderer.invoke.mock.lastCall, ['hermes:profile:startup'])
   await bridge.profile.getDefault()
   assert.deepEqual(electron.ipcRenderer.invoke.mock.lastCall, ['hermes:profile:default:get'])
   bridge.setF12ShortcutActive(true)

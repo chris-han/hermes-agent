@@ -1,4 +1,5 @@
 import { backendScopeKey, type ConnectionRegistry, LOCAL_CONNECTION_ID } from './connection-registry'
+import { DESKTOP_PROFILE_NAME_RE } from './desktop-profile'
 
 export interface WindowConnectionRoute {
   connectionId: null | string
@@ -114,4 +115,16 @@ export class WindowConnectionRouteRegistry {
   delete(webContentsId: number): void {
     this.routes.delete(webContentsId)
   }
+}
+
+export function activeSelectionProfile(
+  active: WindowConnectionRoute | null | undefined,
+  id: string,
+  primaryProfileKey: () => string
+): string {
+  if (!id || active?.connectionId !== id) { throw new Error('Connection changed before it could be remembered.') }
+  const profile = active.profile || primaryProfileKey()
+  if (!DESKTOP_PROFILE_NAME_RE.test(profile)) { throw new Error('Invalid active profile.') }
+
+  return profile
 }

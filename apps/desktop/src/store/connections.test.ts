@@ -201,6 +201,25 @@ describe('connection registry cache', () => {
     }
   })
 
+  it('never starts a second restore or writes a fallback when native startup owns recovery', async () => {
+    Object.assign(window.hermesDesktop!, { profile: { getStartup: vi.fn(), getDefault: async () => null } })
+    list.mockResolvedValueOnce({ ...registry, primary: 'homelab', launchMode: 'primary' })
+    $connection.set({ connectionId: 'local', mode: 'local', registryScoped: true })
+    await initializeConnectionsRegistry()
+    expect(openGatewayAgent).not.toHaveBeenCalled()
+    expect(setLastUsed).not.toHaveBeenCalled()
+  })
+
+  it('keeps the successfully activated source if the preference write fails', async () => {
+    setConnectionsRegistry(registry)
+    $connection.set({ connectionId: 'local', mode: 'local' })
+    setLastUsed.mockRejectedValueOnce(new Error('read-only preferences'))
+    await selectConnection('homelab', { profile: 'research' })
+    expect($connection.get()).toMatchObject({ connectionId: 'homelab', profile: 'research' })
+    expect(setLastUsed).toHaveBeenCalledExactlyOnceWith('homelab')
+    expect(recoverActiveSourceAfterFailedGatewaySwitch).not.toHaveBeenCalled()
+  })
+
   it('keeps the registered local source on an unconfigured installed startup', async () => {
     const local = registry.connections.find(connection => connection.id === 'local')!
     list.mockResolvedValueOnce({ ...registry, connections: [local], primary: 'local', launchMode: 'primary', lastUsed: 'local' })

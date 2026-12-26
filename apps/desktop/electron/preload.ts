@@ -410,6 +410,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     respondSocialPreview: (id, answer) => ipcRenderer.invoke('hermes:workspace:social-preview-response', id, answer)
   },
   profile: {
+    getStartup: () => ipcRenderer.invoke('hermes:profile:startup'),
     getDefault: () => ipcRenderer.invoke('hermes:profile:default:get'),
     setDefault: (route: DesktopProfileRoute) => ipcRenderer.invoke('hermes:profile:default:set', route),
     onDefaultChanged: (callback: (route: DesktopProfileRoute | null) => void) => {

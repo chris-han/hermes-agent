@@ -57,6 +57,7 @@ import { warnIfTerminalBackendUnavailable } from '@/store/terminal-backend-warni
 import { deferred } from '../../../test/deferred'
 import { FakeWebSocket } from '../../../test/fake-gateway-socket'
 
+import { coderConn, primaryConn, remotePrimaryConn, startupWorkspace } from './gateway-boot-fixtures'
 import { takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { primaryRuntimeConnectionId, useGatewayBoot } from './use-gateway-boot'
 
@@ -99,26 +100,6 @@ describe('primaryRuntimeConnectionId', () => {
     expect(primaryRuntimeConnectionId({ mode: 'remote' })).toBeNull()
   })
 })
-
-const primaryConn = {
-  authMode: 'token' as 'oauth' | 'token',
-  baseUrl: 'https://vps.example.com',
-  connectionId: 'primary-vps',
-  profile: 'default',
-  token: 't',
-  wsUrl: 'wss://vps.example.com/api/ws?token=t'
-}
-
-const remotePrimaryConn = { ...primaryConn, mode: 'remote' as const }
-
-const coderConn = {
-  authMode: 'token' as const,
-  baseUrl: 'https://coder.example.com',
-  connectionId: 'coder-remote',
-  profile: 'coder',
-  token: 'c',
-  wsUrl: 'wss://coder.example.com/api/ws?token=c'
-}
 
 function fakeDesktop() {
   let bootProgressHandler: ((payload: Record<string, unknown>) => void) | null = null
@@ -431,6 +412,24 @@ describe('default-route profile adoption', () => {
       expect($desktopBoot.get().running).toBe(false)
     }
   )
+
+  it.each(['signed-in', 'signed-out', 'wrong-source'])('uses only the main-selected Workspace on cold boot (%s)', async state => {
+    const base = fakeDesktop()
+    const { desktop, route, scope } = startupWorkspace(base, state)
+
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+    render(<Harness />)
+    await flushAsync()
+
+    expect(desktop.getConnectionFor).toHaveBeenCalledExactlyOnceWith(route)
+    expect(desktop.getConnection).not.toHaveBeenCalled()
+    if (state === 'signed-in') {
+      expect($connection.get()).toMatchObject({ ...route, workspaceScope: scope })
+    } else {
+      expect($connection.get()).toBeNull()
+      expect($desktopBoot.get().error).toMatch(state === 'signed-out' ? /Sign in/ : /unavailable/)
+    }
+  })
 
   it('restores the signed last-used Workspace ahead of an unscoped default profile', async () => {
     const base = fakeDesktop()
