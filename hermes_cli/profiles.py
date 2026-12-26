@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS
-from hermes_cli.archive_safe import archive_root_dirs, make_targz, normalize_archive_parts, safe_extract_targz
+from hermes_cli.archive_safe import archive_root_dirs, make_targz, normalize_archive_parts
 from hermes_cli.home_data_layout import PM_RUNTIME_ROOT_DIRS
 from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry, wait_profile_unowned
 from hermes_cli.profiles_active import retarget_active_profile as _retarget_active_profile
@@ -2328,11 +2328,42 @@ def export_profile(name: str, output_path: str, extra_files: Optional[dict[str, 
         return Path(make_targz(base, tmpdir, canon))
 
 
-@_locked_profile_lifecycle
+def _import_target(owner: Path, canon: str) -> Path:
+    from hermes_cli.profiles_initialization import _check_import_namespace
+    _check_import_namespace(owner)
+    target = get_profile_dir(canon)
+    if target.parent != owner / "profiles":
+        raise ValueError("Profile namespace changed during import")
+    # Only absence is safe. A broken link or unreadable entry is still occupied.
+    try:
+        os.lstat(target)
+    except FileNotFoundError:
+        if named_profile_is_deleted(target):
+            raise FileExistsError("Profile is tombstoned; explicit create required")
+        return target
+    raise _profile_exists_error(canon)
+
+
 def import_profile(archive_path: str, name: Optional[str] = None) -> Path:
     """Import a profile from a tar.gz archive."""
     import tempfile
-    archive = Path(archive_path)
+    from hermes_cli.profiles_initialization import _check_import_namespace, _stage_profile_import
+
+    owner = _get_default_hermes_home()
+    _check_import_namespace(owner, before_lock=True)
+    with _profile_lifecycle_lock(owner):
+        archive = Path(archive_path)
+        archive_root, canon = _import_names(archive, name)
+        profile_dir = _import_target(owner, canon)
+        # Hidden from the multiplexer. Both the extraction and the sole publication
+        # rename stay on the same owner filesystem, even across a custom TMPDIR.
+        with tempfile.TemporaryDirectory(dir=profile_dir.parent, prefix=".import-") as tmpdir:
+            staged = _stage_profile_import(archive, archive_root, Path(tmpdir))
+            staged.rename(_import_target(owner, canon))
+        return profile_dir
+
+
+def _import_names(archive: Path, name: Optional[str]) -> tuple[str, str]:
     if not archive.exists():
         raise FileNotFoundError(f"Archive not found: {archive}")
     top_dirs = archive_root_dirs(archive)
@@ -2354,42 +2385,7 @@ def import_profile(archive_path: str, name: Optional[str] = None) -> Path:
             "Cannot import as 'default' — that is the built-in root profile (~/.hermes). "
             "Specify a different name: hermes profile import <archive> --name <name>"
         )
-    profile_dir = get_profile_dir(canon)
-    if profile_dir.exists():
-        raise _profile_exists_error(canon)
-    _get_profiles_root().mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="hermes_profile_import_") as tmpdir:
-        staging_root = Path(tmpdir)
-        safe_extract_targz(archive, staging_root)
-        extracted = staging_root / archive_root
-        if not extracted.is_dir():
-            raise ValueError(f"Profile archive root is missing or invalid: {archive_root}")
-        final_source = extracted
-        if archive_root != canon:
-            final_source = staging_root / canon
-            extracted.rename(final_source)
-        # Remove foreign runtime state before publishing, including file-shaped roots.
-        # A failed removal must abort import rather than install a stale PM selection.
-        for child in final_source.iterdir():
-            if child.name in PM_RUNTIME_ROOT_DIRS:
-                if child.is_dir():
-                    shutil.rmtree(child)
-                else:
-                    child.unlink()
-        from hermes_cli.config_home import create_desktop_owned_directory, uses_desktop_owned_directories
-
-        if uses_desktop_owned_directories():
-            staging = _clone_staging_dir(profile_dir)
-            create_desktop_owned_directory(staging)
-            try:
-                shutil.copytree(final_source, staging, symlinks=True, dirs_exist_ok=True)
-                staging.rename(profile_dir)
-            finally:
-                if staging.exists():
-                    shutil.rmtree(staging)
-        else:
-            shutil.move(str(final_source), str(profile_dir))
-    return profile_dir
+    return archive_root, canon
 
 
 # Rename
