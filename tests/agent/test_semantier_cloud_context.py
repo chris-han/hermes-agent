@@ -26,6 +26,7 @@ def cloud(tmp_path, monkeypatch, request):
     }
 
     class Service(BaseHTTPRequestHandler):
+        reads = []
         status = 200
         first_tools = None
         tool_rounds = None
@@ -42,6 +43,7 @@ def cloud(tmp_path, monkeypatch, request):
             self.wfile.write(data)
 
         def do_GET(self):
+            self.reads.append(self.path)
             self.reply(200, {"object": "list", "data": [profile]})
 
         def do_POST(self):
@@ -94,6 +96,10 @@ def cloud(tmp_path, monkeypatch, request):
     db.set_session_title(SESSION, "Duplex conversation")
     agent = None
     try:
+        if options.get("list_first"):
+            from hermes_cli.inventory import ConfigContext, build_model_options_payload
+            build_model_options_payload(ConfigContext("semantier-cloud", profile["id"], endpoint, {}, []))
+            assert Service.reads == ["/api/cloud-provider/catalog"]
         agent = AIAgent(model=profile["id"], provider="custom", base_url=endpoint, api_key="local-token",
                         session_id=SESSION, session_db=db, platform="desktop", enabled_toolsets=["file"],
                         skip_context_files=True, skip_memory=True, skip_background_review=True,
@@ -383,6 +389,19 @@ def test_voice_uses_chat_model_and_its_declared_reasoning_controls(cloud, expect
     assert not getattr(agent, "_turn_route_task", None)
     if body.get("stream"):
         assert db.get_messages_as_conversation(SESSION)[-1]["reasoning_content"] == "private thought"
+
+
+@pytest.mark.parametrize("cloud", [dict(model="unlisted-route", controls=["enable_thinking"], list_first=True)], indirect=True)
+def test_first_voice_request_skips_local_server_probes_on_managed_endpoints(cloud):
+    agent, _, sent, service = cloud
+    agent._voice_turn_pending = True
+    agent.reasoning_config = {"enabled": True, "effort": "high"}
+    result = agent.run_conversation(ASK, task_id="voice-first-request")
+    assert result["final_response"] == "好。" and not result.get("failed")
+    (_, request), = sent
+    assert request["enable_thinking"] is True
+    assert agent.session_api_calls == 1 and agent.session_total_tokens == 26002
+    assert service.reads == ["/api/cloud-provider/catalog"]
 
 
 @pytest.mark.parametrize("cloud", [dict(model="switch-model", controls=["enable_thinking"])], indirect=True)
