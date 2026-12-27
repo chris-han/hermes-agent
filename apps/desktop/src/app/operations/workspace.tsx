@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { lazy, Suspense, useCallback, useMemo } from 'react'
+import { lazy, Suspense, useCallback, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { hermesApiAs } from '@/api/client'
@@ -14,6 +14,7 @@ import { $operationsPreviewChatRail, $operationsPreviewInspectorRail, bindOperat
 import { signedOperationsTaskChat } from '../contrib/operations-task-chat'
 import { NATIVE_OPERATIONS_ROUTE } from '../routes'
 
+import { OperationsDemoControl, readDemoOffer } from './demo'
 import { desktopOperationsOwner, desktopOperationsScope } from './navigation'
 
 const revealInspector = () => { revealTaskPane('inspector') }
@@ -25,6 +26,8 @@ export function SignedWorkspaceOperations({ search, scope, controls }: { search:
   const chatRail = useStore($operationsPreviewChatRail)
   const { revealOperationsPreviewChat, dismissOperationsPreviewChat } = useOperationsChatRail(true)
   const load = getRendererHost()?.nativeWorkspaceOperations
+  const [demo, setDemo] = useState<ReturnType<typeof readDemoOffer>>(null)
+  const [revision, refresh] = useState(0)
 
   const SharedOperations = useMemo(() => load
     ? lazy(async () => ({ default: (await load()).NativeOperationsReadView }))
@@ -42,7 +45,7 @@ export function SignedWorkspaceOperations({ search, scope, controls }: { search:
     if (typeof target === 'object' && 'agentScopeRef' in target) {throw new Error('Local Profile read is not a signed Workspace operation.')}
 
     const path = target === 'tasks' ? '/api/work-items?limit=25' : target === 'monitoring' ? '/api/scheduled-work'
-      : target === 'agents' ? '/api/work-agent-scopes' : '/api/work-items/' + encodeURIComponent(target.workId)
+      : target === 'agents' ? '/api/work-agent-scopes' : '/api/work-items/' + encodeURIComponent(target.workId) + (target.receipt ? '/operations-receipt' : '')
 
     const payload = await hermesApiAs<unknown>({ connectionId: owner.connectionId, profile: 'default' }, { path })
     signal?.throwIfAborted()
@@ -50,6 +53,8 @@ export function SignedWorkspaceOperations({ search, scope, controls }: { search:
     if (desktopOperationsScope($connection.get()) !== scope) {
       throw new Error('The signed Operations owner changed.')
     }
+
+    if (target === 'tasks') {setDemo(readDemoOffer(payload, owner.baseUrl))}
 
     return payload
   }, [load, scope])
@@ -77,15 +82,32 @@ export function SignedWorkspaceOperations({ search, scope, controls }: { search:
     return signedOperationsTaskChat(port, exactOwner)
   }, [load, scope])
 
+  async function runDemo(id: string) {
+    const owner = $connection.get()
+
+    if (!owner?.connectionId || owner.profile !== 'default' || desktopOperationsScope(owner) !== scope ||
+        desktopOperationsOwner(owner, Boolean(load)) !== 'workspace' || !demo?.ready || demo.id !== id) {
+      throw new Error('The signed Operations owner changed.')
+    }
+
+    await hermesApiAs({ connectionId: owner.connectionId, profile: 'default' },
+      { method: 'POST', path: '/api/work-items/' + id + '/operations-demo' })
+
+    if (desktopOperationsScope($connection.get()) !== scope) {throw new Error('The signed Operations owner changed.')}
+  }
+
   if (!SharedOperations) {return null}
 
   return <section className="flex h-full min-h-0 min-w-0 flex-col" data-operations-owner="workspace">
+    {demo && <OperationsDemoControl key={demo.id} offer={demo} refresh={() => refresh(count => count + 1)}
+      run={runDemo} zh={locale.startsWith('zh')} />}
     <Suspense fallback={<p className="p-4 text-sm text-muted-foreground" role="status">
       {locale.startsWith('zh') ? '正在加载工作区运营…' : 'Loading Workspace Operations…'}
     </p>}>
       <SharedOperations
         bindOperationsPreviewChatMenu={bindOperationsPreviewChatMenu}
         dismissOperationsPreviewChat={dismissOperationsPreviewChat}
+        key={revision}
         navigate={(path, replace) => navigate(path, { replace })}
         onSearchChange={(next, replace) => navigate(NATIVE_OPERATIONS_ROUTE + next, { replace })}
         operationsLocale={locale}
@@ -93,8 +115,8 @@ export function SignedWorkspaceOperations({ search, scope, controls }: { search:
         operationsPreviewInspectorRail={inspector}
         operationsPreviewRail={controls}
         operationsRead={read}
-        operationsTaskChat={chat}
-        OperationsTaskComposer={OperationsPreviewChatComposer}
+        operationsTaskChat={demo ? undefined : chat}
+        OperationsTaskComposer={demo ? undefined : OperationsPreviewChatComposer}
         revealOperationsPreviewChat={revealOperationsPreviewChat}
         revealOperationsPreviewInspector={revealInspector}
         search={search}

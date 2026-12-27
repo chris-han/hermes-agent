@@ -11,7 +11,7 @@ import type {PersonalCapabilitySync,PersonalPin,PersonalSnapshot} from './person
 import type { TenderWorkbenchOperationResult, TenderWorkbenchReadResult } from './semantier-tender-workbench-transport'
 import type { WorkspaceAuthApi } from './semantier-workspace-auth'
 import { registerWorkspaceAuthentication } from './semantier-workspace-auth-ipc'
-import type { TutorProgress } from './semantier-workspace-client'
+import { isOperationsDemoCommand, type OperationsDemoRequest, type TutorProgress } from './semantier-workspace-client'
 import { assertWorkspaceScope, createSemantierWorkspaceClient, desktopOperationsOwnerPath, type ManagedDeviceInventory, type ManagedDevicePermission, type PersistentFollowup, requireNativeCompletion, requireWorkspaceCompletion, type WingmanCapability, WORKSPACE_USER_STOP_ERROR, workspaceDesktopRead, type WorkspaceHistory, type WorkspaceIdentity, type WorkspaceMainContext, type WorkspaceNativeCancellation, type WorkspaceNativeSnapshot, type WorkspaceNativeSubmission, type WorkspaceScope, workspaceSidebarSessions, type WorkspaceWeixinApproval, type WorkspaceWeixinAssignment, type WorkspaceWeixinWork, type WorkspaceWingmanProfile } from './semantier-workspace-client'
 import type { WorkspaceProject, WorkspaceProjectCommit, WorkspaceProjectContinuation, WorkspaceProjectHead, WorkspaceProjectMaterials, WorkspaceProjectPin } from './semantier-workspace-client'
 import { SocialDraftEffectOwner, SocialPreviewOwner, type SocialPreviewRequest } from './social-preview-owner'
@@ -142,6 +142,19 @@ export function readPendingWorkspaceIdentity(target: ReturnType<typeof workspace
   }
 
   return current
+}
+
+/** Never open a signed session for an unsupported Desktop mutation. */
+export async function runScopedOperationsDemo(
+  connection: { baseUrl: string; workspaceScope: WorkspaceScope; profile: string },
+  request: OperationsDemoRequest
+) {
+  if (connection.profile !== 'default' || !/^http:\/\/127\.0\.0\.1:\d+\/?$/.test(connection.baseUrl) ||
+      !isOperationsDemoCommand(request, connection.workspaceScope)) {
+    throw new Error('This Semantier Workspace Desktop mutation is not implemented.')
+  }
+
+  return workspace(connection.baseUrl).client.runOperationsDemo(request, connection.workspaceScope, connection.profile)
 }
 
 export async function readScopedWorkspaceDesktop(

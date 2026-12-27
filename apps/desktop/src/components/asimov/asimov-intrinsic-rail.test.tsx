@@ -1,7 +1,7 @@
-import { render } from '@testing-library/react'
+import { fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { AsimovIntrinsicRailIndicator, AsimovRailIndicator } from './asimov-allocated-rail'
+import { AsimovIntrinsicRailIndicator, AsimovOperationsRail, AsimovRailIndicator, OperationsObjectTabs } from './asimov-allocated-rail'
 
 const rectangle = (left: number, width: number) =>
   ({ x: left, y: 0, left, right: left + width, top: 0, bottom: 24, width, height: 24, toJSON: () => ({}) }) as DOMRect
@@ -71,4 +71,19 @@ describe('intrinsic global navigation and allocated workbench tabs', () => {
     expect(indicator?.style.getPropertyValue('--rail-tab-offset')).toBe('200%')
     expect(indicator?.hasAttribute('data-intrinsic-rail-indicator')).toBe(false)
   })
+})
+
+it('uses one Operations row and skips the unavailable Resources tab', () => {
+  const select = vi.fn()
+
+  const { getAllByRole, getByRole } = render(<AsimovOperationsRail controlsRef={() => {}}
+    tabs={<OperationsObjectTabs onChange={select} organization={false} zh={false} />} />)
+
+  expect(getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Tasks', 'Organization', 'Resources'])
+  const resources = getByRole('tab', { name: 'Resources' })
+  expect(resources.hasAttribute('disabled')).toBe(true)
+  fireEvent.click(resources)
+  expect(select).not.toHaveBeenCalled()
+  fireEvent.keyDown(getByRole('tab', { name: 'Tasks' }), { key: 'ArrowLeft' })
+  expect(select).toHaveBeenCalledWith(true)
 })

@@ -335,8 +335,26 @@ function projectPath(ref: string): string {
   return PROJECTS_PATH + '/' + encodeURIComponent(ref)
 }
 
+export type OperationsDemoRequest = {
+  method?: string; path: string; workspaceScope?: WorkspaceScope; body?: unknown; upload?: unknown
+}
+
+export function isOperationsDemoCommand(input: OperationsDemoRequest, expected: WorkspaceScope): boolean {
+  if (!expected?.userId || !expected.workspaceId || !expected.organizationId) {return false}
+
+  return input.workspaceScope?.userId === expected.userId &&
+    input.workspaceScope.workspaceId === expected.workspaceId &&
+    input.workspaceScope.organizationId === expected.organizationId &&
+    input.method === 'POST' && input.body === undefined && input.upload === undefined && typeof input.path === 'string' &&
+    /^\/api\/work-items\/demo-[a-f0-9]{32}\/operations-demo$/.test(input.path)
+}
+
 /** Fixed resources only; callers cannot turn the signed cookie jar into a proxy. */
 export function desktopOperationsOwnerPath(url: URL): string | null {
+  if (!url.search && !url.hash && /^\/api\/work-items\/demo-[a-f0-9]{32}\/operations-receipt$/.test(url.pathname)) {
+    return url.pathname
+  }
+
   if (url.pathname === '/api/scheduled-work' && !url.search) {return '/api/scheduled-work'}
 
   if (url.pathname === '/api/work-agent-scopes' && !url.search) {return '/api/work-agent-scopes'}
@@ -443,12 +461,38 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
       return decodeHostedProjectFileResponse(resource,method,await request(resource, body, method, undefined, scope))
     },
+    async runOperationsDemo(input: OperationsDemoRequest, expected: WorkspaceScope, profile: string) {
+      const scope = { ...expected }
+
+      if (base.hostname !== '127.0.0.1' || profile !== 'default' || !isOperationsDemoCommand(input, scope)) {
+        throw new Error('Unsupported or changed Operations demo scope.')
+      }
+
+      const path = input.path
+
+      assertWorkspaceScope(await this.identity(), scope)
+      const response = await request(path, {}, 'POST', undefined, scope)
+      assertWorkspaceScope(await this.identity(), scope)
+
+      if (response.status !== 202 || (await response.json())?.accepted !== true) {
+        throw new Error('Demo outcome unconfirmed. Check Work history.')
+      }
+
+      return { accepted: true }
+    },
     async operationsRead(path: string, scope: WorkspaceScope) {
       const resource = desktopOperationsOwnerPath(new URL(path, 'https://desktop.invalid'))
 
       if (!resource || path !== resource) {throw new Error('Unsupported Workspace Operations read.')}
 
-      return (await request(resource, undefined, 'GET', undefined, scope)).json() as Promise<unknown>
+      try {
+        return await (await request(resource, undefined, 'GET', undefined, scope)).json() as unknown
+      } catch (error) {
+        if (resource.endsWith('/operations-receipt') && (error as { statusCode?: number }).statusCode === 404) {
+          return null
+        }
+        throw error
+      }
     },
     async cloudWorkerCompletion(sessionId: string, scope: WorkspaceScope, executionRef: string) {
       const path = '/api/sessions/' + encodeURIComponent(sessionId) + '/worker-completion/' + executionRef
@@ -1128,7 +1172,7 @@ export async function workspaceDesktopRead(
   }
 
   if (operations && scope && (!routeProfile || routeProfile === 'default')) {
-    return client.operationsRead(operations, scope)
+    return client.operationsRead(path, scope)
   }
 
   const profile = routeProfile && routeProfile !== 'default' ? routeProfile : url.searchParams.get('profile')

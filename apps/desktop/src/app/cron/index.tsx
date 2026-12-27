@@ -2,9 +2,10 @@ import { createCronTriggerController, type CronTriggerController } from '@hermes
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import type * as React from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
+import { AsimovRailSearchField } from '@/components/asimov/asimov-allocated-rail'
 import { AsimovSelect } from '@/components/asimov/asimov-select'
 import { PageLoader } from '@/components/page-loader'
 import { revealTaskPane } from '@/components/pane-shell/reveal-task-pane'
@@ -64,6 +65,7 @@ import { $connection } from '@/store/session'
 import { $operationsPreviewInspectorRail } from '../contrib/operations-preview-rail'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 import { type OperationsDestination, operationsLabel } from '../operations/navigation'
+import { LocalSearchSlot } from '../operations/search-slot'
 import {
   Panel,
   PanelAction,
@@ -366,6 +368,7 @@ export function NativeProfileOperationsMonitor({ profile, destination, requested
   const inspector = useStore($operationsPreviewInspectorRail)
   const [jobs, setJobs] = useState<CronJob[] | null>(null)
   const [failed, setFailed] = useState(false)
+  const searchSlot = useContext(LocalSearchSlot)
   const [query, setQuery] = useState('')
   const [inspectedRun, setInspectedRun] = useState<SessionInfo | null>(null)
 
@@ -439,7 +442,8 @@ export function NativeProfileOperationsMonitor({ profile, destination, requested
       : <p className="p-3 text-xs text-muted-foreground">{tr('Select an exact record to inspect it.', '选择明确记录以查看详情。')}</p>
 
   return <section aria-label={operationsLabel(destination, locale)} className="flex h-full min-h-0 min-w-0 flex-col">
-    <PanelHeader actions={<SearchField aria-label={t.cron.search} onChange={setQuery} placeholder={t.cron.search} value={query} />} embedded title={operationsLabel(destination, locale)} />
+    {searchSlot && createPortal(<AsimovRailSearchField label={t.cron.search} onValueChange={setQuery} value={query} />, searchSlot)}
+    <PanelHeader actions={!searchSlot && <SearchField aria-label={t.cron.search} onChange={setQuery} placeholder={t.cron.search} value={query} />} embedded title={operationsLabel(destination, locale)} />
     {failed ? <p className="p-3 text-sm" role="alert">{t.cron.failedLoad}</p>
       : jobs === null ? <PageLoader label={t.cron.loading} />
       : jobs.length === 0 ? <p className="p-3 text-sm" role="status">{tr('No schedules for this Profile.', '此 Profile 没有排程。')}</p>
@@ -462,6 +466,19 @@ function revealCronInspector() {
   revealTaskPane('inspector')
 }
 
+function nativeCronSearch(slot: HTMLElement | null, label: string, value: string, onChange: (query: string) => void,
+  state: { workbench: boolean; loading: boolean; loadFailed: boolean; totalCount: number }) {
+  if (!state.workbench) {return {}}
+
+  if (slot) {
+    return { rail: createPortal(<AsimovRailSearchField label={label} onValueChange={onChange} value={value} />, slot) }
+  }
+
+  if (state.loading || state.loadFailed || state.totalCount === 0) {return {}}
+
+  return { inline: <SearchField aria-label={label} onChange={onChange} placeholder={label} value={value} /> }
+}
+
 function NativeCronView({ onClose, onOpenSession, operationsDestination, operationsJobId,
   onOperationsJobSelect, onOperationsShowHistory, setStatusbarItemGroup: _setStatusbarItemGroup }: CronViewProps) {
   const { locale, t } = useI18n()
@@ -476,6 +493,7 @@ function NativeCronView({ onClose, onOpenSession, operationsDestination, operati
   // immediately. `loading` only gates the first paint before the atom is filled.
   const jobs = useStore($cronJobs)
   const [loading, setLoading] = useState(workbench || jobs.length === 0)
+  const searchSlot = useContext(LocalSearchSlot)
   const [query, setQuery] = useState('')
   const [busyJobTokens, setBusyJobTokens] = useState<ReadonlyMap<string, symbol>>(() => new Map())
   const [triggeringJobKeys, setTriggeringJobKeys] = useState<ReadonlySet<string>>(() => new Set())
@@ -865,10 +883,13 @@ function NativeCronView({ onClose, onOpenSession, operationsDestination, operati
     />
   ) : null
 
+  const search = nativeCronSearch(searchSlot, c.search, query, setQuery, { workbench, loading, loadFailed, totalCount })
+
   if (operationsDestination === 'execution-history') {
     const run = !loading && !loadFailed && inspectedRun?.jobId === selectedJob?.id ? inspectedRun?.run : undefined
 
     return <Panel>
+      {search.rail}
       <PanelHeader actions={selectedJob && !loading && !loadFailed ? (
         <AsimovSelect
           className="w-40 min-w-0 max-w-full"
@@ -897,7 +918,8 @@ function NativeCronView({ onClose, onOpenSession, operationsDestination, operati
 
   return (
     <Panel closeLabel={c.close} onClose={onClose}>
-      <PanelHeader actions={workbench && !loading && !loadFailed && totalCount > 0 ? <SearchField aria-label={c.search} onChange={setQuery} placeholder={c.search} value={query} /> : undefined} embedded={workbench} subtitle={c.count(totalCount)}
+      {search.rail}
+      <PanelHeader actions={search.inline} embedded={workbench} subtitle={c.count(totalCount)}
         title={workbench ? operationsLabel('schedules', locale) : c.title} />
 
       {workbench && loadFailed && <p className="text-xs text-muted-foreground" role="alert">{c.failedLoad}</p>}

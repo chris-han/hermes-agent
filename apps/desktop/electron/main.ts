@@ -28,7 +28,7 @@ import { PersonalCapabilitySync } from './personal-capability-sync'
 import { tenderPluginPath, tenderWorkspaceRequest } from './semantier-tender-review'
 import { normalizeTenderWorkbenchCreate, normalizeTenderWorkbenchOperation, readTenderWorkbenchOperationResult, readTenderWorkbenchResult } from './semantier-tender-workbench-transport'
 import { externalGatewayLoginUrl } from './semantier-workspace-auth'
-import { assertWorkspaceScope, isUnsupportedWorkspaceStartupRequest, readPendingWorkspaceIdentity, readScopedWorkspaceDesktop, registerSemantierWorkspaceIpc, workspace as semantierWorkspace, type WorkspaceScope } from './semantier-workspace-ipc'
+import { assertWorkspaceScope, isUnsupportedWorkspaceStartupRequest, readPendingWorkspaceIdentity, readScopedWorkspaceDesktop, registerSemantierWorkspaceIpc, runScopedOperationsDemo, workspace as semantierWorkspace, type WorkspaceScope } from './semantier-workspace-ipc'
 import { registerSemantierFeedbackIpc } from './updater/semantier-feedback-ipc'
 
 const workspaceAccountGenerations = new Map<string, number>()
@@ -16763,7 +16763,7 @@ async function dispatchRegistryApiRequest(
       return result
     }
     if (method !== 'GET' && !(method === 'POST' && path === '/api/model/set' && connection.profile === 'default')) {
-      throw new Error('This Semantier Workspace Desktop mutation is not implemented.')
+      return runScopedOperationsDemo(connection, request)
     }
 
     if (method === 'GET') {

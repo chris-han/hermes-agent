@@ -232,12 +232,14 @@ export async function launchDesktop(
 
   // `electron .` loads from the package.json `main` field
   // (dist/electron-main.mjs after build).
+  const signedDemo = process.env.OPERATIONS_E2E_DEMO === '1'
   const app = await _electron.launch({
+    ...(signedDemo ? { chromiumSandbox: true } : {}),
     executablePath: electronBin,
     args: [
       DESKTOP_ROOT, // `electron .` — the `.` is the desktop package dir
       '--disable-gpu',
-      '--no-sandbox',
+      ...(signedDemo ? [] : ['--no-sandbox']),
       ...(fixtureSpki ? ['--ignore-certificate-errors-spki-list=' + fixtureSpki] : []),
       ...(process.platform === 'linux' ? ['--ozone-platform=x11'] : []),
     ],

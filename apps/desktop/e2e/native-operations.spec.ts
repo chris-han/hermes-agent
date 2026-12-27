@@ -9,12 +9,54 @@ import { startMockServer } from '../../../tests-js/scripts/mock-server'
 import { stopFixtureGateway } from './fixture-session'
 import { buildAppEnv, createSandbox, launchDesktop, waitForAppReady } from './fixtures'
 import { expectOperationsRailSelection, expectTaskRailSearch } from './operations-rail-oracle'
-import { type ElectronApplication, expect, test } from './test'
+import { type ElectronApplication, expect, type Page, test } from './test'
 
 const root = path.resolve(import.meta.dirname, '..', '..', '..')
 const scheduleName = 'Native operations retained schedule'
 const taskName = 'Native operations board item'
 const retained = 'Native operations retained output'
+
+async function expectNativeTaskView(page: Page, name: 'Tasks' | 'Schedules' | 'Execution History') {
+  const rail = await expectOperationsRailSelection(page, 'Tasks')
+
+  await expect(rail.getByRole('tab')).toHaveText(['Tasks', 'Organization', 'Resources'])
+  await expect(rail.getByRole('tab', { selected: true })).toHaveCount(1)
+  await expect(rail.getByRole('tab', { name: 'Resources', exact: true })).toBeDisabled()
+
+  const footer = page.locator('[data-operations-owner="native"] [data-slot="asimov-center-rail-footer"]')
+  const view = footer.getByRole('combobox', { name: 'Operations view', exact: true })
+
+  await expect(footer.getByText('VIEW', { exact: true })).toBeVisible()
+  await expect(view).toBeVisible()
+  await expect(view).toHaveText(name)
+
+  return { rail, view }
+}
+
+async function openSchedulesByKeyboard(page: Page) {
+  const { rail, view } = await expectNativeTaskView(page, 'Tasks')
+  const tasks = rail.getByRole('tab', { name: 'Tasks', exact: true })
+
+  // This fixture starts with Kanban disabled. Neither unavailable object can take focus.
+  await expect(rail.getByRole('tab', { name: 'Organization', exact: true })).toBeDisabled()
+  await tasks.focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(tasks).toBeFocused()
+  await expect(page).toHaveURL(/#\/operations$/)
+
+  await view.press('Space')
+  const list = page.getByRole('listbox')
+  const schedules = list.getByRole('option', { name: 'Schedules', exact: true })
+
+  await expect(list.getByRole('option')).toHaveText(['Tasks', 'Schedules', 'Execution History'])
+  await expect(list.getByRole('option', { name: 'Tasks', exact: true })).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(schedules).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/#\/operations\?destination=schedules$/)
+  await expectNativeTaskView(page, 'Schedules')
+  await expect(view).toBeFocused()
+}
 
 function seed(env: Record<string, string>) {
   const python = env.HERMES_DESKTOP_PYTHON || path.join(root, '.venv',
@@ -129,15 +171,11 @@ test('native Desktop Operations opens the real board, schedules and retained run
       .toBeLessThan(0.001)
     await page.emulateMedia({ reducedMotion: 'no-preference' })
     const tasks = page.getByRole('region', { name: 'Tasks', exact: true })
-    const rail = page.getByRole('tablist', { name: 'Operations', exact: true })
-    await expectOperationsRailSelection(page, 'Tasks')
+    await expectNativeTaskView(page, 'Tasks')
     await page.screenshot({ path: test.info().outputPath('operations-tasks.png') })
 
     await expect(tasks.getByRole('status')).toContainText('Kanban is not enabled')
-    await rail.getByRole('tab', { name: 'Tasks', exact: true }).focus()
-    await page.keyboard.press('ArrowRight')
-    await expect(page).toHaveURL(/#\/operations\?destination=schedules/)
-    await expectOperationsRailSelection(page, 'Schedules')
+    await openSchedulesByKeyboard(page)
     const schedules = page.getByRole('region', { name: 'Schedules', exact: true })
 
     await schedules.getByRole('button', { name: scheduleName, exact: true }).click()
@@ -153,14 +191,14 @@ test('native Desktop Operations opens the real board, schedules and retained run
     await details.getByRole('button', { name: 'View executions for this schedule', exact: true }).click()
     await expect(page).toHaveURL(/#\/operations\?destination=execution-history/)
     const history = page.getByRole('region', { name: 'Execution History', exact: true })
-    await expectOperationsRailSelection(page, 'Execution History')
+    await expectNativeTaskView(page, 'Execution History')
     await page.setViewportSize({ width: 980, height: 760 })
-    await expectOperationsRailSelection(page, 'Execution History')
+    await expectNativeTaskView(page, 'Execution History')
     const html = page.locator('html')
     const nextTheme = await html.getAttribute('data-hermes-mode') === 'dark' ? 'Light' : 'Dark'
     await page.getByRole('button', { name: nextTheme, exact: true }).click()
     await expect(html).toHaveAttribute('data-hermes-mode', nextTheme.toLowerCase())
-    await expectOperationsRailSelection(page, 'Execution History')
+    await expectNativeTaskView(page, 'Execution History')
     const schedule = history.getByRole('combobox', { name: 'Select schedule', exact: true })
 
     await expect(schedule).toBeVisible()
@@ -201,7 +239,7 @@ test('native Desktop Operations opens the real board, schedules and retained run
     await operations.click()
     await page.getByRole('menuitem', { name: 'Tasks', exact: true }).click()
     await expect(tasks.getByText(taskName, { exact: true })).toBeVisible({ timeout: 20_000 })
-    await expectOperationsRailSelection(page, 'Tasks')
+    await expectNativeTaskView(page, 'Tasks')
     const waiting = tasks.getByRole('group', { name: 'Waiting', exact: true })
     const card = waiting.getByRole('button').filter({ hasText: taskName })
     const search = page.getByLabel('Search tasks', { exact: true })

@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router'
 
-import { AsimovOperationsRail, AsimovRailTabs } from '@/components/asimov/asimov-allocated-rail'
+import { AsimovOperationsRail, OperationsObjectTabs } from '@/components/asimov/asimov-allocated-rail'
+import { AsimovSelect } from '@/components/asimov/asimov-select'
 import { revealTaskPane } from '@/components/pane-shell/reveal-task-pane'
 import { Button } from '@/components/ui/button'
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
@@ -22,7 +23,18 @@ import { ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, contributedRoutes, NATIVE_OPERATIO
 
 import { LocalProfileOperations } from './local'
 import { desktopOperationsOwner, desktopOperationsScope, OPERATIONS_DESTINATIONS, operationsDestination, operationsLabel, operationsSearch } from './navigation'
+import { LocalSearchSlot } from './search-slot'
 import { SignedWorkspaceOperations } from './workspace'
+
+function operationsRailScope(owner: ReturnType<typeof desktopOperationsOwner>, switching: boolean, agentScope: boolean, zh: boolean) {
+  if (switching || agentScope) {return undefined}
+
+  if (owner === 'workspace') {return zh ? '已认证工作区' : 'Signed Workspace'}
+
+  if (owner === 'native') {return zh ? '当前 Hermes 运行环境' : 'Current Hermes runtime'}
+
+  return undefined
+}
 
 export function DesktopOperationsView({ onOpenSession }: {
   onOpenSession: (sessionId: string, session?: SessionInfo) => void
@@ -46,6 +58,9 @@ export function DesktopOperationsView({ onOpenSession }: {
   const scope = desktopOperationsScope(connection, profile)
   const agentScope = (owner === 'workspace' || owner === 'native') && new URLSearchParams(search).has('agent-scope')
   const agentRoster = agentScope && new URLSearchParams(search).get('agent-scope') === ''
+  const [localSearch, setLocalSearch] = useState<HTMLDivElement | null>(null)
+  const remembered = useRef<{ scope: string; query: string } | null>(null)
+  const localMonitor = owner === 'native' && !agentRoster && destination !== 'tasks'
   const resetSearch = operationsSearch('', destination)
 
   const lastScope = useRef(scope)
@@ -77,26 +92,23 @@ export function DesktopOperationsView({ onOpenSession }: {
 
   // Destination and keyboard interaction belong to this desktop shell, not
   // the connection being read. Replace only scoped content and controls.
-  return <>
+  return <LocalSearchSlot.Provider value={localSearch}>
     {rail && createPortal(
       <AsimovOperationsRail
         controlsRef={setOwnerControls}
-        scope={switching || agentScope ? undefined : owner === 'workspace' ? (zh ? '已认证工作区' : 'Signed Workspace')
-          : owner === 'native' ? (zh ? '当前 Hermes 运行环境' : 'Current Hermes runtime') : undefined}
-        tabs={agentRoster ? null : <AsimovRailTabs
-          activationMode="automatic"
-          label={zh ? '运营' : 'Operations'}
-          onValueChange={select}
-          options={OPERATIONS_DESTINATIONS.map(value => ({
-            value,
-            label: value === 'execution-history' && !zh ? 'History' : operationsLabel(value, locale),
-            accessibleLabel: operationsLabel(value, locale),
-          }))}
-          value={destination}
-        />}
+        scope={operationsRailScope(owner, switching, agentScope, zh)}
+        tabs={<>
+          <OperationsObjectTabs available={!switching && (owner === 'workspace' || Boolean(owner === 'native' && kanban && getRendererHost()?.nativeWorkspaceOperations))} onChange={org => {
+              if (org) {remembered.current = { scope, query: search }}
+              const previous = remembered.current
+              navigate(NATIVE_OPERATIONS_ROUTE + (org ? '?agent-scope=' : previous?.scope === scope ? previous.query : ''))
+            }}
+            organization={agentScope}
+            zh={zh} />
+          {localMonitor && <div ref={setLocalSearch} />}
+        </>}
       >
         {!switching && owner === 'native' && !agentScope && <>
-        {kanban && getRendererHost()?.nativeWorkspaceOperations && <Button onClick={() => navigate(NATIVE_OPERATIONS_ROUTE + '?agent-scope=')} size="xs" variant="ghost">{zh ? 'Agent' : 'Agents'}</Button>}
         <Button onClick={() => navigateToWorkspacePage(navigate, ARTIFACTS_ROUTE)} size="xs" variant="ghost">
           {t.sidebar.nav.artifacts}
         </Button>
@@ -139,6 +151,12 @@ export function DesktopOperationsView({ onOpenSession }: {
         operationsDestination={destination}
         operationsJobId={jobId}
       />}
+      {(localMonitor || !agentScope) && <div className="flex shrink-0 items-center gap-2 border-t px-3 py-1 text-xs" data-slot="asimov-center-rail-footer">
+        <span>VIEW</span>
+        <AsimovSelect label={zh ? '运营视图' : 'Operations view'} onValueChange={value => select(value as typeof destination)}
+          options={OPERATIONS_DESTINATIONS.map(value => ({ value, label: operationsLabel(value, locale) }))}
+          value={destination} />
+      </div>}
     </section>}
-  </>
+  </LocalSearchSlot.Provider>
 }

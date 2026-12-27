@@ -36,7 +36,7 @@ export interface BrowserWorkspaceRouteProps {
   search: string
   navigate: (to: string, replace?: boolean) => void
   onSearchChange: (search: string, replace: boolean) => void
-  operationsRead?: (target: 'tasks' | 'monitoring' | 'agents' | { workId: string } | { agentScopeRef: string; purpose?: 'sitrep' }, signal?: AbortSignal) => Promise<unknown>
+  operationsRead?: (target: 'tasks' | 'monitoring' | 'agents' | { workId: string; receipt?: true } | { agentScopeRef: string; purpose?: 'sitrep' }, signal?: AbortSignal) => Promise<unknown>
   operationsNativeProfile?: boolean
   operationsLocalMonitor?: (profile: string, destination: 'schedules' | 'execution-history') => ReactNode
   operationsLocale?: string

@@ -24,6 +24,36 @@ it('accepts only the current authenticated server scope', () => {
   expect(() => assertWorkspaceScope({ ...identity, authenticated: false }, scope)).toThrow('changed')
 })
 
+it('keeps other mutations closed and uses the selected Workspace partition only for the isolated Demo command', async () => {
+  const { runScopedOperationsDemo } = await import('./semantier-workspace-ipc')
+  const baseUrl = 'http://127.0.0.1:3198'
+  const path = '/api/work-items/demo-' + 'a'.repeat(32) + '/operations-demo'
+  const connection = { baseUrl, profile: 'default', workspaceScope: scope }
+  const request = { path, workspaceScope: scope, method: 'POST' }
+
+  const fetch = vi.fn(async (url: string) => url === baseUrl + path
+    ? Response.json({ accepted: true }, { status: 202 }) : Response.json(identity))
+
+  vi.mocked(session.fromPartition).mockClear().mockReturnValue({ fetch } as never)
+
+  for (const bad of [{ method: 'PUT' }, { path: '/api/work-items/other/execute' },
+    { path: '/api/plugins/unrelated/operations-demo' }, { path: path + '?owner=other' }, { path: path + '/..' }]) {
+    await expect(runScopedOperationsDemo(connection, { ...request, ...bad })).rejects.toThrow('not implemented')
+  }
+
+  for (const workspaceScope of [undefined, { ...scope, userId: 'other' },
+    { ...scope, workspaceId: 'other' }, { ...scope, organizationId: 'other' }]) {
+    await expect(runScopedOperationsDemo(connection, { ...request, workspaceScope })).rejects.toThrow()
+  }
+
+  await expect(runScopedOperationsDemo({ ...connection, profile: 'other' }, request)).rejects.toThrow()
+  await expect(runScopedOperationsDemo({ ...connection, baseUrl: 'https://cloud.example' }, request)).rejects.toThrow()
+  expect(session.fromPartition).not.toHaveBeenCalled()
+  await expect(runScopedOperationsDemo(connection, request)).resolves.toEqual({ accepted: true })
+  expect(session.fromPartition).toHaveBeenCalledOnce()
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([baseUrl + '/auth/context', baseUrl + path, baseUrl + '/auth/context'])
+})
+
 it('returns the authenticated origin-owned session partition only after checking account and workspace scope', async () => {
   const fetch = vi.fn().mockImplementation(async () => Response.json(identity))
   vi.mocked(session.fromPartition).mockReturnValue({ fetch } as never)

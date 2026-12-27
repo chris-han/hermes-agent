@@ -901,6 +901,7 @@ function FilterMenu({
   board,
   onArchived,
   onAssignee,
+  hideAssignee,
   onTenant,
   tenant
 }: {
@@ -908,6 +909,7 @@ function FilterMenu({
   assignee: string
   board: KanbanBoard
   onArchived: (v: boolean) => void
+  hideAssignee?: boolean
   onAssignee: (v: string) => void
   onTenant: (v: string) => void
   tenant: string
@@ -931,6 +933,7 @@ function FilterMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
+        {!hideAssignee && <>
         <DropdownMenuItem onSelect={() => onAssignee('')}>
           {k.allProfiles}
           {check(!assignee)}
@@ -942,6 +945,7 @@ function FilterMenu({
             {check(assignee === name)}
           </DropdownMenuItem>
         ))}
+        </>}
         {board.tenants.length > 0 && (
           <>
             <DropdownMenuSeparator />
@@ -1378,7 +1382,7 @@ export function KanbanBoardPage() {
       {rails?.controls && createPortal(<section className="flex min-w-0 flex-col gap-2 py-2">
         <AsimovRailSearchField label={k.operationsSearch} onValueChange={setSearch} value={search} />
         <BoardSwitcher />
-        {board && <FilterMenu archived={archived} assignee={assignee} board={board} onArchived={setArchived}
+        {board && <FilterMenu archived={archived} assignee={assignee} board={board} hideAssignee onArchived={setArchived}
           onAssignee={setAssignee} onTenant={setTenant} tenant={tenant} />}
         <Button onClick={() => setAddStatus('triage')} size="sm" variant="outline">{k.newTask}</Button>
         <Button onClick={() => setSettingsOpen(!settingsOpen)} size="sm" variant="ghost">{k.orchestrationSettings}</Button>
