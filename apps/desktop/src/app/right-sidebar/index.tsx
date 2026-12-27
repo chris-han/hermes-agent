@@ -53,10 +53,12 @@ export function RightSidebarPane({ changeSessionCwd, onActivateFile, onActivateF
   const hostedScope = hostedSelected ? hostedTreeContext() : null
   const scoped = hosted ? hostedSelected : projectScope !== ALL_PROJECTS
   const project = projects.find(row => row.id === projectScope && !row.archived && !row.isAuto && !row.isNoProject)
+
   // The selected persisted project owns the root. Never reuse a previously
   // focused session's cwd or derive the selected identity from a host path.
   const targetCwd = hosted ? (hostedSelected ? hostedScope?.root || '' : focusedCwd) :
     scoped ? (projectScope.startsWith('p_') ? projectRootCwd(project) : '') : focusedCwd
+
   const hasWorkspace = Boolean(targetCwd)
   const focusedStoredSessionId = useStore($focusedStoredSessionId)
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
@@ -121,6 +123,7 @@ export function RightSidebarPane({ changeSessionCwd, onActivateFile, onActivateF
 
   const previewFile = async (path: string) => {
     if(hostedSelected) {return}
+
     try {
       const preview = await normalizeOrLocalPreviewTarget(path, effectiveCwd || undefined)
 

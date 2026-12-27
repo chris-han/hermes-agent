@@ -4,6 +4,7 @@ export type RightPaneChoice = 'automatic' | 'files' | 'other' | 'closed'
 export function createRightPaneDeliveryIntent() {
   let revision = 0
   let choice: RightPaneChoice = 'automatic'
+
   return {
     record(next: Exclude<RightPaneChoice, 'automatic'>) {
       choice = next
@@ -12,6 +13,7 @@ export function createRightPaneDeliveryIntent() {
     capture() {
       const captured = revision
       const eligible = choice === 'automatic' || choice === 'files'
+
       return () => eligible && captured === revision
     },
   }

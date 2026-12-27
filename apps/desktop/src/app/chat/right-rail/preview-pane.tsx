@@ -56,6 +56,7 @@ import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
 
+import { NativePopupPane } from './native-popup-pane'
 import { placeAnnotateCard, PreviewAnnotateCard } from './preview-annotate-card'
 import {
   bindPreviewExecuteJavaScript,
@@ -68,7 +69,6 @@ import {
   teardownAnnotateOverlay,
   waitAnnotateEvent
 } from './preview-annotate-host'
-import { NativePopupPane } from './native-popup-pane'
 import { ArtifactPreview } from './preview-artifact'
 import { PreviewBrowserBar } from './preview-browser-bar'
 import {
@@ -1224,6 +1224,7 @@ function WebPreviewPane({
 
     const popupApi = target.kind === 'url' && tabId ? window.hermesDesktop?.previewPopups : undefined
     let popupGuestId: number | undefined
+
     if (popupApi) {webview.setAttribute('allowpopups', '')}
     webview.setAttribute('partition', workspaceOrigin ? target.workspacePartition! : 'persist:hermes-preview')
     webview.setAttribute('src', initialUrl)
@@ -1472,11 +1473,13 @@ function WebPreviewPane({
 
     const registerPopupGuest = () => {
       const id = webview.getWebContentsId?.()
+
       if (!popupApi || !tabId || typeof id !== 'number' || popupGuestId === id) {return}
       popupGuestId = id
       void popupApi.register(id, tabId, workspaceOrigin
         ? { origin: workspaceOrigin, partition: target.workspacePartition! } : undefined)
     }
+
     webview.addEventListener('dom-ready', registerPopupGuest)
     webview.addEventListener('console-message', onConsole)
     webview.addEventListener('ipc-message', onGuestExternal)
@@ -1508,6 +1511,7 @@ function WebPreviewPane({
     return () => {
       annotateLoopRef.current += 1
       webview.removeEventListener('dom-ready', registerPopupGuest)
+
       if (popupApi && popupGuestId !== undefined) {void popupApi.unregister(popupGuestId)}
       webview.removeEventListener('console-message', onConsole)
       webview.removeEventListener('ipc-message', onGuestExternal)
@@ -1758,19 +1762,23 @@ export function PreviewPane(props: PreviewPaneProps) {
 
   useEffect(() => {
     if (!api || !props.tabId) {return}
+
     const stopCreated = api.onCreated(event => {
       if (event.parentTabId !== props.tabId) {return}
       const id = openPopupBrowserTab(event.parentTabId, event.popupId, event.url)
       void api.command({ action: id ? 'claim' : 'close', popupId: event.popupId })
     })
+
     const stopClosed = api.onClosed(id => {
       if (popupId === id && props.tabId) {closeRightRailTab(props.tabId)}
     })
+
     return () => {stopCreated(); stopClosed()}
   }, [api, props.tabId, popupId])
 
   if (popupId && props.tabId) {
-    return <NativePopupPane popupId={popupId} tabId={props.tabId} target={props.target} onClose={props.onClose} />
+    return <NativePopupPane onClose={props.onClose} popupId={popupId} tabId={props.tabId} target={props.target} />
   }
+
   return <WebPreviewPane {...props} />
 }

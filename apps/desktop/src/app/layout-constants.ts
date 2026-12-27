@@ -38,5 +38,6 @@ export function requiresAsimovDockOverlay(availablePx: number, leftPx: number, r
     leftPx > 0 && rightPx > 0 &&
     availablePx < leftPx + rightPx + ASIMOV_DOCK_CENTER_MIN_PX + 2
 }
+
 // `max-width` is inclusive: shave a hair so an exactly-640px window docks.
 export const SIDEBAR_COLLAPSE_MEDIA_QUERY = `(max-width: ${SIDEBAR_DOCK_MIN_WIDTH_PX - 0.02}px)`

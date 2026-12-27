@@ -17,9 +17,11 @@ describe('hosted logical project owner transport',()=>{
     const list='/api/files?action=list&path=&project='+project+'&bindingRevision=2'
     expect(hostedProjectOwnerPath(list,'GET')).toBe(list)
     expect(isHostedProjectEndpoint(list)).toBe(true)
+
     for(const bad of [list+'&bindingRevision=3',list.replace('path=','path=..%2Fother'),
       list.replace('action=list','action=download'),list.replace('bindingRevision=2','bindingRevision=0'),
       list.replace('project='+project,'project=p_malformed')]) {expect(hostedProjectOwnerPath(bad,'GET')).toBeNull()}
+
     expect(hostedProjectOwnerPath(list,'POST',{})).toBeNull()
     expect(hostedProjectOwnerPath(root+'/'+project+'/binding','POST',{expected_revision:0,relative_root:'/etc'})).toBeNull()
     expect(hostedProjectOwnerPath(root+'/'+project+'/binding','POST',{expected_revision:0,relative_root:'a',actor_id:'fake'})).toBeNull()
@@ -31,8 +33,10 @@ describe('hosted logical project owner transport',()=>{
 it('pins a read-only project file HEAD and verifies download bytes, never raw arbitrary GET', async()=>{
   const path='/api/files?action=download&path=inputs%2Fnote.docx&project=p_1234abcd&bindingRevision=2'
   const bytes=new TextEncoder().encode('exact')
+
   const hash='sha256:'+Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),
     x=>x.toString(16).padStart(2,'0')).join('')
+
   expect(hostedProjectOwnerPath(path,'HEAD')).toBe(path)
   expect(hostedProjectOwnerPath(path,'GET')).toBeNull()
   const pinned=path+'&expectedSha256='+hash.slice(7)

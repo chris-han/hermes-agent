@@ -1,5 +1,6 @@
-import type { createSemantierWorkspaceClient, WorkspaceScope } from './semantier-workspace-client'
 import { readTenderPreparedSource as readBoundSource } from '../../shared/src/tender-prepared-source'
+
+import type { createSemantierWorkspaceClient, WorkspaceScope } from './semantier-workspace-client'
 
 export async function readTenderPreparedSource(
   address: string,

@@ -38,6 +38,7 @@ export function CloudAccountDialog({ api, onClose, linkProvider, restoreFocus }:
     void api.identity(origin).then(identity => {
       if (!disposed) {setPcAvailable(identity.protected_weixin_pc_qr === true)}
     }).catch(() => {})
+
     return () => {disposed = true}
   }, [api, linkProvider])
 
@@ -118,6 +119,7 @@ export function CloudAccountDialog({ api, onClose, linkProvider, restoreFocus }:
 
     if (next.status === 'linked' && linkProvider) {
       onClose()
+
       return
     }
 
@@ -129,10 +131,12 @@ export function CloudAccountDialog({ api, onClose, linkProvider, restoreFocus }:
 
     if (next.status === 'link_required') {
       setError(zh ? '请先登录已有账号，再在设置中连接个人微信。' : 'Sign in to your existing account, then connect personal Weixin in Settings.')
+
       return
     }
 
     if (!next.state) {throw new Error('Weixin challenge unavailable')}
+
     if (next.scanData) {setQrImage(await toDataURL(next.scanData))}
     setQr({ state: next.state })
   }, zh ? '暂时无法打开微信二维码。' : 'Weixin QR is unavailable on this Cloud deployment.')

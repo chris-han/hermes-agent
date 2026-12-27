@@ -47,6 +47,7 @@ test('startup commits resolved local scope before returning, but preserves saved
 test('unavailable runtime defers profile ownership without changing preferences', async () => {
   const remember = vi.fn()
   const setDefault = vi.fn()
+
   const result = await prepareDesktopStartupProfile({
     preference: { profile: null, defaultRoute: null },
     explicitProfile: null,

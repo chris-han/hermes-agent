@@ -381,9 +381,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     if (method === 'plugins.manage' && params.action === 'list') {
       if (!connection.connectionId) { throw new Error('The Cloud inventory requires an explicit connection owner.') }
+
       const { plugins } = await hermesApiAs<{ plugins: Array<{
         id: string; version?: string; description: string; sourceLabel: string; enabled: boolean; tools: string[]
       }> }>({ connectionId: connection.connectionId, profile: 'default' }, { path: '/api/system/plugins' })
+
       this.requireConnectionGeneration(generation)
 
       return { plugins: plugins.map(plugin => ({
@@ -641,6 +643,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
         if (!identity) { throw new Error('A retained request identity is required to send a Cloud message.') }
 
         if (!bridge.send) { throw new Error('Cloud Workspace message streaming is unavailable in this host.') }
+
         const socialPreviewOff = bridge.onSocialPreview?.(current => {
           const pendingOwner = workspacePendingRequests.get(pendingKey)
 
@@ -660,6 +663,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
           if (pendingOwner.stopRequested) {return}
           let settled = false
+
           const answer = (value: unknown) => {
             if (settled || generation !== this.connectionGeneration ||
                 workspacePendingRequests.get(pendingKey) !== pendingOwner || pendingOwner.stopRequested) {return}
@@ -667,6 +671,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
             settled = true
             void bridge.respondSocialPreview?.(current.id, { value: typeof value === 'string' ? value : '' }).catch(() => {})
           }
+
           const request: ServerRequest = {
             id: current.id, method: current.method, params: { ...current.params, session_id: sessionId },
             respond: result => answer(current.method === 'approval' ? (result.choice === 'once' ? 'once' : 'deny') : result.value),
@@ -678,11 +683,13 @@ export class HermesGateway extends JsonRpcGatewayClient {
           for (const handler of this.promptHandlers) {
             if (handler(request) !== false) {return}
           }
+
           answer('')
         })
 
         const snapshot = await bridge.send(connection.origin, connection.scope, sessionId, String(params.text || ''), identity)
           .finally(() => socialPreviewOff?.())
+
         this.requireConnectionGeneration(generation)
         // IPC requires the completed server stream before returning real history.
         const rows = snapshot.messages.filter(message => message.role === 'user' && message.metadata?.durable_request_id === identity)

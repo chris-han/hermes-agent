@@ -12,6 +12,7 @@ it('recovers through IPC after a transient debugger attachment failure', async (
   let attached = false
   const partition = {} as never
   const sender = { mainFrame: {} }
+
   const debugger_ = Object.assign(new EventEmitter(), {
     isAttached: vi.fn(() => attached),
     attach: vi
@@ -26,6 +27,7 @@ it('recovers through IPC after a transient debugger attachment failure', async (
     }),
     sendCommand: vi.fn()
   })
+
   const guest = {
     id: 781235,
     debugger: debugger_,
@@ -35,6 +37,7 @@ it('recovers through IPC after a transient debugger attachment failure', async (
     getType: () => 'webview',
     once: vi.fn()
   }
+
   vi.spyOn(PreviewFrames.prototype, 'mapPoint').mockResolvedValue({ visible: true, x: 0, y: 0 })
   vi.mocked(debugger_.sendCommand).mockImplementation(async (method: string) => {
     if (method === 'Runtime.enable') {
@@ -46,6 +49,7 @@ it('recovers through IPC after a transient debugger attachment failure', async (
         ''
       )
     }
+
     return method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'root', loaderId: 'loader' } } } : {}
   })
   registerPreviewFramesIpc(

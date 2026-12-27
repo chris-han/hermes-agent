@@ -7,11 +7,13 @@ import { hiddenWindowsChildOptions } from './windows-child-options'
 
 const MAX_FRAME_BYTES = 4 * 1024 * 1024
 const verifyWrappedWorker = promisify(execFile)
+
 const VERIFY_WORKER_SCRIPT = `
 import json, sys
 from gateway.session_worker_reservation import verify_worker_process
 verify_worker_process(int(sys.argv[1]), int(sys.argv[2]), json.loads(sys.argv[3]))
 `
+
 type Frame = Record<string, unknown>
 
 function record(value: unknown): value is Frame {
@@ -32,6 +34,7 @@ function validSocialPreview(frame: Frame, scope: Frame | undefined) {
       !Number.isSafeInteger(scope.epoch) || !Number.isSafeInteger(scope.generation) || !record(params)) {return false}
 
   if (method === 'preview.context') {return Object.keys(params).length === 0}
+
   if (method === 'preview.read') {
     return Object.keys(params).every(key => ['start', 'count', 'expected_binding', 'require_live', 'refresh_binding'].includes(key)) &&
       ['start', 'count'].every(key => !(key in params) || params[key] === null || (typeof params[key] === 'number' &&
@@ -292,8 +295,10 @@ export async function launchCloudWorkerTurn({ python, cwd, env, signal, ...turn 
     if (closed || stopTimer) {return}
 
     stopTimer = setTimeout(() => child.kill('SIGKILL'), 30_000)
+
     if (!bootstrapAttempted) {
       child.kill()
+
       return
     }
 
@@ -311,13 +316,17 @@ export async function launchCloudWorkerTurn({ python, cwd, env, signal, ...turn 
       ...turn, stdout, write: frame => {
         if (!bootstrapAttempted) {signal?.throwIfAborted()}
         bootstrapAttempted = true
+
         return write(frame)
       }, requestStop: stop, verifyWorker: async hello => {
         signal?.throwIfAborted()
+
         if (!child.pid || child.exitCode !== null || child.signalCode !== null) {return false}
+
         if (hello.pid === child.pid) {return true}
 
         const { type, pid, birth, ancestors } = hello
+
         if (!Array.isArray(ancestors) || ancestors.length > 3 || !ancestors.every(Number.isSafeInteger) ||
             typeof birth !== 'number' || !Number.isFinite(birth)) {return false}
 

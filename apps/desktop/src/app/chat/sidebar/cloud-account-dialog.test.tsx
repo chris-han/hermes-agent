@@ -12,14 +12,17 @@ vi.mock('@/i18n', () => ({ useI18n: () => ({ locale: 'en', t: { common: { close:
 it('uses the PC provider on Desktop and displays the native QR before Cloud confirmation', async () => {
   const image = 'data:image/png;base64,iVBORw0KGgo='
   const start = vi.fn(async () => ({ state: 'pc-state', scanData: '', status: 'wait' }))
+
   const status = vi.fn()
     .mockResolvedValueOnce({ status: 'wait', qrImage: image })
     .mockResolvedValueOnce({ status: 'confirmed' })
+
   const api = {
     identity: async () => ({ authenticated: false, protected_weixin_pc_qr: true }),
     startWeixin: start,
     weixinStatus: status,
   } as unknown as DesktopWorkspaceApi
+
   const onClose = vi.fn()
   render(<CloudAccountDialog api={api} onClose={onClose} />)
 

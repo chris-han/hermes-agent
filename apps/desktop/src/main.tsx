@@ -55,6 +55,7 @@ if (window.hermesDesktop?.semantierUi) {
     operationsPreview: { mode: 'native-local', path: NATIVE_OPERATIONS_ROUTE, workspaces: [] },
     workspaceRoutePaths: new Set([NATIVE_OPERATIONS_ROUTE]),
   })
+
   if(loadWorkspaceTender) {registry.registerMany([
     {id:'native-canonical-tender-route',area:ROUTES_AREA,data:{path:'/tender-case-review'},render:()=> <NativeTenderWorkspaceRoute/>},
     {id:'native-canonical-tender-nav',area:SIDEBAR_NAV_AREA,data:{path:'/tender-case-review',label:'Tender Law',icon:'law'}}

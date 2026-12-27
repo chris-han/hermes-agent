@@ -188,6 +188,7 @@ describe('BootFailureOverlay', () => {
   it('emphasizes Repair rather than Retry for a repairable missing installation', async () => {
     const restore = stubDesktop({ mode: 'local' })
     $desktopBoot.set({ ...$desktopBoot.get(), error: 'Part of the installation is missing' })
+
     try {
       render(<BootFailureOverlay />)
       const repair = await screen.findByRole('button', { name: /repair install/i })

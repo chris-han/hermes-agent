@@ -1,6 +1,6 @@
-import type { WorkspaceScope } from './workspace-session'
 import { tenderArtifactPin } from './tender-advisory'
 import type { TenderArtifactPin } from './tender-advisory'
+import type { WorkspaceScope } from './workspace-session'
 
 type TenderContext = {
   session_ref: string
@@ -32,6 +32,7 @@ export async function readTenderPreparedSource(
     const context = reportPin
       ? await tender('/api/plugins/tender_journey/report-source?' + query, 'POST', reportPin) as TenderContext
       : (await tender('/api/plugins/tender_journey/context?' + query, 'GET') as { context: TenderContext }).context
+
     const bound = reportPin
       ? context.report_pin?.artifact_ref === reportPin.artifact_ref &&
         context.report_pin?.artifact_hash === reportPin.artifact_hash &&

@@ -281,8 +281,10 @@ it('releases the entire Sessions track on compact Asimov windows rather than all
     group(['sessions', 'fixture:sidebar'], { id: 'grp-sessions' }),
     group(['workspace'], { id: 'grp-main' })
   ])
+
   const previous = $layoutTree.get()
   const wasNarrow = $narrowViewport.get()
+
   const dispose = [
     ...registerPanes(),
     registry.register({ id: 'sessions', area: 'panes', title: 'Sessions', data: { placement: 'left', collapsible: true, width: '250px' } }),
@@ -298,6 +300,7 @@ it('releases the entire Sessions track on compact Asimov windows rather than all
         <TreeSplit node={layout} root rootRow />
       </AsimovIconContext.Provider>
     )
+
     const tracks = container.querySelector('[data-tree-split]')!.children
 
     expect((tracks[0] as HTMLElement).style.display).toBe('none')
@@ -316,10 +319,12 @@ it('releases the entire Sessions track on compact Asimov windows rather than all
 it('uses actual Asimov two-sided dock demand at 660px and immediately keeps a user-closed single rail dockable', () => {
   const left = 'fixture:fit-left'
   const right = 'fixture:fit-right'
+
   const layout = split('row', [
     group([left], { id: 'fit-left' }), group(['workspace'], { id: 'fit-middle' }),
     group([right], { id: 'fit-right' }),
   ])
+
   const previousTree = $layoutTree.get()
   const previousSides = $collapsedTreeSides.get()
   const previousNarrow = $narrowViewport.get()
@@ -327,14 +332,17 @@ it('uses actual Asimov two-sided dock demand at 660px and immediately keeps a us
   const previousThrow = panesMock.throwOnOverride.current
   panesMock.throwOnOverride.current = false
   const oldWidth = $paneStates.get()[left]?.widthOverride
+
   const registered = [
     registry.register({id:left, area:'panes', title:'Left', data:{placement:'left', width:'237px', collapsible:true}}),
     registry.register({id:'workspace', area:'panes', title:'Canvas', data:{placement:'main'}}),
     registry.register({id:right, area:'panes', title:'Right', data:{placement:'right', width:'272px', collapsible:true}}),
   ]
+
   const container = document.createElement('div')
   let width = 660
   vi.spyOn(container, 'getBoundingClientRect').mockImplementation(() => DOMRect.fromRect({ width, height: 920 }))
+
   try {
     document.documentElement.dataset.hermesDesign = 'asimov'
     $layoutTree.set(layout)
@@ -363,6 +371,7 @@ it('uses actual Asimov two-sided dock demand at 660px and immediately keeps a us
   } finally {
     if (previousDesign === undefined) {delete document.documentElement.dataset.hermesDesign}
     else {document.documentElement.dataset.hermesDesign = previousDesign}
+
     setPaneWidthOverride(left, oldWidth)
     $collapsedTreeSides.set(previousSides)
     $layoutTree.set(previousTree)
