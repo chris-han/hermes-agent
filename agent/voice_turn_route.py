@@ -141,11 +141,12 @@ def begin_voice_turn_route(agent: Any, messages: list[dict[str, Any]], system_pr
     cfg = _get_auxiliary_task_config(TASK)
     effort = parse_reasoning_effort(cfg.get("reasoning_effort"))
     target = _route_target(agent, cfg)
-    from agent.semantier_gateway import require_managed_auxiliary_purpose
+    from agent.semantier_gateway import agent_cloud_settings, is_gateway_route, require_managed_auxiliary_purpose
     if target is None:
-        require_managed_auxiliary_purpose(TASK,getattr(agent,'base_url',''))
-    if target is None and effort is None:
-        return system_prompt
+        # A spoken turn on the session's own managed model is ordinary Chat.
+        # Preserve its reasoning policy and attribution, including on pinned hosts.
+        if effort is None or agent_cloud_settings(agent) or is_gateway_route(getattr(agent, "base_url", "")):
+            return system_prompt
     state: dict[str, Any] = {"reasoning_config": copy.deepcopy(getattr(agent, "reasoning_config", None))}
     agent._voice_route_state = state
     if target is not None:

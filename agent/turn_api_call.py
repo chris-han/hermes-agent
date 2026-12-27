@@ -139,6 +139,8 @@ def perform_api_call(
         api_kwargs = configure_cloud_request(
             api_kwargs, base_url=str(agent.base_url or ""), settings=agent_cloud_settings(agent),
             expected_revision=getattr(agent, "_semantier_cloud_revision", None),
+            allow_tool_compaction=(getattr(agent, "compression_enabled", False)
+                                   and not getattr(agent, "compression_checkpoint_required", False)),
         )
     except CloudPromptTooLarge as exc:
         # Only this boundary proves the call was never sent. A similar error after

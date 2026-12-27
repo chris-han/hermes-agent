@@ -17,16 +17,18 @@ def cloud(tmp_path, monkeypatch, request):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     sent = []
+    options = getattr(request, "param", {})
     profile = {
-        "id": "voice-model", "revision": "voice-r1", "context_window": 128000,
+        "id": options.get("model", "voice-model"), "revision": "voice-r1", "context_window": 128000,
         "max_output_tokens": 128, "protocol": "chat",
-        "capabilities": {"tools": True, "stream": False, "reasoning": True},
-        "request_parameters": {"output": "max_tokens", "reasoning_controls": []},
+        "capabilities": {"tools": True, "stream": options.get("stream", False), "reasoning": True},
+        "request_parameters": {"output": "max_tokens", "reasoning_controls": options.get("controls", [])},
     }
 
     class Service(BaseHTTPRequestHandler):
         status = 200
         first_tools = None
+        tool_rounds = None
 
         def log_message(self, *args):
             pass
@@ -49,7 +51,21 @@ def cloud(tmp_path, monkeypatch, request):
                 self.reply(self.status, {"detail": {"code": "cloud_supplier_execution_unavailable",
                                                     "message": "private diagnostic"}})
                 return
+            if body.get("stream"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                for delta in ({"role": "assistant", "reasoning_content": "private thought"},
+                              {"content": "好"}, {"content": "。"}, {}):
+                    chunk = {"id": "local", "object": "chat.completion.chunk", "created": 1, "model": body["model"],
+                             "choices": [{"index": 0, "delta": delta, "finish_reason": None if delta else "stop"}]}
+                    self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                self.wfile.write(b"data: [DONE]\n\n")
+                return
             message = {"role": "assistant", "content": "好。"}
+            if self.tool_rounds and len(sent) <= len(self.tool_rounds):
+                message = {"role": "assistant", "content": None, "tool_calls": self.tool_rounds[len(sent) - 1],
+                           "reasoning_content": f"private-{len(sent)}"}
             if self.first_tools and len(sent) == 1:
                 message = {"role": "assistant", "content": None, "tool_calls": self.first_tools}
             self.reply(200, {
@@ -68,8 +84,8 @@ def cloud(tmp_path, monkeypatch, request):
         "semantier_gateway": {"enabled": True, "base_url": endpoint, "api_key_env": "TEST_GATEWAY_TOKEN"},
         "compression": {"enabled": True, "in_place": True},
         "model": {"context_length": 128000},
-    }))
-    (tmp_path / ".env").write_text("TEST_GATEWAY_TOKEN=local-token\n")
+    }), encoding="utf-8")
+    (tmp_path / ".env").write_text("TEST_GATEWAY_TOKEN=local-token\n", encoding="utf-8")
     from hermes_state import SessionDB
     from run_agent import AIAgent
 
@@ -81,7 +97,7 @@ def cloud(tmp_path, monkeypatch, request):
         agent = AIAgent(model=profile["id"], provider="custom", base_url=endpoint, api_key="local-token",
                         session_id=SESSION, session_db=db, platform="desktop", enabled_toolsets=["file"],
                         skip_context_files=True, skip_memory=True, skip_background_review=True,
-                        quiet_mode=True, cwd=str(tmp_path), max_iterations=getattr(request, "param", 1), max_tokens=128)
+                        quiet_mode=True, cwd=str(tmp_path), max_iterations=options.get("iterations", 1), max_tokens=128)
         agent._disable_streaming = True
         # Freeze the seeded desktop snapshots. Rebuilding the test's empty toolset
         # would hide the overflow and falsely credit compaction.
@@ -161,14 +177,14 @@ def test_user_heavy_voice_history_keeps_bounded_quotes_and_archived_originals(cl
     assert any(row[0] == history[6]["content"] for row in archive)
 
 
-@pytest.mark.parametrize("cloud", [2], indirect=True)
+@pytest.mark.parametrize("cloud", [{"iterations": 2}], indirect=True)
 def test_budget_crossed_by_two_tool_results_rebuilds_without_replaying_tools(cloud, tmp_path):
     agent, db, sent, service = cloud
     agent.tools[0]["function"]["name"] = "read_file"
     service.first_tools = []
     for i in range(2):
         path = tmp_path / f"evidence-{i}.txt"
-        path.write_text((f"evidence-{i} " + "x" * 85 + "\n") * 42)
+        path.write_text((f"evidence-{i} " + "x" * 85 + "\n") * 42, encoding="utf-8")
         service.first_tools.append({
             "type": "function", "id": f"read-{i}",
             "function": {"name": "read_file", "arguments": json.dumps({"path": str(path)})},
@@ -297,3 +313,124 @@ def test_local_summary_scope_is_per_compressor_and_unwinds_after_failure(cloud, 
     owner.compress(copy.deepcopy(history), force=True)
     assert calls == [other, owner]
     assert not sent
+
+
+@pytest.mark.parametrize("cloud", [
+    {"iterations": 4, "model": model} for model in ("deepseek-v4.1-flash-1017", "qwen3.5-plus", "another-thinking-model")
+], indirect=True)
+def test_current_turn_can_finish_with_reasoning_and_large_tool_results(cloud, tmp_path):
+    """A first turn can exceed the byte limit even with no earlier history to compact."""
+    agent, db, sent, service = cloud
+    agent.reasoning_config = {"enabled": True, "effort": "high"}
+    agent.tools[0]["function"]["name"] = "read_file"
+    service.tool_rounds = []
+    for i in range(3):
+        path = tmp_path / f"report-{i}.txt"
+        path.write_text((f"report-{i} " + "文" * 50 + "\n") * 100, encoding="utf-8")
+        service.tool_rounds.append([{
+            "type": "function", "id": f"result-{i}",
+            "function": {"name": "read_file", "arguments": json.dumps({"path": str(path)}, separators=(",", ":"))},
+        }])
+
+    result = agent.run_conversation(ASK, task_id="voice-reasoning")
+    assert not result.get("failed"), result.get("error")
+    assert result["final_response"] == "好。"
+    assert result["api_calls"] == len(sent) == 4
+    assert len({headers["Idempotency-Key"] for headers, _ in sent}) == 4
+    assert {headers["X-Semantier-Purpose"] for headers, _ in sent} == {"chat"}
+    first, *_, last = [request for _, request in sent]
+    for _, body in sent:
+        assert body["model"] == agent.model
+        assert body["tools"] == agent.tools
+        assert body["messages"][:2] == first["messages"][:2]
+        assert _bound(body) + body["max_tokens"] <= 128000
+    assert first["messages"][-1]["content"].count(NOTE) == 1
+    prior = [m for m in last["messages"] if m["role"] == "assistant"]
+    assert [m["tool_calls"] for m in prior] == service.tool_rounds
+    assert [m["reasoning_content"] for m in prior] == ["private-1", "private-2", "private-3"]
+    results = [m for m in last["messages"] if m["role"] == "tool"]
+    assert [m["tool_call_id"] for m in results] == [f"result-{i}" for i in range(3)]
+    stored = db.get_messages_as_conversation(SESSION)
+    original = [m["content"] for m in stored if m["role"] == "tool"]
+    assert len(original) == 3 and all(len(text) > 5000 for text in original)
+    assert results[-1]["content"] == original[-1]
+    assert sum(m["content"] != text for m, text in zip(results, original)) == 1
+    assert agent.reasoning_config == {"enabled": True, "effort": "high"}
+
+
+@pytest.mark.parametrize("cloud,expected", [
+    (dict(model="deepseek-v4.1-flash-1017", controls=["enable_thinking"], stream=True), {"enable_thinking": True}),
+    (dict(model="qwen3.5-plus", controls=["enable_thinking"]), {"enable_thinking": True}),
+    (dict(model="effort-model", controls=["reasoning_effort"]), {"reasoning_effort": "high"}),
+    (dict(model="always-thinking", stream=True), {}),
+], indirect=["cloud"])
+@pytest.mark.parametrize("chained", [False, True])
+def test_voice_uses_chat_model_and_its_declared_reasoning_controls(cloud, expected, chained):
+    from gateway.session_surface import arm_surface_turn, surface_turn_scope
+
+    agent, db, sent, _ = cloud
+    agent.reasoning_config = {"enabled": True, "effort": "high"}
+    with surface_turn_scope({"voice_turn": True} if chained else {}):
+        arm_surface_turn(agent, [NOTE])
+        result = agent.run_conversation(ASK, task_id="voice-chat-route")
+    assert result["final_response"] == "好。" and not result.get("failed")
+    (headers, body), = sent
+    assert headers["X-Semantier-Purpose"] == "chat"
+    assert body["model"] == agent.model == db.get_session(SESSION)["model"]
+    assert body["messages"][-1]["content"].count(NOTE) == 1
+    assert {k: body[k] for k in ("enable_thinking", "reasoning_effort") if k in body} == expected
+    assert agent.reasoning_config == {"enabled": True, "effort": "high"}
+    assert not getattr(agent, "_turn_route_task", None)
+    if body.get("stream"):
+        assert db.get_messages_as_conversation(SESSION)[-1]["reasoning_content"] == "private thought"
+
+
+@pytest.mark.parametrize("cloud", [dict(model="switch-model", controls=["enable_thinking"])], indirect=True)
+def test_managed_voice_honors_explicit_thinking_off(cloud):
+    agent, _, sent, _ = cloud
+    agent._voice_turn_pending = True
+    agent.reasoning_config = {"enabled": False}
+    assert agent.run_conversation(ASK, task_id="voice-off")["final_response"] == "好。"
+    (_, body), = sent
+    assert body["enable_thinking"] is False and "reasoning_effort" not in body
+    assert agent.reasoning_config == {"enabled": False}
+
+
+@pytest.mark.parametrize("budget", ["context", "input"])
+def test_only_consumed_results_can_shrink_and_the_unread_batch_stays_whole(monkeypatch, budget):
+    from agent import semantier_gateway as gateway
+
+    def request(*ids):
+        return {"role": "assistant", "reasoning_content": "prior thought",
+                "tool_calls": [{"id": key, "type": "function",
+                                "function": {"name": "read_file", "arguments": "{}"}} for key in ids]}
+
+    def result(key):
+        return {"role": "tool", "tool_call_id": key, "content": key + "文" * 300}
+
+    settings = gateway.GatewaySettings("https://fixture.invalid/v1", "fixture-key")
+    rows = [{"role": "user", "content": ASK}, request("old"), result("old"),
+            request("new", "parallel"), result("new"), result("parallel")]
+    body = {"model": "voice-model", "messages": rows}
+    profile = {"revision": "v1", "context_window": 10000, "max_output_tokens": 100,
+               "capabilities": {"reasoning": True},
+               "request_parameters": {"output": "max_tokens", "reasoning_controls": []}}
+    limit = "context_window" if budget == "context" else "max_input_tokens"
+    profile[limit] = _bound(body) - 250
+    monkeypatch.setattr(gateway, "cloud_model_profile", lambda *args, **kwargs: profile)
+    options = dict(settings=settings, base_url=settings.base_url)
+    with pytest.raises(gateway.CloudPromptTooLarge):
+        gateway.configure_cloud_request(body, **options)
+    projected = gateway.configure_cloud_request(body, allow_tool_compaction=True, **options)
+    assert _bound(projected) <= profile[limit] and projected["max_tokens"] == 100
+    assert projected["messages"][3:] == rows[3:]
+    assert projected["messages"][2]["content"] != rows[2]["content"]
+    assert rows[2] == result("old")
+    for changed in ({"role": "assistant", "content": "no request"}, request("foreign")):
+        malformed = {**body, "messages": rows[:3] + [changed] + rows[4:]}
+        profile[limit] = _bound(malformed) - 250
+        with pytest.raises(gateway.CloudPromptTooLarge):
+            gateway.configure_cloud_request(malformed, allow_tool_compaction=True, **options)
+    profile[limit] = 1800
+    with pytest.raises(gateway.CloudPromptTooLarge):
+        gateway.configure_cloud_request(body, allow_tool_compaction=True, **options)

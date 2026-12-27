@@ -3,6 +3,7 @@
 The token supplies identity. These headers carry correlation only. Existing custom-provider
 configuration owns model selection; this extension never substitutes routes or credentials.
 """
+import json
 import logging
 import os
 from dataclasses import dataclass
@@ -435,28 +436,103 @@ def cloud_model_profile(model, *, refresh=False, settings=None):
 
 def _cloud_prompt_bound(prompt: dict) -> int:
     """Mirror the Cloud gateway bound after capability filtering, including JSON spacing."""
-    import json
     return len(json.dumps(prompt, ensure_ascii=False).encode("utf-8")) + 64 * len(prompt.get("messages", []))
+
+
+def _project_consumed_tool_results(
+    messages: list[dict], *, bytes_needed: int,
+) -> list[dict]:
+    """Shrink a single over-budget turn on the wire, never in the saved transcript.
+
+    The model has already read the results preceding its latest tool request.
+    Preserve the whole unread batch, the assistant's reasoning and call IDs, and
+    every instruction. Older turns belong to ordinary history compaction.
+    """
+    from agent.context_compressor import (
+        ContextCompressor, _PRUNE_MIN_CHARS, _last_index_with_role, _pending_tool_round, _tool_calls_by_id,
+    )
+
+    pending = _pending_tool_round(messages)
+    start = _last_index_with_role(messages, "user")
+    if not pending or start < 0 or pending.start <= start + 1:
+        return messages
+    latest = _tool_calls_by_id([messages[pending.start - 1]])
+    if not latest or "" in latest or set(latest) != {messages[i].get("tool_call_id") for i in pending}:
+        return messages
+
+    calls = _tool_calls_by_id(messages[start + 1:pending.start - 1])
+    # Keep as many complete results as possible. Only the JSON string changes
+    # in the byte bound, including escapes and multibyte characters.
+    candidates = {}
+    for i in range(start + 1, pending.start - 1):
+        row = messages[i]
+        key = row.get("tool_call_id")
+        if (row.get("role") == "tool" and key and key in calls and key not in latest
+                and calls[key][0] != "skill_view" and isinstance(row.get("content"), str)
+                and len(row["content"]) > _PRUNE_MIN_CHARS):
+            candidates[i] = len(json.dumps(row["content"], ensure_ascii=False).encode())
+
+    projected = list(messages)
+    for i in sorted(candidates, key=candidates.get, reverse=True):
+        if ContextCompressor._demote_tool_result_at(projected, i, calls, _PRUNE_MIN_CHARS):
+            bytes_needed -= candidates[i] - len(json.dumps(projected[i]["content"], ensure_ascii=False).encode())
+            if bytes_needed <= 0:
+                break
+    return projected if projected != messages else messages
 
 
 class CloudPromptTooLarge(ValueError):
     """The final serialized prompt exceeds a managed profile bound before dispatch."""
 
-    def __init__(self, budget: str, reserve: int, limit: int, can_compact: bool):
+    def __init__(self, budget: str, reserve: int, limit: int, can_compact: bool, bytes_needed: int):
         super().__init__(f"Semantier Model Provider {budget} budget exceeded. Compact or start a new session.")
         self.budget = budget
         self.reserve = reserve
         self.limit = limit
         self.can_compact = can_compact
+        self.bytes_needed = bytes_needed
 
 
-def configure_cloud_request(kwargs, *, base_url, settings=None, expected_revision=None):
+def configure_cloud_request(kwargs, *, base_url, settings=None, expected_revision=None, allow_tool_compaction=False):
     """Compile protocol fields for the chosen alias; never substitute supplier transport."""
     if not (str(base_url).rstrip('/') == settings.base_url if settings else is_gateway_route(base_url)):
         return kwargs
     options = {'settings':settings} if settings is not None else {}
     profile = cloud_model_profile(kwargs.get('model'),**options)
-    return configure_cloud_model_request(kwargs, profile=profile, expected_revision=expected_revision)
+    try:
+        request = configure_cloud_model_request(kwargs, profile=profile, expected_revision=expected_revision)
+    except CloudPromptTooLarge as exc:
+        # Dropping history cannot fit a long first turn. Recompile once against
+        # the very same profile, before any middleware, model or tool dispatch.
+        if not allow_tool_compaction or exc.can_compact:
+            raise
+        messages = kwargs.get("messages", [])
+        projected = _project_consumed_tool_results(messages, bytes_needed=exc.bytes_needed)
+        if projected is messages:
+            raise
+        request = configure_cloud_model_request(
+            {**kwargs, "messages": projected}, profile=profile, expected_revision=expected_revision,
+        )
+    # The Chat Completions SDK only accepts supplier extensions via extra_body.
+    if "enable_thinking" in request:
+        request["extra_body"] = {"enable_thinking": request.pop("enable_thinking")}
+    return request
+
+
+def _configure_cloud_reasoning(result, profile):
+    reasoning_controls = set(profile['request_parameters']['reasoning_controls']) \
+        if profile['capabilities'].get('reasoning') is True else set()
+    # The generic OpenAI-compatible route expresses a user's choice as effort.
+    # A boolean-only deployment needs that choice translated before filtering.
+    if reasoning_controls == {"enable_thinking"} and result.get("reasoning_effort"):
+        result.setdefault("enable_thinking", result["reasoning_effort"] != "none")
+    if ("reasoning_effort" in reasoning_controls and result.get("reasoning_effort")
+            and profile.get("native_protocol") == "openai_responses"):
+        from agent.reasoning_effort import clamp_effort
+        result["reasoning_effort"] = clamp_effort(result["reasoning_effort"], ("low", "medium", "high", "xhigh"))
+    for field in ('reasoning_effort','enable_thinking'):
+        if field not in reasoning_controls:
+            result.pop(field,None)
 
 
 def configure_cloud_model_request(kwargs, *, profile, expected_revision=None):
@@ -477,11 +553,7 @@ def configure_cloud_model_request(kwargs, *, profile, expected_revision=None):
         if caps.get(capability) is not True:
             for field in fields:
                 result.pop(field,None)
-    reasoning_controls = set(profile['request_parameters']['reasoning_controls']) \
-        if caps.get('reasoning') is True else set()
-    for field in ('reasoning_effort','enable_thinking'):
-        if field not in reasoning_controls:
-            result.pop(field,None)
+    _configure_cloud_reasoning(result, profile)
     messages = result.get('messages', [])
     if caps.get('reasoning') is not True and 'messages' in result:
         # Stored assistant reasoning is durable history, but it is not input
@@ -501,6 +573,9 @@ def configure_cloud_model_request(kwargs, *, profile, expected_revision=None):
     input_limit = profile.get('max_input_tokens')
     if input_limit is not None and (type(input_limit) is not int or input_limit <= 0):
         raise ValueError('Semantier Model Provider input limit invalid; refresh model configuration.')
+    cap = result.pop('max_completion_tokens',result.pop('max_tokens',None))
+    if cap is not None and (type(cap) is not int or cap <= 0):
+        raise ValueError('Invalid Semantier Model Provider output cap.')
     over_input = input_limit is not None and reserve > input_limit
     room = min(output, context - reserve)
     if over_input or room < 1:
@@ -510,12 +585,10 @@ def configure_cloud_model_request(kwargs, *, profile, expected_revision=None):
         fixed = [m for m in messages[:start] if m.get("role") in ("system", "developer")]
         minimum = _cloud_prompt_bound({**prompt, "messages": fixed + messages[start:]})
         can_compact = minimum < context and (input_limit is None or minimum <= input_limit)
+        target = min(input_limit or context, context - min(cap or output, output))
         if over_input:
-            raise CloudPromptTooLarge("input", reserve, input_limit, can_compact)
-        raise CloudPromptTooLarge("context", reserve, context, can_compact)
-    cap = result.pop('max_completion_tokens',result.pop('max_tokens',None))
-    if cap is not None and (type(cap) is not int or cap <= 0):
-        raise ValueError('Invalid Semantier Model Provider output cap.')
+            raise CloudPromptTooLarge("input", reserve, input_limit, can_compact, reserve - target)
+        raise CloudPromptTooLarge("context", reserve, context, can_compact, reserve - target)
     result[profile['request_parameters']['output']] = min(cap or room,room)
     if caps.get('stream') is not True:
         result['stream'] = False

@@ -84,7 +84,7 @@ def test_profile_scoped_catalog_and_actual_request_fields(tmp_path, monkeypatch)
     monkeypatch.setenv('HERMES_HOME',str(tmp_path))
     cfg={'semantier_gateway':{'enabled':True,'base_url':base,'api_key_env':'CLOUD_TEST_KEY'},
          'model':{'default':'private-alias','provider':'custom','base_url':base}}
-    (tmp_path/'config.yaml').write_text(yaml.safe_dump(cfg))
+    (tmp_path/'config.yaml').write_text(yaml.safe_dump(cfg), encoding="utf-8")
     try:
         assert cloud_catalog()['data'][0]['id']=='private-alias'
         assert cloud_catalog()['data'][0]['revision']=='r1' and len(seen)==1
@@ -109,7 +109,7 @@ def test_profile_scoped_catalog_and_actual_request_fields(tmp_path, monkeypatch)
         assert embedded['api_key']=='scoped-test-key' and embedded['source']=='semantier-cloud'
 
         other=tmp_path/'other';other.mkdir();monkeypatch.setenv('HERMES_HOME',str(other))
-        (other/'config.yaml').write_text(yaml.safe_dump(cfg))
+        (other/'config.yaml').write_text(yaml.safe_dump(cfg), encoding="utf-8")
         before=len(seen)
         cloud_catalog();assert len(seen)==before+1
         assert configure_cloud_request({'model':'byok'},base_url='http://127.0.0.1:2/v1')=={'model':'byok'}
@@ -132,7 +132,7 @@ def test_cleared_scope_does_not_accept_a_late_catalog_response(tmp_path,monkeypa
             self.send_response(200);self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
     server=ThreadingHTTPServer(('127.0.0.1',0),Handler);thread=Thread(target=server.serve_forever,daemon=True);thread.start()
     monkeypatch.setenv('HERMES_HOME',str(tmp_path));monkeypatch.setenv('CLOUD_TEST_KEY','owned')
-    (tmp_path/'config.yaml').write_text(yaml.safe_dump({'semantier_gateway':{'enabled':True,'base_url':f'http://127.0.0.1:{server.server_port}/v1','api_key_env':'CLOUD_TEST_KEY'}}))
+    (tmp_path/'config.yaml').write_text(yaml.safe_dump({'semantier_gateway':{'enabled':True,'base_url':f'http://127.0.0.1:{server.server_port}/v1','api_key_env':'CLOUD_TEST_KEY'}}), encoding="utf-8")
     clear_cloud_catalog()
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -169,7 +169,7 @@ def test_discovery_snapshot_is_shared_with_warm_execution_and_restart(tmp_path, 
     server=ThreadingHTTPServer(('127.0.0.1',0),Handler);thread=Thread(target=server.serve_forever,daemon=True);thread.start()
     base=f'http://127.0.0.1:{server.server_port}/v1';settings=GatewaySettings(base,'fixture-key')
     monkeypatch.setenv('HERMES_HOME',str(tmp_path));monkeypatch.setenv('CLOUD_TEST_KEY','fixture-key')
-    (tmp_path/'config.yaml').write_text(yaml.safe_dump({'semantier_gateway':{'enabled':True,'base_url':base,'api_key_env':'CLOUD_TEST_KEY'}}))
+    (tmp_path/'config.yaml').write_text(yaml.safe_dump({'semantier_gateway':{'enabled':True,'base_url':base,'api_key_env':'CLOUD_TEST_KEY'}}), encoding="utf-8")
     clear_cloud_catalog()
     try:
         first=read_cloud_snapshot(settings,refresh=True)
@@ -249,7 +249,7 @@ def test_context_budget_uses_bound_session_credential_snapshot(tmp_path,monkeypa
     from agent.model_metadata import get_model_context_length
     monkeypatch.setenv('HERMES_HOME',str(tmp_path));monkeypatch.setenv('CLOUD_TEST_KEY','current')
     base='https://fixture.test/v1'
-    (tmp_path/'config.yaml').write_text(yaml.safe_dump({'semantier_gateway':{'enabled':True,'base_url':base,'api_key_env':'CLOUD_TEST_KEY'}}))
+    (tmp_path/'config.yaml').write_text(yaml.safe_dump({'semantier_gateway':{'enabled':True,'base_url':base,'api_key_env':'CLOUD_TEST_KEY'}}), encoding="utf-8")
     reads=[]
     def query(endpoint,key):
         reads.append(key)
@@ -274,3 +274,21 @@ def test_cloud_compaction_reserves_the_same_server_output_budget(monkeypatch,req
     monkeypatch.setattr(owner,'cloud_model_profile',lambda model,**kw:{'max_output_tokens':16000})
     agent=SimpleNamespace(model='new-model',provider='custom',base_url=settings.base_url,api_key=settings.api_key,max_tokens=requested)
     assert _compressor_max_tokens(agent)==expected
+
+
+@pytest.mark.parametrize("requested,expected", [
+    ("none", "low"), ("minimal", "low"), ("high", "high"), ("max", "xhigh"), (None, None),
+])
+def test_native_responses_effort_respects_deployment_floor_and_ceiling(requested, expected):
+    from agent.semantier_gateway import configure_cloud_model_request
+
+    profile = {"native_protocol": "openai_responses", "revision": "current",
+               "context_window": 4096, "max_output_tokens": 512,
+               "capabilities": {"reasoning": True},
+               "request_parameters": {"output": "max_tokens", "reasoning_controls": ["reasoning_effort"]}}
+    request = {"messages": [{"role": "user", "content": "hi"}]}
+    if requested:
+        request["reasoning_effort"] = requested
+    result = configure_cloud_model_request(request, profile=profile)
+    assert result.get("reasoning_effort") == expected
+    assert "enable_thinking" not in result
