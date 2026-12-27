@@ -351,6 +351,14 @@ function createPluginLifetime(track: (dispose: () => void) => () => void) {
   }
 }
 
+function nativeProjectResponse(result: unknown): Response {
+  if (result && typeof result === 'object' && 'bytes' in result && result.bytes instanceof ArrayBuffer &&
+      'contentType' in result && result.contentType === 'text/markdown') {
+    return new Response(result.bytes, { headers: { 'content-type': result.contentType } })
+  }
+  return Response.json(result)
+}
+
 /** Build the scoped context handed to a plugin's `register`. `onDispose`
  *  receives every registration's disposer (the loader's unload/reload hook). */
 export function createPluginContext(
@@ -411,11 +419,7 @@ export function createPluginContext(
           const result = await invoke(app.nativeOrigin, transport.scope, pluginId, app.revision, path, method, body)
           if (!(await transport.authorize())) {throw new Error('Application request retired')}
           init.signal?.throwIfAborted()
-          if (result && typeof result === 'object' && 'bytes' in result && result.bytes instanceof ArrayBuffer &&
-              'contentType' in result && result.contentType === 'text/markdown') {
-            return new Response(result.bytes, { headers: { 'content-type': result.contentType } })
-          }
-          return Response.json(result)
+          return nativeProjectResponse(result)
         }
         const response = await fetch(url, {
           method, body: body === undefined ? undefined : JSON.stringify(body), signal: init.signal,

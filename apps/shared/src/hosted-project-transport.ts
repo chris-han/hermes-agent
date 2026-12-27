@@ -65,32 +65,44 @@ function exactBody(body: unknown, keys: string[]): body is Record<string, unknow
 function query(url: URL, keys: string[]) {
   return [...url.searchParams.keys()].length === keys.length && keys.every(k => url.searchParams.getAll(k).length === 1)
 }
+
+function validSession(session: string) {
+  return SESSION.test(session) && session !== '.' && session !== '..'
+}
+
+function reviewOwnerPath(body: Record<string, unknown>, resource: string): string | null {
+  const {version, selected, decision, channel, note} = body
+  if (typeof version !== 'string' || typeof selected !== 'string' || !/^[a-f0-9]{64}$/.test(version) ||
+      !/^[a-f0-9]{64}$/.test(selected) || typeof note !== 'string' || [...note].length > 8000) {return null}
+  if (decision === 'draft') {
+    return note.trim() && (channel === 'website' || channel === 'community' || channel === 'editorial') ? resource : null
+  }
+  return (decision === 'observe' || decision === 'gather') && channel === null ? resource : null
+}
+
+function geoOwnerPath(u: URL, method: string, body: unknown): string | null {
+  const p = u.pathname, get = method === 'GET', post = method === 'POST'
+  const q = u.searchParams
+  if (!isHostedProjectId(q.get('project')) || !revision(q.get('revision'))) {return null}
+  const resource = '/api/semantier-proxy' + u.pathname + u.search
+  if (p === '/api/geo/cases') {
+    return get && body === undefined && query(u, ['project', 'revision']) ? resource : null
+  }
+  const session = q.get('session') || ''
+  if (!query(u, ['project','revision','session','task_revision']) || !revision(q.get('task_revision')) ||
+      !validSession(session)) {return null}
+  if (get && body === undefined && (p === '/api/geo/observations' || /^\/api\/geo\/reviews\/[a-f0-9]{64}$/.test(p))) {return resource}
+  if (p !== '/api/geo/reviews' || !post || !exactBody(body, ['version','selected','decision','channel','note'])) {return null}
+  return reviewOwnerPath(body, resource)
+}
+
 /** Return only a permitted direct BFF or Runtime-proxy owner path. */
 export function hostedProjectOwnerPath(path: string, method: string, body?: unknown): string | null {
   if (!path.startsWith('/api/') || path.startsWith('//') || path.includes('#') || /[\\]/.test(path)) {return null}
   const u = new URL(path, 'https://desktop.invalid')
   if (path !== u.pathname + u.search) {return null}
   const p = u.pathname, get = method === 'GET', post = method === 'POST', head = method === 'HEAD'
-  if (p.startsWith('/api/geo/')) {
-    const q = u.searchParams
-    if (!isHostedProjectId(q.get('project')) || !revision(q.get('revision'))) {return null}
-    const resource = '/api/semantier-proxy' + path
-    if (p === '/api/geo/cases') {
-      return get && body === undefined && query(u, ['project', 'revision']) ? resource : null
-    }
-    const session = q.get('session') || ''
-    if (!query(u, ['project','revision','session','task_revision']) || !revision(q.get('task_revision')) ||
-        !SESSION.test(session) || session === '.' || session === '..') {return null}
-    if (get && body === undefined && (p === '/api/geo/observations' || /^\/api\/geo\/reviews\/[a-f0-9]{64}$/.test(p))) {return resource}
-    if (p !== '/api/geo/reviews' || !post || !exactBody(body, ['version','selected','decision','channel','note'])) {return null}
-    const {version, selected, decision, channel, note} = body
-    if (typeof version !== 'string' || typeof selected !== 'string' || !/^[a-f0-9]{64}$/.test(version) ||
-        !/^[a-f0-9]{64}$/.test(selected) || typeof note !== 'string' || [...note].length > 8000) {return null}
-    if (decision === 'draft') {
-      return note.trim() && (channel === 'website' || channel === 'community' || channel === 'editorial') ? resource : null
-    }
-    return (decision === 'observe' || decision === 'gather') && channel === null ? resource : null
-  }
+  if (p.startsWith('/api/geo/')) {return geoOwnerPath(u, method, body)}
   if (p === '/api/files') {
     const action=u.searchParams.get('action')
     const common=body===undefined && isHostedProjectId(u.searchParams.get('project')) && revision(u.searchParams.get('bindingRevision'))
@@ -117,7 +129,7 @@ export function hostedProjectOwnerPath(path: string, method: string, body?: unkn
   if (parts.length===3 && parts[1]==='tasks') {
     let session:string
     try { session=decodeURIComponent(parts[2]) } catch { return null }
-    if (!SESSION.test(session) || session==='.' || session==='..') {return null}
+    if (!validSession(session)) {return null}
     if (get && body===undefined && query(u,['revision']) && revision(u.searchParams.get('revision')))
       {return '/api/semantier-proxy'+p+u.search}
     if (post && !u.search && exactBody(body,['expected_revision','project_binding_revision']) &&
@@ -142,15 +154,7 @@ export function isHostedProjectFileSelection(v:unknown):v is HostedProjectFileSe
     uint(v.scopeEpoch) && relative(v.relativePath) && typeof v.name==='string' && v.name===v.relativePath.split('/').at(-1)
 }
 export const HOSTED_PROJECT_FILE_MAX_BYTES=12*1024*1024
-export async function decodeHostedProjectFileResponse(resource:string, method:string, response:Response):Promise<unknown> {
-  const url=new URL(resource,'https://desktop.invalid')
-  const geo = /^\/api\/semantier-proxy\/api\/geo\/reviews\/([a-f0-9]{64})$/.exec(url.pathname)
-  if (geo && response.headers.get('content-type')?.split(';')[0] !== 'text/markdown') {throw Error('Review type mismatch')}
-  if(!geo && (url.pathname!=='/api/files'||url.searchParams.get('action')!=='download')) {return response.json()}
-  const hash=response.headers.get(geo ? 'x-content-sha256' : 'x-source-hash')||''
-  if(!/^sha256:[a-f0-9]{64}$/.test(hash)) {throw new Error('Project file hash missing')}
-  if(!geo && method==='HEAD') {return {hash}}
-  if(method!=='GET'||hash!=='sha256:'+(geo?.[1] ?? url.searchParams.get('expectedSha256'))) {throw new Error('Project file hash mismatch')}
+async function readProjectBytes(response: Response) {
   const declared=response.headers.get('content-length')
   if(declared!==null && (!/^\d+$/.test(declared)||Number(declared)>HOSTED_PROJECT_FILE_MAX_BYTES))
     {throw new Error('Project file too large')}
@@ -170,6 +174,19 @@ export async function decodeHostedProjectFileResponse(resource:string, method:st
   const raw=new Uint8Array(size)
   let offset=0
   for(const c of chunks){raw.set(c,offset);offset+=c.byteLength}
+  return raw
+}
+
+export async function decodeHostedProjectFileResponse(resource:string, method:string, response:Response):Promise<unknown> {
+  const url=new URL(resource,'https://desktop.invalid')
+  const geo = /^\/api\/semantier-proxy\/api\/geo\/reviews\/([a-f0-9]{64})$/.exec(url.pathname)
+  if (geo && response.headers.get('content-type')?.split(';')[0] !== 'text/markdown') {throw Error('Review type mismatch')}
+  if(!geo && (url.pathname!=='/api/files'||url.searchParams.get('action')!=='download')) {return response.json()}
+  const hash=response.headers.get(geo ? 'x-content-sha256' : 'x-source-hash')||''
+  if(!/^sha256:[a-f0-9]{64}$/.test(hash)) {throw new Error('Project file hash missing')}
+  if(!geo && method==='HEAD') {return {hash}}
+  if(method!=='GET'||hash!=='sha256:'+(geo?.[1] ?? url.searchParams.get('expectedSha256'))) {throw new Error('Project file hash mismatch')}
+  const raw = await readProjectBytes(response)
   const digest='sha256:'+Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',raw)),x=>x.toString(16).padStart(2,'0')).join('')
   if(digest!==hash){throw new Error('Project file bytes mismatch')}
   return {hash,bytes:raw.buffer,contentType:geo ? 'text/markdown' : response.headers.get('content-type')||'application/octet-stream'}

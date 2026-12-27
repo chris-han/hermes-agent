@@ -25,6 +25,12 @@ function isRouteList(routes: unknown): routes is string[] {
     routes.every((route: unknown) => typeof route === 'string' && /^(?:\/[a-z0-9][a-z0-9_-]*)+$/.test(route))
 }
 
+function pluginLabel(id: string, label: unknown, labels: Record<string, unknown> | undefined, locale: string) {
+  const fallback = typeof label === 'string' && label.trim() ? label : id
+  const localized = labels?.[locale] ?? labels?.[locale.split('-')[0]]
+  return typeof localized === 'string' && localized.trim() ? localized : fallback
+}
+
 function publishedPlugins(value: unknown, locale: string): PublishedPlugin[] {
   if (!value || typeof value !== 'object' || !('plugins' in value) || !Array.isArray(value.plugins)) {
     throw new Error('Invalid Workspace plugin inventory')
@@ -35,7 +41,8 @@ function publishedPlugins(value: unknown, locale: string): PublishedPlugin[] {
     const contributionRoutes = module?.contributionRoutes ?? []
 
     const release = module?.release
-    const installed = item?.sourceTier === 'workspace' && module?.firstPartyPinned === true &&
+    const isPinnedInstallation = () =>
+      item?.sourceTier === 'workspace' && module?.firstPartyPinned === true &&
       release?.source === 'custom-marketplace' && release.path === 'plugins/' + item.id &&
       release.id === 'chris-han/semantier-skills/' + release.path &&
       typeof release.version === 'string' && release.version.length > 0 &&
@@ -43,6 +50,7 @@ function publishedPlugins(value: unknown, locale: string): PublishedPlugin[] {
       typeof module.generation === 'string' && module.generation.length > 0 &&
       Array.isArray(module.operations) && module.operations.every((op: unknown) => typeof op === 'string') &&
       !contributionRoutes.length
+    const installed = isPinnedInstallation()
 
     if (
       (!installed && (item?.sourceTier !== 'application' && !(item?.sourceTier === 'workspace' &&
@@ -58,14 +66,18 @@ function publishedPlugins(value: unknown, locale: string): PublishedPlugin[] {
     )
       {return []}
 
-    const fallback = typeof item.label === 'string' && item.label.trim() ? item.label : item.id
-    const localized = module.labels?.[locale] ?? module.labels?.[locale.split('-')[0]]
-    const label = typeof localized === 'string' && localized.trim() ? localized : fallback
+    const label = pluginLabel(item.id, item.label, module.labels, locale)
 
     const installation = installed ? JSON.stringify([release.package_ref, release.content_hash, module.generation, module.routes, module.operations]) : undefined
 
     return [{ id: item.id, label, installation, revision: installed ? module.generation : undefined, operations: installed ? module.operations : undefined, digest: module.sha256, routes: module.routes, contributionRoutes }]
   })
+}
+
+function routeCandidates(inventory: PublishedPlugin[], pathname: string, chatRoute: boolean) {
+  const routeOwners = inventory.filter(plugin => plugin.routes.includes(pathname))
+  const contributors = inventory.filter(plugin => plugin.contributionRoutes.includes(pathname) || (chatRoute && plugin.contributionRoutes.includes("/chat")))
+  return new Set(routeOwners.length === 1 ? [...routeOwners, ...contributors] : contributors)
 }
 
 function createBrowserPluginDiscovery(
@@ -115,6 +127,63 @@ function createBrowserPluginDiscovery(
     return status?.authenticated && userId && workspaceId && organizationId ? { userId, workspaceId, organizationId } : null
   }
 
+  const reconcileInventory = (inventory: PublishedPlugin[]) => {
+    const eligible = new Map(inventory.map(plugin => [plugin.id, plugin]))
+
+    for (const [id, plugin] of active) {
+      if (eligible.get(id)?.digest !== plugin.digest || eligible.get(id)?.installation !== plugin.installation) {retire(id)}
+    }
+
+    for (const id of navigation.keys()) {
+      if (!eligible.has(id)) {removeNavigation(id)}
+    }
+
+    for (const { id, label, routes } of eligible.values()) {
+      const [path] = routes
+      const routeKey = JSON.stringify(routes)
+      const previous = navigation.get(id)
+
+      if (!path || hasPluginNavigation(id)) {
+        removeNavigation(id)
+      } else if (previous?.label !== label || previous.routes !== routeKey) {
+        removeNavigation(id)
+
+        // Reserve signed deep links while their code is loading so they
+        // cannot fall through to the generic chat session route.
+        const dispose = registry.registerMany([{
+          id: `browser-inventory:${id}`,
+          area: SIDEBAR_NAV_AREA,
+          data: { label, path }
+        }, ...routes.map(route => ({
+          id: `browser-inventory:${id}:${route}`,
+          area: ROUTES_AREA,
+          order: Number.MAX_SAFE_INTEGER,
+          data: { path: route },
+          render: () => null
+        }))])
+
+        navigation.set(id, { label, routes: routeKey, dispose })
+      }
+    }
+  }
+
+  const selectScope = (signedScope: string | null) => {
+    if (signedScope !== scope) {
+      for (const id of active.keys()) {retire(id)}
+
+      for (const id of navigation.keys()) {removeNavigation(id)}
+      scope = signedScope
+      generation = crypto.randomUUID()
+    }
+  }
+
+  const moduleOptions = (plugin: PublishedPlugin) => ({
+    moduleUrl: native ? undefined : `/api/semantier-proxy/system/plugins/${plugin.id}/ui-module/${plugin.digest}`,
+    moduleSha256: plugin.digest,
+    moduleGeneration: plugin.installation ? crypto.randomUUID() : generation,
+    application: plugin.revision ? { nativeOrigin: native?.baseUrl, revision: plugin.revision, routes: plugin.routes, operations: plugin.operations ?? [] } : undefined
+  })
+
   const refresh = async (pathname: string, locale: string, chatRoute = false) => {
     if (locked) {return false}
 
@@ -126,14 +195,7 @@ function createBrowserPluginDiscovery(
 
       if (request !== sequence) {return false}
 
-      if (signedScope !== scope) {
-        for (const id of active.keys()) {retire(id)}
-
-        for (const id of navigation.keys()) {removeNavigation(id)}
-        scope = signedScope
-        generation = crypto.randomUUID()
-      }
-
+      selectScope(signedScope)
       if (!workspaceScope) {return true}
 
       const device = native && window.hermesDesktop?.workspace
@@ -164,47 +226,8 @@ function createBrowserPluginDiscovery(
         return false
       }
 
-      const eligible = new Map(inventory.map(plugin => [plugin.id, plugin]))
-
-      for (const [id, plugin] of active) {
-        if (eligible.get(id)?.digest !== plugin.digest || eligible.get(id)?.installation !== plugin.installation) {retire(id)}
-      }
-
-      for (const id of navigation.keys()) {
-        if (!eligible.has(id)) {removeNavigation(id)}
-      }
-
-      for (const { id, label, routes } of eligible.values()) {
-        const [path] = routes
-        const routeKey = JSON.stringify(routes)
-        const previous = navigation.get(id)
-
-        if (!path || hasPluginNavigation(id)) {
-          removeNavigation(id)
-        } else if (previous?.label !== label || previous.routes !== routeKey) {
-          removeNavigation(id)
-
-          // Reserve signed deep links while their code is loading so they
-          // cannot fall through to the generic chat session route.
-          const dispose = registry.registerMany([{
-            id: `browser-inventory:${id}`,
-            area: SIDEBAR_NAV_AREA,
-            data: { label, path }
-          }, ...routes.map(route => ({
-            id: `browser-inventory:${id}:${route}`,
-            area: ROUTES_AREA,
-            order: Number.MAX_SAFE_INTEGER,
-            data: { path: route },
-            render: () => null
-          }))])
-
-          navigation.set(id, { label, routes: routeKey, dispose })
-        }
-      }
-
-      const routeOwners = inventory.filter(plugin => plugin.routes.includes(pathname))
-      const contributors = inventory.filter(plugin => plugin.contributionRoutes.includes(pathname) || (chatRoute && plugin.contributionRoutes.includes("/chat")))
-      const candidates = new Set(routeOwners.length === 1 ? [...routeOwners, ...contributors] : contributors)
+      reconcileInventory(inventory)
+      const candidates = routeCandidates(inventory, pathname, chatRoute)
       for (const plugin of candidates) {
         if (request !== sequence) {return false}
         if (active.has(plugin.id)) {continue}
@@ -226,10 +249,7 @@ function createBrowserPluginDiscovery(
           kind: 'runtime',
           packageName: plugin.id,
           expectedPluginId: plugin.id,
-          moduleUrl: native ? undefined : `/api/semantier-proxy/system/plugins/${plugin.id}/ui-module/${plugin.digest}`,
-          moduleSha256: plugin.digest,
-          moduleGeneration: plugin.installation ? crypto.randomUUID() : generation,
-          application: plugin.revision ? { nativeOrigin: native?.baseUrl, revision: plugin.revision, routes: plugin.routes, operations: plugin.operations ?? [] } : undefined,
+          ...moduleOptions(plugin),
           workspaceScope,
           workspaceRoutePaths,
           isCurrentGeneration,

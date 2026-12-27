@@ -380,6 +380,16 @@ export function desktopOperationsOwnerPath(url: URL): string | null {
 
 import { applicationOperation, decodeHostedProjectFileResponse, hostedProjectOwnerPath } from '../../shared/src/hosted-project-transport'
 
+function workspaceTimeoutMs(path: string, hasBody: boolean, workbenchSession?: string) {
+  return hasBody ? 120_000
+    : path.startsWith('/auth/weixin/login/status?') ? 25_000
+    : workbenchSession ? 60_000
+    : path === '/auth/context' ? 35_000
+    // Allow the bounded Workspace read to finish before the client aborts.
+    : path === '/api/scheduled-work' || /^\/api\/conversations\/[A-Za-z0-9_-]+$/.test(path) ? 70_000
+    : 15_000
+}
+
 export function createSemantierWorkspaceClient(origin: string, fetchSession: (input: string, init?: RequestInit) => Promise<Response>) {
   const base = new URL(normalizeSemantierWorkspaceOrigin(origin))
 
@@ -387,15 +397,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
                          workbenchSession?: string,
                          worker?: { claim: string; executionRef?: string; localTurn?: boolean }, returnStatus = false, multipart?:FormData, application?: {id:string; revision:string}) {
     const hasBody=body!==undefined||multipart!==undefined
-    const timeoutMs = hasBody ? 120_000
-      : path.startsWith('/auth/weixin/login/status?') ? 25_000
-      : workbenchSession ? 60_000
-      : path === '/auth/context' ? 35_000
-      // Allow the bounded Workspace read to finish before the client aborts.
-      : path === '/api/scheduled-work' || /^\/api\/conversations\/[A-Za-z0-9_-]+$/.test(path) ? 70_000
-      : 15_000
-
-    const timeout = AbortSignal.timeout(timeoutMs)
+    const timeout = AbortSignal.timeout(workspaceTimeoutMs(path, hasBody, workbenchSession))
 
     const response = await fetchSession(new URL(path, base.origin).href, {
       method: hasBody ? method : method === 'HEAD' ? 'HEAD' : 'GET',
