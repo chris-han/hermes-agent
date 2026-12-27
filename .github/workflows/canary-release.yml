@@ -12,8 +12,7 @@ name: Canary Release
 # conclusion=failure is a canary failure signal.
 
 on:
-  schedule:
-    - cron: "41 6 * * *" # daily, 06:41 UTC
+  # Canary publication is explicit in the Semantier fork.
   workflow_dispatch:
 
 permissions:

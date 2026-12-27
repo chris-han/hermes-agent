@@ -12,8 +12,7 @@ name: Skills Index Freshness Check
 # its own issue when a browser would block the fetch.
 
 on:
-  schedule:
-    - cron: '0 */4 * * *'
+  # Upstream-owned operation; no automatic fork trigger.
   workflow_dispatch:
 
 permissions:

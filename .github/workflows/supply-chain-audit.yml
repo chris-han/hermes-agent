@@ -24,6 +24,9 @@ name: Supply Chain Audit
 #                    workflow-level output.
 
 on:
+  # Independent safety check on PRs only. Classify the complete local diff
+  # below instead of relying on GitHub's bounded changed-file path filter.
+  pull_request:
   workflow_call:
     inputs:
       commit:
@@ -48,13 +51,12 @@ on:
         value: ${{ jobs.aggregate.outputs.review_status }}
 
 permissions:
-  pull-requests: write
   contents: read
 
 jobs:
   scan:
     name: Scan PR for critical supply chain risks
-    if: inputs.scan
+    if: inputs.scan || (github.event_name == 'pull_request' && !inputs.event_name)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -69,23 +71,44 @@ jobs:
       - name: Scan diff for critical patterns
         id: scan
         env:
-          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
 
-          BASE="${{ github.event.pull_request.base.sha }}"
-          HEAD="${{ github.event.pull_request.head.sha }}"
+          # A missing PR event, object or merge base must not become a clean scan.
+          if [[ "${GITHUB_EVENT_NAME:-}" != pull_request || ! "${BASE:-}" =~ ^[0-9a-f]{40}$ || ! "${HEAD:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Expected exact PR base and head commits."
+            exit 1
+          fi
+          git cat-file -e "$BASE^{commit}"
+          git cat-file -e "$HEAD^{commit}"
+
+          # grep returns 1 for no match; every other failure remains fatal.
+          grep_or_empty() {
+            local rc=0
+            grep "$@" || rc=$?
+            if (( rc > 1 )); then return "$rc"; fi
+          }
+
+          # Preserve the previous _is_scan predicate across the complete PR diff.
+          # NUL-separated filenames avoid quoting or newline ambiguity.
+          RELEVANT=$(git diff --name-only -z --no-renames "$BASE"..."$HEAD" -- | python3 -c 'import sys; paths = sys.stdin.buffer.read().split(b"\0"); print("yes" if any(p.endswith((b".py", b".pth")) or p in (b"setup.cfg", b"pyproject.toml") for p in paths) else "no")')
+          if [ "$RELEVANT" = no ]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           # Added lines only, excluding lockfiles.
           # Three-point diff (base...head) diffs from the merge base to HEAD,
           # so only changes introduced by this PR are included — not changes
           # that landed on main after the PR branched off.
-          DIFF=$(git diff "$BASE"..."$HEAD" -- . ':!uv.lock' ':!*.lock' ':!package-lock.json' ':!yarn.lock' || true)
+          DIFF=$(git diff "$BASE"..."$HEAD" -- . ':!uv.lock' ':!*.lock' ':!package-lock.json' ':!yarn.lock')
 
           FINDINGS=""
 
           # --- base64 decode + exec/eval on the same line (the litellm attack pattern) ---
-          B64_EXEC_HITS=$(echo "$DIFF" | grep -n '^+' | grep -iE 'base64\.(b64decode|decodebytes|urlsafe_b64decode)' | grep -iE 'exec\(|eval\(' | head -10 || true)
+          B64_EXEC_HITS=$(printf '%s\n' "$DIFF" | grep_or_empty -n '^+' | grep_or_empty -iE 'base64\.(b64decode|decodebytes|urlsafe_b64decode)' | grep_or_empty -iE 'exec\(|eval\(' | sed -n '1,10p')
           if [ -n "$B64_EXEC_HITS" ]; then
             FINDINGS="${FINDINGS}
           ### 🚨 CRITICAL: base64 decode + exec/eval combo
@@ -99,7 +122,7 @@ jobs:
           fi
 
           # --- subprocess with encoded/obfuscated command argument ---
-          PROC_HITS=$(echo "$DIFF" | grep -n '^+' | grep -E 'subprocess\.(Popen|call|run)\s*\(' | grep -iE 'base64|\\x[0-9a-f]{2}|chr\(' | head -10 || true)
+          PROC_HITS=$(printf '%s\n' "$DIFF" | grep_or_empty -n '^+' | grep_or_empty -E 'subprocess\.(Popen|call|run)\s*\(' | grep_or_empty -iE 'base64|\\x[0-9a-f]{2}|chr\(' | sed -n '1,10p')
           if [ -n "$PROC_HITS" ]; then
             FINDINGS="${FINDINGS}
           ### 🚨 CRITICAL: subprocess with encoded/obfuscated command
@@ -158,7 +181,8 @@ jobs:
 
   dep-bounds:
     name: Check PyPI dependency upper bounds
-    if: inputs.deps
+    # Standalone Python-only PRs have an empty pyproject diff and exit cleanly.
+    if: inputs.deps || (github.event_name == 'pull_request' && !inputs.event_name)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -172,14 +196,30 @@ jobs:
 
       - name: Check for unbounded PyPI deps
         id: bounds
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
 
-          BASE="${{ github.event.pull_request.base.sha }}"
-          HEAD="${{ github.event.pull_request.head.sha }}"
+          # A missing PR event, object or merge base must not become a clean scan.
+          if [[ "${GITHUB_EVENT_NAME:-}" != pull_request || ! "${BASE:-}" =~ ^[0-9a-f]{40}$ || ! "${HEAD:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Expected exact PR base and head commits."
+            exit 1
+          fi
+          git cat-file -e "$BASE^{commit}"
+          git cat-file -e "$HEAD^{commit}"
+
+          # grep returns 1 for no match; every other failure remains fatal.
+          grep_or_empty() {
+            local rc=0
+            grep "$@" || rc=$?
+            if (( rc > 1 )); then return "$rc"; fi
+          }
 
           # Only check added lines in pyproject.toml
-          ADDED=$(git diff "$BASE"..."$HEAD" -- pyproject.toml | grep '^+' | grep -v '^+++' || true)
+          RAW_DIFF=$(git diff "$BASE"..."$HEAD" -- pyproject.toml)
+          ADDED=$(printf '%s\n' "$RAW_DIFF" | grep_or_empty '^+' | grep_or_empty -v '^+++')
 
           if [ -z "$ADDED" ]; then
             echo "found=false" >> "$GITHUB_OUTPUT"
@@ -189,7 +229,7 @@ jobs:
           # Match PyPI dep specs that have >= and no < ceiling.
           # Pattern: "package>=version" without a following ",<" bound.
           # Excludes git+ URLs (which use commit SHAs) and comments.
-          UNBOUNDED=$(echo "$ADDED" | grep -oE '"[a-zA-Z0-9_-]+(\[[^\]]*\])?>=[ 0-9.]+"' | grep -v ',<' || true)
+          UNBOUNDED=$(printf '%s\n' "$ADDED" | grep_or_empty -oE '"[a-zA-Z0-9_-]+(\[[^\]]*\])?>=[ 0-9.]+"' | grep_or_empty -v ',<')
 
           if [ -n "$UNBOUNDED" ]; then
             echo "found=true" >> "$GITHUB_OUTPUT"

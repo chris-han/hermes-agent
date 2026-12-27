@@ -1,6 +1,7 @@
 name: Docker Build, Test, and Publish
 
 on:
+  # Semantier reviews affected OCI builds locally. Preserve staged release digest checks.
   # This workflow owns its own triggers. ci.yml does not call it.
   # A reusable-workflow call keeps the caller run in progress for that full time.
   # GitHub refuses ``gh run rerun`` on a run that is still in progress.
@@ -14,9 +15,6 @@ on:
   # event must never rebuild or rewrite the stable Docker channel. This staged
   # path publishes only immutable version tags; the ordered stable publication
   # controller moves stable/latest from the receipt-bound registry digest.
-  pull_request:
-  push:
-    branches: [main]
   workflow_call:
     inputs:
       commit:

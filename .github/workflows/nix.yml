@@ -11,9 +11,8 @@ name: Nix flake check
 # fast required jobs beside it. A separate run reruns and cancels on its own.
 
 on:
-  pull_request:
-  push:
-    branches: [main]
+  # No routine fork check-in builds; explicit qualification and release calls remain.
+  workflow_dispatch:
   workflow_call:
     inputs:
       commit:
