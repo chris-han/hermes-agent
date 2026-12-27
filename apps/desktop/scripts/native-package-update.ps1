@@ -662,9 +662,18 @@ function Get-NativeUpdateJournalReadiness {
      if($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -gt 4194304){throw 'Native journal evidence invalid'}
     }
     $request=Get-Content -LiteralPath (Join-Path $journal.FullName 'intent.json') -Raw -Encoding UTF8|ConvertFrom-Json
-    if($request.schema -ne 1 -or $request.authorizedSid -cne $sid -or
+    if($request.schema -notin @(1,2) -or $request.authorizedSid -cne $sid -or
       $request.manifestSha256 -cnotmatch '^[a-f0-9]{64}$' -or $journal.Name -cnotmatch ('^native-'+$request.manifestSha256+'-[a-f0-9]{32}$') -or
       [IO.Path]::GetFullPath($request.journalDirectory) -ine $journal.FullName){throw 'Native journal actor/path mismatch'}
+    # The OSS handoff writes schema 2. Only a closed success may use the
+    # historical path below, which verifies the graph, deployment and signature.
+    if($request.schema -eq 2 -and (
+       ![IO.Path]::IsPathRooted($request.backendHome) -or
+       [IO.Path]::GetFullPath($request.userDataDirectory) -ine (Split-Path -Parent $journal.Parent.FullName) -or
+       !(Test-Path -LiteralPath (Join-Path $journal.FullName 'completed.json') -PathType Leaf) -or
+       (Test-Path -LiteralPath (Join-Path $journal.FullName 'reconciled.json')))){
+     throw 'Native schema 2 journal requires a completed update for this profile'
+    }
     $waiter=Get-Process -Id $request.waiterPid -ErrorAction SilentlyContinue
     if($waiter -and ([DateTimeOffset]$waiter.StartTime).ToUniversalTime() -eq (ConvertTo-NativeWaiterBirth $request.waiterBirth).ToUniversalTime()){throw 'Native journal waiter active'}
     $receipt=Join-Path $journal.FullName 'reconciled.json'

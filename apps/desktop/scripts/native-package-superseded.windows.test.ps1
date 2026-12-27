@@ -19,7 +19,7 @@ $script:resources=@();$script:waiter=$null
 function Get-AppxPackage {param($Name,$PackageTypeFilter);if($PackageTypeFilter){return $script:resources};return $script:registered}
 function Get-Process {param($Id,$ErrorAction);return $script:waiter}
 $prefix='releases/channel-builds/'+('c'*32)+'/'
-$intent=@{schema=1;identity='Semantier.Agent.Acceptance';publisher='CN=Test';familyName='Semantier.Agent.Acceptance_fixture';currentVersion='0.0.79.0';version='0.0.80.0';authorizedSid=$sid;manifestSha256='a'*64;sourceSha256='d'*64;waiterPid=999999;waiterBirth='2026-11-04T01:00:00Z';journalDirectory=$directory;base='https://download.semantier.cn';graph=@{schema=1;transport='windows-package-uri';root=$prefix+'main.msix';payloadInventorySha256='e'*64;objects=@(@{key=$prefix+'main.msix';kind='main-package';identity='Semantier.Agent.Acceptance';publisher='CN=Test';version='0.0.80.0';arch='x64';size=3000;sha256='f'*64;nativeDigest=[Convert]::ToBase64String([byte[]](1..32));references=@()})}}
+$intent=@{schema=1;targetBuildId='c'*32;identity='Semantier.Agent.Acceptance';publisher='CN=Test';familyName='Semantier.Agent.Acceptance_fixture';currentVersion='0.0.79.0';version='0.0.80.0';authorizedSid=$sid;manifestSha256='a'*64;sourceSha256='d'*64;waiterPid=999999;waiterBirth='2026-11-04T01:00:00Z';journalDirectory=$directory;base='https://download.semantier.cn';graph=@{schema=1;transport='windows-package-uri';root=$prefix+'main.msix';payloadInventorySha256='e'*64;objects=@(@{key=$prefix+'main.msix';kind='main-package';identity='Semantier.Agent.Acceptance';publisher='CN=Test';version='0.0.80.0';arch='x64';size=3000;sha256='f'*64;nativeDigest=[Convert]::ToBase64String([byte[]](1..32));references=@()})}}
 $failure=@{schema=1;manifestSha256='a'*64;status='FAILURE';operationCompleted=$true;hresult='80072EFD';activityId=[guid]::NewGuid().ToString();producedAt='2026-11-04T01:00:01Z'}
 function Save-Fixture {
  [IO.File]::WriteAllText((Join-Path $directory 'intent.json'),($intent|ConvertTo-Json -Depth 12))
@@ -82,6 +82,33 @@ try {
  [IO.File]::WriteAllText((Join-Path $sibling 'intent.json'),($siblingIntent|ConvertTo-Json -Depth 12))
  $ready=Get-NativeUpdateJournalReadiness -Directory $testRoot -ExpectedPackageFullName $fullName -ExpectedSignatureSha256 $expectedSignature
  if($ready.result -cne 'PASS'){throw ('Closed success across script revisions refused: '+$ready.reason)}
+ # A successful schema 2 handoff uses the same receipts plus an OSS-bound
+ # package graph. It must never admit incomplete, ambiguous or foreign history.
+ $siblingIntent.schema=2
+ $siblingIntent.userDataDirectory=Split-Path -Parent $testRoot
+ $siblingIntent.backendHome=$installed
+ $siblingIntent.base='https://cloud.semantier.cn'
+ $siblingIntent.packageBase='https://assets.semantier.cn'
+ $siblingIntent.targetBuildId=$siblingIntent.version
+ $siblingIntent.graph.root='releases/channel-builds/'+$siblingIntent.version+'/SemantierAgent.msix'
+ $siblingIntent.graph.objects[0].key=$siblingIntent.graph.root
+ function Read-SiblingReadiness {
+  Set-StrictMode -Version Latest
+  [IO.File]::WriteAllText((Join-Path $sibling 'intent.json'),($siblingIntent|ConvertTo-Json -Depth 12))
+  Get-NativeUpdateJournalReadiness -Directory $testRoot -ExpectedPackageFullName $fullName -ExpectedSignatureSha256 $expectedSignature
+ }
+ $ready=Read-SiblingReadiness
+ if($ready.result -cne 'PASS'){throw ('Completed schema 2 journal refused: '+$ready.reason)}
+ foreach($change in @{schema=3;backendHome='';packageBase='https://foreign.invalid';userDataDirectory=$installed}.GetEnumerator()){
+  $old=$siblingIntent[$change.Key];$siblingIntent[$change.Key]=$change.Value
+  if((Read-SiblingReadiness).result -cne 'STOP'){throw ('Accepted incorrect schema 2 '+$change.Key)}
+  $siblingIntent[$change.Key]=$old
+ }
+ $ambiguous=Join-Path $sibling 'reconciled.json'
+ [IO.File]::WriteAllText($ambiguous,'{}')
+ if((Read-SiblingReadiness).result -cne 'STOP'){throw 'Conflicting schema 2 closeout accepted'}
+ [IO.File]::Delete($ambiguous)
+ if((Read-SiblingReadiness).result -cne 'PASS'){throw 'Valid schema 2 closeout no longer accepted'}
  $completed.sid='S-1-5-18';[IO.File]::WriteAllText((Join-Path $sibling 'completed.json'),($completed|ConvertTo-Json))
  $ready=Get-NativeUpdateJournalReadiness -Directory $testRoot -ExpectedPackageFullName $fullName -ExpectedSignatureSha256 $expectedSignature
  if($ready.result -cne 'STOP'){throw 'Wrong completed actor accepted'}
