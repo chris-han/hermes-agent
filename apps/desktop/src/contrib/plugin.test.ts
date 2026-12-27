@@ -154,3 +154,32 @@ it('reserves trusted Workspace routes and navigation when a published plugin reg
     removeReserved()
   }
 })
+
+it('fences project calls, undeclared routes, stale results and denied operations', async () => {
+  const scope = { userId: 'u', workspaceId: 'w', organizationId: 'o' }
+  const authorize = vi.fn().mockResolvedValue(true)
+  const ctx = createPluginContext('example', undefined, {
+    scope, authorize, application: { routes: ['/example'], revision: 'two', operations: ['geo.read'] }
+  })
+  expect(() => ctx.register({ id: 'foreign', area: ROUTES_AREA, data: { path: '/foreign' }, render: () => null })).toThrow(/Undeclared/)
+  const read = ctx.project!.request
+  const path = '/api/semantier-proxy/api/geo/cases?project=p_12345678&revision=1'
+  const request = vi.fn().mockResolvedValue(Response.json({}))
+  vi.stubGlobal('fetch', request)
+  try {
+    await expect(read(path.replace('cases', 'send'))).rejects.toThrow(/denied/)
+    await expect(read('https://example.invalid')).rejects.toThrow(/denied/)
+    await expect(read(path, { method: 'POST' })).rejects.toThrow(/denied/)
+    expect(request).not.toHaveBeenCalled()
+    await read(path)
+    expect(request.mock.calls[0][1].headers).toMatchObject({
+      'X-Semantier-Workspace-Id': 'w', 'X-Semantier-Application': 'example', 'X-Semantier-Installation': 'two'
+    })
+    authorize.mockResolvedValueOnce(true).mockResolvedValue(false)
+    await expect(read(path)).rejects.toThrow(/retired/)
+    await expect(read(path)).rejects.toThrow(/denied/)
+    expect(request).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})

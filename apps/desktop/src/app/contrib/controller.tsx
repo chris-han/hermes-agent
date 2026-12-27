@@ -36,6 +36,7 @@ import {
 } from '@/components/pane-shell/tree/store'
 import { $workspaceOwnerLabels, workspaceOwnerTitle } from '@/components/pane-shell/workspace-scope'
 import { SidebarProvider } from '@/components/ui/sidebar'
+import { $connection } from '@/store/session'
 import { useBrowserPublishedPlugins } from '@/contrib/browser-plugins'
 import { discoverBundledPlugins } from '@/contrib/plugins'
 import { Slot } from '@/contrib/react/slot'
@@ -809,7 +810,7 @@ registerPaneCloser('files', () =>
 export function ContribController() {
   const asimov = useContext(AsimovIconContext)
   const { pathname } = useLocation()
-  const discoveringBrowserRoutes = useBrowserPublishedPlugins(pathname, Boolean(routeSessionId(pathname)))
+  const discoveringBrowserRoutes = useBrowserPublishedPlugins(pathname, Boolean(routeSessionId(pathname)), useStore($connection))
   const globalHeader = asimov && !isOverlayView(appViewForPath(pathname))
   const sidebarOpen = useStore($sidebarOpen)
   const statusbarVisible = useStore($statusbarVisible)

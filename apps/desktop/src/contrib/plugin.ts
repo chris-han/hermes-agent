@@ -29,6 +29,7 @@ import { dispatchPluginNativeNotification, type PluginNativeNotificationInput } 
 import { $petActive } from '@/store/pet'
 import { clearPetMessages, type PetSayOptions, sayPetMessage } from '@/store/pet-plugin-messages'
 
+import { hostedProjectOwnerPath, applicationOperation } from '../../../shared/src/hosted-project-transport'
 import type { WorkspaceScope } from '../../../shared/src/workspace-session'
 
 import { type GatewayEventListener, onGatewayEvent } from './events'
@@ -150,6 +151,10 @@ export interface PluginContext {
    *  is relative ('/board'). The sanctioned door for a plugin that ships a
    *  `plugin_api.py` — profile-aware, namespace-scoped by construction. Use
    *  `host.request` for gateway JSON-RPC. */
+  project?: {
+    signedScope: string
+    request: (path: string, init?: RequestInit) => Promise<Response>
+  }
   rest: <T>(path: string, opts?: PluginRestOptions) => Promise<T>
   /** Live twin of `rest`: a WebSocket to this plugin's own namespace
    *  ('/events'), JSON frames to `onMessage`, auto-reconnect, disposer
@@ -351,12 +356,20 @@ function createPluginLifetime(track: (dispose: () => void) => () => void) {
 export function createPluginContext(
   pluginId: string,
   onDispose?: (dispose: () => void) => void,
-  transport?: { scope: WorkspaceScope; authorize: () => Promise<boolean>; workspaceRoutePaths?: ReadonlySet<string> }
+  transport?: { current?: () => boolean; application?: { nativeOrigin?: string; revision: string; routes: string[]; operations: string[] }; scope: WorkspaceScope; authorize: () => Promise<boolean>; workspaceRoutePaths?: ReadonlySet<string> }
 ): PluginContext {
   const source = `plugin:${pluginId}`
   const scope = (c: PluginContribution): Contribution => ({ ...c, id: `${pluginId}:${c.id}`, source })
 
   const canRegister = (c: PluginContribution) => {
+    if (transport?.application) {
+      if (transport.current && !transport.current()) {throw Error('Retired application')}
+      const path = (c.data as {path?: unknown} | undefined)?.path
+      if ((c.area !== ROUTES_AREA && c.area !== SIDEBAR_NAV_AREA) ||
+          typeof path !== 'string' || !transport.application.routes.includes(path)) {
+        throw new Error('Undeclared application contribution')
+      }
+    }
     if (!transport?.workspaceRoutePaths || (c.area !== ROUTES_AREA && c.area !== SIDEBAR_NAV_AREA)) {return true}
     const { path } = (c.data ?? {}) as { path?: unknown }
 
@@ -373,10 +386,52 @@ export function createPluginContext(
     source,
     register: c => canRegister(c) ? track(registry.register(scope(c))) : () => {},
     registerMany: cs => track(registry.registerMany(cs.filter(canRegister).map(scope))),
-    registerSettingsPage: page => track(registry.register(scope(settingsPageContribution(page)))),
+    registerSettingsPage: page => {
+      if (transport?.application) {throw new Error('Undeclared application contribution')}
+      return track(registry.register(scope(settingsPageContribution(page))))
+    },
     onDispose: fn => void track(fn),
     onEvent: (type, listener) => track(onGatewayEvent(type, listener)),
     ...createPluginLifetime(track),
+    project: transport?.application ? {
+      signedScope: JSON.stringify([transport.scope.userId, transport.scope.workspaceId, transport.scope.organizationId]),
+      request: async (url, init = {}) => {
+        const path = url.slice('/api/semantier-proxy'.length)
+        const method = init.method ?? 'GET'
+        const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
+        const operation = applicationOperation(path, method)
+        const app = transport.application
+        if (!app || !operation || !app.operations.includes(operation) ||
+            hostedProjectOwnerPath(path, method, body) !== url || (init.body != null && typeof init.body !== 'string') ||
+            !(await transport.authorize())) {throw new Error('Application request denied')}
+        init.signal?.throwIfAborted()
+        if (app.nativeOrigin) {
+          const invoke = window.hermesDesktop?.workspace?.applicationProject
+          if (!invoke) {throw Error('Desktop project transport unavailable')}
+          const result = await invoke(app.nativeOrigin, transport.scope, pluginId, app.revision, path, method, body)
+          if (!(await transport.authorize())) {throw new Error('Application request retired')}
+          init.signal?.throwIfAborted()
+          if (result && typeof result === 'object' && 'bytes' in result && result.bytes instanceof ArrayBuffer &&
+              'contentType' in result && result.contentType === 'text/markdown') {
+            return new Response(result.bytes, { headers: { 'content-type': result.contentType } })
+          }
+          return Response.json(result)
+        }
+        const response = await fetch(url, {
+          method, body: body === undefined ? undefined : JSON.stringify(body), signal: init.signal,
+          cache: 'no-store', credentials: 'same-origin', redirect: 'error',
+          headers: {
+            'Content-Type': 'application/json', 'X-Semantier-CSRF': '1',
+            'X-Semantier-User-Id': transport.scope.userId,
+            'X-Semantier-Workspace-Id': transport.scope.workspaceId,
+            'X-Semantier-Organization-Id': transport.scope.organizationId,
+            'X-Semantier-Application': pluginId, 'X-Semantier-Installation': app.revision
+          }
+        })
+        if (!(await transport.authorize())) {throw new Error('Application request retired')}
+        return response
+      }
+    } : undefined,
     rest: async <T>(path: string, opts?: PluginRestOptions) => {
       if (transport && !(await transport.authorize())) {throw new Error('This plugin scope has ended.')}
       const result = await pluginRest<T>(pluginId, path, opts, transport?.scope)

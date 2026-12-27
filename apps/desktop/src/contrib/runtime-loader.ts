@@ -70,6 +70,7 @@ interface LoadOptions {
   /** Confirm signed browser authority after the asynchronous import. */
   authorizeRegistration?: () => Promise<boolean>
   workspaceScope?: WorkspaceScope
+  application?: { nativeOrigin?: string; revision: string; routes: string[]; operations: string[] }
   workspaceRoutePaths?: ReadonlySet<string>
   /** Opaque per-authenticated-host-generation nonce; prevents a prior denied
    *  module result in the browser's document cache from crossing a scope. */
@@ -551,6 +552,8 @@ export async function loadRuntimePlugin(
       const transport = options.workspaceScope && {
         scope: options.workspaceScope,
         authorize,
+        current: () => loaded.get(plugin.id) === disposers && options.isCurrentGeneration?.() === true,
+        application: options.application,
         workspaceRoutePaths: options.workspaceRoutePaths
       }
 

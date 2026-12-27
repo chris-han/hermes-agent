@@ -336,6 +336,9 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     resume:()=>ipcRenderer.invoke('hermes:file-sync:resume'),
   },
   workspace: {
+    applicationInventory: (...args) => ipcRenderer.invoke('hermes:workspace:application-inventory', ...args),
+    applicationModule: (...args) => ipcRenderer.invoke('hermes:workspace:application-module', ...args),
+    applicationProject: (...args) => ipcRenderer.invoke('hermes:workspace:application-project', ...args),
     projectMaterials: (origin, scope) => ipcRenderer.invoke('hermes:workspace:project-materials', origin, scope),
     projects: (origin, scope) => ipcRenderer.invoke('hermes:workspace:projects', origin, scope),
     createProject: (origin, scope, graph, consent) => ipcRenderer.invoke('hermes:workspace:create-project', origin, scope, graph, consent),
