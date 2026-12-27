@@ -36,7 +36,7 @@ import { cn } from '@/lib/utils'
 import { sessionCompacting } from '@/store/compaction'
 import { draftRetry } from '@/store/composer-draft-retry'
 import { browseBackward, browseForward, deriveUserHistory, isBrowsingHistory } from '@/store/composer-input-history'
-import { POPOUT_WIDTH_REM } from '@/store/composer-popout'
+import { POPOUT_WIDTH_REM, type PopoutPosition } from '@/store/composer-popout'
 import { parkQueuedPrompts } from '@/store/composer-queue'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $hudMode } from '@/store/hud'
@@ -128,6 +128,15 @@ import {
   selectionLinkLabel
 } from './url-refs'
 import { VoicePlaybackActivity } from './voice-activity'
+
+function floatingDockStyle({ bottom, right }: PopoutPosition) {
+  return {
+    bottom: `${bottom}px`,
+    right: `${right}px`,
+    // A compact one-sentence width when floating.
+    '--composer-popout-width': `${POPOUT_WIDTH_REM}rem`
+  }
+}
 
 export function ChatBar({
   busy,
@@ -1380,16 +1389,7 @@ export function ChatBar({
           // that contains the strips, the status stack, AND the composer, so
           // one measurement covers everything the thread must clear.
           ref={composerDockRef}
-          style={
-            poppedOut
-              ? {
-                  bottom: `${popoutPosition.bottom}px`,
-                  right: `${popoutPosition.right}px`,
-                  // A compact one-sentence width when floating.
-                  ['--composer-popout-width' as string]: `${POPOUT_WIDTH_REM}rem`
-                }
-              : undefined
-          }
+          style={poppedOut ? floatingDockStyle(popoutPosition) : undefined}
         >
           <ComposerActivityAnchor voiceActive={voiceConversationActive} />
           {/* Aligned to the composer SURFACE, which sits inside the composer's

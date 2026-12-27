@@ -218,6 +218,14 @@ const InterAgentAssistantMessage: FC<AssistantMessageProps & { sender: string }>
   )
 }
 
+// Retain the same alignment for a continued reply or error. Deliveries and
+// other named bots keep their own identity throughout the exchange.
+function useDirectAgentResponse(interAgent: boolean, botAuthorName: string, hasVisibleText: boolean) {
+  const hasError = useAuiState(s => s.message.status?.type === 'incomplete' && s.message.status.reason === 'error')
+
+  return Boolean(AgentAvatar) && !interAgent && !botAuthorName && (hasVisibleText || hasError)
+}
+
 const AssistantMessageBody: FC<
   AssistantMessageProps & { collapsedNotice?: null | ReactNode; interAgent?: boolean }
 > = ({ collapsedNotice = null, interAgent = false, onBranchInNewChat, onDismissError }) => {
@@ -241,8 +249,7 @@ const AssistantMessageBody: FC<
   // the markdown part and the tiny status leaves — not the footer, the
   // preview block, or this root.
   const hasVisibleText = useAuiState(s => contentHasVisibleText(s.message.content))
-  const hasError = useAuiState(s => s.message.status?.type === 'incomplete' && s.message.status.reason === 'error')
-  const agentResponse = Boolean(AgentAvatar) && !interAgent && !botAuthorName && (hasVisibleText || hasError)
+  const agentResponse = useDirectAgentResponse(interAgent, botAuthorName, hasVisibleText)
   const showAvatar = agentResponse && (!responseIds.length || responseIds[0] === messageId)
   const sessionId = useStore(useSessionView().$runtimeId)
   const approval = useStore(useMemo(() => sessionApprovalRequest(sessionId), [sessionId]))
