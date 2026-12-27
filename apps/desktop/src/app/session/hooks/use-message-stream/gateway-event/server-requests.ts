@@ -530,8 +530,14 @@ const boundOwnerFor = (sessionId: string, expected?: PreviewBinding): PreviewOwn
   return expected?.tab_id && owner && typeof owner === 'object' ? { ...owner, tabId: expected.tab_id } : owner
 }
 
+// Electron prefixes errors returned by ipcRenderer.invoke. Keep the same
+// retry and ownership rules for the frame bridge and the local page reader.
+const previewErrorMessage = (error: unknown) => error instanceof Error
+  ? error.message.replace(/^Error invoking remote method 'hermes:preview-frames': Error: /, '')
+  : ''
+
 const previewFailure = (request: ScopedServerRequest, error: unknown) => {
-  const message = error instanceof Error ? error.message : ''
+  const message = previewErrorMessage(error)
   const code = ['WRONG_OWNER', 'STALE_TARGET', 'PANE_UNAVAILABLE', 'PAGE_LOADING', 'USER_INTENT_REQUIRED'].includes(message) ? message : 'PANE_UNAVAILABLE'
   answerValue(request, { success: false, code, error: code })
 }
@@ -711,16 +717,18 @@ const previewOpen: Handler = ({ deps, request, sessionId, isActiveSession }) => 
       } catch (error) {
         if (!(error instanceof Error)) { throw error }
 
-        if (error.message !== 'PANE_UNAVAILABLE') {
+        const message = previewErrorMessage(error)
+
+        if (message !== 'PANE_UNAVAILABLE') {
           const afterRead = activePreviewBinding(selectedOwner, true)
 
-          const frameTransition = /\b(?:STALE_FRAME|PREVIEW_FRAME_UNAVAILABLE)\b|Session with given id not found/.test(error.message)
+          const frameTransition = /\b(?:STALE_FRAME|PREVIEW_FRAME_UNAVAILABLE)\b|Session with given id not found/.test(message)
           const epochChanged = beforeRead && afterRead && beforeRead.page_epoch !== afterRead.page_epoch
 
           const racedNavigation = beforeRead && afterRead && beforeRead.guest_id === afterRead.guest_id &&
             (observedGuest === undefined || afterRead.guest_id === observedGuest) &&
             previewTabsFor(selectedOwner).some(tab => tab.id === tabId && tab.target.url === url) &&
-            ((error.message === 'STALE_TARGET' && epochChanged) ||
+            ((message === 'STALE_TARGET' && epochChanged) ||
               (frameTransition && (epochChanged || isActivePreviewLoading(selectedOwner, afterRead.guest_id))))
 
           if (!racedNavigation) { throw error }

@@ -591,7 +591,7 @@ describe('preview requests act for the session that asked (#73890)', () => {
     } finally { unbind(); dropSessionState('rt-a'); deps.activeSessionIdRef.current = null }
   })
 
-  it('retries a frame transition while the same guest is loading before its epoch advances', async () => {
+  it.each(['PREVIEW_FRAME_UNAVAILABLE', 'PANE_UNAVAILABLE'])('retries preview IPC %s while the same guest starts loading', async code => {
     deps.activeSessionIdRef.current = 'rt-a'
     publishSessionState('rt-a', createClientSessionState('stored-a'))
     const url = 'https://test.example/start'
@@ -606,7 +606,7 @@ describe('preview requests act for the session that asked (#73890)', () => {
       const { respond } = deliver('preview.open', { session_id: 'rt-a', url }, 'rt-a')
       await vi.waitFor(() => expect(reader).toHaveBeenCalledTimes(1))
       loading = true
-      rejectRead(new Error("Error invoking remote method 'hermes:preview-frames': Error: PREVIEW_FRAME_UNAVAILABLE"))
+      rejectRead(new Error("Error invoking remote method 'hermes:preview-frames': Error: " + code))
       await new Promise(resolve => setTimeout(resolve, 150))
       expect(respond).not.toHaveBeenCalled()
       loading = false
@@ -615,12 +615,16 @@ describe('preview requests act for the session that asked (#73890)', () => {
     } finally { unbind(); dropSessionState('rt-a'); deps.activeSessionIdRef.current = null }
   })
 
-  it.each(['STALE_TARGET', 'WRONG_OWNER'])('propagates %s from a read without a navigation race', async code => {
+  it.each([
+    ['STALE_TARGET', 'STALE_TARGET'],
+    ['WRONG_OWNER', 'WRONG_OWNER'],
+    ["Error invoking remote method 'hermes:preview-frames': Error: WRONG_OWNER", 'WRONG_OWNER']
+  ])('propagates %s from a read without a navigation race', async (message, code) => {
     deps.activeSessionIdRef.current = 'rt-a'
     publishSessionState('rt-a', createClientSessionState('stored-a'))
     const url = 'https://test.example/start'
     const id = openPreview({ kind: 'url', label: 'start', source: 'test', url }, 'stored-a')!
-    const unbind = registerPreviewPageReader(id, async () => { throw new Error(code) }, () => ({ guest_id: 3, page_epoch: 4 }))
+    const unbind = registerPreviewPageReader(id, async () => { throw new Error(message) }, () => ({ guest_id: 3, page_epoch: 4 }))
 
     try {
       const { respond } = deliver('preview.open', { session_id: 'rt-a', url }, 'rt-a')
