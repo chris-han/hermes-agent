@@ -113,6 +113,14 @@ interface AssistantMessageProps {
   onDismissError?: (messageId: string) => void
 }
 
+// Resolve the existing compact artwork only in paired Semantier builds.
+const [AgentAvatar] = Object.values(
+  import.meta.glob<FC<{ artworkId: 'fidelis-greeting'; color: string; index: number; size: number }>>(
+    '../../../../../../../hermes-workspace/src/screens/gateway/components/agent-avatar.tsx',
+    { eager: true, import: 'AgentAvatar' }
+  )
+)
+
 export const AssistantMessage: FC<AssistantMessageProps> = props => {
   // A reply to an inter-agent delivery is part of that exchange, not part of
   // the human conversation — collapse it under a compact notice ("Reply to
@@ -205,15 +213,14 @@ const InterAgentAssistantMessage: FC<AssistantMessageProps & { sender: string }>
     <AssistantMessageBody
       {...props}
       collapsedNotice={isRunning ? null : <InterAgentCollapsedNotice sender={sender} />}
+      interAgent
     />
   )
 }
 
-const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null | ReactNode }> = ({
-  collapsedNotice = null,
-  onBranchInNewChat,
-  onDismissError
-}) => {
+const AssistantMessageBody: FC<
+  AssistantMessageProps & { collapsedNotice?: null | ReactNode; interAgent?: boolean }
+> = ({ collapsedNotice = null, interAgent = false, onBranchInNewChat, onDismissError }) => {
   const botAuthorName = useAuiState(s => {
     const author = s.message.metadata?.custom?.botAuthor as { displayName?: unknown } | undefined
 
@@ -234,6 +241,9 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
   // the markdown part and the tiny status leaves — not the footer, the
   // preview block, or this root.
   const hasVisibleText = useAuiState(s => contentHasVisibleText(s.message.content))
+  const hasError = useAuiState(s => s.message.status?.type === 'incomplete' && s.message.status.reason === 'error')
+  const agentResponse = Boolean(AgentAvatar) && !interAgent && !botAuthorName && (hasVisibleText || hasError)
+  const showAvatar = agentResponse && (!responseIds.length || responseIds[0] === messageId)
   const sessionId = useStore(useSessionView().$runtimeId)
   const approval = useStore(useMemo(() => sessionApprovalRequest(sessionId), [sessionId]))
 
@@ -298,6 +308,7 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
         'group flex w-full min-w-0 max-w-full flex-col gap-0 self-start overflow-hidden',
         collapsedNotice && 'pb-(--conversation-turn-gap)'
       )}
+      data-agent-response={agentResponse ? '' : undefined}
       data-approval-activity-only={approval && activityOnly ? '' : undefined}
       data-role="assistant"
       data-slot="aui_assistant-message-root"
@@ -307,6 +318,11 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
       onDoubleClick={collapsedNotice ? undefined : onDoubleClick}
       ref={enterRef}
     >
+      {showAvatar && (
+        <span aria-hidden="true" data-slot="aui_assistant-avatar">
+          <AgentAvatar artworkId="fidelis-greeting" color="var(--ui-text-primary)" index={0} size={26} />
+        </span>
+      )}
       {collapsedNotice ?? (
         <>
           <div

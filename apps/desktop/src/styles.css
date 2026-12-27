@@ -1988,6 +1988,58 @@ body.guest-pointer-lock :is(webview, iframe) {
   text-align: left;
 }
 
+/* A prompt remains a full-width sticky scroll anchor. Only its contents
+   align to the right, preserving the existing edit, restore and clip geometry. */
+[data-slot='aui_thread-content'] {
+  container-type: inline-size;
+  container-name: chat-thread;
+}
+
+[data-slot='aui_user-bubble-actions'] {
+  width: fit-content;
+  max-width: 76%;
+  min-width: 0;
+  align-self: flex-end;
+}
+
+[data-slot='aui_user-bubble-actions'] .composer-human-message {
+  --dt-user-bubble: color-mix(
+    in srgb,
+    color-mix(in srgb, currentColor 7%, var(--ui-bg-editor)) var(--user-bubble-keep, 100%),
+    transparent
+  );
+  border-color: transparent;
+}
+
+[data-slot='aui_assistant-message-root'][data-agent-response] {
+  position: relative;
+  min-height: 28px;
+  max-width: 85%;
+  padding-left: 32px;
+  padding-top: 2px;
+}
+
+[data-slot='aui_assistant-message-root'][data-agent-response]:last-child {
+  margin-bottom: 12px;
+}
+
+[data-slot='aui_assistant-avatar'] {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+}
+
+@container chat-thread (max-width: 492px) {
+  [data-slot='aui_user-bubble-actions'] {
+    max-width: 86%;
+  }
+
+  [data-slot='aui_assistant-message-root'][data-agent-response] {
+    max-width: 96%;
+  }
+}
+
 [data-slot='aui_user-message-root'] {
   --sticky-human-offset: calc(var(--sticky-human-top) + 1px);
   top: var(--sticky-human-offset);
@@ -2134,6 +2186,59 @@ body.guest-pointer-lock :is(webview, iframe) {
 [data-slot='composer-root'] {
   width: 100%;
   padding-inline: 5px;
+}
+
+/* A transient cue uses the existing clearance above this pane's dock.
+   Its arrival, removal and text length never resize the input or controls. */
+[data-slot='composer-activity'] {
+  position: absolute;
+  bottom: calc(100% + 9px);
+  inset-inline: 5px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+[data-slot='composer-activity'] > [role='status'] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  height: 20px;
+  font-size: 0.8125rem;
+  color: var(--ui-text-secondary);
+  white-space: nowrap;
+}
+
+[data-activity-label] {
+  position: relative;
+}
+
+/* Keep the readable base text in place under the animated highlight. */
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root:not([data-renderer-animations-paused]) [data-activity-label]::after {
+    content: attr(data-activity-label);
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent 42%, var(--ui-text-primary) 50%, transparent 58%) 0 0 / 220% 100%
+      no-repeat;
+    background-clip: text;
+    color: transparent;
+    animation: tw-shimmer 2.45s linear infinite;
+  }
+}
+
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  [data-slot='composer-activity'] .shimmer {
+    animation: none;
+    background: none;
+    -webkit-text-fill-color: currentColor;
+  }
+}
+
+[data-chat-surface]:has([data-slot='composer-activity'] > [role='status']) .thread-jump-button {
+  margin-bottom: 1.25rem;
 }
 
 /* Popped-out (floating) composer: compact width + an even 5px transparent grab

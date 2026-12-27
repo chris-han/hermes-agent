@@ -7,6 +7,7 @@ import { activitySignature, toolNarratesWait, TURN_QUIET_S } from '@/components/
 import { toolPresentVerb } from '@/components/assistant-ui/tool/run-summary'
 import { useElapsedSeconds } from '@/components/chat/activity-timer'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
+import { ComposerActivity, ThreadThinking, useActivityDock } from '@/components/chat/composer-activity'
 import { SCAFFOLD_LABEL_CLASS } from '@/components/chat/scaffold-row'
 import { Codicon } from '@/components/ui/codicon'
 import { StatusPulse } from '@/components/ui/status-pulse'
@@ -18,7 +19,6 @@ import { sessionAwaitingInput } from '@/store/prompts'
 import { parseModelLoadWait, sessionProviderWait } from '@/store/provider-wait'
 import { $showReasoning } from '@/store/reasoning-disclosure'
 import { type DraftingTool, sessionDraftingTool } from '@/store/tool-drafting'
-import { useTheme } from '@/themes'
 
 // A status line is scaffolding like any other — "Editing" while the model
 // drafts a call is the same kind of line as "Explored 3 files" once it has run,
@@ -158,43 +158,6 @@ function useStatusHint(compacting: boolean, drafting: DraftingTool | null, provi
   return revealed && name ? toolPresentVerb(name) : ''
 }
 
-// Resolve the one Workspace adapter at build time. Standalone Agent checkouts
-// keep the named status and a static mark without a second animation package.
-interface WorkspaceThinkingProps {
-  fallbackOnly: boolean
-  kind: 'shaping'
-  label: string
-  size: 64
-  themeId: 'semantier' | 'semantier-light'
-}
-
-const [ThinkingActivityIndicator] = Object.values(
-  import.meta.glob<FC<WorkspaceThinkingProps>>(
-    '../../../../../../../hermes-workspace/src/screens/chat/components/thinking-activity-indicator.tsx',
-    { eager: true, import: 'ThinkingActivityIndicator' }
-  )
-)
-
-const ThreadThinking: FC<{ label: string }> = ({ label }) => {
-  const { renderedMode } = useTheme()
-
-  return (
-    <span aria-hidden="true" className="inline-flex shrink-0" data-slot="aui_thread-thinking">
-      {ThinkingActivityIndicator ? (
-        <ThinkingActivityIndicator
-          fallbackOnly={typeof CanvasRenderingContext2D === 'undefined'}
-          kind="shaping"
-          label={label}
-          size={64}
-          themeId={renderedMode === 'dark' ? 'semantier' : 'semantier-light'}
-        />
-      ) : (
-        <span className="size-3 rounded-full bg-current" data-slot="aui_static-thinking" />
-      )}
-    </span>
-  )
-}
-
 export const CenteredThreadSpinner: FC = () => {
   const { t } = useI18n()
 
@@ -211,9 +174,22 @@ export const CenteredThreadSpinner: FC = () => {
 
 export const ResponseLoadingIndicator: FC = () => {
   const { t } = useI18n()
-  const { compacting, drafting, providerWait, turnStartedAt } = useThreadSessionStatus()
-  const elapsed = useElapsedSeconds(true, undefined, turnStartedAt)
+  const dock = useActivityDock()
+  const { awaitingInput, compacting, drafting, providerWait, turnStartedAt } = useThreadSessionStatus()
+  const elapsed = useElapsedSeconds(!awaitingInput && !dock?.voiceActive, undefined, turnStartedAt)
   const hint = useStatusHint(compacting, drafting, providerWait)
+
+  if (awaitingInput || dock?.voiceActive) {
+    return null
+  }
+
+  if (dock) {
+    return (
+      <ComposerActivity label={hint} thinking timer={<ActivityTimerText aria-hidden={true} seconds={elapsed} />}>
+        {hint ? <WaitHint hint={hint} /> : null}
+      </ComposerActivity>
+    )
+  }
 
   return (
     <StatusRow data-slot="aui_response-loading" label={hint || t.assistant.thread.loadingResponse}>
@@ -274,6 +250,11 @@ interface TurnActivityRowProps {
 
 const TurnActivityRow: FC<TurnActivityRowProps> = ({ active, elapsed, hint }) => {
   const { t } = useI18n()
+  const dock = useActivityDock()
+
+  if (dock?.voiceActive) {
+    return null
+  }
 
   return (
     <StatusRow

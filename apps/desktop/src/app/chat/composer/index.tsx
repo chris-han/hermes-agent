@@ -16,6 +16,7 @@ import type { GatewayRequester } from '@/app/contrib/types'
 import { useHudComposerDrag } from '@/app/hud/composer-drag'
 import { useBusyInputMode } from '@/app/session/hooks/use-busy-input-mode'
 import { ComposerApprovalMode } from '@/app/shell/approval-mode-menu'
+import { ComposerActivityAnchor } from '@/components/chat/composer-activity'
 import { composerFloatingStrip, composerInputBacking } from '@/components/chat/composer-dock'
 import { useSetupChatView } from '@/components/onboarding/first-run/assembly'
 import { ModelServiceNotice } from '@/components/onboarding/model-service-notice'
@@ -1390,6 +1391,7 @@ export function ChatBar({
               : undefined
           }
         >
+          <ComposerActivityAnchor voiceActive={voiceConversationActive} />
           {/* Aligned to the composer SURFACE, which sits inside the composer's
               5px transparent grab margin — so both strips carry the same inset
               and share one left edge with it. */}

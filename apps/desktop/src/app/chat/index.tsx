@@ -10,6 +10,7 @@ import { sessionShouldHaveTranscript } from '@/app/session/hooks/use-session-act
 import { Thread } from '@/components/assistant-ui/thread'
 import { TranscriptWindowProvider } from '@/components/assistant-ui/thread/transcript-window'
 import { Backdrop } from '@/components/Backdrop'
+import { ComposerActivityProvider } from '@/components/chat/composer-activity'
 import { COMPOSER_HEART_CONFIG, HeartField } from '@/components/chat/vibe-hearts'
 import { useSetupChatView } from '@/components/onboarding/first-run/assembly'
 import { $introHoldsThread } from '@/components/onboarding/first-run/intro'
@@ -483,7 +484,9 @@ export const ChatView = memo(function ChatView(props: ChatViewProps) {
 
   return (
     <ComposerSurfaceProvider value={composerSurfaceId}>
-      <ChatViewContent {...props} />
+      <ComposerActivityProvider>
+        <ChatViewContent {...props} />
+      </ComposerActivityProvider>
     </ComposerSurfaceProvider>
   )
 })
