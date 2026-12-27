@@ -28,7 +28,7 @@ export function ComposerActivityAnchor({ voiceActive }: { voiceActive: boolean }
     [connect, voiceActive]
   )
 
-  return <div data-slot="composer-activity" ref={attach} />
+  return <div data-glass-opaque="" data-slot="composer-activity" ref={attach} />
 }
 
 export const useActivityDock = () => useContext(ActivityDock)

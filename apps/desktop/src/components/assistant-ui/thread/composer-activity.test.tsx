@@ -52,6 +52,8 @@ it('shows one compact wait over its own composer and removes it on handback and 
   const dock = container.querySelector<HTMLElement>(floating)!
   const status = await within(dock).findByRole('status', { name: /Thinking/ })
   expect(status.textContent).toContain('Thinking')
+  // History scrolls behind this label even on a translucent window.
+  expect(status.closest('[data-glass-opaque]')).not.toBeNull()
   expect(
     status.querySelector(paired ? '[data-thinking-activity-size="20"]' : '[data-slot="aui_static-thinking"]')
   ).toBeTruthy()

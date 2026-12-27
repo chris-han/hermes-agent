@@ -2192,11 +2192,17 @@ body.guest-pointer-lock :is(webview, iframe) {
    Its arrival, removal and text length never resize the input or controls. */
 [data-slot='composer-activity'] {
   position: absolute;
-  bottom: calc(100% + 9px);
+  bottom: 100%;
   inset-inline: 5px;
   display: flex;
   justify-content: center;
   pointer-events: none;
+}
+
+/* Fade scrolling history into the chat surface before it crosses the cue. */
+[data-slot='composer-activity']:not(:empty) {
+  padding-block: 9px;
+  background: linear-gradient(transparent, var(--ui-chat-surface-background) 9px);
 }
 
 [data-slot='composer-activity'] > [role='status'] {
