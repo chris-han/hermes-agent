@@ -266,7 +266,8 @@ def build_model_options_payload(
     mid-session even though another model under the same provider may still work (same contract
     as ``/model`` and the aux pickers, #66584 / #66624). Visibility only: ``fast_custom_probe=False``
     keeps the live probe of the current custom endpoint on its full 5s discovery budget."""
-    from agent.semantier_gateway import is_gateway_route, cloud_catalog, gateway_settings
+    from agent.semantier_gateway import is_gateway_route, gateway_settings
+    from hermes_cli.desktop_model_discovery import cloud_picker_profiles
     if is_gateway_route(ctx.current_base_url):
         # First onboarding must be discoverable before protected custody exists.
         # Missing local authentication is distinct from a live catalog failure.
@@ -274,13 +275,16 @@ def build_model_options_payload(
             settings = gateway_settings()
         except ValueError:
             settings = None
-        profiles = cloud_catalog(refresh=refresh,settings=settings)['data'] if settings else []
+        profiles = cloud_picker_profiles(settings, refresh=refresh) if settings else {}
+        capabilities = {}
+        for model, profile in profiles.items():
+            supports_reasoning = (profile.get("capabilities") or {}).get("reasoning") is True
+            controls = (profile.get("request_parameters") or {}).get("reasoning_controls")
+            capabilities[model] = {"fast": False, "reasoning": supports_reasoning and bool(controls)}
         return {'providers':[{'slug':'semantier-cloud','name':'Semantier Model Provider',
             'authenticated':settings is not None, 'is_current':True, 'aliases':[ctx.current_provider],
-            'capabilities':{p['id']:{'fast':False,'reasoning':p['capabilities'].get('reasoning') is True and bool(p['request_parameters']['reasoning_controls'])} for p in profiles},
-            'models':[p['id'] for p in profiles],
-            'eligible_models':[p['id'] for p in profiles],
-            'model_profiles':{p['id']:p for p in profiles}, 'total_models':len(profiles)}],
+            'capabilities': capabilities, 'models': list(profiles), 'eligible_models': list(profiles),
+            'model_profiles': profiles, 'total_models': len(profiles)}],
             'model':ctx.current_model,'provider':'semantier-cloud'}
     refresh = bool(refresh)
     payload = build_models_payload(

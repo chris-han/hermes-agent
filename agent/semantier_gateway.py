@@ -267,6 +267,7 @@ from threading import RLock
 from time import monotonic
 from hashlib import sha256
 from copy import deepcopy
+CLOUD_CATALOG_TTL_SECONDS = 30
 _catalog_lock = RLock()
 _catalog_cache = {}
 _catalog_pending = {}
@@ -300,7 +301,7 @@ def cloud_catalog(*, refresh=False, settings=None):
     with _catalog_lock:
         generation = _catalog_generation
         cached = _catalog_cache.get(key)
-        if not refresh and cached and monotonic()-cached[0] < 30:
+        if not refresh and cached and monotonic()-cached[0] < CLOUD_CATALOG_TTL_SECONDS:
             return deepcopy(cached[1])
         pending = _catalog_pending.get(key)
         leader = pending is None

@@ -13,8 +13,8 @@ def configure(tmp_path, monkeypatch, **overrides):
     config = {'billing': {'backend': 'semantier'}, 'semantier_gateway': {
         'enabled': True, 'base_url': 'http://127.0.0.1:8765/v1', 'api_key_env': 'TEST_GATEWAY_TOKEN'}}
     config.update(overrides)
-    (tmp_path / 'config.yaml').write_text(yaml.safe_dump(config))
-    (tmp_path / '.env').write_text('TEST_GATEWAY_TOKEN=profile-secret\n')
+    (tmp_path / 'config.yaml').write_text(yaml.safe_dump(config), encoding="utf-8")
+    (tmp_path / '.env').write_text('TEST_GATEWAY_TOKEN=profile-secret\n', encoding="utf-8")
     return config
 
 
@@ -26,7 +26,7 @@ def test_explicit_profile_config_and_no_ambient_mutation(tmp_path, monkeypatch):
     assert settings.api_key == 'profile-secret'
     assert sg.billing_backend() == 'semantier'
     assert dict(os.environ) == before
-    (tmp_path / 'config.yaml').write_text('billing: {backend: nous}\n')
+    (tmp_path / 'config.yaml').write_text('billing: {backend: nous}\n', encoding="utf-8")
     assert sg.billing_backend() == 'nous'
 
 
@@ -299,7 +299,7 @@ def test_cloud_model_options_matches_native_wire_contract(tmp_path, monkeypatch)
     configure(tmp_path, monkeypatch)
     from hermes_cli.inventory import ConfigContext, build_model_options_payload
     from tui_gateway.contracts.config_free_tier_control import ModelOptionsResult
-    monkeypatch.setattr(sg, 'cloud_catalog', lambda **kwargs: {'data': [
+    monkeypatch.setattr(sg, 'cloud_catalog', lambda **kwargs: {'object': 'list', 'data': [
         {'id': 'enabled-model', 'capabilities': {}, 'request_parameters': {'reasoning_controls': []}}
     ]})
     payload = build_model_options_payload(ConfigContext('semantier-cloud', '',
@@ -345,7 +345,7 @@ def test_captured_cloud_route_survives_current_profile_reconfiguration(tmp_path,
     agent=SimpleNamespace(base_url='http://127.0.0.1:8765/v1',api_key='profile-secret')
     sg.capture_agent_route(agent)
     bound=sg.agent_cloud_settings(agent)
-    (tmp_path/'config.yaml').write_text('model: {provider: custom, base_url: http://127.0.0.1:9999/v1}\n')
+    (tmp_path/'config.yaml').write_text('model: {provider: custom, base_url: http://127.0.0.1:9999/v1}\n', encoding="utf-8")
     assert not sg.is_gateway_route(agent.base_url)
     result=sg.attribute_request({},base_url=agent.base_url,purpose='chat',task_id='t',root_run_id='root',run_id='run',settings=bound)
     assert result['extra_headers']['X-Semantier-Root-Run-Id']=='root'

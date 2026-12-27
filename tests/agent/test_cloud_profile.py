@@ -146,6 +146,88 @@ def test_cleared_scope_does_not_accept_a_late_catalog_response(tmp_path,monkeypa
         release.set();server.shutdown();thread.join();server.server_close();clear_cloud_catalog()
 
 
+@pytest.mark.parametrize("picker", ["desktop", "shared"])
+def test_first_voice_request_reuses_discovered_controls_after_restart(tmp_path, monkeypatch, picker):
+    from agent import semantier_gateway as gateway
+    from hermes_cli import desktop_model_discovery as discovery
+    from hermes_cli.inventory import ConfigContext, build_desktop_model_options_payload, build_model_options_payload
+
+    base = "https://fixture.test/v1"
+    providers = {"semantier-cloud": {"base_url": base, "key_env": "CATALOG_KEY"}}
+    ctx = ConfigContext("semantier-cloud", "alias-0", base, providers, [])
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("CATALOG_KEY", "scoped-test")
+    config = {"providers": providers, "model": {"provider": "semantier-cloud", "base_url": base}}
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    calls = []
+    controls = (["enable_thinking"], ["reasoning_effort"], [], [])
+
+    def catalog(*, settings, refresh):
+        calls.append(settings.base_url)
+        return {"object": "list", "data": [
+            {"id": f"alias-{i}", "revision": "r1", "deployment_revision": "d1",
+             "protocol": "chat", "context_window": 8192, "max_output_tokens": 512,
+             "capabilities": {"reasoning": i != 3, "stream": True},
+             "request_parameters": {"output": "max_tokens", "reasoning_controls": flags},
+             **({"native_protocol": "openai_responses"} if i == 1 else {})}
+            for i, flags in enumerate(controls)]}
+
+    monkeypatch.setattr(gateway, "cloud_catalog", catalog)
+    if picker == "desktop":
+        options = build_desktop_model_options_payload(ctx, source_scope="fixture", refresh=True)
+    else:
+        options = build_model_options_payload(ctx, refresh=True)
+    assert options["providers"][0]["models"] == [f"alias-{i}" for i in range(4)]
+    discovery._cloud_rows.clear()  # A new voice worker has only the profile's disk snapshot.
+    sent = []
+    for i in range(4):
+        request = gateway.configure_cloud_request(
+            {"model": f"alias-{i}", "messages": [{"role": "user", "content": "question"}],
+             "reasoning_effort": "none" if i == 1 else "high"}, base_url=base, expected_revision="r1")
+        wire = {**request, **request.get("extra_body", {})}
+        sent.append({k: wire[k] for k in ("enable_thinking", "reasoning_effort") if k in wire})
+    assert calls == [base]
+    assert sent == [{"enable_thinking": True}, {"reasoning_effort": "low"}, {}, {}]
+
+
+def test_shared_picker_refreshes_expired_controls_and_rejects_failed_refresh(tmp_path, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from agent import semantier_gateway as gateway
+    from hermes_cli import desktop_model_discovery as discovery
+    from hermes_cli.cloud_device_client import CloudConnectionError, CloudDeviceError
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    settings = gateway.GatewaySettings("https://fixture.test/v1", "fixture")
+    revisions = iter(["r1", "r2", "revoked"])
+
+    def catalog(**_kwargs):
+        revision = next(revisions)
+        if revision == "revoked":
+            raise CloudDeviceError(403)
+        return {"object": "list", "data": [
+            {"id": "alias", "revision": revision, "protocol": "chat",
+             "context_window": 8192, "max_output_tokens": 512,
+             "capabilities": {"reasoning": True},
+             "request_parameters": {"output": "max_tokens",
+                                    "reasoning_controls": ["enable_thinking"] if revision == "r1" else []}}]}
+
+    monkeypatch.setattr(gateway, "cloud_catalog", catalog)
+    snapshot = discovery.read_cloud_snapshot(settings, refresh=True)
+    assert discovery.cloud_picker_profiles(settings)["alias"]["revision"] == "r1"
+    row = discovery._cloud_rows[snapshot.source_id]
+    row["fetched_at"] = (datetime.now(UTC) - timedelta(seconds=31)).isoformat()
+    assert discovery.cloud_picker_profiles(settings)["alias"]["revision"] == "r2"
+    request = {"model": "alias", "reasoning_effort": "high"}
+    compiled = gateway.configure_cloud_request(request, settings=settings, base_url=settings.base_url)
+    assert "extra_body" not in compiled and "reasoning_effort" not in compiled
+    with pytest.raises(ValueError, match="selection changed"):
+        gateway.configure_cloud_request(request, settings=settings, base_url=settings.base_url, expected_revision="r1")
+    with pytest.raises(CloudConnectionError) as failure:
+        discovery.cloud_picker_profiles(settings, refresh=True)
+    assert failure.value.status == 403 and failure.value.recovery == "reauthorize"
+    assert failure.value.diagnostics["http_status"] == 403
+
+
 def test_discovery_snapshot_is_shared_with_warm_execution_and_restart(tmp_path, monkeypatch):
     """Only the external catalog is a responder; metadata/request owners are real."""
     from concurrent.futures import ThreadPoolExecutor

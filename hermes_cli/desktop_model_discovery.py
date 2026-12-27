@@ -34,7 +34,7 @@ _CLOUD_METADATA_FIELDS = frozenset({
     'publication_revision', 'account_id', 'currency', 'revision',
     'context_window', 'max_output_tokens', 'capabilities', 'request_parameters',
     'max_input_tokens', 'deployment_revision', 'sources', 'unknown_reason', 'protocol', 'transport',
-    'access', 'configured', 'funding', 'readiness',
+    'access', 'configured', 'funding', 'readiness', 'native_protocol', 'offer_state',
 })
 
 
@@ -88,9 +88,31 @@ def read_cloud_snapshot(settings, *, refresh=False):
     # binds endpoint and a non-reversible credential fingerprint. Renderer
     # connection labels must not split discovery from the execution owner.
     return read_provider_snapshot(provider='semantier-cloud', base_url=settings.base_url,
-        api_key=settings.api_key, source_scope='semantier-cloud-profile-v1',
+        api_key=settings.api_key, source_scope='semantier-cloud-profile-v2',
         adapter='cloud', refresh=refresh, refresh_if_missing=True)
 
+
+def cloud_picker_profiles(settings, *, refresh=False) -> dict[str, dict]:
+    """Share discovery with new workers without extending the managed picker's freshness window."""
+    from agent.semantier_gateway import CLOUD_CATALOG_TTL_SECONDS
+    from hermes_cli.cloud_device_client import CloudConnectionError, CloudDeviceError
+
+    snapshot = read_cloud_snapshot(settings, refresh=refresh)
+    if not refresh and snapshot.state in {"cached", "stale"}:
+        age = datetime.now(UTC) - datetime.fromisoformat(snapshot.fetched_at)
+        if snapshot.state == "stale" or not timedelta(0) <= age < timedelta(seconds=CLOUD_CATALOG_TTL_SECONDS):
+            snapshot = read_cloud_snapshot(settings, refresh=True)
+    if snapshot.state not in {"fresh", "cached"} or snapshot.model_profiles is None:
+        details = snapshot.diagnostics or {}
+        if isinstance(details.get("http_status"), int):
+            failure = CloudDeviceError(details["http_status"])
+            failure.code = snapshot.status or failure.code
+        else:
+            failure = CloudConnectionError(snapshot.status or "cloud_response_invalid",
+                                           "Cloud model list unavailable. Refresh models.")
+        failure.diagnostics.update(details)
+        raise failure
+    return snapshot.model_profiles
 
 
 def read_provider_snapshot(*, provider: str, base_url: str, api_key: str | None,
