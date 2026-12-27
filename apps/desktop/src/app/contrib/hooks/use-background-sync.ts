@@ -1126,7 +1126,8 @@ export function useBackgroundSync({
 
     void refreshCurrentModel()
     void refreshActiveProfile()
-    void refreshSessions()
+    // The list hook owns loading and retry state. A refused background read has no awaiting caller.
+    void Promise.resolve(refreshSessions()).catch(() => undefined)
 
     // A RELATIVE workspace cwd (config `terminal.cwd: .`) renders as "." in the
     // file tree header — resolve it to the backend's absolute path once.
@@ -1335,7 +1336,7 @@ export function useBackgroundSync({
 
     const run = () => {
       lastRunAt = Date.now()
-      void refreshSessions()
+      void Promise.resolve(refreshSessions()).catch(() => undefined)
       void refreshMessagingSessions()
 
       // Archived sessions use their own capped query. Reload it only while the
