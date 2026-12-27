@@ -200,7 +200,6 @@ def replace_incompatible_owner(home: Path, *, deadline: float, for_package_updat
                                desktop_instance: str | None = None) -> str | None:
     """Stop the verified gateway answering for *home*; None once it is gone, else a refusal code
     (see :data:`REFUSAL_DETAIL`). Never starts anything: the caller's ensure loop does that."""
-    from gateway.status import terminate_pid
     budget = deadline - time.monotonic()
     if budget <= 0:
         return "owner_unreachable"
@@ -248,6 +247,13 @@ def replace_incompatible_owner(home: Path, *, deadline: float, for_package_updat
         return native
     if desktop_instance is not None:
         return _release_desktop(control, payload, deadline)
+    return _stop_verified_owner(control, pid, start_time, deadline)
+
+
+def _stop_verified_owner(control: Path, pid: int, start_time: Any, deadline: float) -> str | None:
+    """Stop a verified replacement target. Desktop lease releases never escalate here."""
+    from gateway.status import terminate_pid
+
     _write_planned_stop(control, pid, start_time)
     graceful = min(_GRACEFUL_STOP_SECONDS, max(deadline - time.monotonic() - _FORCED_STOP_SECONDS, 1.0))
     try:
