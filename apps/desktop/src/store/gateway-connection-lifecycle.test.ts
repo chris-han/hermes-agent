@@ -733,16 +733,16 @@ describe('reconnect fail-stop on a removed connection', () => {
 })
 
 describe('secondary stalled-dial budget', () => {
-  it('parks a scope after repeated stalled dials instead of redialing forever, and a user action re-arms it (#103375)', async () => {
+  it.each([
+    'Local backend start for "bot-a" timed out while waiting for a free slot. (background)',
+    "Error invoking remote method 'hermes:connection:for': Error: Local gateway startup timed out. The gateway may still be starting."
+  ])('parks repeated stalled dials and lets the user retry (%s)', async (message) => {
     vi.useFakeTimers()
-
-    const slotTimeout = () =>
-      new Error('Local backend start for "bot-a" timed out while waiting for a free slot. (background)')
 
     const getConnectionFor = vi
       .fn()
       .mockResolvedValueOnce(descriptorFor('homelab', 'bot-a'))
-      .mockRejectedValue(slotTimeout())
+      .mockRejectedValue(new Error(message))
 
     installDesktop({ getConnectionFor })
 

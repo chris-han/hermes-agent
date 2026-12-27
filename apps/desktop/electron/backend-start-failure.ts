@@ -22,7 +22,27 @@
  * without booting Electron or reading main.ts source text.
  */
 
+// A local ensure client can expire while its detached gateway finishes booting.
+export class LocalGatewayStartupTimeout extends Error {
+  constructor() {
+    super('Local gateway startup timed out. The gateway may still be starting. Retry the connection.')
+  }
+}
+
+// A start waiting on the update gate must yield when the updater drains
+// connections. It may start again if the installer hands control back.
+export class LocalGatewayUpdateHandoff extends Error {
+  constructor() {
+    super('Gateway start cancelled for Desktop update.')
+  }
+}
+
+export function isDeferredLocalGatewayStart(error: unknown): boolean {
+  return error instanceof LocalGatewayStartupTimeout || error instanceof LocalGatewayUpdateHandoff
+}
+
 export interface BackendStartFailureContext {
+  error?: unknown
   /**
    * True when the boot that just failed was resolving/dialing a REMOTE (or
    * cloud) primary backend rather than spawning a local child.
@@ -37,17 +57,16 @@ export interface BackendStartFailureContext {
 
 /**
  * Whether a startHermes() failure should latch into `backendStartFailure`.
- * Latch local failures (prevent install-restart loops); never latch remote
- * failures (they are transient and must stay retryable so recovery paths work
- * without an app restart).
+ * Latch broken local installs and protocol failures. A cold gateway can
+ * still finish after its client expires, and a cancelled update can restore
+ * local access. Those two outcomes and remote failures stay retryable.
  *
  * A supervisor-owned respawn never latches either: it already has its own
  * bounded crash-loop budget, so a pre-ready child exit must not become a
- * permanent local boot latch before that budget can run. Initial and
- * user-driven starts keep the fail-closed latch.
+ * permanent local boot latch before that budget can run.
  */
 export function shouldLatchBackendStartFailure(context: BackendStartFailureContext): boolean {
-  return !context.attemptedRemote && !context.supervisorRecovery
+  return !context.attemptedRemote && !context.supervisorRecovery && !isDeferredLocalGatewayStart(context.error)
 }
 
 export interface RemoteReauthFailureContext {

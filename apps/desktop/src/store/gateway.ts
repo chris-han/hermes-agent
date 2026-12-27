@@ -870,7 +870,7 @@ function isStalledDialError(error: unknown): boolean {
 
   const message = error instanceof Error ? error.message : String(error ?? '')
 
-  return message.includes('timed out while waiting for a free slot')
+  return message.includes('timed out while waiting for a free slot') || message.includes('Local gateway startup timed out.')
 }
 
 function rearmSecondary(entry: Secondary, priority: SpawnPriority = 'foreground'): void {

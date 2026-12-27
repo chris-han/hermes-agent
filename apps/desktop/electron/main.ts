@@ -10,17 +10,17 @@ import {
   configurePythonGatewayTicketClient,
   createLocalGatewayDials,
   createStaleGatewayRestarter,
+  DesktopGatewayLaunches,
   drainNativePackageGateways,
   ensureLocalGateway,
   gatewayOwnerProfile,
   mintLocalGatewayTicket,
   nativeGatewayHttpHeaders,
-  parseGatewayEnsureOutput,
   redialLocalGateway,
   routedGatewayEndpoint,
   runGatewayEnsure
 } from './local-gateway'
-import { closeGatewayTicketBridges, createGatewayTicketResolver, ticketRuntimeFor } from './local-gateway-python'
+import { closeGatewayTicketBridges, createGatewayTicketResolver, drainGatewayTicketBridges, ticketRuntimeFor } from './local-gateway-python'
 import { looksBinary, previewFileMetadata } from './main_file_preview'
 import {ManagedDeviceEnrollment} from './managed-device-enrollment'
 import {runManagedDeviceKey} from './managed-device-key-process'
@@ -37,7 +37,7 @@ import { SemantierObservations } from './updater/semantier-observations'
 const localGatewayDials = createLocalGatewayDials()
 configurePythonGatewayTicketClient(
   createGatewayTicketResolver(
-    async () => ensureRuntime(await resolveHermesBackend([]), () => undefined),
+    async () => ensureRuntime(await resolveHermesBackend([]), assertGatewayStartAllowed),
     resolveHermesCwd
   )
 )
@@ -133,6 +133,7 @@ import {
   isRetryableRemoteBootFailure,
   isSshAuthFailedBootFailure,
   isSshClientFailedBootFailure,
+  LocalGatewayUpdateHandoff,
   shouldHoldBootProgressForReauth,
   shouldLatchBackendStartFailure,
   shouldLatchHostKeyChangedFailure,
@@ -2867,6 +2868,7 @@ async function waitForUpdateToFinish() {
 
   const outcome = await waitForUpdateClearance(gateDeps, {
     signal: localBackendLifecycle.signal,
+    isCancelled: () => isQuittingForHandoff,
     onWaitTick: async (reason, waitedMs) => {
       if (!announced) {
         announced = true
@@ -2929,7 +2931,7 @@ async function waitForUpdateToFinish() {
   })
 
   if (outcome === 'cancelled') {
-    localBackendLifecycle.assertCanStart()
+    assertGatewayStartAllowed()
   }
 
   if (outcome === 'clear') {
@@ -3918,11 +3920,10 @@ async function teardownBundledBackend(): Promise<void> {
   isQuittingForHandoff = true
 
   if (IS_WINDOWS && INSTALL_STAMP?.updateMechanism === 'app-installer' && INSTALL_STAMP.channelBuild) {
-    const connections = await Promise.all([
+    await drainGatewayTicketBridges()
+    await drainNativePackageGateways([
       backendConnectionState.getPromise(), ...[...backendPool.values()].map(entry => entry.connectionPromise)
-    ])
-
-    await drainNativePackageGateways(connections, stopLocalGatewayOwnerForPackageUpdate)
+    ], stopLocalGatewayOwnerForPackageUpdate, desktopGatewayLaunches)
   }
 
   const results = await Promise.allSettled([
@@ -4531,7 +4532,7 @@ function reapOrphanedBackendsOnce() {
 // PM generations can retain live readers. Gateway draining/restart belongs to
 // `hermes update`; neither venv scans nor a second fleet stop belong here.
 async function stopBackendsForUpdate(): Promise<void> {
-  closeGatewayTicketBridges()
+  await drainGatewayTicketBridges()
 
   if (IS_WINDOWS) {
     await Promise.all([teardownPrimaryBackendAndWait(backendTeardownOptions('reconnect')), stopAllPoolBackends()])
@@ -11996,14 +11997,15 @@ async function dialPoolBackend(profile, entry, opts: { forceLocal?: boolean; poo
         poolKey,
         gateDeps: updateGateDeps,
         signal: localBackendLifecycle.signal,
-        isCancelled: (): boolean => backendPool.get(poolKey) !== entry,
+        isCancelled: (): boolean => isQuittingForHandoff || backendPool.get(poolKey) !== entry,
         log: rememberLog,
         showHold: showUpdateHold,
         clearHold: clearUpdateHold,
         pollMs: UPDATE_WAIT_POLL_MS,
         timeoutMs: UPDATE_WAIT_TIMEOUT_MS
       })
-      // Update waits yield: retirement or profile deletion may win in that gap.
+      // The handoff must not wait for a connection blocked on the handoff itself.
+      assertGatewayStartAllowed()
       assertPoolEntryStillOwned(poolKey, entry)
       assertLocalProfileCanStart(profile, profileDeletionGate, key =>
         directoryExists(path.join(HERMES_HOME, 'profiles', key))
@@ -12021,46 +12023,37 @@ async function dialPoolBackend(profile, entry, opts: { forceLocal?: boolean; poo
 // bounded so a wedged drain cannot hang Restart. The gateway's own drain is unaffected by the kill.
 const GATEWAY_RESTART_CLIENT_TIMEOUT_MS = 120_000
 
-const desktopGatewayInstances = new Map<string, string>()
-const pendingDesktopGatewayEnsures = new Set<Promise<unknown>>()
+const desktopGatewayLaunches = new DesktopGatewayLaunches({
+  windows: IS_WINDOWS, managed: SEMANTIER_MANAGED_RUNTIME, packaged: IS_PACKAGED
+})
+
+function assertGatewayStartAllowed(): void {
+  localBackendLifecycle.assertCanStart()
+
+  if (isQuittingForHandoff) { throw new LocalGatewayUpdateHandoff() }
+}
 
 function runDesktopGatewayEnsure(backend: ResolvedHermesBackend, profile: string) {
-  localBackendLifecycle.assertCanStart()
-  const env = desktopBackendSpawnEnv(backend.env || {})
-  const parentEnv = profileBackendParentEnv({ hermesHome: HERMES_HOME, profile })
-  const run = () => runGatewayEnsure({ ...backend, env }, resolveHermesCwd(), HERMES_HOME, parentEnv)
+  assertGatewayStartAllowed()
+  profileDeletionGate.assertCanStart(profile)
 
-  if (!IS_WINDOWS || !SEMANTIER_MANAGED_RUNTIME) {
-    return run()
-  }
+  return desktopGatewayLaunches.run(profile, instance => {
+    const env = desktopBackendSpawnEnv(backend.env || {})
 
-  // Only an unmanaged daemon spawned by this invocation can return this ID.
-  const instance = crypto.randomBytes(16).toString('hex')
-  env.HERMES_DESKTOP_GATEWAY_INSTANCE = instance
-  desktopGatewayInstances.set(instance, profile)
+    if (instance) { env.HERMES_DESKTOP_GATEWAY_INSTANCE = instance }
 
-  const pending = run().then(result => {
-    const answer = parseGatewayEnsureOutput(result)
-
-    if (answer.state === 'ready' && answer.endpoint?.instance_id === instance) {
-      desktopGatewayInstances.set(instance, gatewayOwnerProfile(answer.endpoint))
-    } else if (answer.state !== 'starting') {
-      desktopGatewayInstances.delete(instance)
-    }
-
-    return result
-  }).finally(() => pendingDesktopGatewayEnsures.delete(pending))
-
-  pendingDesktopGatewayEnsures.add(pending)
-
-  return pending
+    return runGatewayEnsure(
+      { ...backend, env }, resolveHermesCwd(), HERMES_HOME,
+      profileBackendParentEnv({ hermesHome: HERMES_HOME, profile })
+    )
+  })
 }
 
 async function stopDesktopGatewayInstances(): Promise<void> {
   // The local lifecycle has already been sealed. An in-flight ensure can
   // report its owner before we take the shutdown inventory.
-  await Promise.allSettled(pendingDesktopGatewayEnsures)
-  await Promise.all([...desktopGatewayInstances].map(async ([instance, profile]) => {
+  await desktopGatewayLaunches.settle()
+  await Promise.all([...desktopGatewayLaunches.instances].map(async ([instance, profile]) => {
     try {
       const backend = await resolveHermesBackend(['--profile', profile, 'gateway', 'stop', '--desktop-instance', instance])
 
@@ -12109,8 +12102,10 @@ async function stopLocalGatewayOwnerForPackageUpdate(ownerProfile: string): Prom
 async function restartLocalGatewayOwner(ownerProfile: string): Promise<void> {
   const backend = await ensureRuntime(
     await resolveHermesBackend(['--profile', ownerProfile, 'gateway', 'restart']),
-    () => undefined
+    assertGatewayStartAllowed
   )
+
+  assertGatewayStartAllowed()
 
   const result = await runGatewayEnsure(
     { ...backend, env: desktopBackendSpawnEnv(backend.env || {}) },
@@ -12185,7 +12180,7 @@ const backendShutdown = createBackendShutdownCoordinator(async (): Promise<void>
   const pooledStops = stopAllPoolBackends()
 
   await waitForTeardown([localShutdown, primaryStop, pooledStops], 7_000)
-  await Promise.allSettled(pendingDesktopGatewayEnsures)
+  await desktopGatewayLaunches.settle()
 
   // Verify last, so a surviving child cannot skip the teardown above.
   const closeStopFailure = windowsCloseStopOwnedBackends(ownedChildren)
@@ -12529,9 +12524,14 @@ async function startHermes(requestedProfile?: string) {
     setWslBridgeProfileState(primaryProfile, true)
 
     const connection = await ensureLocalGateway(
-      () =>
-        runDesktopGatewayEnsure(localBackend, primaryProfile),
-      undefined,
+      () => {
+        backendConnectionState.assertCurrentAttempt(connectionAttempt)
+
+        return runDesktopGatewayEnsure(localBackend, primaryProfile)
+      },
+      async () => {
+        if (updateInFlight || isQuittingForHandoff) { await waitForUpdateToFinish() }
+      },
       restartStaleLocalGateway
     )
 
@@ -12586,13 +12586,13 @@ async function startHermes(requestedProfile?: string) {
         : NaN
     )
 
-    // Only latch LOCAL boot failures. A remote failure (lapsed session / mint
+    // Keep deferred local starts retryable. A remote failure (lapsed session / mint
     // timeout / host briefly unreachable across sleep) is transient and has no
     // child 'exit' handler to clear the cache — latching it would wedge the app
     // on "session expired" until a full restart, defeating reconnect, the
     // "Sign out & sign in" reload, and the wake-recovery revalidate path.
     // A supervisor-owned respawn never latches (see the predicate).
-    if (shouldLatchBackendStartFailure({ attemptedRemote })) {
+    if (shouldLatchBackendStartFailure({ attemptedRemote, error })) {
       backendStartFailure = error instanceof Error ? error : new Error(message)
     }
 
@@ -17671,13 +17671,16 @@ app.on('will-quit', event => {
   // Electron has now closed every window, including the microphone and
   // authenticated Chat sockets. Only the Gateway can decide if it is idle.
   // A retained owner (another client, live work) keeps its normal leases.
-  if (quitInProgress && !isQuittingForHandoff && desktopGatewayInstances.size &&
+  // The verified native handoff already cleared its inventory. Other exits,
+  // including a checkout update, still owe their launch-specific releases.
+  closeGatewayTicketBridges()
+
+  if (quitInProgress && desktopGatewayLaunches.instances.size &&
       nativeRelease.begin([{ run: stopDesktopGatewayInstances, waitForCompletion: true }])) {
     event.preventDefault()
 
     return
   }
-  closeGatewayTicketBridges()
   killTimedGitChildren()
   sshIsolatedKeepalives.stopAll()
   destroyKeepaliveAgents()
@@ -19093,7 +19096,7 @@ function quitStopsBackendWork(): boolean {
     (backendConnectionState.getProcess() ? 1 : 0) +
     [...backendPool.values()].filter(entry => entry?.process).length +
     sshConnections.size +
-    desktopGatewayInstances.size
+    desktopGatewayLaunches.instances.size
 
   return backendOwnedByApp({ ownedBackendCount, primaryRouteKind })
 }
@@ -19270,8 +19273,8 @@ app.on('before-quit', event => {
 
   const backendNeedsWait = backendQuitNeedsWait({
     connectionPending: backendConnectionState.getPendingPromise() !== null || localBackendLifecycle.hasPending() ||
-      pendingDesktopGatewayEnsures.size > 0,
-    processAttached: backendConnectionState.getProcess() !== null || desktopGatewayInstances.size > 0,
+      desktopGatewayLaunches.pending.size > 0,
+    processAttached: backendConnectionState.getProcess() !== null || desktopGatewayLaunches.instances.size > 0,
     shutdownPending: backendShutdown.isPending()
   })
 

@@ -7,16 +7,21 @@ import path from 'node:path'
 
 import { expect, test, vi } from 'vitest'
 
-import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
+import { createGatewayTicketResolver, drainGatewayTicketBridges } from './local-gateway-python'
 
-const observed = vi.hoisted(() => ({ helpers: 0 }))
+const observed = vi.hoisted(() => ({ helpers: 0, closed: 0 }))
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal<typeof ChildProcessAPI>()
 
   return { ...actual, spawn: (...args: Parameters<typeof actual.spawn>) => {
-    if (Array.isArray(args[1]) && args[1][0] === '-P') { observed.helpers++ }
+    const child = actual.spawn(...args)
 
-    return actual.spawn(...args)
+    if (Array.isArray(args[1]) && args[1][0] === '-P') {
+      observed.helpers++
+      child.once('close', () => { observed.closed++ })
+    }
+
+    return child
   } }
 })
 
@@ -79,12 +84,13 @@ finally:
     await expect(mint({ ...endpoint, instance_id: 'refused' }, 'interactive')).rejects.toMatchObject({ reason: 'invalid_control_response' })
     await expect(mint(endpoint, 'interactive')).resolves.toMatch(/^grant-/)
     expect(observed.helpers - before).toBe(1)
-    closeGatewayTicketBridges()
+    await drainGatewayTicketBridges()
+    expect(observed.closed).toBe(observed.helpers)
     await expect(mint(endpoint, 'native-http')).resolves.toMatch(/^grant-/)
     expect(observed.helpers - before).toBe(2)
     expect(resolveBackend).toHaveBeenCalledTimes(2)
   } finally {
-    closeGatewayTicketBridges()
+    await drainGatewayTicketBridges()
     const stopped = once(server, 'close')
     server.stdin.end()
     await stopped

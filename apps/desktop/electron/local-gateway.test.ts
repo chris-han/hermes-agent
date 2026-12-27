@@ -2,7 +2,8 @@ import path from 'node:path'
 
 import { expect, test, vi } from 'vitest'
 
-import { createLocalGatewayDials, drainNativePackageGateways, ensureLocalGateway, nativeGrantRoute, routedGatewayEndpoint, runGatewayEnsure } from './local-gateway'
+import { LocalGatewayStartupTimeout, LocalGatewayUpdateHandoff, shouldLatchBackendStartFailure } from './backend-start-failure'
+import { createLocalGatewayDials, DesktopGatewayLaunches, drainNativePackageGateways, ensureLocalGateway, nativeGrantRoute, routedGatewayEndpoint, runGatewayEnsure } from './local-gateway'
 import { shortSocketTmpDir } from './local-gateway.test-helpers'
 
 test('native package handoff drains each attached local owner once and never a remote', async () => {
@@ -522,4 +523,111 @@ test('an ensure refusal names its remedy instead of only a status pointer', asyn
   await expect(ensureLocalGateway(async () => ({
     code: 3, stdout: JSON.stringify({ state: 'incompatible', reason_code: 'runtime_protocol', detail, endpoint: null })
   }))).rejects.toThrow(`Gateway incompatible (runtime_protocol). ${detail}. Use hermes gateway status for recovery.`)
+})
+
+test('a handoff waits for a late launch, deduplicates its owner and blocks on unverified exit', async () => {
+  const launches = new DesktopGatewayLaunches({ windows: true, managed: true, packaged: true })
+  const deadline = async () => ({ code: 5, stdout: '{"state":"starting","reason_code":"deadline"}' })
+  const unattached = ensureLocalGateway(() => launches.run('pending', deadline))
+  const attached = Promise.resolve({ mode: 'local', gatewayEndpoint: { profile_id: 'C:/state' } as any })
+  let finish!: () => void
+
+  const inFlight = launches.run('default', async instance => {
+    await new Promise<void>(resolve => { finish = resolve })
+
+    return { code: 0, stdout: JSON.stringify({ state: 'ready', endpoint: { instance_id: instance, profile_id: '/h' } }) }
+  })
+
+  const stop = vi.fn(async (profile: string) => {
+    if (profile === 'pending') { throw new Error('still running') }
+  })
+
+  const handoff = drainNativePackageGateways([attached, unattached], stop, launches)
+  await expect(unattached).rejects.toBeInstanceOf(LocalGatewayStartupTimeout)
+  expect(stop).not.toHaveBeenCalled()
+  finish()
+  await inFlight
+  await expect(handoff).rejects.toThrow('still running')
+  expect(stop.mock.calls).toEqual([['default'], ['pending']])
+  expect(launches.instances.size).toBeGreaterThan(0)
+
+  const retry = vi.fn(async () => {})
+  await drainNativePackageGateways([], retry, launches)
+  expect(retry.mock.calls).toEqual([['default'], ['pending']])
+  expect(launches.instances.size).toBe(0)
+})
+
+test('a startup yields to an update during recovery without another launch or a permanent error', async () => {
+  const launches = new DesktopGatewayLaunches({ windows: true, managed: true, packaged: true })
+  const launch = vi.fn(async () => ({ code: 5, stdout: '{"state":"starting","reason_code":"deadline"}' }))
+  const deferred = new LocalGatewayUpdateHandoff()
+  const guard = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(deferred)
+  const connection = ensureLocalGateway(() => launches.run('secondary', launch), guard)
+  const stop = vi.fn(async () => {})
+  await drainNativePackageGateways([connection], stop, launches)
+  expect(launch).toHaveBeenCalledTimes(1)
+  expect(stop.mock.calls).toEqual([['secondary']])
+  expect(shouldLatchBackendStartFailure({ attemptedRemote: false, error: deferred })).toBe(false)
+
+  await expect(drainNativePackageGateways([Promise.reject(new Error('owner unknown'))], stop, launches))
+    .rejects.toThrow('owner unknown')
+  expect(stop).toHaveBeenCalledTimes(1)
+})
+
+test('a non-Windows source launch leaves process management to its original owner', async () => {
+  const launches = new DesktopGatewayLaunches({ windows: false, managed: false, packaged: false })
+  const start = vi.fn(async () => ({ code: 0, stdout: '{"state":"ready"}' }))
+  await launches.run('default', start)
+  expect(start.mock.calls).toEqual([[]])
+  expect(launches.instances.size).toBe(0)
+})
+
+test('Windows development and packaged launches share a pending client and release only their own gateway', async () => {
+  for (const managed of [false, true]) {
+    const launches = new DesktopGatewayLaunches({ windows: true, managed, packaged: managed })
+    const started: string[] = []
+
+    const run = async (instance?: string) => {
+      started.push(instance!)
+
+      return { code: 0, stdout: JSON.stringify({ state: 'ready', endpoint: { instance_id: instance, profile_id: '/h' } }) }
+    }
+
+    const first = launches.run('default', run)
+    const second = launches.run('default', run)
+    expect(launches.pending.size).toBe(1)
+    await Promise.all([first, second])
+    expect(started).toHaveLength(1)
+    expect(started[0]).toMatch(/^[a-f0-9]{32}$/)
+    expect(launches.pending.size).toBe(0)
+    expect([...launches.instances]).toEqual([[started[0], 'default']])
+    await launches.run('another', async () => ({
+      code: 0, stdout: JSON.stringify({ state: 'ready', endpoint: { instance_id: 'external', profile_id: '/profiles/another' } })
+    }))
+    expect([...launches.instances]).toEqual([[started[0], 'default']])
+  }
+})
+
+test('a late multiplexer remains owned by the original launch across a timed-out ensure', async () => {
+  const launches = new DesktopGatewayLaunches({ windows: true, managed: true, packaged: true })
+  const ids: string[] = []
+
+  const connection = await ensureLocalGateway(() => launches.run('secondary', async instance => {
+    ids.push(instance!)
+
+    if (ids.length === 1) { return { code: 5, stdout: '{"state":"starting","reason_code":"deadline"}' } }
+
+    const endpoint = {
+      profile_id: '/h/profiles/secondary', control_home: '/h', instance_id: ids[0],
+      authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1234', capabilities: ['session-authority-v1']
+    }
+
+    return { code: 0, stdout: JSON.stringify({ state: 'ready', endpoint }) }
+  }))
+
+  expect(ids).toHaveLength(2)
+  expect(ids[0]).not.toBe(ids[1])
+  expect(connection.gatewayEndpoint.instance_id).toBe(ids[0])
+  expect([...launches.instances]).toEqual([[ids[0], 'default']])
+  expect(launches.pending.size).toBe(0)
 })

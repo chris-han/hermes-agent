@@ -54,6 +54,9 @@ interface PendingTicket {
 }
 
 const bridges = new Map<string, TicketBridge>()
+// A disposed bridge leaves the request cache immediately. Keep its process
+// in the upgrade inventory until Windows releases the old image.
+const ticketHelpers = new Set<ChildProcessWithoutNullStreams>()
 let bridgeGeneration = 0
 
 /** Reuse one private helper per runtime/profile; every ticket still verifies the live owner. */
@@ -69,12 +72,16 @@ class TicketBridge {
     this.child = spawn(command, ['-P', '-u', '-c', TICKET_SCRIPT], hiddenWindowsChildOptions({
       cwd, env, shell: false, stdio: ['pipe', 'pipe', 'pipe']
     }))
+    ticketHelpers.add(this.child)
     this.child.stderr.resume()
     this.child.stdout.setEncoding('utf8')
     this.child.stdout.on('data', data => this.receive(String(data)))
     this.child.on('error', () => this.dispose())
     this.child.stdin.on('error', () => this.dispose())
-    this.child.on('close', () => this.dispose())
+    this.child.on('close', () => {
+      ticketHelpers.delete(this.child)
+      this.dispose()
+    })
   }
 
   request(endpoint: TicketEndpoint, purpose: 'interactive' | 'native-http' | 'native-profile-create' | 'native-profile-delete'): Promise<string> {
@@ -155,6 +162,23 @@ export function closeGatewayTicketBridges(): void {
   bridgeGeneration++
 
   for (const bridge of bridges.values()) { bridge.dispose() }
+}
+
+export async function drainGatewayTicketBridges(): Promise<void> {
+  closeGatewayTicketBridges()
+  await Promise.all([...ticketHelpers].map(child => new Promise<void>((resolve, reject) => {
+    const closed = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+
+    const timer = setTimeout(() => {
+      child.removeListener('close', closed)
+      reject(new Error('Gateway ticket helper did not exit. Retry the update.'))
+    }, 5_000)
+
+    child.once('close', closed)
+  })))
 }
 
 interface ResolvedTicketBackend {

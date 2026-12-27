@@ -1,20 +1,26 @@
 import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
 
+import { isDeferredLocalGatewayStart, LocalGatewayStartupTimeout } from './backend-start-failure'
 import { desktopCloudEnvironment } from './semantier-cloud'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
 
-// `hermes gateway ensure` answers with a protocol verdict (ready, or `starting: deadline`) within
-// its own startup deadline: `--timeout` defaults to 60 s (hermes_cli/gateway_runtime.py
-// DEFAULT_ENSURE_TIMEOUT). The client is killed only after that deadline plus interpreter start
-// and verdict output, so a slow-but-valid cold start is never reported as "produced no result".
+// The CLI's 60 s deadline begins after interpreter bootstrap. A cold Windows
+// launcher can consume the entire grace period before that clock even starts.
 const GATEWAY_ENSURE_PROTOCOL_DEADLINE_MS = 60_000
 const GATEWAY_ENSURE_CLIENT_GRACE_MS = 15_000
+const ENSURE_LABEL = 'hermes gateway ensure'
+
+interface GatewayClientResult {
+  code: number
+  stdout: string
+  stderr?: string
+}
 
 /** Run one bounded `hermes ... gateway <verb>` client (`ensure` by default; `restart` for a stale owner). */
 export function runGatewayEnsure(
   backend, cwd: string, home: string, parentEnv: NodeJS.ProcessEnv = process.env,
-  { timeoutMs = GATEWAY_ENSURE_PROTOCOL_DEADLINE_MS + GATEWAY_ENSURE_CLIENT_GRACE_MS, label = 'hermes gateway ensure' }: { timeoutMs?: number; label?: string } = {}
+  { timeoutMs = GATEWAY_ENSURE_PROTOCOL_DEADLINE_MS + GATEWAY_ENSURE_CLIENT_GRACE_MS, label = ENSURE_LABEL }: { timeoutMs?: number; label?: string } = {}
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     // shell: true hands cmd.exe one command line it cuts at the first unquoted space,
@@ -25,28 +31,48 @@ export function runGatewayEnsure(
     let expired: Error | undefined
     let forceTimer: ReturnType<typeof setTimeout> | undefined
 
-    const expire = (message: string) => {
+    const expire = (error: Error) => {
       if (expired) { return }
-      expired = new Error(message)
+      expired = error
       child.kill()
-      forceTimer = setTimeout(() => { child.kill('SIGKILL'); reject(expired) }, 1000)
+      forceTimer = setTimeout(() => {
+        child.kill('SIGKILL')
+        reject(error)
+      }, 1000)
     }
 
     // Only the bounded CLI client is ours. Never retain/kill its detached owner.
-    const timer = setTimeout(() => expire(`${label} timed out`), timeoutMs)
-    child.stdout.on('data', data => { stdout += data.toString();
+    const timer = setTimeout(() => expire(
+      label === ENSURE_LABEL ? new LocalGatewayStartupTimeout() : new Error(`${label} timed out`)
+    ), timeoutMs)
 
- if (stdout.length > 65536) { stdout = stdout.slice(0, 65536); expire(`${label} output exceeded limit`) } })
+    child.stdout.on('data', data => {
+      stdout += data.toString()
+
+      if (stdout.length > 65536) {
+        stdout = stdout.slice(0, 65536)
+        expire(new Error(`${label} output exceeded limit`))
+      }
+    })
     // Diagnostics only (never protocol): an older `hermes` without the subcommand, a missing
     // profile or an import crash explain themselves here while stdout stays empty.
     child.stderr.on('data', data => { stderr = (stderr + data.toString()).slice(-4096) })
-    child.on('error', () => { clearTimeout(timer); clearTimeout(forceTimer); reject(new Error(`Could not run ${label}`)) })
-    // A client that exits on SIGTERM still resolves (callers such as restartLocalGatewayOwner log a
-    // non-zero exit and re-ensure); only one that outlives the force-kill deadline rejects. An
-    // expired run never reads as success, and its last diagnostic line names the deadline.
+    child.on('error', () => {
+      clearTimeout(timer)
+      clearTimeout(forceTimer)
+      reject(expired ?? new Error(`Could not run ${label}`))
+    })
+    // A watchdog deadline is distinct from a real exit 7. Restart and stop
+    // clients still return their nonzero verdict to their own callers.
     child.on('close', code => {
       clearTimeout(timer)
       clearTimeout(forceTimer)
+
+      if (expired instanceof LocalGatewayStartupTimeout) {
+        reject(expired)
+
+        return
+      }
 
       if (expired) { resolve({ code: code || 7, stdout, stderr: `${stderr}\n${expired.message}`.trim() }) }
       else { resolve({ code: code ?? 7, stdout, stderr }) }
@@ -83,15 +109,82 @@ export function gatewayOwnerProfile(endpoint: GatewayEndpoint): string {
   return path.basename(path.dirname(home)) === 'profiles' ? path.basename(home) : 'default'
 }
 
-/** Package replacement drains only attached local owners, once per host/profile. */
+/** Launch identity survives a client timeout. A second caller for the same
+ * local profile joins the in-flight check instead of racing a cold bootstrap. */
+export class DesktopGatewayLaunches {
+  readonly instances = new Map<string, string>()
+  readonly pending = new Map<string, Promise<GatewayClientResult>>()
+  readonly #tracked: boolean
+
+  constructor({ windows, managed, packaged }: { windows: boolean; managed: boolean; packaged: boolean }) {
+    this.#tracked = windows && (managed || !packaged)
+  }
+
+  async settle(): Promise<void> {
+    await Promise.allSettled(this.pending.values())
+  }
+
+  run(profile: string, launch: (instance?: string) => Promise<GatewayClientResult>): Promise<GatewayClientResult> {
+    if (!this.#tracked) { return launch() }
+
+    const existing = this.pending.get(profile)
+
+    if (existing) { return existing }
+
+    const instance = crypto.randomBytes(16).toString('hex')
+    this.instances.set(instance, profile)
+
+    const pending = (async () => {
+      const result = await launch(instance)
+      const answer = parseGatewayEnsureOutput(result)
+      const owner = answer.state === 'ready' && answer.endpoint?.instance_id
+
+      // A follow-up may have found the first client's owner. Never adopt a
+      // separately started gateway, even when it serves the requested profile.
+      if (owner && this.instances.has(owner)) {
+        this.instances.set(owner, gatewayOwnerProfile(answer.endpoint))
+      }
+
+      if (owner !== instance && answer.state !== 'starting') { this.instances.delete(instance) }
+
+      return result
+    })().finally(() => this.pending.delete(profile))
+
+    this.pending.set(profile, pending)
+
+    return pending
+  }
+}
+
+type GatewayConnection = { mode?: string; gatewayEndpoint?: GatewayEndpoint } | null | undefined
+
+/** Stop every local owner through the package verifier before swapping files.
+ * Starts which yielded to this handoff can still have a detached process.
+ * Preserve the inventory on refusal so restore or quit can retry the release. */
 export async function drainNativePackageGateways(
-  connections: Array<{ mode?: string; gatewayEndpoint?: GatewayEndpoint } | null | undefined>,
-  stop: (ownerProfile: string) => Promise<void>
+  connections: Array<GatewayConnection | Promise<GatewayConnection>>,
+  stop: (ownerProfile: string) => Promise<void>,
+  launches?: DesktopGatewayLaunches
 ): Promise<void> {
-  const owners = new Set(connections.flatMap(connection =>
+  const attached = await Promise.all(connections.map(async connection => {
+    try {
+      return await connection
+    } catch (error) {
+      if (isDeferredLocalGatewayStart(error)) { return null }
+
+      throw error
+    }
+  }))
+
+  await launches?.settle()
+
+  const owners = new Set(attached.flatMap(connection =>
     connection?.mode === 'local' && connection.gatewayEndpoint ? [gatewayOwnerProfile(connection.gatewayEndpoint)] : []))
 
-  for (const owner of owners) {await stop(owner)}
+  for (const profile of launches?.instances.values() ?? []) { owners.add(profile) }
+
+  for (const owner of owners) { await stop(owner) }
+  launches?.instances.clear()
 }
 
 /** One restart per (owner process, stale gateway, client) per Desktop process. An owner a restart cannot move
@@ -142,7 +235,7 @@ export function createStaleGatewayRestarter(
  * on PATH that has no `ensure` subcommand, a profile that does not exist, an interpreter
  * crash. A bare JSON.parse there surfaced as "Unexpected end of JSON input" with the real
  * reason discarded on stderr. */
-export function parseGatewayEnsureOutput(result: { code: number; stdout: string; stderr?: string }): Record<string, any> {
+export function parseGatewayEnsureOutput(result: GatewayClientResult): Record<string, any> {
   try {
     const payload = JSON.parse(result.stdout)
 
@@ -179,20 +272,36 @@ function assertLocalGatewayEndpoint(endpoint: GatewayEndpoint): void {
 }
 
 export async function ensureLocalGateway(
-  run: () => Promise<{ code: number; stdout: string; stderr?: string }>,
+  run: () => Promise<GatewayClientResult>,
   beforeEnsure?: () => Promise<void>,
   restartStale?: StaleGatewayRestart
 ) {
-  await beforeEnsure?.()
-  let result = await run()
-  let payload = parseGatewayEnsureOutput(result)
+  async function check() {
+    await beforeEnsure?.()
+    const result = await run()
+    const payload = parseGatewayEnsureOutput(result)
+
+    if (result.code === 5 && payload.state === 'starting' && payload.reason_code === 'deadline') {
+      throw new LocalGatewayStartupTimeout()
+    }
+
+    return { result, payload }
+  }
+
+  // One canonical attach-or-start recheck. The runtime owns reservations and
+  // discovery. Re-enter the update/profile gates before every attempt.
+  let { result, payload } = await check().catch(error => {
+    if (!(error instanceof LocalGatewayStartupTimeout)) { throw error }
+
+    return check()
+  })
+
   const stale = restartStale && result.code === 0 && payload.state === 'ready' ? staleGatewayCode(payload) : null
 
   // Attaching would pin a stale owner (503 "Restart required" forever): replace it once, then
   // take whatever answers the re-ensure.
   if (stale && await restartStale!(payload.endpoint, stale)) {
-    result = await run()
-    payload = parseGatewayEnsureOutput(result)
+    ;({ result, payload } = await check())
   }
 
   if (result.code !== 0 || payload.state !== 'ready') {
