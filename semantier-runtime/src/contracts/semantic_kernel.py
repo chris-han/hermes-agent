@@ -262,6 +262,36 @@ class HumanResponsibilityContext(_EmbeddedAddressed):
         return self
 
 
+QualificationRole: TypeAlias = Literal[
+    "declared_authority", "applies_in", "scope_policy", "competence_ref",
+    "effective_version", "qualification_status", "valid_from", "valid_until",
+]
+
+
+class AssertionQualificationRequest(_Contract):
+    """Name only the assertion/role dependencies of this bounded reasoning query."""
+
+    assertion_ids: tuple[str, ...] = Field(min_length=1)
+    required_roles: tuple[QualificationRole, ...] = Field(min_length=1)
+    scope_ref: str = Field(min_length=1)
+    version: str = Field(min_length=1)
+    mode: Literal["OBSERVATION", "EFFECTIVE"]
+
+    @field_validator("scope_ref", "version")
+    @classmethod
+    def named_query_basis(cls, value):
+        if not value.strip():
+            raise ValueError("qualification scope and version require nonempty identities")
+        return value
+
+    @field_validator("assertion_ids", "required_roles")
+    @classmethod
+    def unique_dependencies(cls, value):
+        if any(not item.strip() for item in value) or len(value) != len(set(value)):
+            raise ValueError("qualification dependencies require distinct nonempty identities")
+        return tuple(sorted(value))
+
+
 class WorkingContext(_EmbeddedAddressed):
     VALUE_KIND = "working_context"
 
@@ -279,6 +309,8 @@ class WorkingContext(_EmbeddedAddressed):
     selection_policy: ArtifactPinV1
     responsibility: HumanResponsibilityContext
     formed_at: datetime
+
+    qualification: AssertionQualificationRequest | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator(
         "selected_node_ids",
@@ -305,6 +337,8 @@ class WorkingContext(_EmbeddedAddressed):
 
     @model_validator(mode="after")
     def validate_working_context_boundary(self):
+        if self.qualification and not set(self.qualification.assertion_ids) <= set(self.selected_assertion_ids):
+            raise ValueError("QUALIFICATION_OUTSIDE_SELECTED_ASSERTIONS")
         _require_pin_kind(self.context_graph, "context_graph", "context_graph")
         _require_pin_kind(self.ontology, "ontology", "ontology")
         for pin in self.evidence:

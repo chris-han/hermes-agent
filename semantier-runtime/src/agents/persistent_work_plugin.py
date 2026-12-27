@@ -4,12 +4,30 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 
+FACT = "fact_revalidate"
 READ = "persistent_work_read"
 MANAGE = "persistent_work_manage"
 TOOLSET = "persistent_work"
 _active_main_requests = {}
 
 _SCHEMAS = {
+    FACT: {
+        "name": FACT,
+        "description": ("Recheck a current fact about an exact Work ID in this authenticated Workspace. "
+                        "For activity ask execution.active. A recorded lifecycle or lease is not liveness. "
+                        "Report UNKNOWN with the reason and dated evidence when verification fails."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "subject": {"type": "string", "enum": ["work"]},
+                "work_id": {"type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$"},
+                "predicate": {"type": "string", "enum": ["work.recorded_lifecycle", "execution.active",
+                                                         "execution.lease_valid"]},
+                "policy": {"type": "string", "enum": ["current"]},
+            },
+            "required": ["subject", "work_id", "predicate", "policy"], "additionalProperties": False,
+        },
+    },
     READ: {
         "name": READ,
         "description": "Read the current schedule and reminder receipt for an exact persistent work ID.",
@@ -40,7 +58,7 @@ _SCHEMAS = {
 
 
 def allowed_tools(*, wingman):
-    return (READ,) if wingman else (READ, MANAGE)
+    return (READ,) if wingman else (READ, MANAGE, FACT)
 
 
 def register_tools(register_tool):
@@ -48,11 +66,13 @@ def register_tools(register_tool):
 
     manifest = Path(__file__).resolve().parents[2] / "plugins/persistent_work/plugin.yaml"
     validate_registered_tools(
-        manifest, _SCHEMAS, capability_to_tools={"read_work": {READ}, "manage_work": {MANAGE}},
+        manifest, _SCHEMAS, capability_to_tools={"read_work": {READ, FACT}, "manage_work": {MANAGE}},
     )
     for name, schema in _SCHEMAS.items():
+        # Main's native API resolves the existing Core receipt toolset. Its
+        # finite allowlist and live request binding still gate every read.
         register_tool(
-            name=name, toolset=TOOLSET, schema=schema,
+            name=name, toolset="cronjob" if name == FACT else TOOLSET, schema=schema,
             handler=lambda args, _name=name, **_: json.dumps(invoke(_name, args), ensure_ascii=False),
             is_async=False,
         )
@@ -119,6 +139,24 @@ def invoke(name, args):
     from agents.corework_execution import persistent_work_storage
 
     context, boundary = _current_owner()
+    if name == FACT:
+        from agents.corework_execution import persistent_work_workspace, scheduler_storage
+        from services.core_work_service import CoreWorkService
+        from services.fact_revalidation import query, unavailable
+        from storage.hosted_postgres import HostedStorageUnavailable
+        if not persistent_work_workspace(context):
+            raise PermissionError("Selected Workspace required")
+        current = _active_main_requests.get(id(boundary))
+        if (current is None or current[0] is not boundary or boundary.audit_metadata.get("winman_bot_id")
+                or FACT not in (boundary.policy.allowed_tool_names or ())
+                or any(getattr(context, key) != getattr(current[1], key)
+                       for key in ("user_id", "organization_id", "workspace_id"))):
+            raise PermissionError("Current authenticated Main request required")
+        try:
+            with scheduler_storage(context, workspace=True):
+                return query(CoreWorkService(), context, args)
+        except HostedStorageUnavailable:
+            return unavailable(args)
     with persistent_work_storage(context):
         return _invoke(name, args, context, boundary)
 

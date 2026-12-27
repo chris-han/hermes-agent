@@ -15,7 +15,7 @@ from agents.durable_responsibility import (
 from agents.timer_occurrence import TimerOccurrenceStore
 from contracts.meeting_delivery import instant, utc
 from contracts.operations_schedule import (
-    OPERATIONS_CHAT, OPERATIONS_DEV_ATTACH, OPERATIONS_DEV_RESULT_CHECK, is_operations_dev_schedule,
+    ACCEPTED_RESULT_CHECK, OPERATIONS_CHAT, OPERATIONS_DEV_ATTACH, OPERATIONS_DEV_RESULT_CHECK, is_operations_dev_schedule,
     operations_chat_task, operations_plan_edit, operations_result_check, operations_schedule_action,
 )
 from services.core_work_service import CoreWorkService, canonical, lock, _ID
@@ -176,8 +176,15 @@ class CoreScheduledWorkService:
                 raise PermissionError('this task is reserved for a manual Running handoff')
             with lock(ctx, plan.source_work):
                 source = self.core._load(ctx, plan.source_work)
-                if (not source.get('responsibility_id') or source['input'].get('conversation_id')
-                        or source['input'].get('kind') == OPERATIONS_CHAT):
+                if not source.get('responsibility_id') or source['input'].get('conversation_id'):
+                    raise PermissionError('an independent retained business Work is required')
+                if plan.operation == ACCEPTED_RESULT_CHECK:
+                    # Only an incumbent typed result-check schedule owns this
+                    # bounded acceptance property. A generic Work's result
+                    # text/hash cannot assert its own acceptance authority.
+                    if self._typed_acceptance_source(source) is None:
+                        raise PermissionError('an existing owner-bound acceptance source is required')
+                elif source['input'].get('kind') == OPERATIONS_CHAT:
                     raise PermissionError('an independent retained business Work is required')
             return self._attach(ctx, work_id, {
                 **{key: data[key] for key in ('request_id', 'expected_checkpoint_version')},
@@ -405,13 +412,17 @@ class CoreScheduledWorkService:
         with lock(ctx, work_id):
             row = self.core._load(ctx, work_id)
             work = row.get('input')
+            plan = None
             if action == OPERATIONS_DEV_ATTACH:
                 if not operations_chat_task(work_id, work):
                     raise PermissionError("exact inert Operations Chat Work required")
             elif action == OPERATIONS_DEV_RESULT_CHECK:
                 # Revalidate under the exact Work lock; its retained plan is immutable.
-                if operations_result_check(work_id, work).not_before != instant(due):
+                plan = operations_result_check(work_id, work)
+                if plan.not_before != instant(due):
                     raise DurableResponsibilityError('retained typed scheduling window changed')
+                if plan.assurance is not None and handoff != 'running':
+                    raise PermissionError('assurance impact requires current manual owner admission')
             elif not isinstance(work, dict) or set(work) != {'instruction'} or not _valid_work_input(work):
                 raise ValueError('existing schedulable Work input required')
             current = row.get('schedule')
@@ -436,6 +447,16 @@ class CoreScheduledWorkService:
                     'request_id': ref, 'hash': digest, 'action': action, 'at': utc(), 'version': 1,
                 }],
             }
+            if plan is not None and plan.assurance is not None:
+                input_hash = hashlib.sha256(canonical({'title': row['title'], 'input': work}).encode()).hexdigest()
+                if input_hash != row.get('request_hash'):
+                    raise DurableResponsibilityError('retained owner goal input changed')
+                # Persist the exact accepted Work revision and input digest with
+                # the existing owner-scoped schedule admission, not a new ledger.
+                schedule['assurance_basis'] = {
+                    'work_id': work_id, 'input_hash': input_hash,
+                    'checkpoint': checkpoint, 'request_id': ref,
+                }
             self.responsibilities.retain_at_ready(
                 record.responsibility_id, expected_checkpoint_version=checkpoint,
                 retain=lambda conn, basis: job_store.attach_managed_schedule(
@@ -804,10 +825,14 @@ class CoreScheduledWorkService:
                 )
                 return
 
+            acceptance = None
             if source_state.lifecycle_state != TERMINAL or instant(source_state.updated_at) > plan.deadline:
                 disposition = 'deadline_before_receipt'
             elif source_state.checkpoint_version < plan.minimum_checkpoint or not source.get('result_hash'):
                 disposition = 'source_result_unavailable'
+            elif plan.operation == ACCEPTED_RESULT_CHECK:
+                acceptance = self._verified_operations_acceptance(ctx, source, source_state)
+                disposition = 'accepted' if acceptance is not None else 'source_acceptance_unqualified'
             else:
                 disposition = 'accepted'
             result = {
@@ -816,6 +841,8 @@ class CoreScheduledWorkService:
             }
             if disposition == 'accepted':
                 result['source_result_hash'] = source['result_hash']
+                if acceptance is not None:
+                    result['source_acceptance'] = acceptance
             digest = hashlib.sha256(canonical(result).encode()).hexdigest()
             self.responsibilities.commit(
                 claim, continuation_disposition=TERMINAL, lifecycle_state=TERMINAL, require_unexpired=True,
@@ -823,6 +850,47 @@ class CoreScheduledWorkService:
                     conn, context=ctx, work_id=ident, result=result, result_hash=digest, attempt_hash=run['id'],
                 ),
             )
+
+    @staticmethod
+    def _typed_acceptance_source(source):
+        """An existing scheduled typed check, never a caller-supplied result claim."""
+        if operations_schedule_action(source.get('schedule')) != OPERATIONS_DEV_RESULT_CHECK:
+            return None
+        try:
+            return operations_result_check(source['id'], source['input'])
+        except (KeyError, ValueError):
+            return None
+
+    def _verified_operations_acceptance(self, ctx, source, checkpoint):
+        """Bind the source owner-run, exact current terminal receipt and accepted property."""
+        plan = self._typed_acceptance_source(source)
+        if plan is None or not source.get('responsibility_id'):
+            return None
+        # Reuse the Work owner's exact principal/workspace/identity binding
+        # check. The existing non-null reference means this read cannot repair
+        # or create a responsibility.
+        source, current = self.core._bind(ctx, source)
+        if current != checkpoint:
+            return None
+        run = source['schedule'].get('result_check_run')
+        if (not isinstance(run, dict) or run.get('source') != 'core-work-result-checked'
+                or not isinstance(run.get('id'), str) or source.get('result_attempt_hash') != run['id']):
+            return None
+        # Work projection verifies the existing stored result hash and
+        # RESPONSIBILITY_CHECKPOINT_COMMITTED history. Do not repair a missing
+        # binding or infer business acceptance merely because Work is terminal.
+        projected = self.core.project(source, checkpoint)
+        result = projected.get('result')
+        if (projected['status'] != 'completed' or not isinstance(result, dict)
+                or projected.get('result_ref') != {'work_id': source['id'], 'revision': checkpoint.checkpoint_version}
+                or result.get('kind') != 'operations_result_check.v1' or result.get('outcome') != 'accepted'
+                or result.get('source_work') != plan.source_work
+                or type(result.get('source_checkpoint')) is not int
+                or result['source_checkpoint'] < plan.minimum_checkpoint
+                or not isinstance(result.get('source_result_hash'), str)
+                or len(result['source_result_hash']) != 64):
+            return None
+        return {'kind': result['kind'], 'outcome': 'accepted', 'run_id': run['id']}
 
     def _read_operations_source(self, ctx, source_work):
         source = self.core._load(ctx, source_work)

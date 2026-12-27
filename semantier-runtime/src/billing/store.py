@@ -597,7 +597,7 @@ class BillingStore:
         async with self.connection() as conn:
             i=await self._one(conn,'SELECT i.*,a.dispatched_at,a.native_send_claimed_at FROM invocations i JOIN attempts a USING(invocation_id) WHERE i.organization_id=%s AND a.attempt_id=%s',(organization_id,attempt_id))
         policy = i['attribution'].get('usage_normalization_policy')
-        if policy not in (None, 'dashscope-openai-details.v2','dashscope-reporting-totals.v4','openai-chat-details.v3','openai-chat-details.v5'):
+        if policy not in (None, 'dashscope-openai-details.v2','dashscope-reporting-totals.v4','openai-chat-details.v3','openai-chat-details.v5','openai-responses-details.v6'):
             raise BillingError('unsupported_normalization_policy')
         versions = ({'normalizer_version':'native-usage.v2',
                      'inclusion_rules_version':'provider-inclusion.v2'}

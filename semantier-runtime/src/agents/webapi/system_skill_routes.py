@@ -26,6 +26,7 @@ from agents.webapi.deps import ensure_repo_hermes_agent_on_path as _ensure_repo_
 from agents.webapi.inventory_service import list_plugins_inventory, list_skills_inventory
 from agents.webapi.system_skill_service import (
     _infer_marketplace_package_type,
+    bundled_plugin_catalog,
     install_repo_local_plugin_transaction,
     _plugin_name_from_marketplace_path,
     _resolve_repo_local_plugin_source,
@@ -33,6 +34,12 @@ from agents.webapi.system_skill_service import (
 )
 
 router = APIRouter(tags=["webapi-gateway"])
+
+
+@router.get("/system/skills/plugin-catalog")
+def system_plugin_catalog(request: Request):
+    require_authenticated_context(request)
+    return bundled_plugin_catalog()
 
 
 @router.get("/system/skills/agent-profiles")
@@ -85,7 +92,7 @@ async def system_skills_install(request: Request):
             raise HTTPException(status_code=400, detail="Agent Profile installation does not replace an existing profile")
         from starlette.concurrency import run_in_threadpool
 
-        return await run_in_threadpool(install_agent_profile, profile_context.hermes_home, identifier)
+        return await run_in_threadpool(install_agent_profile, profile_context, identifier)
 
     resolved_package_type = _infer_marketplace_package_type(identifier, package_type)
 

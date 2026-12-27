@@ -568,7 +568,7 @@ def append_managed_reference(*, context, work_id, request_id, ref, expected_vers
         return item
 
 
-def list_managed_work(*, context, limit, cursor, origin_chat=None):
+def list_managed_work(*, context, limit, cursor, origin_chat=None, profile_work=False):
     """Bounded keyset query, optionally limited to results for one source Chat."""
     if not hosted.enabled():
         raise RuntimeError('managed work requires PostgreSQL')
@@ -581,6 +581,8 @@ def list_managed_work(*, context, limit, cursor, origin_chat=None):
             AND payload_json::jsonb #>> '{input,kind}'=%s
             AND payload_json::jsonb #>> '{input,origin_session_ref}'=%s"""
         args.extend((OPERATIONS_CHAT, origin_chat))
+    if profile_work:
+        query += " AND jsonb_typeof(payload_json::jsonb #> '{schedule,winman_reminder}')='object'"
     query += " ORDER BY job_id LIMIT %s"
     args.append(limit + 1)
     with _connect() as c:
@@ -643,6 +645,46 @@ def reserve_managed_execution(*, context, work_id, run_id, claim, skill=None, mo
             WHERE user_id=%s AND workspace_id=%s AND job_id=%s''',
             (json.dumps(data, sort_keys=True), utc_now_iso(), context.user_id, context.workspace_id, work_id))
         return True
+
+
+def retain_managed_social_draft_effect(*, context, work_id, expected_input, run_id, claim,
+                                       action, target, witness=None, draft_ref=None):
+    """Separate native import/save effect reservations in the existing work row.
+
+    Same signed Work scope and transaction owner fences both. Lost/uncertain
+    reservations can be inspected but cannot dispatch a second native effect.
+    """
+    from contracts.social_draft_receipt import transition
+    from agents.durable_responsibility import StaleResponsibilityClaim
+    scope=(context.user_id,context.workspace_id,context.organization_id,work_id)
+    with _connect() as conn:
+        if action in {"reserve_import","reserve_save","attest_prefilled"}:
+            fence=conn.execute("""SELECT responsibility_id FROM semantier_responsibilities
+                WHERE responsibility_id=%s AND lifecycle_state='RUNNING' AND lease_owner=%s
+                  AND lease_epoch=%s AND checkpoint_version=%s
+                  AND CAST(lease_expires_at AS timestamptz)>clock_timestamp() FOR UPDATE""",
+                (claim.responsibility_id,claim.owner_id,claim.lease_epoch,claim.checkpoint_version)).fetchone()
+            if fence is None:
+                raise StaleResponsibilityClaim("social draft work claim unavailable or expired")
+        row=conn.execute("""SELECT payload_json FROM semantier_jobs WHERE user_id=%s AND workspace_id=%s
+            AND organization_id=%s AND job_id=%s FOR UPDATE""",scope).fetchone()
+        if row is None:raise KeyError(work_id)
+        data=json.loads(row["payload_json"])
+        reservation=data.get("execution_reservation") or {}
+        if (data.get("kind")!="managed_work.v1" or data.get("input")!=expected_input
+            or reservation.get("run_id")!=run_id or reservation.get("responsibility_id")!=claim.responsibility_id
+            or reservation.get("lease_epoch")!=claim.lease_epoch or reservation.get("checkpoint_version")!=claim.checkpoint_version
+            or reservation.get("state") not in {"reserved","completed"}):
+            raise StaleResponsibilityClaim("social draft execution identity mismatch")
+        prior=reservation.get("social_draft")
+        state,result=transition(prior,action,target,witness,draft_ref)
+        if state!=prior:
+            if reservation.get("state")!="reserved":raise StaleResponsibilityClaim("social draft work already terminal")
+            reservation["social_draft"]=state
+            conn.execute("""UPDATE semantier_jobs SET payload_json=%s,updated_at=%s
+                WHERE user_id=%s AND workspace_id=%s AND organization_id=%s AND job_id=%s""",
+                (json.dumps(data,sort_keys=True),utc_now_iso(),*scope))
+        return {**result,"work_ref":work_id,"receipt":state}
 
 
 def retain_managed_model_start(*, context, work_id, claim, run_id):

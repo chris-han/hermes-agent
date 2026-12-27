@@ -139,6 +139,30 @@ def connect_authority(owner: str, path: str | Path, *, autocommit: bool = False,
         workspace_schema = selected_workspace_execution_schema(execution_path)
     binding = mapped_store(owner, path)
     connect = psycopg.connect if connection_class is None else connection_class.connect
+    if owner == 'standalone' and 'auxiliary' in binding:
+        # Dedicated scoped artifact owner, separate from all five native roles.
+        # No fallback to Identity on missing/revoked/malformed authority.
+        from storage.dedicated_auxiliary_authority import (
+            auxiliary_ref, auxiliary_role, resolve_auxiliary_binding, verify_auxiliary_principal,
+        )
+        from agents.task_process_boundary import runtime_database_credential
+        conn = None
+        try:
+            scope, expected_db = resolve_auxiliary_binding(path, binding)
+            dsn = runtime_database_credential(auxiliary_ref(scope))
+            if not dsn:
+                raise PermissionError('Scoped auxiliary credential unavailable')
+            conn = connect(dsn, autocommit=autocommit, row_factory=_row_factory,
+                           options='-c search_path=pg_catalog -c timezone=UTC')
+            if (conn.info.host, conn.info.port, conn.info.dbname) != expected_db:
+                raise PermissionError('Dedicated auxiliary database mismatch')
+            verify_auxiliary_principal(conn, scope, expected_role=auxiliary_role(scope))
+            conn.execute(f'SET search_path TO {scope.schema},pg_catalog')
+            return conn
+        except (PermissionError, psycopg.Error):
+            if conn is not None:
+                conn.close()
+            raise HostedStorageUnavailable('Dedicated workspace auxiliary authority unavailable') from None
     if owner == 'standalone' and binding.get('schema') == 'hermes_pooled':
         # Auxiliary stores share the registered Workspace's pooled namespace.
         # Authenticate with the existing per-scope Workspace writer, never the

@@ -7,7 +7,10 @@ from storage import hosted_postgres as hosted
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from agents.durable_responsibility import DurableResponsibilityStore
 
 
 _EVENT_TYPES = frozenset(
@@ -145,6 +148,19 @@ class CoordinationProjection:
     closed_responsibility_refs: tuple[str, ...]
     steer_state_by_delegation: tuple[tuple[str, str], ...]
     latest_receipt_hash: str | None
+
+
+@dataclass(frozen=True)
+class AgentWorkBinding:
+    """A read-only attribution to a native delegated execution, never a grant."""
+
+    scope_ref: str
+    coordination_id: str
+    work_ref: WorkRef
+    responsibility_id: str
+    checkpoint_version: int
+    delegation_ref: DelegationRef
+    binding_receipt_hash: str
 
 
 def _canonical(value: Any) -> str:
@@ -799,7 +815,9 @@ class CoordinationAssociationStore:
         )
 
     def verify_chain(self, coordination_id: str) -> bool:
-        receipts = self.list_receipts(coordination_id)
+        return self._verify_receipts(self.list_receipts(coordination_id))
+
+    def _verify_receipts(self, receipts: tuple[CoordinationReceipt, ...]) -> bool:
         prior_hash: str | None = None
         for receipt in receipts:
             if receipt.prior_receipt_hash != prior_hash:
@@ -840,6 +858,77 @@ class CoordinationAssociationStore:
             ).fetchall()
         return [context for row in rows
                 if (context := self.get_context(str(row["coordination_id"]))) is not None]
+
+    def list_agent_work_bindings(
+        self, *, workspace_id: str, principal_ref: str, organization_id: str,
+        responsibilities: DurableResponsibilityStore,
+    ) -> tuple[AgentWorkBinding, ...]:
+        """Eligible scoped Work membership over existing verified attribution.
+
+        Only an explicit native accepted/started delegation of a previously
+        bound durable Work responsibility belongs to an agent scope. Requested
+        work, delivered results, current-owner Work, and profile names do not.
+        This projection is not authorization to read a Work item or invoke a
+        delegation; callers must still resolve the existing Work/turn owner.
+        """
+        if not principal_ref.startswith("user:") or not principal_ref[5:] or not organization_id:
+            raise ValueError("explicit authenticated Work principal required")
+        user_id = principal_ref[5:]
+        bindings: list[AgentWorkBinding] = []
+        # A native delegation batch may include multiple subagents. A given
+        # subagent within that batch has exactly one parent session.
+        sessions: dict[tuple[str, str], set[str]] = {}
+        for context in self.list_contexts(workspace_id):
+            if context.principal_ref != principal_ref:
+                continue
+            receipts = self.list_receipts(context.coordination_id)
+            self._verify_receipts(receipts)
+            bound: set[str] = set()
+            eligible: dict[tuple[str, DelegationRef], AgentWorkBinding] = {}
+            for receipt in receipts:
+                if receipt.workspace_id != workspace_id or receipt.coordination_id != context.coordination_id:
+                    raise CoordinationAssociationConflict("coordination receipt scope mismatch")
+                rid = receipt.responsibility_ref
+                if receipt.event_type == "RESPONSIBILITY_BOUND" and rid:
+                    bound.add(rid)
+                    continue
+                d = receipt.delegation_ref
+                if receipt.event_type not in {"DELEGATION_ACCEPTED", "DELEGATION_STARTED"} or not d:
+                    continue
+                if not rid or rid not in bound or not receipt.basis_refs:
+                    continue
+                record = responsibilities.get(rid)
+                if (
+                    record is None or record.workspace_id != workspace_id
+                    or record.responsibility_kind != "managed_work.v1"
+                    or record.workflow_id != "managed_work.v1"
+                    or record.workflow_instance_id != f"{organization_id}:{user_id}:{record.domain_ref}"
+                ):
+                    continue
+                work = context.work_ref
+                if not (
+                    (work.source_kind == "task" and work.source_id == record.domain_ref)
+                    or (work.source_kind == "workflow_instance"
+                        and work.source_id == record.workflow_instance_id
+                        and work.source_version == record.workflow_id)
+                ):
+                    continue
+                sessions.setdefault((d.delegation_id, d.subagent_id), set()).add(d.owner_session_ref)
+                scope_ref = _hash("agent_scope", [
+                    workspace_id, principal_ref, organization_id, d.delegation_id,
+                    d.subagent_id, d.owner_session_ref,
+                ])
+                eligible[(rid, d)] = AgentWorkBinding(
+                    scope_ref, context.coordination_id, work, rid,
+                    record.checkpoint_version, d, receipt.receipt_hash,
+                )
+            bindings.extend(eligible.values())
+        # Conflicting parent-session attribution must not grant membership in
+        # either scope, even when the individual receipt chains are valid.
+        return tuple(sorted((
+            b for b in bindings
+            if len(sessions[(b.delegation_ref.delegation_id, b.delegation_ref.subagent_id)]) == 1
+        ), key=lambda b: (b.scope_ref, b.responsibility_id, b.coordination_id)))
 
     def project(self, coordination_id: str) -> CoordinationProjection:
         context = self.get_context(coordination_id)

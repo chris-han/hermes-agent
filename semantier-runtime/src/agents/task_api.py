@@ -92,6 +92,14 @@ def validate_task_context(ctx, *, hosted=False):
 
 
 def create_app(*, core_delivery_transport_factory=None, core_channel_transport_factory=None):
+    from agents.task_bootstrap import (
+        TASK_RUNTIME_COMPOSITION, configure, independent_task_execution_storage,
+    )
+    from storage.hosted_postgres import enabled as postgres_enabled
+
+    # The scheduler opens its execution store during construction. Resolve the
+    # installed task bindings first, while allowing offline route inspection.
+    configured_root = configure() if postgres_enabled() else None
     service = TaskService()
     from services.core_work_execution_service import ManagedWorkExecutionService
     managed_execution = ManagedWorkExecutionService()
@@ -104,10 +112,9 @@ def create_app(*, core_delivery_transport_factory=None, core_channel_transport_f
 
     @asynccontextmanager
     async def lifespan(app):
-        from agents.task_bootstrap import configure
         from agents.hermes_upstream import UpstreamInstallation
 
-        execution_root = configure()
+        execution_root = configured_root or configure()
         from services.meeting_clarification_delivery_service import recover_configured_meeting_delivery
         recover_configured_meeting_delivery(execution_root)
         UpstreamInstallation.from_environment().verify()
@@ -157,7 +164,9 @@ def create_app(*, core_delivery_transport_factory=None, core_channel_transport_f
 
     app = FastAPI(title="Semantier Runtime", lifespan=lifespan)
     from fastapi import Depends
+    from agents.webapi.account_routes import router as account_router
     from agents.webapi.operations_admin_routes import reserve_operations_login
+    app.include_router(account_router)
     app.include_router(passwords, dependencies=[Depends(reserve_operations_login)])
     from agents.webapi.operations_admin_routes import router as operations_admin_router
     app.include_router(operations_admin_router)
@@ -206,13 +215,17 @@ def create_app(*, core_delivery_transport_factory=None, core_channel_transport_f
         context_owner=context,
         managed_execution=managed_execution,
         scheduled_work=scheduled_work,
+        workspace_storage_owner=lambda ctx: independent_task_execution_storage(
+            ctx, configured_root=configured_root,
+        ),
     )
 
     @app.get("/auth/context")
     async def auth(request: Request):
-        return auth_context_payload(
+        payload = auth_context_payload(
             await asyncio.to_thread(request_context_from_request, request)
         )
+        return {**payload, "runtime_composition": TASK_RUNTIME_COMPOSITION}
 
     register_task_routes(app,service)
 
@@ -223,6 +236,7 @@ def register_core_work_routes(
     app, *, context_owner, managed_execution, scheduled_work,
     execution_for_request=None, include_meeting_work=True, include_scheduled_work=True,
     scheduled_work_read_only=False, include_dev_operations_attach=False,
+    workspace_storage_owner=None,
 ):
     """Register signed Core Work/Meeting/Schedule routes on any managed app."""
     context = context_owner
@@ -236,6 +250,9 @@ def register_core_work_routes(
         return resolve_service(managed_execution)
 
     def workspace_call(ctx, operation):
+        if workspace_storage_owner is not None:
+            with workspace_storage_owner(ctx):
+                return operation()
         from agents.corework_execution import scheduler_storage, workspace_execution_storage
         from agents.task_process_boundary import scoped_runtime_credentials_protected
 
@@ -415,6 +432,18 @@ def register_core_work_routes(
         except PermissionError as exc:
             raise HTTPException(404, 'Work item not found') from exc
         return JSONResponse(status_code=201 if created else 200, content=row)
+
+    @app.get("/api/work-agent-scopes")
+    async def list_work_agent_scopes(request: Request):
+        from agents.coordination_association import CoordinationAssociationConflict
+
+        ctx = await asyncio.to_thread(context, request)
+        try:
+            return await call_workspace(ctx, lambda: work_service().agent_scopes(ctx))
+        except PermissionError as exc:
+            raise HTTPException(403, "Outside Work scope") from exc
+        except (CoordinationAssociationConflict, ValueError) as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/work-items")
     async def list_work(request: Request, limit: int = 25, cursor: str = '', origin_chat: str | None = None):

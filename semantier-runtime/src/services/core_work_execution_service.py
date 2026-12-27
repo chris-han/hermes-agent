@@ -1046,6 +1046,8 @@ class ManagedWorkExecutionService:
             thread.join(6)
 
     def _execute(self, context, work_id, run_id, claim, instruction, route, skill_id, body, cancelled, resolve_context, scheduled=False, grant=None):
+        from services.fact_revalidation import verify_reservation
+
         finished = threading.Event()
         key = self._key(context, work_id)
         process_status = 'launch_not_confirmed'
@@ -1071,8 +1073,8 @@ class ManagedWorkExecutionService:
             with lock(context, work_id):
                 if cancelled.is_set():
                     raise RuntimeError('execution cancelled before launch')
-                self.core.validate_execution(context, work_id, claim=claim, run_id=run_id)
                 verify_profile(config_path, route, scheduled=scheduled, qualification=qualification, weixin_connect=weixin_connect)
+                verify_reservation(self.core, context, work_id, claim, run_id)
                 failure_stage = 'native_run'
                 yield
         def watch():
@@ -1194,6 +1196,8 @@ class ManagedWorkExecutionService:
                             instruction += "\n\n" + tender.text
                 # The connector drains stdout on its own thread.
                 failure_stage = 'native_prelaunch'
+                with lock(context, work_id):
+                    verify_reservation(self.core, context, work_id, claim, run_id)
                 progress_storage = worker_storage_context()
                 # FileX checks the claim during setup. Start polling before the native launch.
                 authority_watcher = threading.Thread(target=worker_storage_context().run, args=(watch,), daemon=True)

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import csv
 from hashlib import sha256
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -148,7 +149,8 @@ class TextBinding(BaseModel):
 class OptionCitation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     evidence: str = Field(min_length=1)
-    quote: str = Field(min_length=1, max_length=4096)
+    quote: str | None = Field(default=None, min_length=1, max_length=4096)
+    line: int | None = Field(default=None, strict=True)
 
 
 class AdvisoryOption(BaseModel):
@@ -158,47 +160,109 @@ class AdvisoryOption(BaseModel):
     citations: list[OptionCitation] = Field(max_length=32)
 
 
+class CriterionAssessment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    criterion: str = Field(min_length=1)
+    verdict: Literal["met", "missed", "unknown", "conflicting"]
+    fact: str = Field(min_length=1)
+
+
 class TextAdvice(BaseModel):
     model_config = ConfigDict(extra="forbid")
     recommendation: str = Field(min_length=1)
     next_step: str = Field(min_length=1)
     options: list[AdvisoryOption] = Field(max_length=16)
     uncertainties: list[str]
+    assessment: list[CriterionAssessment] | None = Field(default=None, max_length=64)
+    lesson: str | None = Field(default=None, min_length=1)
+    exception: str | None = Field(default=None, min_length=1)
+
+
+def _lines(text: str):
+    start = 0
+    for raw in text.split("\n"):
+        yield start, raw.removesuffix("\r")
+        start += len(raw) + 1
+
+
+def _link(evidence: str, start: int, quote: str) -> dict:
+    return dict(evidence=evidence, quote=quote, start=start, end=start + len(quote))
+
+
+def _citation(claim: OptionCitation, text: str, lines: list[tuple[int, str]]) -> dict | None:
+    # Lines are one-based within one immutable evidence revision. A supplied
+    # quotation must still agree, including case and whitespace.
+    base = 0
+    if claim.line is not None:
+        if not 1 <= claim.line <= len(lines):
+            return None
+        base, text = lines[claim.line - 1]
+    quote = claim.quote if claim.quote is not None else (text if claim.line else "")
+    if not quote.strip() or len(quote) > 4096:
+        return None
+    start = text.find(quote)
+    if start < 0 or text.find(quote, start + 1) >= 0:
+        return None
+    return _link(claim.evidence, base + start, quote)
+
+
+def _findings(proposed, originals):
+    """Compare only explicit equality records. Free prose remains a proposal."""
+    missing = {"", "unknown", "n/a", "not recorded", "not observed", "missing", "unavailable"}
+    groups = {a.criterion: [] for a in proposed or ()}
+    for ref, lines in originals.items():
+        if lines[0][1].strip() != "criterion,required,observed":
+            continue
+        for start, raw in lines[1:]:
+            if not raw.strip():
+                continue
+            try:
+                criterion, required, observed = (v.strip() for v in next(csv.reader([raw], strict=True)))
+            except (csv.Error, ValueError, StopIteration):
+                # A broken record could contradict any other observation.
+                return [dict(criterion="Observation records", verdict="unknown",
+                             fact="Correct the malformed CSV row before comparing results.",
+                             links=[_link(ref, start, raw)])]
+            groups.setdefault(criterion, []).append((required, observed, _link(ref, start, raw)))
+    findings = []
+    for criterion, records in groups.items():
+        targets = {r for r, _, _ in records}
+        values = {v for _, v, _ in records if v.casefold() not in missing}
+        if len(targets) > 1 or len(values) > 1:
+            verdict, fact = "conflicting", "Reconcile the different targets or observations."
+        elif not criterion or not targets or any(t.casefold() in missing for t in targets) or not values:
+            verdict, fact = "unknown", "Supply a named criterion, its required value and a direct observation."
+        else:
+            target, actual = next(iter(targets)), next(iter(values))
+            verdict = "met" if actual == target else "missed"
+            fact = f"Required “{target}” · observed “{actual}”"
+        findings.append(dict(criterion=criterion, verdict=verdict, fact=fact,
+                             links=[link for _, _, link in records]))
+    return findings
 
 
 def project_advice(answer: str, passages: dict[str, TextPassage]) -> dict | None:
-    """Pin only unambiguous verbatim spans. Preserve unsupported options with a warning."""
+    """Keep the answer immutable and project citation integrity separately from support."""
     from pydantic import ValidationError
 
     try:
         advice = TextAdvice.model_validate_json(answer)
     except ValidationError:
         return None
+    texts = {ref: passage.location.matched_text for ref, passage in passages.items()}
+    lines = {ref: list(_lines(text)) for ref, text in texts.items()}
     options = []
     for option in advice.options:
         links = []
         for claim in option.citations:
-            passage = passages.get(claim.evidence)
-            if passage is None or not claim.quote.strip():
-                continue
-            text = passage.location.matched_text
-            start = text.find(claim.quote)
-            if start < 0 or text.find(claim.quote, start + 1) >= 0:
-                continue
-            links.append(
-                dict(evidence=claim.evidence, quote=claim.quote, start=start, end=start + len(claim.quote))
-            )
-        options.append(
-            dict(
-                name=option.name,
-                tradeoff=option.tradeoff,
-                links=links,
-                incomplete=not links or len(links) != len(option.citations),
-            )
-        )
-    return dict(
-        recommendation=advice.recommendation,
-        next_step=advice.next_step,
-        uncertainties=advice.uncertainties,
-        options=options,
-    )
+            if claim.evidence in texts:
+                link = _citation(claim, texts[claim.evidence], lines[claim.evidence])
+                if link:
+                    links.append(link)
+        options.append(dict(
+            name=option.name, tradeoff=option.tradeoff, links=links,
+            incomplete=not links or len(links) != len(option.citations),
+            support="verbatim" if any(option.tradeoff == link["quote"] for link in links) else "review",
+        ))
+    return {**advice.model_dump(exclude={"options"}, exclude_none=True), "options": options,
+            "findings": _findings(advice.assessment, lines)}

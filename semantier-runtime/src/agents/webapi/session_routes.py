@@ -1973,6 +1973,9 @@ def _with_session_profile_instructions(
 
     try:
         effective_hosted_profile_binding(ctx.hermes_home, profile_name)
+        # Native SessionDB stamps the default profile even without a specialist.
+        if profile_name == "default":
+            return system_message
         instructions = installed_profile_instructions(ctx.hermes_home, profile_name)
     except (OSError, PermissionError, ValueError):
         raise HTTPException(409, "Session Agent Profile binding is unavailable") from None
@@ -3324,6 +3327,13 @@ async def api_session_worker_receipt(session_id: str, request: Request) -> Any:
     if not isinstance(command["execution_id"], str) or not 1 <= len(command["execution_id"]) <= 1024:
         raise HTTPException(400, "invalid_worker_receipt")
 
+    from agents.social_managed_owner import SOCIAL_RECEIPT
+    if command["operation"] == SOCIAL_RECEIPT and any(
+            request.headers.getlist("x-semantier-" + name) != [expected]
+            for name, expected in (("user-id", ctx.user_id), ("workspace-id", ctx.workspace_id),
+                                   ("organization-id", ctx.organization_id))):
+        raise HTTPException(403, "cloud_worker_workspace_changed")
+
     def persist():
         from agents.sessiondb_dev_selector import WorkerRequestError, commit_workspace_receipt
 
@@ -3590,6 +3600,10 @@ async def _run_scoped_workspace_text_turn(
 ):
     from agents.chat_execution_transport import run_scoped_workspace_turn
     from agents.task_process_boundary import scoped_runtime_credentials_protected
+    from agents.agent_sitrep import requested as sitrep_requested
+
+    if sitrep_requested(body):
+        raise HTTPException(400, "SITREP requires its explicit action")
 
     if not scoped_runtime_credentials_protected():
         raise HTTPException(503, "cloud_sessiondb_isolation_unqualified")
@@ -3799,6 +3813,19 @@ async def api_session_chat(session_id: str, request: Request) -> Any:
         body = {}
     if not isinstance(body, dict):
         body = {}
+
+    from agents.agent_sitrep import requested as sitrep_requested, run as run_agent_sitrep
+    if sitrep_requested(body):
+        from agents.task_process_boundary import scoped_runtime_credentials_protected
+        from agents.webapi.wingman_routes import _expect_desktop_scope
+
+        if not _scoped_workspace_text_turn_enabled() or not scoped_runtime_credentials_protected():
+            raise HTTPException(503, "Protected SITREP unavailable")
+        _expect_desktop_scope(request, ctx)
+        internal = _scoped_pg_session_id(ctx, session_id)
+        result = await run_agent_sitrep(ctx, internal, body)
+        return {**result, "session_id": _external_session_id(internal, ctx)}
+
 
     if "tender_presend_revision" in body:
         return await _tender_presend(ctx, session_id, request, body)
@@ -4069,6 +4096,11 @@ async def api_session_chat_stream(session_id: str, request: Request) -> Response
         body = {}
     if not isinstance(body, dict):
         body = {}
+
+    from agents.agent_sitrep import requested as sitrep_requested
+    if sitrep_requested(body):
+        raise HTTPException(400, "SITREP requires nonstream session Chat")
+
     if "tender_presend_revision" in body:
         raise HTTPException(400, "Tender pre-send requires nonstream session Chat")
     if "decision_context" in body:
@@ -4190,6 +4222,11 @@ async def api_sessions_send(request: Request) -> Any:
         body = {}
     if not isinstance(body, dict):
         body = {}
+
+    from agents.agent_sitrep import requested as sitrep_requested
+    if sitrep_requested(body):
+        raise HTTPException(400, "SITREP requires nonstream session Chat")
+
     if "decision_context" in body:
         raise HTTPException(400, "Decision Context requires nonstream session Chat")
 
