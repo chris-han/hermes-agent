@@ -26,7 +26,7 @@ from gateway.status_inline_source import (
     inline_bootstrap_argv,
     inline_source_flag_index,
 )
-from gateway.status_snapshot import prepare_owner_snapshot
+from gateway.status_snapshot import merge_status_snapshot, prepare_owner_snapshot
 from hermes_constants import _get_platform_default_hermes_home, get_hermes_home, get_process_hermes_home
 from hermes_cli._subprocess_compat import pid_exists_stdlib
 from utils import atomic_json_write
@@ -162,13 +162,7 @@ def _merge_over_on_disk(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
     """Lay the canonical snapshot over whatever is on disk right before writing. Out-of-process
     writers (the migration's compensator clearing multiplex-owned status, container_boot
     seeding ``desired_state``) stamp this file directly; the gateway's fields win, theirs survive."""
-    existing = _read_json_file(path)
-    if not isinstance(existing, dict):
-        return payload
-    # Only the live gateway publishes its Desktop lease. An absent lease in
-    # its snapshot must also clear the previous owner's record on disk.
-    existing.pop("desktop_service", None)
-    return {**existing, **payload}
+    return merge_status_snapshot(_read_json_file(path), payload)
 
 
 _runtime_status_writer: Optional[_RuntimeStatusWriter] = None

@@ -25,3 +25,13 @@ def prepare_owner_snapshot(
     if any(payload.get(k) != current_record[k] for k in ("pid", "start_time")):
         payload.pop("desktop_service", None)
     payload.update({key: current_record[key] for key in ("kind", "pid", "argv", "start_time")})
+
+
+def merge_status_snapshot(existing: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    """Keep independent writers' fields. Only the live gateway can publish its Desktop lease."""
+    if not isinstance(existing, dict):
+        return payload
+    merged = {**existing, **payload}
+    if "desktop_service" not in payload:
+        merged.pop("desktop_service", None)
+    return merged
