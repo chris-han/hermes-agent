@@ -17681,6 +17681,7 @@ app.on('will-quit', event => {
 
     return
   }
+
   killTimedGitChildren()
   sshIsolatedKeepalives.stopAll()
   destroyKeepaliveAgents()

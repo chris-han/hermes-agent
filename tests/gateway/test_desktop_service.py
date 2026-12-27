@@ -91,3 +91,27 @@ async def test_attaching_while_release_probes_stores_preserves_service(tmp_path,
         assert not runner._draining and not stops
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("identity_change", ["pid", "start_time"])
+def test_status_lease_never_moves_to_a_new_process(tmp_path, monkeypatch, identity_change):
+    from gateway import status
+
+    path = tmp_path / "gateway_state.json"
+    owner = dict(pid=314, start_time=17, kind="hermes-gateway", argv=["gateway"])
+    monkeypatch.setattr(status, "_get_runtime_status_path", lambda: path)
+    monkeypatch.setattr(status, "_build_pid_record", lambda: owner.copy())
+    lease = dict(pid=owner["pid"], start_time=owner["start_time"], instance_id="a" * 32, state="ready")
+    assert status.write_runtime_status(gateway_state="running", desktop_service=lease)
+    assert status.write_runtime_status(active_agents=0, reload_existing=True)
+    assert status.read_runtime_status(path)["desktop_service"] == lease
+
+    assert status.write_runtime_status(gateway_state="stopped")
+    assert status.read_runtime_status(path)["desktop_service"] == {**lease, "state": "stopped"}
+    # A separate writer also owns fields in this file.
+    path.write_text(json.dumps({**status.read_runtime_status(path), "desired_state": "running"}))
+    owner[identity_change] += 1
+    assert status.write_runtime_status(gateway_state="running", reload_existing=True)
+    restarted = status.read_runtime_status(path)
+    assert "desktop_service" not in restarted
+    assert restarted["desired_state"] == "running"

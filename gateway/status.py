@@ -163,7 +163,12 @@ def _merge_over_on_disk(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
     writers (the migration's compensator clearing multiplex-owned status, container_boot
     seeding ``desired_state``) stamp this file directly; the gateway's fields win, theirs survive."""
     existing = _read_json_file(path)
-    return {**existing, **payload} if isinstance(existing, dict) else payload
+    if not isinstance(existing, dict):
+        return payload
+    # Only the live gateway publishes its Desktop lease. An absent lease in
+    # its snapshot must also clear the previous owner's record on disk.
+    existing.pop("desktop_service", None)
+    return {**existing, **payload}
 
 
 _runtime_status_writer: Optional[_RuntimeStatusWriter] = None
