@@ -651,6 +651,55 @@ class VaultStore:
                 return False
         return not self._vault_path.exists() or self._key_path.exists()
 
+    def _bind_official_pair(self, partition, pair, recheck, *, clear_revision=None):
+        """The private editor verifies the signed account. Do not overwrite a concurrent edit."""
+        if not self._private_publishing_files() or (clear_revision is None and not _valid_publishing_pair(pair)):
+            return None
+        with self._locked():
+            if not self._private_publishing_files():
+                return None
+            records = self._read_all()
+            prior = [r for r in records if r.get("kind") == "publishing_pair"
+                     and r.get("scope") == partition]
+            if len(prior) > 1:
+                return None
+        recheck()
+        with self._locked():
+            if not self._private_publishing_files() or records != self._read_all():
+                return None
+            if prior:
+                records.remove(prior[0])
+            if clear_revision is not None:
+                if not prior or prior[0]["id"] != clear_revision or pair is not None:
+                    return None
+                self._write_all(records)
+                return True
+            revision = "pair_" + uuid.uuid4().hex
+            records.append(dict(kind="publishing_pair", id=revision, scope=partition, pair=pair))
+            self._write_all(records)
+            return revision
+
+    def _official_pair_current(self, partition, revision, *, issue=False):
+        """Bound records only. No raw credential getter or caller-supplied transport."""
+        from hashlib import sha256
+        from agent.wechat_official import Route, _post
+
+        if not self._private_publishing_files():
+            raise PermissionError
+        with self._locked():
+            if not self._private_publishing_files():
+                raise PermissionError
+            row, = [r for r in self._read_all() if r.get("kind") == "publishing_pair"
+                    and r.get("scope") == partition]
+            pair = row["pair"]
+            if (not _valid_publishing_pair(pair) or row["id"] != revision
+                    or sha256(pair["app_id"].encode()).hexdigest() != partition["app_digest"]):
+                raise PermissionError
+        if issue:
+            return _post(Route.TOKEN, dict(grant_type="client_credential", appid=pair["app_id"],
+                                           secret=pair["app_secret"], force_refresh=False))
+        return None
+
     def _commit_manual(self, edit: _ManualWechatEdit, records: list[dict[str, Any]] | None) -> str:
         # Read fresh signed authority after decryption. Only the nonce goes to
         # the observer. Hold neither local lock while it can block or cancel.
