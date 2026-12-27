@@ -9,7 +9,6 @@ import { useElapsedSeconds } from '@/components/chat/activity-timer'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { SCAFFOLD_LABEL_CLASS } from '@/components/chat/scaffold-row'
 import { Codicon } from '@/components/ui/codicon'
-import { Loader } from '@/components/ui/loader'
 import { StatusPulse } from '@/components/ui/status-pulse'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
@@ -19,6 +18,7 @@ import { sessionAwaitingInput } from '@/store/prompts'
 import { parseModelLoadWait, sessionProviderWait } from '@/store/provider-wait'
 import { $showReasoning } from '@/store/reasoning-disclosure'
 import { type DraftingTool, sessionDraftingTool } from '@/store/tool-drafting'
+import { useTheme } from '@/themes'
 
 // A status line is scaffolding like any other — "Editing" while the model
 // drafts a call is the same kind of line as "Explored 3 files" once it has run,
@@ -158,6 +158,43 @@ function useStatusHint(compacting: boolean, drafting: DraftingTool | null, provi
   return revealed && name ? toolPresentVerb(name) : ''
 }
 
+// Resolve the one Workspace adapter at build time. Standalone Agent checkouts
+// keep the named status and a static mark without a second animation package.
+interface WorkspaceThinkingProps {
+  fallbackOnly: boolean
+  kind: 'shaping'
+  label: string
+  size: 64
+  themeId: 'semantier' | 'semantier-light'
+}
+
+const [ThinkingActivityIndicator] = Object.values(
+  import.meta.glob<FC<WorkspaceThinkingProps>>(
+    '../../../../../../../hermes-workspace/src/screens/chat/components/thinking-activity-indicator.tsx',
+    { eager: true, import: 'ThinkingActivityIndicator' }
+  )
+)
+
+const ThreadThinking: FC<{ label: string }> = ({ label }) => {
+  const { renderedMode } = useTheme()
+
+  return (
+    <span aria-hidden="true" className="inline-flex shrink-0" data-slot="aui_thread-thinking">
+      {ThinkingActivityIndicator ? (
+        <ThinkingActivityIndicator
+          fallbackOnly={typeof CanvasRenderingContext2D === 'undefined'}
+          kind="shaping"
+          label={label}
+          size={64}
+          themeId={renderedMode === 'dark' ? 'semantier' : 'semantier-light'}
+        />
+      ) : (
+        <span className="size-3 rounded-full bg-current" data-slot="aui_static-thinking" />
+      )}
+    </span>
+  )
+}
+
 export const CenteredThreadSpinner: FC = () => {
   const { t } = useI18n()
 
@@ -167,14 +204,7 @@ export const CenteredThreadSpinner: FC = () => {
       className="pointer-events-none absolute inset-0 z-1 grid place-items-center"
       role="status"
     >
-      <Loader
-        aria-hidden="true"
-        className="size-12 text-midground/70"
-        pathSteps={220}
-        role="presentation"
-        strokeScale={0.72}
-        type="rose-curve"
-      />
+      <ThreadThinking label={t.assistant.thread.loadingSession} />
     </div>
   )
 }
@@ -187,11 +217,7 @@ export const ResponseLoadingIndicator: FC = () => {
 
   return (
     <StatusRow data-slot="aui_response-loading" label={hint || t.assistant.thread.loadingResponse}>
-      <StatusPulse
-        aria-hidden="true"
-        className="dither inline-block size-3 rounded-[2px] text-midground/80"
-        kind="opacity"
-      />
+      <ThreadThinking label={hint || t.assistant.thread.loadingResponse} />
       {hint ? <WaitHint hint={hint} /> : null}
       <ActivityTimerText aria-hidden={true} seconds={elapsed} />
     </StatusRow>
