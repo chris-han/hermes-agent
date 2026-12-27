@@ -144,7 +144,7 @@ def test_native_wrapper_example_conforms_to_the_advertised_bridge_schema():
     ('{"target_kind":"NONE","operation":"none","window_id":"forged"}', 'UNRESOLVED'),
 ])
 def test_text_only_cloud_intent_uses_validated_json_without_enabling_tools(tmp_path, monkeypatch, tools_capability, reply, expected):
-    import yaml
+    import hermes_yaml as yaml
     from openai.types.chat import ChatCompletion
     from agent.desktop_browser_target import propose_intent
     from agent.transports.chat_completions import ChatCompletionsTransport

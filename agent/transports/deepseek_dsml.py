@@ -59,6 +59,10 @@ def decode_tool_calls(model: str | None, content: str) -> tuple[str, list[ToolCa
                     return None
             arguments[key] = value
             cursor = value_end + len(_PARAMETER_END)
+        # V4.1 sometimes emits an empty parameter line for a no-argument
+        # invocation. Require the closing tag immediately after that line.
+        if not arguments and block.startswith("\n", cursor):
+            cursor += 1
         if not block.startswith(_INVOKE_END, cursor):
             return None
         cursor += len(_INVOKE_END)

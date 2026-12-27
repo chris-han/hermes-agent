@@ -1069,6 +1069,20 @@ export function browserUserSelection(tabId: string): number | undefined {
 
 export const $browserAddressFocus = atom<string | null>(null)
 
+/** Explicit Browser opens need a mounted guest, even when the sidebar is
+ * collapsed or rendered as an overlay. Never take over another session's
+ * surface or count an agent request as a user-authorized reconnect. */
+export function revealDockedBrowserTab(tabId: string) {
+  if (!$dockedVisiblePreviewTabs.get().some(tab => tab.id === tabId && tab.target.kind === 'url')) {
+    return
+  }
+
+  const paneId = `${PREVIEW_TILE_PREFIX}:${tabId}`
+
+  revealTreePane(paneId)
+  revealAsimovPaneOnNarrow(paneId)
+}
+
 export function openBrowserTab() {
   const tabs = $visiblePreviewTabs.get()
   const current = tabs.find(tab => tab.id === browserTabId(tabs))
@@ -1078,10 +1092,7 @@ export function openBrowserTab() {
 
   if (id) {
     browserSelections.set(`${viewKey}:${id}`, ++browserSelectionSequence)
-    const paneId = `${PREVIEW_TILE_PREFIX}:${id}`
-
-    revealTreePane(paneId)
-    revealAsimovPaneOnNarrow(paneId)
+    revealDockedBrowserTab(id)
   }
 
   return id

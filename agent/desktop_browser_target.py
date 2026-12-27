@@ -339,6 +339,31 @@ def native_pane_call(agent, name, arguments):
     return '', name, arguments
 
 
+def repair_deferred_pane_call(agent, function) -> bool:
+    """Route an exact pane name through the same bridge as a native scripted call."""
+    name = function.name
+    if name not in ('desktop_preview', 'drive_preview') or 'tool_call' not in agent.valid_tool_names:
+        return False
+    if getattr(agent, 'platform', None) != 'desktop' or state_for_agent(agent) is None:
+        return False
+    from agent.tool_executor import _tool_search_scoped_names
+
+    if name not in _tool_search_scoped_names(agent):
+        return False
+    args = function.arguments
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except (ValueError, RecursionError):
+            return False
+    if not isinstance(args, dict):
+        return False
+    _, bridge, payload = native_pane_call(agent, name, args)
+    function.name = bridge
+    function.arguments = json.dumps(payload, ensure_ascii=False)
+    return True
+
+
 def resolve_browser_intent(state: BrowserTurnState, agent, message, history):
     """Resolve the user-authored turn target before the first browser operation."""
     started_at = monotonic()

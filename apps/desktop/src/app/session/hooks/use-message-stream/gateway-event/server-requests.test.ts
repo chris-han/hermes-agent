@@ -2,11 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registerPreviewNav } from '@/app/chat/right-rail/preview-nav'
 import { activePreviewBinding, registerPreviewPageReader } from '@/app/chat/right-rail/preview-reader'
-import { group } from '@/components/pane-shell/tree/model'
-import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
+import { group, split } from '@/components/pane-shell/tree/model'
+import { $layoutTree, $narrowPaneReveal, $narrowViewport, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { runTour } from '@/lib/tour'
-import { $previewTabs, closeRightRail, closeRightRailTab, openBrowserTab, openPreview, setPreviewTabPinned } from '@/store/preview'
+import { $previewTabs, browserUserSelection, closeRightRail, closeRightRailTab, markBrowserTabPopped, openBrowserTab, openPreview, setPreviewTabPinned } from '@/store/preview'
 import { hasOpenServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
 import { setActiveSessionId, setSelectedStoredSessionId, setSessions } from '@/store/session'
 import { $sessionStates, $sessionTiles, dropSessionState, publishSessionState } from '@/store/session-states'
@@ -448,6 +448,57 @@ describe('preview requests act for the session that asked (#73890)', () => {
         ? { success: true, live_verified: true, explicit_user_selection: true, binding: { guest_id: 4 } }
         : { success: false, code: 'USER_INTENT_REQUIRED' })
     } finally { unbind() }
+  })
+
+  it('mounts the active owned Browser on narrow windows without granting a user selection', async () => {
+    deps.activeSessionIdRef.current = 'rt-a'
+    publishSessionState('rt-a', createClientSessionState('stored-a'))
+    const url = 'https://test.example/open'
+    const id = openPreview({ kind: 'url', label: 'blank', source: 'test', url: 'about:blank' }, 'stored-a')!
+    const pane = `preview-tile:${id}`
+    const design = document.documentElement.dataset.hermesDesign
+    document.documentElement.dataset.hermesDesign = 'asimov'
+    $layoutTree.set(split('row', [group(['workspace']), group(['files', pane])]))
+    $narrowViewport.set(true)
+    const unbind = registerPreviewPageReader(id, async () => ({ text: 'page', title: '', url }), () => ({ guest_id: 4, page_epoch: 2 }))
+
+    try {
+      const { respond } = deliver('preview.open', { session_id: 'rt-a', url }, 'rt-a')
+      await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(1))
+      expect(JSON.parse(respond.mock.calls[0][0].value)).toMatchObject({ success: true, binding: { tab_id: id } })
+      expect($narrowPaneReveal.get()).toMatchObject({ id: pane, pinned: true })
+      expect(browserUserSelection(id)).toBeUndefined()
+    } finally {
+      unbind()
+      $narrowPaneReveal.set(null)
+      $narrowViewport.set(false)
+
+      if (design === undefined) { delete document.documentElement.dataset.hermesDesign }
+      else { document.documentElement.dataset.hermesDesign = design }
+
+      dropSessionState('rt-a')
+      deps.activeSessionIdRef.current = null
+    }
+  })
+
+  it('does not wait for an absent pop-out when a docked Browser has no mounted guest', async () => {
+    publishSessionState('rt-a', createClientSessionState('stored-a'))
+    const id = openPreview({ kind: 'url', label: 'blank', source: 'test', url: 'about:blank' }, 'stored-a')!
+    requestPopoutPreviewRead.mockClear()
+
+    try {
+      const docked = deliver('preview.context', { session_id: 'rt-a' }, 'rt-a')
+      expect(requestPopoutPreviewRead).not.toHaveBeenCalled()
+      expect(JSON.parse(docked.respond.mock.calls[0][0].value)).toMatchObject({ success: false, code: 'PANE_UNAVAILABLE' })
+      markBrowserTabPopped(id, true)
+      requestPopoutPreviewRead.mockResolvedValueOnce({ binding: { tab_id: id } })
+      const popped = deliver('preview.context', { session_id: 'rt-a' }, 'rt-a')
+      await vi.waitFor(() => expect(popped.respond).toHaveBeenCalledTimes(1))
+      expect(JSON.parse(popped.respond.mock.calls[0][0].value)).toMatchObject({ success: true, binding: { tab_id: id } })
+    } finally {
+      markBrowserTabPopped(id, false)
+      dropSessionState('rt-a')
+    }
   })
 
   it('opens the live destination of a redirected owned browser without replacing its guest', async () => {

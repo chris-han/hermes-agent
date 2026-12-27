@@ -15,8 +15,12 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.message_metadata import append_message
-from agent.message_sanitization import (close_interrupted_tool_sequence, coalesce_tool_call_id,
-                                          normalize_provider_tool_call_ids)
+from agent.message_sanitization import (
+    close_interrupted_tool_sequence,
+    coalesce_tool_call_id,
+    deterministic_call_id,
+    normalize_provider_tool_call_ids,
+)
 from agent.turn_failure_copy import site_copy, stamp_failure
 from hermes_constants import FINISH_REASON_LENGTH
 
@@ -69,6 +73,45 @@ def _partial_exit(agent, messages, conversation_history, api_call_count, final_r
     }, "truncated", True)
 
 
+def _prepare_call_ids(agent, tool_calls, messages) -> None:
+    # Uniquify duplicate tool-call ids BEFORE any downstream consumer: the
+    # pre-API sanitizer keeps only the first call/result per id, and the desktop
+    # binds each tool card to its call id. Some providers name every call
+    # "call_0", so an id already used earlier in the session counts as taken.
+    taken = {
+        coalesce_tool_call_id(tc)
+        for msg in messages if msg.get("role") == "assistant"
+        for tc in msg.get("tool_calls") or ()
+    }
+    # Content-encoded calls (e.g. DeepSeek DSML) have no provider id.
+    # Assign it once for both the assistant message and the tool result.
+    for index, call in enumerate(tool_calls):
+        if not coalesce_tool_call_id(call):
+            call.id = deterministic_call_id(call.function.name, call.function.arguments, index)
+    agent._uniquify_tool_call_ids(tool_calls, taken=taken)
+    normalize_provider_tool_call_ids(tool_calls)
+
+
+def _repair_tool_names(agent, tool_calls) -> set[int]:
+    """Repair new calls in place without changing the session's tool catalog."""
+    from agent.desktop_browser_target import repair_deferred_pane_call
+
+    repaired_ids = set()
+    for tc in tool_calls:
+        if tc.function.name in agent.valid_tool_names:
+            continue
+        if repair_deferred_pane_call(agent, tc.function):
+            repaired_ids.add(id(tc))
+            continue
+        repaired = agent._repair_tool_call(tc.function.name)
+        if repaired:
+            agent._vprint(f"{agent.log_prefix}🔧 Auto-repaired tool name: '{tc.function.name}' -> '{repaired}'",
+                          force=True, diagnostic=True)
+            tc.function.name = repaired
+            repaired_ids.add(id(tc))
+    return repaired_ids
+
+
 def validate_tool_calls(
     agent: Any, assistant_message: Any, finish_reason: str, *, messages: list[dict[str, Any]],
     conversation_history: Any, api_call_count: int, effective_task_id: Any,
@@ -86,28 +129,8 @@ def validate_tool_calls(
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> ToolValidationVerdict:
         return ToolValidationVerdict(action=action, result=result, mixed_invalid_batch=_mixed_invalid_batch)
 
-    # Uniquify duplicate tool-call ids BEFORE any downstream consumer: the
-    # pre-API sanitizer keeps only the first call/result per id, and the desktop
-    # binds each tool card to its call id. Some providers name every call
-    # "call_0", so an id already used earlier in the session counts as taken.
-    taken = {
-        coalesce_tool_call_id(tc)
-        for msg in messages if msg.get("role") == "assistant"
-        for tc in msg.get("tool_calls") or ()
-    }
-    agent._uniquify_tool_call_ids(tool_calls, taken=taken)
-    normalize_provider_tool_call_ids(tool_calls)
-
-    # Repair mismatched tool names before validating (model hallucinations).
-    repaired_ids = set()
-    for tc in tool_calls:
-        if tc.function.name not in valid_names:
-            repaired = agent._repair_tool_call(tc.function.name)
-            if repaired:
-                agent._vprint(f"{agent.log_prefix}🔧 Auto-repaired tool name: '{tc.function.name}' -> '{repaired}'",
-                              force=True, diagnostic=True)
-                tc.function.name = repaired
-                repaired_ids.add(id(tc))
+    _prepare_call_ids(agent, tool_calls, messages)
+    repaired_ids = _repair_tool_names(agent, tool_calls)
     # Counted here, before any exit or normalization, so every emitted call is seen once as the model sent it.
     from hermes_cli.observability.shared_metrics_model import record_tool_call_quality
     record_tool_call_quality(agent, tool_calls, repaired_ids)

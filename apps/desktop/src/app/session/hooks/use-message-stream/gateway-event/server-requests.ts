@@ -21,7 +21,7 @@ import { type AppearanceValues, applyAppearance, THEME_MODES } from '@/store/app
 import { type ClarifyRequest, normalizeQuestions, setClarifyRequest } from '@/store/clarify'
 import type { ScopedServerRequest } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
-import { closeRightRailTab, openPreview, previewTabsFor } from '@/store/preview'
+import { $poppedBrowserTabIds, closeRightRailTab, openPreview, previewTabsFor, revealDockedBrowserTab } from '@/store/preview'
 import type { PreviewOwner } from '@/store/preview-ownership'
 import {
   receiveApprovalRequest,
@@ -546,7 +546,9 @@ const previewRequestIsCurrent = (deps: ServerRequestContext['deps'], sessionId: 
 const previewContext: Handler = ({ request, sessionId }) => {
   const owner = previewOwnerFor(sessionId)
 
-  if (!previewTabsFor(owner).some(tab => tab.target.kind === 'url')) {
+  const browsers = previewTabsFor(owner).filter(tab => tab.target.kind === 'url')
+
+  if (!browsers.length) {
     answerValue(request, { success: false, code: 'TARGET_UNRESOLVED', error: 'TARGET_UNRESOLVED' })
 
     return
@@ -556,6 +558,14 @@ const previewContext: Handler = ({ request, sessionId }) => {
 
   if (binding) {
     answerValue(request, { success: true, binding, live_verified: false, selection_provenance: 'renderer_selection' })
+
+    return
+  }
+
+  // A hidden, docked tab may have no guest. No other renderer can answer
+  // for it, and waiting for the pop-out would outlive the gateway probe.
+  if (!browsers.some(tab => $poppedBrowserTabIds.get().has(tab.id))) {
+    previewFailure(request, new Error('PANE_UNAVAILABLE'))
 
     return
   }
@@ -634,6 +644,8 @@ const previewOpen: Handler = ({ deps, request, sessionId, isActiveSession }) => 
     if (!tabId) {
       throw new Error('WRONG_OWNER')
     }
+
+    revealDockedBrowserTab(tabId)
 
     const initialPage = initialPages.get(tabId)
     const initialBinding = initialPage?.binding
