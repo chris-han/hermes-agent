@@ -11,10 +11,7 @@ import hashlib
 import json
 import os
 import re
-from contextlib import contextmanager
 from pathlib import Path
-
-TASK_RUNTIME_COMPOSITION = "independent-tasks.v1"
 
 SCHEMAS = {
     "execution": "semantier_task_execution",
@@ -100,30 +97,6 @@ def configure():
     return root
 
 
-@contextmanager
-def independent_task_execution_storage(context, *, configured_root):
-    """Use only the independent task composition's verified execution owner."""
-    from agents import job_store
-    from agents.corework_execution import scheduler_storage
-    from agents.task_process_boundary import scoped_runtime_credentials_protected
-    from storage import hosted_postgres
-
-    if (configured_root is None or not hosted_postgres.enabled()
-            or scoped_runtime_credentials_protected()):
-        raise PermissionError("independent task execution storage required")
-    path = Path(configured_root).resolve() / "state.db"
-    if job_store._db_path() != path:
-        raise PermissionError("independent task execution path changed")
-    try:
-        entry = json.loads(os.environ.get("SEMANTIER_AUTHORITY_STORE_MAP", "{}")).get(str(path))
-    except (ValueError, TypeError, AttributeError) as exc:
-        raise PermissionError("independent task execution mapping invalid") from exc
-    if entry != {"owner": "execution", "schema": SCHEMAS["execution"]}:
-        raise PermissionError("independent task execution mapping changed")
-    with scheduler_storage(context):
-        yield
-
-
 def allocate_signup_storage(c, user):
     c.execute(
         "SELECT semantier_identity.provision_workspace_storage(%s,%s)",
@@ -134,8 +107,7 @@ def allocate_signup_storage(c, user):
 def migrate(*, dsn, workspace_root, platform_root, app_role="semantier_app"):
     import psycopg
     from psycopg import sql
-    from agents.auth_db_postgres import _TABLES, migrate as migrate_identity
-    from agents.operations_store import migrate as migrate_operations
+    from agents.auth_db_postgres import migrate as migrate_identity
     from agents.model_gateway.runtime import (
         migrate as migrate_gateway,
         GatewayConfiguration,
@@ -165,7 +137,6 @@ def migrate(*, dsn, workspace_root, platform_root, app_role="semantier_app"):
                 raise ValueError(
                     "fresh task database required; existing allocations preserved"
                 )
-            migrate_operations(dsn, app_role=app_role)
             ns, role = sql.Identifier(SCHEMAS["standalone"]), sql.Identifier(app_role)
             c.execute(sql.SQL("CREATE SCHEMA {} AUTHORIZATION CURRENT_USER").format(ns))
             c.execute(sql.SQL("SET LOCAL search_path TO {},pg_catalog").format(ns))
@@ -219,24 +190,18 @@ def migrate(*, dsn, workspace_root, platform_root, app_role="semantier_app"):
             c.execute(
                 sql.SQL("GRANT USAGE ON SCHEMA semantier_identity TO {}").format(role)
             )
-            # The operations owner grants narrower access to invitations and
-            # append-only history in this same schema.
-            writable = sql.SQL(",").join(
-                sql.Identifier("semantier_identity", name)
-                for name in (*_TABLES, "gateway_projection_intents")
-            )
             c.execute(
-                sql.SQL("GRANT SELECT,INSERT,UPDATE,DELETE ON {} TO {}").format(
-                    writable, role
-                )
+                sql.SQL(
+                    "GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA semantier_identity TO {}"
+                ).format(role)
             )
             c.execute(
                 sql.SQL(
-                    "GRANT SELECT ON semantier_identity.task_runtime_contract,semantier_identity.workspace_runtime_bindings,semantier_identity.schema_version TO {}"
+                    "REVOKE INSERT,UPDATE,DELETE ON semantier_identity.task_runtime_contract,semantier_identity.workspace_runtime_bindings,semantier_identity.schema_version FROM {}"
                 ).format(role)
             )
         return {
-            "composition": TASK_RUNTIME_COMPOSITION,
+            "composition": "independent-tasks.v1",
             "workspace_root": root,
             "platform_root": platform,
             "schemas": SCHEMAS,

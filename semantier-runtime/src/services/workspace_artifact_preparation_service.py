@@ -849,7 +849,7 @@ class WorkspaceArtifactPreparationService:
                 "INSERT INTO workspace_artifact_preparation_heads "
                 "(organization_id,workspace_id,artifact_ref,purpose,revision,head_ref,head_hash,recorded_at) "
                 "VALUES (%s,%s,%s,%s,%s,%s,%s,%s) "
-                "ON CONFLICT ON CONSTRAINT workspace_artifact_preparation_heads_pkey DO UPDATE SET "
+                "ON CONFLICT(source_store_id,organization_id,workspace_id,artifact_ref,purpose) DO UPDATE SET "
                 "revision=excluded.revision,head_ref=excluded.head_ref,head_hash=excluded.head_hash,recorded_at=excluded.recorded_at",
             ),
             (
@@ -870,7 +870,7 @@ class WorkspaceArtifactPreparationService:
                 "INSERT INTO workspace_artifact_preparation_catalog_heads "
                 "(organization_id,workspace_id,revision,head_ref,head_hash,recorded_at) "
                 "VALUES (%s,%s,%s,%s,%s,%s) "
-                "ON CONFLICT ON CONSTRAINT workspace_artifact_preparation_catalog_heads_pkey DO UPDATE SET "
+                "ON CONFLICT(source_store_id,organization_id,workspace_id) DO UPDATE SET "
                 "revision=excluded.revision,head_ref=excluded.head_ref,head_hash=excluded.head_hash,recorded_at=excluded.recorded_at",
             ),
             (*scope, catalog.revision, catalog.catalog_ref, catalog.catalog_hash, now),

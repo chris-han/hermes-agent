@@ -90,63 +90,6 @@ def _load_delegated(core, context, grant, bot_id, origin):
     return row, binding
 
 
-def profile_work_scopes(core, context):
-    """Current source-confirmed assignments to an existing native profile.
-
-    Use the same retained Work and exact source/consent validation as the
-    native continuation owner. This is assignment membership, not proof of
-    native execution or authority for submitting a new turn.
-    """
-    from agents import job_store
-    from services.core_work_service import canonical
-
-    scopes = {}
-    cursor = ""
-    limit = 100
-    while True:
-        rows = job_store.list_managed_work(
-            context=context, limit=limit, cursor=cursor, profile_work=True,
-        )
-        for candidate in rows[:limit]:
-            binding = (candidate.get("schedule") or {}).get("winman_reminder")
-            if not isinstance(binding, dict):
-                continue
-            bot_id, origin = binding.get("bot_id"), binding.get("session_id")
-            if (
-                not isinstance(bot_id, str) or not re.fullmatch(r"bot_[0-9a-f]{32}", bot_id)
-                or not isinstance(origin, str) or not origin.startswith(context.workspace_id + ":")
-            ):
-                continue
-            try:
-                row, exact = _load_delegated(
-                    core, context, {"work_id": candidate["id"]}, bot_id, origin,
-                )
-            except (KeyError, PermissionError):
-                continue
-            if exact != binding:
-                continue
-            record = core.responsibilities.get(row.get("responsibility_id"))
-            if (
-                record is None or record.workspace_id != context.workspace_id
-                or record.responsibility_kind != "managed_work.v1"
-                or record.workflow_id != "managed_work.v1"
-                or record.domain_ref != row["id"]
-                or record.workflow_instance_id != f"{context.organization_id}:{context.user_id}:{row['id']}"
-            ):
-                continue
-            identity = [context.organization_id, context.workspace_id, context.user_id, bot_id, origin]
-            scope_ref = "agent_profile_scope_" + hashlib.sha256(canonical(identity).encode()).hexdigest()[:32]
-            scope = scopes.setdefault(scope_ref, {
-                "scope_ref": scope_ref, "kind": "native_profile", "subagent_id": bot_id,
-                "owner_session_ref": origin, "work_ids": [],
-            })
-            if row["id"] not in scope["work_ids"]:
-                scope["work_ids"].append(row["id"])
-        if len(rows) <= limit:
-            return list(scopes.values())
-        cursor = rows[limit-1]["id"]
-
-
 def _require_open_checkpoint(core, row, checkpoint):
     if ("result_hash" in row or row["schedule"].get("pending_action")
             or row.get("execution_reservation")):

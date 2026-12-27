@@ -328,8 +328,17 @@ def _render_admitted_advisory(*, report, document, source_bytes):
           for section in advisory.legal_sections),
     ))
     location = resolved.location
-    _anchor_cell_paragraphs(report, document, [(element, block, location)])
-    start, end = _comment_offsets(element, location)
+    start, end = location['startOffset'], location['endOffset']
+    if block.block_type == 'cell' and block.content != location['exactText']:
+        from services.tender_scoped_review import docx_item_scopes
+
+        # Resolve the whole native paragraph from the pinned map. Never pick
+        # the first paragraph of a cell or search for a repeated quote.
+        item = dict(block_type='cell', subject=subject, resolved_location=location)
+        docx_item_scopes(report, document, [item])
+        if 'native_scope' in item:
+            element.update(native_position=item['native_scope']['start'], text=location['exactText'])
+            start, end = 0, len(location['exactText'])
     rendered, manifest = write_labeled_docx_bytes(
         source_docx_bytes=source_bytes, canonical_document={'elements': [element]},
         findings=[dict(finding_id=evidence.evidence_ref, target_anchor_ref=evidence.evidence_ref,
@@ -346,33 +355,6 @@ def _render_admitted_advisory(*, report, document, source_bytes):
         manifest["document_revision"] = report.document_revision.model_dump(mode="json")
         manifest["legal_verification_status"] = report.legal_verification_status
     return rendered, manifest
-
-
-def _anchor_cell_paragraphs(report, document, anchors):
-    """Map exact cell paragraphs once for the report using the frozen source and offsets."""
-    items = []
-    for element, block, location in anchors:
-        if block.block_type != "cell" or block.content == location["exactText"]:
-            continue
-        items.append(dict(block_type="cell", subject={"source_block_ref": block.block_id},
-                          resolved_location=location, element=element))
-    if not items:
-        return
-    from services.tender_scoped_review import docx_item_scopes
-
-    docx_item_scopes(report, document, items)
-    for item in items:
-        if "native_scope" in item:
-            item["element"].update(native_position=item["native_scope"]["start"],
-                                   text=item["resolved_location"]["exactText"])
-
-
-def _comment_offsets(element, location):
-    # A native paragraph anchor addresses the whole paragraph. The stored
-    # occurrence still uses cell-relative offsets for review and coverage.
-    if "native_position" in element:
-        return 0, len(element["text"])
-    return location["startOffset"], location["endOffset"]
 
 
 def _documentary_anchor(nodes, block, location, anchor_ref, *, incremental, existing=False):
@@ -411,7 +393,6 @@ def _render_opinions(*, report, document, source_bytes, incremental=False):
         existing = "word/comments.xml" in archive.namelist() or root.find(".//"+_W+"commentReference") is not None
         body = root.find(_W+"body")
         nodes = [] if body is None else (list(body) if incremental else [n for n in body if n.tag in {_W+"p",_W+"tbl"}])
-    anchored = []
     for record in report.records:
         location = record.resolved_location
         block = blocks.get(record.subject.source_block_ref)
@@ -420,11 +401,6 @@ def _render_opinions(*, report, document, source_bytes, incremental=False):
         if reason:
             unsupported.append(dict(finding_id=record.record_ref, reason=reason))
             continue
-        anchored.append((record, element, block, location))
-    anchors = ((element, block, location) for _, element, block, location in anchored)
-    _anchor_cell_paragraphs(report, document, anchors)
-    for record, element, _, location in anchored:
-        start, end = _comment_offsets(element, location)
         citations = []
         for citation in record.supporting_citations or ():
             citations.append("\n".join((
@@ -485,7 +461,7 @@ def _render_opinions(*, report, document, source_bytes, incremental=False):
             *( [f"Model suggestion (unverified): {record.professional_assessment_pin.artifact_ref} {record.professional_assessment_pin.artifact_hash}"] if record.professional_assessment_pin else []), *citations))
         elements.append(element)
         findings.append(dict(finding_id=record.record_ref,target_anchor_ref=record.record_ref,
-            matched_text=location["exactText"],start_offset=start,end_offset=end,
+            matched_text=location["exactText"],start_offset=location["startOffset"],end_offset=location["endOffset"],
             issue_type="DOCUMENTARY_OPINION",judgment_basis=note))
     if findings:
         rendered, manifest = write_labeled_docx_bytes(source_docx_bytes=source_bytes, canonical_document={"elements":elements},

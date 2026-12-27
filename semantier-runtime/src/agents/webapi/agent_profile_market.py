@@ -3,7 +3,6 @@
 from hashlib import sha256
 from io import BytesIO
 import json
-import os
 import re
 import tarfile
 from pathlib import Path
@@ -13,8 +12,6 @@ import yaml
 
 from fastapi import HTTPException
 
-from agents.auth_session import RequestContext
-from agents.core_file_scope import reject_links, require_workspace_path_binding
 from agents.webapi.deps import ensure_repo_hermes_agent_on_path
 from agents.webapi.system_skill_service import _repo_local_marketplace_root
 
@@ -77,59 +74,23 @@ def _verified_archive(identifier: str) -> tuple[str, bytes]:
     return name, data
 
 
-def _profile_install_home(ctx: RequestContext) -> Path:
-    from agents.auth_db import load_users
-    from runtime_paths import _workspaces_root
-
-    denied = HTTPException(403, "Current Agent Profile workspace required")
-    if (not isinstance(ctx, RequestContext) or not ctx.authenticated or not ctx.user_id
-            or not ctx.workspace_id or not ctx.workspace_slug
-            or not isinstance(ctx.workspace_root, Path) or not isinstance(ctx.hermes_home, Path)):
-        raise denied
-    user = load_users().get(ctx.user_id)
-    if (not user or user.get("disabled") or user.get("status", "active") != "active"
-            or user.get("workspace_id") != ctx.workspace_id
-            or user.get("workspace_slug") != ctx.workspace_slug):
-        raise denied
-    try:
-        # The gateway resolver can canonicalize links. Check the lexical path too.
-        local = os.environ.get("SEMANTIER_LOCAL_STATE_DIR")
-        if local and not os.environ.get("SEMANTIER_WORKSPACES_ROOT", "").strip():
-            reject_links(Path(local).expanduser().absolute())
-        else:
-            reject_links(_workspaces_root().absolute() / ctx.workspace_id)
-        home = require_workspace_path_binding(ctx)
-        if (home != ctx.workspace_root or home != ctx.hermes_home or home.name != ctx.workspace_id
-                or not home.is_dir() or home.resolve(strict=True) != home):
-            raise denied
-        reject_links(home / "profiles")
-    except (OSError, ValueError, RuntimeError):
-        raise denied from None
-    return home
-
-
-def install_agent_profile(ctx: RequestContext, identifier: str):
+def install_agent_profile(home: Path, identifier: str):
     name, data = _verified_archive(identifier)
-    home = _profile_install_home(ctx)
     ensure_repo_hermes_agent_on_path()
-    from hermes_constants import (
-        get_default_hermes_root, reset_profile_owner_root_override, set_profile_owner_root_override,
-    )
+    from hermes_constants import reset_profile_owner_root_override, set_profile_owner_root_override
     from hermes_cli.profiles import import_profile
 
-    owner = set_profile_owner_root_override(home)
     try:
-        if get_default_hermes_root() != home:
-            raise HTTPException(403, "Agent Profile owner mismatch")
-        with TemporaryDirectory(prefix="semantier-profile-", dir=home) as staging:
+        with TemporaryDirectory(prefix="semantier-profile-") as staging:
             staged = Path(staging) / "profile.tar.gz"
             staged.write_bytes(data)
+            owner = set_profile_owner_root_override(home)
             try:
                 import_profile(str(staged), name)
-            except FileExistsError:
-                raise HTTPException(409, "Agent Profile already exists") from None
-    finally:
-        reset_profile_owner_root_override(owner)
+            finally:
+                reset_profile_owner_root_override(owner)
+    except FileExistsError:
+        raise HTTPException(409, "Agent Profile already exists") from None
     return {"ok": True, "identifier": identifier, "profile": name}
 
 

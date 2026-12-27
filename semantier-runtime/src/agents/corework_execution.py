@@ -173,23 +173,6 @@ def workspace_execution_storage(context):
         _workspace_execution.reset(token)
 
 
-def workflow_coordination_readable():
-    """Use only the already-bound coordination owner; never expand scheduler ACL."""
-    selected = _selected.get()
-    if selected is None:
-        # Ordinary execution storage and local stores retain their current owner.
-        return True
-    if selected[1] != "hermes_pooled":
-        # Dedicated protected scheduler grants contain no coordination tables.
-        return False
-    from agents import job_store
-
-    # The checked connection enforces the existing exact pooled ACL contract,
-    # including rejection of any partial coordination grants.
-    with job_store._connect() as conn:
-        return _COORDINATION_TABLES.keys() <= pooled_corework_tables(conn, _TABLES).keys()
-
-
 def scheduler_owner():
     selection = _selected.get()
     return selection[2]["owner"] if selection else None

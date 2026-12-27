@@ -88,9 +88,7 @@ def _read_yaml_file(path: Path) -> dict[str, Any]:
 
 def _directory_content_hash(root: Path) -> str:
     digest = hashlib.sha256()
-    # Match the native installer's host-independent relative path ordering.
-    for path in sorted((item for item in root.rglob("*") if item.is_file()),
-                       key=lambda item: item.relative_to(root).parts):
+    for path in sorted(item for item in root.rglob("*") if item.is_file()):
         if "__pycache__" in path.parts:
             continue
         try:
@@ -125,48 +123,6 @@ def _pinned_plugin_release(source_dir: Path, identifier: str, selection: dict | 
             or expected["content_hash"] != _directory_content_hash(source_dir)):
         raise HTTPException(409, "Selected plugin release does not match deployed package")
     return expected
-
-
-def bundled_plugin_catalog() -> dict[str, Any]:
-    """Project the exact shipped Marketplace; Hosted Workspace has no public egress.
-
-    This is a read-only view of the existing package owner, not an additional
-    catalog or a network fallback. Pinned rows must verify against the deployed
-    source using the same release validator used by installation. Preserve the
-    already-supported unpinned bundled entries without manufacturing a pin.
-    """
-    try:
-        root = _repo_local_marketplace_root()
-        catalog = json.loads((root / "marketplace" / "index.json").read_text(encoding="utf-8"))
-        if catalog.get("source") != "static-index" or not isinstance(catalog.get("skills"), list):
-            raise ValueError("Invalid bundled Marketplace index")
-        rows = []
-        seen = set()
-        for row in catalog["skills"]:
-            if not isinstance(row, dict):
-                raise ValueError("Invalid Marketplace row")
-            if row.get("type") != "plugin":
-                continue
-            name = row.get("name")
-            if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", name)
-                    or row.get("source") != "custom-marketplace"
-                    or row.get("repo") != "https://github.com/chris-han/semantier-skills"
-                    or row.get("path") != f"plugins/{name}"
-                    or row.get("id") != f"chris-han/semantier-skills/plugins/{name}"
-                    or name in seen):
-                raise ValueError("Invalid bundled plugin identity")
-            source_dir, resolved_name = _resolve_repo_local_plugin_source(row["id"], row["path"])
-            if resolved_name != name:
-                raise ValueError("Bundled plugin source identity differs")
-            if "package_ref" in row or "content_hash" in row:
-                selection = {key: row.get(key) for key in ("id", "source", "path", "version", "package_ref", "content_hash")}
-                if _pinned_plugin_release(source_dir, row["id"], selection) != selection:
-                    raise ValueError("Bundled plugin release differs")
-            seen.add(name)
-            rows.append(row)
-        return {"ok": True, "skills": rows}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException):
-        raise HTTPException(503, "Bundled Semantier plugin catalog unavailable") from None
 
 
 def _read_install_lock(target_home: Path) -> dict[str, Any]:

@@ -51,7 +51,23 @@ class CoreFileScope:
                 raise PermissionError('current workspace membership required')
         except RuntimeContextError as exc:
             raise PermissionError('current file authority required') from exc
-        require_workspace_path_binding(ctx)
+        from agents.gateway_identity import resolve_workspace_paths
+        root, home = resolve_workspace_paths(ctx.workspace_id)
+        reject_links(root)
+        reject_links(ctx.workspace_root.absolute())
+        if ctx.workspace_root.absolute() != root or ctx.hermes_home.absolute() != home:
+            raise PermissionError('workspace root binding mismatch')
+        from agents.auth_db import is_postgresql
+        if is_postgresql():
+            from agents.auth_db_postgres import connection
+            with connection() as c:
+                row = c.execute("SELECT to_jsonb(b)->>'workspace_root' AS workspace_root, to_jsonb(b)->>'hermes_home' AS hermes_home FROM semantier_identity.workspace_runtime_bindings b WHERE user_id=%s AND workspace_id=%s", (ctx.user_id, ctx.workspace_id)).fetchone()
+            # The retained task installer owns workspace_root; the Cloud
+            # allocator owns hermes_home. Both are governed database bindings.
+            if (not row or not (row['workspace_root'] or row['hermes_home'])
+                    or (row['workspace_root'] is not None and row['workspace_root'] != str(root))
+                    or (row['hermes_home'] is not None and row['hermes_home'] != str(home))):
+                raise PermissionError('current workspace root binding required')
         workspace_session_segment(ctx.workspace_id, self.session_id)
 
     def _resolve(self, path):
@@ -70,28 +86,6 @@ class CoreFileScope:
 
     def resolve_write_path(self, path, *, purpose='document_import'):
         return self._resolve(path)
-
-
-def require_workspace_path_binding(ctx: RequestContext) -> Path:
-    """Check the resolved paths and protected allocation after caller authentication."""
-    from agents.gateway_identity import resolve_workspace_paths
-    root, home = resolve_workspace_paths(ctx.workspace_id)
-    reject_links(root)
-    reject_links(ctx.workspace_root.absolute())
-    if ctx.workspace_root.absolute() != root or ctx.hermes_home.absolute() != home:
-        raise PermissionError('workspace root binding mismatch')
-    from agents.auth_db import is_postgresql
-    if is_postgresql():
-        from agents.auth_db_postgres import connection
-        with connection() as c:
-            row = c.execute("SELECT to_jsonb(b)->>'workspace_root' AS workspace_root, to_jsonb(b)->>'hermes_home' AS hermes_home FROM semantier_identity.workspace_runtime_bindings b WHERE user_id=%s AND workspace_id=%s", (ctx.user_id, ctx.workspace_id)).fetchone()
-        # The retained task installer owns workspace_root; the Cloud
-        # allocator owns hermes_home. Both are governed database bindings.
-        if (not row or not (row['workspace_root'] or row['hermes_home'])
-                or (row['workspace_root'] is not None and row['workspace_root'] != str(root))
-                or (row['hermes_home'] is not None and row['hermes_home'] != str(home))):
-            raise PermissionError('current workspace root binding required')
-    return home
 
 
 def reject_links(path):

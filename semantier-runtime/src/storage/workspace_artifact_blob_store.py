@@ -3,7 +3,6 @@
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
@@ -157,7 +156,7 @@ class WorkspaceArtifactBlobStore:
             raise ValueError("ARTIFACT_PIN_MISMATCH")
         stream.seek(0)
 
-    def _detect(self, stream: BinaryIO, name: str, declared: str, *, generated_json: bool = False) -> str:
+    def _detect(self, stream: BinaryIO, name: str, declared: str) -> str:
         if not name or any(char in name for char in ("/", "\\", "\x00", ":")):
             raise ValueError("INVALID_MEDIA_TYPE")
         suffix = Path(name).suffix.lower()
@@ -174,10 +173,6 @@ class WorkspaceArtifactBlobStore:
             ".xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",),
             ".ipynb": ("application/x-ipynb+json",),
         }
-        if generated_json:
-            if suffix != ".json" or declared != "application/json":
-                raise ValueError("INVALID_MEDIA_TYPE")
-            allowed[".json"] = ("application/json",)
         if declared not in allowed.get(suffix, ()):
             raise ValueError("INVALID_MEDIA_TYPE")
         magic = stream.read(8)
@@ -188,15 +183,6 @@ class WorkspaceArtifactBlobStore:
                 decode(stream.read(self._max_bytes + 1))
                 valid = True
             except (ValueError, UnicodeError, LookupError):
-                valid = False
-            stream.seek(0)
-        elif suffix == ".json":
-            try:
-                payload = stream.read().decode("utf-8")
-                def invalid_constant(value):
-                    raise ValueError("INVALID_MEDIA_TYPE")
-                valid = isinstance(json.loads(payload, parse_constant=invalid_constant), dict)
-            except (UnicodeError, ValueError, RecursionError):
                 valid = False
             stream.seek(0)
         elif suffix == ".pdf":
@@ -281,7 +267,6 @@ class WorkspaceArtifactBlobStore:
         expected_size: int,
         original_name: str,
         declared_media_type: str,
-        generated_json: bool = False,
     ) -> StagedWorkspaceArtifactV1:
         self._digest(expected_hash)
         if type(expected_size) is not int or not 0 <= expected_size <= self._max_bytes:
@@ -305,7 +290,7 @@ class WorkspaceArtifactBlobStore:
                     stream.flush()
                     stream.seek(0)
                     self._verify(stream, expected_hash, expected_size)
-                    media = self._detect(stream, original_name, declared_media_type, generated_json=generated_json)
+                    media = self._detect(stream, original_name, declared_media_type)
                     os.fsync(stream.fileno())
                 os.fsync(parent)
             except BaseException:

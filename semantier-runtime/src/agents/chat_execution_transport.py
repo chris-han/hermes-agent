@@ -442,7 +442,6 @@ async def _run_scoped_workspace_turn(context, session_id, message, request_id, c
                             guard, hosted_route, message, cancelled,
                             call_hosted if goal_command is None else call_goal,
                             lease_seconds=lease_seconds,
-                            **({"selected_text": True} if hosted_grant.get("selected_text") else {}),
                             source_history_message_ids=source_history_message_ids,
                             **({"workbench_suggestions": True} if workbench_suggestions else {}),
                         )
@@ -504,7 +503,7 @@ async def _run_scoped_workspace_turn(context, session_id, message, request_id, c
 
 async def _run_isolated_workspace_inference(
     guard, route, message, cancelled, invoke, *, lease_seconds=120, workbench_suggestions=False,
-    source_history_message_ids=None, selected_text=False,
+    source_history_message_ids=None,
 ):
     await asyncio.to_thread(guard.acquire_isolated_turn, lease_seconds=lease_seconds)
     try:
@@ -523,8 +522,7 @@ async def _run_isolated_workspace_inference(
                 guard.assistant_metadata = {
                     **(guard.assistant_metadata or {}), "interaction_workbench_branches": questions,
                 }
-        return await asyncio.to_thread(guard.finish_isolated_turn, response, usage,
-                                       **({"selected_text": True} if selected_text else {}))
+        return await asyncio.to_thread(guard.finish_isolated_turn, response, usage)
     finally:
         await asyncio.to_thread(guard.release_isolated_turn)
 

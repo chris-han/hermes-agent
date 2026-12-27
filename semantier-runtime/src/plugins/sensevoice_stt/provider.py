@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import tempfile
 import threading
 import time
 
@@ -130,25 +129,23 @@ class SenseVoiceProvider(TranscriptionProvider):
                 return samples
         except (RuntimeError, ValueError):
             pass
-        from gateway.execution_boundary import execution_scratch_dir
         # Preserve the native local binary search order even for GUI launches.
         search = os.pathsep.join(('/opt/homebrew/bin', '/usr/local/bin', *os.get_exec_path()))
         ffmpeg = shutil.which('ffmpeg', path=search)
         if not ffmpeg:
             raise ValueError('SenseVoice needs ffmpeg for non-16kHz-mono audio')
-        scratch_root = execution_scratch_dir()
-        if scratch_root is None:
-            from hermes_constants import get_scratch_dir
-            scratch_root = get_scratch_dir()
-        with tempfile.TemporaryDirectory(prefix='sensevoice-', dir=scratch_root) as scratch:
-            target = str(Path(scratch)/'audio.wav')
-            subprocess.run([ffmpeg,'-nostdin','-v','error','-y','-i',str(file_path),
-                            '-ar','16000','-ac','1','-c:a','pcm_f32le',target],
-                           check=True, capture_output=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            samples, rate = sf.read(target, dtype='float32')
-            if rate != 16000 or samples.ndim != 1:
-                raise ValueError('SenseVoice audio conversion did not produce mono16kHz')
-            return samples
+        # Consume mono float PCM directly. Conversion never leaves an audio copy on disk.
+        import numpy as np
+
+        converted = subprocess.run(
+            [ffmpeg, '-nostdin', '-v', 'error', '-i', str(file_path),
+             '-ar', '16000', '-ac', '1', '-c:a', 'pcm_f32le', '-f', 'f32le', 'pipe:1'],
+            check=True, capture_output=True, timeout=60,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+        if not converted.stdout or len(converted.stdout) % 4:
+            raise ValueError('SenseVoice audio conversion did not produce mono16kHz')
+        return np.frombuffer(converted.stdout, dtype='<f4')
 
     def transcribe(self, file_path, *, model=None, language=None, **extra):
         started = time.perf_counter()

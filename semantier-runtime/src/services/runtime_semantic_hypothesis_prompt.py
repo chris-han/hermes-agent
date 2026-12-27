@@ -69,7 +69,7 @@ def assemble_runtime_semantic_hypothesis_prompt(
     )
 
 
-def projection_frame_vocabulary(projection: DecisionLocalProjectionV2) -> dict:
+def projection_schema_contract(projection: DecisionLocalProjectionV2, output_schema: Mapping[str, Any]) -> dict:
     """Resolve vocabulary from the exact rule retained inside the projection."""
     ref_fields = ("target_type_ref", "attribute_ref", "operator_ref", "modality_ref", "stage_ref", "consequence_ref")
     patterns = [rule["applicability_scope"]["canonical_restriction_pattern"]
@@ -79,12 +79,8 @@ def projection_frame_vocabulary(projection: DecisionLocalProjectionV2) -> dict:
         raise ValueError("bounded projection requires one canonical rule")
     frames = [{field: frame[field] for field in sorted((*ref_fields, "value_constraint"))}
               for frame in patterns[0]["frames"]]
-    return {"allowed_candidate_frames": frames,
+    return {"output_schema": dict(output_schema), "allowed_candidate_frames": frames,
             "allowed_frame_refs": {field: sorted({frame[field] for frame in frames}) for field in ref_fields}}
-
-
-def projection_schema_contract(projection: DecisionLocalProjectionV2, output_schema: Mapping[str, Any]) -> dict:
-    return {"output_schema": dict(output_schema), **projection_frame_vocabulary(projection)}
 
 
 __all__ = [
@@ -94,6 +90,4 @@ __all__ = [
     "RuntimeSemanticHypothesisPromptAsset",
     "assemble_runtime_semantic_hypothesis_prompt",
     "load_runtime_semantic_hypothesis_prompt",
-    "projection_frame_vocabulary",
-    "projection_schema_contract",
 ]

@@ -275,10 +275,8 @@ else:
 
             china_law_binding = os.environ.get("SEMANTIER_CHINA_LAW_SCHEDULE")
             protected_scheduler_enabled = os.environ.get("SEMANTIER_DEV_PERSISTENT_WORK") == "1"
-            # Resolve this factory only inside the signed Workspace scheduler
-            # scope. The combined app's identity login cannot read that store.
             scheduled_work = (
-                (lambda: CoreScheduledWorkService(None))
+                CoreScheduledWorkService(None)
                 if protected_scheduler_enabled and not china_law_binding
                 else None
             )

@@ -178,36 +178,10 @@ class HostedPresendStopped(Exception):
         self.receipt = receipt
 
 
-def selected_text_response(data):
-    """Extract only a terminal, tool-free assistant answer from the admitted gateway."""
-    if not isinstance(data, dict) or data.get("error"):
-        return None
-    choices = data.get("choices")
-    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
-        return None
-    choice = choices[0]
-    message = choice.get("message")
-    if (choice.get("finish_reason") != "stop" or not isinstance(message, dict)
-            or message.get("role") != "assistant" or message.get("tool_calls")
-            or message.get("function_call") or message.get("refusal")):
-        return None
-    text = message.get("content")
-    if not isinstance(text, str) or not text.strip():
-        return None
-    raw = data.get("usage")
-    usage = {}
-    if isinstance(raw, dict):
-        for key, name in (("prompt_tokens", "input_tokens"), ("completion_tokens", "output_tokens"),
-                          ("total_tokens", "total_tokens")):
-            if type(raw.get(key)) is int and raw[key] >= 0:
-                usage[name] = raw[key]
-    return text, usage
-
-
 class HostedModelSendFence:
     """Share send admission across every client Hermes builds for one turn."""
 
-    def __init__(self, route, cancelled, *, max_requests=None, capture_presend=False, expected_user=None, on_text_response=None):
+    def __init__(self, route, cancelled, *, max_requests=None, capture_presend=False, expected_user=None):
         if capture_presend and max_requests != 0:
             raise ValueError("pre-send capture requires a zero-request fence")
         self.endpoint = httpx.URL(route["base_url"] + "/chat/completions")
@@ -218,9 +192,6 @@ class HostedModelSendFence:
         self.cancelled = cancelled
         self.max_requests = max_requests
         self.expected_user = expected_user
-        if on_text_response and (not expected_user or max_requests != 1 or capture_presend):
-            raise ValueError("Capture requires single-request selected text")
-        self.on_text_response = on_text_response
         self.capture_presend = capture_presend
         self.presend_receipt = None
         self.sent = set()
@@ -329,15 +300,6 @@ class HostedModelSendFence:
                     raise
                 if not response.is_success:
                     fence.stop()
-                elif fence.on_text_response and not body.get("stream"):
-                    # Capture before the SDK parses, transforms or discards a completed response.
-                    response.read()
-                    try:
-                        completed = selected_text_response(response.json())
-                    except ValueError:
-                        completed = None
-                    if completed:
-                        fence.on_text_response(*completed)
                 response.stream = ResponseStream(response.stream)
                 return response
 
@@ -415,7 +377,7 @@ def _project_main_approval_mode(mode):
 def run_hosted_agent_turn(boundary, *, route, message, history, cancelled, task_context=None,
                           on_delta=None, filex_session=None, profile_instructions=None,
                           max_model_requests=None, on_phase=None, main_approval_mode=None, decision_advice=False,
-                          selected_tender_action=None, capture_presend=False, selected_text=False, on_text_response=None):
+                          selected_tender_action=None, capture_presend=False, selected_text=False):
     """Run the pinned Hermes tool loop inside an already admitted turn scope."""
     from agent.secret_scope import reset_secret_scope, set_secret_scope
     from hermes_cli.plugins_discovery import suppress_plugin_discovery
@@ -440,7 +402,7 @@ def run_hosted_agent_turn(boundary, *, route, message, history, cancelled, task_
     if os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") == "1":
         fence = HostedModelSendFence(
             route, cancelled, max_requests=max_model_requests, capture_presend=capture_presend,
-            expected_user=message if selected_text else None, on_text_response=on_text_response,
+            expected_user=message if selected_text else None,
         )
 
         class ProtectedHostedAgent(AIAgent):
@@ -461,11 +423,6 @@ def run_hosted_agent_turn(boundary, *, route, message, history, cancelled, task_
     # The execution boundary owns workspace I/O. Native diagnostics and cache
     # files belong to this private temporary home, not the Workspace profile.
     terminal_prompt = {}
-    if selected_text:
-        from prompts.loader import load_repo_prompt
-        terminal_prompt["ephemeral_system_prompt"] = load_repo_prompt(
-            "hosted_workspace/decision_support.md", allowed_namespace="hosted_workspace",
-        ).text
     if filex_session and os.environ.get("SEMANTIER_FILEX_HOSTED_VFS") == "1":
         from prompts.loader import load_repo_prompt
         terminal_prompt["ephemeral_system_prompt"] = load_repo_prompt(

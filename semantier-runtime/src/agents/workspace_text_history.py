@@ -79,7 +79,6 @@ def read_text_history(
         advice = project_advice(result.answer, passages)
         if advice:
             cited = {link["evidence"] for option in advice["options"] for link in option["links"]}
-            cited.update(link["evidence"] for finding in advice["findings"] for link in finding["links"])
             for source in sources:
                 source["cited"] = source["evidence"]["artifact_ref"] in cited
         items.append(

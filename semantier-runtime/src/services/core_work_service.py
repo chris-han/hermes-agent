@@ -19,7 +19,7 @@ from agents.durable_responsibility import (
     TERMINAL,
 )
 from contracts.operations_schedule import (
-    ACCEPTED_RESULT_CHECK, OPERATIONS_DEV_RESULT_CHECK, is_operations_dev_schedule, operations_schedule_action,
+    OPERATIONS_DEV_RESULT_CHECK, is_operations_dev_schedule, operations_schedule_action,
     operations_result_check,
 )
 from storage import hosted_postgres as hosted
@@ -297,8 +297,6 @@ class CoreWorkService:
                         value["execution"][key] = projected
             if agreement_ready:
                 value["execution"]["weixin_agreement_ready"] = True
-            if 'social_draft' in reservation:
-                value['execution']['social_draft'] = reservation['social_draft']
             if 'monitoring' in reservation:
                 value['execution']['monitoring'] = reservation['monitoring']
             if reservation.get('state') != 'completed':
@@ -334,233 +332,13 @@ class CoreWorkService:
                 value['status'] = 'failed'
             if 'result' in value:
                 value['result_ref'] = {'work_id': row['id'], 'revision': r.checkpoint_version}
-            if assurance := self._accepted_dependency_assurance(row, r, value):
-                value['operational_assurance'] = assurance
         return value
-
-    @staticmethod
-    def _accepted_dependency_assurance(row, responsibility, projected):
-        """Read the bounded property's owner receipt; never infer live business health.
-
-        The caller has already checked the Work result digest and commit history.
-        This projection neither schedules a check nor emits a notice. Without an
-        independently bound priority/urgency decision, those dimensions remain
-        unknown even for a known acceptance-proof failure. A manual signed owner
-        declaration may rank a verified exception as of its observation only.
-        """
-        try:
-            plan = operations_result_check(row['id'], row['input'])
-        except (KeyError, ValueError):
-            return None
-        if plan.operation != ACCEPTED_RESULT_CHECK:
-            return None
-        value = {
-            'schema_version': 'operations_assurance.v1', 'scope': 'accepted_dependency',
-            'health': 'unknown', 'reason': 'no_verified_acceptance_observation',
-            'importance': 'unknown', 'urgency': 'unknown',
-            'deadline': plan.deadline.isoformat(), 'observed_at': None, 'evidence': None,
-        }
-        run = row['schedule'].get('result_check_run')
-        result = projected.get('result')
-        evidence = projected.get('result_ref')
-        history = projected['history']
-        if (responsibility.lifecycle_state != TERMINAL or not isinstance(run, dict)
-                or run.get('source') != 'core-work-result-checked' or not isinstance(run.get('id'), str)
-                or row.get('result_attempt_hash') != run['id'] or not isinstance(result, dict)
-                or result.get('kind') != 'operations_result_check.v1'
-                or result.get('source_work') != plan.source_work
-                or type(result.get('source_checkpoint')) is not int or result['source_checkpoint'] < 0
-                or evidence != {'work_id': row['id'], 'revision': responsibility.checkpoint_version}
-                or not history or history[-1]['event_type'] != 'RESPONSIBILITY_CHECKPOINT_COMMITTED'
-                or history[-1]['payload'].get('checkpoint_version') != responsibility.checkpoint_version
-                or history[-1]['payload'].get('lifecycle_state') != TERMINAL):
-            return value
-
-        reason = result.get('outcome')
-        if reason == 'accepted':
-            acceptance = result.get('source_acceptance')
-            if (result['source_checkpoint'] < plan.minimum_checkpoint
-                    or not isinstance(result.get('source_result_hash'), str)
-                    or re.fullmatch(r'[a-f0-9]{64}', result['source_result_hash']) is None
-                    or not isinstance(acceptance, dict)
-                    or acceptance.get('kind') != 'operations_result_check.v1'
-                    or acceptance.get('outcome') != 'accepted'
-                    or not isinstance(acceptance.get('run_id'), str)
-                    or not acceptance['run_id'] or projected.get('status') != 'completed'):
-                return value
-            value.update(health='normal', reason='accepted_dependency_verified')
-        elif (reason in ('source_acceptance_unqualified', 'source_result_unavailable', 'deadline_before_receipt')
-              and projected.get('status') == 'failed' and 'source_result_hash' not in result
-              and 'source_acceptance' not in result):
-            value['reason'] = reason
-            # The receipt proves failure to qualify a property, not that a
-            # human-critical exception or even the source's business failed.
-            if reason == 'source_acceptance_unqualified' and result['source_checkpoint'] >= plan.minimum_checkpoint:
-                value['health'] = 'risk'
-        else:
-            return value
-        value['observed_at'] = history[-1]['created_at']
-        value['evidence'] = {
-            'work_ref': evidence, 'run_id': run['id'], 'result_hash': row['result_hash'],
-            'source_work': plan.source_work, 'source_checkpoint': result['source_checkpoint'],
-        }
-        if value['health'] == 'risk' and plan.assurance is not None:
-            triage = CoreWorkService._owner_exception_triage(row, responsibility, plan, value)
-            if triage is not None:
-                value.update(triage)
-
-        return value
-
-    @staticmethod
-    def _owner_exception_triage(row, responsibility, plan, value):
-        """Project a manual, retained owner declaration against the verified observation.
-
-        A Work's positive/negative outcome alone cannot assign business impact.
-        The admitted goal and latest safe resolution are caller-declared facts,
-        not proof of actual business consequences or a grant to notify.
-        """
-        from contracts.meeting_delivery import instant
-
-        basis = plan.assurance
-        schedule = row.get('schedule')
-        if not isinstance(schedule, dict) or operations_schedule_action(schedule) != OPERATIONS_DEV_RESULT_CHECK:
-            return None
-        admission = schedule.get('assurance_basis')
-        scope = schedule.get('scope')
-        accountable = row.get('accountable_owner')
-        requests = schedule.get('requests')
-        if (basis is None or not isinstance(admission, dict)
-                or set(admission) != {'work_id', 'input_hash', 'checkpoint', 'request_id'}
-                or admission['work_id'] != basis.goal_ref or basis.goal_ref != responsibility.domain_ref
-                or type(admission['checkpoint']) is not int
-                or not 0 <= admission['checkpoint'] < responsibility.checkpoint_version
-                or not isinstance(scope, dict) or scope.get('workspace_id') != responsibility.workspace_id
-                or not isinstance(accountable, dict) or not isinstance(scope.get('user_id'), str)
-                or not isinstance(scope.get('organization_id'), str)
-                or scope.get('user_id') != accountable.get('user_id')
-                or responsibility.workflow_instance_id != f"{scope['organization_id']}:{scope['user_id']}:{basis.goal_ref}"
-                or not isinstance(admission['request_id'], str) or not _ID.fullmatch(admission['request_id'])
-                or not isinstance(requests, list) or not requests or not isinstance(requests[0], dict)
-                or requests[0].get('action') != OPERATIONS_DEV_RESULT_CHECK
-                or requests[0].get('request_id') != admission['request_id']):
-            return None
-        input_hash = hashlib.sha256(canonical({'title': row['title'], 'input': row['input']}).encode()).hexdigest()
-        if row.get('request_hash') != input_hash or admission['input_hash'] != input_hash:
-            return None
-        intent = {
-            'action': OPERATIONS_DEV_RESULT_CHECK, 'checkpoint': admission['checkpoint'],
-            'scheduled_at': plan.not_before.isoformat(), 'handoff': 'running',
-        }
-        if requests[0].get('hash') != hashlib.sha256(canonical(intent).encode()).hexdigest():
-            return None
-        try:
-            observed = instant(value['observed_at'])
-        except (TypeError, ValueError, AttributeError):
-            return None
-        return {
-            'importance': basis.importance,
-            'urgency': 'urgent' if observed >= basis.latest_safe_resolution_at else 'nonurgent',
-            'triage': {
-                'basis': 'accepted_owner_goal_impact', 'goal_ref': basis.goal_ref,
-                'impact_reason': basis.impact_reason,
-                'latest_safe_resolution_at': basis.latest_safe_resolution_at.isoformat(),
-                'observed_at': value['observed_at'],
-                'work_ref': value['evidence']['work_ref'],
-                'accepted_input_hash': input_hash, 'admission_request_id': admission['request_id'],
-            },
-        }
 
     def get(self,context,work_id):
         if not _ID.fullmatch(work_id): raise KeyError(work_id)
         with lock(context,work_id):
             row,r=self._bind(context,self._load(context,work_id))
             return self.project(row,r)
-
-    def read_bound_work(self, context, work_id):
-        """Read an existing Work binding; never ensure or repair it."""
-        if not _ID.fullmatch(work_id):
-            raise KeyError(work_id)
-        row = self._load(context, work_id)
-        if not row.get("responsibility_id"):
-            raise KeyError(work_id)
-        row, responsibility = self._bind(context, row)
-        return self.project(row, responsibility)
-
-    def agent_scopes(self, context):
-        """Project actual delegation membership through this Work owner.
-
-        Only existing exact Work rows are returned, using the same caller scope
-        as get/list. Do not create/repair a binding through a read, and do not
-        treat a scope reference as a permission to act.
-        """
-        from agents.coordination_association import CoordinationAssociationStore
-
-        from agents.corework_execution import workflow_coordination_readable
-
-        responsibilities = self.responsibilities
-        bindings = ()
-        if workflow_coordination_readable():
-            associations = CoordinationAssociationStore(responsibilities.db_path)
-            bindings = associations.list_agent_work_bindings(
-                workspace_id=context.workspace_id, principal_ref=f"user:{context.user_id}",
-                organization_id=context.organization_id, responsibilities=responsibilities,
-            )
-        scopes = {}
-        scope_assurance = {}
-        for binding in bindings:
-            responsibility = responsibilities.get(binding.responsibility_id)
-            if responsibility is None:
-                continue
-            try:
-                row = self._load(context, responsibility.domain_ref)
-            except KeyError:
-                continue
-            if row.get("responsibility_id") != binding.responsibility_id:
-                continue
-            d = binding.delegation_ref
-            scope = scopes.setdefault(binding.scope_ref, {
-                "scope_ref": binding.scope_ref,
-                "kind": "native_delegation",
-                "delegation_id": d.delegation_id,
-                "subagent_id": d.subagent_id,
-                "owner_session_ref": d.owner_session_ref,
-                "work_ids": [],
-            })
-            if row["id"] not in scope["work_ids"]:
-                scope["work_ids"].append(row["id"])
-                # Project only current, typed member records already reached by
-                # the same authority. No second inventory, repair or source
-                # polling; unsupported and integrity-failed member status is
-                # Unknown rather than Green.
-                work_input = row.get("input")
-                plan = work_input.get("plan") if isinstance(work_input, dict) else None
-                if (isinstance(plan, dict) and plan.get("operation") == ACCEPTED_RESULT_CHECK
-                        and operations_schedule_action(row.get("schedule")) == OPERATIONS_DEV_RESULT_CHECK):
-                    try:
-                        assurance = self.project(row, responsibility).get("operational_assurance")
-                    except (KeyError, RuntimeError, DurableResponsibilityError):
-                        assurance = None
-                    if assurance and assurance.get("evidence") is not None:
-                        scope_assurance.setdefault(binding.scope_ref, {})[row["id"]] = assurance["health"]
-        # Protected Wingman already binds source-confirmed Work to a native
-        # profile and its exact original conversation. Do not synthesize a
-        # delegation admission or copy that assignment to a second store.
-        from agents.corework_execution import persistent_work_workspace
-        if persistent_work_workspace(context):
-            from agents.wingman_continuation import profile_work_scopes
-            for scope in profile_work_scopes(self, context):
-                scopes[scope["scope_ref"]] = scope
-        for ref, scope in scopes.items():
-            observed = scope_assurance.get(ref)
-            if observed:
-                health = [observed.get(work_id, "unknown") for work_id in scope["work_ids"]]
-                scope["assurance"] = {
-                    "schema_version": "operations_assurance_summary.v1", "scope_ref": ref,
-                    **{state: health.count(state) for state in ("normal", "risk", "unknown")},
-                }
-        return {"scopes": [
-            {**scope, "work_ids": sorted(scope["work_ids"])} for scope in scopes.values()
-        ]}
 
     def list(self,context,limit,cursor,*,origin_chat=None):
         if type(limit) is not int or not 1<=limit<=100 or not isinstance(cursor,str) or (cursor and not _ID.fullmatch(cursor)):
@@ -616,8 +394,6 @@ class CoreWorkService:
         with lock(context, work_id):
             row = self._load(context, work_id)
             schedule = row.get('schedule')
-            if row["input"].get("kind")=="social_media_draft.v1" and skill!="semantier--social-media-publishing":
-                raise DurableResponsibilityError("social draft execution requires the native effect owner")
             if is_operations_dev_schedule(schedule):
                 raise DurableResponsibilityError('Operations Development timer has no dispatch authority')
             if schedule and 'winman_reminder' in schedule:
@@ -630,9 +406,7 @@ class CoreWorkService:
             row, responsibility = self._bind(context, row)
             owner = hashlib.sha256(secrets.token_bytes(32)).hexdigest()
             lease_seconds = 180
-            if row["input"].get("kind")=="social_media_draft.v1" and skill=="semantier--social-media-publishing":
-                lease_seconds=12*60
-            elif row["input"].get("connector") == "weixin_pc":
+            if row["input"].get("connector") == "weixin_pc":
                 from agents.weixin_pc_connection import WEIXIN_CLAIM_SECONDS
 
                 lease_seconds = WEIXIN_CLAIM_SECONDS
@@ -656,54 +430,6 @@ class CoreWorkService:
                 raise RuntimeError('execution reservation conflict')
             self._cut('after_execution_reservation')
             return claim
-
-    def social_draft_effect(self,context,*,pin,session_ref,action,target,witness=None,draft_ref=None):
-        """One existing durable Work claim for bounded native effects.
-
-        The signed native business edge supplies the verified task/target and
-        independently observed document witness. Lost claims never replay.
-        """
-        from contracts.social_draft_receipt import exact_pin,receipt_identity
-        expected=exact_pin(pin,session_ref)
-        work_id=receipt_identity(pin)
-        run_id="native-"+work_id
-        if action=="reserve_import":
-            work,_=self.create(context,{"request_id":work_id,"title":"Prepare social media draft","input":expected})
-            old=work.get("execution")
-            if old is not None:
-                receipt=old.get("social_draft")
-                return {"status":(receipt or {}).get("status","IMPORT_UNKNOWN"),"dispatch":False,
-                        "reconcile_only":True,"work_ref":work_id,"receipt":receipt}
-            claim=self.reserve_execution(context,work_id,run_id=run_id,skill="semantier--social-media-publishing")
-            if claim is None:
-                return {"status":"IMPORT_UNKNOWN","dispatch":False,"reconcile_only":True,"work_ref":work_id}
-        else:
-            with lock(context,work_id):
-                row,responsibility=self._bind(context,self._load(context,work_id))
-                retained=row.get("execution_reservation") or {}
-                if row.get("input")!=expected or retained.get("run_id")!=run_id:
-                    raise DurableResponsibilityError("social draft work identity mismatch")
-                if row.get("result_hash"):
-                    receipt=retained.get("social_draft") or {}
-                    if action in {"attest_listing","attest_readback"}:
-                        from contracts.social_draft_receipt import transition
-                        try:
-                            transition(receipt,action,target,witness,draft_ref)
-                        except (ValueError,KeyError) as exc:
-                            raise DurableResponsibilityError("social draft verification conflict") from exc
-                    return {"status":"DRAFT_SAVED_VERIFIED","dispatch":False,"reconcile_only":True,
-                            "work_ref":work_id,"receipt":receipt}
-                claim=ResponsibilityClaim(responsibility.responsibility_id,responsibility.lease_owner,
-                    retained["lease_epoch"],responsibility.lease_expires_at,retained["checkpoint_version"])
-        result=job_store.retain_managed_social_draft_effect(context=context,work_id=work_id,expected_input=expected,
-            run_id=run_id,claim=claim,action=action,target=target,witness=witness,draft_ref=draft_ref)
-        if action=="attest_readback" and result["status"]=="DRAFT_SAVED_VERIFIED":
-            try:
-                self.finish_execution(context,work_id,claim=claim,run_id=run_id,
-                    result={"status":"DRAFT_SAVED_VERIFIED","draft_ref":draft_ref,"document_witness":witness})
-            except StaleResponsibilityClaim:
-                result["lifecycle_pending"]=True
-        return result
 
     def validate_execution(self, context, work_id, *, claim, run_id):
         """Validate exact scoped reservation and live fence; caller holds work lock."""
@@ -1038,7 +764,7 @@ class CoreWorkService:
     def claim(self,context,work_id):
         with lock(context,work_id):
             row,r=self._bind(context,self._load(context,work_id))
-            if row.get('schedule') or row['input'].get('conversation_id') or row['input'].get('kind')=='social_media_draft.v1': raise DurableResponsibilityError('use the owning schedule, conversation or native effect actions')
+            if row.get('schedule') or row['input'].get('conversation_id'): raise DurableResponsibilityError('use the owning schedule or conversation actions')
             token=secrets.token_urlsafe(32)
             owner=hashlib.sha256(token.encode()).hexdigest()
             claim=self.responsibilities.claim(responsibility_id=r.responsibility_id,owner_id=owner,lease_seconds=180)
@@ -1053,7 +779,7 @@ class CoreWorkService:
         owner=hashlib.sha256(data['attempt'].encode()).hexdigest()
         with lock(context,work_id):
             row,r=self._bind(context,self._load(context,work_id))
-            if row.get('schedule') or row['input'].get('conversation_id') or row['input'].get('kind')=='social_media_draft.v1': raise DurableResponsibilityError('work requires its native execution result owner')
+            if row.get('schedule') or row['input'].get('conversation_id'): raise DurableResponsibilityError('work requires its native execution result owner')
             if r.lifecycle_state==TERMINAL:
                 if row.get('result_hash')==result_hash and row.get('result_attempt_hash')==owner:
                     return self.project(row,r)

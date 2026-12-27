@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from functools import partial
 from importlib.metadata import PackageNotFoundError, version
 import importlib.util
 import json
@@ -162,8 +161,8 @@ def command_correction(args: argparse.Namespace) -> int:
         "write_owner": "the referenced authoritative document",
         "impacted_documents": impacted,
         "after_edit": [
-            "semantier-cli core knowledge impacted " + path.relative_to(root).as_posix(),
-            "semantier-cli core knowledge validate",
+            "semantier-core knowledge impacted " + path.relative_to(root).as_posix(),
+            "semantier-core knowledge validate",
         ],
         "note": "This CLI does not rewrite governed knowledge or acknowledge review bindings.",
     })
@@ -302,8 +301,8 @@ def command_learning(args: argparse.Namespace) -> int:
         store.close()
 
 
-def configure_core_parser(parser: argparse.ArgumentParser) -> None:
-    """Mount the one deterministic Core command tree under a console host."""
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="semantier-core", description=__doc__)
     try:
         installed_version = version("semantier")
     except PackageNotFoundError:
@@ -312,7 +311,7 @@ def configure_core_parser(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--root", help="Semantier repository root; defaults to the current directory")
     capabilities = parser.add_subparsers(dest="capability", required=True)
     knowledge = capabilities.add_parser("knowledge", help="Knowledge Engineering capabilities")
-    commands = knowledge.add_subparsers(dest="core_knowledge_command", required=True)
+    commands = knowledge.add_subparsers(dest="command", required=True)
 
     listing = commands.add_parser("list", help="List governed repository knowledge references")
     listing.add_argument("--limit", type=int, default=100)
@@ -406,9 +405,12 @@ def configure_core_parser(parser: argparse.ArgumentParser) -> None:
         )
         for verb in verbs
     ])
+    return parser
 
 
-def _dispatch(args: argparse.Namespace, *, parser: argparse.ArgumentParser) -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
     if getattr(args, "limit", 1) < 1 or getattr(args, "lines", 1) < 1:
         parser.error("limits and line counts must be positive")
     try:
@@ -425,18 +427,5 @@ def _dispatch(args: argparse.Namespace, *, parser: argparse.ArgumentParser) -> i
         raise
 
 
-def setup_native_core_command(parser: argparse.ArgumentParser) -> None:
-    configure_core_parser(parser)
-    parser.set_defaults(func=partial(_dispatch, parser=parser))
-
-
-def build_parser() -> argparse.ArgumentParser:
-    """Build the same command tree without a native host for adapter tests."""
-    parser = argparse.ArgumentParser(prog="semantier-cli core", description=__doc__)
-    configure_core_parser(parser)
-    return parser
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
-    return _dispatch(parser.parse_args(argv), parser=parser)
+if __name__ == "__main__":
+    raise SystemExit(main())

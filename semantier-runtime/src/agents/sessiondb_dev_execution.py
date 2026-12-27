@@ -128,7 +128,7 @@ def _verify_execution_login(conn, expected_role):
     return role['oid']
 
 
-def _verify_execution_grants(conn, schema, tables, expected_role, *, scheduler=False, unprovisioned=False, shared_outbox_role=None, strict_delegation=False):
+def _verify_execution_grants(conn, schema, tables, expected_role, *, scheduler=False, unprovisioned=False, shared_outbox_role=None):
     if unprovisioned and not scheduler:
         raise ValueError("unprovisioned authority check requires the scheduler")
     role_oid = _verify_execution_login(conn, expected_role)
@@ -149,7 +149,7 @@ def _verify_execution_grants(conn, schema, tables, expected_role, *, scheduler=F
            AND (p.proowner=(SELECT oid FROM pg_roles WHERE rolname=current_user)
                 OR (p.prosecdef AND has_schema_privilege(current_user,n.oid,'USAGE')
                     AND has_function_privilege(current_user,p.oid,'EXECUTE')))) AS unsafe""",
-        (schema, schema, scheduler or strict_delegation, schema, list(tables))).fetchone()
+        (schema, schema, scheduler, schema, list(tables))).fetchone()
     if unsafe['unsafe']:
         raise PermissionError('scoped execution principal has unsafe privileges')
     shared = conn.execute("""SELECT EXISTS (SELECT 1 FROM pg_roles r JOIN pg_namespace n ON n.nspname=%s
@@ -196,8 +196,8 @@ def _verify_execution_grants(conn, schema, tables, expected_role, *, scheduler=F
                 or ("UPDATE" not in expected and privilege["column_update"])
                 or ("INSERT" not in expected and privilege["column_insert"])):
             raise PermissionError("scoped execution table privileges mismatch")
-        if (scheduler or strict_delegation) and privilege["delegation"]:
-            raise PermissionError("CoreWork scheduler privilege delegation denied" if scheduler else "Scoped execution privilege delegation denied")
+        if scheduler and privilege["delegation"]:
+            raise PermissionError("CoreWork scheduler privilege delegation denied")
     return role_oid
 
 

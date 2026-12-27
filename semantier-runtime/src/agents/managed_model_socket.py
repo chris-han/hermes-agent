@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler
 import json
 import logging
 import os
+from socketserver import UnixStreamServer
 from threading import Thread
 from urllib.parse import urlsplit
 
@@ -30,12 +31,6 @@ def serve_managed_model_socket(profile, route, *, authorize, storage_context, gr
         raise ValueError("Managed model socket requires an exact loopback /v1 route")
     if endpoint.username is not None or endpoint.password is not None or endpoint.query or endpoint.fragment:
         raise ValueError("Invalid managed model socket route")
-    # Desktop imports the turn limits on Windows. Only this hosted bridge
-    # needs a Unix socket and the descriptor-relative /proc path below.
-    if os.name == "nt":
-        raise RuntimeError("Managed model sockets require the hosted Unix runtime")
-    from socketserver import UnixStreamServer
-
     allowed = {
         ("GET", "/v1/models"), ("GET", "/models"), ("GET", "/api/tags"),
         ("GET", "/api/v1/models"), ("GET", "/models-dev.json"),

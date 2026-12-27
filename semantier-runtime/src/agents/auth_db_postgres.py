@@ -26,7 +26,6 @@ VERSION = 1
 _current = ContextVar('semantier_identity_connection', default=None)
 _read_connection = ContextVar('semantier_identity_read_connection', default=None)
 _project_fence_scope = ContextVar('semantier_identity_project_fence_scope', default=None)
-_organization_switch = ContextVar('semantier_identity_organization_switch', default=None)
 _pool = None
 _pool_dsn = None
 _pool_lock = Lock()
@@ -120,42 +119,26 @@ def read_scope():
 
 
 @contextmanager
-def write_transaction(*, project_fence_scope=None, organization_switch=None):
+def write_transaction(*, project_fence_scope=None):
     if _read_connection.get() is not None:
         raise RuntimeError('Identity mutation cannot enter an Identity read scope')
     if _current.get() is not None:
-        if organization_switch is not None or (
-            project_fence_scope is not None and _project_fence_scope.get() != project_fence_scope
-        ):
+        if project_fence_scope is not None and _project_fence_scope.get() != project_fence_scope:
             raise RuntimeError('project continuity fence cannot be added to a nested identity transaction')
         yield
         return
-    scopes = () if project_fence_scope is None else (project_fence_scope,)
-    if organization_switch is not None:
-        if (scopes or not isinstance(organization_switch, tuple) or len(organization_switch) != 3
-            or not all(isinstance(value, str) and value for value in organization_switch)
-            or organization_switch[1] == organization_switch[2]):
-            raise ValueError('Organization selection requires two distinct fenced scopes')
-        # Both locks must precede the existing Identity owner lock. Opposite
-        # directions use the same order, as do protected project operations.
-        scopes = sorted(organization_switch[1:])
     with connection() as c:
-        if organization_switch is not None:
-            c.execute("SET LOCAL lock_timeout = '2500ms'")
-        if scopes:
+        if project_fence_scope is not None:
             from storage.project_continuity_fence import acquire_project_fence
-            for scope in scopes:
-                acquire_project_fence(c, scope)
+            acquire_project_fence(c, project_fence_scope)
         # Existing mutations can change several memberships, channels and events.
         # Serialize their read/decide/write boundary across processes, not just threads.
         c.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('semantier-identity-mutation',))
         token = _current.set(c)
         scope_token = _project_fence_scope.set(project_fence_scope)
-        switch_token = _organization_switch.set(organization_switch)
         try:
             yield
         finally:
-            _organization_switch.reset(switch_token)
             _project_fence_scope.reset(scope_token)
             _current.reset(token)
 
@@ -522,7 +505,7 @@ def grant_protected_password_identity(c, role_name, *, billing_schema="semantier
         "GRANT SELECT ON semantier_identity.weixin_owner_deletions TO {}",
         "GRANT EXECUTE ON FUNCTION semantier_identity.retire_deleted_weixin_binding(text) TO {}",
         "GRANT INSERT, UPDATE ON semantier_identity.users, semantier_identity.organizations, semantier_identity.user_settings, semantier_identity.workspace_configs TO {}",
-        "GRANT INSERT ON semantier_identity.revoked_sessions, semantier_identity.gateway_projection_intents, semantier_identity.organization_events TO {}",
+        "GRANT INSERT ON semantier_identity.revoked_sessions, semantier_identity.gateway_projection_intents TO {}",
         "GRANT UPDATE (updated_at) ON semantier_identity.gateway_projection_intents TO {}",
         "GRANT EXECUTE ON FUNCTION semantier_identity.provision_workspace_storage(text,text) TO {}",
         "GRANT SELECT, INSERT ON semantier_gateway.grants, semantier_gateway.account_scopes, semantier_gateway.account_access TO {}",
@@ -647,30 +630,13 @@ def _project_identity_context(user):
     )
 
 
-_ORGANIZATION_SELECTION_FIELDS = frozenset({
-    'default_organization_id', 'organization_id', 'organization_name', 'membership_status',
-    'member_role', 'sharing_enabled', 'dataset_type', 'industry_code', 'dataset_key',
-    'active_dataset_version_id', 'can_invite_members', 'can_change_settings', 'updated_at',
-})
-
-
 def _require_membership_fence(connection, key, before, after, *, blind):
-    """Refuse uncovered changes; return true only for a selection-only write."""
+    """Refuse membership changes without the fence acquired before the owner lock."""
     from storage.project_continuity_fence import project_fence_enabled
     if not project_fence_enabled():
         return
     row = connection.execute('SELECT payload_json FROM semantier_identity.users WHERE user_id=%s', (key,)).fetchone()
     actual = json.loads(row['payload_json']) if row else None
-    switch = _organization_switch.get()
-    if switch is not None:
-        user_id, source, target = switch
-        if (blind or key != user_id or not actual or after is None
-            or (actual.get('default_organization_id') or actual.get('organization_id')) != source
-            or after.get('default_organization_id') != target or after.get('organization_id') != target
-            or {k: v for k, v in actual.items() if k not in _ORGANIZATION_SELECTION_FIELDS}
-               != {k: v for k, v in after.items() if k not in _ORGANIZATION_SELECTION_FIELDS}):
-            raise IdentityConflict('fenced organization selection cannot change identity or memberships')
-        return True
     if actual is None:
         return  # New user registration does not revoke an existing membership.
     if blind and _project_fence_scope.get() is None:
@@ -704,8 +670,8 @@ def _save_map(table, values):
             before, after = original.get(key), values.get(key)
             if baseline.get(key) == after:
                 continue
-            selection_only = table == 'users' and _require_membership_fence(
-                c, key, before, after, blind=not isinstance(values, SnapshotDict))
+            if table == 'users':
+                _require_membership_fence(c, key, before, after, blind=not isinstance(values, SnapshotDict))
             if before is None:
                 _insert(c,table,_payload_row(table,key,after),upsert=not isinstance(values,SnapshotDict))
                 continue
@@ -720,8 +686,7 @@ def _save_map(table, values):
             if result.rowcount != 1:
                 raise IdentityConflict('identity row changed; reload before retrying')
             membership_fields=('organization_memberships','organization_id','membership_status','member_role')
-            if (table == 'users' and after is not None and not selection_only
-                and any(before.get(field) != after.get(field) for field in membership_fields)):
+            if table=='users' and after is not None and any(before.get(field)!=after.get(field) for field in membership_fields):
                 from agents.model_gateway.account_sync_policy import enqueue_membership_change
                 enqueue_membership_change(c,key)
 
@@ -960,7 +925,7 @@ def claim_feishu_message_link(state,app_id,now):
         return json.loads(row['payload_json']) if row else None
 
 
-def provision_personal_signup(user, *, insert_user=True, development_owner=False):
+def provision_personal_signup(user, *, insert_user=True):
     """Create or repair only this canonical user's private personal account.
 
     Every local identity/access/desired/outbox mutation joins one real PG
@@ -968,10 +933,6 @@ def provision_personal_signup(user, *, insert_user=True, development_owner=False
     financial history and passwords are never replaced by login repair.
     """
     from agents.gateway_identity import _resolve_current_membership
-    if development_owner:
-        from agents.development_owner_bootstrap import DEVELOPMENT_OWNER_LOGIN
-        if not insert_user or user.get("password_login_name") != DEVELOPMENT_OWNER_LOGIN:
-            raise ValueError("DEVELOPMENT owner requires a new reserved personal signup")
     if os.environ.get("SEMANTIER_RUNTIME_MODE") == "tasks" or os.environ.get("SEMANTIER_MODEL_GATEWAY_EXECUTION_BACKEND") == "embedded_sdk":
         from agents.model_gateway.account_sync_store import seed_personal_access as seed_personal_sync
     else:
@@ -996,12 +957,9 @@ def provision_personal_signup(user, *, insert_user=True, development_owner=False
             raise IdentityConflict('Personal organization ownership conflict')
         now=datetime.now(timezone.utc).isoformat()
         name=str(user.get('name') or user.get('workspace_slug') or uid)+"'s workspace"
-        if development_owner and organization is not None:
-            raise IdentityConflict('DEVELOPMENT bootstrap cannot reclassify an existing organization')
         if organization is None:
             payload={'organization_id':org,'kind':'personal','display_name':name,'created_by':uid,
-                     'created_at':now,'updated_at':now,'allow_self_join':False,
-                     'dataset_type':'DEVELOPMENT' if development_owner else 'REAL'}
+                     'created_at':now,'updated_at':now,'allow_self_join':False,'dataset_type':'REAL'}
             _insert(c,'organizations',_payload_row('organizations',org,payload))
         if not selected:
             personal={'organization_id':org,'organization_name':name,'membership_status':'active',

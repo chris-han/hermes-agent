@@ -26,10 +26,6 @@ class ManagedWorkspaceWorkers:
     def persist(self, *, session_id: str, claim: str, command: dict) -> dict:
         return mutate_worker_execution(self.db, session_id=session_id, adoption_secret=claim, **command)
 
-    def persist_social_draft(self, *, session_id, claim, command, retain, replay):
-        return mutate_worker_execution(self.db, session_id=session_id, adoption_secret=claim,
-                                       social_draft_handler=retain, social_replay_result=replay, **command)
-
     def completion(self, *, session_id: str, execution_id: str) -> dict | None:
         return read_cloud_worker_completion(
             self.db, session_id=session_id, execution_id=execution_id, user_id=self.user_id,

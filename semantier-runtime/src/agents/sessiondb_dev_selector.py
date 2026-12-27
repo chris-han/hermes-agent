@@ -7,9 +7,7 @@ and the exact authority retained after signed enrollment.
 import json
 import logging
 import os
-import sqlite3
-import stat
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from collections.abc import Callable
 from pathlib import Path
 import re
@@ -39,105 +37,13 @@ def scoped_session_execution_enabled() -> bool:
             and scoped_development_sessiondb_configured())
 
 
-def _local_identity(path: Path, *, initializing: bool = False):
-    """Retain the selected LOCAL directory and regular, unaliased database."""
-    home = path.parent
-    configured = Path(os.environ.get("SEMANTIER_LOCAL_STATE_DIR") or home).expanduser().absolute()
-    if configured != home or home.resolve(strict=True) != home:
-        raise SessionIsolationUnavailable()
-    parent = home.lstat()
-    if initializing and os.name == "posix" and (parent.st_uid != os.geteuid() or parent.st_mode & 0o022):
-        raise SessionIsolationUnavailable()
-    main = path.lstat()
-    for suffix in ("", "-wal", "-shm", "-journal", ".quarantine.lock"):
-        try:
-            info = main if not suffix else path.with_name(path.name + suffix).lstat()
-        except FileNotFoundError:
-            continue
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise SessionIsolationUnavailable()
-        if os.name == "posix" and (info.st_uid != os.geteuid() or (initializing and info.st_mode & 0o022)):
-            raise SessionIsolationUnavailable()
-    return parent.st_dev, parent.st_ino, main.st_dev, main.st_ino
-
-
-def _local_schema_ready(path: Path) -> bool:
-    """Only the exact durable owner's schema can authorize a first native open."""
-    from hermes_state_holders import read_only_db_uri
-    from hermes_state_schema import schema_read_probe_statements
-
-    metadata = "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name"
-    with closing(sqlite3.connect(read_only_db_uri(path), uri=True)) as db:
-        db.execute("BEGIN")
-        if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sessions'").fetchone():
-            for statement in schema_read_probe_statements():
-                db.execute(statement)
-            return True
-
-        from agents.durable_responsibility import DurableResponsibilityStore
-
-        with closing(sqlite3.connect(":memory:")) as expected:
-            DurableResponsibilityStore.ensure_schema(expected)
-            if db.execute(metadata).fetchall() != expected.execute(metadata).fetchall():
-                raise SessionIsolationUnavailable()
-        if (db.execute("PRAGMA journal_mode").fetchone() != ("wal",)
-                or db.execute("PRAGMA application_id").fetchone() != (0,)
-                or db.execute("PRAGMA user_version").fetchone() != (0,)
-                or db.execute("PRAGMA integrity_check(1)").fetchone() != ("ok",)
-                or db.execute("PRAGMA foreign_key_check").fetchone() is not None):
-            raise SessionIsolationUnavailable()
-        return False
-
-
-def _open_local_read(path: Path, local_home: Callable[[], Path]):
-    from hermes_state_backend import open_session_db
-    from hermes_state_dbfile import quarantine_cross_process_lock
-    from storage import hosted_postgres
-
-    try:
-        identity = _local_identity(path)
-
-        def revalidate(*, initializing=False):
-            if (workspace_session_mode() is not SessionMode.LOCAL or local_home() != path.parent
-                    or (initializing and hosted_postgres.enabled())
-                    or _local_identity(path, initializing=initializing) != identity):
-                raise SessionIsolationUnavailable()
-
-        if not _local_schema_ready(path):
-            # The first reader may have a sibling doing the same bootstrap. Recheck
-            # the selected file and schema inside Hermes' own startup lock.
-            revalidate(initializing=True)
-            with quarantine_cross_process_lock(path) as acquired:
-                if not acquired:
-                    raise SessionIsolationUnavailable()
-                revalidate(initializing=True)
-                if not _local_schema_ready(path):
-                    revalidate(initializing=True)
-                    open_session_db(db_path=path, read_only=False).close()
-        revalidate()
-        return open_session_db(db_path=path, read_only=True)
-    except SessionIsolationUnavailable:
-        raise
-    except (OSError, sqlite3.Error):
-        raise SessionIsolationUnavailable() from None
-
-
 def open_interactive_session_db(context, *, local_home: Callable[[], Path], read_only: bool):
     """Never select the standalone database on an unqualified hosted request."""
     if workspace_session_mode() is SessionMode.LOCAL:
         from hermes_state_backend import open_session_db
 
         path = local_home() / "state.db"
-        if read_only:
-            try:
-                path.lstat()
-            except FileNotFoundError:
-                pass  # Preserve the native first-open path for a new home.
-            except OSError:
-                raise SessionIsolationUnavailable() from None
-            else:
-                return _open_local_read(path, local_home)
-        return open_session_db(db_path=path, read_only=False)
+        return open_session_db(db_path=path, read_only=read_only and path.is_file())
     if not scoped_session_execution_enabled():
         raise SessionIsolationUnavailable()
     return open_workspace_session_db(context, read_only=read_only)
@@ -529,9 +435,6 @@ def _cloud_worker_launch_selection(session: dict, organization_id: str) -> dict:
                  "revision": binding.get("capability_revision")}
     if any(not isinstance(value, str) or not value for value in selection.values()):
         raise WorkerRequestError("cloud_worker_confirmed_model_required")
-    from agents.social_managed_owner import selected_dev_draft_candidate
-    if selected_dev_draft_candidate():
-        selection["social_draft_qualification"] = True
     return selection
 
 
@@ -553,7 +456,4 @@ def read_workspace_completion(context, *, session_id: str, execution_ref: str, b
 
 def commit_workspace_receipt(context, *, session_id: str, claim: str, command: dict, binding=None) -> dict:
     with _worker_store(context, binding) as workers:
-        from agents.social_managed_owner import SOCIAL_RECEIPT, commit_social_receipt
-        if command.get("operation") == SOCIAL_RECEIPT:
-            return commit_social_receipt(context, workers, session_id=session_id, claim=claim, command=command)
         return workers.persist(session_id=session_id, claim=claim, command=command)

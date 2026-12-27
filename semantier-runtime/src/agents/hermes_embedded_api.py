@@ -7,7 +7,6 @@ import os
 import secrets
 import socket
 import sys
-from threading import RLock
 
 from agents import task_process_boundary
 
@@ -16,29 +15,19 @@ class ScopedMeetingResultUnavailable(PermissionError):
     """The exact Meeting result has not been committed."""
 
 
-_bootstrap_lock = RLock()
-
-
-def bootstrap_embedded_hermes() -> None:
-    """Keep native dependency activation local to the bootstrap import."""
-    # A second caller must never snapshot the first import's temporary paths.
-    with _bootstrap_lock:
-        host_path = list(sys.path)
-        keys = ("PATH", "PYTHONPATH", "VIRTUAL_ENV", "PLAYWRIGHT_NODEJS_PATH")
-        host_env = {name: os.environ.get(name) for name in keys}
-        try:
-            importlib.import_module("hermes_bootstrap")
-        finally:
-            sys.path[:] = host_path
-            for name, value in host_env.items():
-                if value is None:
-                    os.environ.pop(name, None)
-                else:
-                    os.environ[name] = value
-
-
 def _embedded_gateway_runtime():
-    bootstrap_embedded_hermes()
+    """Load native bootstrap without transferring the host's dependency ownership."""
+    host_path = list(sys.path)
+    host_env = {name: os.environ.get(name) for name in ("PYTHONPATH", "VIRTUAL_ENV")}
+    try:
+        importlib.import_module("hermes_bootstrap")
+    finally:
+        sys.path[:] = host_path
+        for name, value in host_env.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
     return importlib.import_module("gateway.run")
 
 

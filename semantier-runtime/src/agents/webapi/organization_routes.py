@@ -1,21 +1,15 @@
 from __future__ import annotations
 
-import asyncio
-import os
-
 from fastapi import APIRouter
 
 from fastapi import HTTPException, Request
 
 from agents.auth_session import request_context_from_request
-from agents.gateway_identity import OrganizationSelectionConflict
-from storage.project_continuity_fence import project_fence_enabled
 from agents.knowledge_access_model import knowledge_tier_access_payload
 from agents.route_policy import RouteAuthorizationClass, classify_authorization_class
 from agents.webapi.deps import (
     _log_tenant_authz,
     require_authenticated_context as _require_authenticated_context,
-    require_hosted_csrf,
     require_route_authorization as _require_route_authorization,
 )
 from agents.webapi.organization_service import (
@@ -263,7 +257,8 @@ async def organizations_join(request: Request):
     return _organization_payload_for_context(refreshed)
 
 
-async def _select_organization(request: Request):
+@router.post("/organizations/switch")
+async def organizations_switch(request: Request):
     authz_class = classify_authorization_class("POST", "/organizations/switch")
     if authz_class is None:
         raise HTTPException(status_code=500, detail="Route auth class not configured")
@@ -281,18 +276,12 @@ async def _select_organization(request: Request):
     organization_id = body.get("organization_id")
     if not isinstance(organization_id, str) or not organization_id.strip():
         raise HTTPException(status_code=400, detail="organization_id required")
-    if project_fence_enabled():
-        require_hosted_csrf(request)
     try:
-        selected = await asyncio.to_thread(
-            switch_user_organization,
-            user_id=ctx.user_id, organization_id=organization_id, actor_user_id=ctx.user_id,
-            expected_organization_id=ctx.organization_id, expected_workspace_id=ctx.workspace_id,
+        switch_user_organization(
+            user_id=ctx.user_id,
+            organization_id=organization_id,
+            actor_user_id=ctx.user_id,
         )
-    except OrganizationSelectionConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="User not found") from exc
     except ValueError as exc:
@@ -300,28 +289,8 @@ async def _select_organization(request: Request):
         status_code = 404 if detail == "membership not found" else 400
         raise HTTPException(status_code=status_code, detail=detail) from exc
     refreshed = request_context_from_request(request)
-    if (not refreshed.authenticated or refreshed.user_id != ctx.user_id
-        or refreshed.workspace_id != ctx.workspace_id
-        or refreshed.organization_id != selected.get("organization_id")):
-        raise HTTPException(status_code=409, detail="Organization context changed; refresh before switching")
-    return refreshed
-
-
-async def protected_organization_switch(request: Request):
-    # This is the existing signed mutation, routed to the actual Identity
-    # writer. Absence of its DEV fence must never permit an ordinary write here.
-    if not getattr(request.app.state, "protected_identity", False) or not project_fence_enabled():
-        raise HTTPException(status_code=404, detail="Protected organization selection unavailable")
-    refreshed = await _select_organization(request)
-    return {"selected_organization_id": refreshed.organization_id}
-
-
-@router.post("/organizations/switch")
-async def organizations_switch(request: Request):
-    if project_fence_enabled() and os.environ.get("SEMANTIER_TRUSTED_INFERENCE_SPLIT") == "1":
-        raise HTTPException(status_code=403, detail="Protected organization selection requires Identity")
-    refreshed = await _select_organization(request)
     return _organization_payload_for_context(refreshed)
+
 
 
 @router.post("/organizations/sharing")

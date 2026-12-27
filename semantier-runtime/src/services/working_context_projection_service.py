@@ -8,7 +8,7 @@ from typing import Literal
 from contracts.project_graph_evaluation import PROJECT_GRAPH_DEV_VERSION
 from contracts.knowledge_classification import RuntimeContextDTO
 from contracts.ontology_building import ArtifactPinV1
-from contracts.semantic_kernel import AssertionQualificationRequest, ContextEdge, ContextGraph, HumanResponsibilityContext, WorkingContext
+from contracts.semantic_kernel import ContextEdge, ContextGraph, HumanResponsibilityContext, WorkingContext
 from services.runtime_context_transition_service import RuntimeAuthorityResolver
 from services.working_context_selection_policy import working_context_selection_policy
 from storage.ontology_build_store import OntologyBuildStore
@@ -112,7 +112,6 @@ class WorkingContextProjectionService:
         delegated_operation: str,
         commitment_mode: Literal["AUTO", "NOTIFY", "CONFIRM"],
         formed_at: datetime,
-        qualification: AssertionQualificationRequest | None = None,
     ) -> WorkingContext:
         graph = self._load_context(actor_context=actor_context, pin=context)
         node_ids = self._unique_ids(selected_node_ids, "node")
@@ -175,7 +174,6 @@ class WorkingContextProjectionService:
             selection_policy=working_context_selection_policy(),
             responsibility=responsibility,
             formed_at=formed_at,
-            qualification=qualification,
         )
 
     def project_for_reasoning(
@@ -189,7 +187,6 @@ class WorkingContextProjectionService:
         delegated_operation: str,
         commitment_mode: Literal["AUTO", "NOTIFY", "CONFIRM"],
         formed_at: datetime,
-        qualification: AssertionQualificationRequest | None = None,
     ) -> WorkingContext:
         graph = self._load_context(actor_context=actor_context, pin=context)
         assertion_ids = self._unique_ids(selected_assertion_ids, "assertion")
@@ -223,7 +220,6 @@ class WorkingContextProjectionService:
             delegated_operation=delegated_operation,
             commitment_mode=commitment_mode,
             formed_at=formed_at,
-            qualification=qualification,
         )
 
 

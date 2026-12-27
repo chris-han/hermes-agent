@@ -16,7 +16,9 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from agents.auth_db import (
+    get_user_settings_for_user,
     get_weixin_runtime_account,
+    upsert_user_settings_for_user,
     save_weixin_runtime_account,
 )
 from agents.auth_session import (
@@ -29,17 +31,13 @@ from agents.auth_session import (
     create_vt_session_token,
     decode_vt_session_token,
     request_context_from_request,
+    revoke_vt_session_token,
     request_user_agent_hash,
     session_cookie_max_age,
     session_issue_time,
 )
 from agents.route_policy import classify_authorization_class
 from eos.artifact_hashing import content_hash
-from agents.webapi.account_routes import (
-    auth_logout,
-    auth_settings_get as read_account_settings,
-    auth_settings_patch,
-)
 from agents.webapi.deps import (
     enforce_rate_limit as _enforce_rate_limit,
     require_route_authorization as _require_route_authorization,
@@ -176,8 +174,13 @@ async def auth_context(request: Request):
 
 @router.get("/auth/settings")
 async def auth_settings_get(request: Request):
+    authz_class = classify_authorization_class("GET", "/auth/settings")
     try:
-        return await read_account_settings(request)
+        ctx = _require_route_authorization(
+            request,
+            authorization_class=authz_class,
+            route_hint="GET /auth/settings",
+        )
     except HTTPException:
         # The local F10 harness may refresh the embedded Hermes home while a
         # chat stream is active, briefly losing the gateway cookie context.
@@ -186,10 +189,50 @@ async def auth_settings_get(request: Request):
         if os.environ.get("SEMANTIER_F10_FIXTURE") != "1":
             raise
         return {"ok": True, "payload": {"settings": {}}}
+    return {
+        "ok": True,
+        "payload": {
+            "settings": get_user_settings_for_user(ctx.user_id),
+        },
+    }
 
 
-router.add_api_route("/auth/settings", auth_settings_patch, methods=["PATCH"])
-router.add_api_route("/auth/logout", auth_logout, methods=["POST"])
+@router.patch("/auth/settings")
+async def auth_settings_patch(request: Request):
+    authz_class = classify_authorization_class("PATCH", "/auth/settings")
+    ctx = _require_route_authorization(
+        request,
+        authorization_class=authz_class,
+        route_hint="PATCH /auth/settings",
+    )
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    incoming_settings = body.get("settings")
+    if not isinstance(incoming_settings, dict):
+        incoming_settings = {}
+    persisted = upsert_user_settings_for_user(ctx.user_id, incoming_settings)
+    return {
+        "ok": True,
+        "payload": {
+            "settings": persisted,
+        },
+    }
+
+
+
+@router.post("/auth/logout")
+async def auth_logout(request: Request):
+    revoke_vt_session_token(request.cookies.get(VT_SESSION_COOKIE))
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(VT_SESSION_COOKIE, path="/")
+    response.delete_cookie(VT_BROWSER_SESSION_COOKIE, path="/")
+    response.delete_cookie("semantier_journey", path="/")
+    return response
+
 
 
 @router.post("/auth/feishu/link/start")
