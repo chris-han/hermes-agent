@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from run_agent import AIAgent
-from tests.fakes.fake_llm_provider import FakeLLMServer, Text, write_hermes_home
+from tests.fakes.fake_llm_provider import Error, FakeLLMServer, Text, write_hermes_home
 
 
 def _agent(home: Path, main_url: str):
@@ -19,6 +19,40 @@ def _agent(home: Path, main_url: str):
         model="fake-model", provider="custom", base_url=main_url, api_key="sk-fake-e2e",
         quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["memory"],
     )
+
+
+@pytest.mark.parametrize("separate", [False, True])
+def test_unlisted_thinking_model_never_gets_an_implicit_disable(tmp_path, monkeypatch, separate):
+    """A model that requires thinking must work on its first spoken request."""
+    from gateway.session_surface import arm_surface_turn, surface_turn_scope
+
+    def answer(record):
+        if record["body"].get("reasoning_effort") == "none":
+            return Error(status=400, message="This deployment requires reasoning enabled.")
+        return Text("spoken answer", reasoning="private reasoning")
+
+    with FakeLLMServer(answer) as main, FakeLLMServer(answer) as voice:
+        config = ""
+        if separate:
+            config = ("auxiliary:\n  voice_chat:\n    provider: custom\n"
+                      f"    base_url: {voice.base_url}\n    model: unlisted-alias\n    api_key: sk-fake-voice\n")
+        home = write_hermes_home(tmp_path / ".hermes", main.base_url, extra_config=config)
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        agent = _agent(home, main.base_url)
+        agent.reasoning_config = {"enabled": True, "effort": "high"}
+        try:
+            with surface_turn_scope({"voice_turn": True}):
+                arm_surface_turn(agent)
+                spoken = agent.run_conversation("spoken question")
+            assert not spoken.get("failed") and spoken["final_response"] == "spoken answer"
+            request, = (voice if separate else main).main_requests()
+            assert request["model"] == ("unlisted-alias" if separate else "fake-model")
+            assert request["reasoning_effort"] == ("medium" if separate else "high")
+            assert not (main if separate else voice).main_requests()
+            assert agent.model == "fake-model"
+            assert agent.reasoning_config == {"enabled": True, "effort": "high"}
+        finally:
+            agent.close()
 
 
 @pytest.mark.parametrize("voice_window_ok", [True, False])
@@ -29,6 +63,7 @@ def test_voice_turn_routes_then_restores(tmp_path, monkeypatch, voice_window_ok)
         home = write_hermes_home(tmp_path / ".hermes", main.base_url, extra_config=(
             "auxiliary:\n  voice_chat:\n    provider: custom\n"
             f"    base_url: {voice.base_url}\n    model: voice-model\n    api_key: sk-fake-voice\n"
+            "    reasoning_effort: none\n"
             "custom_providers:\n  - name: voice\n"
             f"    base_url: {voice.base_url}\n    models:\n      voice-model:\n        context_length: {context}\n"
         ))
@@ -44,7 +79,7 @@ def test_voice_turn_routes_then_restores(tmp_path, monkeypatch, voice_window_ok)
         voice_models = [r["model"] for r in voice.main_requests()]
         if voice_window_ok:
             assert voice_models == ["voice-model"]
-            # Unconfigured effort: the voice turn goes out with reasoning off, the main turns untouched.
+            # An explicit voice override must leave the main turns untouched.
             assert voice.main_requests()[0]["reasoning_effort"] == "none"
             assert {r["reasoning_effort"] for r in main.main_requests()} == {"medium"}
             assert main_models == ["fake-model", "fake-model"]
@@ -96,9 +131,10 @@ def test_mid_voice_turn_reports_the_sessions_own_route(tmp_path, monkeypatch, se
     from tui_gateway.server import _runtime_model_config, _session_info
 
     with FakeLLMServer([]) as main, FakeLLMServer([]) as voice:
-        extra = ("auxiliary:\n  voice_chat:\n    provider: custom\n"
-                 f"    base_url: {voice.base_url}\n    model: voice-model\n    api_key: sk-fake-voice\n"
-                 if separate_voice_model else "")
+        extra = "auxiliary:\n  voice_chat:\n    reasoning_effort: none\n"
+        if separate_voice_model:
+            extra += (f"    provider: custom\n    base_url: {voice.base_url}\n"
+                      "    model: voice-model\n    api_key: sk-fake-voice\n")
         home = write_hermes_home(tmp_path / ".hermes", main.base_url, extra_config=extra)
         monkeypatch.setenv("HERMES_HOME", str(home))
         agent = _agent(home, main.base_url)

@@ -250,12 +250,12 @@ auxiliary:
   voice_chat:
     provider: openrouter          # "auto" = the session's model (default)
     model: google/gemini-3-flash-preview   # empty with a provider = that provider's fast model
-    reasoning_effort: none        # default: reasoning off on voice turns (see below)
+    reasoning_effort: ""          # use the selected model's normal reasoning settings
 ```
 
 With Semantier managed Chat, leaving the slot on `auto` without a separate model keeps the conversation's model and reasoning settings. The request counts as Chat usage. The model's final answer is the only part read aloud. A separate voice model needs an authorized provider for that task.
 
-For other providers, reasoning is off on chained voice turns by default, including when the session's model answers. A model that cannot switch reasoning off (gpt-6-astra, mandatory-thinking Claude, routes whose catalog marks it mandatory) gets its lowest accepted level instead, and a route that rejects the disable at runtime is remembered for the next voice turn. Set any level, or `""` to use the session's effort.
+With a custom provider, leave `reasoning_effort` empty to keep the session's settings on `auto`, or the selected voice model's usual settings if you chose one. You can explicitly request a supported effort level or `none`. If your model requires thinking, leave this field empty. A saved `none` still requests that reasoning be turned off.
 
 It applies to every chained voice turn: CLI and TUI voice mode, the Desktop voice conversation, and voice notes on messaging platforms. The voice turn has the full toolset; only the model answering it changes. The next typed message goes back to the session's model, and so do memory and skill reviews after the turn. Usage on a separate voice route is recorded under the `voice_chat` task, so the session keeps the model you picked as its own.
 

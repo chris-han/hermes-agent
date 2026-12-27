@@ -922,8 +922,7 @@ def _apply_aux_assignment_sync(cfg: dict, provider: str, model: str, task: str, 
             slot_cfg.pop("base_url", None)
             clear_model_endpoint_credentials(slot_cfg)
         if effort is None:
-            # "Inherit" is an explicit "" where the slot ships a default (voice_chat: none); popping
-            # the key would bring that default straight back.
+            # Preserve an explicit empty value when removing the key would restore a nonempty default.
             if _aux_default_effort(slot):
                 slot_cfg["reasoning_effort"] = ""
             else:

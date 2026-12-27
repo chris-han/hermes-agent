@@ -211,7 +211,7 @@ def _reset_aux_to_auto() -> int:
             entry["provider"] = auto
             changed = True
         for field in ("model", "base_url", "api_key", "reasoning_effort"):
-            # Reset = the shipped default: "" everywhere except a slot that ships one (voice_chat: none).
+            # Reset each field to its shipped value. Empty effort inherits the selected route.
             default = str((defaults.get(task) or {}).get(field) or "") if isinstance(defaults.get(task), dict) else ""
             if (entry.get(field) or entry.get(field) is False or default) and entry.get(field) != default:
                 entry[field] = default
