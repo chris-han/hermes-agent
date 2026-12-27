@@ -359,12 +359,15 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     cancelTenderWorkbenchOperation: requestId => ipcRenderer.invoke('hermes:workspace:tender-workbench-operation-cancel',requestId),
     tenderWorkbenchCreate: (origin,scope,label,requestIdentity) => ipcRenderer.invoke('hermes:workspace:tender-workbench-create',origin,scope,label,requestIdentity),
     tenderWorkbenchOperation: (origin,scope,path,method,requestId,session,body) => ipcRenderer.invoke('hermes:workspace:tender-workbench-operation',origin,scope,path,method,requestId,session,body),
-    login: origin => ipcRenderer.invoke('hermes:workspace:login', origin),
     logout: origin => ipcRenderer.invoke('hermes:workspace:logout', origin),
     passwordLogin: (origin, login, password) => ipcRenderer.invoke('hermes:workspace:password-login', origin, login, password),
+    passwordRegister: (origin, login, password, confirmation, preference) =>
+      ipcRenderer.invoke('hermes:workspace:password-register', origin, login, password, confirmation, preference),
+    modelPreferences: origin => ipcRenderer.invoke('hermes:workspace:model-preferences', origin),
     saveAccount: (origin, scope, displayName) => ipcRenderer.invoke('hermes:workspace:save-account', origin, scope, displayName),
     openWorkspace: (origin, scope) => ipcRenderer.invoke('hermes:workspace:open-owned-workspace', origin, scope),
-    startWeixin: (origin, provider, purpose) => ipcRenderer.invoke('hermes:workspace:start-weixin', origin, provider, purpose),
+    startWeixin: (origin, provider, purpose, preference) => ipcRenderer.invoke('hermes:workspace:start-weixin', origin, provider, purpose, preference),
+    cancelWeixin: (origin, state) => ipcRenderer.invoke('hermes:workspace:cancel-weixin', origin, state),
     weixinStatus: (origin, state) => ipcRenderer.invoke('hermes:workspace:weixin-status', origin, state),
     resolveWeixin: (origin, resolution, action) => ipcRenderer.invoke('hermes:workspace:resolve-weixin', origin, resolution, action),
     onIdentityChanged: callback => {
@@ -410,6 +413,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     respondSocialPreview: (id, answer) => ipcRenderer.invoke('hermes:workspace:social-preview-response', id, answer)
   },
   profile: {
+    getStartup: () => ipcRenderer.invoke('hermes:profile:startup'),
     getDefault: () => ipcRenderer.invoke('hermes:profile:default:get'),
     setDefault: (route: DesktopProfileRoute) => ipcRenderer.invoke('hermes:profile:default:set', route),
     onDefaultChanged: (callback: (route: DesktopProfileRoute | null) => void) => {

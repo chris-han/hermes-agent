@@ -24,9 +24,10 @@ import { Tip } from '@/components/ui/tooltip'
 import { type Locale, useI18n } from '@/i18n'
 import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
 import { UserCircle } from '@/lib/icons'
-import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin, workspaceAccountScope } from '@/lib/semantier-workspace-connection'
+import { workspaceAccountScope } from '@/lib/semantier-workspace-connection'
 import { $previewTabs, closeRightRailTab, openBrowserTab, openPreview } from '@/store/preview'
 
+import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin } from '../../../../electron/semantier-workspace-auth'
 import type { WorkspaceIdentity } from '../../../../electron/semantier-workspace-client'
 
 import { CloudAccountDialog } from './cloud-account-dialog'
@@ -72,6 +73,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
   const [failedImage, setFailedImage] = useState<string>()
   const [error, setError] = useState('')
   const accountTrigger = useRef<HTMLButtonElement>(null)
+  const signInTrigger = useRef<HTMLButtonElement | null>(null)
   const revision = useRef(0)
   const mounted = useRef(false)
 
@@ -150,7 +152,23 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
   const user = identity?.user
   const name = user?.name?.trim() || copy.signedIn
   const label = user ? name : zh ? '登录' : 'Login'
-  const openSignIn = () => setDialog(true)
+
+  const openSignIn = (button: HTMLButtonElement | null) => {
+    signInTrigger.current = button
+    setDialog(true)
+  }
+
+  const keepDialogFocus = (event: Event) => {
+    if (signInTrigger.current) {event.preventDefault()}
+  }
+
+  const restoreFocus = () => {
+    const button = signInTrigger.current
+    signInTrigger.current = null
+
+    if (button?.isConnected) {button.focus()}
+  }
+
   const photo = user?.avatar_url && /^https:\/\//i.test(user.avatar_url) ? user.avatar_url : undefined
   const hasAvatar = Boolean((photo && photo !== failedImage) || user?.name?.trim())
 
@@ -161,7 +179,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
     : identityCheck === 'unavailable' ? (zh ? '账户状态不可用' : 'Account unavailable')
     : zh ? (locale === 'zh-hant' ? '請登入' : '请登录') : 'Sign in'
 
-  const accountDialog = dialog && api ? <CloudAccountDialog api={api} onClose={closeDialog} restoreFocus={statusbar ? () => accountTrigger.current?.focus() : undefined} /> : null
+  const accountDialog = dialog && api ? <CloudAccountDialog api={api} onClose={closeDialog} restoreFocus={restoreFocus} /> : null
 
   if (statusbar) {
     return (
@@ -192,7 +210,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
               </Button>
             </DropdownMenuTrigger>
           </Tip>
-          <DropdownMenuContent align="start" className="w-max min-w-52" side="top" sideOffset={8}>
+          <DropdownMenuContent align="start" className="w-max min-w-52" onCloseAutoFocus={keepDialogFocus} side="top" sideOffset={8}>
             <DropdownMenuSub>
               <DropdownMenuSubTrigger>{zh ? '用户账户' : 'User account'}</DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="w-56">
@@ -224,7 +242,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
                     }}>{copy.signOut}</DropdownMenuItem>
                   </>
                 ) : (
-                  <DropdownMenuItem disabled={busy || !api} onSelect={openSignIn}>{signIn}</DropdownMenuItem>
+                  <DropdownMenuItem disabled={busy || !api} onSelect={() => openSignIn(accountTrigger.current)}>{signIn}</DropdownMenuItem>
                 )}
               </DropdownMenuSubContent>
             </DropdownMenuSub>
@@ -270,7 +288,9 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
             {!collapsed && user && <span className="truncate">{label}</span>}
           </>}
           label={user || collapsed ? label : zh ? '账号菜单' : 'Account menu'}
+          onCloseAutoFocus={keepDialogFocus}
           triggerClassName={statusbar ? 'size-7 px-0' : collapsed ? 'h-9 w-7 px-0' : user ? 'h-8 w-full justify-start gap-2 px-1' : 'size-8 shrink-0'}
+          triggerRef={accountTrigger}
         >
           {user ? (
             <>
@@ -294,7 +314,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
               <DropdownMenuItem disabled={!scope || busy} onSelect={() => navigate(`${SETTINGS_ROUTE}?tab=vault&page=cloud-account`)}>{editAccount}</DropdownMenuItem>
             </>
           ) : (
-            <DropdownMenuItem disabled={busy || !api} onSelect={openSignIn}>{signIn}</DropdownMenuItem>
+            <DropdownMenuItem disabled={busy || !api} onSelect={() => openSignIn(accountTrigger.current)}>{signIn}</DropdownMenuItem>
           )}
           <DropdownMenuItem disabled={!onEditAgent} onSelect={onEditAgent}>{editAgent}</DropdownMenuItem>
           <AccountLanguageMenu />
@@ -311,7 +331,7 @@ export function SidebarAccountMenu({ collapsed, onEditAgent, statusbar = false, 
           <button
             className="h-8 rounded px-1 text-sm hover:bg-(--ui-control-active-background) focus-visible:outline-(--ui-focus-ring)"
             disabled={busy || !api}
-            onClick={openSignIn}
+            onClick={event => openSignIn(event.currentTarget)}
             type="button"
           >{label}</button>
         )}

@@ -1,12 +1,14 @@
 import { useEffect, useId, useRef, useState } from 'react'
 
+import { useWorkspaceSignIn } from '@/app/chat/sidebar/use-workspace-sign-in'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import type { DesktopRegistryConnection } from '@/global'
 import { useI18n } from '@/i18n'
 import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
-import { authenticateWorkspace, DEFAULT_SEMANTIER_WORKSPACE_ORIGIN, ensureWorkspaceConnection } from '@/lib/semantier-workspace-connection'
+import { authenticateWorkspace, ensureWorkspaceConnection } from '@/lib/semantier-workspace-connection'
 
+import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN } from '../../../electron/semantier-workspace-auth'
 import type { WorkspaceIdentity } from '../../../electron/semantier-workspace-client'
 
 import { ListRow } from './primitives'
@@ -40,6 +42,7 @@ export function SemantierWorkspaceSettings({
   const [error, setError] = useState('')
   const generation = useRef(0)
   const addressId = useId()
+  const { dialog, prompt } = useWorkspaceSignIn(origin)
 
   useEffect(() => {
     const current = ++generation.current
@@ -76,7 +79,7 @@ export function SemantierWorkspaceSettings({
 
     try {
       const isCurrent = () => generation.current === current
-      const actual = await authenticateWorkspace(origin, isCurrent)
+      const actual = await authenticateWorkspace(origin, isCurrent, prompt)
 
       if (!actual) {return}
 
@@ -109,7 +112,7 @@ export function SemantierWorkspaceSettings({
     }
   }
 
-  return (
+  const settings = (
     <form
       className="mb-5 grid min-w-0 gap-3"
       onSubmit={event => {
@@ -177,4 +180,6 @@ export function SemantierWorkspaceSettings({
       ) : null}
     </form>
   )
+
+  return <>{settings}{dialog}</>
 }

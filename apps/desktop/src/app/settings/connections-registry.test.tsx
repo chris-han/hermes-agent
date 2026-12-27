@@ -64,8 +64,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  $connection.set(null)
   cleanup()
+  $connection.set(null)
   vi.clearAllMocks()
 })
 
@@ -562,4 +562,55 @@ describe('dedupe helpers', () => {
     expect(sameBackendPeerLabel(mini, connections)).toBeNull()
     expect(sameBackendPeerLabel(legacy, connections)).toBeNull()
   })
+})
+
+it('edits a registered Semantier source without a generic OAuth probe, gateway credential fields or transport downgrade', async () => {
+  const origin = 'https://regional.example.invalid'
+
+  const saved = {
+    ...registry.connections[1], id: 'regional', label: 'Regional', url: origin, authMode: 'oauth',
+    kind: 'cloud', transport: 'semantier-workspace-http', tokenPreview: null, tokenSet: false
+  }
+
+  list.mockResolvedValueOnce({ ...registry, connections: [saved] })
+  const probe = vi.fn()
+  const oauth = vi.fn()
+  const identity = vi.fn().mockResolvedValue({ authenticated: false })
+  Object.assign(window.hermesDesktop, {
+    workspace: { identity }, probeConnectionConfig: probe, oauthLoginConnectionConfig: oauth
+  })
+
+  render(<ConnectionsRegistrySection />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+  expect(screen.getByRole('textbox', { name: 'Workspace address' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in to Semantier Cloud' }))
+  const modal = await screen.findByRole('dialog', { name: 'Sign in to Semantier Cloud' })
+  expect(modal.textContent).toContain(origin)
+  fireEvent.keyDown(modal, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(save).not.toHaveBeenCalled()
+  expect(oauth).not.toHaveBeenCalled()
+  expect(probe).not.toHaveBeenCalled()
+  fireEvent.change(screen.getByDisplayValue('Regional'), { target: { value: 'Renamed' } })
+  fireEvent.click(screen.getByText('Save connection'))
+  await waitFor(() => expect(save).toHaveBeenCalledExactlyOnceWith({
+    id: 'regional', label: 'Renamed', url: origin, kind: 'cloud', transport: 'semantier-workspace-http'
+  }))
+})
+
+it('tests a Workspace through the selected authenticated context without an external OAuth ticket or WS probe', async () => {
+  const origin = 'https://regional.example.invalid'
+  list.mockResolvedValueOnce({ ...registry, connections: [{
+    ...registry.connections[1], id: 'regional', url: origin, kind: 'cloud', authMode: 'oauth', transport: 'semantier-workspace-http'
+  }] })
+  const identity = vi.fn().mockResolvedValue({ authenticated: false })
+  const oauth = vi.fn()
+  Object.assign(window.hermesDesktop, { workspace: { identity }, oauthLoginConnectionConfig: oauth })
+  render(<ConnectionsRegistrySection />)
+  const probe = await screen.findByRole('button', { name: 'Test' })
+  await act(async () => {fireEvent.click(probe)})
+  expect(identity).toHaveBeenCalledExactlyOnceWith(origin)
+  expect(test).not.toHaveBeenCalled()
+  expect(oauth).not.toHaveBeenCalled()
+  expect(screen.queryByRole('dialog')).toBeNull()
 })

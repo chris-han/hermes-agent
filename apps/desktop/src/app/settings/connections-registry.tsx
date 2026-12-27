@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
+import { useWorkspaceSignIn } from '@/app/chat/sidebar/use-workspace-sign-in'
 import { RemoteSetupFields } from '@/components/remote-setup/fields'
 import { useRemoteSetup } from '@/components/remote-setup/use-remote-setup'
 import { Button } from '@/components/ui/button'
@@ -14,6 +15,8 @@ import type {
   DesktopRegistryConnectionInput
 } from '@/global'
 import { useI18n } from '@/i18n'
+import { cloudAccountCopy } from '@/i18n/cloud-account'
+import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
 import {
   CONNECTION_SEARCH_THRESHOLD,
   connectionMatchesQuery,
@@ -21,9 +24,12 @@ import {
 } from '@/lib/connection-display'
 import { triggerHaptic } from '@/lib/haptics'
 import { Cloud, Globe, Loader2, Monitor, Pencil, Plus, RefreshCw, SearchIcon, Terminal, Trash2 } from '@/lib/icons'
+import { authenticateWorkspace } from '@/lib/semantier-workspace-connection'
 import { $activeConnectionId, setConnectionsRegistry } from '@/store/connections'
 import { refreshFleetRoster } from '@/store/fleet-roster'
 import { notify, notifyError } from '@/store/notifications'
+
+import { signedWorkspaceScope } from '../../../electron/semantier-workspace-auth'
 
 import { EmptyState, ListRow, Pill, SectionHeading, SettingsBreadcrumbContext, ToggleRow } from './primitives'
 
@@ -39,6 +45,7 @@ interface EditorState {
   id: null | string
   kind: DesktopConnectionKind
   label: string
+  workspaceUrl?: string
   host: string
   keyPath: string
   remoteHermesPath: string
@@ -58,6 +65,7 @@ function editorFromConnection(conn: DesktopRegistryConnection): EditorState {
     id: conn.id,
     kind: conn.kind,
     label: conn.label,
+    workspaceUrl: conn.transport === 'semantier-workspace-http' ? conn.url ?? '' : undefined,
     // Reconstruct the composite the single ssh host field displays. The save
     // payload sends ONLY this string (never separate user/port), because
     // normalizeSshConfig gives explicit user/port fields precedence over the
@@ -210,6 +218,155 @@ function scrollableAncestor(element: HTMLElement): HTMLElement | null {
   return null
 }
 
+function isGatewayEditor(editor: EditorState | null) {
+  return editor?.kind === 'remote' || (editor?.kind === 'cloud' && editor.workspaceUrl === undefined)
+}
+
+function registryInput(editor: EditorState, remote: Pick<ReturnType<typeof useRemoteSetup>, 'credentials' | 'payload'>, allowPlainTextToken: boolean) {
+  const payload: DesktopRegistryConnectionInput = {
+    kind: editor.kind,
+    label: editor.label
+  }
+
+  if (editor.id) {
+    payload.id = editor.id
+  }
+
+  if (editor.workspaceUrl !== undefined) {
+    payload.transport = 'semantier-workspace-http'
+    payload.url = editor.workspaceUrl
+  } else if (editor.kind === 'remote' || editor.kind === 'cloud') {
+    payload.url = remote.payload.remoteUrl
+    payload.authMode = editor.kind === 'cloud' ? 'oauth' : remote.credentials.authMode
+
+    if (editor.kind === 'remote' && remote.payload.remoteToken) {
+      payload.token = remote.payload.remoteToken
+    }
+
+    if (allowPlainTextToken) {
+      payload.allowPlainTextToken = true
+    }
+
+    // Authoritative header map: typed value → new secret; empty value on
+    // a stored row → null (keep saved secret); a removed row is simply
+    // absent, which clears it server-side.
+    const headerEntries = editor.headers
+      .map(row => ({ name: row.name.trim(), stored: row.stored, value: row.value.trim() }))
+      .filter(row => row.name)
+
+    if (headerEntries.length > 0 || editor.headers.length === 0) {
+      payload.headers = Object.fromEntries(
+        headerEntries.map(row => [row.name, row.value ? row.value : row.stored ? null : ''])
+      )
+    }
+  } else if (editor.kind === 'ssh') {
+    // The composite host string (user@host:port) is the single source
+    // of truth — never send separate user/port (see editorFromConnection).
+    payload.host = editor.host
+    payload.keyPath = editor.keyPath || undefined
+    payload.remoteHermesPath = editor.remoteHermesPath.trim()
+  }
+
+  return payload
+}
+
+// A saved Workspace uses its own session. Editing a label or address must
+// never convert that source to a gateway OAuth draft or expose header inputs.
+function WorkspaceEditor({ url, onChange, disabled }: {
+  url: string
+  onChange: (url: string) => void
+  disabled: boolean
+}) {
+  const { locale } = useI18n()
+  const copy = semantierWorkspaceCopy(locale)
+  const { dialog, prompt } = useWorkspaceSignIn(url)
+  const [checking, setChecking] = useState(false)
+  const address = useRef<HTMLInputElement>(null)
+
+  const signIn = async () => {
+    setChecking(true)
+
+    try {
+      const identity = await authenticateWorkspace(url, () => address.current?.value === url, prompt)
+
+      if (identity) {notify({ title: copy.title, message: copy.signedIn })}
+    } catch {
+      notifyError(new Error(copy.failed), copy.title)
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  return (
+    <>
+      <ListRow
+        action={<Input aria-label={copy.address} disabled={disabled || checking} onChange={e => onChange(e.target.value)}
+          ref={address} type="url" value={url} />}
+        title={copy.address}
+      />
+      <Button disabled={disabled || !url} loading={checking} onClick={() => void signIn()} size="sm" type="button">
+        {cloudAccountCopy(locale).signIn}
+      </Button>
+      {dialog}
+    </>
+  )
+}
+
+function useRegistryTest() {
+  const { locale, t } = useI18n()
+  const s = t.settings.connections
+  const copy = semantierWorkspaceCopy(locale)
+  const bridge = window.hermesDesktop?.connections
+  const [testingId, setTestingId] = useState<null | string>(null)
+
+  const test = useCallback(
+    async (conn: DesktopRegistryConnection) => {
+      if (!bridge) {
+        return
+      }
+
+      setTestingId(conn.id)
+
+      try {
+        if (conn.transport === 'semantier-workspace-http') {
+          if (!conn.url || !window.hermesDesktop.workspace) {throw new Error(copy.failed)}
+          const identity = await window.hermesDesktop.workspace.identity(conn.url)
+
+          if (identity.authenticated === false) {
+            notify({ title: conn.label, message: copy.signedOut })
+
+            return
+          }
+
+          signedWorkspaceScope(identity)
+          notify({ title: conn.label, message: s.testOk })
+
+          return
+        }
+
+        const result = await bridge.test(conn.id)
+        const reachable = result.ok === true || result.reachable === true
+
+        if (reachable) {
+          notify({ title: conn.label, message: s.testOk })
+          // A successful Test may have warmed a cold OAuth session that the
+          // roster missed; explicit recovery should bypass its cache window.
+          void refreshFleetRoster({ force: true })
+        } else {
+          notifyError(new Error(result.error || conn.label), s.testFailed)
+        }
+      } catch (err) {
+        notifyError(err, s.testFailed)
+      } finally {
+        setTestingId(null)
+      }
+    },
+    [bridge, copy, s.testFailed, s.testOk]
+  )
+
+  return { test, testingId }
+}
+
 /**
  * The connections registry section of Settings → Gateways: manage the named
  * agent sources (local runtime + any number of remote gateways / Hermes Cloud
@@ -226,7 +383,7 @@ export function ConnectionsRegistrySection() {
   const [editor, setEditor] = useState<EditorState | null>(null)
   const [saving, setSaving] = useState(false)
   const [busyId, setBusyId] = useState<null | string>(null)
-  const [testingId, setTestingId] = useState<null | string>(null)
+  const { test, testingId } = useRegistryTest()
   const [removeTarget, setRemoveTarget] = useState<DesktopRegistryConnection | null>(null)
   const [plainTextConfirm, setPlainTextConfirm] = useState(false)
   const [launchModeBusy, setLaunchModeBusy] = useState(false)
@@ -245,7 +402,7 @@ export function ConnectionsRegistrySection() {
 
   const remote = useRemoteSetup({
     host: 'registry',
-    enabled: editor?.kind === 'remote' || editor?.kind === 'cloud',
+    enabled: isGatewayEditor(editor),
     onNotice: notify,
     // The registry draft can sign in BEFORE it is saved: the login carries
     // the draft's identity so the main process settles the id the save will
@@ -318,7 +475,7 @@ export function ConnectionsRegistrySection() {
       // Duplicate prevention lives in the save path (not just a disabled
       // button): reject a candidate that collides with an existing entry with
       // an inline error before anything crosses the IPC boundary.
-      const dupe = findDuplicateConnection({ ...editor, url: remote.credentials.url }, registry?.connections ?? [])
+      const dupe = findDuplicateConnection({ ...editor, url: editor.workspaceUrl ?? remote.credentials.url }, registry?.connections ?? [])
 
       if (dupe) {
         setDupeError(
@@ -336,48 +493,7 @@ export function ConnectionsRegistrySection() {
       setSaving(true)
 
       try {
-        const payload: DesktopRegistryConnectionInput = {
-          kind: editor.kind,
-          label: editor.label
-        }
-
-        if (editor.id) {
-          payload.id = editor.id
-        }
-
-        if (editor.kind === 'remote' || editor.kind === 'cloud') {
-          payload.url = remote.payload.remoteUrl
-          payload.authMode = editor.kind === 'cloud' ? 'oauth' : remote.credentials.authMode
-
-          if (editor.kind === 'remote' && remote.payload.remoteToken) {
-            payload.token = remote.payload.remoteToken
-          }
-
-          if (allowPlainTextToken) {
-            payload.allowPlainTextToken = true
-          }
-
-          // Authoritative header map: typed value → new secret; empty value on
-          // a stored row → null (keep saved secret); a removed row is simply
-          // absent, which clears it server-side.
-          const headerEntries = editor.headers
-            .map(row => ({ name: row.name.trim(), stored: row.stored, value: row.value.trim() }))
-            .filter(row => row.name)
-
-          if (headerEntries.length > 0 || editor.headers.length === 0) {
-            payload.headers = Object.fromEntries(
-              headerEntries.map(row => [row.name, row.value ? row.value : row.stored ? null : ''])
-            )
-          }
-        } else if (editor.kind === 'ssh') {
-          // The composite host string (user@host:port) is the single source
-          // of truth — never send separate user/port (see editorFromConnection).
-          payload.host = editor.host
-          payload.keyPath = editor.keyPath || undefined
-          payload.remoteHermesPath = editor.remoteHermesPath.trim()
-        }
-
-        const result = await bridge.save(payload)
+        const result = await bridge.save(registryInput(editor, { credentials: remote.credentials, payload: remote.payload }, allowPlainTextToken))
         publishRegistry(result.registry)
         setEditor(null)
         setPlainTextConfirm(false)
@@ -470,35 +586,6 @@ export function ConnectionsRegistrySection() {
       }
     },
     [bridge, publishRegistry, s.saveFailed]
-  )
-
-  const test = useCallback(
-    async (conn: DesktopRegistryConnection) => {
-      if (!bridge) {
-        return
-      }
-
-      setTestingId(conn.id)
-
-      try {
-        const result = await bridge.test(conn.id)
-        const reachable = result.ok === true || result.reachable === true
-
-        if (reachable) {
-          notify({ title: conn.label, message: s.testOk })
-          // A successful Test may have warmed a cold OAuth session that the
-          // roster missed; explicit recovery should bypass its cache window.
-          void refreshFleetRoster({ force: true })
-        } else {
-          notifyError(new Error(result.error || conn.label), s.testFailed)
-        }
-      } catch (err) {
-        notifyError(err, s.testFailed)
-      } finally {
-        setTestingId(null)
-      }
-    },
-    [bridge, s.testFailed, s.testOk]
   )
 
   // Fan out `hermes update` to every eligible source; per-connection results
@@ -737,7 +824,14 @@ export function ConnectionsRegistrySection() {
             title={s.labelTitle}
           />
 
-          {(editor.kind === 'remote' || editor.kind === 'cloud') && (
+          {editor.workspaceUrl !== undefined && (
+            <WorkspaceEditor disabled={saving} onChange={workspaceUrl => {
+              setDupeError(null)
+              setEditor({ ...editor, workspaceUrl })
+            }} url={editor.workspaceUrl} />
+          )}
+
+          {isGatewayEditor(editor) && (
             <RemoteSetupFields
               disabled={saving}
               onUrlChange={() => setDupeError(null)}
@@ -746,7 +840,7 @@ export function ConnectionsRegistrySection() {
             />
           )}
 
-          {editor.kind === 'cloud' && (
+          {isGatewayEditor(editor) && editor.kind === 'cloud' && (
             <ListRow
               action={
                 remote.credentials.oauthConnected ? (
@@ -777,7 +871,7 @@ export function ConnectionsRegistrySection() {
             />
           )}
 
-          {(editor.kind === 'remote' || editor.kind === 'cloud') && (
+          {isGatewayEditor(editor) && (
             <div className="grid gap-2">
               <div>
                 <div className="text-sm font-medium">{s.headersTitle}</div>

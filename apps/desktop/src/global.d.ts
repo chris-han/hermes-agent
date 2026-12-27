@@ -9,8 +9,8 @@ import type { HudModifierApi } from '../electron/hud-modifier-types'
 import type { MachineProfile } from '../electron/machine-profile'
 import type { WindowCloseAction, WindowCloseRequest, WindowCloseResult } from '../electron/minimize-to-tray'
 import type { HermesNotification } from '../electron/notification-types'
-import type { PreviewPopupApi } from '../electron/preview-popup-types'
 import type { KeepAwakeMode } from '../electron/power-save'
+import type { PreviewPopupApi } from '../electron/preview-popup-types'
 import type { DesktopWorkspaceApi, WorkspaceScope } from '../electron/semantier-workspace-ipc'
 import type { UpdateHoldWire } from '../electron/update-hold-types'
 import type { DeliverySourceId, DeliverySourceStatus } from '../electron/updater/delivery-source'
@@ -280,6 +280,7 @@ declare global {
         agentSignIn: (dashboardUrl: string) => Promise<DesktopCloudAgentSignInResult>
       }
       profile: {
+        getStartup?: () => Promise<(DesktopProfileRoute & { useSourceProfile?: boolean }) | null>
         getDefault: () => Promise<DesktopProfileRoute | null>
         setDefault: (route: DesktopProfileRoute) => Promise<DesktopProfileRoute>
         onDefaultChanged: (callback: (route: DesktopProfileRoute | null) => void) => () => void
@@ -1228,8 +1229,7 @@ export interface DesktopConnectionsRegistry {
   version: number
   // id of the connection that owns the window/primary backend.
   primary: string
-  // Preserve old installs by defaulting to the explicit primary; users may
-  // instead resume the last successfully opened source.
+  // Main resolves the effective launch setting separately from the legacy field.
   launchMode?: 'last-used' | 'primary'
   // Last source the Sessions workspace opened successfully. Optional for
   // compatibility with an older Electron main during a rolling app update.

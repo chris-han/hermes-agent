@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
 import { type ComponentProps, lazy, type ReactNode, Suspense, useEffect, useState } from 'react'
 
+import { useWorkspaceSignIn } from '@/app/chat/sidebar/use-workspace-sign-in'
 import { Button } from '@/components/ui/button'
 import { DialogCloseButton } from '@/components/ui/dialog'
 import { DialogPortalContainerContext } from '@/components/ui/dialog-portal-context'
@@ -9,6 +10,7 @@ import { Loader } from '@/components/ui/loader'
 import { LogView } from '@/components/ui/log-view'
 import type { DesktopConnectionConfig, DesktopOauthLoginResult } from '@/global'
 import { useI18n } from '@/i18n'
+import { cloudAccountCopy } from '@/i18n/cloud-account'
 import { reestablishCloudAgentSession } from '@/lib/cloud-agent-session'
 import { DESKTOP_DOCS_URL } from '@/lib/docs'
 import { openExternalLink } from '@/lib/external-link'
@@ -24,9 +26,11 @@ import {
   SlidersHorizontal,
   Wrench
 } from '@/lib/icons'
+import { authenticateWorkspace } from '@/lib/semantier-workspace-connection'
 import { $desktopBoot } from '@/store/boot'
 import { notify, notifyError } from '@/store/notifications'
 import { $desktopOnboarding } from '@/store/onboarding'
+import { $connection } from '@/store/session'
 
 import { classifyLocalBootFailure, type LocalBootFailureCopy, localBootFailureCopy } from './boot-failure-cause'
 import type { RemoteReauth } from './boot-failure-reauth'
@@ -98,6 +102,124 @@ function BootFailureModal({
   )
 }
 
+type RecoveryVariant = ComponentProps<typeof Button>['variant']
+interface RecoveryAction {
+  key: string
+  label: string
+  onClick: () => void
+  icon?: ReactNode
+  variant?: RecoveryVariant
+  busy?: Exclude<BusyAction, null>
+}
+
+function useBootAuthentication(visible: boolean, error: string | null, setBusy: (value: BusyAction) => void) {
+  const { locale, t } = useI18n()
+  const connection = useStore($connection)
+  const workspace = connection?.transport === 'semantier-workspace-http' ? connection : null
+  // A failed cold dial may not have published a descriptor yet. Never infer
+  // an origin from an error string or use an unrelated saved gateway for it.
+  const workspaceFailure = !!workspace || error?.includes('Sign in to the Semantier Cloud workspace before connecting.')
+  const enabled = visible && !workspaceFailure
+  const owner = visible && workspace ? JSON.stringify([error, workspace.connectionId, workspace.baseUrl]) : null
+  const { dialog, prompt } = useWorkspaceSignIn(owner)
+
+  const [remoteReauth, setRemoteReauth] = useState<RemoteReauth | null>(null)
+  const [connectionConfig, setConnectionConfig] = useState<DesktopConnectionConfig | null>(null)
+  // A remote/cloud backend that failed to boot is fixable from gateway settings,
+  // so the escape hatch earns emphasis (local failures keep it as a quiet ghost).
+  const [remoteFailure, setRemoteFailure] = useState(false)
+  // Resolve whether this boot failure is a remote-gateway reauth so we can
+  // offer the actionable "Sign in" path instead of the local-only recovery
+  // buttons. Runs whenever the overlay becomes visible.
+  useEffect(() => {
+    if (!enabled) {
+      setRemoteReauth(null)
+      setConnectionConfig(null)
+      setRemoteFailure(false)
+
+      return
+    }
+
+    let cancelled = false
+
+    void (async () => {
+      const desktop = window.hermesDesktop
+
+      if (!desktop?.getConnectionConfig) {
+        return
+      }
+
+      let config: DesktopConnectionConfig
+
+      try {
+        config = await desktop.getConnectionConfig()
+      } catch {
+        return
+      }
+
+      if (cancelled) {
+        return
+      }
+
+      setConnectionConfig(config)
+      setRemoteFailure(isRemoteConfig(config))
+
+      if (!isRemoteReauthFailure(config, error)) {
+        return
+      }
+
+      // Best-effort probe for the provider shape so the button copy matches
+      // what the user will see in the login window (password form vs OAuth
+      // redirect). Probe failure just keeps the generic copy.
+      let shape = deriveProviderShape(null)
+
+      try {
+        const probe = await desktop.probeConnectionConfig(config.remoteUrl)
+        shape = deriveProviderShape(probe?.providers)
+      } catch {
+        // Generic copy is fine.
+      }
+
+      if (!cancelled) {
+        setRemoteReauth({ url: config.remoteUrl, ...shape })
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [enabled, error])
+
+  const workspaceActions: RecoveryAction[] = []
+
+  if (workspace?.baseUrl) {
+    const signIn = async () => {
+      const current = () => $connection.get() === workspace && $desktopBoot.get().error === error
+      setBusy('signin')
+
+      try {
+        // The existing account-changed listener owns any authenticated reconnect.
+        await authenticateWorkspace(workspace.baseUrl, current, prompt)
+      } catch {
+        if (current()) {notifyError(new Error(t.boot.failure.signInFailed), t.boot.failure.signInFailed)}
+      } finally {
+        setBusy(null)
+      }
+    }
+
+    workspaceActions.push({
+      key: 'signin', label: cloudAccountCopy(locale).signIn, onClick: () => void signIn(), icon: <LogIn />, busy: 'signin'
+    })
+  }
+
+  return {
+    connectionConfig: enabled ? connectionConfig : null,
+    remoteFailure: workspaceFailure || remoteFailure,
+    remoteReauth: enabled ? remoteReauth : null,
+    workspaceActions, dialog: owner ? dialog : null
+  }
+}
+
 export function BootFailureOverlay() {
   const boot = useStore($desktopBoot)
   const onboarding = useStore($desktopOnboarding)
@@ -105,11 +227,6 @@ export function BootFailureOverlay() {
   const [busy, setBusy] = useState<BusyAction>(null)
   const [logs, setLogs] = useState<string[]>([])
   const [showLogs, setShowLogs] = useState(false)
-  const [remoteReauth, setRemoteReauth] = useState<RemoteReauth | null>(null)
-  const [connectionConfig, setConnectionConfig] = useState<DesktopConnectionConfig | null>(null)
-  // A remote/cloud backend that failed to boot is fixable from gateway settings,
-  // so the escape hatch earns emphasis (local failures keep it as a quiet ghost).
-  const [remoteFailure, setRemoteFailure] = useState(false)
   // A bundled install (payload ships in-app) has no installer to repair with.
   // Read from the bootstrap state snapshot so Repair is never offered there;
   // "Reinstall the app" replaces it only when the payload itself is damaged.
@@ -167,70 +284,14 @@ export function BootFailureOverlay() {
     }
   }, [boot.error, visible])
 
-  // Resolve whether this boot failure is a remote-gateway reauth so we can
-  // offer the actionable "Sign in" path instead of the local-only recovery
-  // buttons. Runs whenever the overlay becomes visible.
+  const showing = visible && !suppressed
+  const { connectionConfig, remoteFailure, remoteReauth, workspaceActions, dialog } = useBootAuthentication(showing, boot.error, setBusy)
+
   useEffect(() => {
-    if (!visible) {
-      setRemoteReauth(null)
-      setConnectionConfig(null)
-      setRemoteFailure(false)
-      setView('recovery')
+    if (!visible) {setView('recovery')}
+  }, [visible])
 
-      return
-    }
-
-    let cancelled = false
-
-    void (async () => {
-      const desktop = window.hermesDesktop
-
-      if (!desktop?.getConnectionConfig) {
-        return
-      }
-
-      let config: DesktopConnectionConfig
-
-      try {
-        config = await desktop.getConnectionConfig()
-      } catch {
-        return
-      }
-
-      if (cancelled) {
-        return
-      }
-
-      setConnectionConfig(config)
-      setRemoteFailure(isRemoteConfig(config))
-
-      if (!isRemoteReauthFailure(config, boot.error)) {
-        return
-      }
-
-      // Best-effort probe for the provider shape so the button copy matches
-      // what the user will see in the login window (password form vs OAuth
-      // redirect). Probe failure just keeps the generic copy.
-      let shape = deriveProviderShape(null)
-
-      try {
-        const probe = await desktop.probeConnectionConfig(config.remoteUrl)
-        shape = deriveProviderShape(probe?.providers)
-      } catch {
-        // Generic copy is fine.
-      }
-
-      if (!cancelled) {
-        setRemoteReauth({ url: config.remoteUrl, ...shape })
-      }
-    })()
-
-    return () => {
-      cancelled = true
-    }
-  }, [boot.error, visible])
-
-  if (!visible || suppressed) {
+  if (!showing) {
     return null
   }
 
@@ -370,16 +431,6 @@ export function BootFailureOverlay() {
   // Sign in for a lapsed remote session, Gateway settings for other remote
   // failures, Repair for a repairable missing install, Retry otherwise.
   // Open logs is always appended.
-  type RecoveryVariant = ComponentProps<typeof Button>['variant']
-  interface RecoveryAction {
-    key: string
-    label: string
-    onClick: () => void
-    icon?: ReactNode
-    variant?: RecoveryVariant
-    busy?: Exclude<BusyAction, null>
-  }
-
   const settingsAction: RecoveryAction = {
     key: 'settings',
     label: copy.gatewaySettings,
@@ -450,7 +501,7 @@ export function BootFailureOverlay() {
     ]
     hint = copy.cloudDownHint
   } else if (remoteFailure) {
-    actions = [settingsAction, { ...retryAction, variant: 'secondary' }, localAction]
+    actions = [...workspaceActions, settingsAction, { ...retryAction, variant: 'secondary' }, localAction]
     hint = copy.remoteFailureHint
   } else {
     // Local failure: Use-local is redundant with Retry (both re-target local), so
@@ -516,6 +567,7 @@ export function BootFailureOverlay() {
 
   return (
     <BootFailureModal onDismiss={dismiss}>
+      {dialog}
       <div
         className="relative max-h-[86vh] w-full max-w-[40rem] overflow-y-auto rounded-xl border border-(--stroke-nous) bg-(--ui-bg-card)"
         data-slot="boot-recovery-panel"
@@ -523,10 +575,10 @@ export function BootFailureOverlay() {
         <DialogCloseButton />
         <div className="grid gap-3 px-5 pt-5">
           <div className="flex items-center gap-3 pr-8">
-            <svg aria-hidden="true" className="shrink-0" data-slot="boot-recovery-icon" width="1.25rem" height="1.25rem" viewBox="0 0 24 24">
+            <svg aria-hidden="true" className="shrink-0" data-slot="boot-recovery-icon" height="1.25rem" viewBox="0 0 24 24" width="1.25rem">
               <circle cx="12" cy="12" r="10" />
-              <path d="M12 6.5v6.75" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-              <circle cx="12" cy="17" r="0.9" fill="currentColor" />
+              <path d="M12 6.5v6.75" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.5" />
+              <circle cx="12" cy="17" fill="currentColor" r="0.9" />
             </svg>
             <DialogPrimitive.Title asChild>
               <h2 className="text-[0.9375rem] font-semibold tracking-tight">

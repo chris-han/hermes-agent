@@ -36,6 +36,7 @@ import {
   normAuthMode
 } from './connection-config'
 import { matchingConnectionId, type StoredRoute } from './connection-route-identity'
+import { DESKTOP_PROFILE_NAME_RE } from './desktop-profile'
 import { normalizeSemantierWorkspaceOrigin } from './semantier-workspace-client'
 
 export const REGISTRY_VERSION = 2
@@ -109,6 +110,11 @@ export interface ConnectionRegistry {
   /** Last source the Sessions workspace successfully opened. Additive in v2
    * so registries written before multi-source switching still normalize. */
   lastUsed: string
+  /** Legacy lastUsed that no longer resolves. Never dial a replacement on boot. */
+  unavailableLastUsed?: string
+  /** v2 also seeds lastUsed from primary. Only activation writes this pair. */
+  lastSession?: { connectionId: string; profile: string }
+  launchModeExplicit?: true
   connections: RegistryConnection[]
   /** Entries preserved from a malformed load — absent when empty. */
   quarantined?: QuarantinedRegistryEntry[]
@@ -1222,6 +1228,27 @@ function localEntry(label = 'This device'): RegistryConnection {
   return { id: LOCAL_CONNECTION_ID, kind: 'local', label }
 }
 
+function restoreStartupSelection(
+  parsed: Record<string, unknown>,
+  storedLastUsed: string,
+  normalized: ConnectionRegistry
+) {
+  if (parsed.launchModeExplicit === true && (parsed.launchMode === 'primary' || parsed.launchMode === 'last-used')) {
+    normalized.launchModeExplicit = true
+  }
+
+  const unavailable = parsed.unavailableLastUsed || (storedLastUsed !== normalized.lastUsed ? storedLastUsed : '')
+  if (typeof unavailable === 'string' && unavailable) { normalized.unavailableLastUsed = unavailable }
+
+  const session = parsed.lastSession as Partial<NonNullable<ConnectionRegistry['lastSession']>> | undefined
+
+  if (typeof session?.connectionId === 'string' && session.connectionId && typeof session.profile === 'string' &&
+      DESKTOP_PROFILE_NAME_RE.test(session.profile)) {
+    // Preserve an unavailable binding for recovery. Never substitute primary.
+    normalized.lastSession = { connectionId: session.connectionId, profile: session.profile }
+  }
+}
+
 /**
  * Coerce arbitrary parsed JSON into a valid registry: version stamped, a
  * local entry guaranteed, labels de-duplicated defensively (suffix, never
@@ -1415,6 +1442,8 @@ export function normalizeRegistry(raw: unknown): ConnectionRegistry {
     lastUsed: connections.some(c => c.id === storedLastUsed) ? storedLastUsed : primary,
     connections
   }
+
+  restoreStartupSelection(parsed, storedLastUsed, normalized)
 
   if (typeof parsed.installationId === 'string' && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(parsed.installationId)) {
     normalized.installationId = parsed.installationId
@@ -1613,6 +1642,7 @@ export function removeConnection(registry: ConnectionRegistry, id: string): Conn
   return {
     ...registry,
     primary,
+    lastSession: registry.lastSession?.connectionId === id ? undefined : registry.lastSession,
     lastUsed: registry.lastUsed === id ? primary : registry.lastUsed,
     connections: registry.connections.filter(c => c.id !== id)
   }
@@ -1624,16 +1654,19 @@ export function setPrimaryConnection(registry: ConnectionRegistry, id: string): 
     throw new Error(`No connection with id "${id}".`)
   }
 
-  return { ...registry, primary: id }
+  return { ...registry, primary: id, launchModeExplicit: true }
 }
 
 /** Remember the last source the Sessions workspace opened successfully. */
-export function setLastUsedConnection(registry: ConnectionRegistry, id: string): ConnectionRegistry {
+export function setLastUsedConnection(registry: ConnectionRegistry, id: string, profile?: string): ConnectionRegistry {
   if (!registry.connections.some(c => c.id === id)) {
     throw new Error(`No connection with id "${id}".`)
   }
 
-  return { ...registry, lastUsed: id }
+  return {
+    ...registry, lastUsed: id, unavailableLastUsed: undefined,
+    lastSession: profile ? { connectionId: id, profile } : undefined
+  }
 }
 
 /**
@@ -1656,7 +1689,7 @@ export function reconcileAppliedGlobalConnection(
 
   if (!modeIsRemoteLike(mode)) {
     if (mode === 'local') {
-      return { ...registry, primary: LOCAL_CONNECTION_ID, lastUsed: LOCAL_CONNECTION_ID }
+      return { ...registry, primary: LOCAL_CONNECTION_ID, lastUsed: LOCAL_CONNECTION_ID, lastSession: undefined, unavailableLastUsed: undefined }
     }
 
     // SSH registry identity is managed by its existing registry editor and
@@ -1710,7 +1743,7 @@ export function reconcileAppliedGlobalConnection(
   return {
     ...upsertConnection(registry, entry),
     primary: entry.id,
-    lastUsed: entry.id
+    lastUsed: entry.id, lastSession: undefined, unavailableLastUsed: undefined
   }
 }
 
@@ -1855,7 +1888,7 @@ export function reconcileRegistryDrift(
     return unchanged
   }
 
-  return { changed: true, registry: reconcileAppliedGlobalConnection(registry, config) }
+  return { changed: true, registry: { ...reconcileAppliedGlobalConnection(registry, config), lastSession: registry.lastSession, unavailableLastUsed: registry.unavailableLastUsed } }
 }
 
 /** Choose whether launch restores the explicit primary or the last-used source. */
@@ -1864,5 +1897,30 @@ export function setConnectionLaunchMode(registry: ConnectionRegistry, launchMode
     throw new Error(`Unknown connection launch mode "${String(launchMode)}".`)
   }
 
-  return { ...registry, launchMode }
+  return { ...registry, launchMode, launchModeExplicit: true }
+}
+
+// Keep preference provenance private and return only safe quarantine notices.
+export function rendererRegistrySnapshot<T>(
+  registry: ConnectionRegistry,
+  secureTokenStorage: boolean,
+  sanitizeRegistryConnection: (entry: RegistryConnection) => T
+) {
+  return {
+    version: registry.version,
+    primary: registry.primary,
+    launchMode: registry.launchModeExplicit ? registry.launchMode : 'last-used',
+    lastUsed: registry.lastUsed,
+    secureTokenStorage,
+    connections: registry.connections.map(sanitizeRegistryConnection),
+    // Surface quarantined-entry NOTICES only (reason + best-effort label) —
+    // the raw entries can carry token envelopes and stay in the file (#94246).
+    quarantined: (registry.quarantined || []).map(q => ({
+      reason: String(q?.reason || 'unknown'),
+      label:
+        q && q.entry && typeof q.entry === 'object' && typeof (q.entry as any).label === 'string'
+          ? (q.entry as any).label
+          : ''
+    }))
+  }
 }

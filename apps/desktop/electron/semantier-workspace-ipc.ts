@@ -9,6 +9,8 @@ import { launchCloudWorkerTurn } from './cloud-worker-turn'
 import type {ManagedDeviceEnrollment} from './managed-device-enrollment'
 import type {PersonalCapabilitySync,PersonalPin,PersonalSnapshot} from './personal-capability-sync'
 import type { TenderWorkbenchOperationResult, TenderWorkbenchReadResult } from './semantier-tender-workbench-transport'
+import type { WorkspaceAuthApi } from './semantier-workspace-auth'
+import { registerWorkspaceAuthentication } from './semantier-workspace-auth-ipc'
 import type { TutorProgress } from './semantier-workspace-client'
 import { assertWorkspaceScope, createSemantierWorkspaceClient, desktopOperationsOwnerPath, type ManagedDeviceInventory, type ManagedDevicePermission, type PersistentFollowup, requireNativeCompletion, requireWorkspaceCompletion, type WingmanCapability, WORKSPACE_USER_STOP_ERROR, workspaceDesktopRead, type WorkspaceHistory, type WorkspaceIdentity, type WorkspaceMainContext, type WorkspaceNativeCancellation, type WorkspaceNativeSnapshot, type WorkspaceNativeSubmission, type WorkspaceScope, workspaceSidebarSessions, type WorkspaceWeixinApproval, type WorkspaceWeixinAssignment, type WorkspaceWeixinWork, type WorkspaceWingmanProfile } from './semantier-workspace-client'
 import type { WorkspaceProject, WorkspaceProjectCommit, WorkspaceProjectContinuation, WorkspaceProjectHead, WorkspaceProjectMaterials, WorkspaceProjectPin } from './semantier-workspace-client'
@@ -17,7 +19,7 @@ import { SocialDraftEffectOwner, SocialPreviewOwner, type SocialPreviewRequest }
 export { assertWorkspaceScope } from './semantier-workspace-client'
 export type { WorkspaceScope } from './semantier-workspace-client'
 
-export interface DesktopWorkspaceApi {
+export interface DesktopWorkspaceApi extends WorkspaceAuthApi {
   projectMaterials: (origin: string, scope: WorkspaceScope) => Promise<WorkspaceProjectMaterials>
   projects: (origin: string, scope: WorkspaceScope) => Promise<WorkspaceProject[]>
   createProject: (origin: string, scope: WorkspaceScope, graph: WorkspaceProjectPin, consent: true) => Promise<WorkspaceProject>
@@ -42,14 +44,9 @@ export interface DesktopWorkspaceApi {
   cancelTenderWorkbenchOperation: (requestId:string) => Promise<void>
   tenderWorkbenchCreate: (origin:string,scope:WorkspaceScope,label:string,requestIdentity:string) => Promise<TenderWorkbenchReadResult>
   tenderWorkbenchOperation: (origin:string,scope:WorkspaceScope,path:string,method:string,requestId:string,session?:string,body?:Record<string,unknown>) => Promise<TenderWorkbenchOperationResult>
-  login: (origin: string) => Promise<WorkspaceIdentity>
   logout: (origin: string) => Promise<void>
-  passwordLogin: (origin: string, login: string, password: string) => Promise<WorkspaceIdentity>
   saveAccount: (origin: string, scope: WorkspaceScope, displayName: string) => Promise<WorkspaceIdentity>
   openWorkspace: (origin: string, scope: WorkspaceScope) => Promise<string>
-  startWeixin: (origin: string, provider?: 'weixin' | 'weixin_pc', purpose?: 'login' | 'link') => Promise<{ state: string; status: string; scanData: string }>
-  weixinStatus: (origin: string, state: string) => Promise<{ status: string; resolution?: string; qrImage?: string }>
-  resolveWeixin: (origin: string, resolution: string, action: 'switch_existing' | 'create_new_and_rebind') => Promise<WorkspaceIdentity>
   onIdentityChanged: (callback: (origin: string) => void) => () => void
   wingmanCapability: (origin: string, scope: WorkspaceScope, enabled?: boolean) => Promise<WingmanCapability>
   persistentFollowups: (origin: string, scope: WorkspaceScope) => Promise<{ items: PersistentFollowup[] }>
@@ -361,68 +358,7 @@ return personal}
     return result
   })
   ipcMain.handle('hermes:workspace:identity', (_event, origin: string) => readPendingWorkspaceIdentity(workspace(origin)))
-  ipcMain.handle('hermes:workspace:logout', async (_event, origin: string) => {
-    await changeAccount(new URL(origin).origin)
-    const { owned, client } = workspace(origin)
-
-    try {
-      await client.logout()
-    } finally {
-      await owned.clearStorageData()
-      await owned.clearCache()
-      onAccountChanged?.(new URL(origin).origin, false)
-    }
-  })
-
-  const signedIdentity = async (target: ReturnType<typeof workspace>) => {
-    const identity = await target.client.identity()
-
-    if (identity.authenticated) {
-      await target.owned.cookies.flushStore()
-      onAccountChanged?.(target.origin, true)
-    }
-
-    return identity
-  }
-
-  ipcMain.handle('hermes:workspace:password-login', async (_event, origin: string, login: string, password: string) => {
-    const target = workspace(origin)
-    await changeAccount(target.origin)
-    await target.client.passwordLogin(login, password)
-
-    return signedIdentity(target)
-  })
-  ipcMain.handle('hermes:workspace:start-weixin', async (_event, origin: string,
-    provider: 'weixin' | 'weixin_pc' = 'weixin', purpose: 'login' | 'link' = 'login') => {
-    if ((provider !== 'weixin' && provider !== 'weixin_pc') ||
-      (purpose !== 'login' && purpose !== 'link')) {
-      throw new Error('Unsupported Weixin QR action')
-    }
-
-    const target = workspace(origin)
-
-    if (purpose === 'login') {await changeAccount(target.origin)}
-
-    const result = await target.client.startWeixin(provider, purpose)
-
-    if (result.status === 'linked') {await signedIdentity(target)}
-
-    return result
-  })
-  ipcMain.handle('hermes:workspace:weixin-status', async (_event, origin: string, state: string) => {
-    const target = workspace(origin)
-    const status = await target.client.weixinStatus(state)
-
-    if (status.status === 'confirmed' || status.status === 'linked') {await signedIdentity(target)}
-
-    return status
-  })
-  ipcMain.handle('hermes:workspace:resolve-weixin', async (_event, origin: string, resolution: string, action: 'switch_existing' | 'create_new_and_rebind') => {
-    const target = workspace(origin)
-    await target.client.resolveWeixin(resolution, action)
-
-    return signedIdentity(target)
-  })
+  registerWorkspaceAuthentication(workspace, changeAccount, onAccountChanged)
   ipcMain.handle('hermes:workspace:save-account', async (_event, origin: string, scope: WorkspaceScope, displayName: string) => {
     const target = workspace(origin)
     assertWorkspaceScope(await target.client.identity(), scope)
@@ -440,47 +376,6 @@ return personal}
     assertWorkspaceScope(await target.client.identity(), scope)
 
     return target.partition
-  })
-  ipcMain.handle('hermes:workspace:login', async (_event, origin: string) => {
-    await changeAccount(new URL(origin).origin)
-    const target = workspace(origin)
-
-    const win = new BrowserWindow({
-      width: 520, height: 720, title: 'Semantier Cloud',
-      webPreferences: { session: target.owned, sandbox: true, contextIsolation: true, nodeIntegration: false }
-    })
-
-    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-    win.webContents.on('will-navigate', (event, url) => {
-      if (new URL(url).origin !== target.origin) { event.preventDefault() }
-    })
-
-    try {
-      await win.loadURL(target.origin)
-      const deadline = Date.now() + 120_000
-
-      while (!win.isDestroyed() && Date.now() < deadline) {
-        try {
-          const identity = await target.client.identity()
-
-          if (identity.authenticated && !win.isDestroyed()) {
-            await target.owned.cookies.flushStore()
-
-            if (win.isDestroyed()) { return { authenticated: false } }
-            onAccountChanged?.(target.origin, true)
-
-            return identity
-          }
-        } catch { /* The hosted sign-in owns authentication; wait for its cookie. */ }
-
-        await new Promise(resolve => setTimeout(resolve, 500))
-      }
-
-      if (win.isDestroyed()) { return { authenticated: false } }
-      throw new Error('Semantier Cloud sign-in timed out.')
-    } finally {
-      if (!win.isDestroyed()) { win.close() }
-    }
   })
   ipcMain.handle('hermes:workspace:wingman-capability', async (_event, origin: string, scope: WorkspaceScope, enabled?: boolean) => {
     const { client } = workspace(origin)

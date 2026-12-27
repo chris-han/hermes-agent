@@ -26,14 +26,17 @@ import {
 } from '@/lib/connection-display'
 import { triggerHaptic } from '@/lib/haptics'
 import { Loader2 } from '@/lib/icons'
-import { authenticateWorkspace, DEFAULT_SEMANTIER_WORKSPACE_ORIGIN, ensureWorkspaceConnection } from '@/lib/semantier-workspace-connection'
+import { authenticateWorkspace, ensureWorkspaceConnection } from '@/lib/semantier-workspace-connection'
 import { cn } from '@/lib/utils'
 import { $activeConnectionId, $connectionsRegistry, $pendingConnectionId, selectConnection } from '@/store/connections'
 import { closeFindBar } from '@/store/find-in-page'
 import { notifyError } from '@/store/notifications'
 
+import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN } from '../../../../electron/semantier-workspace-auth'
+
 import { ConnectionGlyph } from './connection-glyph'
 import { useLocalDeviceSwitch } from './local-device-switch'
+import { useWorkspaceSignIn } from './use-workspace-sign-in'
 
 type EnvironmentTone = 'neutral' | 'connecting' | 'warning' | 'error'
 
@@ -70,6 +73,8 @@ export function ConnectionSwitcher({
   const [menuOpen, setMenuOpen] = useState(false)
   const connectionListRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const { dialog: cloudDialog, prompt, onMenuCloseAutoFocus } = useWorkspaceSignIn(activeConnectionId, triggerRef)
   const { dialog: localDeviceDialog, request: requestLocalDevice } = useLocalDeviceSwitch()
 
   const connections = useMemo(() => sortConnectionsForDisplay(registry?.connections ?? []), [registry?.connections])
@@ -127,13 +132,15 @@ export function ConnectionSwitcher({
     const revision = ++intent.current
     const initialConnection = $activeConnectionId.get()
     const isCurrent = () => intent.current === revision && $activeConnectionId.get() === initialConnection
-    const origin = connection?.url ?? DEFAULT_SEMANTIER_WORKSPACE_ORIGIN
+    const origin = connection ? connection.url : DEFAULT_SEMANTIER_WORKSPACE_ORIGIN
     signingInRef.current = true
     setSigningIn(true)
 
     void (async () => {
       try {
-        if (!await authenticateWorkspace(origin, isCurrent) || !isCurrent()) {return}
+        if (!origin) {throw new Error(cloudCopy.failed)}
+
+        if (!await authenticateWorkspace(origin, isCurrent, prompt) || !isCurrent()) {return}
 
         const target = connection ?? await ensureWorkspaceConnection(
           origin, $connectionsRegistry.get()?.connections ?? [], cloudCopy.title
@@ -153,7 +160,7 @@ export function ConnectionSwitcher({
     triggerHaptic('selection')
     const connection = connections.find(candidate => candidate.id === connectionId)
 
-    if (readiness && connection?.transport === 'semantier-workspace-http') {
+    if (connection?.transport === 'semantier-workspace-http') {
       chooseCloud(connection)
 
       return
@@ -190,6 +197,7 @@ export function ConnectionSwitcher({
         localLabel={readiness ? cloudCopy.thisDevice : undefined}
         pending={signingIn || pendingConnectionId !== null}
         readiness={readiness}
+        ref={triggerRef}
         showOrigin={showOrigin}
         title={title}
       />
@@ -226,6 +234,7 @@ export function ConnectionSwitcher({
           align="start"
           className={cn('min-w-52 max-w-72', extraContent && 'max-h-[min(80vh,36rem)] overflow-y-auto', searchable && 'w-72 overflow-hidden p-0')}
           collisionPadding={8}
+          onCloseAutoFocus={onMenuCloseAutoFocus}
           onKeyDownCapture={event => {
             if (searchable && (event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase() === 'f') {
               event.preventDefault()
@@ -288,7 +297,7 @@ export function ConnectionSwitcher({
               displayedConnections.map(connection => (
                 <DropdownMenuRadioItem
                   className={cn('min-w-0', searchable && dropdownMenuRow)}
-                  disabled={Boolean(readiness && signingIn && connection.transport === 'semantier-workspace-http')}
+                  disabled={Boolean(signingIn && connection.transport === 'semantier-workspace-http')}
                   key={connection.id}
                   onSelect={readiness && connection.id === activeConnectionId
                     ? () => choose(connection.id)
@@ -323,6 +332,7 @@ export function ConnectionSwitcher({
           )}
         </DropdownMenuContent>
       </DropdownMenu>
+      {cloudDialog}
       {localDeviceDialog}
     </div>
   )

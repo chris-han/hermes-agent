@@ -3,8 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 import type { HermesGateway } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { WingmanIcon } from '@/components/ui/wingman-icon'
-import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin } from '@/lib/semantier-workspace-connection'
 
+import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin } from '../../../electron/semantier-workspace-auth'
 import type { WorkspaceWeixinDraft, WorkspaceWeixinWork } from '../../../electron/semantier-workspace-client'
 
 import { CloudAccountDialog } from './sidebar/cloud-account-dialog'

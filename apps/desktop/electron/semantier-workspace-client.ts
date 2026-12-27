@@ -1,6 +1,7 @@
 import { agentSitrepAction, requireAgentSitrepCompletion } from '../../shared/src/workspace-session'
 
 import { normalizeTenderWorkbenchBody, normalizeTenderWorkbenchCreate, normalizeTenderWorkbenchOperation } from './semantier-tender-workbench-transport'
+import { readAccountJson, workspaceAuthRequests } from './semantier-workspace-auth'
 
 export const WORKSPACE_USER_STOP_ERROR = 'semantier.workspace.user_stop.v1'
 
@@ -12,8 +13,10 @@ export interface WorkspaceIdentity {
   protected_weixin_pc_qr?: boolean
   account_provisioning?: { inference_ready?: boolean; reason?: string | null }
   organization_id?: null | string
+  currentWorkspaceId?: null | string
+  membership_status?: null | string
   dataset_type?: null | string
-  user?: null | { user_id: string; workspace_id: string; name?: string; avatar_url?: null | string; password_login_name?: string | null; weixin_linked?: boolean; weixin_pc_linked?: boolean; weixin_pc_connection?: string }
+  user?: null | { user_id: string; workspace_id: string; organization_id?: string | null; membership_status?: string | null; name?: string; avatar_url?: null | string; password_login_name?: string | null; weixin_linked?: boolean; weixin_pc_linked?: boolean; weixin_pc_connection?: string }
   workspace?: null | { id: string; slug?: string }
 }
 
@@ -792,51 +795,16 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
       return {ok:true,provider:body.provider,model:body.model}
     },
-    async passwordLogin(login: string, password: string) {
-      await request('/auth/password/login', { login, password })
-    },
+    ...workspaceAuthRequests(request),
     async logout() {
       await request('/auth/logout', {})
     },
     async saveAccount(scope: WorkspaceScope, displayName: string) {
       await request('/auth/profile/complete', { display_name: displayName }, 'POST', undefined, scope)
     },
-    async startWeixin(provider: 'weixin' | 'weixin_pc' = 'weixin', purpose: 'login' | 'link' = 'login') {
-      try {
-        const data = await (await request('/auth/weixin/login/start', { purpose, ...(provider === 'weixin_pc' ? { provider } : {}) })).json()
-
-        return { state: String(data.state ?? ''), status: String(data.status ?? 'wait'), scanData: String(data.qr_scan_data ?? '') }
-      } catch (error) {
-        if (purpose === 'link' && (error as { statusCode?: number }).statusCode === 401) {
-          return { state: '', status: 'sign_in_required', scanData: '' }
-        }
-
-        throw error
-      }
-    },
-    async weixinStatus(state: string) {
-      const response = await request('/auth/weixin/login/status?state=' + encodeURIComponent(state)).catch(error => {
-        if ([502, 503, 504].includes((error as { statusCode?: number }).statusCode ?? 0)) {return null}
-
-        throw error
-      })
-
-      if (!response) {return { status: 'retry_later' }}
-
-      const data = await response.json()
-
-      return {
-        status: String(data.status),
-        qrImage: typeof data.qr_image === 'string' && data.qr_image.startsWith('data:image/png;base64,') ? data.qr_image : undefined,
-        resolution: typeof data.resolution === 'string' ? data.resolution : undefined
-      }
-    },
-    async resolveWeixin(resolution: string, action: 'switch_existing' | 'create_new_and_rebind') {
-      await request('/auth/weixin/login/resolve', { resolution, action })
-    },
     async identity(): Promise<WorkspaceIdentity> {
       try {
-        return await (await request('/auth/context')).json()
+        return await readAccountJson(await request('/auth/context'))
       } catch (error) {
         if ((error as { statusCode?: number }).statusCode === 401) {
           return { authenticated: false }

@@ -5,6 +5,7 @@ import { en } from '@/i18n/en'
 import { $desktopBoot } from '@/store/boot'
 import { $notifications } from '@/store/notifications'
 import { $desktopOnboarding } from '@/store/onboarding'
+import { $connection } from '@/store/session'
 
 import { BootFailureOverlay } from './boot-failure-overlay'
 
@@ -127,16 +128,16 @@ describe('BootFailureOverlay', () => {
     expect($desktopBoot.get().error).toBe(error)
     expect($desktopBoot.get().error).toBeTruthy()
 
-    $desktopBoot.set({ ...$desktopBoot.get(), error: 'A different startup failure' })
+    act(() => $desktopBoot.set({ ...$desktopBoot.get(), error: 'A different startup failure' }))
     rerender(<BootFailureOverlay />)
     expect(screen.getByRole('dialog', { name: /Semantier couldn't start/i })).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: /^close$/i }))
     expect(screen.queryByRole('dialog')).toBeNull()
 
-    $desktopBoot.set({ ...$desktopBoot.get(), error: null, running: false })
+    act(() => $desktopBoot.set({ ...$desktopBoot.get(), error: null, running: false }))
     rerender(<BootFailureOverlay />)
-    $desktopBoot.set({ ...$desktopBoot.get(), error, running: false })
+    act(() => $desktopBoot.set({ ...$desktopBoot.get(), error, running: false }))
     rerender(<BootFailureOverlay />)
 
     expect(screen.getByRole('dialog', { name: /Semantier couldn't start/i })).toBeTruthy()
@@ -188,6 +189,7 @@ describe('BootFailureOverlay', () => {
   it('emphasizes Repair rather than Retry for a repairable missing installation', async () => {
     const restore = stubDesktop({ mode: 'local' })
     $desktopBoot.set({ ...$desktopBoot.get(), error: 'Part of the installation is missing' })
+
     try {
       render(<BootFailureOverlay />)
       const repair = await screen.findByRole('button', { name: /repair install/i })
@@ -468,4 +470,56 @@ describe('BootFailureOverlay', () => {
       $notifications.set([])
     }
   })
+})
+
+it('uses the selected Semantier HTTP session for reauth instead of stale gateway config', async () => {
+  const origin = 'https://selected.example.invalid'
+  const oauth = vi.fn()
+  const probe = vi.fn()
+  const identity = vi.fn().mockResolvedValue({ authenticated: false, password_login_enabled: true })
+  const previous = $connection.get()
+  $connection.set({
+    baseUrl: origin, connectionId: 'regional', transport: 'semantier-workspace-http',
+    logs: [], token: '', wsUrl: '', isFullscreen: false, nativeOverlayWidth: 0, windowButtonPosition: null, mode: 'remote'
+  })
+
+  const restore = stubDesktop({ ...remoteToken, remoteAuthMode: 'oauth' }, {
+    workspace: { identity }, probeConnectionConfig: probe, oauthLoginConnectionConfig: oauth
+  })
+
+  try {
+    render(<BootFailureOverlay />)
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in to Semantier Cloud' }))
+    const modal = await screen.findByRole('dialog', { name: 'Sign in to Semantier Cloud' })
+    expect(modal.textContent).toContain(origin)
+    expect(modal.className).toContain('--z-setup')
+    const login = await screen.findByLabelText('Login')
+    await waitFor(() => expect(globalThis.document.activeElement).toBe(login))
+    expect(screen.getAllByRole('dialog', { hidden: true })).toHaveLength(2)
+    await act(async () => {fireEvent.keyDown(login, { key: 'Escape' })})
+    await waitFor(() => expect(modal.isConnected).toBe(false))
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Sign in to Semantier Cloud' })).toBeTruthy()
+    expect(identity.mock.calls.every(([url]) => url === origin)).toBe(true)
+    expect(probe).not.toHaveBeenCalled()
+    expect(oauth).not.toHaveBeenCalled()
+  } finally {
+    restore()
+    act(() => {$connection.set(previous)})
+  }
+})
+
+it('never uses a stale external provider when a Workspace cold start has no resolved origin', async () => {
+  const probe = vi.fn()
+  const restore = stubDesktop({ ...remoteToken, remoteAuthMode: 'oauth' }, { probeConnectionConfig: probe })
+  $desktopBoot.set({ ...$desktopBoot.get(), error: 'Sign in to the Semantier Cloud workspace before connecting.' })
+
+  try {
+    await act(async () => {render(<BootFailureOverlay />)})
+    expect(screen.queryByRole('button', { name: /sign out & sign in/i })).toBeNull()
+    expect(screen.getByRole('button', { name: /gateway settings/i })).toBeTruthy()
+    expect(probe).not.toHaveBeenCalled()
+  } finally {
+    restore()
+  }
 })

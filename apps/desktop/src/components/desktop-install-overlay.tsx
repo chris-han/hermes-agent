@@ -15,6 +15,7 @@ import type {
   DesktopBootstrapState
 } from '@/global'
 import { useI18n } from '@/i18n'
+import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
 import { AlertCircle, ChevronDown, ChevronRight, Globe, iconSize, Loader2, Monitor } from '@/lib/icons'
 import { capitalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
@@ -292,6 +293,17 @@ function applyEvent(state: DesktopBootstrapState, ev: DesktopBootstrapEvent): De
   return state
 }
 
+function LocalSetupHeading() {
+  const { t, locale } = useI18n()
+
+  return (
+    <>
+      <p className="text-sm text-muted-foreground">{semantierWorkspaceCopy(locale).thisDevice}</p>
+      <h2 className="text-xl font-semibold tracking-tight">{t.install.setupChoiceTitle}</h2>
+    </>
+  )
+}
+
 export function DesktopInstallOverlay({ enabled = true }: DesktopInstallOverlayProps) {
   const { t } = useI18n()
   const copy = t.install
@@ -450,7 +462,7 @@ export function DesktopInstallOverlay({ enabled = true }: DesktopInstallOverlayP
           <div className="flex items-start gap-4">
             <OrganizationBrand attribution compact />
             <div className="min-w-0">
-              <h2 className="text-xl font-semibold tracking-tight">{copy.setupChoiceTitle}</h2>
+              <LocalSetupHeading />
               <p className="mt-1.5 text-sm text-muted-foreground">
                 {localState === 'none' ? copy.setupChoiceDesc : copy.setupChoiceDescLocal}
               </p>

@@ -30,6 +30,7 @@ vi.mock('@/i18n', () => ({
   useI18n: () => ({
     locale: 'en',
     t: {
+      common: { close: 'Close' },
       profiles: {
         switchConnectionFailed: (name: string) => `Could not connect to ${name}`,
         switchToConnection: (name: string) => `Switch to ${name}`,
@@ -344,17 +345,46 @@ describe('Semantier execution environment', () => {
     workspace: { id: 'work' }
   }
 
+  it('keeps a saved regional Workspace in its own partition and abandons a selection when the owner changes', async () => {
+    const url = 'https://region.example.invalid'
+    const regional = { ...connection('region', 'Regional Cloud'), url, transport: 'semantier-workspace-http' as const }
+    $connectionsRegistry.set(registry([connection('local', 'This device', 'local'), regional]))
+    const identity = vi.fn().mockResolvedValue({ authenticated: false, password_login_enabled: true })
+    const save = vi.fn()
+    const oauthLoginConnectionConfig = vi.fn()
+    vi.stubGlobal('hermesDesktop', { connections: { save }, workspace: { identity }, oauthLoginConnectionConfig })
+
+    try {
+      render(<ConnectionSwitcher onConnect={onConnect} />)
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'Registered gateways: This device' }), {
+        button: 0, pointerType: 'mouse'
+      })
+      fireEvent.click(screen.getByRole('menuitemradio', { name: 'Regional Cloud' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Sign in to Semantier Cloud' })
+      expect(dialog.textContent).toContain(url)
+      await waitFor(() => expect(globalThis.document.activeElement === screen.getByLabelText('Login')).toBe(true))
+      expect(identity.mock.calls.every(([origin]) => origin === url)).toBe(true)
+      act(() => $activeConnectionId.set('changed'))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(selectConnection).not.toHaveBeenCalled()
+      expect(save).not.toHaveBeenCalled()
+      expect(oauthLoginConnectionConfig).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it.each([
     { alreadySignedIn: false, cancel: false },
     { alreadySignedIn: true, cancel: false },
     { alreadySignedIn: false, cancel: true }
   ])('continues only a verified Cloud selection ($alreadySignedIn, $cancel)', async ({ alreadySignedIn, cancel }) => {
     $connectionsRegistry.set(registry([connection('local', 'Local', 'local')]))
-    const login = vi.fn().mockResolvedValue(cancel ? { authenticated: false } : signedIdentity)
+    const passwordLogin = vi.fn().mockResolvedValue(signedIdentity)
     const save = vi.fn().mockResolvedValue({ connection: { id: 'cloud' } })
     vi.stubGlobal('hermesDesktop', {
       connections: { save },
-      workspace: { identity: vi.fn().mockResolvedValue(alreadySignedIn ? signedIdentity : { authenticated: false }), login }
+      workspace: { identity: vi.fn().mockResolvedValue(alreadySignedIn ? signedIdentity : { authenticated: false, password_login_enabled: true }), passwordLogin }
     })
 
     try {
@@ -363,8 +393,22 @@ describe('Semantier execution environment', () => {
         button: 0, pointerType: 'mouse'
       })
       fireEvent.click(screen.getByRole('menuitem', { name: 'Semantier Cloud' }))
+
+      if (!alreadySignedIn) {
+        const dialog = await screen.findByRole('dialog', { name: 'Sign in to Semantier Cloud' })
+        expect(selectConnection).not.toHaveBeenCalled()
+
+        if (cancel) {
+          fireEvent.keyDown(dialog, { key: 'Escape' })
+        } else {
+          fireEvent.change(await screen.findByLabelText('Login'), { target: { value: 'account' } })
+          fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'example' } })
+          fireEvent.click(screen.getByRole('button', { name: 'Sign in with password' }))
+        }
+      }
+
       await waitFor(() => expect(screen.getByRole('group', { name: 'Execution environment' }).getAttribute('aria-busy')).toBe('false'))
-      expect(login).toHaveBeenCalledTimes(alreadySignedIn ? 0 : 1)
+      expect(passwordLogin).toHaveBeenCalledTimes(alreadySignedIn || cancel ? 0 : 1)
       expect(save).toHaveBeenCalledTimes(cancel ? 0 : 1)
       expect(selectConnection).toHaveBeenCalledTimes(cancel ? 0 : 1)
 

@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import { Dialog as DialogPrimitive } from 'radix-ui'
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import {
@@ -562,7 +562,41 @@ export function CommandPalette() {
   )
 }
 
+// A shortcut opens this dialog without a Radix Trigger. Capture the origin
+// before the filter focuses, once per keyed palette (not on submenu changes).
+function usePaletteDismissFocus() {
+  const origin = useRef<HTMLElement | null>(null)
+
+  useLayoutEffect(() => {
+    const active = window.document.activeElement
+
+    if (active instanceof HTMLElement && active !== window.document.body && active !== window.document.documentElement) {
+      origin.current = active
+    }
+  }, [])
+
+  function closeAfterAction() {
+    origin.current = null
+    closeCommandPalette()
+  }
+
+  function restoreOnDismiss() {
+    const target = origin.current
+    origin.current = null
+
+    // Leave the composer handoff and any newly focused surface in control.
+    if ($commandPaletteOpen.get() || window.document.activeElement !== window.document.body) { return }
+
+    if (!target?.isConnected || target.closest(':disabled, [hidden], [inert], [aria-disabled="true"], [aria-hidden="true"]')) { return }
+
+    target.focus({ preventScroll: true })
+  }
+
+  return { closeAfterAction, restoreOnDismiss }
+}
+
 function CommandPaletteBody({ onExited }: { onExited: () => void }) {
+  const { closeAfterAction, restoreOnDismiss } = usePaletteDismissFocus()
   const { locale, t } = useI18n()
   const pendingPage = useStore($commandPalettePage)
   const pendingSeed = useStore($commandPaletteSeed)
@@ -1609,7 +1643,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     lastSelectMods.current = { ctrlKey: false, metaKey: false, shiftKey: false }
 
     if (!item.keepOpen) {
-      closeCommandPalette()
+      closeAfterAction()
 
       return
     }
@@ -1630,15 +1664,14 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
           HUD_SURFACE,
           'z-(--z-over-modal-content) w-[min(34rem,calc(100vw-2rem))] overflow-hidden duration-150 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:slide-in-from-top-2 data-[state=open]:zoom-in-95'
         )}
-        // The close animation finishing is what retires this whole subtree —
-        // the CSS owns the duration, not a hardcoded timer. Guarded on the
-        // content itself (descendants animate too) and on the closed state, so
-        // an OPEN animation never unmounts the palette we just opened.
+        // Retire on the content's own CSS exit, never a descendant's
+        // animation or the opening animation of a newly reopened palette.
         onAnimationEnd={event => {
           if (event.target === event.currentTarget && event.currentTarget.dataset.state === 'closed') {
             onExited()
           }
         }}
+        onCloseAutoFocus={restoreOnDismiss}
       >
         <DialogPrimitive.Title className="sr-only">{t.commandCenter.paletteTitle}</DialogPrimitive.Title>
         <Command className="bg-transparent" loop shouldFilter={false}>
@@ -1687,7 +1720,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             {page === 'pets' ? (
               <PetPalettePage
                 onGenerate={() => {
-                  closeCommandPalette()
+                  closeAfterAction()
                   openPetGenerate()
                 }}
                 search={search}

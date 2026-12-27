@@ -1,9 +1,8 @@
 import type { DesktopRegistryConnection } from '@/global'
 import { refreshConnectionsRegistry } from '@/store/connections'
 
+import { signedWorkspaceScope } from '../../electron/semantier-workspace-auth'
 import type { WorkspaceIdentity, WorkspaceScope } from '../../electron/semantier-workspace-client'
-
-export const DEFAULT_SEMANTIER_WORKSPACE_ORIGIN = 'https://cloud.semantier.cn'
 
 export function workspaceAccountScope(identity: WorkspaceIdentity | null): WorkspaceScope | null {
   const user = identity?.user
@@ -13,25 +12,23 @@ export function workspaceAccountScope(identity: WorkspaceIdentity | null): Works
     : null
 }
 
-export async function authenticateWorkspace(origin: string, isCurrent: () => boolean) {
+export async function authenticateWorkspace(
+  origin: string,
+  isCurrent: () => boolean,
+  prompt: (origin: string) => Promise<WorkspaceIdentity | null>
+) {
   const api = window.hermesDesktop.workspace
 
   if (!api) {throw new Error('Semantier Cloud is unavailable.')}
 
-  let identity = await api.identity(origin)
+  const current = await api.identity(origin)
 
   if (!isCurrent()) {return null}
 
-  if (!identity.authenticated) {
-    identity = await api.login(origin)
+  const identity = current.authenticated === false ? await prompt(origin) : current
 
-    if (!isCurrent() || !identity.authenticated) {return null}
-  }
-
-  if (!identity.user?.user_id || !identity.workspace?.id || !identity.organization_id ||
-      identity.user.workspace_id !== identity.workspace.id) {
-    throw new Error('Semantier Cloud did not return a verified account and workspace.')
-  }
+  if (!isCurrent() || !identity) {return null}
+  signedWorkspaceScope(identity)
 
   return identity
 }

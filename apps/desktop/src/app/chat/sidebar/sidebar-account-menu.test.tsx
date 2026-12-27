@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -99,7 +99,7 @@ it('offers language directly from Account and updates the existing application l
   const trigger = await screen.findByRole('button', { name: 'Account menu' })
   fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
   const direct = await screen.findByRole('menuitem', { name: /Language.*English/ })
-  direct.focus()
+  act(() => direct.focus())
   fireEvent.keyDown(direct, { key: 'ArrowRight' })
   const english = await screen.findByRole('menuitemradio', { name: 'English' })
   expect(english.getAttribute('aria-checked')).toBe('true')
@@ -112,4 +112,30 @@ it('offers language directly from Account and updates the existing application l
   render(app())
   expect(await screen.findByRole('button', { name: '账号菜单' })).toBeTruthy()
   expect(client.saveConfig).toHaveBeenCalledTimes(1)
+})
+
+it.each([true, false])('opens the same native Cloud dialog and restores focus on cancel, status bar %s', async statusbar => {
+  const workspace = { identity: vi.fn().mockResolvedValue({ authenticated: false, password_login_enabled: true }), openWorkspace: vi.fn(), startWeixin: vi.fn() }
+  vi.stubGlobal('hermesDesktop', { workspace })
+  render(<MemoryRouter><SidebarAccountMenu collapsed statusbar={statusbar} /><RouteReadout /></MemoryRouter>)
+  const trigger = await screen.findByRole('button', { name: statusbar ? 'Account menu' : 'Login' })
+  fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+
+  if (statusbar) {
+    const account = await screen.findByRole('menuitem', { name: 'User account' })
+    act(() => account.focus())
+    fireEvent.keyDown(account, { key: 'ArrowRight' })
+  }
+
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Sign in' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Sign in to Semantier Cloud' })
+  const login = await within(dialog).findByLabelText('Login')
+  await waitFor(() => expect(globalThis.document.activeElement === login).toBe(true))
+  expect(within(dialog).getByRole('button', { name: 'Create an account' })).toBeTruthy()
+  fireEvent.keyDown(login, { key: 'Escape' })
+  await waitFor(() => expect(globalThis.document.activeElement === trigger).toBe(true))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(workspace.startWeixin).not.toHaveBeenCalled()
+  expect(workspace.openWorkspace).not.toHaveBeenCalled()
+  expect(screen.getByText('/')).toBeTruthy()
 })

@@ -27,6 +27,7 @@ import {runManagedDeviceKey} from './managed-device-key-process'
 import { PersonalCapabilitySync } from './personal-capability-sync'
 import { tenderPluginPath, tenderWorkspaceRequest } from './semantier-tender-review'
 import { normalizeTenderWorkbenchCreate, normalizeTenderWorkbenchOperation, readTenderWorkbenchOperationResult, readTenderWorkbenchResult } from './semantier-tender-workbench-transport'
+import { externalGatewayLoginUrl } from './semantier-workspace-auth'
 import { assertWorkspaceScope, isUnsupportedWorkspaceStartupRequest, readPendingWorkspaceIdentity, readScopedWorkspaceDesktop, registerSemantierWorkspaceIpc, workspace as semantierWorkspace, type WorkspaceScope } from './semantier-workspace-ipc'
 import { registerSemantierFeedbackIpc } from './updater/semantier-feedback-ipc'
 
@@ -237,6 +238,7 @@ import {
   registryDialConnectionId,
   rememberSshEnumeration,
   removeConnection,
+  rendererRegistrySnapshot,
   type ResolvedConnectionDescriptor,
   resolvedConnectionId,
   resolveRegistryLocalRoute,
@@ -271,7 +273,7 @@ import {
 } from './desktop-profile'
 import { registryPrimaryBootRoute, resolveDesktopRemoteRoute, v1SshTerminalPoolKey } from './desktop-remote-route'
 import { type DesktopSharedMetrics, registerDesktopSharedMetrics } from './desktop-shared-metrics'
-import { prepareDesktopStartupProfile, resolveDesktopStartupProfile } from './desktop-startup-profile'
+import { desktopStartupRoute, prepareDesktopStartupProfile, resolveDesktopStartupProfile, shouldPrewarmStartup, windowStartupRoute } from './desktop-startup-profile'
 import {
   buildPosixCleanupScript,
   buildWindowsCleanupScript,
@@ -689,6 +691,7 @@ import { windowAcceleratorAction } from './window-accelerator'
 import { enumerateWindowsFrontToBack, enumerationFailed, readWindowBelow } from './window-below'
 import { bindWindowChromeEvents } from './window-chrome-events'
 import {
+  activeSelectionProfile,
   appliedPrimaryWindowRoute,
   registrySshPoolScopeByConnectionId,
   registrySshScopeForWindowRoute,
@@ -7488,6 +7491,7 @@ function openOauthLoginWindow(
   { silent = false, background = false, connectionId = '', pendingAuthMode = '', pendingKind = '' } = {}
 ) {
   return new Promise((resolve, reject) => {
+    externalGatewayLoginUrl(baseUrl, readDesktopConnectionsRegistry().connections, connectionId)
     // Background roster work may silently renew a Cloud session, but must
     // never turn an expired saved gateway into a visible login window.
     const hiddenRecovery = background || !canShowInteractiveOauthLogin()
@@ -9107,23 +9111,7 @@ function sanitizeConnectionsRegistry(registry = readDesktopConnectionsRegistry()
   // Policy-aware: never touches safeStorage while encryption is opted out.
   const secureTokenStorage = probeSecureTokenStorage()
 
-  return {
-    version: registry.version,
-    primary: registry.primary,
-    launchMode: registry.launchMode,
-    lastUsed: registry.lastUsed,
-    secureTokenStorage,
-    connections: registry.connections.map(sanitizeRegistryConnection),
-    // Surface quarantined-entry NOTICES only (reason + best-effort label) —
-    // the raw entries can carry token envelopes and stay in the file (#94246).
-    quarantined: (registry.quarantined || []).map(q => ({
-      reason: String(q?.reason || 'unknown'),
-      label:
-        q && q.entry && typeof q.entry === 'object' && typeof (q.entry as any).label === 'string'
-          ? (q.entry as any).label
-          : ''
-    }))
-  }
+  return rendererRegistrySnapshot(registry, secureTokenStorage, sanitizeRegistryConnection)
 }
 
 /**
@@ -14220,7 +14208,7 @@ function createWindow() {
   })
   createdMainWindow.webContents.on('did-finish-load', () => { void journeyObservations?.rendererState(false) })
   registerChatWindow(createdMainWindow)
-  const defaultRoute = desktopProfilePreferences.getDefault()
+  const defaultRoute = startupRoute
 
   if (defaultRoute) {
     recordWindowConnectionRoute(mainWindow.webContents, {
@@ -14626,15 +14614,10 @@ function createWindow() {
     )
   }
 
-  // Start the Python backend NOW, in parallel with the renderer load — not on
-  // did-finish-load. The backend cold boot (spawn → port announce → /api/status)
-  // is the dominant startup cost, and serializing it behind Chromium's load
-  // added the whole renderer load time to first-usable-composer. The promise is
-  // shared (backendConnectionState), so the renderer's getConnection() joins
-  // this in-flight boot instead of duplicating it; early boot-progress events
-  // the renderer misses are recovered by its getBootProgress() pull on mount.
-  const startup = defaultRoute ? connectDesktopProfileRoute(defaultRoute) : startHermes()
-  startup.catch(error => rememberLog(error.stack || error.message))
+  // Only prewarm the unscoped backend. The renderer opens scoped routes once.
+  if (shouldPrewarmStartup(defaultRoute, startupFailure)) {
+    startHermes(defaultRoute?.profile).catch(error => rememberLog(error.stack || error.message))
+  }
 
   mainWindow.webContents.once('did-finish-load', () => {
     // Zoom restore is handled by wireCommonWindowHandlers (shared with session
@@ -15305,8 +15288,9 @@ ipcMain.handle('hermes:connections:set-launch-mode', async (_event, mode) => {
 
   return { ok: true, registry: sanitizeConnectionsRegistry(registry) }
 })
-ipcMain.handle('hermes:connections:set-last-used', async (_event, id) => {
-  const registry = setLastUsedConnection(readDesktopConnectionsRegistry(), String(id || ''))
+ipcMain.handle('hermes:connections:set-last-used', async (event, id) => {
+  const profile = activeSelectionProfile(windowConnectionRoutes.get(event.sender.id), id, primaryProfileKey)
+  const registry = setLastUsedConnection(readDesktopConnectionsRegistry(), id, profile)
   writeDesktopConnectionsRegistry(registry)
 
   return { ok: true, registry: sanitizeConnectionsRegistry(registry) }
@@ -15985,28 +15969,20 @@ ipcMain.handle('hermes:connection-config:oauth-login', async (_event, rawUrl, ra
   //     check (existing compatibility)
   //   - a failed native login reports the error rather than auto-falling back
   //     to the embedded flow — one sign-in action opens at most one window.
-  const baseUrl = normalizeRemoteBaseUrl(rawUrl)
+  // Resolve the draft id once from the same snapshot that decides whether
+  // this is an external gateway. The login and a subsequent save must use
+  // the same jar, including before the draft exists in the registry (#92183).
+  const registry = readDesktopConnectionsRegistry()
+
+  const loginConnectionId = connectionIdForPendingLogin({
+    connectionId: rawOpts?.connectionId,
+    label: rawOpts?.label,
+    registry
+  })
+
+  const baseUrl = externalGatewayLoginUrl(normalizeRemoteBaseUrl(rawUrl), registry.connections, loginConnectionId)
   // Order login attempts without interrupting rotation of the existing session.
   const authIsCurrent: () => boolean = nativeAccessTokenCoordinator.beginLogin(baseUrl)
-
-  // A registry-editor sign-in can run BEFORE the draft connection is saved:
-  // settle the id the save will reuse (returned so the renderer pins it into
-  // the draft) so the login window writes its session cookies into the
-  // per-connection jar the saved connection will actually read — not the
-  // legacy shared jar an unmatched URL would fall back to, where the session
-  // is both unreadable by the new connection and able to evict a same-host
-  // primary's cookie (#92183 isolation hole). '' → URL-matched behavior.
-  let loginConnectionId = ''
-
-  try {
-    loginConnectionId = connectionIdForPendingLogin({
-      connectionId: rawOpts?.connectionId,
-      label: rawOpts?.label,
-      registry: readDesktopConnectionsRegistry()
-    })
-  } catch {
-    loginConnectionId = ''
-  }
 
   // The draft's intended entry shape (kind/authMode the save will persist).
   // The identity branch in oauth-partition.ts gates the pre-save private jar
@@ -16236,6 +16212,13 @@ ipcMain.handle('hermes:connection-config:apply', async (_event, payload) => {
   return sanitizeDesktopConnectionConfig(config, payload?.profile)
 })
 
+// The main window's startup decision is separate from the editable default.
+ipcMain.handle('hermes:profile:startup', event => {
+  if (event.sender !== mainWindow?.webContents) { return null }
+  if (startupFailure && backendStartFailure === startupFailure) { throw startupFailure }
+
+  return windowStartupRoute(startupRoute, windowConnectionRoutes.get(event.sender.id))
+})
 ipcMain.handle('hermes:profile:default:get', async () => desktopProfilePreferences.getDefault())
 ipcMain.handle('hermes:profile:default:set', async (_event, route) => desktopProfilePreferences.setDefault(route))
 ipcMain.handle('hermes:profile:get', async () => ({ profile: readActiveDesktopProfile() }))
@@ -18840,11 +18823,22 @@ app.on('open-url', (event, url) => {
 })
 
 let startupProfileDeferred = false
+let startupRoute: ReturnType<typeof desktopStartupRoute> = null
+let startupFailure: Error | null = null
 
 async function prepareStartupProfile(backend?: ResolvedHermesBackend, assertOwned: () => void = () => undefined, explicitProfile?: string | null) {
   let expectedProfile = readActiveDesktopProfile()
   const preference = desktopProfilePreferences.readStartup()
   const expectedDefault = JSON.stringify(preference.defaultRoute)
+  const launchProfile = parseLaunchProfile(process.argv)
+  if (!backend) {
+    const mode = readDesktopConnectionConfig().mode
+    startupRoute = desktopStartupRoute(
+      preference, readDesktopConnectionsRegistry(),
+      Boolean(launchProfile || process.env.HERMES_DESKTOP_REMOTE_URL || process.env.HERMES_DESKTOP_REMOTE_TOKEN),
+      mode === 'ssh' || modeIsRemoteLike(mode) || Boolean(preference.profile && profileHasRemoteOverride(preference.profile))
+    )
+  }
   const assertPreferenceUnchanged = () => {
     assertOwned()
     if (readActiveDesktopProfile() !== expectedProfile ||
@@ -18854,15 +18848,15 @@ async function prepareStartupProfile(backend?: ResolvedHermesBackend, assertOwne
   }
 
   return prepareDesktopStartupProfile({
-    preference,
-    explicitProfile: explicitProfile ?? parseLaunchProfile(process.argv),
+    preference: { ...preference, defaultRoute: startupRoute },
+    explicitProfile: launchProfile ?? startupRoute?.profile ?? explicitProfile ?? null,
     isLocalConnection: id =>
       readDesktopConnectionsRegistry().connections.some(entry => entry.id === id && entry.kind === 'local'),
     isRemote: profile => primaryBackendIsRemote() || Boolean(profile && profileHasRemoteOverride(profile)),
     resolve: async (profile, explicit) => {
       const selected = backend ?? await resolveHermesBackend([])
       assertPreferenceUnchanged()
-      if (selected.bootstrap) { return null }
+      if (selected.bootstrap || selected.kind === 'bootstrap-needed') { return null }
 
       return resolveDesktopStartupProfile(selected, HERMES_HOME, profile, explicit)
     },
@@ -18870,10 +18864,6 @@ async function prepareStartupProfile(backend?: ResolvedHermesBackend, assertOwne
       assertPreferenceUnchanged()
       writeActiveDesktopProfile(profile)
       expectedProfile = profile
-    },
-    setDefault: route => {
-      assertPreferenceUnchanged()
-      desktopProfilePreferences.setDefault(route)
     },
     log: rememberLog
   })
@@ -18960,8 +18950,12 @@ app.whenReady().then(async () => {
   // capture it. A refused owner is a stable runtime recovery, never a plan fact.
   try {
     startupProfileDeferred = await prepareStartupProfile() === 'deferred'
+    if (startupProfileDeferred && startupRoute?.connectionId && globalRemoteActive()) {
+      throw new Error('This device: the selected local runtime needs setup before this profile can start.')
+    }
   } catch (error) {
     backendStartFailure = error instanceof Error ? error : new Error(String(error))
+    startupFailure = backendStartFailure
     updateBootProgress({
       error: backendStartFailure.message,
       message: backendStartFailure.message,

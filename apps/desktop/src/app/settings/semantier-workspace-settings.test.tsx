@@ -1,16 +1,24 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { SemantierWorkspaceSettings } from './semantier-workspace-settings'
 
-vi.mock('@/i18n', () => ({ useI18n: () => ({ locale: 'en' }) }))
+vi.mock('@/i18n', () => ({ useI18n: () => ({ locale: 'en', t: { common: { close: 'Close' } } }) }))
 vi.mock('@/store/connections', () => ({ refreshConnectionsRegistry: vi.fn() }))
 afterEach(() => vi.restoreAllMocks())
 
-it('signs in and opens the existing server workspace without creating another connection', async () => {
-  const identity = vi.fn().mockResolvedValue({ authenticated: false })
+async function submitNativeLogin(origin = 'https://cloud.semantier.cn') {
+  const dialog = await screen.findByRole('dialog', { name: 'Sign in to Semantier Cloud' })
+  expect(dialog.textContent).toContain(origin)
+  fireEvent.change(await screen.findByLabelText('Login'), { target: { value: 'user' } })
+  fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'example' } })
+  await act(async () => {fireEvent.click(screen.getByRole('button', { name: 'Sign in with password' }))})
+}
 
-  const login = vi
+it('signs in and opens the existing server workspace without creating another connection', async () => {
+  const identity = vi.fn().mockResolvedValue({ authenticated: false, password_login_enabled: true })
+
+  const passwordLogin = vi
     .fn()
     .mockResolvedValue({
       authenticated: true,
@@ -22,7 +30,7 @@ it('signs in and opens the existing server workspace without creating another co
   const save = vi.fn()
   Object.defineProperty(window, 'hermesDesktop', {
     configurable: true,
-    value: { workspace: { identity, login }, connections: { save } }
+    value: { workspace: { identity, passwordLogin }, connections: { save } }
   })
   const onConnect = vi.fn()
   render(
@@ -42,26 +50,28 @@ it('signs in and opens the existing server workspace without creating another co
     />
   )
   fireEvent.click(await screen.findByRole('button', { name: 'Sign in and open workspace' }))
+  await submitNativeLogin()
   await waitFor(() => expect(onConnect).toHaveBeenCalledWith('own-cloud'))
-  expect(login).toHaveBeenCalledWith('https://cloud.semantier.cn')
+  expect(passwordLogin).toHaveBeenCalledWith('https://cloud.semantier.cn', 'user', 'example')
   expect(save).not.toHaveBeenCalled()
 })
 
 it('creates an explicit HTTP connection only after authenticated sign-in', async () => {
-  const identity = vi.fn().mockResolvedValue({ authenticated: false })
+  const identity = vi.fn().mockResolvedValue({ authenticated: false, password_login_enabled: true })
 
-  const login = vi
+  const passwordLogin = vi
     .fn()
     .mockResolvedValue({ authenticated: true, user: { user_id: 'a', workspace_id: 'wa' }, workspace: { id: 'wa' }, organization_id: 'org' })
 
   const save = vi.fn().mockResolvedValue({ connection: { id: 'new-cloud' } })
   Object.defineProperty(window, 'hermesDesktop', {
     configurable: true,
-    value: { workspace: { identity, login }, connections: { save } }
+    value: { workspace: { identity, passwordLogin }, connections: { save } }
   })
   const onConnect = vi.fn()
   render(<SemantierWorkspaceSettings connections={[]} onConnect={onConnect} />)
   fireEvent.click(await screen.findByRole('button', { name: 'Sign in and open workspace' }))
+  await submitNativeLogin()
   await waitFor(() => expect(onConnect).toHaveBeenCalledWith('new-cloud'))
   expect(save).toHaveBeenCalledWith(
     expect.objectContaining({ kind: 'cloud', transport: 'semantier-workspace-http', url: 'https://cloud.semantier.cn' })
@@ -76,14 +86,15 @@ it('does not save or open a workspace when hosted sign-in is cancelled', async (
     configurable: true,
     value: {
       workspace: {
-        identity: vi.fn().mockResolvedValue({ authenticated: false }),
-        login: vi.fn().mockResolvedValue({ authenticated: false })
+        identity: vi.fn().mockResolvedValue({ authenticated: false, password_login_enabled: true }),
+        passwordLogin: vi.fn()
       },
       connections: { save }
     }
   })
   render(<SemantierWorkspaceSettings connections={[]} onConnect={onConnect} />)
   fireEvent.click(await screen.findByRole('button', { name: 'Sign in and open workspace' }))
+  fireEvent.keyDown(await screen.findByRole('dialog'), { key: 'Escape' })
   await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in and open workspace' }).hasAttribute('disabled')).toBe(false))
   expect(screen.queryByRole('alert')).toBeNull()
   expect(save).not.toHaveBeenCalled()
@@ -103,8 +114,8 @@ it('reads project continuity through the selected origin without switching conne
     configurable: true,
     value: {
       workspace: {
-        identity: vi.fn().mockResolvedValue({ authenticated: false }),
-        login: vi.fn().mockResolvedValue({
+        identity: vi.fn().mockResolvedValue({ authenticated: false, password_login_enabled: true }),
+        passwordLogin: vi.fn().mockResolvedValue({
           authenticated: true, user: { user_id: 'a', workspace_id: 'wa' }, workspace: { id: 'wa' }, organization_id: 'org'
         }),
         projects,
@@ -116,6 +127,7 @@ it('reads project continuity through the selected origin without switching conne
   render(<SemantierWorkspaceSettings connections={[]} fixedOrigin={origin} onConnect={onConnect} projectsOnly />)
   expect((screen.getByDisplayValue(origin) as HTMLInputElement).readOnly).toBe(true)
   fireEvent.click(await screen.findByRole('button', { name: 'Sign in to Workspace' }))
+  await submitNativeLogin(origin)
   expect(await screen.findByText('No admitted project context is available.')).toBeTruthy()
   expect(projects).toHaveBeenCalledWith(origin, { userId: 'a', workspaceId: 'wa', organizationId: 'org' })
   expect(save).not.toHaveBeenCalled()

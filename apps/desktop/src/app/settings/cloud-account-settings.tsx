@@ -4,8 +4,9 @@ import { CloudAccountDialog } from '@/app/chat/sidebar/cloud-account-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
-import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin, workspaceAccountScope } from '@/lib/semantier-workspace-connection'
+import { workspaceAccountScope } from '@/lib/semantier-workspace-connection'
 
+import { DEFAULT_SEMANTIER_WORKSPACE_ORIGIN as origin } from '../../../electron/semantier-workspace-auth'
 import type { WorkspaceIdentity, WorkspaceScope } from '../../../electron/semantier-workspace-client'
 
 import { SettingsContent } from './primitives'

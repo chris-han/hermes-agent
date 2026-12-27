@@ -132,7 +132,7 @@ export function createDesktopProfilePreferences(
     return DESKTOP_PROFILE_NAME_RE.test(profile) ? profile : null
   }
 
-  function readStartup(): { profile: string | null; defaultRoute: DesktopProfileRoute | null } {
+  function readStartup() {
     const value = read(true)
     const profile = value.profile ?? null
 
@@ -142,6 +142,7 @@ export function createDesktopProfilePreferences(
 
     return {
       profile: typeof profile === 'string' ? profile : null,
+      explicitDefault: value.explicitDefault === true,
       defaultRoute: value.defaultRoute == null ? null : requireDesktopProfileRoute(value.defaultRoute)
     }
   }
@@ -161,7 +162,7 @@ export function createDesktopProfilePreferences(
   function setDefault(value: unknown): DesktopProfileRoute {
     const route = requireDesktopProfileRoute(value)
     options.validateRoute?.(route)
-    write({ ...read(true), defaultRoute: route })
+    write({ ...read(true), defaultRoute: route, explicitDefault: true })
     options.onDefaultChanged?.(route)
 
     return route

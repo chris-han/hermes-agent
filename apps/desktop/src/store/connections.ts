@@ -39,6 +39,12 @@ import { isPeerInstanceWindow, windowProfileOverride } from '@/store/windows'
 
 const LAST_PROFILE_STORAGE_KEY = 'hermes.desktop.lastProfileByConnection'
 
+export function rememberedSourceProfile(id: string): string {
+  const profiles = $lastProfileByConnection.get()
+
+  return Object.hasOwn(profiles, id) ? profiles[id] : 'default'
+}
+
 // Every await of a source switch is bounded. A wedged spawn, ticket mint,
 // handshake or IPC (the #93454 class) must surface as a failed click — not a
 // spinner that also swallows every later click on the same source, and never
@@ -247,6 +253,10 @@ function waitForInitialConnection(): Promise<void> {
   })
 }
 
+function hasWindowStartupOwner(): boolean {
+  return Boolean(window.hermesDesktop?.profile?.getStartup || isPeerInstanceWindow() || windowProfileOverride())
+}
+
 /**
  * Load the registry once for Sessions and restore the explicit default route,
  * otherwise the last successfully used source. Later registry refreshes stay
@@ -266,7 +276,9 @@ export async function initializeConnectionsRegistry(): Promise<DesktopConnection
 
   // Main may already have opened the explicit default. A failed preference
   // read is not evidence of an absent preference; keep that live route.
-  if (!registry || !defaultLoaded || restoreAttempted || isPeerInstanceWindow() || windowProfileOverride()) {
+  // Native startup already picked a single route before the first dial.
+  // A failed or late dial never authorizes a second registry restore.
+  if (!registry || !defaultLoaded || restoreAttempted || hasWindowStartupOwner()) {
     return registry
   }
 

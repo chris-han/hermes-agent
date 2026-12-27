@@ -28,7 +28,7 @@ import { resolveDesktopGatewayWsUrl } from '@/lib/gateway-ws-url'
 import { queryClient } from '@/lib/query-client'
 import { refreshModelsOnConnectionReady } from '@/lib/startup-model-discovery'
 import { BACKEND_BOOT_WAIT_TIMEOUT_MS, RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
-import { getRendererHost } from '@/renderer-host'
+import { getRendererHost, type RendererHost } from '@/renderer-host'
 import {
   $desktopBoot,
   applyDesktopBootProgress,
@@ -39,6 +39,7 @@ import {
   setDesktopBootStep
 } from '@/store/boot'
 import { resetBackgroundPollingGuard } from '@/store/composer-status'
+import { rememberedSourceProfile } from '@/store/connections'
 import { noteBackendDrop, noteBackendExited } from '@/store/desktop-metrics'
 import { forgetFleetRosterConnection } from '@/store/fleet-roster'
 import {
@@ -227,6 +228,30 @@ interface GatewayBootOptions {
   onGatewayReady: (gateway: HermesGateway | null) => void
   refreshHermesConfig: (force?: boolean, shouldPublish?: () => boolean) => Promise<void>
   refreshSessions: (shouldPublish?: () => boolean) => Promise<void>
+}
+
+type StartupDesktop = NonNullable<RendererHost>
+
+async function openStartupConnection(
+  desktop: Pick<StartupDesktop, 'getConnection' | 'getConnectionFor'>,
+  selected: Awaited<ReturnType<NonNullable<NonNullable<StartupDesktop['profile']>['getStartup']>>>
+): Promise<HermesConnection> {
+  if (selected?.connectionId) {
+    if (!desktop.getConnectionFor) { throw new Error('The selected connection is unavailable.') }
+
+    const { connectionId } = selected
+    const target = selected.useSourceProfile ? rememberedSourceProfile(connectionId) : selected.profile
+    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(target)) { throw new Error('Invalid saved profile.') }
+
+    const conn = await desktop.getConnectionFor({ connectionId, profile: target })
+    if (conn.connectionId !== connectionId || (conn.profile ?? 'default') !== target) {
+      throw new Error('The selected connection or profile is unavailable.')
+    }
+
+    return conn
+  }
+
+  return desktop.getConnection(selected?.profile ?? undefined)
 }
 
 export function useGatewayBoot({
@@ -761,6 +786,10 @@ export function useGatewayBoot({
     async function getWindowBackend(startup = false): Promise<HermesConnection> {
       const profile = windowProfileOverride()
       const peer = isPeerInstanceWindow()
+
+      if (startup && !peer && !profile && desktop.profile?.getStartup) {
+        return openStartupConnection(desktop, await desktop.profile.getStartup())
+      }
 
       const route = profile
         ? { profile, connectionId: new URLSearchParams(window.location.search).get('connectionId') }
@@ -1549,7 +1578,9 @@ export function useGatewayBoot({
       // Where this boot attempt got to — a historical fact, not a late read of
       // gateway.connectionState. A socket can close after a successful dial;
       // later initialization errors must not be reclassified as boot dials.
+      const launchEpoch = gatewayActivationEpoch()
       let stage: 'resolving' | 'minting' | 'dialing' | 'connected' = 'resolving'
+      const ignoreLaunch = () => cancelled || (stage === 'resolving' && gatewayActivationEpoch() !== launchEpoch)
 
       try {
         // A profile-pinned helper window (the HUD) dials its target profile's
@@ -1565,7 +1596,7 @@ export function useGatewayBoot({
           'Timed out connecting to Hermes backend'
         )
 
-        if (cancelled) {
+        if (ignoreLaunch()) {
           return
         }
 
@@ -1723,7 +1754,7 @@ export function useGatewayBoot({
         // launch is the common path, so it must warn too, not only softSwitch.
         void warnIfTerminalBackendUnavailable()
       } catch (err) {
-        if (!cancelled) {
+        if (!ignoreLaunch()) {
           const message = err instanceof Error ? err.message : String(err)
 
           // Main's classification (#82679) still decides every failure it can
