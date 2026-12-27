@@ -41,6 +41,10 @@ class Account:
     continuity: str
     package_ref: str
     entry: str
+    # Resolved from the protected execution lease. Never from pane/network hints.
+    executor: str
+    executor_id: str
+    egress_epoch: str
 
     def valid(self):
         return (type(self.scope) is PublishingScope and self.scope.valid()
@@ -51,11 +55,14 @@ class Account:
                 and 0 < len(self.name) <= 128 and self.name.strip() == self.name
                 and type(self.revision) is int and 0 < self.revision < 2**53
                 and re.fullmatch("p_[0-9a-f]{8}", self.project)
-                and all(_HEX.fullmatch(x) for x in (self.app_digest, self.entry, self.continuity)))
+                and self.executor in ("desktop_local", "geo_worker")
+                and all(_HEX.fullmatch(x) for x in (
+                    self.app_digest, self.entry, self.continuity, self.executor_id, self.egress_epoch)))
 
     def partition(self):
         return {**vars(self.scope), "official_account": self.name, "app_digest": self.app_digest,
-                "package_ref": self.package_ref, "entry": self.entry}
+                "package_ref": self.package_ref, "entry": self.entry,
+                "executor": self.executor, "executor_id": self.executor_id}
 
 
 @dataclass(frozen=True, repr=False)
@@ -202,16 +209,19 @@ def _diagnostic(obj):
     return denied
 
 
+def _current_pair(store, approval, observe, *, issue=False):
+    _fresh(approval, observe)
+    return store._official_pair_current(approval.account.partition(), approval.pair_revision, issue=issue)
+
+
 def _session(store, approval, observe):
     def current(*, issue=False):
-        _fresh(approval, observe)
-        return store._official_pair_current(approval.account.partition(), approval.pair_revision, issue=issue)
+        return _current_pair(store, approval, observe, issue=issue)
 
     try:
         response = current(issue=True)
     finally:
-        _fresh(approval, observe)
-    current()
+        current()
     token = response["access_token"]
     _require(type(token) is str and 0 < len(token) <= 2048 and token.isascii() and token.isprintable())
 
@@ -243,9 +253,11 @@ def guide(store, approval, observe, expected_ip, show_existing_pane):
         with _publishing_boundary():
             blocked = check(store, approval, observe)
             _require(blocked.status == "EGRESS_DENIED" and blocked.address and blocked.address == expected_ip)
-            _fresh(approval, observe)
-            _require(show_existing_pane(approval.account, "https://mp.weixin.qq.com", blocked.address) is True)
-            _fresh(approval, observe)
+            _current_pair(store, approval, observe)
+            try:
+                _require(show_existing_pane(approval.account, "https://mp.weixin.qq.com", blocked.address) is True)
+            finally:
+                _current_pair(store, approval, observe)
             return Result("AWAITING_OWNER_RECHECK")
     except _PublishingFailure:
         return Result("UNAVAILABLE")
@@ -289,7 +301,7 @@ def _record(owner, approval, observe, action, media=None):
     _fresh(approval, observe)
     account = approval.account
     pin = _pin(account, approval.article)
-    target = _digest(_encode([account.partition(), approval.pair_revision]))
+    target = _digest(_encode([account.partition(), account.egress_epoch, approval.pair_revision]))
     ref = "sha256:" + _digest(media.encode()) if media else None
     result = owner(pin=pin, action=action, target="sha256:" + target, witness=pin["body"], draft_ref=ref)
     _fresh(approval, observe)

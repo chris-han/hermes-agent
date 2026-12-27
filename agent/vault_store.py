@@ -238,7 +238,12 @@ def _private_acl(user: str, owner: str, privileged: set[str], grants: list[tuple
     )
 
 
-def _windows_vault_files(home: Path, base: Path, files: tuple[Path, ...]) -> bool:
+def _private_inheritance(user, flags):
+    # New encrypted files must inherit the owner's allow entry, not a default DACL.
+    return any(sid == user and bits & 15 == 3 for sid, bits in flags)
+
+
+def _windows_vault_files(home: Path, base: Path, files: tuple[Path, ...], *, retain=None) -> bool:
     """Inspect existing local handles only. Do not read, create or repair keys."""
     from contextlib import ExitStack
     import win32api
@@ -249,6 +254,8 @@ def _windows_vault_files(home: Path, base: Path, files: tuple[Path, ...]) -> boo
     if not re.fullmatch(r"[A-Za-z]:", home.drive) or not home.is_absolute():
         return False
     if win32file.GetDriveType(home.anchor) != 3:  # DRIVE_FIXED
+        return False
+    if retain is not None and win32api.GetVolumeInformation(home.anchor)[4].upper() != "NTFS":
         return False
     # Same process token and trustees as config_home.create_desktop_owned_directory.
     sid = security.ConvertSidToStringSid
@@ -264,7 +271,10 @@ def _windows_vault_files(home: Path, base: Path, files: tuple[Path, ...]) -> boo
                 win32con.FILE_FLAG_BACKUP_SEMANTICS | 0x00200000,  # OPEN_REPARSE_POINT
                 None,
             )
-            stack.callback(handle.Close)
+            # Do not permit replacement of the profile, vault directory, key or
+            # lock during a write. Only the encrypted data file is replaceable.
+            holder = retain if retain is not None and path != base / "vault.json.enc" else stack
+            holder.callback(handle.Close)
             info = win32file.GetFileInformationByHandle(handle)
             final = win32file.GetFinalPathNameByHandle(handle, 0).removeprefix("\\\\?\\")
             directory = path in (home, base)
@@ -281,12 +291,16 @@ def _windows_vault_files(home: Path, base: Path, files: tuple[Path, ...]) -> boo
             if acl is None:
                 return False
             grants = []
+            flags = []
             for i in range(acl.GetAceCount()):
                 ace = acl.GetAce(i)
                 # Only ordinary effective allow entries from the private directory policy.
                 if ace[0][0] != security.ACCESS_ALLOWED_ACE_TYPE or ace[0][1] & 0x08:
                     return False
                 grants.append((sid(ace[-1]), ace[1]))
+                flags.append((sid(ace[-1]), ace[0][1]))
+            if retain is not None and path == base and not _private_inheritance(user, flags):
+                return False
             if not _private_acl(user, sid(descriptor.GetSecurityDescriptorOwner()),
                                 {"S-1-5-18", "S-1-5-32-544"}, grants):
                 return False
@@ -651,32 +665,80 @@ class VaultStore:
                 return False
         return not self._vault_path.exists() or self._key_path.exists()
 
+    @contextmanager
+    def _official_locked(self, partition):
+        """Existing initialized managed Vault only. Legacy Windows paths remain closed."""
+        from contextlib import ExitStack
+        profile = partition["profile"]
+        with ExitStack() as handles:
+            if os.name == "nt":
+                files = (self._key_path, self._vault_path, self._base / ".vault.lock")
+                if (profile != "default" or not msvcrt or not self.windows_publishing_preflight(profile)
+                        or not _windows_vault_files(get_hermes_home(), self._base, files, retain=handles)
+                        or any(not f.stat().st_size for f in files)):
+                    raise PermissionError
+            elif not self._private_publishing_files():
+                raise PermissionError
+            with self._locked():
+                if os.name == "nt":
+                    if not self.windows_publishing_preflight(profile):
+                        raise PermissionError
+                elif not self._private_publishing_files():
+                    raise PermissionError
+                yield
+
+    def _write_official(self, records, profile):
+        if os.name != "nt":
+            self._write_all(records)
+            return
+        # No in-place fallback on a sharing violation. Keep the old ciphertext
+        # until an ACL-checked, flushed file can replace it on the same volume.
+        import tempfile
+        if not self.windows_publishing_preflight(profile):
+            raise PermissionError
+        payload = json.dumps({"version": 1, "items": records}).encode("utf-8")
+        ciphertext = self._fernet().encrypt(payload)
+        fd, name = tempfile.mkstemp(dir=self._base, prefix=".publishing-")
+        staged = Path(name)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                if not _windows_vault_files(get_hermes_home(), self._base, (staged,)):
+                    raise PermissionError
+                stream.write(ciphertext)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if not self.windows_publishing_preflight(profile):
+                raise PermissionError
+            os.replace(staged, self._vault_path)
+            if not self.windows_publishing_preflight(profile) or self._read_all() != records:
+                raise PermissionError
+        finally:
+            staged.unlink(missing_ok=True)
+
     def _bind_official_pair(self, partition, pair, recheck, *, clear_revision=None):
         """The private editor verifies the signed account. Do not overwrite a concurrent edit."""
-        if not self._private_publishing_files() or (clear_revision is None and not _valid_publishing_pair(pair)):
+        if clear_revision is None and not _valid_publishing_pair(pair):
             return None
-        with self._locked():
-            if not self._private_publishing_files():
-                return None
+        with self._official_locked(partition):
             records = self._read_all()
             prior = [r for r in records if r.get("kind") == "publishing_pair"
                      and r.get("scope") == partition]
             if len(prior) > 1:
                 return None
         recheck()
-        with self._locked():
-            if not self._private_publishing_files() or records != self._read_all():
+        with self._official_locked(partition):
+            if records != self._read_all():
                 return None
             if prior:
                 records.remove(prior[0])
             if clear_revision is not None:
                 if not prior or prior[0]["id"] != clear_revision or pair is not None:
                     return None
-                self._write_all(records)
+                self._write_official(records, partition["profile"])
                 return True
             revision = "pair_" + uuid.uuid4().hex
             records.append(dict(kind="publishing_pair", id=revision, scope=partition, pair=pair))
-            self._write_all(records)
+            self._write_official(records, partition["profile"])
             return revision
 
     def _official_pair_current(self, partition, revision, *, issue=False):
@@ -684,11 +746,7 @@ class VaultStore:
         from hashlib import sha256
         from agent.wechat_official import Route, _post
 
-        if not self._private_publishing_files():
-            raise PermissionError
-        with self._locked():
-            if not self._private_publishing_files():
-                raise PermissionError
+        with self._official_locked(partition):
             row, = [r for r in self._read_all() if r.get("kind") == "publishing_pair"
                     and r.get("scope") == partition]
             pair = row["pair"]

@@ -148,3 +148,27 @@ it('ordinary signed Cloud assignment without the explicitly selected candidate c
   await expect(owner.receipt(frame(1,'reserve_import'),relay)).rejects.toThrow('evidence refused')
   expect(()=>owner.preparePreview(act('import_word'))).toThrow('evidence refused')
 })
+
+it('binds guided setup to a live official pane and the same protected executor, never a browser IP', async () => {
+  const owner = new SocialDraftEffectOwner('ws:session','session',true)
+  const evidence = { page, account: 'Official', origin: 'https://mp.weixin.qq.com', foreground: true,
+    executor: 'desktop_local', executorId: 'a'.repeat(64), egressEpoch: 'b'.repeat(64),
+    pairRevision: 'pair_' + 'c'.repeat(32), address: '8.8.8.8', code: 40164 }
+  const ask = vi.fn(async () => 'once')
+  await expect(owner.guideOfficialAccount(() => evidence, ask)).rejects.toThrow()
+  owner.observePreview(read(), answer({ success: true, binding: page }))
+  for (const change of [{ origin: 'https://mp.weixin.qq.com.other.invalid' }, { foreground: false },
+    { executor: 'browser' }, { address: '8.8.8.8/24' }, { code: 0 }, { page: { ...page, guest_id: 2 } }]) {
+    await expect(owner.guideOfficialAccount(() => ({ ...evidence, ...change }), ask)).rejects.toThrow()
+  }
+  expect(ask).not.toHaveBeenCalled()
+  await expect(owner.guideOfficialAccount(() => evidence, async () => 'deny')).resolves.toBe(false)
+  for (const change of [{ account: 'Other' }, { egressEpoch: 'c'.repeat(64) }, { executorId: 'd'.repeat(64) },
+    { pairRevision: 'pair_' + 'e'.repeat(32) }, { address: '8.8.4.4' }, { page: { ...page, page_epoch: 9 } }]) {
+    let switched = false
+    await expect(owner.guideOfficialAccount(() => switched ? { ...evidence, ...change } : evidence,
+      async () => { switched = true; return 'once' })).rejects.toThrow()
+  }
+  await expect(owner.guideOfficialAccount(() => evidence, ask)).resolves.toBe(true)
+  expect(ask).toHaveBeenCalledWith(expect.objectContaining({ choices: ['once', 'deny'], allow_permanent: false }))
+})

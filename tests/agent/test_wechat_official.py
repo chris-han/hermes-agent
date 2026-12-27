@@ -21,7 +21,8 @@ def rig(tmp_path, monkeypatch):
                             "0.6.1", "012882c6679cf024d3af7dd11ac4a311c013e44357ca07f46e59b7c554324383", "install")
     app = "wx" + digest("synthetic")[:16]
     secret = digest("fixture")[:32]
-    target = api.Account(scope, "official", digest(app), "p_12345678", 1, digest("session"), api._RELEASE, api._ENTRY)
+    target = api.Account(scope, "official", digest(app), "p_12345678", 1, digest("session"), api._RELEASE, api._ENTRY,
+                         "desktop_local", digest("device"), digest("route"))
     article = api.Article("unique", "<p>approved</p>", "media_cover", digest("cover"), digest("source"))
     live = [target]
     calls = []
@@ -237,3 +238,79 @@ def test_private_revocation_invalidates_grant(rig):
     assert api.clear(store, grant, lambda: grant)
     assert api.check(store, a, lambda: a).status == "UNAVAILABLE"
     assert not calls
+
+
+@pytest.mark.parametrize("change", ["clear", "rotate"])
+def test_token_refusal_after_local_change_hides_ip(rig, change):
+    store, _, _, _, calls, replies, app, secret = rig
+    approval = ready(rig, "check")
+
+    class Changed(Reply):
+        def read(self, limit):
+            if change == "clear":
+                revoke = replace(approval, purpose="clear")
+                assert api.clear(store, revoke, lambda: revoke)
+            else:
+                bind = api.Approval(approval.account, "bind", "")
+                assert api.bind(store, approval.account, lambda: bind, app, secret) != approval.pair_revision
+            return super().read(limit)
+
+    replies.append(Changed(dict(errcode=40164, errmsg="invalid ip 8.8.8.8, not in whitelist")))
+    assert api.check(store, approval, lambda: approval) == api.Result("UNAVAILABLE")
+    assert [path for path, _ in calls] == ["/cgi-bin/stable_token"]
+
+
+@pytest.mark.parametrize("phase", ["before", "after"])
+def test_guide_rechecks_local_pair_around_pane(rig, phase):
+    store, _, _, _, calls, replies, *_ = rig
+    approval = ready(rig, "check")
+    revoke = replace(approval, purpose="clear")
+    shown = []
+    observations = []
+
+    def observe():
+        observations.append(True)
+        if len(observations) == 3 and phase == "before":
+            assert api.clear(store, revoke, lambda: revoke)
+        return approval
+
+    def pane(*args):
+        shown.append(True)
+        if phase == "after":
+            assert api.clear(store, revoke, lambda: revoke)
+        return True
+
+    replies.append(Reply(dict(errcode=40164, errmsg="invalid ip 8.8.8.8, not in whitelist")))
+    assert api.guide(store, approval, observe, "8.8.8.8", pane) == api.Result("UNAVAILABLE")
+    assert shown == ([True] if phase == "after" else [])
+    assert len(calls) == 1
+
+
+def test_executor_and_route_must_remain_current(rig):
+    store, target, _, _, calls, _, *_ = rig
+    a = ready(rig, "check")
+    for changed in [replace(target, executor="geo_worker"), replace(target, executor_id=digest("other")),
+                    replace(target, egress_epoch=digest("other"))]:
+        assert api.check(store, a, lambda: replace(a, account=changed)).status == "UNAVAILABLE"
+    assert not calls
+
+
+def test_other_executor_cannot_reuse_local_binding(rig):
+    store, account, _, _, calls, _, *_ = rig
+    grant = ready(rig, "check")
+    for kind in ["browser", "diagnostic", "geo_worker"]:
+        other = replace(grant, account=replace(account, executor=kind))
+        assert api.check(store, other, lambda: other).status == "UNAVAILABLE"
+    assert not calls
+
+
+def test_egress_switch_during_read_drops_result(rig):
+    store, account, _, live, calls, replies, *_ = rig
+    a = ready(rig, "check")
+    class Switched(Reply):
+        def read(self, limit):
+            live[0] = replace(a, account=replace(account, egress_epoch=digest("changed")))
+            return super().read(limit)
+    replies.append(Switched(dict(errcode=40164, errmsg="invalid ip 8.8.8.8, not in whitelist")))
+    assert api.check(store, a, lambda: live[0]) == api.Result("UNAVAILABLE")
+    assert len(calls) == 1

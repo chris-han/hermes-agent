@@ -56,3 +56,36 @@ def test_native_windows_existing_profile(tmp_path, monkeypatch):
         assert not store.windows_publishing_preflight("default")
     finally:
         reset_hermes_home_override(token)
+
+
+def test_official_windows_inheritance_requires_effective_private_owner():
+    from agent.vault_store import _private_inheritance
+    assert _private_inheritance("self", [("self", 3), ("system", 3)])
+    for flags in [0, 1, 2, 7, 11]:
+        assert not _private_inheritance("self", [("self", flags), ("system", 3)])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Requires Windows file handles and private NTFS")
+def test_official_windows_replace_and_alias_refusal(tmp_path, monkeypatch):
+    from hermes_cli.config_home import create_desktop_owned_directory
+    from hermes_constants import set_hermes_home_override, reset_hermes_home_override
+    home = tmp_path / "private"
+    create_desktop_owned_directory(home)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("SEMANTIER_MANAGED_RUNTIME", "1")
+    token = set_hermes_home_override(str(home))
+    try:
+        store = VaultStore()
+        create_desktop_owned_directory(store._base)
+        with store._locked():
+            store._write_all([])
+        assert store.windows_publishing_preflight("default")
+        with store._official_locked({"profile": "default"}):
+            store._write_official([{"kind": "synthetic"}], "default")
+        assert store._read_all() == [{"kind": "synthetic"}]
+        os.link(store._vault_path, home / "alias")
+        with pytest.raises(PermissionError):
+            with store._official_locked({"profile": "default"}):
+                pytest.fail("aliased vault accepted")
+    finally:
+        reset_hermes_home_override(token)

@@ -1,3 +1,4 @@
+import { isIP } from 'node:net'
 import type { WorkspaceScope } from './semantier-workspace-client'
 
 /** Ephemeral owner routing for the already-admitted, read-only Social preview.
@@ -88,6 +89,32 @@ function parsed(answer: Obj): Obj | undefined {
     return object(value) && value.success === true ? value : undefined
   } catch {return undefined}
 }
+// The native owner combines its foreground guest observation with the protected
+// connector's reduced diagnostic. Never accept this object in a worker frame.
+interface OfficialGuide {
+  page: Obj
+  origin: string
+  foreground: boolean
+  account: string
+  pairRevision: string
+  executor: string
+  executorId: string
+  egressEpoch: string
+  code: number
+  address: string
+}
+
+function guideIdentity(value: OfficialGuide): string {
+  if (value.foreground !== true || value.origin !== 'https://mp.weixin.qq.com' ||
+      !['desktop_local', 'geo_worker'].includes(value.executor) || value.code !== 40164 ||
+      !isIP(value.address) || value.address.includes('%') || !/^pair_[a-f0-9]{32}$/.test(value.pairRevision) ||
+      ![value.executorId, value.egressEpoch].every(x => /^[a-f0-9]{64}$/.test(x)) ||
+      !value.account.trim() || value.account.length > 128 ||
+      Array.from(value.account).some(c => c.charCodeAt(0) < 32)) {return refused()}
+
+  return canonical(value)
+}
+
 interface Pinned { pin: Obj; page: Obj }
 interface Observation extends Pinned { action: string; witness: string; draft: string | null }
 interface Permit extends Pinned { action: string; work: string; witness?: string }
@@ -114,6 +141,26 @@ export class SocialDraftEffectOwner {
     if (!page || !object(value) || !same(value, page)) {return refused()}
 
     return page
+  }
+
+  /** Show the single-address guidance only. An answer never authorizes a site
+   * mutation, token use, credential capture or draft. Recheck via the connector. */
+  async guideOfficialAccount(inspect: () => OfficialGuide, ask: (params: Obj) => Promise<string>): Promise<boolean> {
+    if (!this.qualificationEnabled) {return refused()}
+    const first = inspect()
+    const lease = this.exactPage(first.page)
+    const id = guideIdentity(first)
+    const answer = await ask({
+      command: 'Review the official account IP restriction in the selected Desktop pane',
+      description: 'Account ' + first.account + ' · ' + first.executor + ' · ' + first.address +
+        '. Keep current entries. Review this one address only. Confirm security prompts yourself, then recheck.',
+      allow_permanent: false, choices: ['once', 'deny']
+    })
+    if (answer !== 'once') {return false}
+    const current = inspect()
+    if (this.exactPage(current.page) !== lease || guideIdentity(current) !== id) {return refused()}
+
+    return true
   }
 
   private exactPin(value: unknown): Obj {
