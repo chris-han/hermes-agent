@@ -17004,7 +17004,7 @@ registerSemantierWorkspaceIpc((origin, authenticated) => {
     home: HERMES_HOME, workDir: await personalFileSync.activeWorkspaceFolder(origin, scope) ?? resolveHermesCwd(),
     env: { ...env, HERMES_HOME, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
   }
-} : undefined)
+} : undefined, { assertViewer: assertApplicationViewer, registry: readDesktopConnectionsRegistry, routes: windowConnectionRoutes })
 
 ipcMain.handle('hermes:api', async (event, request) => {
   const ownRoute = windowConnectionRoutes.get(event.sender.id)

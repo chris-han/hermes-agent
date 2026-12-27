@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type ComponentProps, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 
 import { Button } from '@/components/ui/button'
@@ -30,6 +30,7 @@ import { $settingsScopeProfile } from '@/store/settings-scope'
 import { CONTROL_TEXT } from './constants'
 import { ListRow, Pill, SectionHeading, SettingsContent } from './primitives'
 import { SettingsProfileScope } from './profile-scope'
+import { WechatSetupRead } from './wechat-setup-read'
 
 // Vault data is private to one (connection, profile); the cache key carries that owner so a
 // late response from profile A can never paint under profile B.
@@ -155,8 +156,18 @@ interface VaultSettingsProps {
   subpage?: string
 }
 
+function DesktopWechatSetup(props: ComponentProps<typeof WechatSetupRead>) {
+  return window.hermesDesktop?.semantierUi ? <WechatSetupRead {...props} /> : null
+}
+
+function formatCreated(iso: string) {
+  const parsed = new Date(iso)
+
+  return Number.isNaN(parsed.getTime()) ? iso : parsed.toLocaleDateString()
+}
+
 export function VaultSettings({ subpage }: VaultSettingsProps = {}) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const v = t.settings.vault
   const gatewayState = useStore($gatewayState)
   const queryClient = useQueryClient()
@@ -214,7 +225,7 @@ export function VaultSettings({ subpage }: VaultSettingsProps = {}) {
   const invalidateVault = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: VAULT_QUERY_KEY })
     void queryClient.invalidateQueries({ queryKey: VAULT_SOURCES_QUERY_KEY })
-  }, [queryClient])
+  }, [queryClient, VAULT_QUERY_KEY, VAULT_SOURCES_QUERY_KEY])
 
   const setSourceEnabled = useMutation({
     mutationFn: ({ name, enabled }: { name: VaultSourceName; enabled: boolean }) =>
@@ -314,7 +325,7 @@ export function VaultSettings({ subpage }: VaultSettingsProps = {}) {
     setSearchParams(next, { replace: true })
   }, [openAdd, searchParams, setSearchParams])
 
-  const invalidate = useCallback(() => queryClient.invalidateQueries({ queryKey: VAULT_QUERY_KEY }), [queryClient])
+  const invalidate = useCallback(() => queryClient.invalidateQueries({ queryKey: VAULT_QUERY_KEY }), [queryClient, VAULT_QUERY_KEY])
 
   const addMutation = useMutation({
     mutationFn: async (payload: { kind: VaultKind; label: string; origin?: string }) => {
@@ -381,12 +392,6 @@ export function VaultSettings({ subpage }: VaultSettingsProps = {}) {
     (name: VaultSourceName) => externalSources.find(s => s.name === name)?.display_name ?? name,
     [externalSources]
   )
-
-  const formatCreated = useCallback((iso: string) => {
-    const parsed = new Date(iso)
-
-    return Number.isNaN(parsed.getTime()) ? iso : parsed.toLocaleDateString()
-  }, [])
 
   return (
     <SettingsContent>
@@ -463,6 +468,7 @@ export function VaultSettings({ subpage }: VaultSettingsProps = {}) {
               }
             />
           ))}
+          <DesktopWechatSetup connectionId={connectionId} key={owner} locale={locale} profile={scopeProfile} />
         </>
       )}
 

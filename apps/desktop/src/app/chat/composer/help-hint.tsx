@@ -1,7 +1,12 @@
 import type { ReactNode } from 'react'
+import { useInRouterContext, useNavigate } from 'react-router'
 
+import { SETTINGS_ROUTE } from '@/app/routes'
+import { Button } from '@/components/ui/button'
 import { KbdCombo } from '@/components/ui/kbd'
 import { useI18n } from '@/i18n'
+import { publishingSetupCopy } from '@/i18n/semantier-publishing-setup'
+import { supportsNativeRuntimeControl } from '@/renderer-host'
 
 import { COMPLETION_DRAWER_CLASS } from './completion-drawer'
 
@@ -21,6 +26,7 @@ const COMPOSER_HOTKEY_ROWS = [
 
 export function HelpHint() {
   const { t } = useI18n()
+  const routed = useInRouterContext()
   const c = t.composer
 
   return (
@@ -30,6 +36,10 @@ export function HelpHint() {
           <Row description={c.commandDescs[key] ?? ''} key={key} keyLabel={key} mono />
         ))}
       </Section>
+
+      {routed && globalThis.window?.hermesDesktop?.semantierUi === true && supportsNativeRuntimeControl() && (
+        <WechatSetupHelp />
+      )}
 
       <Section title={c.hotkeys}>
         {COMPOSER_HOTKEY_ROWS.map(row => (
@@ -41,6 +51,29 @@ export function HelpHint() {
         <span className="font-mono text-foreground/80">/help</span> {c.helpFooter}
       </p>
     </div>
+  )
+}
+
+function WechatSetupHelp() {
+  const { locale } = useI18n()
+  const copy = publishingSetupCopy(locale)
+  const navigate = useNavigate()
+
+  return (
+    <Section title={copy.title}>
+      <div className="grid gap-2 px-2.5 py-1 text-xs">
+        <p className="text-muted-foreground">{copy.guide}</p>
+        <Button
+          className="justify-self-start"
+          onClick={() => navigate(`${SETTINGS_ROUTE}?tab=vault&page=credentials`)}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          {copy.openVault}
+        </Button>
+      </div>
+    </Section>
   )
 }
 

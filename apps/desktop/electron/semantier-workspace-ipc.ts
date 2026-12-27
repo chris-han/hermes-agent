@@ -6,6 +6,7 @@ import { isHostedProjectEndpoint } from '../../shared/src/hosted-project-transpo
 import { agentSitrepAction, assertAgentSitrepHistory } from '../../shared/src/workspace-session'
 
 import { launchCloudWorkerTurn } from './cloud-worker-turn'
+import { SEMANTIER_UI } from './desktop-experience'
 import type {ManagedDeviceEnrollment} from './managed-device-enrollment'
 import type {PersonalCapabilitySync,PersonalPin,PersonalSnapshot} from './personal-capability-sync'
 import type { TenderWorkbenchOperationResult, TenderWorkbenchReadResult } from './semantier-tender-workbench-transport'
@@ -15,11 +16,13 @@ import { isOperationsDemoCommand, type OperationsDemoRequest, type TutorProgress
 import { assertWorkspaceScope, createSemantierWorkspaceClient, desktopOperationsOwnerPath, type ManagedDeviceInventory, type ManagedDevicePermission, type PersistentFollowup, requireNativeCompletion, requireWorkspaceCompletion, type WingmanCapability, WORKSPACE_USER_STOP_ERROR, workspaceDesktopRead, type WorkspaceHistory, type WorkspaceIdentity, type WorkspaceMainContext, type WorkspaceNativeCancellation, type WorkspaceNativeSnapshot, type WorkspaceNativeSubmission, type WorkspaceScope, workspaceSidebarSessions, type WorkspaceWeixinApproval, type WorkspaceWeixinAssignment, type WorkspaceWeixinWork, type WorkspaceWingmanProfile } from './semantier-workspace-client'
 import type { WorkspaceProject, WorkspaceProjectCommit, WorkspaceProjectContinuation, WorkspaceProjectHead, WorkspaceProjectMaterials, WorkspaceProjectPin } from './semantier-workspace-client'
 import { SocialDraftEffectOwner, SocialPreviewOwner, type SocialPreviewRequest } from './social-preview-owner'
+import { registerWechatSetupCheck, type WechatSetupContext } from './wechat-setup-check'
 
 export { assertWorkspaceScope } from './semantier-workspace-client'
 export type { WorkspaceScope } from './semantier-workspace-client'
 
 export interface DesktopWorkspaceApi extends WorkspaceAuthApi {
+  checkWechatSetup?: (connection: string, scope: WorkspaceScope, project: string, revision: number) => Promise<boolean>
   applicationInventory?: (origin: string, scope: WorkspaceScope) => Promise<unknown>
   applicationModule?: (origin: string, scope: WorkspaceScope, id: string, digest: string) => Promise<string>
   applicationProject?: (origin: string, scope: WorkspaceScope, id: string, revision: string, path: string,
@@ -76,7 +79,7 @@ export interface DesktopWorkspaceApi extends WorkspaceAuthApi {
   respondSocialPreview: (id: string, answer: Record<string, unknown>) => Promise<boolean>
 }
 
-const watchedIdentityPartitions = new WeakSet<Electron.Session>()
+const watchedIdentityPartitions = new WeakMap<Electron.Session, AbortController>()
 
 function notifyWorkspaceIdentityChanged(origin: string) {
   for (const window of BrowserWindow.getAllWindows()) {
@@ -92,18 +95,24 @@ export function workspace(origin: string) {
   const partition = 'persist:semantier-workspace-' + createHash('sha256').update(canonicalOrigin).digest('hex')
   const owned = session.fromPartition(partition)
 
-  if (!watchedIdentityPartitions.has(owned)) {
-    watchedIdentityPartitions.add(owned)
-    owned.cookies?.on('changed', (_event, cookie) => {
+  const canWatchIdentity = typeof owned.cookies?.on === 'function'
+
+  if (canWatchIdentity && !watchedIdentityPartitions.has(owned)) {
+    owned.cookies.on('changed', (_event, cookie) => {
       if (cookie.name !== 'vt_session') {return}
 
+      watchedIdentityPartitions.get(owned)?.abort()
+      watchedIdentityPartitions.set(owned, new AbortController())
       pendingReadContexts.delete(owned)
 
       notifyWorkspaceIdentityChanged(canonicalOrigin)
     })
+    watchedIdentityPartitions.set(owned, new AbortController())
   }
 
-  return { owned, origin: canonicalOrigin, partition, client: createSemantierWorkspaceClient(canonicalOrigin, owned.fetch.bind(owned)) }
+  const identity = canWatchIdentity ? watchedIdentityPartitions.get(owned)?.signal : undefined
+
+  return { owned, origin: canonicalOrigin, partition, client: createSemantierWorkspaceClient(canonicalOrigin, owned.fetch.bind(owned), identity) }
 }
 
 /** These local Gateway surfaces have no Workspace HTTP adapter. */
@@ -242,8 +251,23 @@ interface CloudLocalRuntime {
   env: NodeJS.ProcessEnv
 }
 
+async function withProjectScope<T>(
+  origin: string, scope: WorkspaceScope,
+  run: (client: ReturnType<typeof createSemantierWorkspaceClient>) => Promise<T>
+): Promise<T> {
+  const { client } = workspace(origin)
+
+  assertWorkspaceScope(await client.identity(), scope)
+  const result = await run(client)
+
+  assertWorkspaceScope(await client.identity(), scope)
+
+  return result
+}
+
 export function registerSemantierWorkspaceIpc(onAccountChanged?: (origin: string, authenticated: boolean) => void, beforeAccountChange?: (origin:string)=>Promise<void>, enrollment?:ManagedDeviceEnrollment, personal?:PersonalCapabilitySync,
-                                                resolveCloudLocalRuntime?: (origin: string, scope: WorkspaceScope) => Promise<CloudLocalRuntime>): void {
+                                                resolveCloudLocalRuntime?: (origin: string, scope: WorkspaceScope) => Promise<CloudLocalRuntime>,
+                                                setup?: WechatSetupContext): void {
 
   const personalOwner=()=>{if(!personal){throw new Error('Personal sync is unavailable')}
 
@@ -321,19 +345,7 @@ return personal}
     }
   })
 
-  async function withProjectScope<T>(
-    origin: string, scope: WorkspaceScope,
-    run: (client: ReturnType<typeof createSemantierWorkspaceClient>) => Promise<T>
-  ): Promise<T> {
-    const { client } = workspace(origin)
-
-    assertWorkspaceScope(await client.identity(), scope)
-    const result = await run(client)
-
-    assertWorkspaceScope(await client.identity(), scope)
-
-    return result
-  }
+  registerWechatSetupCheck(ipcMain, workspace, SEMANTIER_UI ? setup : undefined)
 
   ipcMain.handle('hermes:workspace:application-inventory', (_event, origin: string, scope: WorkspaceScope) =>
     withProjectScope(origin, scope, client => client.applicationInventory(scope)))

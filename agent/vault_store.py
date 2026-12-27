@@ -20,7 +20,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import threading
+import time
 import uuid
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -190,6 +192,220 @@ class VaultItemMeta:
         return out
 
 
+@dataclass(frozen=True, repr=False)
+class PublishingScope:
+    """Storage partition only. Never deserialize from a renderer or treat as a grant.
+
+    The authenticated local owner must resolve the current signed scope and exact
+    installed adapter before every use. No public RPC is registered for this type.
+    """
+    connection: str
+    profile: str
+    actor: str
+    organization: str
+    workspace: str
+    platform: str
+    adapter: str
+    version: str
+    tree: str
+    generation: str
+
+    def valid(self) -> bool:
+        return (
+            all(type(value) is str and value.strip() == value and 0 < len(value) <= 256
+                and value.isprintable() for value in vars(self).values())
+            and self.platform == "wechat-official"
+            and re.fullmatch("[0-9a-f]{64}", self.tree) is not None
+        )
+
+
+def _valid_publishing_pair(pair: Any) -> bool:
+    # Conservative local shape only. No claim about issuance or account access.
+    return (
+        type(pair) is dict and set(pair) == {"app_id", "app_secret"}
+        and all(type(value) is str for value in pair.values())
+        and re.fullmatch(r"wx[A-Za-z0-9]{16}", pair["app_id"]) is not None
+        and re.fullmatch(r"[A-Za-z0-9]{32}", pair["app_secret"]) is not None
+    )
+
+
+def _private_acl(user: str, owner: str, privileged: set[str], grants: list[tuple[str, int]]) -> bool:
+    """Closed policy for the canonical Desktop owner, SYSTEM and administrators."""
+    return (
+        bool(user) and owner == user
+        and any(sid == user and mask for sid, mask in grants)
+        and all(sid == user or sid in privileged for sid, _ in grants)
+    )
+
+
+def _windows_vault_files(home: Path, base: Path, files: tuple[Path, ...]) -> bool:
+    """Inspect existing local handles only. Do not read, create or repair keys."""
+    from contextlib import ExitStack
+    import win32api
+    import win32con
+    import win32file
+    import win32security as security
+
+    if not re.fullmatch(r"[A-Za-z]:", home.drive) or not home.is_absolute():
+        return False
+    if win32file.GetDriveType(home.anchor) != 3:  # DRIVE_FIXED
+        return False
+    # Same process token and trustees as config_home.create_desktop_owned_directory.
+    sid = security.ConvertSidToStringSid
+    with ExitStack() as stack:
+        token = security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+        stack.callback(token.Close)
+        user = sid(security.GetTokenInformation(token, security.TokenUser)[0])
+        for path in (home, base, *files):
+            handle = win32file.CreateFile(
+                str(path), win32con.READ_CONTROL | 0x80,  # FILE_READ_ATTRIBUTES
+                win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE,
+                None, win32con.OPEN_EXISTING,
+                win32con.FILE_FLAG_BACKUP_SEMANTICS | 0x00200000,  # OPEN_REPARSE_POINT
+                None,
+            )
+            stack.callback(handle.Close)
+            info = win32file.GetFileInformationByHandle(handle)
+            final = win32file.GetFinalPathNameByHandle(handle, 0).removeprefix("\\\\?\\")
+            directory = path in (home, base)
+            if (os.path.normcase(final) != os.path.normcase(str(path))
+                    or info[0] & 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
+                    or bool(info[0] & 0x10) != directory
+                    or (not directory and info[7] != 1)):
+                return False
+            descriptor = security.GetSecurityInfo(
+                handle, security.SE_FILE_OBJECT,
+                security.OWNER_SECURITY_INFORMATION | security.DACL_SECURITY_INFORMATION,
+            )
+            acl = descriptor.GetSecurityDescriptorDacl()
+            if acl is None:
+                return False
+            grants = []
+            for i in range(acl.GetAceCount()):
+                ace = acl.GetAce(i)
+                # Only ordinary effective allow entries from the private directory policy.
+                if ace[0][0] != security.ACCESS_ALLOWED_ACE_TYPE or ace[0][1] & 0x08:
+                    return False
+                grants.append((sid(ace[-1]), ace[1]))
+            if not _private_acl(user, sid(descriptor.GetSecurityDescriptorOwner()),
+                                {"S-1-5-18", "S-1-5-32-544"}, grants):
+                return False
+        return True
+
+
+class _PublishingFailure(Exception):
+    """Internal only. The caller must consume the failure without logging its cause."""
+
+
+@contextmanager
+def _publishing_boundary():
+    """Normalize errors from observers, storage and OS providers without exposing their data."""
+    try:
+        yield
+    except Exception as error:
+        # A provider may include private values. Only the fixed status leaves this boundary.
+        raise _PublishingFailure from error
+
+
+class _ManualWechatEdit:
+    """Private local Settings lifetime, never serialized or registered as RPC.
+
+    observe is owned by the managed Desktop partition. It performs a fresh signed
+    read with only the nonce and project binding. No caller snapshots or pairs.
+    No production bridge is admitted until the local Windows owner qualifies.
+    """
+
+    def __init__(self, store, observe, action):
+        self._store = store
+        self._observe = observe
+        self._action = action
+        self._nonce = os.urandom(32).hex()
+        self._deadline = time.monotonic() + 90
+        self._guard = threading.Lock()
+        self._closed = False
+        self._cancelled = False
+        self.status = "unavailable"
+        if action not in ("set", "clear", "status"):
+            self.cancel()
+            return
+        try:
+            with _publishing_boundary():
+                self._binding = self._resolve()
+                scope = self._binding[0]
+                status = store._publishing(scope, "status", opening=self)
+                if status in ("set", "unset", "invalid") and self._current():
+                    self.status = status
+                    return
+        except _PublishingFailure:
+            self.cancel()
+            return
+        self.cancel()
+
+    def _resolve(self):
+        store = self._store
+        if not store._private_publishing_files() or time.monotonic() >= self._deadline:
+            raise PermissionError
+        connection, profile, facts = self._observe(self._nonce)
+        if (type(facts) is not dict or set(facts) != {
+                "purpose", "actor", "organization", "workspace", "platform", "adapter",
+                "version", "tree", "generation", "package_ref", "entry", "nonce",
+                "continuity", "project", "revision"
+            } or any(type(v) is not str for k, v in facts.items() if k != "revision")
+            or facts["purpose"] != "publishing.wechat_official.setup"
+            or facts["adapter"] != "chris-han/semantier-skills/plugins/wechat_article_generation"
+            or facts["version"] != "0.6.1" or facts["nonce"] != self._nonce
+            or type(facts["revision"]) is not int or not 0 < facts["revision"] < 2**53
+            or not re.fullmatch("p_[0-9a-f]{8}", facts["project"])
+            or not re.fullmatch("[0-9a-f]{40}", facts["package_ref"])
+            or not all(re.fullmatch("[0-9a-f]{64}", facts[k]) for k in ("entry", "continuity"))):
+            raise PermissionError
+        scope = PublishingScope(connection, profile, *(facts[k] for k in (
+            "actor", "organization", "workspace", "platform", "adapter", "version", "tree", "generation"
+        )))
+        if not scope.valid() or not store._private_publishing_files() or time.monotonic() >= self._deadline:
+            raise PermissionError
+        return scope, tuple(sorted(facts.items())), store._base.resolve(strict=False)
+
+    def _target(self):
+        store = self._store
+        snapshot = []
+        for path in (store._base, store._key_path, store._vault_path, store._base / ".vault.lock"):
+            try:
+                info = path.lstat()
+                snapshot.append((info.st_dev, info.st_ino, info.st_mode,
+                                 None if path == store._base else info.st_ctime_ns))
+            except FileNotFoundError:
+                snapshot.append(None)
+        return tuple(snapshot)
+
+    def cancel(self):
+        with self._guard:
+            self._closed = self._cancelled = True
+
+    def _current(self):
+        return (not self._cancelled and self._files == self._target()
+                and time.monotonic() < self._deadline)
+
+    def save(self, app_id: str, app_secret: str) -> str:
+        return self._finish("set", {"app_id": app_id, "app_secret": app_secret})
+
+    def clear(self) -> str:
+        return self._finish("clear")
+
+    def _finish(self, action, pair=None) -> str:
+        with self._guard:
+            if self._closed:
+                return "unavailable"
+            self._closed = True
+        if action != self._action:
+            return "unavailable"
+        return self._store._publishing(self._binding[0], action, pair, edit=self)
+
+    def _matches(self, store, scope, action) -> bool:
+        return (self._store is store and self._action == action and self._binding[0] == scope
+                and self._resolve() == self._binding and self._current())
+
+
 class VaultStore:
     """Encrypted, profile-scoped vault under ``<HERMES_HOME>/vault/``."""
 
@@ -260,7 +476,10 @@ class VaultStore:
         else:
             key = self._key_path.read_bytes().strip()
         try:
-            os.chmod(self._key_path, 0o600)
+            # Reapplying the same mode on POSIX changes ctime during a read,
+            # invalidating the editor's file-identity check on a healthy vault.
+            if os.name != "posix" or stat.S_IMODE(self._key_path.stat().st_mode) != 0o600:
+                os.chmod(self._key_path, 0o600)
         except OSError:
             pass
         return Fernet(key)
@@ -369,22 +588,150 @@ class VaultStore:
             self._write_all(items)
         return self._meta(record)
 
+    # This private kind is intentionally absent from VAULT_KINDS. Neither field
+    # belongs in autofill, item metadata, generic secret resolution or .env.
+    def _manual_wechat_settings(self, observe, *, action="set"):
+        return _ManualWechatEdit(self, observe, action)
+
+    def _manual_wechat_status(self, observe) -> str:
+        """Reconcile an unknown outcome without reopening a writable interaction."""
+        return _ManualWechatEdit(self, observe, "status")._finish("status")
+
+    def publishing_status(self, scope: PublishingScope) -> str:
+        return self._publishing(scope, "status")
+
+    def set_publishing_pair(self, scope: PublishingScope, app_id: str, app_secret: str) -> str:
+        return self._publishing(scope, "set", {"app_id": app_id, "app_secret": app_secret})
+
+    def clear_publishing_pair(self, scope: PublishingScope) -> str:
+        return self._publishing(scope, "clear")
+
+    def windows_publishing_preflight(self, profile: str) -> bool:
+        """Read-only diagnostic for this exact active profile. Never authorizes I/O."""
+        from hermes_cli.config_home import uses_desktop_owned_directories
+        from hermes_constants import assert_named_profile_home_live, profile_name_for_home
+
+        if not uses_desktop_owned_directories() or not profile:
+            return False
+        try:
+            with _publishing_boundary():
+                home = get_hermes_home()
+                if self._base != home / "vault" or profile_name_for_home(home) != profile:
+                    return False
+                assert_named_profile_home_live(home)
+                return _windows_vault_files(
+                    home, self._base, (self._key_path, self._vault_path, self._base / ".vault.lock")
+                )
+        except _PublishingFailure:
+            # A missing object, dependency or inaccessible security descriptor is not proof.
+            return False
+
+    def _private_publishing_files(self) -> bool:
+        # The existing POSIX vault owner can establish these properties locally.
+        # No Windows ACL equivalence is assumed or enabled by this component.
+        effective_uid = getattr(os, "geteuid", None)
+        if os.name != "posix" or fcntl is None or not callable(effective_uid):
+            return False
+        owner = effective_uid()
+        for path in (self._base, self._key_path, self._vault_path, self._base / ".vault.lock"):
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                continue
+            if info.st_uid != owner:
+                return False
+            if path == self._base:
+                if not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o077:
+                    return False
+            elif (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or (path in (self._key_path, self._vault_path) and info.st_mode & 0o077)
+            ):
+                return False
+        return not self._vault_path.exists() or self._key_path.exists()
+
+    def _commit_manual(self, edit: _ManualWechatEdit, records: list[dict[str, Any]] | None) -> str:
+        # Read fresh signed authority after decryption. Only the nonce goes to
+        # the observer. Hold neither local lock while it can block or cancel.
+        if edit._resolve() != edit._binding or not edit._current():
+            return "unavailable"
+        with self._locked(), edit._guard:
+            # A concurrent writer invalidates the snapshot. Never merge or retry.
+            if not self._private_publishing_files() or not edit._current():
+                return "unavailable"
+            if records is not None:
+                self._write_all(records)
+            return "set" if edit._action == "set" else "unset"
+
+    def _publishing(
+        self, scope: PublishingScope, action: str, pair=None, *, edit=None,
+        opening: _ManualWechatEdit | None = None,
+    ) -> str:
+        if type(scope) is not PublishingScope or not scope.valid():
+            return "unavailable"
+        try:
+            with _publishing_boundary():
+                # Keep observation errors inside the same non-disclosing boundary
+                # as decryption and uncertain writes. The edit is already spent.
+                if edit is not None:
+                    if not edit._matches(self, scope, action):
+                        return "unavailable"
+                    if action == "status":
+                        return edit.status
+                if action == "set" and not _valid_publishing_pair(pair):
+                    return "invalid"
+                if not self._private_publishing_files():
+                    return "unavailable"
+                with self._locked():
+                    if not self._private_publishing_files() or (edit is not None and not edit._current()):
+                        return "unavailable"
+                    if opening is not None:
+                        # Bind the read to this file generation before another writer can replace it.
+                        opening._files = opening._target()
+                    records = self._read_all()
+                    matches = [row for row in records if row.get("kind") == "publishing_pair"
+                               and row.get("scope") == vars(scope)]
+                    if len(matches) > 1:
+                        return "unavailable"
+                    if action == "status":
+                        if not matches:
+                            return "unset"
+                        return "set" if _valid_publishing_pair(matches[0].get("pair")) else "invalid"
+                    if action not in ("set", "clear"):
+                        return "unavailable"
+                    if matches:
+                        records.remove(matches[0])
+                    if action == "set":
+                        records.append(dict(kind="publishing_pair", id="pair_" + uuid.uuid4().hex,
+                                            scope=vars(scope).copy(), pair=pair))
+                    if edit is None:
+                        if matches or action == "set":
+                            self._write_all(records)
+                        return "set" if action == "set" else "unset"
+                # A missing pair is already clear. Still revalidate, but never create
+                # a vault key or rewrite unrelated ciphertext just to report "unset".
+                return self._commit_manual(edit, records if matches or action == "set" else None)
+        except _PublishingFailure:
+            # Storage failures may contain sensitive text. Return only closed status.
+            return "unavailable"
+
     def list_items(self) -> list[VaultItemMeta]:
         """Metadata-only listing. Secret payloads are never included."""
         with self._locked():
-            return [self._meta(rec) for rec in self._read_all()]
+            return [self._meta(rec) for rec in self._read_all() if rec.get("kind") in VAULT_KINDS]
 
     def has_items(self) -> bool:
         try:
             with self._locked():
-                return bool(self._read_all())
+                return any(rec.get("kind") in VAULT_KINDS for rec in self._read_all())
         except Exception:
             return False
 
     def remove_item(self, item_id: str) -> bool:
         with self._locked():
             items = self._read_all()
-            remaining = [rec for rec in items if rec.get("id") != item_id]
+            remaining = [rec for rec in items if rec.get("kind") not in VAULT_KINDS or rec.get("id") != item_id]
             if len(remaining) == len(items):
                 return False
             self._write_all(remaining)
@@ -393,7 +740,7 @@ class VaultStore:
     def get_meta(self, item_id: str) -> Optional[VaultItemMeta]:
         with self._locked():
             for rec in self._read_all():
-                if rec.get("id") == item_id:
+                if rec.get("kind") in VAULT_KINDS and rec.get("id") == item_id:
                     return self._meta(rec)
         return None
 
@@ -405,7 +752,7 @@ class VaultStore:
         """
         with self._locked():
             for rec in self._read_all():
-                if rec.get("id") == item_id:
+                if rec.get("kind") in VAULT_KINDS and rec.get("id") == item_id:
                     return dict(rec.get("secret") or {})
         raise VaultError(f"no vault item with id {item_id!r}")
 

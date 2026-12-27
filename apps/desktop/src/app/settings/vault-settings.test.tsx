@@ -275,3 +275,23 @@ describe('VaultSettings', () => {
     expect(requestGateway.mock.calls.filter(([method]) => method === 'vault.sources')).toHaveLength(2)
   })
 })
+
+it('keeps publishing help separate from passwords and never requests connector secrets', async () => {
+  const original = window.hermesDesktop
+
+  try {
+    window.hermesDesktop = { ...original, semantierUi: true } as typeof window.hermesDesktop
+    requestGateway.mockResolvedValue({ items: [LOGIN_ITEM], sources: [] })
+    renderVault()
+    await screen.findByText(LOGIN_ITEM.label)
+    const help = screen.getByRole('region', { name: 'WeChat Official Account API' })
+    expect(help.textContent).toContain('AppID')
+    expect(help.textContent).toContain('AppSecret')
+    expect(help.textContent).toContain('Cannot verify')
+    expect(help.textContent).toContain('API upload is disabled')
+    expect(help.querySelector('input, button, a')).toBeNull()
+    expect(requestGateway.mock.calls.every(([method]) => ['vault.list', 'vault.sources'].includes(method))).toBe(true)
+  } finally {
+    window.hermesDesktop = original
+  }
+})

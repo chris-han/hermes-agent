@@ -8,17 +8,19 @@ REPO = "chris-han/semantier-skills"
 INDEX = f"https://api.github.com/repos/{REPO}/contents/marketplace/index.json?ref=main"
 
 
-def approved_application_releases(row):
-    """Only immutable alternates for the same first-party application are eligible."""
+def unique_catalog_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate catalog key")
+    return result
+
+
+def _release_set(row):
     keys = ("id", "source", "path", "version", "package_ref", "content_hash")
     primary = {k: row[k] for k in keys}
     history = row.get("approved_releases", [])
-    policy = row.get("application")
-    if (not isinstance(policy, dict) or not isinstance(policy.get("routes"), list)
-            or not policy["routes"] or not isinstance(policy.get("roles"), list)
-            or not policy["roles"] or not isinstance(policy.get("operations"), list)
-            or not isinstance(history, list)):
-        raise ValueError("Invalid application publication")
+    if not isinstance(history, list):
+        raise ValueError("Invalid release list")
     versions, refs = set(), set()
     for release in [primary, *history]:
         if (not isinstance(release, dict) or set(release) != set(keys)
@@ -33,9 +35,83 @@ def approved_application_releases(row):
     return [primary, *history]
 
 
+def setup_operation(row, selection):
+    """A local Settings descriptor only. No registration, invocation or grant."""
+    name = row.get("name")
+    if (not isinstance(name, str) or not re.fullmatch("[a-z0-9][a-z0-9_-]*", name)
+            or row.get("id") != f"{REPO}/plugins/{name}" or row.get("path") != f"plugins/{name}"
+            or row.get("repo") != f"https://github.com/{REPO}" or row.get("type") != "plugin"
+            or row.get("source") != "custom-marketplace" or "application" in row):
+        raise ValueError("Invalid setup owner")
+    releases = _release_set(row)
+    rules = row.get("local_setup")
+    if selection not in releases or not isinstance(rules, list) or not rules:
+        raise ValueError("Invalid setup selection")
+    declared = {}
+    for rule in rules:
+        if (not isinstance(rule, dict) or set(rule) != {"release", "operation"}
+                or rule["release"] not in releases
+                or rule["operation"] != "publishing.wechat_official.setup"
+                or rule["release"]["package_ref"] in declared):
+            raise ValueError("Invalid local setup declaration")
+        declared[rule["release"]["package_ref"]] = rule["operation"]
+    return declared.get(selection["package_ref"])
+
+
+def verify_setup_tree(row, selection, root):
+    import hermes_yaml
+    operation = setup_operation(row, selection)
+    path = root / "plugin.yaml"
+    if root.is_symlink() or path.is_symlink():
+        raise ValueError("Unsafe setup package")
+    try:
+        manifest = hermes_yaml.safe_load(path.read_bytes())
+    except hermes_yaml.YAMLError as exc:
+        raise ValueError("Invalid setup manifest") from exc
+    if (not isinstance(manifest, dict) or manifest.get("exact_market_release") is not True
+            or manifest.get("kind") != "standalone"
+            or any(key in manifest for key in ("renderer_module", "device_operations", "operations"))
+            or ("local_setup" in manifest) != bool(operation)
+            or manifest.get("local_setup") != operation):
+        raise ValueError("Setup differs from the selected release")
+    verify_release_tree(selection, manifest, root, strict_manifest=True)
+    return operation
+
+
+def approved_application_releases(row, *, with_operations=False):
+    """Only immutable alternates for the same first-party application are eligible."""
+    policy = row.get("application")
+    if (not isinstance(policy, dict) or not isinstance(policy.get("routes"), list)
+            or not policy["routes"] or not isinstance(policy.get("roles"), list)
+            or not policy["roles"] or not isinstance(policy.get("operations"), list)
+            or "local_setup" in row):
+        raise ValueError("Invalid application publication")
+    releases = _release_set(row)
+    # Device declarations are not SDK request permissions. Never merge with
+    # renderer operations or inherit the primary release's declaration.
+    by_ref = {}
+    if "device_operations" in policy:
+        rules = policy["device_operations"]
+        if not isinstance(rules, list) or not rules:
+            raise ValueError("Invalid device operation declarations")
+        for rule in rules:
+            if (not isinstance(rule, dict) or set(rule) != {"release", "operations"}
+                    or rule["release"] not in releases):
+                raise ValueError("Unapproved device operation release")
+            ref = rule["release"]["package_ref"]
+            ops = rule["operations"]
+            if (ref in by_ref or not isinstance(ops, list) or not ops
+                    or any(not isinstance(op, str) or not re.fullmatch(r"[a-z][a-z0-9_.-]*", op)
+                           or op in policy["operations"] for op in ops)
+                    or len(set(ops)) != len(ops)):
+                raise ValueError("Invalid device operation declaration")
+            by_ref[ref] = tuple(ops)
+    return (releases, by_ref) if with_operations else releases
+
+
 def load_semantier_plugin_catalog():
     with urlopen(Request(INDEX, headers={"Accept": "application/vnd.github.raw+json"}), timeout=10) as response:
-        document = json.load(response)
+        document = json.load(response, object_pairs_hook=unique_catalog_object)
     rows = {}
     for row in document["skills"]:
         if row.get("type") != "plugin" or "package_ref" not in row:
@@ -53,35 +129,60 @@ def load_semantier_plugin_catalog():
         release = {key: row[key] for key in ("id", "source", "path", "version", "package_ref", "content_hash")}
         rows[name] = {"name": name, "repo": REPO, "sha": row["package_ref"], "subdir": path,
                       "provider": "semantier", "release": release, "description": row.get("description", "")}
+        if "local_setup" in row:
+            # Native CLI may select eligible historical bytes, never a Vault operation.
+            setup_operation(row, release)
+            rows[name]["approved_releases"] = _release_set(row)[1:]
         if "application" in row:
-            rows[name]["approved_releases"] = approved_application_releases(row)[1:]
+            releases, declarations = approved_application_releases(row, with_operations=True)
+            rows[name]["approved_releases"] = releases[1:]
+            if declarations:
+                rows[name]["device_operations"] = declarations
     return rows
 
 
-def resolve_selected_release(selection, identifier, ref):
+def resolve_selected_release(selection, identifier, ref, *, with_operations=False):
     if not isinstance(selection, dict):
         raise ValueError("Invalid Semantier selection")
     rows = load_semantier_plugin_catalog()
     row = next((r for r in rows.values() if r["release"] == selection or selection in r.get("approved_releases", [])), None)
     if not row or identifier != f"{REPO}#{row['subdir']}" or ref != selection["package_ref"]:
         raise ValueError("Selected Semantier release is unavailable")
-    return dict(selection)
+    operations = row.get("device_operations", {}).get(ref, ())
+    return (dict(selection), operations) if with_operations else dict(selection)
 
 
-def verify_release_tree(release, manifest, root):
+def verify_release_tree(release, manifest, root, *, device_operations=(), strict_manifest=False):
     import hashlib
     if (manifest.get("name") != release["path"].split("/")[-1]
             or str(manifest.get("version")) != release["version"]):
         raise ValueError("Semantier manifest differs from the selected release")
+    if device_operations or "device_operations" in manifest:
+        if (not device_operations or manifest.get("device_operations") != list(device_operations)
+                or manifest.get("exact_market_release") is not True):
+            raise ValueError("Device operations differ from the selected release")
     digest = hashlib.sha256()
+    pinned_manifest = None
     for file in sorted(root.rglob("*"), key=lambda path: path.relative_to(root).parts):
         relative = file.relative_to(root)
         if file.is_symlink():
             raise ValueError("Semantier package contains a symbolic link")
         if file.is_file() and "__pycache__" not in relative.parts:
-            digest.update(relative.as_posix().encode() + b"\0" + file.read_bytes() + b"\0")
+            raw = file.read_bytes()
+            if (device_operations or strict_manifest) and relative.as_posix() == "plugin.yaml":
+                pinned_manifest = raw
+            digest.update(relative.as_posix().encode() + b"\0" + raw + b"\0")
     if "sha256:" + digest.hexdigest() != release["content_hash"]:
         raise ValueError("Semantier package differs from the selected content hash")
+    if device_operations or strict_manifest:
+        # Check the exact hashed bytes with the native duplicate-rejecting loader.
+        # Hosts can otherwise disagree on which declaration a YAML mapping means.
+        import hermes_yaml
+        try:
+            if not pinned_manifest or hermes_yaml.safe_load(pinned_manifest) != manifest:
+                raise ValueError("Ambiguous device operation manifest")
+        except hermes_yaml.YAMLError as exc:
+            raise ValueError("Invalid device operation manifest") from exc
 
 
 def project_installed_tutor_progress(release, project_ref, plan_ref, objectives):

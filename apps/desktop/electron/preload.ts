@@ -4,6 +4,7 @@ import { createBrandingBridge } from './desktop-branding-bridge'
 import type { DesktopProfileRoute } from './desktop-profile'
 import type { HudModifierApi, HudModifierStatus } from './hud-modifier-types'
 import type { SocialPreviewRequest } from './social-preview-owner'
+import { wechatReadBridge } from './wechat-setup-check'
 import { customWindowControlsEnabled } from './window-controls'
 
 // Which translucency the OS can back. Asked synchronously because the renderer
@@ -336,6 +337,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     resume:()=>ipcRenderer.invoke('hermes:file-sync:resume'),
   },
   workspace: {
+    checkWechatSetup: wechatReadBridge(ipcRenderer),
     applicationInventory: (...args) => ipcRenderer.invoke('hermes:workspace:application-inventory', ...args),
     applicationModule: (...args) => ipcRenderer.invoke('hermes:workspace:application-module', ...args),
     applicationProject: (...args) => ipcRenderer.invoke('hermes:workspace:application-project', ...args),

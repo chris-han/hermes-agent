@@ -2,6 +2,7 @@ import { agentSitrepAction, requireAgentSitrepCompletion } from '../../shared/sr
 
 import { normalizeTenderWorkbenchBody, normalizeTenderWorkbenchCreate, normalizeTenderWorkbenchOperation } from './semantier-tender-workbench-transport'
 import { readAccountJson, workspaceAuthRequests } from './semantier-workspace-auth'
+import { matchesWechatSetup, wechatInstall } from './wechat-setup-check'
 
 export const WORKSPACE_USER_STOP_ERROR = 'semantier.workspace.user_stop.v1'
 
@@ -380,6 +381,10 @@ export function desktopOperationsOwnerPath(url: URL): string | null {
 
 import { applicationOperation, decodeHostedProjectFileResponse, hostedProjectOwnerPath } from '../../shared/src/hosted-project-transport'
 
+function deviceProofHeaders(proof?: { ref: string; signature: string }): Record<string, string> {
+  return proof ? { 'X-Semantier-Device-Request': proof.ref, 'X-Semantier-Device-Signature': proof.signature } : {}
+}
+
 function workspaceTimeoutMs(path: string, hasBody: boolean, workbenchSession?: string) {
   return hasBody ? 120_000
     : path.startsWith('/auth/weixin/login/status?') ? 25_000
@@ -390,12 +395,12 @@ function workspaceTimeoutMs(path: string, hasBody: boolean, workbenchSession?: s
     : 15_000
 }
 
-export function createSemantierWorkspaceClient(origin: string, fetchSession: (input: string, init?: RequestInit) => Promise<Response>) {
+export function createSemantierWorkspaceClient(origin: string, fetchSession: (input: string, init?: RequestInit) => Promise<Response>, partitionIdentity?: AbortSignal) {
   const base = new URL(normalizeSemantierWorkspaceOrigin(origin))
 
   async function request(path: string, body?: Record<string, unknown>, method = 'POST', signal?: AbortSignal, scope?: WorkspaceScope,
                          workbenchSession?: string,
-                         worker?: { claim: string; executionRef?: string; localTurn?: boolean }, returnStatus = false, multipart?:FormData, application?: {id:string; revision:string}) {
+                         worker?: { claim: string; executionRef?: string; localTurn?: boolean }, returnStatus = false, multipart?:FormData, application?: {id:string; revision:string}, deviceProof?: {ref:string;signature:string}) {
     const hasBody=body!==undefined||multipart!==undefined
     const timeout = AbortSignal.timeout(workspaceTimeoutMs(path, hasBody, workbenchSession))
 
@@ -407,6 +412,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       headers: {
         ...(hasBody ? { Origin:base.origin, 'X-Semantier-CSRF':'1' } : {}),
         ...(body ? { 'Content-Type': 'application/json' } : {}),
+        ...deviceProofHeaders(deviceProof),
         ...(application ? { 'X-Semantier-Application': application.id, 'X-Semantier-Installation': application.revision } : {}),
         ...(workbenchSession ? { 'X-Workbench-Session-Ref': workbenchSession } : {}),
         ...(worker ? { 'X-Semantier-Worker-Claim': worker.claim } : {}),
@@ -460,6 +466,39 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     async applicationInventory(scope: WorkspaceScope) {
       const response = await request('/api/plugins?owner=renderer', undefined, 'GET', undefined, scope)
       return response.json()
+    },
+    async checkWechatSetup(scope: WorkspaceScope, project: string, revision: number, current: () => boolean) {
+      const live = () => partitionIdentity && !partitionIdentity.aborted && current()
+
+      const signed = async () => {
+        const identity = await this.identity()
+
+        assertWorkspaceScope(identity, scope)
+
+        return identity.authenticated === true && live() === true
+      }
+
+      try {
+        if (!live() || base.protocol !== 'https:' || !/^p_[0-9a-f]{8}$/.test(project) ||
+          !Number.isSafeInteger(revision) || revision < 1 || !await signed()) {return false}
+
+        const install = wechatInstall(await this.applicationInventory(scope))
+
+        if (!install || !live()) {return false}
+
+        const nonce = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('')
+        const body = { project, revision, nonce }
+
+        const response = await request('/api/settings/wechat/snapshot', body, 'POST', partitionIdentity, scope,
+          undefined, undefined, false, undefined, install)
+
+        if (!live() || response.headers.get('cache-control') !== 'no-store' ||
+          !matchesWechatSetup(await response.json(), scope, body, install) || !live()) {return false}
+
+        return await signed()
+      } catch {
+        return false
+      }
     },
     async applicationModule(scope: WorkspaceScope, id: string, digest: string) {
       if (!/^[a-z0-9][a-z0-9_-]*$/.test(id) || !/^[a-f0-9]{64}$/.test(digest)) {
@@ -741,6 +780,46 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     },
     async personalLearningAction(command: Record<string, unknown>) {
       return (await request('/api/learning/action', command)).json()
+    },
+    async geoChallenge(scope: WorkspaceScope, command: Record<string,string>): Promise<Record<string,string>> {
+      const reply = await request('/api/cloud-provider/device/managed/operation-challenge', command, 'POST', undefined, scope)
+
+      return (await reply.json()).context
+    },
+    async geoExchange(scope: WorkspaceScope, path: string, body: Record<string,unknown>, ref: string, signature: string, deviceId: string) {
+      const result = path.endsWith('/result')
+      const { binding, receipt } = body
+      const digest = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+
+      if (!partitionIdentity || partitionIdentity.aborted || base.protocol !== 'https:' || !/^\/api\/personal-capabilities\/geo\/(collect|inspect_turn)\/(pull|claim|start|result|reconcile)$/.test(path) ||
+          !/^mdr_[\w-]{32}$/.test(ref) || !/^[\w.:-]{1,256}$/.test(deviceId) ||
+          !signature || signature.length > 112 || !digest(binding) ||
+          (result ? !digest(receipt) : receipt !== undefined) ||
+          Object.keys(body).join(',') !== (result ? 'binding,receipt' : 'binding')) {
+        throw new Error('Invalid GEO proof')
+      }
+
+      // Both requests use the existing origin-bound Electron session. Only
+      // Inference receives the device signature. Never retry a partial pair.
+      const abort = new AbortController()
+      const signal = AbortSignal.any([partitionIdentity, abort.signal, AbortSignal.timeout(5000)])
+      const pair = { binding, device_id: deviceId, path, receipt: receipt ?? '', request_ref: ref }
+      const payload = result ? { binding, receipt } : { binding }
+
+      try {
+        const outcomes = await Promise.all([
+          request('/api/geo/device-pair', pair, 'POST', signal, scope),
+          request(path, payload, 'POST', signal, scope, undefined, undefined, false, undefined, undefined, {ref, signature}),
+        ].map(async response => (await response).json()))
+
+        if (signal.aborted || !outcomes.every(value => value?.state === 'RECORDED' && Object.keys(value).length === 1)) {
+          throw new Error('GEO proof outcome unknown')
+        }
+
+        return { state: 'RECORDED' as const }
+      } finally {
+        abort.abort()
+      }
     },
     async managedDevices(): Promise<ManagedDeviceInventory> {
       return (await request('/api/cloud-provider/device/managed')).json()
