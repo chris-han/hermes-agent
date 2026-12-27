@@ -24,11 +24,26 @@ def compress_request(payload):
     return request
 
 
+def _local_cloud_recovery(messages, runtime, request):
+    """Plain Compact after a managed failure must not depend on another model call."""
+    if request.focus_topic or not messages or messages[-1].get('display_kind') != 'failed_turn':
+        return False
+    metadata = messages[-1].get('display_metadata')
+    surface = metadata.get('error_surface') if isinstance(metadata, dict) else None
+    if not isinstance(surface, dict) or surface.get('code') not in ('context_overflow', 'cloud_request_stopped'):
+        return False
+    from agent.semantier_gateway import is_gateway_route
+    from gateway.session_host_runtime import host_cloud_route
+    base = runtime.get('base_url') or ''
+    return is_gateway_route(base) or host_cloud_route(base, runtime.get('api_key'))
+
+
 async def prepare_compress(authority, live, payload, prepared):
     from gateway.session_policy import restore_policy, policy_scope
     from agent.context_compressor import ContextCompressor
     from agent.agent_init import _parse_config_int
     from agent.model_metadata import estimate_request_tokens_rough
+    from agent.message_sanitization import serialized_messages_bytes
     from hermes_cli.partial_compress import (
         rejoin_compressed_head_and_tail, split_history_for_partial_compress, summarize_compress_preview)
     from utils import is_truthy_value
@@ -71,11 +86,21 @@ async def prepare_compress(authority, live, payload, prepared):
                 protect_first_n=options.get('protect_first_n', 3), protect_last_n=options.get('protect_last_n', 20),
                 min_tail_user_messages=max(1, _parse_config_int(options.get('min_tail_user_messages', 1), 1)),
                 custom_providers=config.get('custom_providers'))
-            compressed = compressor.compress(json.loads(json.dumps(head)), force=True,
-                                               focus_topic=request.focus_topic, memory_context=memory_context)
+            local = _local_cloud_recovery(messages, runtime, request)
+            compressed = compressor.compress(
+                json.loads(json.dumps(head)), force=True, focus_topic=request.focus_topic,
+                memory_context=memory_context, deterministic_only=local,
+            )
             if not any(m.get('_compressed_summary') for m in compressed):
                 return None, compressor
-            return rejoin_compressed_head_and_tail(compressed, tail), compressor
+            candidate = rejoin_compressed_head_and_tail(compressed, tail)
+            # A local summary's continuity headings can outweigh a short conversation.
+            # This mutation publishes directly instead of using the agent's commit guard.
+            if local and (serialized_messages_bytes(candidate) >= serialized_messages_bytes(messages)
+                          or estimate_request_tokens_rough(candidate) > estimate_request_tokens_rough(messages)):
+                compressor._last_compress_refused_would_grow = True
+                return None, compressor
+            return candidate, compressor
     compressed, compressor = await asyncio.to_thread(summarize)
     # The same report every native /compress prints ("Compressed: N → M messages").
     from agent.manual_compression_feedback import summarize_manual_compression

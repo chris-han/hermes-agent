@@ -169,6 +169,38 @@ bound per turn so the trigger estimator, the tail-budget walk and gateway
 hygiene all use the same figure. Before the first vision turn a flat 1,500
 default applies.
 
+#### Managed Cloud prompt limits
+
+For Semantier Model Provider, the selected profile also limits the final
+request. The gateway reserves the UTF-8 JSON size of the supported messages,
+tools and response format, plus 64 units per message. It checks the input
+limit when present and requires room for output in the context window.
+This reservation can exceed a token estimate by a wide margin. It is
+independent of reported token usage and charges.
+
+When that check refuses an unsent request, the built-in compressor can
+use a local summary under the usual lease, checkpoint, attempt limit and
+archive rules. It bounds the protected tail and quoted history against the
+conversation itself, keeps the current turn and tool groups together, and
+avoids a separate summary model call. The loop rebuilds the request after
+progress and checks the complete payload again. An unsent request consumes
+no model-call iteration. With in-place compaction, earlier rows remain
+searchable on the same session.
+
+If the fixed fields and current turn alone cannot fit, the loop leaves
+history intact. A blocked or ineffective compaction also ends with
+`context_overflow` and keeps the session available. This recovery applies
+only before execution middleware. A service failure after dispatch stops
+the turn without automatically retrying or switching providers.
+
+On a managed Cloud session ending in `cloud_request_stopped` or
+`context_overflow`, the gateway's plain `/compress` action also prepares a
+local summary. A partial compression keeps the requested tail verbatim.
+If the candidate would grow the estimated input or fail to reduce the
+serialized history, the session stays unchanged. An explicit focus still
+requests the configured summarizer. Preview stays read-only and publication
+checks the session revision and generation.
+
 #### Failure cooldown and provider-proven overflow
 
 A failed or stalled summary attempt arms a per-session **failure cooldown**

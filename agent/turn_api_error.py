@@ -79,10 +79,16 @@ def handle_api_error(
     if agent.thinking_callback:
         agent.thinking_callback("")
 
-    from agent.semantier_gateway import is_gateway_route, clear_cloud_catalog
-    if is_gateway_route(str(agent.base_url or '')):
-        clear_cloud_catalog()
-        message = 'Semantier Model Provider request stopped. Refresh model configuration before a new task; check usage for an uncertain dispatched request.'
+    from agent.semantier_gateway import agent_cloud_settings, clear_cloud_catalog, is_gateway_route
+    if agent_cloud_settings(agent) is not None or is_gateway_route(str(agent.base_url or "")):
+        status = getattr(api_error, "status_code", None)
+        if isinstance(status, int) and 500 <= status < 600:
+            logger.warning("Cloud service returned HTTP %d. Request outcome uncertain, no retry.", status)
+            message = (f"Semantier Model Provider returned HTTP {status}. The request may have run. "
+                       "Check usage before sending it again.")
+        else:
+            clear_cloud_catalog()
+            message = 'Semantier Model Provider request stopped. Refresh model configuration before a new task; check usage for an uncertain dispatched request.'
         return _verdict('return', {'final_response':message,'messages':messages,'api_calls':api_call_count,
             'completed':False,'failed':True,'error':message,'failure_reason':'cloud_request_stopped','failure_retryable':False})
 

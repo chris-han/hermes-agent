@@ -15,7 +15,8 @@ from typing import Any, Dict, List, Optional
 
 from agent.context_engine import automatic_compaction_status_message
 from agent.conversation_compression import (
-    PRE_API_COMPRESSION_STATUS_TEMPLATE, _reset_read_dedup_caches, compression_blocked_transiently,
+    PRE_API_COMPRESSION_STATUS_TEMPLATE, CompressionCheckpointUnavailable, _reset_read_dedup_caches,
+    compression_blocked_transiently,
     compression_skipped_due_to_lock, context_compression_timed_out,
     conversation_history_after_compression, ensure_compression_feasibility_checked,
 )
@@ -223,6 +224,71 @@ def run_preflight_compression(
         # message request) must fail closed: the request is proven not to fit.
         return _done("return", _exhausted_result())
     return _done("fallthrough")
+
+
+@dataclass
+class CloudPromptVerdict:
+    """Rebuild after a local compaction, or return an actionable unsent failure."""
+
+    messages: list
+    active_system_prompt: str
+    conversation_history: Any
+    compression_attempts: int
+    api_call_count: int
+    pending_moa_prepared_request: Any
+    result: Optional[dict[str, Any]] = None
+
+
+def recover_cloud_prompt_overflow(
+    agent: Any, *, messages: list, active_system_prompt: str, conversation_history: Any,
+    compression_attempts: int, max_compression_attempts: int, api_call_count: int,
+    system_message: str, effective_task_id: str, request_pressure_tokens: int,
+    _retry: Any, _moa_prepared_request: Any, cloud_prompt_compressible: bool,
+) -> CloudPromptVerdict:
+    """Cloud reserves the UTF-8 prompt plus message overhead against its context window.
+    That bound is independent of the model's token estimate. Never recalibrate the model
+    or reset the session on this local refusal. Recompile the entire request after progress.
+    """
+    from agent.context_compressor import ContextCompressor
+    from agent.message_sanitization import serialized_messages_bytes
+    from agent.turn_failure_copy import stamp_failure
+
+    v = CloudPromptVerdict(messages, active_system_prompt, conversation_history,
+                           compression_attempts, api_call_count, _moa_prepared_request)
+    if (
+        cloud_prompt_compressible and agent.compression_enabled and compression_attempts < max_compression_attempts
+        and isinstance(agent.context_compressor, ContextCompressor)
+        and not _review_fork_first_request_pending(agent)
+    ):
+        before = serialized_messages_bytes(messages)
+        v.compression_attempts += 1
+        try:
+            v.messages, v.active_system_prompt = agent._compress_context(
+                messages, system_message, approx_tokens=request_pressure_tokens, task_id=effective_task_id,
+                trigger="pre_api", deterministic_only=True,
+            )
+        except CompressionCheckpointUnavailable:
+            logger.warning("Cloud preflight could not compact without the required checkpoint")
+        else:
+            v.conversation_history = conversation_history_after_compression(
+                agent, v.messages, conversation_history,
+            )
+            if serialized_messages_bytes(v.messages) < before:
+                # The existing restart refunds this unsent call and re-anchors the active user
+                # so duplex notes stay on the correct utterance. No tools are executed again.
+                _reset_retry_state_after_compaction(agent)
+                _retry.restart_with_compressed_messages = True
+                return v
+
+    v.api_call_count = _refund_api_call(agent, api_call_count)
+    remedy = ("Compact this conversation or start a new session." if cloud_prompt_compressible else
+              "Shorten this turn or use a model with a larger context window.")
+    message = f"The model request was not sent because it exceeds the conversation size limit. {remedy}"
+    v.result = stamp_failure({
+        "final_response": message, "error": message, "completed": False, "failed": True,
+        "messages": v.messages, "api_calls": v.api_call_count,
+    }, "context_overflow", False)
+    return v
 
 
 @dataclass
