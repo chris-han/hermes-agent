@@ -415,6 +415,7 @@ describe('default-route profile adoption', () => {
 
   it.each(['signed-in', 'signed-out', 'wrong-source'])('uses only the main-selected Workspace on cold boot (%s)', async state => {
     const base = fakeDesktop()
+
     const { desktop, route, scope } = startupWorkspace(base, state)
 
     ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
@@ -423,6 +424,7 @@ describe('default-route profile adoption', () => {
 
     expect(desktop.getConnectionFor).toHaveBeenCalledExactlyOnceWith(route)
     expect(desktop.getConnection).not.toHaveBeenCalled()
+
     if (state === 'signed-in') {
       expect($connection.get()).toMatchObject({ ...route, workspaceScope: scope })
     } else {

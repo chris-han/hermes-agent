@@ -16,9 +16,9 @@ import { Textarea } from '@/components/ui/textarea'
 import { useI18n } from '@/i18n'
 import { confirm } from '@/store/confirm'
 import { $defaultProfileRoute, refreshDefaultProfile } from '@/store/default-profile'
+import { startManualProviderOAuth } from '@/store/onboarding'
 import { type DiagnosticContext, openSemantierDiagnostics } from '@/store/send-diagnostics'
 import { $desktopVersion, $updateStatus } from '@/store/updates'
-import { startManualProviderOAuth } from '@/store/onboarding'
 
 interface Preview {
   payload: { submission_key: string; note: string; sections: Record<string, string>; app_version: string }
@@ -390,6 +390,7 @@ export function SemantierFeedbackHost() {
     }
 
     let live = true
+
     const app = [version?.appVersion, openedVersion, version?.baseVersion]
       .find(candidate => typeof candidate === 'string' && /^\d+\.\d+\.\d+(?:\.\d+)?$/.test(candidate))
 

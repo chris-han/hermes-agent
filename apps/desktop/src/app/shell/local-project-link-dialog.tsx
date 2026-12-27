@@ -29,19 +29,27 @@ export function LocalProjectLinkDialog({open,onOpenChange}:{open:boolean;onOpenC
     setSaved(null);setRemote(null);setProject('');setConnection('');setError(false);setBusy(false)
     const context=open?captureLocalProjectLinkContext():null
     setLocal(context)
-    if(open&&!context){setError(true);return}
+
+    if(open&&!context){setError(true);
+
+return}
+
     if(context){
       setBusy(true)
       void readLocalProjectLink(context).then(value=>{if(sequence.current===seq){setSaved(value)}})
         .catch(()=>{if(sequence.current===seq){setError(true)}})
         .finally(()=>{if(sequence.current===seq){setBusy(false)}})
     }
+
     return ()=>{advanceRequest()}
   },[open])
   const selected=remote?.projects.find(p=>p.logical_project_id===project)
+
   const connectionOptions=(registry?.connections??[]).filter(c=>c.transport==='semantier-workspace-http')
     .map(c=>({value:c.id,label:c.label}))
+
   const linkChoices=remote?.projects.map(p=>({value:p.logical_project_id,label:p.name+' ('+p.logical_project_id+')'}))??[]
+
   function selectConnection(id:string){
     if(!local){return}
     const seq=advanceRequest()
@@ -50,6 +58,7 @@ export function LocalProjectLinkDialog({open,onOpenChange}:{open:boolean;onOpenC
       .catch(()=>{if(sequence.current===seq){setError(true)}})
       .finally(()=>{if(sequence.current===seq){setBusy(false)}})
   }
+
   function submit(unlink:boolean){
     if(!local||!saved||(!unlink&&(!remote||!selected))){return}
     const seq=advanceRequest()
@@ -59,6 +68,7 @@ export function LocalProjectLinkDialog({open,onOpenChange}:{open:boolean;onOpenC
       .catch(()=>{if(sequence.current===seq){setError(true)}})
       .finally(()=>{if(sequence.current===seq){setBusy(false)}})
   }
+
   return <Dialog onOpenChange={onOpenChange} open={open}>
     <DialogContent>
       <DialogHeader><DialogTitle>{zh?'\u5173\u8054\u4e91\u7aef\u9879\u76ee':'Link to Cloud project'}</DialogTitle></DialogHeader>

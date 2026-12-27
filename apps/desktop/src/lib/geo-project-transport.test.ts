@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 
-import { hostedProjectOwnerPath as route, isHostedProjectEndpoint, decodeHostedProjectFileResponse as decode } from '../../../shared/src/hosted-project-transport'
+import { decodeHostedProjectFileResponse as decode, isHostedProjectEndpoint, hostedProjectOwnerPath as route } from '../../../shared/src/hosted-project-transport'
 
 const base = '?project=p_12345678&revision=1'
 const task = base + '&session=s1&task_revision=2'
@@ -15,10 +15,13 @@ it('permits only bounded project reads and internal review commands', () => {
     expect(route(path, 'GET')).toBe('/api/semantier-proxy' + path)
     expect(route(path, 'POST', draft)).toBeNull()
   }
+
   expect(route(reviews + task, 'POST', draft)).toBe('/api/semantier-proxy' + reviews + task)
+
   for (const body of [{ ...draft, publish: true }, { ...draft, decision: 'publish' }, { ...draft, selected: '' }, { ...draft, note: ' ' }]) {
     expect(route(reviews + task, 'POST', body)).toBeNull()
   }
+
   for (const path of [file + '&session=s2', reviews + base, '/api/geo/send' + task, file.replace(hash, 'abc'), file.replace('revision=1', 'revision=0')]) {
     expect(route(path, 'GET')).toBeNull()
     expect(route(path, 'POST', draft)).toBeNull()

@@ -449,38 +449,48 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
   return {
     async tenderWorkbenchCreate(scope:WorkspaceScope,label:string,requestIdentity:string) {
       const body=normalizeTenderWorkbenchCreate(label,requestIdentity)
+
       return request('/api/sessions',body,'POST',undefined,scope,undefined,undefined,true)
     },
     async tenderWorkbenchOperation(path:string,method:string,scope:WorkspaceScope,session?:string,body?:Record<string,unknown>,signal?:AbortSignal) {
       const selected=normalizeTenderWorkbenchOperation(path,method,session)
       const payload=normalizeTenderWorkbenchBody(selected,body)
       const response = await request(selected.path,payload.json,method,signal,scope,selected.session,undefined,true,payload.multipart)
+
       return {response,binary:selected.binary}
     },
     async applicationInventory(scope: WorkspaceScope) {
       const response = await request('/api/plugins?owner=renderer', undefined, 'GET', undefined, scope)
+
       return response.json()
     },
     async applicationModule(scope: WorkspaceScope, id: string, digest: string) {
       if (!/^[a-z0-9][a-z0-9_-]*$/.test(id) || !/^[a-f0-9]{64}$/.test(digest)) {
         throw Error('Invalid application module')
       }
+
       const response = await request('/api/semantier-proxy/system/plugins/' + id + '/ui-module/' + digest,
         undefined, 'GET', undefined, scope)
+
       const bytes = await response.arrayBuffer()
       const hash = await crypto.subtle.digest('SHA-256', bytes)
+
       if (Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('') !== digest) {
         throw Error('Application module changed')
       }
+
       return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
     },
     async applicationProject(scope: WorkspaceScope, id: string, revision: string, path: string,
                              method: string, body?: Record<string, unknown>) {
       const resource = hostedProjectOwnerPath(path, method, body)
+
       if (!resource || !applicationOperation(path, method) || !/^[a-z0-9][a-z0-9_-]*$/.test(id) ||
           !/^[a-zA-Z0-9.:+_-]{1,128}$/.test(revision)) {throw Error('Unsupported application operation')}
+
       const response = await request(resource, body, method, undefined, scope, undefined,
         undefined, false, undefined, { id, revision })
+
       return decodeHostedProjectFileResponse(resource,method,response)
     },
     async hostedProjectOperation(path: string, method: string, scope: WorkspaceScope, body?: Record<string, unknown>) {
@@ -520,6 +530,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
         if (resource.endsWith('/operations-receipt') && (error as { statusCode?: number }).statusCode === 404) {
           return null
         }
+
         throw error
       }
     },
@@ -1069,6 +1080,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     },
     async explicitSitrep(sessionKey: string, message: string, requestIdentity: string, scope: WorkspaceScope, signal?: AbortSignal) {
       const toolAction = agentSitrepAction(message)
+
       if (!toolAction) {throw new Error('Invalid SITREP request.')}
 
       const path = '/api/sessions/' + encodeURIComponent(sessionKey) + '/chat'

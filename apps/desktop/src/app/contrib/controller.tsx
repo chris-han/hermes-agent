@@ -36,7 +36,6 @@ import {
 } from '@/components/pane-shell/tree/store'
 import { $workspaceOwnerLabels, workspaceOwnerTitle } from '@/components/pane-shell/workspace-scope'
 import { SidebarProvider } from '@/components/ui/sidebar'
-import { $connection } from '@/store/session'
 import { useBrowserPublishedPlugins } from '@/contrib/browser-plugins'
 import { discoverBundledPlugins } from '@/contrib/plugins'
 import { Slot } from '@/contrib/react/slot'
@@ -87,6 +86,7 @@ import {
   openReview,
   REVIEW_PANE_ID
 } from '@/store/review'
+import { $connection } from '@/store/session'
 import {
   $cronSessions,
   $currentCwd,

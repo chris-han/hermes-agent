@@ -201,6 +201,7 @@ async function filterIgnored(entries: HermesReadDirEntry[], rootPath: string, di
 
 export async function readProjectDir(dirPath: string, rootPath = dirPath, scopeKey = ''): Promise<HermesReadDirResult> {
   if (scopeKey.startsWith(HOSTED_TREE_PREFIX)) {return readHostedProjectDirectory(dirPath,rootPath,scopeKey)}
+
   if (!window.hermesDesktop) {
     return { entries: [], error: 'no-bridge' }
   }

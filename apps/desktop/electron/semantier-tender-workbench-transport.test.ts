@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 
 import { normalizeTenderWorkbenchOperation } from './semantier-tender-workbench-transport'
 
-const normalizeTenderWorkbenchRead=(path:string,session?:string)=>{const selected=normalizeTenderWorkbenchOperation(path,'GET',session);return selected.session?{path:selected.path,session:selected.session}:{path:selected.path}}
+const normalizeTenderWorkbenchRead=(path:string,session?:string)=>{const selected=normalizeTenderWorkbenchOperation(path,'GET',session);
+
+return selected.session?{path:selected.path,session:selected.session}:{path:selected.path}}
 
 describe('canonical Tender native scoped read transport', () => {
   it('allows only current canonical U1 read routes and exact session binding', () => {
@@ -34,6 +36,7 @@ it('names explicit canonical review operations without admitting a generic proxy
   expect(normalizeTenderWorkbenchOperation('/api/semantier-proxy/api/tender-review/reports','POST','ws:session').binary).toBe(false)
   expect(normalizeTenderWorkbenchOperation('/api/semantier-proxy/api/tender-review/reports/tender-review-report%3Aabc/export?hash=abc&format=docx','GET','ws:session').binary).toBe(true)
   expect(normalizeTenderWorkbenchOperation('/api/contextgraph/source-documents/source%3Aabc/content','HEAD').binary).toBe(false)
+
   for(const [path,method] of [['/api/semantier-proxy/api/tender-review/arbitrary','POST'],['/api/semantier-proxy/api/tender-review/reports','DELETE'],['/api/semantier-proxy/api/tender-review/reports/%2fadmin/export','GET'],['/api/send-stream?owner=sessiondb','POST'],['/api/semantier-proxy/api/settings','GET']]){expect(()=>normalizeTenderWorkbenchOperation(path,method,'ws:session')).toThrow()}
 })
 
@@ -52,6 +55,7 @@ it('names only the standard review material owner operations and exact current s
   expect(normalizeTenderWorkbenchOperation(base+'/artifacts/prepare','POST',scope).binary).toBe(false)
   expect(normalizeTenderWorkbenchOperation(base+'/artifact-bindings/RUNTIME/TARGET','PUT',scope).binary).toBe(false)
   expect(normalizeTenderWorkbenchOperation(base+'/artifact-bindings/RUNTIME/TARGET','DELETE',scope).binary).toBe(false)
+
   for(const [path,method,session] of [[base+'/artifacts','GET',undefined],[base+'/artifacts?cursor_ref=a&cursor_ref=b','GET',scope],[base+'/artifacts?organization=foreign','POST',scope],[base+'/artifacts/select','POST',scope],[base+'/artifacts/text','POST',scope],[base+'/artifact-bindings/DESIGN/SOURCE','PUT',scope],[base+'/artifact-bindings/RUNTIME/TARGET','POST',scope]]) {
     expect(()=>normalizeTenderWorkbenchOperation(path!,method!,session)).toThrow()
   }
@@ -73,6 +77,7 @@ it('validates exact synthetic upload command, bounded bytes and one safe DOCX/PD
   const file=form.get('file') as File
   expect(file.name).toBe(name)
   expect(new Uint8Array(await file.arrayBuffer())).toEqual(bytes)
+
   const invalid=[
     {...body,command:{...command,byte_hash:'sha256:'+'a'.repeat(64)}},
     {...body,command:{...command,byte_length:4}},
@@ -82,6 +87,7 @@ it('validates exact synthetic upload command, bounded bytes and one safe DOCX/PD
     {...body,file:{...body.file,bytes:Uint8Array.from([])}},
     {...body,unrelated:'raw path'},
   ]
+
   for(const candidate of invalid){expect(()=>normalizeTenderWorkbenchBody(selected,candidate)).toThrow()}
 })
 it('keeps preparation and target binding scoped to this runtime session, never workspace/design mutation',()=>{
@@ -92,5 +98,6 @@ it('keeps preparation and target binding scoped to this runtime session, never w
   const bind=normalizeTenderWorkbenchOperation(base+'/artifact-bindings/RUNTIME/TARGET','PUT','ws:session')
   const command={schema_version:'bind_lifecycle_artifact_command.v1',lifecycle:'RUNTIME',role:'TARGET',binding_scope:'SESSION',select_after_bind:false,expected_selection_pin:null,expected_selection_revision:null}
   expect(normalizeTenderWorkbenchBody(bind,command).json).toEqual(command)
+
   for(const bad of [{...command,binding_scope:'WORKSPACE'},{...command,select_after_bind:true},{...command,lifecycle:'DESIGN'},{...command,expected_selection_pin:'other'}]){expect(()=>normalizeTenderWorkbenchBody(bind,bad)).toThrow()}
 })

@@ -56,6 +56,7 @@ export function desktopStartupRoute(
   if (launchOverride) { return null }
 
   const route = preference.defaultRoute
+
   // Old automatic local initialization wrote exactly (null, default).
   // Keep those bytes, but don't let them mask a successful source switch.
   if (route && (preference.explicitDefault || route.connectionId !== null || route.profile !== 'default')) {

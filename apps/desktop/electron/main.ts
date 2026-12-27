@@ -764,6 +764,7 @@ if (SEMANTIER_MANAGED_RUNTIME) {
 const NATIVE_DIRECTORY_RESOURCES = app.isPackaged && SEMANTIER_MANAGED_RUNTIME
   ? process.resourcesPath
   : undefined
+
 const IDENTITY_APP_NAME: string | null = applyDesktopIdentity(app, PRODUCT_IDENTITY, process.env, NATIVE_DIRECTORY_RESOURCES)
 const USER_DATA_OVERRIDE: string | undefined = process.env.HERMES_DESKTOP_USER_DATA_DIR
 
@@ -1349,6 +1350,7 @@ const NATIVE_OWNED_HOME = process.platform === 'win32' && NATIVE_DIRECTORY_RESOU
   !process.env.HERMES_HOME && !USER_DATA_OVERRIDE &&
   /^(?:-[a-z0-9][a-z0-9_-]{0,63})?$/i.test(process.env.HERMES_DATA_DIR_SUFFIX ?? '') &&
   HERMES_HOME === platformDefaultHermesHome(app.getPath('home'))
+
 if (NATIVE_OWNED_HOME) {
   ensureDesktopOwnedDirectory(HERMES_HOME, NATIVE_DIRECTORY_RESOURCES)
 }
@@ -3756,6 +3758,7 @@ function createNativePackagedStrategy(
         ],
         confirmRepair: async reason => {
           const zh = app.getLocale().toLowerCase().startsWith('zh')
+
           const { response } = await dialog.showMessageBox({
             type: 'warning',
             message: zh ? '修复应用更新目录权限？' : 'Repair application directory permissions?',
@@ -3766,6 +3769,7 @@ function createNativePackagedStrategy(
             defaultId: 0,
             cancelId: 0
           })
+
           return response === 1
         }
       })
@@ -12349,6 +12353,7 @@ async function startHermes(requestedProfile?: string) {
   // preference instead of splitting routing identity from the launch
   // argument. An explicit profile-scoped caller names both.
   const startupPreferenceProfile = readActiveDesktopProfile()
+
   let { argvProfile: activeProfile, routingProfile: primaryProfile } = requestedProfile
     ? { argvProfile: requestedProfile, routingProfile: requestedProfile }
     : resolveLaunchProfile(() => startupPreferenceProfile)
@@ -12485,6 +12490,7 @@ async function startHermes(requestedProfile?: string) {
     // After explicit local setup, resolve profile ownership before spawning.
     if (startupProfileDeferred) {
       const originalProfile = readActiveDesktopProfile()
+
       if (originalProfile !== startupPreferenceProfile) {
         throw new Error('Startup profile changed while waiting for setup. Retry the selected profile.')
       }
@@ -12492,19 +12498,25 @@ async function startHermes(requestedProfile?: string) {
       const prepared = await prepareStartupProfile(localBackend, () =>
         backendConnectionState.assertCurrentAttempt(connectionAttempt), requestedProfile
       )
+
       backendConnectionState.assertCurrentAttempt(connectionAttempt)
+
       if (prepared !== 'prepared') {
         throw new Error('Local startup profile could not be resolved after setup.')
       }
+
       startupProfileDeferred = false
       ;({ argvProfile: activeProfile, routingProfile: primaryProfile } = resolveLaunchProfile(readActiveDesktopProfile))
       primaryProfilePin.pin(primaryProfile)
       setActiveGatewayProfile(primaryProfile)
       const args = ['gateway', 'ensure', '--json']
+
       if (activeProfile) { args.unshift('--profile', activeProfile) }
+
       if (JSON.stringify(localBackend.args.slice(-backendArgs.length)) !== JSON.stringify(backendArgs)) {
         throw new Error('Local runtime did not retain its startup arguments.')
       }
+
       localBackend = { ...localBackend, args: [...localBackend.args.slice(0, -backendArgs.length), ...args] }
     }
 
@@ -16215,6 +16227,7 @@ ipcMain.handle('hermes:connection-config:apply', async (_event, payload) => {
 // The main window's startup decision is separate from the editable default.
 ipcMain.handle('hermes:profile:startup', event => {
   if (event.sender !== mainWindow?.webContents) { return null }
+
   if (startupFailure && backendStartFailure === startupFailure) { throw startupFailure }
 
   return windowStartupRoute(startupRoute, windowConnectionRoutes.get(event.sender.id))
@@ -16227,11 +16240,13 @@ ipcMain.handle('hermes:profile-marketplace:install', async (_event, identifier: 
   const match = typeof identifier === 'string'
     ? /^chris-han\/semantier-skills\/profiles\/([a-z0-9][a-z0-9-]*)$/.exec(identifier)
     : null
+
   if (!match) {
     throw new Error('Invalid Agent Profile Market identifier')
   }
 
   const archive = await stageAgentProfileArchive(identifier, electronNet.fetch)
+
   try {
     const backend = await ensureRuntime(await resolveHermesBackend([]), () => undefined)
     const runtime = await ticketRuntimeFor(backend)
@@ -16244,10 +16259,12 @@ ipcMain.handle('hermes:profile-marketplace:install', async (_event, identifier: 
         shell: false,
         stdio: ['ignore', 'ignore', 'pipe']
       })
+
       let stderr = ''
       child.stderr?.setEncoding('utf8')
       child.stderr?.on('data', chunk => {
         stderr += String(chunk)
+
         if (stderr.length > 8192) {
           stderr = stderr.slice(-8192)
         }
@@ -16261,6 +16278,7 @@ ipcMain.handle('hermes:profile-marketplace:install', async (_event, identifier: 
         }
       })
     })
+
     return { name: match[1], ok: true }
   } finally {
     await removeStagedAgentProfileArchive(archive)
@@ -16738,30 +16756,39 @@ async function dispatchRegistryApiRequest(
           !hostedProjectOwnerPath(request.path, method, request.body)) {
         throw new Error('Unsupported hosted project operation.')
       }
+
       const { client } = semantierWorkspace(connection.baseUrl)
       const expected = connection.workspaceScope
+
       if (request.workspaceScope.userId !== expected.userId || request.workspaceScope.organizationId !== expected.organizationId ||
           request.workspaceScope.workspaceId !== expected.workspaceId) {throw new Error('Workspace project scope changed.')}
+
       assertWorkspaceScope(await client.identity(), expected)
       const result = await client.hostedProjectOperation(request.path, method, expected, request.body as Record<string, unknown> | undefined)
       assertWorkspaceScope(await client.identity(), expected)
+
       return result
     }
+
     if (method === 'POST' && path === '/api/plugins/context_aware_next_prompt/v1') {
       const expected = connection.workspaceScope
       const body = request.body as Record<string, unknown>
+
       if (connection.profile !== 'default' || !request.workspaceScope || request.upload || !body ||
           !['read', 'dismiss'].includes(String(body.operation)) || typeof body.session_id !== 'string' ||
           request.workspaceScope.userId !== expected.userId || request.workspaceScope.workspaceId !== expected.workspaceId ||
           request.workspaceScope.organizationId !== expected.organizationId) {
         throw new Error('Unsupported or changed Workspace Next-Prompt scope.')
       }
+
       const { client } = semantierWorkspace(connection.baseUrl)
       assertWorkspaceScope(await client.identity(), expected)
       const result = await client.nextPrompt(expected, body)
       assertWorkspaceScope(await client.identity(), expected)
+
       return result
     }
+
     if (method !== 'GET' && !(method === 'POST' && path === '/api/model/set' && connection.profile === 'default')) {
       return runScopedOperationsDemo(connection, request)
     }
@@ -17114,30 +17141,37 @@ ipcMain.handle('hermes:workspace:tender-workbench-operation-cancel',(event,reque
 ipcMain.handle('hermes:workspace:tender-workbench-create',async (_event,origin:string,scope:WorkspaceScope,label:string,requestIdentity:string)=>{
   normalizeTenderWorkbenchCreate(label,requestIdentity)
   const saved=readDesktopConnectionsRegistry().connections.some(source=>source.transport==='semantier-workspace-http'&&new URL(source.url).origin===origin)
+
   if (!saved) {throw new Error('A saved Workspace connection is required.')}
   const {client}=semantierWorkspace(origin)
   assertWorkspaceScope(await client.identity(),scope)
   // Existing BFF owner uses the caller's stable request identity; no generic POST or model dispatch.
   const result=await readTenderWorkbenchResult(await client.tenderWorkbenchCreate(scope,label,requestIdentity))
   assertWorkspaceScope(await client.identity(),scope)
+
   return result
 })
 
 ipcMain.handle('hermes:workspace:tender-workbench-operation',async(event,origin:string,scope:WorkspaceScope,path:string,method:string,requestId:string,reviewSession?:string,body?:Record<string,unknown>)=>{
   normalizeTenderWorkbenchOperation(path,method,reviewSession)
+
   if(typeof requestId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(requestId)){throw Error('Invalid Tender Workbench request identity.')}
   const saved=readDesktopConnectionsRegistry().connections.some(source=>source.transport==='semantier-workspace-http'&&new URL(source.url).origin===origin)
+
   if(!saved){throw Error('A saved Workspace connection is required.')}
   const key=`${event.sender.id}:${requestId}`
+
   if(tenderWorkbenchRequests.has(key)){throw Error('Duplicate Tender Workbench request.')}
   const controller=new AbortController();tenderWorkbenchRequests.set(key,controller)
   const onDestroyed=()=>controller.abort();event.sender.once('destroyed',onDestroyed)
+
   try{
     const {client}=semantierWorkspace(origin)
     assertWorkspaceScope(await client.identity(),scope);controller.signal.throwIfAborted()
     const {response,binary}=await client.tenderWorkbenchOperation(path,method,scope,reviewSession,body,controller.signal)
     const result=await readTenderWorkbenchOperationResult(response,binary,method)
     controller.signal.throwIfAborted();assertWorkspaceScope(await client.identity(),scope);controller.signal.throwIfAborted()
+
     return result
   }finally{event.sender.removeListener('destroyed',onDestroyed);tenderWorkbenchRequests.delete(key)}
 })
@@ -18831,6 +18865,7 @@ async function prepareStartupProfile(backend?: ResolvedHermesBackend, assertOwne
   const preference = desktopProfilePreferences.readStartup()
   const expectedDefault = JSON.stringify(preference.defaultRoute)
   const launchProfile = parseLaunchProfile(process.argv)
+
   if (!backend) {
     const mode = readDesktopConnectionConfig().mode
     startupRoute = desktopStartupRoute(
@@ -18839,8 +18874,10 @@ async function prepareStartupProfile(backend?: ResolvedHermesBackend, assertOwne
       mode === 'ssh' || modeIsRemoteLike(mode) || Boolean(preference.profile && profileHasRemoteOverride(preference.profile))
     )
   }
+
   const assertPreferenceUnchanged = () => {
     assertOwned()
+
     if (readActiveDesktopProfile() !== expectedProfile ||
       JSON.stringify(desktopProfilePreferences.readStartup().defaultRoute) !== expectedDefault) {
       throw new Error('Startup profile changed while local runtime was being prepared. Retry the selected profile.')
@@ -18856,6 +18893,7 @@ async function prepareStartupProfile(backend?: ResolvedHermesBackend, assertOwne
     resolve: async (profile, explicit) => {
       const selected = backend ?? await resolveHermesBackend([])
       assertPreferenceUnchanged()
+
       if (selected.bootstrap || selected.kind === 'bootstrap-needed') { return null }
 
       return resolveDesktopStartupProfile(selected, HERMES_HOME, profile, explicit)
@@ -18950,6 +18988,7 @@ app.whenReady().then(async () => {
   // capture it. A refused owner is a stable runtime recovery, never a plan fact.
   try {
     startupProfileDeferred = await prepareStartupProfile() === 'deferred'
+
     if (startupProfileDeferred && startupRoute?.connectionId && globalRemoteActive()) {
       throw new Error('This device: the selected local runtime needs setup before this profile can start.')
     }

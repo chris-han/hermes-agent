@@ -28,6 +28,7 @@ function isRouteList(routes: unknown): routes is string[] {
 function pluginLabel(id: string, label: unknown, labels: Record<string, unknown> | undefined, locale: string) {
   const fallback = typeof label === 'string' && label.trim() ? label : id
   const localized = labels?.[locale] ?? labels?.[locale.split('-')[0]]
+
   return typeof localized === 'string' && localized.trim() ? localized : fallback
 }
 
@@ -41,6 +42,7 @@ function publishedPlugins(value: unknown, locale: string): PublishedPlugin[] {
     const contributionRoutes = module?.contributionRoutes ?? []
 
     const release = module?.release
+
     const isPinnedInstallation = () =>
       item?.sourceTier === 'workspace' && module?.firstPartyPinned === true &&
       release?.source === 'custom-marketplace' && release.path === 'plugins/' + item.id &&
@@ -50,6 +52,7 @@ function publishedPlugins(value: unknown, locale: string): PublishedPlugin[] {
       typeof module.generation === 'string' && module.generation.length > 0 &&
       Array.isArray(module.operations) && module.operations.every((op: unknown) => typeof op === 'string') &&
       !contributionRoutes.length
+
     const installed = isPinnedInstallation()
 
     if (
@@ -77,6 +80,7 @@ function publishedPlugins(value: unknown, locale: string): PublishedPlugin[] {
 function routeCandidates(inventory: PublishedPlugin[], pathname: string, chatRoute: boolean) {
   const routeOwners = inventory.filter(plugin => plugin.routes.includes(pathname))
   const contributors = inventory.filter(plugin => plugin.contributionRoutes.includes(pathname) || (chatRoute && plugin.contributionRoutes.includes("/chat")))
+
   return new Set(routeOwners.length === 1 ? [...routeOwners, ...contributors] : contributors)
 }
 
@@ -124,6 +128,7 @@ function createBrowserPluginDiscovery(
 
     if (native && (native.workspaceScope?.userId !== userId || native.workspaceScope?.workspaceId !== workspaceId ||
         native.workspaceScope?.organizationId !== organizationId)) {return null}
+
     return status?.authenticated && userId && workspaceId && organizationId ? { userId, workspaceId, organizationId } : null
   }
 
@@ -196,21 +201,28 @@ function createBrowserPluginDiscovery(
       if (request !== sequence) {return false}
 
       selectScope(signedScope)
+
       if (!workspaceScope) {return true}
 
       const device = native && window.hermesDesktop?.workspace
+
       const readInventory = async () => {
         if (native) {
           if (!device?.applicationInventory) {throw Error('Desktop application inventory unavailable')}
+
           return publishedPlugins(await device.applicationInventory(native.baseUrl, workspaceScope), locale)
             .filter(row => row.installation)
         }
+
         const response = await fetch('/api/plugins?owner=renderer', {
           credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000)
         })
+
         if (!response.ok) {throw new Error('Workspace plugin inventory unavailable')}
+
         return publishedPlugins(await response.json(), locale)
       }
+
       const inventory = (await readInventory()).map(plugin => ({
         ...plugin,
         routes: plugin.routes.filter(route => !workspaceRoutePaths?.has(route))
@@ -228,23 +240,29 @@ function createBrowserPluginDiscovery(
 
       reconcileInventory(inventory)
       const candidates = routeCandidates(inventory, pathname, chatRoute)
+
       for (const plugin of candidates) {
         if (request !== sequence) {return false}
+
         if (active.has(plugin.id)) {continue}
         active.set(plugin.id, plugin)
         const isCurrentGeneration = () => scope === signedScope && active.get(plugin.id) === plugin
 
         let source = ''
+
         if (native) {
           if (!device?.applicationModule || !device.applicationProject) {throw Error('Desktop application unavailable')}
           source = await device.applicationModule(native.baseUrl, workspaceScope, plugin.id, plugin.digest)
+
           if (!source || !isCurrentGeneration() || JSON.stringify(await readScope()) !== signedScope ||
               !(await readInventory()).some(row => row.id === plugin.id && row.installation === plugin.installation &&
                 row.digest === plugin.digest) || !isCurrentGeneration()) {
             if (isCurrentGeneration()) {retire(plugin.id)}
+
             return false
           }
         }
+
         const registered = await loadRuntimePlugin(source, plugin.id, {
           kind: 'runtime',
           packageName: plugin.id,
@@ -261,6 +279,7 @@ function createBrowserPluginDiscovery(
                 row.id === plugin.id && row.digest === plugin.digest && row.installation === plugin.installation
               )) {return false}
             }
+
             if (JSON.stringify(await readScope()) === signedScope) {return isCurrentGeneration()}
 
             if (isCurrentGeneration()) {invalidate()}
@@ -303,9 +322,11 @@ function createBrowserPluginDiscovery(
  * evaluates a published module on a declared navigation target. */
 export function useBrowserPublishedPlugins(pathname: string, chatRoute = false, connection?: HermesConnection | null): boolean {
   const { locale } = useI18n()
+
   const native = window.hermesDesktop && connection?.transport === 'semantier-workspace-http' &&
     connection.connectionId && connection.workspaceScope && (!connection.profile || connection.profile === 'default') &&
     window.hermesDesktop.workspace?.applicationInventory ? connection : undefined
+
   const host = typeof window.hermesDesktop === 'undefined' || native ? getRendererHost() : undefined
   const workspace = host?.workspace
   const workspaceRoutePaths = host?.workspaceRoutePaths
@@ -337,6 +358,7 @@ export function useBrowserPublishedPlugins(pathname: string, chatRoute = false, 
       discovery.reset()
       refresh()
     })
+
     window.addEventListener('semantier-auth-changing', changing)
     window.addEventListener('storage', scopeChanged)
     window.addEventListener('focus', refresh)

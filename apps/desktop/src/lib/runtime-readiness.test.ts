@@ -170,13 +170,16 @@ describe('fresh Semantier product account readiness', () => {
   it('rechecks scope after loading the Cloud Billing modules', async () => {
     const calls: string[] = []
     let continuationChecks = 0
+
     const request = async <T = unknown>(method: string) => {
       calls.push(method)
 
       if (method === 'setup.status') { return { provider_configured: true } as T }
+
       if (method === 'setup.runtime_check') {
         return { ok: true, provider: 'semantier-cloud', source: 'semantier-cloud' } as T
       }
+
       if (method === 'billing.state') { return { ok: true } as T }
 
       throw new Error(`Unexpected request: ${method}`)

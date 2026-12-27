@@ -125,6 +125,7 @@ describe('TitlebarControls fixed clusters', () => {
       ...createBrowserWorkspaceHost(),
       ...(host === 'workspace' ? { workspaceNavigation: { applicationPaths: ['/tender-case-review'], sidebarTitle: ({ fallback }) => <>{fallback}</> } } : {})
     })
+
     const disposeNav = registry.registerMany([
       { area: SIDEBAR_NAV_AREA, id: 'asset-nav', data: { path: '/knowledge-assets', label: 'My Assets' } },
       { area: SIDEBAR_NAV_AREA, id: 'canonical-tender-nav', data: { path: '/tender-case-review', label: 'Tender Law' } },
@@ -157,10 +158,12 @@ describe('TitlebarControls fixed clusters', () => {
   it('retires only the stale legacy Tender command even if an old plugin is loaded', () => {
     const uninstallHost = installRendererHost(createBrowserWorkspaceHost())
     const run = vi.fn()
+
     const dispose = registry.registerMany([
       { area: PALETTE_AREA, id: 'tender-open', source: 'plugin:tender_journey', data: { id: 'tender-law-review.open', label: 'Open Tender Law Review', run } },
       { area: PALETTE_AREA, id: 'knowledge-open', data: { id: 'knowledge.open', label: 'Open Knowledge', run } }
     ])
+
     try {
       const { result } = renderHook(() => usePaletteContributions())
       expect(result.current.map(item => item.id)).not.toContain('tender-law-review.open')

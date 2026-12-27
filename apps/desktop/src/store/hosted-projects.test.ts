@@ -8,13 +8,18 @@ import { $hostedProjectState, captureHostedProject, HOSTED_PROJECT_ALL, HOSTED_P
   refreshHostedProjects, resetHostedProjects, selectHostedFile, selectHostedProject } from './hosted-projects'
 const mocks=vi.hoisted(()=>({api:vi.fn()}))
 vi.mock('@/api/client',()=>({hermesApiAs:mocks.api}))
-vi.mock('@/store/session',async()=>{const {atom}=await import('nanostores');return {$connection:atom<HermesConnection|null>(null)}})
+vi.mock('@/store/session',async()=>{const {atom}=await import('nanostores');
+
+return {$connection:atom<HermesConnection|null>(null)}})
+
 const connection=(actor='a')=>({transport:'semantier-workspace-http',connectionId:'cloud',baseUrl:'https://cloud.test',
   profile:'default',workspaceScope:{userId:actor,organizationId:'org',workspaceId:'ws'}} as HermesConnection)
+
 const projects=[
   {logical_project_id:'p_1234abcd',name:'Same',binding_state:'BOUND',binding_revision:2},
   {logical_project_id:'p_1234abce',name:'Same',binding_state:'UNBOUND',binding_revision:0},
 ]
+
 const catalog=(actor='a')=>({scope:{actor_id:actor,organization_id:'org',workspace_id:'ws'},projects})
 beforeEach(()=>{window.localStorage.clear();mocks.api.mockReset();$connection.set(connection());resetHostedProjects()})
 it('requires explicit project choice, rejects unbound roots, invalidates on account changes',async()=>{
