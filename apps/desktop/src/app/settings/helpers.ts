@@ -387,9 +387,12 @@ export function enumOptionsFor(
   key: string,
   value: unknown,
   config: HermesConfigRecord,
-  dynamicOptions?: string[]
+  dynamicOptions?: string[],
+  localVoice = false
 ): string[] | undefined {
   let opts = dynamicOptions ?? (key === 'display.personality' ? personalityOptions(config) : ENUM_OPTIONS[key])
+
+  if (key === 'voice.voice_chat_mode' && localVoice && opts) { opts = ['local-duplex', ...opts] }
 
   // Merge in user-defined command-type providers so custom local TTS/STT
   // backends declared in config.yaml are selectable, not just the built-ins.

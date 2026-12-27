@@ -124,6 +124,7 @@ interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   onReload: (parentId: string | null) => Promise<void>
   onRestoreToMessage?: (messageId: string, target?: { text?: string; userOrdinal?: number | null }) => Promise<void>
   onRetryResume: (sessionId: string) => void
+  onCreateVoiceSession?: () => Promise<string | null>
   onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
   onDismissError?: (messageId: string) => void
 }
@@ -491,6 +492,24 @@ export const ChatView = memo(function ChatView(props: ChatViewProps) {
   )
 })
 
+function useChatDraft(
+  primary: boolean, stored: string | null | undefined, active: string | null | undefined,
+  routed: string | null | undefined, create: ChatViewProps['onCreateVoiceSession']
+) {
+  const freshDraftReady = useStore($freshDraftReady)
+  const freshDraftKey = useStore($freshDraftKey)
+  const gatewayState = useStore($gatewayState)
+  const gatewaySwapTarget = useStore($gatewaySwapTarget)
+  const hydrationSyncProfile = useStore($hydrationSyncProfile)
+  const gatewayOpen = gatewayState === 'open'
+  const canCreate = primary && gatewayOpen && freshDraftReady && !gatewaySwapTarget && !stored && !active && !routed
+
+  return {
+    freshDraftKey, freshDraftReady, gatewayOpen, gatewaySwapTarget, hydrationSyncProfile,
+    createVoiceSession: canCreate ? create : undefined
+  }
+}
+
 const ChatViewContent = memo(function ChatViewContent({
   className,
   gateway,
@@ -522,6 +541,7 @@ const ChatViewContent = memo(function ChatViewContent({
   onReload,
   onRestoreToMessage,
   onRetryResume,
+  onCreateVoiceSession,
   onTranscribeAudio,
   onDismissError
 }: ChatViewProps) {
@@ -580,12 +600,6 @@ const ChatViewContent = memo(function ChatViewContent({
   const petActive = useStore($petActive)
   const petOverlayActive = useStore($petOverlayActive)
   const petPresent = petActive || petOverlayActive
-  const freshDraftReady = useStore($freshDraftReady)
-  const freshDraftKey = useStore($freshDraftKey)
-  const gatewayState = useStore($gatewayState)
-  const gatewaySwapTarget = useStore($gatewaySwapTarget)
-  const hydrationSyncProfile = useStore($hydrationSyncProfile)
-  const gatewayOpen = gatewayState === 'open'
   const introPersonality = useStore($introPersonality)
   const introSeed = useStore($introSeed)
   const introSplash = useStore($introSplash)
@@ -645,6 +659,9 @@ const ChatViewContent = memo(function ChatViewContent({
   // A tile IS its session — no route involved, never "mismatched".
   const routedSessionId = isPrimary ? routeSessionId(location.pathname) : selectedSessionId
   const isRoutedSessionView = Boolean(routedSessionId)
+
+  const { freshDraftKey, freshDraftReady, gatewayOpen, gatewaySwapTarget, hydrationSyncProfile, createVoiceSession } =
+    useChatDraft(isPrimary, storedId, activeSessionId, routedSessionId, onCreateVoiceSession)
 
   // The URL points at a session the store hasn't loaded yet (sidebar / cmd-K /
   // direct nav). Derived in render so the swap reads instantly: the same frame
@@ -888,6 +905,7 @@ const ChatViewContent = memo(function ChatViewContent({
                 onAttachImageBlob={onAttachImageBlob}
                 onAttachPastedText={onAttachPastedText}
                 onCancel={onCancel}
+                onCreateVoiceSession={createVoiceSession}
                 onPasteClipboardImage={onPasteClipboardImage}
                 onPickFiles={onPickFiles}
                 onPickFolders={onPickFolders}

@@ -34,6 +34,18 @@ describe('resolveSiblingWsUrl', () => {
     Reflect.deleteProperty(window, 'hermesDesktop')
   })
 
+  it('rejects native voice on another owner before minting any ticket', async () => {
+    const local = 'ws://127.0.0.1:5151/api/ws?native_dial=unminted'
+    const route = { connectionId: 'other', profile: 'work' }
+    await expect(resolveSiblingWsUrl(route, '/api/ws', { native: local })).rejects.toThrow()
+    getConnectionFor.mockResolvedValueOnce({ mode: 'remote', remoteKind: 'ssh', wsUrl: local })
+    await expect(resolveSiblingWsUrl(route, '/api/ws', { native: local })).rejects.toThrow()
+    getConnectionFor.mockResolvedValueOnce({ mode: 'local', wsUrl: local.replace('5151', '5152') })
+    await expect(resolveSiblingWsUrl(route, '/api/ws', { native: local })).rejects.toThrow()
+    expect(getGatewayWsUrlFor).not.toHaveBeenCalled()
+    expect(getGatewayWsUrl).not.toHaveBeenCalled()
+  })
+
   it('routes a registry-scoped profile through the *For bridges and swaps only the path', async () => {
     const url = await resolveSiblingWsUrl({ connectionId: 'gw-tailscale', profile: 'research' }, '/api/display/ws')
 

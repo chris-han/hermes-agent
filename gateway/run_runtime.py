@@ -498,6 +498,9 @@ async def settle_gateway_runtime(runner, budget=None):
             logging.getLogger(__name__).warning('ACP sessions of %s not ended at shutdown',
                                                 getattr(authority, 'profile_id', '?'), exc_info=True)
     from gateway.run_api import stop_gateway_api
+    voice = getattr(runner, "_native_voice", None)
+    if voice is not None:
+        await voice.close()
     store = getattr(runner, 'session_ticket_store', None)
     if store is not None:
         store.revoke()

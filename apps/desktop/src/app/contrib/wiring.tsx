@@ -39,7 +39,9 @@ import { UpdateHoldOverlay } from '@/components/update-hold-overlay'
 import { emitGatewayEvent } from '@/contrib/events'
 import { translateNow } from '@/i18n'
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
+import { isWindowsPlatform } from '@/lib/platform'
 import { isMessagingSource } from '@/lib/session-source'
+import { nativeEndpoint } from '@/lib/sibling-ws-url'
 import { activateWakeIndicator } from '@/lib/wake-indicator'
 import { playWakeSound } from '@/lib/wake-sound'
 import { $billingSettingsRequest } from '@/store/billing-block'
@@ -94,6 +96,7 @@ import {
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { $titlebarAppActionsSide, titlebarAppActionsClusterCounts } from '@/store/titlebar-app-actions'
+import { refreshVoiceLiveStatus } from '@/store/voice-live'
 import { armWakeWord, stopClientCapture } from '@/store/wake-word'
 import { isAuxiliaryWindow, isBrowserWindow, isHudWindow, isMainWindow } from '@/store/windows'
 import { useSkinCommand } from '@/themes/use-skin-command'
@@ -863,11 +866,25 @@ export function ContribWiring({ children, globalHeader = false }: { children: Re
   })
 
   useEffect(() => {
-    if (gatewayState === 'open') {
-      // Status-then-arm, syncing $wakeWord so the composer toggle reflects the
-      // same listener this auto-arm claims.
+    if (gatewayState !== 'open') { return }
+    const connection = $connection.get()
+
+    if (!isWindowsPlatform() || !nativeEndpoint(connection)) {
       void armWakeWord(requestGateway)
+
+      return
     }
+
+    // A reconnect to a native voice profile can establish availability only.
+    // An indeterminate or superseded settings read cannot re-open a microphone.
+    let gone = false
+    void refreshVoiceLiveStatus().then(status => {
+      if (!gone && connection === $connection.get() && status && status.mode !== 'local-duplex') {
+        void armWakeWord(requestGateway)
+      }
+    }).catch(() => undefined)
+
+    return () => { gone = true }
   }, [gatewayState, requestGateway])
 
   useEffect(() => {
@@ -1139,6 +1156,14 @@ export function ContribWiring({ children, globalHeader = false }: { children: Re
     onSubmit: submitText,
     onThreadMessagesChange: handleThreadMessagesChange,
     onToggleSelectedPin: toggleSelectedPin,
+    onCreateVoiceSession: async () => {
+      if (creatingSessionRef.current || !$freshDraftReady.get() || $selectedStoredSessionId.get()
+        || $activeSessionId.get() || getRoutedStoredSessionId() || $gatewayState.get() !== 'open') {
+        return null
+      }
+
+      return createBackendSessionForSend()
+    },
     onTranscribeAudio: transcribeVoiceAudio,
     onTriggerCronJob: jobId =>
       triggerAndRefreshCronJobs(jobId, profileScope === ALL_PROFILES ? 'all' : profileScope)

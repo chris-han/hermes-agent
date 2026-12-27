@@ -31,6 +31,7 @@ from typing import Any, Dict, Optional
 logger = logging.getLogger(__name__)
 
 GPT_LIVE_MODE = "gpt-live"
+LOCAL_DUPLEX_MODE = "local-duplex"
 CHAINED_MODE = "chained"
 DEFAULT_LIVE_MODEL = "gpt-live-1"
 DEFAULT_LIVE_VOICE = "marin"
@@ -105,10 +106,22 @@ def _live_section(voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:
 
 
 def voice_chat_mode(voice: Optional[dict[str, Any]] = None) -> str:
-    """``chained`` (default) or ``gpt-live``. Accepts the underscore spelling too."""
+    """Return the selected engine independently of its current availability."""
     raw = (voice if voice is not None else _voice_section()).get("voice_chat_mode")
     mode = str(raw or CHAINED_MODE).strip().lower().replace("_", "-")
+    if mode == LOCAL_DUPLEX_MODE:
+        return LOCAL_DUPLEX_MODE
     return GPT_LIVE_MODE if mode in {GPT_LIVE_MODE, "gptlive", "live"} else CHAINED_MODE
+
+
+def voice_input_mode(voice: dict[str, Any]) -> str:
+    """A saved button choice is independent of the selected conversation engine."""
+    value = voice.get("input_mode")
+    if value is None:
+        return "conversation" if voice_chat_mode(voice) == LOCAL_DUPLEX_MODE else "dictation"
+    if value not in ("dictation", "conversation"):
+        raise ValueError("invalid voice input mode")
+    return value
 
 
 def _resolve_credentials(live: dict[str, Any]) -> tuple[str, str]:
@@ -133,10 +146,16 @@ def resolve_gpt_live_status() -> dict[str, Any]:
     can start (a key resolves). Never returns the key."""
     voice = _voice_section()
     mode = voice_chat_mode(voice)
+    input_mode = voice_input_mode(voice)
+    if mode == LOCAL_DUPLEX_MODE:
+        # Live readiness comes only from an attached, current native Chat.
+        return {"mode": mode, "inputMode": input_mode, "available": False, "model": "AmphionLive", "voice": "",
+                "reason": "native_handshake", "preference": voice.get("local_duplex_language", "follow-ui")}
     live = _live_section(voice)
     api_key, _base = _resolve_credentials(live)
     return {
         "mode": mode,
+        "inputMode": input_mode,
         "available": bool(api_key),
         "reason": None if api_key else "no OpenAI API key (set OPENAI_API_KEY or voice.gpt_live.api_key)",
         "model": str(live.get("model") or DEFAULT_LIVE_MODEL),
@@ -166,6 +185,8 @@ def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dic
     "sdp": ...}}``. Raises ``ValueError`` for a missing key and ``RuntimeError`` (with the vendor
     status/detail) for a rejected request.
     """
+    if voice_chat_mode() == LOCAL_DUPLEX_MODE:
+        raise ValueError("local voice does not use WebRTC")
     live = _live_section()
     api_key, base_url = _resolve_credentials(live)
     if not api_key:

@@ -372,7 +372,11 @@ def _word_setters() -> dict:
         "indicator": (_raw_word, INDICATOR_STYLES, "unknown indicator: {raw!r}; pick one of " + "|".join(INDICATOR_STYLES),
                       lambda w: _write_config_key("display.tui_status_indicator", w)),
         # Which engine the desktop voice button mounts; applies to the NEXT conversation.
-        "voice.voice_chat_mode": (_word, {"chained", "gpt-live"}, "unknown voice chat mode: {value}; pick chained|gpt-live",
+        "voice.input_mode": (_word, {"dictation", "conversation"}, "unknown voice input mode {value}",
+                             lambda w: _write_config_key("voice.input_mode", w)),
+        "voice.local_duplex_language": (_word, {"zh", "en", "follow-ui"}, "unknown speech language {value}",
+                                       lambda w: _write_config_key("voice.local_duplex_language", w)),
+        "voice.voice_chat_mode": (_word, {"chained", "gpt-live", "local-duplex"}, "unknown voice chat mode {value}",
                                   lambda w: _write_config_key("voice.voice_chat_mode", w))}
 
 
@@ -491,6 +495,7 @@ _CONFIG_SETTERS = {
     "reasoning": _set_reasoning, "details_mode": _set_word, "thinking_mode": _set_word,
     "density": _set_toggle, "battery": _set_toggle, "theme": _set_word,
     "statusbar": _set_toggle, "mouse": _set_toggle, "indicator": _set_word, "voice.voice_chat_mode": _set_word,
+    "voice.input_mode": _set_word, "voice.local_duplex_language": _set_word,
     "cwd": _set_cwd, "terminal.cwd": _set_cwd, "workdir": _set_cwd,
     "prompt": _set_prompt, "personality": _set_personality, "skin": _set_skin}
 

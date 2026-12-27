@@ -97,6 +97,7 @@ import { useStatusDrawer } from './hooks/use-status-drawer'
 import { useSessionStatusPresence } from './hooks/use-status-presence'
 import { shouldConvertPasteToAttachment } from './large-paste'
 import { ActionBadges } from './micro-actions'
+import { NativeVoiceReview } from './native-voice-review'
 import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
 import { PreparedImageRecovery } from './prepared-image-recovery'
 import { renderComposerQueueSlot } from './queue-slot'
@@ -138,6 +139,33 @@ function floatingDockStyle({ bottom, right }: PopoutPosition) {
   }
 }
 
+function conversationControls(voice: ReturnType<typeof useComposerVoice>) {
+  const { conversation, endConversation, native, startConversation, voiceConversationActive } = voice
+
+  return {
+    active: voiceConversationActive,
+    inputMode: native.inputMode,
+    canStart: native.canStart,
+    pending: native.pending,
+    level: conversation.level,
+    local: native.local,
+    muted: conversation.muted,
+    native: voiceConversationActive && !native.view?.active ? undefined : native.view,
+    onEnd: endConversation,
+    onStart: startConversation,
+    onStopTurn: conversation.stopTurn,
+    onToggleMute: conversation.toggleMute,
+    status: conversation.status
+  }
+}
+
+function freshVoiceDraft(
+  key: ChatBarProps['freshDraftKey'], create: ChatBarProps['onCreateVoiceSession'],
+  hasPayload: boolean, busy: boolean, inputDisabled: boolean
+) {
+  return key && create && !hasPayload && !busy && !inputDisabled ? { key, create } : undefined
+}
+
 export function ChatBar({
   busy,
   cwd,
@@ -163,6 +191,7 @@ export function ChatBar({
   onSteer,
   onSteerHidden,
   onSubmit: onSubmitProp,
+  onCreateVoiceSession,
   onTranscribeAudio
 }: ChatBarProps) {
   const hudMode = useStore($hudMode)
@@ -1110,22 +1139,14 @@ export function ChatBar({
   // Same explicit-halt semantics as the Stop button: park the queue.
   useComposerEscCancel({ awaitingInput, busy, onCancel: haltRun, target: scope.target })
 
-  const {
-    conversation,
-    dictate,
-    endConversation,
-    handleToggleAutoSpeak,
-    startConversation,
-    voiceActivityState,
-    voiceConversationActive,
-    voiceStatus
-  } = useComposerVoice({
+  const voice = useComposerVoice({
     busy,
     clearDraft,
     disabled,
     focusInput,
     insertText,
     maxRecordingSeconds,
+    freshVoiceDraft: freshVoiceDraft(freshDraftKey, onCreateVoiceSession, hasComposerPayload, busy, inputDisabled),
     // Voice barge-in mid-generation halts the run like the Stop button.
     onInterrupt: haltRun,
     onSubmit,
@@ -1133,6 +1154,8 @@ export function ChatBar({
     sessionId,
     target: scope.target
   })
+
+  const { dictate, endConversation, handleToggleAutoSpeak, native, voiceActivityState, voiceConversationActive, voiceStatus } = voice
 
   // Keep the typed-stop interceptor (see onSubmit above) in sync with the
   // live conversation state. Render-time ref assignment, same pattern as
@@ -1207,18 +1230,8 @@ export function ChatBar({
       cardWaiting={cardWaiting}
       combinedModel
       compactModelPill={poppedOut || compactPill}
-      conversation={{
-        active: voiceConversationActive,
-        level: conversation.level,
-        muted: conversation.muted,
-        onEnd: endConversation,
-        onStart: startConversation,
-        onStopTurn: conversation.stopTurn,
-        onToggleMute: conversation.toggleMute,
-        status: conversation.status
-      }}
+      conversation={conversationControls(voice)}
       disabled={disabled}
-      foldVoice
       hasComposerPayload={hasComposerPayload}
       hideModelPill={guidedChat || hostedBot}
       minimal={minimal || chatOnboardingSolo}
@@ -1581,6 +1594,7 @@ export function ChatBar({
                     readLiveText={syncDraftFromEditor}
                   />
                   <VoicePlaybackActivity />
+                  <NativeVoiceReview decide={native.review} insert={insertText} view={native.view} />
                   {queueEdit && editingQueuedPrompt && <QueuedEditBanner onExit={exitQueuedEdit} />}
                   {attachments.length > 0 && <AttachmentList attachments={attachments} onRemove={onRemoveAttachment} />}
                   <AdaptiveComposer

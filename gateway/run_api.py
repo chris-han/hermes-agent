@@ -238,6 +238,14 @@ def _embedded_chat_enabled() -> bool:
     return True if web is None else bool(getattr(web, "_DASHBOARD_EMBEDDED_CHAT_ENABLED", True))
 
 
+def _native_peer(ws, state):
+    from hermes_cli.web_server_boundary import ws_client_reason, ws_host_origin_reason
+
+    return (_embedded_chat_enabled() and ws_host_origin_reason(ws, state) is None
+            and ws_client_reason(ws, state) is None and not ws.headers.get('origin')
+            and ws.client and ws.client.host in {'127.0.0.1', '::1'})
+
+
 class GatewayRuntimeAPI:
     """Redeem private local tickets at the existing WS subprotocol boundary.
 
@@ -282,23 +290,27 @@ class GatewayRuntimeAPI:
 
         receive = receive_admitted
         from starlette.websockets import WebSocket
-        from hermes_cli.web_server_boundary import (
-            _gateway_ws_ticket_from_subprotocol, ws_client_reason, ws_host_origin_reason,
-        )
+        from hermes_cli.web_server_boundary import _gateway_ws_ticket_from_subprotocol
         state = getattr(self.web_app, 'state', None)
         scope['app'] = self.web_app
         ws = WebSocket(scope, receive, send)
         ticket, reason = _gateway_ws_ticket_from_subprotocol(ws)
+        protocols = [p.strip() for h in ws.headers.getlist('sec-websocket-protocol') for p in h.split(',')]
+        if 'hermes-duplex-v1' in protocols:
+            if (reason != 'ok' or draining_socket or not _native_peer(ws, state)
+                    or len(protocols) != 3 or len(ws.headers.getlist('sec-websocket-protocol')) != 1):
+                await ws.close(code=4403)
+                return
+            from gateway.native_duplex.session import open_desktop
+            with attached_client(self.runner):
+                return await open_desktop(self.runner, ws, ticket)
         if reason == 'none' or ws.headers.get('origin'):
             if draining_socket:
                 await ws.close(code=1013)
                 return
             with attached_client(self.runner):
                 return await self.app(scope, receive, send)
-        if (reason != 'ok' or not _embedded_chat_enabled()
-                or ws_host_origin_reason(ws, state) is not None or ws_client_reason(ws, state) is not None
-                or ws.headers.get('origin')
-                or not ws.client or ws.client.host not in {'127.0.0.1', '::1'}):
+        if reason != 'ok' or not _native_peer(ws, state):
             await ws.close(code=4403)
             return
         operator = True

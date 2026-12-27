@@ -165,7 +165,11 @@ def _authorize_write(connection, ref, params):
 # Profile settings main's sidecar wrote for Desktop's toggles (``tui_gateway/server.py::_DISPLAY_TOGGLE_KEYS``)
 # and its voice-engine pick: config.yaml leaves with main's validation.
 _DISPLAY_TOGGLE_KEYS = frozenset({'display.message_reactions', 'display.in_app_tips', 'display.in_app_tours'})
-_VOICE_CHAT_MODES = frozenset({'chained', 'gpt-live'})
+_VOICE_CHOICES = {
+    'voice.input_mode': frozenset({'dictation', 'conversation'}),
+    'voice.voice_chat_mode': frozenset({'chained', 'gpt-live', 'local-duplex'}),
+    'voice.local_duplex_language': frozenset({'zh', 'en', 'follow-ui'}),
+}
 
 
 async def config_set(connection, ref, params):
@@ -185,7 +189,7 @@ async def config_set(connection, ref, params):
         return await asyncio.to_thread(_set_personality, connection, value)
     if key in ('approvals.mode', 'approval_mode'):
         return await asyncio.to_thread(_set_approval_mode, connection, value)
-    if key in _DISPLAY_TOGGLE_KEYS or key == 'voice.voice_chat_mode':
+    if key in _DISPLAY_TOGGLE_KEYS or key in _VOICE_CHOICES:
         return {'key': key, **await asyncio.to_thread(_write_profile_config, connection,
                                                       lambda cfg: _set_profile_leaf(cfg, key, value))}
     result = await asyncio.to_thread(_write_profile_config, connection,
@@ -281,9 +285,9 @@ def _set_personality(connection, value):
 
 def _set_profile_leaf(cfg, key, value):
     section, leaf = key.split('.', 1)
-    if key == 'voice.voice_chat_mode':
+    if key in _VOICE_CHOICES:
         new = _word(value)
-        if new not in _VOICE_CHAT_MODES:
+        if new not in _VOICE_CHOICES[key]:
             raise RuntimeStoreError('invalid_params')
     else:
         new = {**_BOOL_WORDS, '1': True, '0': False}.get(_word(value))

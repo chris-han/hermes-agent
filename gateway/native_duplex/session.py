@@ -1,0 +1,210 @@
+"""Interactive native ticket upgrade and passive availability in one current chat."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+from pathlib import Path
+
+from starlette.websockets import WebSocketDisconnect
+
+from gateway.session_authorities import authority_for_profile_id, owner_scope
+from gateway.session_contract import SessionRef
+from gateway.session_controls import AuthorityConnection
+from hermes_state_runtime import RuntimeStoreError
+
+from .assets import MODEL_ID, model_root
+from .authority import Chat
+from .service import VoiceService
+from .stream import VoiceStream
+from .witness import open_witness
+
+log = logging.getLogger(__name__)
+
+
+def effective_language(locale, preference):
+    if preference in ("en", "zh"):
+        return preference
+    if preference != "follow-ui":
+        return None
+    language = re.split("[-_]", locale.lower(), maxsplit=1)[0]
+    return language if language in ("en", "zh") else None
+
+
+def _settings():
+    from tools.voice_live import LOCAL_DUPLEX_MODE, _voice_section, voice_chat_mode, voice_input_mode
+
+    voice = _voice_section()
+    if voice_chat_mode(voice) != LOCAL_DUPLEX_MODE or voice_input_mode(voice) != "conversation":
+        raise PermissionError("local voice conversation not selected")
+    value = voice.get("local_duplex_language", "follow-ui")
+    if value not in ("follow-ui", "zh", "en"):
+        raise PermissionError("unknown voice language preference")
+    return value
+
+
+def _message(text):
+    if not isinstance(text, str) or not 0 < len(text) <= 2048:
+        raise ValueError("invalid control message")
+    value = json.loads(text)
+    if not isinstance(value, dict):
+        raise ValueError("invalid control message")
+    return value
+
+
+def _watch(message, authority):
+    from hermes_cli.profiles import profile_matches_home
+
+    fields = {"type", "epoch", "profile", "session", "locale"}
+    if (set(message) != fields or message["type"] != "voice.watch"
+            or not all(isinstance(x, str) and x for x in message.values())
+            or not re.fullmatch(r"[0-9a-f-]{36}", message["epoch"])
+            or not profile_matches_home(message["profile"], Path(authority.profile_id))):
+        raise PermissionError("wrong Desktop scope")
+    return {k: message[k] for k in ("profile", "session", "epoch")}
+
+
+class Availability:
+    """Only emit ready after model, local witness and authorized session agree."""
+
+    def __init__(self, stream, locale, instance):
+        self.stream = stream
+        self.locale = locale
+        self.instance = instance
+        self.preference = self.language = None
+        self.sent = self.next = 0.
+        self.last = None
+        self.version = None
+
+    async def refresh(self, *, force=False):
+        from hermes_cli.config import get_config_path
+
+        now = time.monotonic()
+        if now < self.next and not force:
+            return
+        self.next = now + .75
+        stream = self.stream
+        stream.chat.verify()
+        stat = get_config_path().stat()
+        version = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        if force or self.version != version:
+            self.preference = await asyncio.to_thread(_settings)
+            self.version = version
+        language = effective_language(self.locale, self.preference)
+        reason = stream.service.status(stream.client)
+        model_availability = stream.service.model_availability
+        if reason == "ready" and model_availability != "available":
+            reason = "unsupported" if model_availability == "unavailable" else "starting"
+        if not language:
+            reason = "language"
+        elif reason == "ready" and not stream.decode:
+            reason = "starting"
+        if stream.epoch and (reason != "ready" or self.language != language):
+            await stream.stop()
+            # No resumption (including audio already queued in the browser)
+            # can cross this boundary, even on a same-frame resource recovery.
+            await stream.event("ended", reason=reason)
+        self.language = language
+        status = (reason, self.preference, language, model_availability)
+        if force or status != self.last or now - self.sent >= 3:
+            await stream.event("status", ready=reason == "ready", reason=reason, model=MODEL_ID,
+                               instance=self.instance, preference=self.preference, language=language,
+                               modelAvailability=model_availability,
+                               inputHz=16000, outputHz=48000)
+            self.sent, self.last = now, status
+
+    async def handle(self, message):
+        stream = self.stream
+        if message.get("bytes") is not None:
+            await stream.audio(message["bytes"])
+        else:
+            control = _message(message.get("text"))
+            if control.get("type") == "voice.start":
+                await self.refresh(force=True)
+                if self.last[0] != "ready":
+                    raise PermissionError("voice unavailable")
+            await stream.control(control, self.language)
+
+    async def serve(self):
+        ws = self.stream.ws
+        reader = None
+        try:
+            while True:
+                await self.refresh()
+                reader = reader or asyncio.create_task(ws.receive())
+                # A completed witness or terminal result must not wait for
+                # another 80 ms microphone block. Apply any already received
+                # onset, user stop or disconnect first on this same loop.
+                waiting = {reader}
+                if self.stream.pending:
+                    waiting.add(self.stream.pending)
+                done, _ = await asyncio.wait(waiting, timeout=.75, return_when=asyncio.FIRST_COMPLETED)
+                if reader not in done:
+                    if done:
+                        await self.stream.flush()
+                    continue
+                message = reader.result()
+                reader = None
+                if message["type"] == "websocket.disconnect":
+                    return
+                await self.handle(message)
+        finally:
+            if reader:
+                reader.cancel()
+                await asyncio.gather(reader, return_exceptions=True)
+
+
+async def _serve(runner, ws, connection):
+    owner = connection.authority
+    hello = _message(await asyncio.wait_for(ws.receive_text(), timeout=8))
+    scope = _watch(hello, owner)
+    client = object()
+    service = getattr(runner, "_native_voice", None)
+    if service is None:
+        service = runner._native_voice = VoiceService(runner, model_root())
+    chat = Chat(connection, SessionRef(owner.profile_id, scope["session"]),
+                active=lambda: service.lease is client and service.status(client) == "ready")
+    chat.verify()
+    await asyncio.to_thread(_settings)
+    stream = VoiceStream(ws, service, chat, client, scope, None)
+    status = Availability(stream, hello["locale"], owner.instance_id)
+    service.watch(client)
+    try:
+        await status.refresh(force=True)
+        stream.decode = await asyncio.to_thread(open_witness)
+        await status.serve()
+    finally:
+        try:
+            await stream.stop()
+        finally:
+            await service.unwatch(client)
+
+
+async def open_desktop(runner, ws, ticket):
+    """The loopback and origin checks run before this interactive-only ticket is spent."""
+    try:
+        grant = runner.session_ticket_store.redeem(ticket, profile_id=None, purpose="interactive")
+        authority = authority_for_profile_id(runner, grant["profile_id"])
+        if authority is None or authority.instance_id != grant["instance_id"]:
+            raise PermissionError("voice authority changed")
+        identity = dict(user_id=grant["subject"], provider="local", profile_id=grant["profile_id"],
+                        instance_id=grant["instance_id"], capabilities=grant["capabilities"],
+                        native_bootstrap=True, profile_scope=grant.get("scope", "profile"))
+        with owner_scope(authority):
+            await ws.accept(subprotocol="hermes-duplex-v1")
+            connection = AuthorityConnection(authority, None, identity, operator=True)
+            try:
+                await _serve(runner, ws, connection)
+            finally:
+                await connection.close()
+    except WebSocketDisconnect:
+        return
+    except (PermissionError, RuntimeStoreError):
+        await ws.close(code=4403)
+    except (ValueError, TimeoutError, KeyError):
+        await ws.close(code=4400)
+    except Exception as exc:  # health: allow BLE001 -- Close the socket without recording the ticket, transcript or peer data.
+        log.warning("Local voice disconnected (%s)", type(exc).__name__)
+        await ws.close(code=1011)

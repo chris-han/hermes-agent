@@ -1,0 +1,82 @@
+import type { NativeAvailability, NativeReason } from '@/lib/native-duplex-contract'
+
+interface NativeCopy {
+  engine: string
+  newChat: string
+  language: string
+  follow: string
+  zh: string
+  en: string
+  check: string
+  send: string
+  edit: string
+  discard: string
+  unclear: string
+  inChat: string
+  stopReply: string
+  opening: string
+  startBlocked: string
+  modelAvailable: string
+  modelUnavailable: string
+  modelUnknown: string
+  reason: Record<NativeReason, string>
+}
+
+const english: NativeCopy = {
+  engine: 'Local duplex', language: 'Language', follow: 'Follow UI language', zh: 'Chinese', en: 'English',
+  newChat: 'Press the microphone to connect this new chat',
+  check: 'Check what I heard before sending', send: 'Send to Fidelis', edit: 'Edit in draft', discard: 'Discard',
+  unclear: 'I couldn’t hear that clearly. Please say it again.',
+  inChat: 'See the full reply in Chat.', stopReply: 'Stop the reply and keep listening', opening: 'Opening the microphone',
+  startBlocked: 'Voice start is unavailable in this chat', modelAvailable: 'Model available',
+  modelUnavailable: 'Model unavailable', modelUnknown: 'Model availability not verified',
+  reason: {
+    ready: 'Ready', starting: 'Getting ready', offline: 'Service disconnected',
+    recoveryBlocked: 'Recovery paused after repeated worker failures',
+    memory: 'Waiting for available memory', commit: 'Waiting for Windows commit space',
+    vram: 'Waiting for GPU memory', disk: 'Insufficient disk space', pressure: 'Waiting for system load to ease',
+    device: 'Audio model device unavailable', busy: 'In use by another session',
+    revoked: 'This chat no longer has access', unsupported: 'Requires a supported local Windows gateway and model',
+    language: 'Choose Chinese or English', microphone: 'Check microphone access and the selected device',
+    openChat: 'Open a chat to use voice', overload: 'Audio fell behind. Start again when the system is ready.'
+  }
+}
+
+const chinese: NativeCopy = {
+  engine: '本地全双工', language: '语言', follow: '跟随界面语言', zh: '中文', en: '英语',
+  newChat: '点击麦克风连接新对话',
+  check: '请核对听到的内容', send: '发给 Fidelis', edit: '放入草稿修改', discard: '丢弃',
+  unclear: '没听清，请再说一次。', inChat: '请在对话中查看完整回复。',
+  stopReply: '停止回复，继续聆听', opening: '正在打开麦克风',
+  startBlocked: '当前对话无法启动语音', modelAvailable: '语音模型可用',
+  modelUnavailable: '语音模型不可用', modelUnknown: '尚未核验语音模型可用性',
+  reason: {
+    ready: '已就绪', starting: '正在准备', offline: '本地服务已断开',
+    recoveryBlocked: '多次语音工作进程故障，恢复已暂停',
+    memory: '正在等待可用内存', commit: '正在等待 Windows 可提交内存', vram: '正在等待可用显存',
+    disk: '磁盘空间不足', pressure: '正在等待系统负载下降', device: '语音模型设备不可用',
+    busy: '其他会话正在使用', revoked: '当前对话的语音授权已失效', unsupported: '需要受支持的本地 Windows 网关和模型',
+    language: '请选择中文或英语', microphone: '请检查麦克风权限和所选设备',
+    openChat: '请先打开对话', overload: '音频处理延迟过高，请在就绪后重新开始。'
+  }
+}
+
+export function nativeCopy(locale: string): NativeCopy {
+  return /^zh(?:[-_]|$)/i.test(locale) ? chinese : english
+}
+
+export function nativeLabel(locale: string, view: NativeAvailability & { canAttach?: boolean; warning?: 'microphone' | 'overload' }) {
+  const c = nativeCopy(locale)
+  const lang = view.language ? ' · ' + c[view.language] : ''
+
+  return c.engine + ' · ' + (view.canAttach ? c.newChat : c.reason[view.warning ?? view.reason]) + lang
+}
+
+export function nativeModelLabel(locale: string, view: NativeAvailability & { warning?: 'microphone' | 'overload' }) {
+  const c = nativeCopy(locale)
+
+  const model = view.modelAvailability === 'available' ? c.modelAvailable
+    : view.modelAvailability === 'unavailable' ? c.modelUnavailable : c.modelUnknown
+
+  return c.engine + ' · ' + model + ' · ' + c.reason[view.warning ?? view.reason]
+}

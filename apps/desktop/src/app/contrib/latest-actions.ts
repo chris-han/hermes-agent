@@ -37,6 +37,7 @@ export function latestChatActions(actions: ChatActions): ChatActions {
     onAttachPastedText: latestOptional(() => actions.onAttachPastedText),
     onBranchInNewChat: latestOptional(() => actions.onBranchInNewChat),
     onCancel: (...args) => actions.onCancel(...args),
+    onCreateVoiceSession: latestOptional(() => actions.onCreateVoiceSession),
     onDeleteSelectedSession: (...args) => actions.onDeleteSelectedSession(...args),
     onDismissError: latestOptional(() => actions.onDismissError),
     onEdit: (...args) => actions.onEdit(...args),

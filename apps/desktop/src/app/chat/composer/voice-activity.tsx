@@ -190,7 +190,7 @@ export function VoiceActivity({ state }: { state: VoiceActivityState }) {
   }
 
   const recording = state.status === 'recording'
-  const title = recording ? t.composer.dictating : t.composer.transcribing
+  const title = state.native ? t.composer.listening : recording ? t.composer.dictating : t.composer.transcribing
 
   return (
     <div

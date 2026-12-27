@@ -18,7 +18,7 @@ vi.mock('@/lib/wake-client-capture', () => ({
   })
 }))
 
-import { $wakeWord, applyWakeStartResult, resetWakeWordState } from './wake-word'
+import { $wakeWord, applyWakeStartResult, releaseWakeForLocalVoice, resetWakeWordState } from './wake-word'
 
 const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0))
 
@@ -29,6 +29,29 @@ beforeEach(() => {
 })
 
 describe('client capture failure surfacing (issue #119089)', () => {
+  it('retires only this window’s live wake capture without rearming it or changing preferences', async () => {
+    const request = vi.fn().mockResolvedValue({ stopped: true, disabled_persisted: false })
+    await releaseWakeForLocalVoice(request)
+    expect(request).not.toHaveBeenCalled()
+    applyWakeStartResult({ capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true })
+    await releaseWakeForLocalVoice(request)
+    await flush()
+    expect(capture.stop).toHaveBeenCalledOnce()
+    expect(request.mock.calls).toEqual([['wake.stop', {}]])
+    expect($wakeWord.get()).toMatchObject({ listening: false, enabled: true })
+    expect(capture.options).toBeTruthy()
+  })
+
+  it('refuses to overlap an unresolved wake transition or another owner', async () => {
+    const request = vi.fn().mockResolvedValue({ stopped: false, reason: 'not_owner' })
+    $wakeWord.set({ ...$wakeWord.get(), pending: true })
+    await expect(releaseWakeForLocalVoice(request)).rejects.toThrow()
+    expect(request).not.toHaveBeenCalled()
+    $wakeWord.set({ ...$wakeWord.get(), pending: false, listening: true })
+    await expect(releaseWakeForLocalVoice(request)).rejects.toThrow()
+    expect(request).toHaveBeenCalledOnce()
+  })
+
   it('lands the ear off with the reason when the PCM chain dies after arming', async () => {
     applyWakeStartResult({ capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true })
     await flush()

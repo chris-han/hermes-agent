@@ -1,0 +1,114 @@
+"""The owner loop grants one epoch. Passive followers cannot interleave or resume it."""
+import os
+from types import SimpleNamespace
+
+import pytest
+
+from gateway.native_duplex.process import worker_environment
+from gateway.native_duplex.service import VoiceService
+
+
+class Child:
+    def __init__(self):
+        self.calls = []
+        self.identity = (4321, 2.0)
+        self.alive = True
+
+    def request(self, msg, block=b""):
+        self.calls.append((msg, block))
+        op = {"start": "started", "end": "ended"}.get(msg["op"], msg["op"])
+        return {"op": op, "epoch": msg["epoch"]}, b""
+
+
+def service(tmp_path):
+    runner = SimpleNamespace(_running=True, _draining=False, _desktop_service=None)
+    service = VoiceService(runner, tmp_path)
+    service.worker = Child()
+    service.reason = "ready"
+    service.model_availability = "available"
+    return service
+
+
+@pytest.mark.asyncio
+async def test_watchers_share_readiness_but_not_capture_or_release_rights(tmp_path):
+    live = service(tmp_path)
+    a, b = object(), object()
+    live.watchers.update((a, b))
+    assert live.status(a) == live.status(b) == "ready"
+    assert live.worker.calls == []
+    assert await live.start(a, "one", "zh", "一")
+    assert live.status(b) == "busy"
+    assert not await live.start(b, "two", "en", "")
+    await live.end(b)
+    assert live.status(b) == "busy"
+    with pytest.raises(PermissionError):
+        await live.call(b, "listen", bytes(2560), frame=0)
+    await live.end(a)
+    assert [m["op"] for m, _ in live.worker.calls] == ["start", "end"]
+    assert live.status(b) == "ready"
+    assert await live.start(b, "two", "en", "")
+    with pytest.raises(PermissionError):
+        await live.call(a, "abort")
+    assert live.worker.calls[-1][0]["epoch"] == "two"
+
+
+@pytest.mark.asyncio
+async def test_revocation_during_inflight_response_invalidates_the_answer(tmp_path):
+    live = service(tmp_path)
+    client = object()
+    live.watchers.add(client)
+    assert await live.start(client, "once", "zh", "")
+    def lost(msg, block):
+        live.worker = None
+        live.reason = "memory"
+        return {"op": "heard", "frame": 0, "epoch": "once"}, bytes(15360)
+    live.worker.request = lost
+    with pytest.raises(PermissionError):
+        await live.call(client, "listen", bytes(2560), frame=0)
+    assert live.status(client) == "memory"
+
+
+def test_native_worker_inherits_no_identity_or_provider_environment(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", "private")
+    monkeypatch.setenv("SOME_TOKEN", "private")
+    monkeypatch.setenv("PYTHONPATH", "private")
+    monkeypatch.setenv("OPENAI_API_KEY", "private")
+    env = worker_environment(SimpleNamespace(system=tmp_path / "System32", sdk=tmp_path / "sdk"))
+    assert all("private" not in v for v in env.values())
+    assert env["PATH"].split(os.pathsep) == [str(tmp_path / "sdk"), str(tmp_path / "System32")]
+
+
+@pytest.mark.asyncio
+async def test_resource_retirement_requires_confirmed_owned_exit_and_revokes_lease(tmp_path):
+    from gateway.native_duplex.resources import Sample
+
+    class RetiringChild(Child):
+        def __init__(self, clean):
+            super().__init__()
+            self.clean = clean
+
+        def close(self):
+            self.alive = False
+            return self.clean
+
+    live = service(tmp_path)
+    owner = object()
+    live.watchers.add(owner)
+    ok = Sample(13762, 40000, 10519, 38, 419123, 5, 11, 0)
+    for cycle in range(4):
+        child = RetiringChild(True)
+        live.worker, live.reason = child, "ready"
+        live.lease, live.epoch = owner, str(cycle)
+        await live._retire_resource(child, "pressure", cycle * 100)
+        assert not child.alive and live.worker is None and live.lease is None and live.epoch == ""
+        assert live.status(owner) == "pressure"
+        assert [live.policy.observe(ok, live=False, now=cycle * 100 + 40 + i) for i in range(3)] == ["pressure", "pressure", ""]
+        with pytest.raises(PermissionError):
+            await live.call(owner, "listen")
+        assert not await live.start(owner, "new", "zh", "")
+    assert live.policy.failures == 0 and live.policy.resource_retirements == 4
+    child = RetiringChild(False)
+    live.worker, live.reason = child, "ready"
+    await live._retire_resource(child, "pressure", 500)
+    assert live.reason == "device" and live.policy.failures == 1 and live.policy.resource_retirements == 4
+    assert live.policy.latched

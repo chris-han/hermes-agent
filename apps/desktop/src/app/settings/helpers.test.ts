@@ -18,6 +18,12 @@ import {
 } from './helpers'
 
 describe('settings helpers', () => {
+  it('offers the native voice engine only on its registered Windows route and preserves an existing selection', () => {
+    expect(enumOptionsFor('voice.voice_chat_mode', 'chained', {}, undefined, true)).toContain('local-duplex')
+    expect(enumOptionsFor('voice.voice_chat_mode', 'chained', {})).not.toContain('local-duplex')
+    expect(enumOptionsFor('voice.voice_chat_mode', 'local-duplex', {})).toContain('local-duplex')
+  })
+
   it('does not shadow the backend schema options for memory.provider', () => {
     // memory.provider options are discovery-driven and served by the backend
     // config schema (merged per-request); enumOptionsFor must return undefined

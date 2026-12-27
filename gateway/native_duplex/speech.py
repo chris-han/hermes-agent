@@ -1,0 +1,93 @@
+"""Lexical and PCM boundaries, independent of the GPU host and the gateway."""
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections import deque
+from dataclasses import dataclass
+from typing import Callable, Iterator
+
+FRAME_BYTES = 1280 * 2  # 80 ms at 16 kHz, mono, signed little-endian PCM.
+PLAY_BYTES = 7680 * 2  # 160 ms at 48 kHz.
+ACOUSTIC_END = 151671
+_CONTROL = re.compile(r"<\s*(?:\||/?(?:tool(?:_call|_response)?|function|parameter|agent_event|think)\b)", re.IGNORECASE)
+_BOUNDARY = re.compile(r"[。！？；.!?;](?:[”’\"]|\s)*")
+
+
+def trusted_text(value: object) -> str:
+    """Validate form only. Callers must authenticate and consume the matching admission first."""
+    if not isinstance(value, str) or not value.strip() or len(value) > 600 or _CONTROL.search(value):
+        raise ValueError("invalid voice text")
+    if any(unicodedata.category(c) in ("Cc", "Cs", "Cf") and c not in "\r\n\t" for c in value):
+        raise ValueError("non-printable voice text")
+    return value.strip()
+
+
+@dataclass(frozen=True)
+class SpeechChunk:
+    text: str
+    tokens: tuple[int, ...]
+
+
+def speech_chunks(
+    text: str, encode: Callable[[str], list[int]]
+) -> Iterator[SpeechChunk]:
+    """Bound acoustic state while retaining the entire authorized answer, including punctuation."""
+    rest = trusted_text(text)
+    result = []
+    while rest:
+        ids = encode(rest)
+        limit = len(rest)
+        if len(ids) > 48:
+            ends = [m.end() for m in _BOUNDARY.finditer(rest)]
+            limit = next((n for n in reversed(ends) if len(encode(rest[:n])) <= 48), 0)
+            if not limit:
+                limit = min(48, len(rest))
+                while limit and len(encode(rest[:limit])) > 48:
+                    limit -= 1
+                if not limit:
+                    raise ValueError("unencodable voice text")
+                split = rest.rfind(" ", 0, limit)
+                if split > limit // 2:
+                    limit = split + 1
+            ids = encode(rest[:limit])
+        if not ids or any(type(i) is not int or not 0 <= i < 151643 for i in ids):
+            raise ValueError("reserved or invalid speech token")
+        result.append(SpeechChunk(rest[:limit], (*ids, ACOUSTIC_END)))
+        rest = rest[limit:]
+    yield from result
+
+
+class SpeechQueue:
+    """Single-loop playback fence. Cancellation discards all buffered blocks for this reply."""
+
+    def __init__(self) -> None:
+        self.generation = 0
+        self._next = 0
+        self._active = False
+        self._ready: deque[tuple[int, int, bytes]] = deque()
+
+    def open(self) -> int:
+        self.cancel()
+        self.generation += 1
+        self._active = True
+        self._next = 0
+        return self.generation
+
+    def cancel(self) -> None:
+        self._active = False
+        self._ready.clear()
+
+    def push(self, generation: int, index: int, pcm: bytes) -> bool:
+        if not self._active or generation != self.generation:
+            return False
+        if index != self._next or len(pcm) != PLAY_BYTES:
+            raise ValueError("out of order or malformed PCM block")
+        if len(self._ready) >= 2:
+            raise BufferError("playback lag")
+        self._ready.append((generation, index, pcm))
+        self._next += 1
+        return True
+
+    def pop(self) -> tuple[int, int, bytes] | None:
+        return self._ready.popleft() if self._ready else None

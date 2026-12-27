@@ -36,9 +36,11 @@ export const $wakeWord = atom<WakeWordState>(INITIAL_WAKE_WORD_STATE)
 
 /** Active client mic stream for remote wake (capture: client). */
 let clientCapture: ClientWakeCaptureHandle | null = null
+let captureEpoch = 0
 
 /** Stop client-side PCM capture (also called on wake.detected before voice). */
 export function stopClientCapture(): void {
+  captureEpoch++
   clientCapture?.stop()
   clientCapture = null
 }
@@ -56,8 +58,10 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
     return
   }
 
+  const epoch = captureEpoch
+
   try {
-    clientCapture = await startClientWakeCapture({
+    const capture = await startClientWakeCapture({
       frameLength: result.frame_length,
       request: gatewayRequester,
       // The continuous PCM chain can die after arming (dead track, stalled
@@ -65,6 +69,7 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
       // that can never fire is worse than an honest off state, so mirror the
       // start-failure path: drop the capture, show the reason, release the lease.
       onError: error => {
+        if (epoch !== captureEpoch) { return }
         stopClientCapture()
         const failed = $wakeWord.get()
         $wakeWord.set({
@@ -78,7 +83,14 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
         void gatewayRequester('wake.stop', {}).catch(() => undefined)
       }
     })
+
+    if (epoch === captureEpoch) {
+      clientCapture = capture
+    } else {
+      capture.stop()
+    }
   } catch (error) {
+    if (epoch !== captureEpoch) { return }
     const current = $wakeWord.get()
     $wakeWord.set({
       ...current,
@@ -266,12 +278,15 @@ export function applyWakeStopResult(result: WakeStopResponse | null | undefined)
  * hidden default.
  */
 export async function armWakeWord(request: WakeRequester = gatewayRequester): Promise<void> {
+  const epoch = captureEpoch
+
   try {
     const status = await request<WakeStatusResponse>('wake.status', {
       client_capture: true,
       surface: 'gui'
     })
 
+    if (epoch !== captureEpoch) { return }
     applyWakeStatus(status)
 
     if (!status?.available || status.listening) {
@@ -296,10 +311,31 @@ export async function armWakeWord(request: WakeRequester = gatewayRequester): Pr
       client_capture: true
     })
 
+    if (epoch !== captureEpoch) {
+      if (result?.started) { await request('wake.stop', {}) }
+
+      return
+    }
+
     applyWakeStartResult(result)
   } catch {
     // Older backends / transient failures — keep whatever we last knew.
   }
+}
+
+/** A native Start must release our wake feeder first. Preserve the user's
+ * preference, but a failed/recovered voice connection cannot re-arm capture. */
+export async function releaseWakeForLocalVoice(request: WakeRequester = gatewayRequester): Promise<void> {
+  const state = $wakeWord.get()
+
+  if (state.pending) { throw new Error('Wake capture is changing') }
+  stopClientCapture()
+
+  if (!state.listening) { return }
+  const result = await request<WakeStopResponse>('wake.stop', {})
+  applyWakeStopResult(result)
+
+  if (!result?.stopped) { throw new Error('Wake microphone not released') }
 }
 
 /** The composer button's click handler: stop when listening, start otherwise. */

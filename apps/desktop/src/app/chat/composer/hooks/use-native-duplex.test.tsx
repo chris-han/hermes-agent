@@ -1,0 +1,235 @@
+import { act, cleanup, renderHook } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { $connection } from '@/store/session'
+
+import { useNativeDuplex } from './use-native-duplex'
+
+const audio = vi.hoisted(() => ({
+  close: vi.fn(), open: vi.fn(), mute: vi.fn(), play: vi.fn(), stop: vi.fn(), drain: vi.fn()
+}))
+
+const pane = vi.hoisted(() => ({ visible: true }))
+vi.mock('@/components/pane-shell/pane-visibility', () => ({ usePaneVisible: () => pane.visible }))
+vi.mock('@/lib/native-duplex-audio', () => ({ DesktopAudio: class { constructor() { return audio } } }))
+vi.mock('@/api/client', async () => ({
+  $apiRequestScope: (await import('nanostores')).atom({ profile: 'work', connectionId: null })
+}))
+vi.mock('@/store/session', async () => ({ $connection: (await import('nanostores')).atom(null) }))
+vi.mock('@/store/voice-live', async () => {
+  const store = (await import('nanostores')).atom({ mode: 'local-duplex', inputMode: 'conversation', preference: 'follow-ui' })
+
+  return { $voiceLiveStatus: store, currentVoiceStatus: () => store.get(), refreshVoiceLiveStatus: vi.fn(async () => {}) }
+})
+vi.mock('@/store/gateway', () => ({ activeGatewayProfileKey: () => 'work' }))
+vi.mock('@/lib/platform', () => ({ isWindowsPlatform: () => true }))
+vi.mock('../scope', () => ({ useComposerScope: () => ({ target: 'main' }) }))
+
+class Wire {
+  protocol = 'hermes-duplex-v1'
+  readyState = 1
+  close = vi.fn()
+  sent: Record<string, unknown>[] = []
+  onopen?: () => void
+  onmessage?: (event: { data: string }) => void
+  constructor() { sockets.push(this) }
+  send(value: string) { this.sent.push(JSON.parse(value)) }
+  message(msg: object) {
+    this.onmessage?.({ data: JSON.stringify({ ...this.sent[0], ...msg }) })
+  }
+  ready() {
+    this.onopen?.()
+    this.message({
+      type: 'voice.status', modelAvailability: 'available', instance: 'abc', language: 'zh', model: 'test', preference: 'follow-ui',
+      ready: true, reason: 'ready', inputHz: 16000, outputHz: 48000
+    })
+  }
+}
+const sockets: Wire[] = []
+
+function nativeDesktop(create?: () => Promise<string | null>) {
+  vi.useFakeTimers()
+  vi.stubGlobal('WebSocket', Wire)
+  const base = 'ws://127.0.0.1:5151/api/ws?native_dial='
+  const conn = { wsUrl: base + 'unminted', profile: 'work', mode: 'local' }
+  vi.stubGlobal('hermesDesktop', {
+    getConnection: async () => conn,
+    getGatewayWsUrl: async () => base + crypto.randomUUID() + '&ticket=one'
+  })
+  $connection.set(conn as NonNullable<ReturnType<typeof $connection.get>>)
+
+  return renderHook((session: string) => useNativeDuplex(session, 'zh-CN', async () => {},
+    create && !session ? { key: 'new', create } : undefined), { initialProps: create ? '' : 'a' })
+}
+
+afterEach(() => {
+  cleanup()
+  pane.visible = true
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+  vi.clearAllMocks()
+  sockets.length = 0
+})
+
+describe('native voice on the current Composer', () => {
+  it('releases the active epoch and watcher when a mounted pane hides', async () => {
+    const { result, rerender } = nativeDesktop()
+    await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+    await act(async () => {
+      sockets[0].ready()
+      result.current.start()
+      sockets[0].message({ type: 'voice.started', language: 'zh' })
+    })
+    expect(audio.open).toHaveBeenCalledOnce()
+    pane.visible = false
+    rerender('a')
+    expect(audio.close).toHaveBeenCalledOnce()
+    expect(sockets[0].close).toHaveBeenCalledOnce()
+    expect(result.current.view?.ready).toBe(false)
+    expect(result.current.start()).toBe(false)
+    pane.visible = true
+    rerender('a')
+    await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+    act(() => sockets[1].ready())
+    expect(sockets[1].sent.map(msg => msg.type)).toEqual(['voice.watch'])
+    expect(audio.open).toHaveBeenCalledOnce()
+  })
+
+  it('binds one deliberate click in a fresh chat to its first authenticated readiness only', async () => {
+    const create = vi.fn(async () => 'created')
+    const { result, rerender } = nativeDesktop(create)
+    expect(create).not.toHaveBeenCalled()
+    expect(result.current.canAttach).toBe(true)
+    await act(async () => {
+      expect(result.current.start()).toBe(true)
+      expect(result.current.start()).toBe(false)
+    })
+    expect(create).toHaveBeenCalledOnce()
+    expect(result.current.view).toMatchObject({ active: true, ready: false, capturing: false })
+    rerender('created')
+    await act(async () => { await vi.advanceTimersByTimeAsync(3) })
+    const [wire] = sockets
+    act(() => wire.ready())
+    expect(wire.sent.map(msg => msg.type)).toEqual(['voice.watch', 'voice.start'])
+    expect(wire.sent[1].session).toBe('created')
+    expect(audio.open).not.toHaveBeenCalled()
+    await act(async () => { wire.message({ type: 'voice.started', language: 'zh' }) })
+    expect(audio.open).toHaveBeenCalledOnce()
+  })
+
+  it('waits for both the real owner and the matching route when session creation resolves last', async () => {
+    let complete!: (id: string) => void
+    const { result, rerender } = nativeDesktop(() => new Promise(resolve => { complete = resolve }))
+    act(() => { result.current.start() })
+    rerender('created')
+    await act(async () => { await vi.advanceTimersByTimeAsync(5) })
+    const [wire] = sockets
+    act(() => wire.ready())
+    expect(wire.sent).toHaveLength(1)
+    await act(async () => { complete('created') })
+    expect(wire.sent.map(msg => msg.type)).toEqual(['voice.watch', 'voice.start'])
+  })
+
+  it.each(['end', 'hidden', 'different', 'timeout', 'loss'])(
+    'cancels pending capture before a late fresh chat handshake after %s', async cause => {
+      const { result, rerender } = nativeDesktop(async () => 'created')
+      await act(async () => { expect(result.current.start()).toBe(true) })
+
+      if (cause === 'end') { act(() => result.current.end()) }
+
+      if (cause === 'hidden') {
+        pane.visible = false
+        rerender('')
+        pane.visible = true
+      }
+
+      if (cause === 'different') { rerender('other') }
+
+      if (cause === 'timeout') { await act(async () => { await vi.advanceTimersByTimeAsync(60_000) }) }
+      rerender('created')
+      await act(async () => { await vi.advanceTimersByTimeAsync(5) })
+      const wire = sockets.at(-1)!
+
+      if (cause === 'loss') {
+        act(() => {
+          wire.onopen?.()
+          wire.message({ type: 'voice.status', modelAvailability: 'available', instance: 'abc', language: 'zh', model: 'test',
+            preference: 'follow-ui', ready: false, reason: 'memory', inputHz: 16000, outputHz: 48000 })
+        })
+      }
+
+      act(() => wire.ready())
+      expect(wire.sent.some(msg => msg.type === 'voice.start')).toBe(false)
+      expect(audio.open).not.toHaveBeenCalled()
+      expect(result.current.view?.active).toBe(false)
+    }
+  )
+
+  it('cannot start until the authenticated handshake and cannot follow a chat change with an open mic', async () => {
+    const { result, rerender } = nativeDesktop()
+    expect(result.current.start()).toBe(false)
+    await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+    const [first] = sockets
+    act(() => first.ready())
+    expect(first.sent[0]).toMatchObject({ session: 'a', profile: 'work', locale: 'zh-CN' })
+    expect(audio.open).not.toHaveBeenCalled()
+    await act(async () => {
+      expect(result.current.start()).toBe(true)
+      first.message({ type: 'voice.started', language: 'zh' })
+    })
+    expect(audio.open).toHaveBeenCalledOnce()
+    rerender('b')
+    expect(audio.close).toHaveBeenCalledOnce()
+    expect(result.current.view?.ready).toBe(false)
+    await act(async () => { await vi.advanceTimersByTimeAsync(5) })
+    act(() => sockets[1].ready())
+    expect(sockets[1].sent).toHaveLength(1)
+    expect(sockets[1].sent[0]).toMatchObject({ type: 'voice.watch', session: 'b' })
+    expect(audio.open).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a microphone refusal visible on passive recovery until a deliberate Start', async () => {
+    const { result } = nativeDesktop()
+    audio.open.mockRejectedValueOnce(new Error('denied'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+    const [first] = sockets
+    await act(async () => {
+      first.ready()
+      result.current.start()
+      first.message({ type: 'voice.started', language: 'zh' })
+    })
+    expect(result.current.view?.reason).toBe('microphone')
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
+    act(() => sockets[1].ready())
+    expect(audio.open).toHaveBeenCalledOnce()
+    expect(result.current.view).toMatchObject({ active: false, ready: true, warning: 'microphone' })
+    expect(sockets[1].sent).toHaveLength(1)
+    act(() => { expect(result.current.start()).toBe(true) })
+    expect(result.current.view?.warning).toBeUndefined()
+  })
+
+  it('ends immediately on a transport change and waits for another explicit Start after recovery', async () => {
+    const { result } = nativeDesktop()
+    await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+    const [first] = sockets
+    await act(async () => {
+      first.ready()
+      result.current.start()
+      first.message({ type: 'voice.started', language: 'zh' })
+    })
+    expect(result.current.view?.capturing).toBe(true)
+    act(() => first.message({
+      type: 'voice.status', modelAvailability: 'available', instance: 'abc', language: 'zh', model: 'test', preference: 'follow-ui',
+      ready: false, reason: 'memory', inputHz: 16000, outputHz: 48000
+    }))
+    expect(result.current.view).toMatchObject({ ready: false, reason: 'memory', active: false })
+    expect(audio.close).toHaveBeenCalledOnce()
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000) })
+    act(() => sockets[1].ready())
+    expect(result.current.view).toMatchObject({ ready: true, active: false })
+    expect(audio.open).toHaveBeenCalledOnce()
+    act(() => $connection.set(null))
+    expect(sockets[1].close).toHaveBeenCalled()
+    expect(result.current.view?.ready).toBe(false)
+  })
+})

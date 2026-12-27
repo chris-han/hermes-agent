@@ -9,8 +9,14 @@ import { useComposerVoice } from './use-composer-voice'
 
 const mocks = vi.hoisted(() => ({
   conversationEnabled: [] as boolean[],
+  local: false,
+  nativeStart: vi.fn(() => false),
   dictate: vi.fn(),
   endConversation: vi.fn(async () => undefined)
+}))
+
+vi.mock('./use-native-duplex', () => ({
+  useNativeDuplex: () => ({ selected: mocks.local, start: mocks.nativeStart })
 }))
 
 vi.mock('./use-voice-recorder', () => ({
@@ -65,7 +71,7 @@ vi.mock('@/store/voice-live', async () => {
   return {
     $voiceLiveStatus: atom(null),
     refreshVoiceLiveStatus: vi.fn(async () => undefined),
-    selectedVoiceChatMode: vi.fn(() => 'chained')
+    selectedVoiceChatMode: vi.fn(() => mocks.local ? 'local-duplex' : 'chained')
   }
 })
 vi.mock('@/store/voice-prefs', async () => {
@@ -84,7 +90,9 @@ vi.mock('@/store/gateway', async () => {
   return { $gateway: atom(null) }
 })
 vi.mock('@/store/composer-input-history', () => ({ resetBrowseState: vi.fn() }))
-vi.mock('@/store/wake-word', () => ({ resumeWakeAfterVoice: vi.fn(async () => undefined) }))
+vi.mock('@/store/wake-word', () => ({
+  releaseWakeForLocalVoice: vi.fn(async () => undefined), resumeWakeAfterVoice: vi.fn(async () => undefined)
+}))
 vi.mock('../floating-target', () => ({ pinFloatingComposerCapture: vi.fn(() => undefined) }))
 
 function Composer({ disabled, target }: { disabled: boolean; target: string }) {
@@ -128,10 +136,24 @@ afterEach(() => {
   mocks.dictate.mockClear()
   mocks.endConversation.mockClear()
   mocks.conversationEnabled.length = 0
+  mocks.local = false
+  mocks.nativeStart.mockClear()
   markActiveComposer('main')
 })
 
 describe('composer voice shortcuts', () => {
+  it('keeps a refused native start off every other microphone path', async () => {
+    mocks.local = true
+    renderComposers(mountComposer('main', false))
+    await act(async () => {
+      requestVoiceToggle('active')
+      await new Promise(resolve => window.setTimeout(resolve, 0))
+    })
+    expect(mocks.nativeStart).toHaveBeenCalledOnce()
+    expect(mocks.conversationEnabled).not.toContain(true)
+    expect(mocks.dictate).not.toHaveBeenCalled()
+  })
+
   it('dictates only on the active visible target and ignores a disabled target', async () => {
     renderComposers(
       <>

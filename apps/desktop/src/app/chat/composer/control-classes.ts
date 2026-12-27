@@ -11,8 +11,7 @@ export const GHOST_ICON_BTN = cn(
   'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
 )
 
-// Send/Stop uses the inverse theme pair. The voice split applies the solid
-// action pair at its shared CSS owner, retaining the same control footprint.
+// Voice, Send and Stop share the neutral primary circle and its footprint.
 export const PRIMARY_ICON_BTN = cn(
   'size-(--composer-control-primary-size,var(--composer-control-size)) shrink-0 rounded-full p-0',
   'bg-foreground text-background hover:bg-foreground/90',

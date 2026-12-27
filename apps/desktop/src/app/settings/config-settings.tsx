@@ -9,9 +9,12 @@ import { Input } from '@/components/ui/input'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { getElevenLabsVoices, getHermesConfigSchema, saveHermesConfig } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { nativeCopy } from '@/i18n/native-voice'
 import { triggerHaptic } from '@/lib/haptics'
 import { isSubmitEnter } from '@/lib/ime'
 import { modelDiscoveryOwnerKey } from '@/lib/model-discovery-scope'
+import { isWindowsPlatform } from '@/lib/platform'
+import { nativeEndpoint } from '@/lib/sibling-ws-url'
 import { confirm } from '@/store/confirm'
 import {
   $dataUrlReadMaxMb,
@@ -89,6 +92,7 @@ export function ConfigSettings({
       activeSectionId={activeSectionId}
       importInputRef={importInputRef}
       key={`${modelDiscoveryOwnerKey(null, connection)}:${scopeProfile ?? '__active__'}`}
+      localVoice={Boolean(isWindowsPlatform() && window.hermesDesktop && nativeEndpoint(connection))}
       onConfigSaved={onConfigSaved}
       onMainModelChanged={onMainModelChanged}
       scopeProfile={scopeProfile}
@@ -108,13 +112,14 @@ interface ConfigSettingsProps {
 
 function ConfigSettingsInner({
   activeSectionId,
+  localVoice,
   subpage,
   onConfigSaved,
   onMainModelChanged,
   importInputRef,
   scopeProfile
-}: ConfigSettingsProps & { scopeProfile: string | undefined }) {
-  const { t } = useI18n()
+}: ConfigSettingsProps & { localVoice: boolean; scopeProfile: string | undefined }) {
+  const { t, locale } = useI18n()
   const c = t.settings.config
   const keepAwakeMode = useStore($keepAwakeMode)
 
@@ -574,11 +579,13 @@ function ConfigSettingsInner({
                 enumOptions={
                   key === 'tts.elevenlabs.voice_id'
                     ? enumOptionsFor(key, getNested(config, key), config, elevenLabsVoiceOptions ?? undefined)
-                    : enumOptionsFor(key, getNested(config, key), config)
+                    : enumOptionsFor(key, getNested(config, key), config, undefined, localVoice)
                 }
                 onApply={key === 'fallback_providers' ? value => applyField(key, value) : undefined}
                 onChange={value => updateConfig(setNested(config, key, value))}
-                optionLabels={key === 'tts.elevenlabs.voice_id' ? elevenLabsVoiceLabels : undefined}
+                optionLabels={key === 'voice.voice_chat_mode'
+                  ? { 'local-duplex': nativeCopy(locale).engine }
+                  : key === 'tts.elevenlabs.voice_id' ? elevenLabsVoiceLabels : undefined}
                 schema={field}
                 schemaKey={key}
                 value={getNested(config, key)}

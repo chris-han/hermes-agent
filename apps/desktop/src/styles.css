@@ -5282,25 +5282,6 @@ html[data-hud-window] [data-slot='popover-content'] {
   inline-size: var(--composer-control-primary-size, var(--composer-control-size));
 }
 
-:root[data-hermes-design='asimov'] [data-slot='composer-voice-split'] > button:first-child {
-  border-radius: var(--dt-radius-control);
-  background: var(--dt-primary-solid);
-  color: var(--dt-primary-solid-foreground);
-}
-
-:root[data-hermes-design='asimov'] [data-slot='composer-voice-split']:has(> button + button) > button:first-child {
-  border-start-end-radius: 0;
-  border-end-end-radius: 0;
-}
-
-:root[data-hermes-design='asimov'] [data-slot='composer-voice-split'] > button + button {
-  width: var(--asimov-select-height);
-  border: 1px solid var(--ui-stroke-secondary);
-  border-inline-start: 0;
-  border-radius: 0 var(--dt-radius-control) var(--dt-radius-control) 0;
-  background: var(--ui-control-active-background);
-}
-
 [data-asimov-inspector-card='true'] [data-project-tree] [aria-selected='true'] {
   border-color: var(--ui-stroke-tertiary);
   border-radius: 4px;

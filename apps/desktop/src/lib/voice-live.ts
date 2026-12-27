@@ -1,5 +1,6 @@
-import { type OwnerScope, ownerScoped, profileScoped } from '@/api/client'
+import { type OwnerScope, ownerScoped } from '@/api/client'
 import { hermesApi } from '@/hermes'
+import { type NativeVoicePreference, voicePreference } from '@/lib/native-duplex-contract'
 
 /**
  * GPT-Live voice chat: the full-duplex voice frontend that DELEGATES to Hermes.
@@ -19,10 +20,13 @@ import { hermesApi } from '@/hermes'
  * https://developers.openai.com/api/docs/guides/live-delegation
  */
 
-export type VoiceChatMode = 'chained' | 'gpt-live'
+export type VoiceChatMode = 'chained' | 'gpt-live' | 'local-duplex'
+export type VoiceInputMode = 'dictation' | 'conversation'
 
 export interface VoiceLiveStatus {
   mode: VoiceChatMode
+  inputMode: VoiceInputMode
+  preference?: NativeVoicePreference
   available: boolean
   reason: null | string
   model: string
@@ -78,26 +82,28 @@ const APPEND_CHAR_LIMIT = 1_400
 const CONTEXT_WINDOW_MS = 5 * 60_000
 const CONTEXT_MAX_FRAGMENTS = 80
 
-export async function fetchVoiceLiveStatus(): Promise<null | VoiceLiveStatus> {
+export async function fetchVoiceLiveStatus(owner?: OwnerScope): Promise<null | VoiceLiveStatus> {
   try {
     const response = await hermesApi<{ ok: boolean } & VoiceLiveStatus>({
-      ...profileScoped(),
+      ...ownerScoped(owner),
       path: '/api/audio/voice-live/status'
     })
 
-    if (!response?.ok) {
+    if (!response?.ok || (response.inputMode !== 'conversation' && response.inputMode !== 'dictation')) {
       return null
     }
 
     return {
       available: Boolean(response.available),
-      mode: response.mode === 'gpt-live' ? 'gpt-live' : 'chained',
+      inputMode: response.inputMode,
+      mode: response.mode === 'gpt-live' || response.mode === 'local-duplex' ? response.mode : 'chained',
+      preference: voicePreference(response.preference) ? response.preference : undefined,
       model: response.model,
       reason: response.reason ?? null,
       voice: response.voice
     }
   } catch {
-    // Older backend without the endpoint → chained.
+    // A native Desktop never interprets an unanswered query as permission to record.
     return null
   }
 }

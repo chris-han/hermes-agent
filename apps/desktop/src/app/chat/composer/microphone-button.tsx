@@ -8,26 +8,33 @@ import { cn } from '@/lib/utils'
 import { PRIMARY_ICON_BTN } from './control-classes'
 import type { VoiceStatus } from './types'
 
-export function DictationButton({ disabled, onDictate, voiceStatus }: {
+/** Stop and transcription keep priority over the idle microphone preference. */
+export function MicrophoneButton({ disabled, onPress, conversation, voiceStatus, unavailableReason }: {
   disabled: boolean
-  onDictate?: () => void
+  onPress?: () => void
+  conversation: boolean
   voiceStatus: VoiceStatus
+  unavailableReason?: string
 }) {
   const { t } = useI18n()
   const c = t.composer
   const recording = voiceStatus === 'recording'
   const transcribing = voiceStatus === 'transcribing'
-  const micLabel = recording ? c.stopDictation : transcribing ? c.transcribingDictation : c.voiceDictation
 
-  return (
-    <Tip label={micLabel} placement="control">
+  const micLabel = recording ? c.stopDictation : transcribing ? c.transcribingDictation
+    : conversation ? c.startVoice : c.voiceDictation
+
+  const blocked = !recording && (disabled || transcribing)
+  const label = blocked && unavailableReason ? `${micLabel} — ${unavailableReason}` : micLabel
+
+  const button = (
       <Button
-        aria-label={micLabel}
+        aria-label={label}
         className={PRIMARY_ICON_BTN}
         data-shape="round"
         data-tour="chat-composer-send"
-        disabled={!recording && (disabled || transcribing)}
-        onClick={onDictate}
+        disabled={blocked}
+        onClick={onPress}
         type="button"
       >
         {recording ? (
@@ -38,6 +45,13 @@ export function DictationButton({ disabled, onDictate, voiceStatus }: {
           <Codicon name="mic" size="1rem" />
         )}
       </Button>
+  )
+
+  return (
+    <Tip label={label} placement="control">
+      {blocked && unavailableReason
+        ? <span aria-label={label} className="inline-flex shrink-0" tabIndex={0}>{button}</span>
+        : button}
     </Tip>
   )
 }

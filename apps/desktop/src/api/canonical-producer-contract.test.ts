@@ -128,6 +128,12 @@ const SITES: Array<[string, string, Record<string, unknown>, string[] | RegExp]>
     ['config.set']
   ],
   [
+    'voice-live.ts primary microphone',
+    'config.set',
+    { key: 'voice.input_mode', value: 'conversation' },
+    ['config.set']
+  ],
+  [
     'voice-live.ts engine',
     'config.set',
     { key: 'voice.voice_chat_mode', value: 'chained' },

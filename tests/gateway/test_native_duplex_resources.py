@@ -1,0 +1,115 @@
+"""The same admission and stop lines apply to every Windows model lease."""
+from dataclasses import replace
+
+import pytest
+
+from gateway.native_duplex.resources import Guard, Sample
+
+OK = Sample(13762, 40000, 10519, 38, 419123, 5, 11, 0)
+
+
+@pytest.mark.parametrize(("change", "cause"), [
+    ({"available": 10239}, "memory"), ({"commit": 16383}, "commit"),
+    ({"vram": 8191}, "vram"), ({"disk": 35839}, "disk"),
+    ({"reads": 129, "pages": 4097}, "pressure"),
+])
+def test_recovery_needs_three_consecutive_fresh_observations(change, cause):
+    g = Guard()
+    for index in range(2):
+        assert g.observe(OK, live=False, now=index) == "starting"
+    assert g.observe(replace(OK, **change), live=False, now=2) == cause
+    assert g.observe(OK, live=False, now=3) == cause
+    assert g.observe(OK, live=False, now=4) == cause
+    assert not g.observe(OK, live=False, now=5)
+
+
+def test_shared_gpu_at_high_utilization_is_eligible_only_with_stable_headroom():
+    healthy = replace(OK, vram=9984, gpu=100)
+    g = Guard()
+    assert not g.observe(healthy, live=True, now=0)
+    assert [g.observe(healthy, live=False, now=i) for i in (1, 2, 3)] == ["starting", "starting", ""]
+    assert g.observe(replace(healthy, vram=9983), live=False, now=4) == "vram"
+
+
+def test_stop_hysteresis_and_real_pressure_not_utilization_alone():
+    g = Guard()
+    ok = replace(OK, available=6144, vram=1536, gpu=100, resident=3072)
+    for i in range(4):
+        assert not g.observe(ok, live=True, now=i)
+    for key, value, reason in [
+        ("available", 6143, "memory"), ("commit", 16383, "commit"),
+        ("vram", 1535, "vram"), ("disk", 35839, "disk"), ("resident", 3073, "memory"),
+    ]:
+        assert Guard().observe(replace(ok, **{key: value}), live=True, now=5) == reason
+    severe = replace(ok, reads=140, pages=5000)
+    assert [g.observe(severe, live=True, now=t) for t in (5, 6, 7)] == ["", "", "pressure"]
+    for live, start in ((True, 2366), (False, 11000)):
+        g = Guard()
+        for t in range(3):
+            reason = g.observe(replace(OK, vram=start - 300*t, gpu=92), live=live, now=t)
+        assert reason == "pressure"
+
+
+def test_crash_does_not_endlessly_reload_with_unchanged_evidence():
+    g = Guard()
+    g.failed("device", now=1)
+    for t in (2, 4, 10, 1000):
+        assert g.observe(OK, live=False, now=t) == "device"
+    # A real resource loss and sustained recovery can clear a transient error.
+    assert g.observe(replace(OK, available=5000), live=False, now=1001) == "memory"
+    for t in (1002, 1003):
+        assert g.observe(OK, live=False, now=t) == "memory"
+    assert not g.observe(OK, live=False, now=1004)
+
+
+def test_only_a_confirmed_exit_of_a_previously_ready_job_can_rearm_after_health_samples():
+    g = Guard()
+    g.failed("offline", now=10)
+    for t in (11, 12, 15, 90):
+        assert g.observe(OK, live=False, now=t) == "offline"
+    for when, pause in ((100, 5), (110, 15)):
+        g.failed("offline", now=when, retired_ready_job=True)
+        assert g.observe(OK, live=False, now=when+1) == "offline"
+        assert g.observe(OK, live=False, now=when+2) == "offline"
+        assert g.observe(OK, live=False, now=when+3) == "offline"
+        assert not g.observe(OK, live=False, now=when+pause)
+        assert not g.observe(OK, live=True, now=when+pause+1)
+    g.failed("offline", now=130, retired_ready_job=True)
+    for t in (132, 160, 180, 1024):
+        assert g.observe(OK, live=False, now=t) == "recoveryBlocked"
+
+
+def test_new_observer_batch_requires_fresh_resources_and_keeps_the_failure_budget():
+    g = Guard()
+    for t in range(3):
+        g.observe(OK, live=False, now=t)
+    g.restart_observations()
+    for t in (3, 4):
+        assert g.observe(OK, live=False, now=t)
+    assert not g.observe(OK, live=False, now=5)
+    g.failed("device", 5)
+    g.restart_observations()
+    for t in (30, 31, 35, 80):
+        assert g.observe(OK, live=False, now=t) == "device"
+
+
+def test_four_normal_resource_retirements_do_not_spend_crash_budget():
+    guard = Guard()
+    severe = replace(OK, reads=129, pages=4097)
+    for cycle in range(4):
+        at = cycle * 100
+        assert [guard.observe(severe, live=True, now=at + i) for i in range(3)] == ["", "", "pressure"]
+        guard.failed("pressure", at + 2)
+        assert [guard.observe(OK, live=False, now=at + 40 + i) for i in range(3)] == ["pressure", "pressure", ""]
+    assert guard.resource_retirements == 4 and guard.failures == 0 and not guard.latched
+
+
+def test_four_genuine_faults_do_not_rearm_on_reconnect():
+    guard = Guard()
+    for cycle in range(4):
+        at = cycle * 100
+        guard.failed("offline", at, retired_ready_job=True)
+        result = [guard.observe(OK, live=False, now=at + 40 + i) for i in range(3)]
+    assert result[-1] == "recoveryBlocked" and guard.failures == 4 and guard.latched
+    guard.restart_observations()
+    assert all(guard.observe(OK, live=False, now=t) == "recoveryBlocked" for t in (1000, 1001, 1002))

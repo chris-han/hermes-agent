@@ -1,53 +1,87 @@
 import { atom } from 'nanostores'
 
-import { fetchVoiceLiveStatus, type VoiceLiveStatus } from '@/lib/voice-live'
+import { getApiRequestConnection } from '@/api/client'
+import type { NativeVoicePreference } from '@/lib/native-duplex-contract'
+import { fetchVoiceLiveStatus, type VoiceChatMode, type VoiceInputMode, type VoiceLiveStatus } from '@/lib/voice-live'
 import { activeGatewayProfileKey, requestGatewayForProfile } from '@/store/gateway'
 
-/**
- * `voice.voice_chat_mode` as the backend resolves it, plus whether GPT-Live can
- * actually start (an OpenAI key resolves on the gateway host). The composer
- * mounts the chained or the live conversation engine from this; refreshed with
- * the config snapshot so a Settings change applies to the next conversation.
- */
+/** Profile configuration only. A native socket must independently establish readiness. */
 export const $voiceLiveStatus = atom<null | VoiceLiveStatus>(null)
+export const $savingVoiceChoice = atom(false)
+let savingFor = ''
 
 let inflight: null | Promise<null | VoiceLiveStatus> = null
+let key = ''
 
-export async function refreshVoiceLiveStatus(): Promise<null | VoiceLiveStatus> {
-  if (inflight) {
-    return inflight
+function ownerKey() {
+  return JSON.stringify([getApiRequestConnection(), activeGatewayProfileKey()])
+}
+
+export function currentVoiceStatus() {
+  return key === ownerKey() ? $voiceLiveStatus.get() : null
+}
+
+export function refreshVoiceLiveStatus(force = false): Promise<null | VoiceLiveStatus> {
+  const scope = ownerKey()
+
+  if (key !== scope) {
+    key = scope
+    inflight = null
+    $voiceLiveStatus.set(null)
   }
 
-  inflight = fetchVoiceLiveStatus()
+  if (!force && inflight) { return inflight }
+
+  const read = fetchVoiceLiveStatus({ profile: activeGatewayProfileKey(), connectionId: getApiRequestConnection() })
     .then(status => {
+      if (read !== inflight || scope !== ownerKey()) { return null }
       $voiceLiveStatus.set(status)
 
       return status
     })
     .finally(() => {
-      inflight = null
+      if (read === inflight) { inflight = null }
     })
 
-  return inflight
+  inflight = read
+
+  return read
 }
 
-/** Selected mode. `chained` until the backend answers, or when the backend predates the mode. */
-export function selectedVoiceChatMode(status: null | VoiceLiveStatus = $voiceLiveStatus.get()): 'chained' | 'gpt-live' {
-  return status?.mode === 'gpt-live' ? 'gpt-live' : 'chained'
+export function selectedVoiceChatMode(status: null | VoiceLiveStatus = currentVoiceStatus()): VoiceChatMode {
+  return status?.mode ?? 'chained'
 }
 
-/**
- * Persist `voice.voice_chat_mode` on the live gateway (whichever profile/host
- * the app is talking to) and re-read the resolved status, so the menu shows
- * what the backend will actually mount next. Takes effect on the NEXT
- * conversation; an active one keeps its engine.
- *
- * Routed by profile, not by socket: `config.set` is `@_profile_scoped`, so on
- * the shared-primary route an unscoped write lands in the LAUNCH profile's
- * config.yaml, not the viewed one (#125969 class).
- */
-export async function setVoiceChatMode(mode: 'chained' | 'gpt-live'): Promise<null | VoiceLiveStatus> {
-  await requestGatewayForProfile(activeGatewayProfileKey(), 'config.set', { key: 'voice.voice_chat_mode', value: mode })
+/** A late answer must neither write nor select another profile's engine. */
+async function setVoiceChoice(name: string, value: string) {
+  const scope = ownerKey()
 
-  return refreshVoiceLiveStatus()
+  if (savingFor === scope) { return null }
+  savingFor = scope
+  $savingVoiceChoice.set(true)
+
+  try {
+    await requestGatewayForProfile(activeGatewayProfileKey(), 'config.set', { key: 'voice.' + name, value })
+
+    if (ownerKey() !== scope) { return null }
+
+    return await refreshVoiceLiveStatus(true)
+  } finally {
+    if (savingFor === scope) {
+      savingFor = ''
+      $savingVoiceChoice.set(false)
+    }
+  }
+}
+
+export function setVoiceInputMode(input: VoiceInputMode) {
+  return setVoiceChoice('input_mode', input)
+}
+
+export function setVoiceChatMode(mode: VoiceChatMode) {
+  return setVoiceChoice('voice_chat_mode', mode)
+}
+
+export function setNativeVoicePreference(preference: NativeVoicePreference) {
+  return setVoiceChoice('local_duplex_language', preference)
 }

@@ -1,0 +1,206 @@
+"""One microphone epoch. The socket can send audio and presentation controls only."""
+from __future__ import annotations
+
+import asyncio
+import struct
+import uuid
+from time import perf_counter_ns
+
+from .speech import FRAME_BYTES, PLAY_BYTES
+from .witness import Evidence
+
+_INPUT = struct.Struct("<I")
+_OUTPUT = struct.Struct("<II")
+
+
+class VoiceStream:
+    def __init__(self, ws, service, chat, client, scope, decode):
+        self.ws, self.service, self.chat = ws, service, chat
+        self.client, self.scope, self.decode = client, scope, decode
+        self.epoch = self.evidence = self.review = self.stamp = None
+        self.recognition = self.response = None
+        self.used = False
+        self.generation = self.sequence = self.index = 0
+        self.playing = self.finished = False
+
+    async def event(self, kind, **fields):
+        await self.ws.send_json({"type": "voice." + kind, **self.scope, **fields})
+
+    @property
+    def pending(self):
+        # While a candidate is being captured or reviewed, keep waiting for
+        # Chat in the background. A settled task must not spin the socket loop.
+        return self.recognition if self.evidence else self.response
+
+    async def _discard_candidate(self):
+        if self.evidence:
+            self.evidence.cancel()
+        if self.recognition:
+            self.recognition.cancel()
+            await asyncio.gather(self.recognition, return_exceptions=True)
+        self.evidence = self.recognition = self.review = self.stamp = None
+
+    async def _discard_response(self):
+        self.chat.invalidate()
+        if self.response:
+            self.response.cancel()
+            await asyncio.gather(self.response, return_exceptions=True)
+            self.response = None
+
+    async def _discard(self):
+        await self._discard_candidate()
+        await self._discard_response()
+
+    async def stop(self):
+        self.epoch = None
+        self.chat.end()
+        await self._discard()
+        await self.service.end(self.client)
+
+    async def _start(self, language):
+        if self.used or language not in ("zh", "en") or self.service.status(self.client) != "ready":
+            raise PermissionError("native voice unavailable")
+        self.used = True
+        epoch = uuid.uuid4().hex
+        history = self.chat.history()
+        if not await self.service.start(self.client, epoch, language, history):
+            raise PermissionError("voice already in use")
+        self.chat.start(epoch, language)
+        self.epoch = epoch
+        await self.event("started", language=language)
+
+    def _require_live(self):
+        if self.epoch is None or self.service.status(self.client) != "ready":
+            raise PermissionError("inactive microphone")
+        self.chat.verify()
+
+    async def control(self, msg, language):
+        if not isinstance(msg, dict) or any(msg.get(key) != val for key, val in self.scope.items()):
+            raise PermissionError("wrong voice scope")
+        op = msg.get("type")
+        extra = set(msg) - self.scope.keys() - {"type"}
+        if op == "voice.start" and not extra:
+            return await self._start(language)
+        self._require_live()
+        if op in ("voice.confirm", "voice.reject") and extra == {"origin"}:
+            if self.review and type(msg["origin"]) is int and msg["origin"] == self.stamp[2]:
+                await self._resolve(self.review if op == "voice.confirm" else None)
+            return
+        if op == "voice.abort" and not extra:
+            await self._discard()
+            await self.service.call(self.client, "abort")
+            self.playing = self.finished = False
+            return await self.event("yield", generation=self.generation, reason="stopped")
+        if op == "voice.drained" and extra == {"generation"}:
+            if self.finished and type(msg["generation"]) is int and msg["generation"] == self.generation:
+                meta, _ = await self.service.call(self.client, "drained", generation=self.generation)
+                if meta["accepted"]:
+                    self.playing = self.finished = False
+                    await self.event("listening")
+            return
+        raise ValueError("unknown voice command")
+
+    async def _resolve(self, words, *, rejected="listening"):
+        self._require_live()
+        stamp = self.stamp
+        meta, _ = await self.service.call(self.client, "resolve", origin=stamp[2], accepted=words is not None)
+        if not meta["accepted"]:
+            raise PermissionError("expired microphone candidate")
+        await self._discard_candidate()
+        if words is not None:
+            await self._discard_response()
+            self.response = asyncio.create_task(self._terminal(stamp, words))
+        await self.event("thinking" if self.response else rejected)
+
+    async def _terminal(self, stamp, words):
+        turn = await self.chat.submit(stamp, words)
+        await self.chat.wait(turn)
+        return turn
+
+    async def flush(self):
+        # Only the receiving loop may release a reply, after any pending
+        # microphone onset, stop or disconnect. Recheck Chat at that instant.
+        task = self.pending
+        if not task or not task.done():
+            return
+        self._require_live()
+        if task is self.response:
+            self.response = None
+            try:
+                turn = task.result()
+            except ValueError:
+                self.chat.invalidate()
+                await self.event("unclear")
+                return
+            await self._answer(turn.origin, await self.chat.answer(turn))
+            return
+        self.recognition = None
+        try:
+            reading = task.result()
+        except ValueError:
+            await self._resolve(None, rejected="unclear")
+            return
+        if reading.confirm:
+            self.review = reading.text
+            await self.event("review", origin=self.stamp[2], text=reading.text)
+        else:
+            await self._resolve(reading.text)
+
+    async def _answer(self, origin, words):
+        if not words:
+            await self.event("inChat")
+            return
+        started = perf_counter_ns()
+        meta, _ = await self.service.call(self.client, "answer", text=words,
+                                          origin=origin, generation=self.generation + 1)
+        if not meta["accepted"]:
+            await self.event("inChat")
+            return
+        self.generation += 1
+        self.playing, self.finished, self.index = True, False, 0
+        await self.event("reply", generation=self.generation,
+                         preparationUs=(perf_counter_ns() - started) // 1000)
+
+    async def audio(self, packet):
+        self._require_live()
+        if len(packet) != _INPUT.size + FRAME_BYTES or _INPUT.unpack_from(packet)[0] != self.sequence:
+            raise ValueError("discontinuous microphone")
+        result, block = await self.service.call(self.client, "listen", packet[4:], frame=self.sequence)
+        if result["frame"] != self.sequence:
+            raise ValueError("foreign microphone response")
+        self.sequence += 1
+        # The renderer measures end-to-end queueing on its own monotonic
+        # clock. Only relative durations cross the loopback boundary.
+        await self.event(
+            "clock", frame=result["frame"], onset=result["onset"], end="complete" in result,
+            echo=result["echo"], processingUs=result["processing_us"],
+            synthesisUs=result.get("synthesis_us", 0), first="audio" in result and result["audio"][1] == 0,
+        )
+        if result["onset"]:
+            await self._discard_candidate()
+            self.evidence = Evidence(self.decode)
+            if not self.playing:
+                await self.event("listening")
+        if result["interrupted"]:
+            generation, reason = result["interrupted"]
+            if self.playing and generation == self.generation:
+                self.playing = self.finished = False
+                await self.event("yield", generation=generation, reason=reason)
+        if "preview" in result:
+            self.evidence.preview(result["preview"], block)
+        if "complete" in result:
+            self.stamp = result["complete"]
+            self.recognition = asyncio.create_task(self.evidence.finish(self.stamp, block))
+            await self.event("checking")
+        if "audio" in result:
+            await self._output(result["audio"], block)
+        if self.playing and result["finished"] == self.generation:
+            self.finished = True
+            await self.event("finished", generation=self.generation)
+        await self.flush()
+
+    async def _output(self, pair, block):
+        if not self.playing or pair != [self.generation, self.index] or len(block) != PLAY_BYTES:
+            raise ValueError("unexpected native playback")
+        await self.ws.send_bytes(_OUTPUT.pack(*pair) + block)
+        self.index += 1

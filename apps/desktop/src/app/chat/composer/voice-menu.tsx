@@ -5,139 +5,96 @@ import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
-  DropdownMenuItem,
   dropdownMenuRow,
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { nativeModelLabel } from '@/i18n/native-voice'
 import { triggerHaptic } from '@/lib/haptics'
 import { AudioLines, Ear, EarOff, iconSize, Volume2, VolumeX } from '@/lib/icons'
+import type { NativeView } from '@/lib/local-voice-live'
+import { nativeVoiceProjection } from '@/lib/native-duplex-contract'
 import { cn } from '@/lib/utils'
 import { $wakeWord, toggleWakeWord } from '@/store/wake-word'
 
-import { ACTIVE_ICON_BTN, GHOST_ICON_BTN } from './control-classes'
+import { GHOST_ICON_BTN } from './control-classes'
 import type { ChatBarState, VoiceStatus } from './types'
 import { VoiceEngineRows } from './voice-engine-rows'
 
 export interface VoiceMenuProps {
   autoSpeak: boolean
+  local?: boolean
+  native?: NativeView
   disabled: boolean
   state: ChatBarState
   voiceStatus: VoiceStatus
-  onDictate: () => void
-  onStartConversation: () => void
   onToggleAutoSpeak: () => void
 }
 
-/**
- * Every voice control behind one trigger: dictation, spoken replies, the
- * "hey hermes" wake word, and starting a full conversation.
- *
- * The bar carried four separate icon buttons — mic, speaker, ear, and the
- * voice-conversation primary — which is most of a Spotlight-width composer
- * spent on toggles that are set once and rarely touched. Collapsing them costs
- * one click on the rare change and gives the row back to the input.
- *
- * The waveform always opens settings. The adjacent primary action owns
- * dictation and Stop, so changing draft content never moves this trigger.
- */
+/** Settings select the primary microphone action. Only that button starts capture. */
 export function VoiceMenu({
   autoSpeak,
   disabled,
+  local,
+  native,
   state,
   voiceStatus,
-  onDictate,
-  onStartConversation,
   onToggleAutoSpeak
 }: VoiceMenuProps) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const c = t.composer
   const wake = useStore($wakeWord)
 
   const phrase = wake.phrase || 'hey hermes'
   const dictating = state.voice.active || voiceStatus !== 'idle'
   const wakeListening = wake.listening
-  // Anything live keeps the trigger lit, so a folded menu can never look idle
-  // while the mic is open.
-  const active = dictating || wakeListening || autoSpeak
-
-  const dictationLabel =
-    voiceStatus === 'recording'
-      ? c.stopDictation
-      : voiceStatus === 'transcribing'
-        ? c.transcribingDictation
-        : c.voiceDictation
+  const speakingReplies = !native && autoSpeak
+  const connected = nativeVoiceProjection(native).modelAvailable
 
   const wakeLabel = wakeListening ? c.wakeWordListening(phrase) : c.wakeWordOff(phrase)
-  const triggerLabel = wakeListening ? wakeLabel : c.voiceControls
+  const triggerLabel = native ? nativeModelLabel(locale, native) : wakeListening ? wakeLabel : c.voiceControls
+  const waveform = connected ? 'text-white' : 'text-(--ui-text-tertiary)'
 
   return (
     <DropdownMenu>
-      <Tip label={wake.notice && !dictating ? `${triggerLabel} — ${wake.notice}` : triggerLabel} placement="control">
+      <Tip label={!native && wake.notice && !dictating ? `${triggerLabel} — ${wake.notice}` : triggerLabel} placement="control">
         <DropdownMenuTrigger asChild>
           <Button
             aria-label={triggerLabel}
-            className={cn(GHOST_ICON_BTN, 'p-0', active && ACTIVE_ICON_BTN)}
-            disabled={disabled}
+            className={cn(
+              GHOST_ICON_BTN, 'p-0',
+              connected && 'bg-foreground hover:bg-foreground/90 dark:bg-transparent dark:hover:bg-(--chrome-action-hover)'
+            )}
             size="icon"
             type="button"
             variant="ghost"
           >
-            <AudioLines className={iconSize.sm} data-slot="voice-settings-waveform" />
+            <AudioLines className={cn(iconSize.sm, waveform)} data-slot="voice-settings-waveform" />
           </Button>
         </DropdownMenuTrigger>
       </Tip>
       <DropdownMenuContent align="end" className="min-w-52">
-        <DropdownMenuItem
-          className={dropdownMenuRow}
-          disabled={disabled}
-          onSelect={() => {
-            triggerHaptic('open')
-            onStartConversation()
-          }}
-        >
-          <AudioLines className={iconSize.sm} />
-          {c.startVoice}
-        </DropdownMenuItem>
+        <VoiceEngineRows disabled={disabled || dictating} local={local} />
         <DropdownMenuSeparator />
-        <VoiceEngineRows disabled={disabled} />
-        <DropdownMenuSeparator />
-        {/* Checkbox items, because all three are toggles the user is reading
-            the CURRENT state of — the reason they were pressed-state buttons
-            before. A plain row would fold that state away with the menu. */}
         <DropdownMenuCheckboxItem
-          checked={dictating}
+          checked={speakingReplies}
           className={dropdownMenuRow}
-          disabled={disabled || !state.voice.enabled || voiceStatus === 'transcribing'}
-          onSelect={event => {
-            // Keep the menu open: dictation is a mode you watch, and closing
-            // on select hides the recording state the trigger just entered.
-            event.preventDefault()
-            triggerHaptic(dictating ? 'close' : 'open')
-            onDictate()
-          }}
-        >
-          {dictationLabel}
-        </DropdownMenuCheckboxItem>
-        <DropdownMenuCheckboxItem
-          checked={autoSpeak}
-          className={dropdownMenuRow}
-          disabled={disabled}
+          disabled={disabled || Boolean(native)}
           onSelect={event => {
             event.preventDefault()
             triggerHaptic(autoSpeak ? 'close' : 'open')
             onToggleAutoSpeak()
           }}
         >
-          {autoSpeak ? <Volume2 className={iconSize.sm} /> : <VolumeX className={iconSize.sm} />}
-          {autoSpeak ? c.stopSpeakingReplies : c.speakReplies}
+          {speakingReplies ? <Volume2 className={iconSize.sm} /> : <VolumeX className={iconSize.sm} />}
+          {speakingReplies ? c.stopSpeakingReplies : c.speakReplies}
         </DropdownMenuCheckboxItem>
         <DropdownMenuCheckboxItem
           checked={wakeListening}
           className={dropdownMenuRow}
-          disabled={disabled || wake.pending}
+          disabled={disabled || wake.pending || Boolean(native && !wakeListening)}
           onSelect={event => {
             event.preventDefault()
             triggerHaptic(wakeListening ? 'close' : 'open')

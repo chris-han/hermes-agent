@@ -1,0 +1,281 @@
+"""Lazy, single-model ownership on the existing Gateway event loop."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import sys
+import time
+from dataclasses import asdict
+from pathlib import Path
+
+from .assets import MODEL_ID, Catalog
+from .process import ModelLock, NativeProcess
+from .resources import Guard
+
+log = logging.getLogger(__name__)
+
+
+class VoiceService:
+    """Passive watchers see availability. Only explicit start grants one active lease."""
+
+    def __init__(self, runner, root: Path):
+        self.runner, self.root = runner, root
+        self.watchers = set()
+        self.worker = self.task = self.lease = None
+        self.epoch = ""
+        self.reason = "starting"
+        self.model_availability = "unknown"
+        self.retired = None
+        self.sample = None
+        self.sample_observed_at = None
+        self.closed = self.fault = False
+        self.wake = asyncio.Event()
+        self.policy = Guard()
+        self._vacant_at = None
+
+    def watch(self, client):
+        if self.closed or sys.platform != "win32":
+            raise PermissionError("native voice unavailable")
+        self.watchers.add(client)
+        self._vacant_at = None
+        if self.task is None or self.task.done():
+            self.model_availability = "unknown"
+            self.task = asyncio.create_task(self._run(), name="native-voice")
+        self._record()
+
+    async def unwatch(self, client):
+        try:
+            await self.end(client)
+        finally:
+            self.watchers.discard(client)
+            if not self.watchers:
+                self._vacant_at = time.monotonic()
+            self._record()
+
+    def status(self, client):
+        if client not in self.watchers or self.closed or self.runner._draining:
+            return "revoked"
+        if self.reason != "ready":
+            return self.reason
+        if self.fault or self.worker is None or not self.worker.alive:
+            return "offline"
+        if self.model_availability != "available":
+            return "unsupported" if self.model_availability == "unavailable" else "starting"
+        if self.lease is not None and self.lease is not client:
+            return "busy"
+        return "ready"
+
+    async def start(self, client, epoch, language, history):
+        if self.status(client) != "ready" or self.lease is not None:
+            return False
+        self.lease, self.epoch = client, epoch
+        self._record()
+        try:
+            answer, data = await self.call(client, "start", language=language, history=history)
+            if data or answer["op"] != "started":
+                raise ValueError("native session did not start")
+            return True
+        except BaseException:
+            await self.end(client)
+            raise
+
+    async def end(self, client):
+        if self.lease is not client:
+            return
+        try:
+            if self.worker is not None and not self.fault:
+                response, _ = await self.call(client, "end")
+                if response["op"] != "ended":
+                    raise ValueError("native session did not end")
+        except Exception as exc:  # health: allow BLE001 -- Retire a failed worker without logging user audio or transcript payloads.
+            log.warning("Native voice lease release failed (%s)", type(exc).__name__)
+            self.fault = True
+            self.wake.set()
+        finally:
+            if self.lease is client:
+                self.lease, self.epoch = None, ""
+                self._record()
+
+    async def call(self, client, op, data=b"", **fields):
+        proc, epoch = self.worker, self.epoch
+        if self.lease is not client or proc is None or self.fault or not epoch:
+            raise PermissionError("no native lease")
+        request = {**fields, "op": op, "epoch": epoch}
+        try:
+            reply, block = await asyncio.wait_for(
+                asyncio.to_thread(proc.request, request, data), timeout=10,
+            )
+        except BaseException:
+            if self.worker is proc:
+                self.fault = True
+                self.wake.set()
+            raise
+        if (self.worker is not proc or self.lease is not client or self.epoch != epoch
+                or self.fault or reply.get("epoch") != epoch):
+            raise PermissionError("native lease expired")
+        return reply, block
+
+    def _record(self):
+        owner = getattr(self.runner, "_desktop_service", None)
+        if not isinstance(owner, dict):
+            return
+        from gateway.run_desktop_service import record_desktop_state
+
+        child = self.worker
+        owner["voice"] = {
+            "model": MODEL_ID, "state": self.reason, "attached": len(self.watchers),
+            "model_availability": self.model_availability,
+            "leased": self.lease is not None, "transport": "private_pipes", "containment": "job",
+            "pid": child.identity[0] if child else None,
+            "start_time": round(child.identity[1] * 100) if child else None,
+            "retired": self.retired, "resources": asdict(self.sample) if self.sample else None,
+            "sample_observed_at": self.sample_observed_at,
+            "recovery": {
+                "process_failures": self.policy.failures,
+                "resource_retirements": self.policy.resource_retirements,
+                "hard_latched": self.policy.latched and self.policy.failures >= 4,
+                "healthy_samples": self.policy.healthy,
+                "retry_remaining": max(0., self.policy.retry_at - time.monotonic()),
+            },
+        }
+        record_desktop_state(self.runner, "attached" if self.watchers else "detached")
+
+    def _set(self, reason):
+        if self.reason != reason:
+            self.reason = reason
+            self._record()
+
+    async def _retire(self, reason):
+        self.reason = reason
+        proc, self.worker = self.worker, None
+        self.lease, self.epoch = None, ""
+        self.fault = False
+        self._record()
+        if proc:
+            clean = await asyncio.to_thread(proc.close)
+            self.retired = dict(pid=proc.identity[0], start_time=round(proc.identity[1]*100),
+                                graceful=clean, exited=not proc.alive)
+            self._record()
+
+    async def _retire_resource(self, child, reason, now):
+        """Do not spend the crash budget on a confirmed normal owned stop."""
+        await self._retire(reason)
+        retired = self.retired or {}
+        if (retired.get("pid") == child.identity[0]
+                and retired.get("start_time") == round(child.identity[1] * 100)
+                and retired.get("graceful") and retired.get("exited")):
+            self.policy.failed(reason, now)
+        else:
+            self.policy.failed("device", now)
+            self._set("device")
+        self._record()
+
+    async def close(self):
+        self.closed = True
+        self.wake.set()
+        if self.task:
+            await asyncio.shield(self.task)
+
+    async def _pause(self, delay):
+        self.wake.clear()
+        try:
+            await asyncio.wait_for(self.wake.wait(), delay)
+        except TimeoutError:
+            pass
+
+    async def _failed(self, child, exc):
+        log.warning("Native voice worker unavailable (%s)", type(exc).__name__)
+        lost = bool(child and self.reason == "ready" and not child.alive)
+        failure = "offline" if lost else "device"
+        await self._retire(failure)
+        self.policy.failed(failure, time.monotonic(),
+                           retired_ready_job=lost and bool(self.retired and self.retired["exited"]))
+        self._record()
+
+    async def _check_boot(self, boot, now, deadline):
+        if boot.done():
+            await boot
+            self._set("ready")
+            return None
+        if now >= deadline:
+            raise TimeoutError("model bootstrap deadline")
+        return boot
+
+    async def _run(self):
+        from .windows import WindowsResources
+
+        lock = ModelLock()
+        telemetry = boot = None
+        deadline = 0.
+        policy = self.policy
+        policy.restart_observations()
+        try:
+            while not self.closed and self.runner._running and not self.runner._draining:
+                now = time.monotonic()
+                if not self.watchers:
+                    if self.worker is None or now - self._vacant_at >= 30:
+                        break
+                if not telemetry:
+                    if not lock.acquire():
+                        self._set("busy")
+                        await self._pause(2.)
+                        continue
+                    self._set("starting")
+                    try:
+                        catalog = await asyncio.to_thread(Catalog.open, self.root)
+                    except Exception:
+                        self.model_availability = "unavailable"
+                        self._record()
+                        raise
+                    self.model_availability = "available"
+                    self._record()
+                    if self.closed or not self.watchers:
+                        break
+                    telemetry = await asyncio.to_thread(WindowsResources, catalog)
+                    await self._pause(1.)
+                    continue
+                child = self.worker
+                try:
+                    if child and (self.fault or not child.alive):
+                        raise EOFError("native process unavailable")
+                    self.sample = await asyncio.to_thread(
+                        telemetry.sample, child.identity if child else None,
+                    )
+                    self.sample_observed_at = time.time()
+                    reason = policy.observe(self.sample, live=child is not None, now=now)
+                    if child is not None:
+                        if reason:
+                            await self._retire_resource(child, reason, now)
+                        elif boot is not None:
+                            boot = await self._check_boot(boot, now, deadline)
+                    elif reason:
+                        self._set(reason)
+                    elif self.watchers and not self.closed and not self.runner._draining:
+                        self._set("starting")
+                        self.worker = await asyncio.to_thread(NativeProcess, catalog)
+                        self._record()
+                        deadline = time.monotonic() + 60
+                        boot = asyncio.create_task(asyncio.to_thread(self.worker.boot))
+                except Exception as exc:  # health: allow BLE001 -- The supervisor logs only the type in _failed to keep voice payloads private.
+                    await self._failed(child, exc)
+                if self.worker is None and boot is not None:
+                    await asyncio.gather(boot, return_exceptions=True)
+                    boot = None
+                await self._pause(1.)
+        except Exception as exc:  # health: allow BLE001 -- The optional worker must fail closed without exposing local inventory paths.
+            self._set("unsupported")
+            log.warning("Native model inventory unavailable (%s)", type(exc).__name__)
+        finally:
+            vacant = not self.watchers
+            try:
+                await self._retire("unsupported" if self.reason == "unsupported" else "offline")
+                if boot:
+                    await asyncio.gather(boot, return_exceptions=True)
+                if telemetry:
+                    telemetry.close()
+            finally:
+                lock.close()
+            # A new observer can arrive while the retiring Job is closing.
+            if vacant and self.watchers and not self.closed and not self.runner._draining:
+                self.model_availability = "unknown"
+                self.task = asyncio.create_task(self._run(), name="native-voice")

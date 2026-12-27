@@ -4,20 +4,24 @@ import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { nativeCopy, nativeLabel } from '@/i18n/native-voice'
 import { triggerHaptic } from '@/lib/haptics'
 import { Ear, EarOff, iconSize, Layers3, Loader2, Square } from '@/lib/icons'
+import type { NativeView } from '@/lib/local-voice-live'
+import { nativeVoiceProjection } from '@/lib/native-duplex-contract'
 import { cn } from '@/lib/utils'
+import type { VoiceInputMode } from '@/lib/voice-live'
 import { recordAction } from '@/store/desktop-metrics'
 import { $hudMode, closeHud, resetHudLayout } from '@/store/hud'
+import { $savingVoiceChoice } from '@/store/voice-live'
 import { $wakeWord, toggleWakeWord } from '@/store/wake-word'
 
 import { ACTIVE_ICON_BTN, GHOST_ICON_BTN, PRIMARY_ICON_BTN } from './control-classes'
-import { DictationButton } from './dictation-button'
 import type { ConversationStatus } from './hooks/use-voice-conversation'
+import { MicrophoneButton } from './microphone-button'
 import { ModelPill } from './model-pill'
 import { ReasoningPill } from './reasoning-pill'
 import type { ChatBarState, VoiceStatus } from './types'
-import { VoiceFan } from './voice-fan'
 import { VoiceMenu } from './voice-menu'
 
 // Re-exported: `context-menu.tsx` and other row neighbours have always reached
@@ -26,6 +30,11 @@ export { ACTIVE_ICON_BTN, GHOST_ICON_BTN, ICON_BTN, PRIMARY_ICON_BTN } from './c
 
 interface ConversationProps {
   active: boolean
+  native?: NativeView
+  inputMode?: VoiceInputMode
+  canStart?: boolean
+  pending?: boolean
+  local?: boolean
   level: number
   muted: boolean
   status: ConversationStatus
@@ -33,6 +42,24 @@ interface ConversationProps {
   onStart: () => void
   onStopTurn: () => void
   onToggleMute: () => void
+}
+
+function microphoneAction(
+  conversation: ConversationProps, locale: string, useMic: boolean, voiceStatus: VoiceStatus,
+  dictationEnabled: boolean, disabled: boolean, saving: boolean
+) {
+  const useConversation = voiceStatus === 'idle' && conversation.inputMode === 'conversation'
+  const { native, pending } = conversation
+  const canConverse = conversation.canStart ?? (native ? nativeVoiceProjection(native).canStart : dictationEnabled)
+  const voiceEnabled = !saving && !pending && (useConversation ? canConverse : dictationEnabled)
+  let unavailableReason: string | undefined
+
+  if (useMic && useConversation && native && (disabled || !voiceEnabled)) {
+    const copy = nativeCopy(locale)
+    unavailableReason = saving || pending ? copy.reason.starting : disabled ? copy.startBlocked : nativeLabel(locale, native)
+  }
+
+  return { useConversation, voiceEnabled, unavailableReason }
 }
 
 export function ComposerControls({
@@ -44,7 +71,6 @@ export function ComposerControls({
   compactModelPill = false,
   conversation,
   disabled,
-  foldVoice = false,
   combinedModel = false,
   hasComposerPayload,
   hideModelPill = false,
@@ -65,7 +91,6 @@ export function ComposerControls({
   compactModelPill?: boolean
   conversation: ConversationProps
   disabled: boolean
-  foldVoice?: boolean
   combinedModel?: boolean
   hasComposerPayload: boolean
   hideModelPill?: boolean
@@ -77,12 +102,13 @@ export function ComposerControls({
   onSteer?: () => void
   onToggleAutoSpeak: () => void
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const c = t.composer
   const hudMode = useStore($hudMode)
+  const saving = useStore($savingVoiceChoice)
 
   if (conversation.active) {
-    return <ConversationPill {...conversation} disabled={disabled} />
+    return <ConversationPill {...conversation} compact={minimal && Boolean(conversation.native)} disabled={disabled && !conversation.native?.active} />
   }
 
   // Steer is just send: a payload keeps the Send affordance mid-turn (it answers
@@ -94,31 +120,18 @@ export function ComposerControls({
   // A waiting card takes the draft as its answer through Send, whatever the busy action.
   const sendLabel = composerSendLabel(busy && !cardWaiting, busyAction, c)
 
-  // The HUD is a Spotlight bar a few hundred pixels wide, so the four separate
-  // voice toggles fold into one menu there and leave the row to the input. A
-  // narrow tile hits the same wall from the other direction and folds for the
-  // same reason — same controls, same state, different budget. Below that
-  // even the menu goes: at `minimal` the row is the send button and nothing
-  // else, which is the one thing that must survive every width.
-  const foldedVoice = hudMode || foldVoice
   const useMic = voiceStatus !== 'idle' || (!busy && !hasComposerPayload)
 
-  const voiceControls = foldedVoice || useMic ? (
+  const { useConversation, voiceEnabled, unavailableReason } = microphoneAction(
+    conversation, locale, useMic, voiceStatus, state.voice.enabled, disabled, saving
+  )
+
+  const voiceControls = (
     <VoiceMenu
       autoSpeak={autoSpeak}
       disabled={disabled}
-      onDictate={onDictate}
-      onStartConversation={conversation.onStart}
-      onToggleAutoSpeak={onToggleAutoSpeak}
-      state={state}
-      voiceStatus={voiceStatus}
-    />
-  ) : (
-    // One mic in the row; hovering it fans the other voice toggles out of it.
-    <VoiceFan
-      autoSpeak={autoSpeak}
-      disabled={disabled}
-      onDictate={onDictate}
+      local={conversation.local}
+      native={conversation.native}
       onToggleAutoSpeak={onToggleAutoSpeak}
       state={state}
       voiceStatus={voiceStatus}
@@ -127,7 +140,7 @@ export function ComposerControls({
 
   return (
     <div className="flex min-w-0 shrink items-center gap-(--composer-control-gap)">
-      {minimal ? null : (
+      {minimal ? voiceControls : (
         <>
           {hideModelPill ? null : (
             <>
@@ -156,12 +169,14 @@ export function ComposerControls({
       ) : null}
       <ComposerPrimaryAction
         canSubmit={canSubmit}
+        conversation={useConversation}
         disabled={disabled}
-        onDictate={onDictate}
+        onVoice={useConversation ? conversation.onStart : onDictate}
         sendLabel={sendLabel}
         showStop={showStop}
+        unavailableReason={unavailableReason}
         useMic={useMic}
-        voiceEnabled={state.voice.enabled}
+        voiceEnabled={voiceEnabled}
         voiceStatus={voiceStatus}
       />
       {/* The way out of HUD mode, riding the controls row rather than floating
@@ -252,53 +267,92 @@ function HudWindowButtons() {
   )
 }
 
+function conversationLabel(
+  status: ConversationStatus, muted: boolean, native: NativeView | undefined,
+  c: ReturnType<typeof useI18n>['t']['composer'], copy: ReturnType<typeof nativeCopy>
+) {
+  if (native && !native.capturing) { return native.reason === 'starting' ? copy.reason.starting : copy.opening }
+
+  if (status === 'speaking' || status === 'transcribing' || status === 'thinking') { return c[status] }
+
+  return muted ? c.muted : c.listening
+}
+
 function ConversationPill({
+  compact,
   disabled,
   level,
   muted,
+  native,
   onEnd,
   onStopTurn,
   onToggleMute,
   status
-}: ConversationProps & { disabled: boolean }) {
-  const { t } = useI18n()
+}: ConversationProps & { compact?: boolean; disabled: boolean }) {
+  const { t, locale } = useI18n()
   const c = t.composer
+  const copy = nativeCopy(locale)
   const speaking = status === 'speaking'
   const listening = status === 'listening' && !muted
 
-  const label =
-    status === 'speaking'
-      ? c.speaking
-      : status === 'transcribing'
-        ? c.transcribing
-        : status === 'thinking'
-          ? c.thinking
-          : muted
-            ? c.muted
-            : c.listening
+  const label = conversationLabel(status, muted, native, c, copy)
+
+  const statusLabel = (
+    <span className={compact ? 'sr-only' : cn(native && 'min-w-0', 'max-w-32 truncate text-xs text-muted-foreground')} role="status" title={label}>
+      {label}
+    </span>
+  )
+
+  const muteControl = (
+    <Tip label={muted ? c.unmuteMic : c.muteMic} placement="control">
+      <Button
+        aria-label={muted ? c.unmuteMic : c.muteMic}
+        aria-pressed={muted}
+        className={cn(GHOST_ICON_BTN, 'p-0', muted && 'bg-muted text-muted-foreground')}
+        disabled={disabled || Boolean(native && !native.capturing)}
+        onClick={() => {
+          triggerHaptic('selection')
+          onToggleMute()
+        }}
+        size="icon"
+        type="button"
+        variant="ghost"
+      >
+        <Codicon name={muted ? 'mic-off' : 'mic'} size="1rem" />
+      </Button>
+    </Tip>
+  )
+
+  if (native) {
+    // A native voice Stop ends the scoped session, including the current reply.
+    // Socket teardown owns discard/release; an extra abort would resume listening.
+    return (
+      <div className="ml-auto flex min-w-0 shrink items-center gap-(--composer-control-gap)">
+        {statusLabel}
+        {native.capturing ? muteControl : null}
+        <ComposerPrimaryAction
+          canSubmit
+          disabled={disabled}
+          onSend={() => {
+            triggerHaptic('close')
+            onEnd()
+          }}
+          sendLabel={c.stop}
+          showStop
+          stopTooltip={c.endConversation}
+          useMic={false}
+          voiceEnabled={false}
+          voiceStatus="idle"
+        />
+      </div>
+    )
+  }
 
   return (
     <div className="ml-auto flex shrink-0 items-center gap-(--composer-control-gap)">
-      {/* Keep the ear visible during voice chat — shown paused, since the
-          conversation holds the mic (the one time wake must not listen). */}
-      <WakeWordButton disabled={disabled} pausedForVoice />
-      <Tip label={muted ? c.unmuteMic : c.muteMic} placement="control">
-        <Button
-          aria-label={muted ? c.unmuteMic : c.muteMic}
-          aria-pressed={muted}
-          className={cn(GHOST_ICON_BTN, 'p-0', muted && 'bg-muted text-muted-foreground')}
-          disabled={disabled}
-          onClick={() => {
-            triggerHaptic('selection')
-            onToggleMute()
-          }}
-          size="icon"
-          type="button"
-          variant="ghost"
-        >
-          <Codicon name={muted ? 'mic-off' : 'mic'} size="1rem" />
-        </Button>
-      </Tip>
+      {/* Chained voice still has separate stop-listening/send and End semantics. */}
+      {!compact && <WakeWordButton disabled={disabled} pausedForVoice />}
+      {muteControl}
       {listening && (
         <Button
           aria-label={c.stopListening}
@@ -312,7 +366,7 @@ function ConversationPill({
           variant="ghost"
         >
           <Square className={cn('fill-current', iconSize.xs)} />
-          <span>{c.stopShort}</span>
+          {!compact && <span>{c.stopShort}</span>}
         </Button>
       )}
       <Button
@@ -328,9 +382,7 @@ function ConversationPill({
         <ConversationIndicator level={level} listening={listening} speaking={speaking} />
         <span>{c.endShort}</span>
       </Button>
-      <span className="sr-only" role="status">
-        {label}
-      </span>
+      {statusLabel}
     </div>
   )
 }
@@ -408,17 +460,20 @@ function WakeWordButton({ disabled, pausedForVoice = false }: { disabled: boolea
 }
 
 export function ComposerPrimaryAction({
-  canSubmit, disabled, onDictate, onSend, sendLabel, showStop = false, useMic, voiceEnabled, voiceStatus
+  canSubmit, conversation = false, disabled, onVoice, onSend, sendLabel, showStop = false, stopTooltip, useMic, voiceEnabled, voiceStatus, unavailableReason
 }: {
   canSubmit: boolean
   disabled: boolean
-  onDictate?: () => void
+  conversation?: boolean
+  onVoice?: () => void
   onSend?: () => void
   sendLabel: string
   showStop?: boolean
+  stopTooltip?: string
   useMic: boolean
   voiceEnabled: boolean
   voiceStatus: VoiceStatus
+  unavailableReason?: string
 }) {
   const { t } = useI18n()
   const c = t.composer
@@ -426,12 +481,18 @@ export function ComposerPrimaryAction({
   return (
     <span className="contents" data-slot="composer-primary-action">
       {useMic ? (
-        <DictationButton disabled={disabled || !voiceEnabled || !onDictate} onDictate={onDictate} voiceStatus={voiceStatus} />
+        <MicrophoneButton
+          conversation={conversation}
+          disabled={disabled || !voiceEnabled || !onVoice}
+          onPress={onVoice}
+          unavailableReason={unavailableReason}
+          voiceStatus={voiceStatus}
+        />
       ) : (
         <Tip
           label={
             showStop ? (
-              <TipKeybindLabel actionId="composer.send" text={c.stop} />
+              stopTooltip ?? <TipKeybindLabel actionId="composer.send" text={c.stop} />
             ) : (
               <TipKeybindLabel actionId="composer.send" text={sendLabel} />
             )

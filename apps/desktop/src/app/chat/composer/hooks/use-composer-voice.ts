@@ -21,7 +21,7 @@ import { $gateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
 import { $voiceLiveStatus, refreshVoiceLiveStatus, selectedVoiceChatMode } from '@/store/voice-live'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
-import { resumeWakeAfterVoice } from '@/store/wake-word'
+import { releaseWakeForLocalVoice, resumeWakeAfterVoice } from '@/store/wake-word'
 
 import { pinFloatingComposerCapture } from '../floating-target'
 import type { ComposerTarget } from '../focus'
@@ -30,6 +30,7 @@ import { useComposerScope, useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
 
 import { useAutoSpeakReplies } from './use-auto-speak-replies'
+import { type FreshVoiceDraft, useNativeDuplex } from './use-native-duplex'
 import { useVoiceConversation } from './use-voice-conversation'
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
 import { useVoiceRecorder } from './use-voice-recorder'
@@ -41,6 +42,7 @@ interface UseComposerVoiceArgs {
   focusInput: () => void
   insertText: (text: string) => void
   maxRecordingSeconds: number
+  freshVoiceDraft?: FreshVoiceDraft
   /** Interrupt the in-flight agent turn (Stop-button seam) — fired when the
    *  user speaks over the model while it is still generating. */
   onInterrupt?: () => Promise<void> | void
@@ -63,6 +65,7 @@ export function useComposerVoice({
   clearDraft,
   disabled,
   focusInput,
+  freshVoiceDraft,
   insertText,
   maxRecordingSeconds,
   onInterrupt,
@@ -71,7 +74,7 @@ export function useComposerVoice({
   sessionId,
   target
 }: UseComposerVoiceArgs) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   // A tile's composer speaks ITS transcript, not the primary chat's.
   const { $messages } = useComposerScope()
 
@@ -91,7 +94,7 @@ export function useComposerVoice({
   )
 
   useStore($pendingVoiceReplyId)
-  const [voiceConversationActive, setVoiceConversationActive] = useState(false)
+  const [ordinaryActive, setVoiceConversationActive] = useState(false)
   // Engine selection is latched at conversation START (a Settings change
   // applies to the next conversation, never mid-call).
   const [liveEngineActive, setLiveEngineActive] = useState(false)
@@ -117,6 +120,36 @@ export function useComposerVoice({
     onTranscribeAudio
   })
 
+  const wakePausedRef = useRef(false)
+  // Resolves once the in-flight wake.pause round-trip completes (mic released by
+  // the wake listener). The conversation awaits this before opening its own mic
+  // so the two never contend for the device — on Windows especially, opening the
+  // capture device while the wake listener still holds it makes getUserMedia
+  // fail and the conversation never starts listening.
+  const wakePauseBarrierRef = useRef<Promise<void> | null>(null)
+
+  // The ref is a request token (did WE issue wake.pause?), not an atom mirror —
+  // it guards resumeWakeIfPaused from resuming a detector another surface owns.
+  const pauseWakeForVoice = useCallback(() => {
+    if (wakePauseBarrierRef.current) { return wakePauseBarrierRef.current }
+    wakePausedRef.current = true
+
+    const barrier = (async () => {
+      try {
+        await $gateway.get()?.request('wake.pause', {})
+      } catch {
+        // No wake listener / older backend — nothing held the mic.
+      }
+    })()
+
+    wakePauseBarrierRef.current = barrier
+
+    return barrier
+  }, [])
+
+  const native = useNativeDuplex(sessionId, locale, releaseWakeForLocalVoice, freshVoiceDraft)
+  const nativeActive = Boolean(native.view?.active)
+  const voiceConversationActive = ordinaryActive || nativeActive
   const surfaceId = useComposerSurfaceId()
   const capturing = voiceConversationActive || voiceStatus !== 'idle'
 
@@ -207,18 +240,10 @@ export function useComposerVoice({
     return running && running.type === 'tool-call' ? running.toolName : null
   }
 
-  const wakePausedRef = useRef(false)
-  // Resolves once the in-flight wake.pause round-trip completes (mic released by
-  // the wake listener). The conversation awaits this before opening its own mic
-  // so the two never contend for the device — on Windows especially, opening the
-  // capture device while the wake listener still holds it makes getUserMedia
-  // fail and the conversation never starts listening.
-  const wakePauseBarrierRef = useRef<Promise<void> | null>(null)
-
   const chainedConversation = useVoiceConversation({
     busy,
     consumePendingResponse,
-    enabled: voiceConversationActive && !liveEngineActive,
+    enabled: ordinaryActive && !liveEngineActive,
     focusInput,
     onFatalError: () => setVoiceConversationActive(false),
     // Speaking over the model mid-generation interrupts the in-flight turn —
@@ -244,7 +269,7 @@ export function useComposerVoice({
     beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined,
     busy,
     consumePendingResponse,
-    enabled: voiceConversationActive && liveEngineActive,
+    enabled: ordinaryActive && liveEngineActive,
     onFatalError: () => setVoiceConversationActive(false),
     onInterrupt,
     onStopWord: () => setVoiceConversationActive(false),
@@ -253,14 +278,21 @@ export function useComposerVoice({
     seedHistory: seedLiveHistory
   })
 
-  const conversation = liveEngineActive ? liveConversation : chainedConversation
+  const conversation = nativeActive ? native : liveEngineActive ? liveConversation : chainedConversation
+  const { pending: nativePending, selected: nativeSelected, start: startNative } = native
 
-  /** Turn the conversation on with the engine `voice.voice_chat_mode` selects,
-   *  decided in the same state batch so the other engine never sees a frame of
-   *  `enabled`. gpt-live selected but not startable (no OpenAI key on the
-   *  gateway) falls back to chained with a notice rather than a dead button. */
-  const activateConversation = useCallback(() => {
+  /** Native voice needs a deliberate Start in the attached Chat. Neither a
+   * wake request nor an unavailable engine may open an alternative capture. */
+  const activateConversation = useCallback((explicit = true) => {
+    if (voiceStatus !== 'idle' || nativePending) { return }
     const status = $voiceLiveStatus.get()
+
+    if (nativeSelected || selectedVoiceChatMode(status) === 'local-duplex') {
+      if (explicit && startNative()) { recordFeatureUse('voice_conversation') }
+
+      return
+    }
+
     let live = false
 
     if (selectedVoiceChatMode(status) === 'gpt-live') {
@@ -272,17 +304,18 @@ export function useComposerVoice({
           kind: 'warning',
           message: t.notifications.voice.liveUnavailable(status?.reason ?? 'not configured')
         })
+
+        return
       }
     }
 
     setLiveEngineActive(live)
     setVoiceConversationActive(true)
     recordFeatureUse('voice_conversation')
-  }, [t])
+  }, [nativePending, nativeSelected, startNative, t, voiceStatus])
 
   useEffect(() => {
     if (!voiceConversationActive) {
-      // Prefetch so the first press picks the right engine without a round trip.
       void refreshVoiceLiveStatus().catch(() => undefined)
     }
   }, [voiceConversationActive])
@@ -332,13 +365,13 @@ export function useComposerVoice({
   // including its recording/transcribing state machine. Ignore disabled
   // composers so an unavailable draft cannot acquire the microphone.
   useEffect(
-    () => onComposerDictationRequest(requested => requested === target && !disabled && dictate()),
-    [dictate, disabled, target]
+    () => onComposerDictationRequest(requested => requested === target && !disabled && !voiceConversationActive && dictate()),
+    [dictate, disabled, target, voiceConversationActive]
   )
 
   useEffect(() => {
     if (target === 'main' && !disabled && takeVoiceConversationStart(voiceStartRequest) && !voiceConversationActive) {
-      activateConversation()
+      activateConversation(false)
     }
   }, [activateConversation, disabled, target, voiceConversationActive, voiceStartRequest])
 
@@ -355,37 +388,19 @@ export function useComposerVoice({
     void resumeWakeAfterVoice()
   }, [])
 
-  // The ref is a request token (did WE issue wake.pause?), not an atom mirror —
-  // it guards resumeWakeIfPaused from resuming a detector another surface owns.
-  const pauseWakeForVoice = useCallback(() => {
-    wakePausedRef.current = true
-
-    const barrier = (async () => {
-      try {
-        await $gateway.get()?.request('wake.pause', {})
-      } catch {
-        // No wake listener / older backend — nothing held the mic.
-      }
-    })()
-
-    wakePauseBarrierRef.current = barrier
-
-    return barrier
-  }, [])
-
   useEffect(() => {
-    if (voiceConversationActive) {
+    if (ordinaryActive) {
       pauseWakeForVoice()
     } else {
       resumeWakeIfPaused()
     }
-  }, [pauseWakeForVoice, resumeWakeIfPaused, voiceConversationActive])
+  }, [ordinaryActive, pauseWakeForVoice, resumeWakeIfPaused])
 
   // 'Say "stop" to end the voice chat.' notice when the conversation starts.
   // Phrase comes from voice.stop_phrases (first entry) so a custom phrase
   // renders correctly; a null phrase (stop_phrases: []) shows no notice.
   useEffect(() => {
-    if (!voiceConversationActive) {
+    if (!ordinaryActive) {
       return
     }
 
@@ -399,7 +414,7 @@ export function useComposerVoice({
         message: t.notifications.voice.sayStopToEnd(phrase)
       })
     }
-  }, [t, voiceConversationActive])
+  }, [t, ordinaryActive])
 
   useEffect(() => resumeWakeIfPaused, [resumeWakeIfPaused])
 
@@ -409,8 +424,8 @@ export function useComposerVoice({
   // lease, and the backend unloads resident local models once no surface holds
   // one. Fire-and-forget — the toggle never waits on or fails from this.
   useEffect(() => {
-    void syncTtsLease(CONVERSATION_LEASE, voiceConversationActive && !liveEngineActive)
-  }, [liveEngineActive, voiceConversationActive])
+    void syncTtsLease(CONVERSATION_LEASE, ordinaryActive && !liveEngineActive)
+  }, [liveEngineActive, ordinaryActive])
 
   useEffect(() => () => void syncTtsLease(CONVERSATION_LEASE, false), [])
 
@@ -420,12 +435,12 @@ export function useComposerVoice({
   const autoSpeakReplies = useStore($autoSpeakReplies)
 
   useEffect(() => {
-    void syncTtsLease(READ_ALOUD_LEASE, autoSpeakReplies)
-  }, [autoSpeakReplies])
+    void syncTtsLease(READ_ALOUD_LEASE, autoSpeakReplies && !native.selected && !native.pending)
+  }, [autoSpeakReplies, native.selected, native.pending])
 
   // Explicit start/end for the on-screen conversation controls (the hotkey uses
   // the gated toggle above).
-  const startConversation = activateConversation
+  const startConversation = useCallback(() => activateConversation(true), [activateConversation])
 
   const endConversation = useCallback(() => {
     setVoiceConversationActive(false)
@@ -439,7 +454,7 @@ export function useComposerVoice({
   }, [t])
 
   useAutoSpeakReplies({
-    conversationActive: voiceConversationActive,
+    conversationActive: voiceConversationActive || native.selected || native.pending,
     failureLabel: t.assistant.thread.readAloudFailed,
     markSpoken: consumePendingResponse,
     pendingReply: pendingResponse,
@@ -451,8 +466,11 @@ export function useComposerVoice({
     dictate,
     endConversation,
     handleToggleAutoSpeak,
+    native,
     startConversation,
-    voiceActivityState,
+    voiceActivityState: native.view?.capturing && !native.view.muted
+      ? { elapsedSeconds: native.view.elapsedSeconds, level: native.view.level, native: true, status: 'recording' as const }
+      : voiceActivityState,
     voiceConversationActive,
     voiceStatus
   }

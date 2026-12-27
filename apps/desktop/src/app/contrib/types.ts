@@ -51,6 +51,7 @@ export type ChatActions = Pick<
   | 'onSubmit'
   | 'onThreadMessagesChange'
   | 'onToggleSelectedPin'
+  | 'onCreateVoiceSession'
   | 'onTranscribeAudio'
 >
 

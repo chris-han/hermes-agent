@@ -1,0 +1,161 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { DesktopAudio } from './native-duplex-audio'
+
+function rig() {
+  const node = () => ({ connect: vi.fn(), disconnect: vi.fn() })
+  const track = { enabled: true, onended: null, stop: vi.fn() }
+  const mic = { getAudioTracks: () => [track], getTracks: () => [track] }
+  const getUserMedia = vi.fn().mockResolvedValue(mic)
+  const access = vi.fn().mockResolvedValue(true)
+  const logLine = vi.fn()
+  const source = node()
+  const port = { close: vi.fn(), onmessage: null as null | ((arg: { data: unknown }) => void) }
+  const addModule = vi.fn().mockResolvedValue(undefined)
+  const tap = { ...node(), port }
+  const contexts: Context[] = []
+
+  function buffer(size: number) {
+    const data = new Float32Array(size)
+
+    return { duration: size / 48000, getChannelData: (_channel: number) => data }
+  }
+
+  const createOutput = () => ({
+    ...node(), start: vi.fn(), stop: vi.fn(), buffer: null as ReturnType<typeof buffer> | null,
+    onended: null as null | (() => void)
+  })
+
+  const starts: ReturnType<typeof createOutput>[] = []
+
+  class Context {
+    currentTime = 0
+    state = 'running'
+    audioWorklet = { addModule }
+    destination = node()
+    sampleRate: number
+    resume = vi.fn().mockResolvedValue(undefined)
+    close = vi.fn().mockResolvedValue(undefined)
+    createMediaStreamSource = vi.fn(() => source)
+    createBuffer = (_channels: number, size: number) => buffer(size)
+    createBufferSource() {
+      const output = createOutput()
+      starts.push(output)
+
+      return output
+    }
+    constructor(options: AudioContextOptions) { this.sampleRate = options.sampleRate!; contexts.push(this) }
+  }
+
+  vi.stubGlobal('hermesDesktop', { requestMicrophoneAccess: access, logLine })
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
+  vi.stubGlobal('AudioContext', Context)
+  vi.stubGlobal('AudioWorkletNode', class { constructor() { return tap } })
+  const collect = vi.fn()
+  const lost = vi.fn()
+  const audio = new DesktopAudio()
+
+  const feed = (position: number, delay = 0) => {
+    contexts[0].currentTime = (position + 1280) / 16000 + delay
+    port.onmessage?.({ data: { position, samples: new Float32Array(1280).fill(.125) } })
+  }
+
+  return { access, getUserMedia, track, collect, audio, lost, addModule, source, feed, contexts, port, logLine, starts }
+}
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+describe('one native duplex input clock', () => {
+  it('starts at the noise floor only once, with a full block in reserve before any audible sample', async () => {
+    const r = rig()
+    await r.audio.open(r.collect, r.lost)
+    const speaker = r.contexts[1]
+    speaker.currentTime = 1
+    const leading = new Float32Array(7680).fill(2 / 32768)
+    leading[7200] = 17 / 32768
+    r.audio.play(leading)
+    expect(r.starts).toHaveLength(0)
+    speaker.currentTime = 1.04
+    const voice = new Float32Array(7680).fill(.1)
+    r.audio.play(voice)
+    expect(r.starts).toHaveLength(1)
+    const first = r.starts[0]
+    expect(first.start).toHaveBeenCalledWith(1.04, .14)
+    const pcm = first.buffer!.getChannelData(0)
+    expect(pcm.length).toBe(15360)
+    expect(pcm[7200]).toBe(17 / 32768)
+    expect(pcm[7680]).toBeCloseTo(.1)
+    r.audio.play(leading)
+    expect(r.starts[1].start.mock.calls[0][0]).toBeCloseTo(1.22)
+    expect(r.starts[1].start.mock.calls[0][1]).toBe(0)
+    r.audio.stop()
+    expect(first.stop).toHaveBeenCalledOnce()
+    r.audio.close()
+  })
+
+  it('drops unscheduled startup silence on interruption and never loses a short response', async () => {
+    const r = rig()
+    await r.audio.open(r.collect, r.lost)
+    const quiet = new Float32Array(7680)
+    const immediate = new Float32Array(7680).fill(.05)
+    r.audio.play(quiet)
+    r.audio.stop()
+    r.audio.play(immediate)
+    expect(r.starts).toHaveLength(1)
+    expect(r.starts[0].start).toHaveBeenCalledWith(0, 0)
+    r.audio.stop()
+    r.audio.play(quiet)
+    const done = vi.fn()
+    r.audio.drain(done)
+    expect(done).not.toHaveBeenCalled()
+    expect(r.starts).toHaveLength(2)
+    r.starts[1].onended!()
+    expect(done).toHaveBeenCalledOnce()
+    r.audio.close()
+  })
+
+  it('opens a single permissioned device, bounds queued samples and disconnects the same track', async () => {
+    const r = rig()
+    await r.audio.open(r.collect, r.lost)
+    expect(r.getUserMedia).toHaveBeenCalledOnce()
+    expect(r.addModule).toHaveBeenCalledOnce()
+    expect(r.contexts.map(c => c.sampleRate)).toEqual([16000, 48000])
+    expect(r.source.connect).toHaveBeenCalledOnce()
+    r.feed(640)
+    expect(r.collect).toHaveBeenCalledOnce()
+    expect(r.collect.mock.calls[0][0][3]).toBe(.125)
+    r.audio.mute(true)
+    expect(r.track.enabled).toBe(false)
+    r.feed(1920)
+    expect(r.collect.mock.calls[1][0].some(Boolean)).toBe(false)
+    r.audio.mute(false)
+    r.feed(3200)
+    expect(r.lost).not.toHaveBeenCalled()
+    r.feed(5760)
+    expect(r.lost).toHaveBeenCalledOnce()
+    expect(r.collect).toHaveBeenCalledTimes(3)
+    r.audio.close()
+    r.audio.close()
+    expect(r.track.stop).toHaveBeenCalledOnce()
+    expect(r.port.close).toHaveBeenCalledOnce()
+    expect(r.logLine).toHaveBeenCalledOnce()
+    expect(r.logLine.mock.calls[0][0]).not.toContain('0.125')
+  })
+
+  it('fails closed on capture backlog and never creates a device after permission refusal', async () => {
+    const denied = rig()
+    denied.access.mockResolvedValueOnce(false)
+    await expect(denied.audio.open(denied.collect, denied.lost)).rejects.toThrow()
+    expect(denied.getUserMedia).not.toHaveBeenCalled()
+    expect(denied.contexts).toHaveLength(0)
+    const r = rig()
+    await r.audio.open(r.collect, r.lost)
+    r.feed(0, .321)
+    expect(r.lost).toHaveBeenCalledOnce()
+    expect(r.collect).not.toHaveBeenCalled()
+    r.audio.close()
+  })
+})

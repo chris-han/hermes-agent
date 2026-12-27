@@ -7,6 +7,7 @@ persisted user row stays the words the user typed and the frozen system prefix i
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
+import json
 
 from hermes_state_runtime import RuntimeStoreError
 
@@ -34,6 +35,15 @@ def admit_surface(params):
     if any(flag is not None and type(flag) is not bool for flag in (interrupted, voice_turn)):
         raise RuntimeStoreError('invalid_params')
     committed = {}
+    if 'native_duplex' in params:
+        # Only the server-side voice bridge supplies this. Never add it to
+        # _SUBMIT_FIELDS or to the public prompt.submit allowlist.
+        native = params['native_duplex']
+        if (surface != 'voice-live' or context is not None or voice_turn is not None
+                or not isinstance(native, dict) or native.keys() != {'language', 'first'}
+                or native['language'] not in ('zh', 'en') or type(native['first']) is not bool):
+            raise RuntimeStoreError('invalid_params')
+        committed['native_duplex'] = dict(native)
     if surface:
         committed['surface'] = surface
     if context:
@@ -48,7 +58,7 @@ def admit_surface(params):
 def restore_surface(committed):
     """A committed ``surface_v1`` arriving across a process boundary (managed worker), re-checked by
     the admission validator: only an object admission itself could have committed is accepted."""
-    if (not isinstance(committed, dict) or not committed or set(committed) - set(_SUBMIT_FIELDS)
+    if (not isinstance(committed, dict) or not committed or set(committed) - {*_SUBMIT_FIELDS, 'native_duplex'}
             or admit_surface(committed).get('surface_v1', {}) != committed):
         raise RuntimeStoreError('invalid_params')
     return committed
@@ -60,6 +70,14 @@ def _hud_note(committed, valid_tool_names):
 
 
 def _voice_live_note(committed, valid_tool_names):
+    if 'native_duplex' in committed:
+        from pm.paths import repo_root
+
+        native = committed['native_duplex']
+        path = repo_root() / 'semantier-runtime/src/prompts/chat/native-duplex-voice.json'
+        note = json.loads(path.read_text(encoding='utf-8-sig'))[native['language']]
+        return ' '.join((note['first' if native['first'] else 'next'], note['turn']))
+
     from tools.voice_live import voice_live_turn_note
     return voice_live_turn_note(committed.get('voice_context') or '')
 

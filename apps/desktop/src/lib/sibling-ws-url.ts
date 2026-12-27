@@ -13,6 +13,32 @@
 
 import { resolveGatewayWsUrl } from '@hermes/shared'
 
+import type { HermesConnection } from '@/global'
+
+export function nativeEndpoint(connection: HermesConnection | null): null | string {
+  if (connection?.mode !== 'local' || connection.remoteHost || connection.remoteKind ||
+      connection.remoteIdentity || connection.transport || !connection.wsUrl) { return null }
+
+  try {
+    const url = new URL(connection.wsUrl)
+
+    if (url.protocol === 'ws:' && ['127.0.0.1', '[::1]'].includes(url.hostname) &&
+        url.port && !url.username && !url.password && !url.hash &&
+        url.pathname === '/api/ws' && url.searchParams.has('native_dial')) {
+      return connection.wsUrl
+    }
+  } catch { return null }
+
+  return null
+}
+
+function matchesNativeRoute(connection: HermesConnection, registered: string, profile: string | null) {
+  const endpoint = nativeEndpoint(connection)
+
+  return endpoint && new URL(endpoint).origin === new URL(registered).origin &&
+    (!connection.profile || connection.profile === profile)
+}
+
 const RESOLVE_TIMEOUT_MS = 15_000
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -45,7 +71,7 @@ export interface SiblingWsRoute {
 export async function resolveSiblingWsUrl(
   route: SiblingWsRoute,
   path: string,
-  options: { stripGatewayCredential?: boolean } = {}
+  options: { native?: string; stripGatewayCredential?: boolean } = {}
 ): Promise<string> {
   const desktop = window.hermesDesktop
 
@@ -68,6 +94,11 @@ export async function resolveSiblingWsUrl(
           RESOLVE_TIMEOUT_MS,
           `Timed out connecting to profile "${profile}"`
         )
+
+  if (options.native !== undefined && (
+    path !== '/api/ws' || !matchesNativeRoute(conn, options.native, profile) ||
+    (connectionId && (!desktop.getConnectionFor || !desktop.getGatewayWsUrlFor))
+  )) { throw new Error('Native voice unavailable for this connection') }
 
   const wsDeps =
     connectionId && desktop.getGatewayWsUrlFor

@@ -67,6 +67,16 @@ vi.mock('@/store/gateway', () => ({
   $gateway: { get: () => null }
 }))
 
+vi.mock('@/store/voice-live', () => ({
+  $voiceLiveStatus: { get: () => null },
+  refreshVoiceLiveStatus: vi.fn(async () => undefined),
+  selectedVoiceChatMode: () => 'chained'
+}))
+
+vi.mock('./use-native-duplex', () => ({
+  useNativeDuplex: () => ({ selected: false, pending: false })
+}))
+
 vi.mock('@/store/notifications', () => ({
   notify: vi.fn(),
   notifyError: vi.fn()
@@ -79,6 +89,7 @@ vi.mock('@/store/voice-prefs', () => ({
 }))
 
 vi.mock('@/store/wake-word', () => ({
+  releaseWakeForLocalVoice: vi.fn(async () => undefined),
   resumeWakeAfterVoice: vi.fn(async () => undefined)
 }))
 

@@ -3,7 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ChatBarState } from '@/app/chat/composer/types'
 import { I18nProvider } from '@/i18n'
+import { inactive, type NativeView } from '@/lib/local-voice-live'
 import { $hudMode } from '@/store/hud'
+import * as voiceStore from '@/store/voice-live'
 import { applyWakeStartResult, applyWakeStatus, resetWakeWordState } from '@/store/wake-word'
 
 import { ComposerControls } from './controls'
@@ -61,28 +63,232 @@ afterEach(() => {
   $hudMode.set(false)
 })
 
-// The HUD is a Spotlight bar a few hundred pixels wide: the voice controls
-// fold into one menu there, and the way out of HUD mode joins the row instead
-// of floating above the bar in a reserved strip. The docked composer keeps the
-// mic inline, with the other voice toggles fanned out of it on hover, and
-// shows no exit.
+describe('native voice controls', () => {
+  const native = (view: NativeView) => ({
+    inputMode: 'conversation' as const,
+    active: view.active, native: view, level: view.level, muted: view.muted, status: view.phase,
+    onEnd: vi.fn(), onStart: vi.fn(), onStopTurn: vi.fn(), onToggleMute: vi.fn()
+  })
+
+  it('uses a single circular microphone for the selected action even with ordinary STT disabled', () => {
+    const conversation = native({ ...inactive('ready'), modelAvailability: 'available', ready: true, language: 'zh' })
+    const onDictate = vi.fn()
+    const { container, unmount } = renderControls({ conversation, hasComposerPayload: false, onDictate })
+    const mic = screen.getByRole('button', { name: /Start voice conversation/i })
+    expect(container.querySelector('[data-slot=composer-primary-action] button')).toBe(mic)
+    fireEvent.click(mic)
+    expect(conversation.onStart).toHaveBeenCalledOnce()
+    expect(onDictate).not.toHaveBeenCalled()
+    unmount()
+
+    renderControls({ conversation: { ...conversation, inputMode: 'dictation', native: undefined },
+      hasComposerPayload: false, onDictate, state: { ...state, voice: { active: false, enabled: true } } })
+    fireEvent.click(screen.getByRole('button', { name: /Voice dictation/i }))
+    expect(onDictate).toHaveBeenCalledOnce()
+    expect(conversation.onStart).toHaveBeenCalledOnce()
+  })
+
+  it('does not use ordinary dictation while local settings are loading or a choice is saving', () => {
+    const onDictate = vi.fn()
+    const enabled = { ...state, voice: { active: false, enabled: true } }
+    const conversation = { ...native(inactive('starting')), inputMode: undefined, pending: true }
+    const { container } = renderControls({ conversation, hasComposerPayload: false, onDictate, state: enabled })
+    const mic = container.querySelector<HTMLButtonElement>('[data-slot=composer-primary-action] button')!
+    expect(mic.disabled).toBe(true)
+    fireEvent.click(mic)
+    expect(onDictate).not.toHaveBeenCalled()
+  })
+
+  it('keeps the Send arrow with a payload and refuses to substitute dictation on disconnect', () => {
+    const conversation = native(inactive('offline'))
+    const onDictate = vi.fn()
+    const enabled = { ...state, voice: { active: false, enabled: true } }
+    const { unmount } = renderControls({ conversation, state: enabled, onDictate })
+    expect(screen.getByRole('button', { name: 'Send' }).getAttribute('type')).toBe('submit')
+    expect(screen.queryByRole('button', { name: /Start voice conversation/i })).toBeNull()
+    unmount()
+    renderControls({ conversation, state: enabled, hasComposerPayload: false, onDictate })
+    const mic = screen.getByRole('button', { name: /Start voice conversation/i })
+    expect(mic.hasAttribute('disabled')).toBe(true)
+    fireEvent.click(mic)
+    expect(conversation.onStart).not.toHaveBeenCalled()
+    expect(onDictate).not.toHaveBeenCalled()
+  })
+
+  it('selects the input mode from the waveform without recording, dispatching or a separate Start item', async () => {
+    Element.prototype.hasPointerCapture = vi.fn(() => false)
+    Element.prototype.scrollIntoView = vi.fn()
+
+    const selected = { mode: 'local-duplex' as const, preference: 'zh' as const, inputMode: 'conversation' as const,
+      reason: null, available: false, voice: '', model: 'local' }
+
+    const before = voiceStore.$voiceLiveStatus.get()
+    voiceStore.$voiceLiveStatus.set(selected)
+    const save = vi.spyOn(voiceStore, 'setVoiceInputMode').mockResolvedValue({ ...selected, inputMode: 'dictation' })
+    const conversation = { ...native({ ...inactive('ready'), modelAvailability: 'available', ready: true }), local: true }
+    const onDictate = vi.fn()
+
+    try {
+      renderControls({ conversation, onDictate, hasComposerPayload: false })
+      const trigger = screen.getByRole('button', { name: /Local duplex.*ready/i })
+      trigger.focus()
+      fireEvent.keyDown(trigger, { key: 'Enter' })
+      const menu = await screen.findByRole('menu')
+      expect(menu.textContent).not.toMatch(/Start voice conversation/)
+      expect(screen.getByRole('menuitemradio', { name: 'Voice conversation' }).getAttribute('aria-checked')).toBe('true')
+      const dictation = screen.getByRole('menuitemradio', { name: 'Voice dictation' })
+      expect(dictation.getAttribute('aria-checked')).toBe('false')
+      fireEvent.keyDown(dictation, { key: 'Enter' })
+      expect(save).toHaveBeenCalledWith('dictation')
+      expect(onDictate).not.toHaveBeenCalled()
+      expect(conversation.onStart).not.toHaveBeenCalled()
+    } finally {
+      save.mockRestore()
+      voiceStore.$voiceLiveStatus.set(before)
+    }
+  })
+
+  it('shows a reconnected model in white without losing the outstanding microphone warning', () => {
+    const conversation = native({ ...inactive('ready'), modelAvailability: 'available', ready: true, warning: 'microphone' })
+    const first = renderControls({ conversation })
+    const trigger = screen.getByRole('button', { name: /Local duplex.*microphone/i })
+    expect(trigger.querySelector('[data-slot=voice-settings-waveform]')?.getAttribute('class')).toContain('text-white')
+    first.unmount()
+    renderControls({ conversation, minimal: true })
+    expect(screen.getByRole('button', { name: /Local duplex.*microphone/i })).toBeTruthy()
+  })
+
+  it('allows a keyboard language choice without opening a microphone', async () => {
+    Element.prototype.hasPointerCapture = vi.fn(() => false)
+    Element.prototype.scrollIntoView = vi.fn()
+
+    const selected = { mode: 'local-duplex' as const, preference: 'follow-ui' as const, inputMode: 'conversation' as const, model: 'local',
+      reason: null, available: false, voice: '' }
+
+    const before = voiceStore.$voiceLiveStatus.get()
+    voiceStore.$voiceLiveStatus.set(selected)
+    const save = vi.spyOn(voiceStore, 'setNativeVoicePreference').mockResolvedValue(selected)
+    const conversation = { ...native({ ...inactive('ready'), modelAvailability: 'available', ready: true, language: 'zh' as const }), local: true }
+
+    try {
+      renderControls({ conversation })
+      const trigger = screen.getByRole('button', { name: /Local duplex.*ready/i })
+      trigger.focus()
+      fireEvent.keyDown(trigger, { key: 'Enter' })
+      const sub = await screen.findByRole('menuitem', { name: /Language.*Follow UI/i })
+      fireEvent.keyDown(sub, { key: 'ArrowRight' })
+      const english = await screen.findByRole('menuitemradio', { name: 'English' })
+      fireEvent.keyDown(english, { key: 'Enter' })
+      expect(save).toHaveBeenCalledWith('en')
+      expect(conversation.onStart).not.toHaveBeenCalled()
+    } finally {
+      save.mockRestore()
+      voiceStore.$voiceLiveStatus.set(before)
+    }
+  })
+
+  it('keeps the model-available waveform bright while resource loss disables only Start with its reason', () => {
+    const conversation = native({ ...inactive('memory'), modelAvailability: 'available' })
+    renderControls({ autoSpeak: true, conversation, hasComposerPayload: false })
+    const trigger = screen.getByRole('button', { name: /Local duplex.*Model available.*memory/i })
+    expect(trigger.hasAttribute('disabled')).toBe(false)
+    expect(trigger.querySelector('[data-slot=voice-settings-waveform]')?.getAttribute('class')).toContain('text-white')
+    const mic = screen.getByRole('button', { name: /Start voice conversation.*memory/i })
+    expect(mic.hasAttribute('disabled')).toBe(true)
+    fireEvent.click(mic)
+    expect(conversation.onStart).not.toHaveBeenCalled()
+  })
+
+  it('keeps both disabled Start and the grey settings waveform honest when the model is unavailable', () => {
+    const conversation = native({ ...inactive('unsupported'), modelAvailability: 'unavailable' })
+    renderControls({ conversation, hasComposerPayload: false })
+    const trigger = screen.getByRole('button', { name: /Local duplex.*Model unavailable/i })
+    expect(trigger.hasAttribute('disabled')).toBe(false)
+    expect(trigger.querySelector('[data-slot=voice-settings-waveform]')?.getAttribute('class')).toContain('--ui-text-tertiary')
+    const mic = screen.getByRole('button', { name: /Start voice conversation/i })
+    expect(mic.hasAttribute('disabled')).toBe(true)
+    fireEvent.click(mic)
+    expect(conversation.onStart).not.toHaveBeenCalled()
+  })
+
+  it('uses bright white for authenticated readiness, with no yellow connectivity accent', () => {
+    renderControls({ conversation: native({ ...inactive('ready'), modelAvailability: 'available', ready: true, language: 'zh' }) })
+    const icon = screen.getByRole('button', { name: /Local duplex.*ready/i }).querySelector('[data-slot=voice-settings-waveform]')
+    expect(icon?.getAttribute('class')).toContain('text-white')
+    expect(icon?.getAttribute('class')).not.toContain('--dt-primary-solid')
+  })
+
+  it.each(['listening', 'thinking', 'speaking', 'transcribing'] as const)('uses one text-chat Stop to end native voice during %s', (phase) => {
+    const conversation = native({ ...inactive('ready'), modelAvailability: 'available', active: true, capturing: true, ready: true, phase })
+    renderControls({ disabled: true, conversation })
+    const stop = screen.getByRole('button', { name: 'Stop' }) as HTMLButtonElement
+    const mic = screen.getByRole('button', { name: 'Mute microphone' }) as HTMLButtonElement
+    expect(stop.disabled).toBe(false)
+    expect(stop.getAttribute('data-shape')).toBe('round')
+    expect(stop.getAttribute('data-tour')).toBe('chat-composer-send')
+    expect(stop.className).toContain('bg-foreground text-background')
+    expect(stop.className).not.toContain('--dt-primary-solid')
+    expect(stop.querySelector('[class*="animate-"]')).toBeNull()
+    expect(screen.getAllByRole('button')).toHaveLength(2)
+    expect(screen.queryByRole('button', { name: /Stop the reply|End voice|Wake word/i })).toBeNull()
+    expect(screen.getByRole('status').textContent).toBe(phase[0].toUpperCase() + phase.slice(1))
+    expect(mic.disabled).toBe(false)
+    fireEvent.click(mic)
+    expect(conversation.onToggleMute).toHaveBeenCalledOnce()
+    fireEvent.click(stop)
+    expect(conversation.onEnd).toHaveBeenCalledOnce()
+    expect(conversation.onStopTurn).not.toHaveBeenCalled()
+    expect(conversation.onStart).not.toHaveBeenCalled()
+  })
+
+  it('keeps native Stop actionable while the microphone opens, without inert controls', async () => {
+    const conversation = native({ ...inactive('starting'), active: true })
+    renderControls({ conversation, disabled: true })
+    const stop = screen.getByRole('button', { name: 'Stop' }) as HTMLButtonElement
+    expect(stop.disabled).toBe(false)
+    expect(screen.getAllByRole('button')).toHaveLength(1)
+    expect(screen.getByRole('status').textContent).toBe('Getting ready')
+    fireEvent.pointerMove(stop, { pointerType: 'mouse' })
+    expect((await screen.findByRole('tooltip')).textContent).toContain('End voice conversation')
+    fireEvent.click(stop)
+    expect(conversation.onEnd).toHaveBeenCalledOnce()
+    expect(conversation.onStopTurn).not.toHaveBeenCalled()
+  })
+
+  it('keeps unmute distinct from Stop and preserves the passive muted status in a compact native row', () => {
+    const conversation = native({ ...inactive('ready'), modelAvailability: 'available', active: true, capturing: true, muted: true, ready: true, phase: 'listening' })
+    renderControls({ conversation, minimal: true })
+    const mic = screen.getByRole('button', { name: 'Unmute microphone' })
+    expect(mic.getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('status').textContent).toBe('Muted')
+    expect(screen.getAllByRole('button')).toHaveLength(2)
+    fireEvent.click(mic)
+    expect(conversation.onToggleMute).toHaveBeenCalledOnce()
+    expect(conversation.onEnd).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(conversation.onEnd).toHaveBeenCalledOnce()
+  })
+
+  it('preserves distinct stop-listening and end actions for ordinary chained voice', () => {
+    const conversation = { active: true, level: 0, muted: false, status: 'listening' as const, onEnd: vi.fn(), onStart: vi.fn(), onStopTurn: vi.fn(), onToggleMute: vi.fn() }
+    renderControls({ conversation })
+    fireEvent.click(screen.getByRole('button', { name: 'Stop listening and send' }))
+    expect(conversation.onStopTurn).toHaveBeenCalledOnce()
+    expect(conversation.onEnd).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'End voice conversation' }))
+    expect(conversation.onEnd).toHaveBeenCalledOnce()
+  })
+})
+
 describe('HUD mode', () => {
-  it('keeps the mic inline, fans the toggles on hover, and offers no exit in the docked composer', async () => {
+  it('keeps voice settings keyboard-accessible beside Send in the docked composer', async () => {
     renderControls()
-
-    const mic = screen.getByLabelText('Voice dictation')
-
-    expect(mic).toBeTruthy()
-    expect(screen.queryByLabelText('Read replies aloud')).toBeNull()
-
-    fireEvent.pointerEnter(mic.parentElement!)
-
-    expect(await screen.findByLabelText('Read replies aloud')).toBeTruthy()
-    expect(screen.getByLabelText('Wake word "hey hermes"')).toBeTruthy()
+    expect(screen.queryByLabelText('Voice dictation')).toBeNull()
     expect(screen.queryByLabelText('Exit HUD mode')).toBeNull()
     expect(screen.queryByLabelText('Reset HUD size and position')).toBeNull()
-    // No folded menu trigger — the fan's group shares the "Voice" name.
-    expect(screen.queryByRole('button', { name: 'Voice' })).toBeNull()
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Voice' }), { key: 'Enter' })
+    expect(await screen.findByRole('menuitemcheckbox', { name: 'Read replies aloud' })).toBeTruthy()
+    expect(screen.getByRole('menuitemcheckbox', { name: /Wake word/i })).toBeTruthy()
   })
 
   it('folds them into one menu and offers the way out in the HUD', () => {
@@ -109,14 +315,10 @@ describe('HUD mode', () => {
   })
 })
 
-// A tile can be narrower than the controls cost, and the row is inside an
-// overflow-hidden surface — so anything that doesn't fold gets clipped off the
-// right edge, send button first. The ladder keeps going past `stacked`: voice
-// folds into the same menu the HUD uses, then the model pill drops. Send is
-// the last thing standing.
+// Model controls can fold away. Keep the microphone settings alongside the primary action.
 describe('narrow tiles', () => {
   it('folds the voice controls into one menu without entering HUD mode', () => {
-    renderControls({ foldVoice: true })
+    renderControls()
 
     expect(screen.getByLabelText('Voice')).toBeTruthy()
     expect(screen.queryByLabelText('Voice dictation')).toBeNull()
@@ -125,19 +327,18 @@ describe('narrow tiles', () => {
     expect(screen.getByLabelText('Voice').querySelector('[data-slot="voice-settings-waveform"]')).toBeTruthy()
     expect(screen.getByLabelText('Send')).toBeTruthy()
 
-    // Folding is a width decision, not the HUD: no exit affordance appears.
     expect(screen.queryByLabelText('Exit HUD mode')).toBeNull()
   })
 
-  it('keeps Send at the tightest width, with everything else dropped', () => {
-    renderControls({ foldVoice: true, minimal: true })
+  it('keeps Send and waveform settings at the tightest width', () => {
+    renderControls({ minimal: true })
 
     expect(screen.getByLabelText('Send')).toBeTruthy()
-    expect(screen.queryByLabelText('Voice')).toBeNull()
+    expect(screen.getByLabelText('Voice')).toBeTruthy()
   })
 
   it('keeps Stop reachable mid-turn at the tightest width', () => {
-    renderControls({ busy: true, busyAction: 'stop', foldVoice: true, hasComposerPayload: false, minimal: true })
+    renderControls({ busy: true, busyAction: 'stop', hasComposerPayload: false, minimal: true })
 
     expect(screen.getByLabelText('Stop')).toBeTruthy()
   })
@@ -146,7 +347,7 @@ describe('narrow tiles', () => {
 describe('ComposerControls shortcut tooltips', () => {
   it('dictates directly from the empty primary action without submitting', () => {
     const onDictate = vi.fn()
-    renderControls({ hasComposerPayload: false, canSubmit: false, foldVoice: true, onDictate,
+    renderControls({ hasComposerPayload: false, canSubmit: false, onDictate,
       state: { ...state, voice: { active: false, enabled: true } } })
     const mic = screen.getByLabelText('Voice dictation') as HTMLButtonElement
     expect(mic.type).toBe('button')
@@ -164,7 +365,7 @@ describe('ComposerControls shortcut tooltips', () => {
   })
 
   it('disables the microphone while disconnected', () => {
-    renderControls({ foldVoice: true, hasComposerPayload: false, disabled: true })
+    renderControls({ hasComposerPayload: false, disabled: true })
     expect((screen.getByLabelText('Voice dictation') as HTMLButtonElement).disabled).toBe(true)
   })
 
@@ -213,18 +414,18 @@ describe('wake-word ear visibility', () => {
     resetWakeWordState()
   })
 
-  // The ear lives in the mic's fan now: hover the mic to reach it.
   const findEar = async () => {
-    fireEvent.pointerEnter(screen.getByLabelText('Voice dictation').parentElement!)
+    const trigger = screen.getByRole('button', { name: /Voice|Wake word/i })
+    fireEvent.keyDown(trigger, { key: 'Enter' })
 
-    return screen.findByLabelText('Wake word "hey hermes"')
+    return screen.findByRole('menuitemcheckbox', { name: /Wake word/i })
   }
 
   it('stays reachable during a busy agent turn', async () => {
     applyWakeStatus({ available: true, enabled: true, listening: true, phrase: 'hey hermes' })
     renderControls({ busy: true, busyAction: 'stop' })
 
-    expect((await findEar()).getAttribute('aria-pressed')).toBe('true')
+    expect((await findEar()).getAttribute('aria-checked')).toBe('true')
   })
 
   it('stays reachable (enabled in config) even when a start was refused', async () => {
@@ -233,7 +434,7 @@ describe('wake-word ear visibility', () => {
     applyWakeStartResult({ hint: 'mic busy', reason: 'unavailable', started: false })
     renderControls()
 
-    expect((await findEar()).getAttribute('aria-pressed')).toBe('false')
+    expect((await findEar()).getAttribute('aria-checked')).toBe('false')
   })
 
   it('stays reachable (never hides) even when unavailable and not enabled', async () => {
@@ -241,9 +442,7 @@ describe('wake-word ear visibility', () => {
     applyWakeStartResult({ hint: 'run `hermes tools` (Voice section)', reason: 'unavailable', started: false })
     renderControls()
 
-    // The ear ALWAYS shows so the user can click to enable; a refused start
-    // never hides the control.
-    expect(((await findEar()) as HTMLButtonElement).disabled).toBe(false)
+    expect((await findEar()).getAttribute('aria-disabled')).not.toBe('true')
   })
 
   it('shows a disabled paused ear inside the voice-conversation pill', () => {
