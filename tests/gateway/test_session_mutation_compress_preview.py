@@ -221,3 +221,67 @@ async def test_a_compress_that_removes_nothing_reports_mains_no_changes_without_
         assert not db.list_meta_prefix('gateway.mutation.v1.'), 'a no-op left a mutation receipt'
     finally:
         await owner.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("code", "focus", "local", "short"), [
+    ("cloud_request_stopped", None, True, False),
+    ("context_overflow", None, True, False),
+    ("cloud_request_stopped", None, True, True),
+    ("cloud_request_stopped", "recent decisions", False, False),
+    ("invalid_response", None, False, False),
+])
+async def test_cloud_failure_compaction_through_session_authority(tmp_path, monkeypatch, code, focus, local, short):
+    """A stopped Cloud turn can be compacted without another request to the same service."""
+    from gateway import run
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from agent.context_compressor import ContextCompressor
+    from agent import semantier_gateway
+
+    url = "http://127.0.0.1:1/v1"
+    monkeypatch.setattr(run, "_load_gateway_config", dict)
+    monkeypatch.setattr(semantier_gateway, "is_gateway_route", lambda base: base == url)
+    monkeypatch.setattr(semantier_gateway, "cloud_model_profile", lambda *a, **k: {"context_window": 128000})
+    calls = []
+    monkeypatch.setattr(ContextCompressor, "_call_summary_llm", lambda *args: calls.append(True) or "summary")
+    store = SessionStore(tmp_path / "sessions", GatewayConfig())
+    db = store._db
+    epoch = rt.begin_runtime_epoch(db, instance_id="owner")
+    runtime = {"provider": "custom", "base_url": url, "api_key": "fixture"}
+    runner = SimpleNamespace(session_store=store, _session_db=db, adapters={}, _draining=False,
+                             _evict_cached_agent=lambda route: None,
+                             _resolve_session_agent_runtime=lambda **k: ("voice-model", runtime))
+    authority = SessionAuthority(runner, profile_id="owned", instance_id="owner", db=db, epoch=epoch)
+    owner = AuthorityConnection(authority, object(), {"user_id": "human"})
+    ref = create_local_session(authority, owner.actor, dict(request_id="voice", source="cli", cwd=str(tmp_path),
+                                                           model="voice-model", toolsets=[]))
+    sid = ref.session_id
+    try:
+        for i in range(20):
+            db.append_message(sid, "user", f"问题 {i}")
+            db.append_message(sid, "assistant", "好" if short else f"回复 {i} " + "内容" * 380)
+        db.append_message(sid, "user", "请接着说。", api_content="请接着说。 双工语音")
+        db.append_message(sid, "assistant", "Stopped", display_kind="failed_turn",
+                          display_metadata={"error_surface": {"code": code}})
+        before = db.get_session(sid)
+        payload = {"partial": True, "keep_last": 2}
+        if focus:
+            payload["focus"] = focus
+        reply = await owner.dispatch({"id": 1, "method": "session.mutate", "params": {
+            "session_id": sid, "request_id": "compact", "expected_revision": before["runtime_revision"],
+            "expected_generation": before["runtime_generation"], "operation": "compress",
+            "payload": payload}})
+        assert calls == ([] if local else [True])
+        if short:
+            assert reply["result"]["status"] == "noop", reply
+            assert db.get_session(sid)["runtime_revision"] == before["runtime_revision"]
+            assert len(db.get_messages_as_conversation(sid)) == 42
+            return
+        assert reply["result"]["target_session_id"] == sid, reply
+        after = db.get_messages_as_conversation(sid)
+        assert len(after) < 42
+        assert after[-2]["api_content"] == "请接着说。 双工语音"
+        assert after[-1]["display_kind"] == "failed_turn"
+    finally:
+        await owner.close()

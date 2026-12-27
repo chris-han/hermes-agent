@@ -53,6 +53,7 @@ from agent.turn_iteration_prep import (
     prepare_iteration,
 )
 from agent.turn_loop_errors import handle_outer_loop_error
+from agent.turn_preflight import recover_cloud_prompt_overflow
 from agent.turn_preflight_gate import run_preflight_gate
 from agent.turn_request_assembly import assemble_api_request
 from agent.turn_response_check import check_api_response
@@ -1460,6 +1461,7 @@ class _LoopState:
     _retry: Any = None
     finish_reason: str = "stop"
     response: Any = None  # None when every retry failed
+    cloud_prompt_compressible: bool = False
     api_kwargs: Any = None  # None until built; read by the except handlers
     api_request_id: Any = None
     _original_api_kwargs: Any = None
@@ -1515,7 +1517,10 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
             return None
         try:
             _run_phase(build_api_request, agent, s)
-            if _run_phase(perform_api_call, agent, s).action == "break":
+            _call = _run_phase(perform_api_call, agent, s)
+            if _call.action == "cloud_prompt_overflow":
+                return _run_phase(recover_cloud_prompt_overflow, agent, s).result
+            if _call.action == "break":
                 return None
             _rc = _run_phase(check_api_response, agent, s)
             if _rc.action == "return":

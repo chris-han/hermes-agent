@@ -433,6 +433,23 @@ def cloud_model_profile(model, *, refresh=False, settings=None):
     return resolve_cloud_profile(rows[0])
 
 
+def _cloud_prompt_bound(prompt: dict) -> int:
+    """Mirror the Cloud gateway bound after capability filtering, including JSON spacing."""
+    import json
+    return len(json.dumps(prompt, ensure_ascii=False).encode("utf-8")) + 64 * len(prompt.get("messages", []))
+
+
+class CloudPromptTooLarge(ValueError):
+    """The final serialized prompt exceeds a managed profile bound before dispatch."""
+
+    def __init__(self, budget: str, reserve: int, limit: int, can_compact: bool):
+        super().__init__(f"Semantier Model Provider {budget} budget exceeded. Compact or start a new session.")
+        self.budget = budget
+        self.reserve = reserve
+        self.limit = limit
+        self.can_compact = can_compact
+
+
 def configure_cloud_request(kwargs, *, base_url, settings=None, expected_revision=None):
     """Compile protocol fields for the chosen alias; never substitute supplier transport."""
     if not (str(base_url).rstrip('/') == settings.base_url if settings else is_gateway_route(base_url)):
@@ -479,17 +496,23 @@ def configure_cloud_model_request(kwargs, *, profile, expected_revision=None):
     if caps.get('vision') is not True and any(isinstance(m.get('content'),list) and any(
             isinstance(c,dict) and c.get('type') in {'image_url','input_image'} for c in m['content']) for m in messages):
         raise ValueError('Selected Semantier Model Provider model has no approved vision capability.')
-    import json
-    prompt = {k:result[k] for k in ('messages','tools','response_format') if k in result}
-    reserve = len(json.dumps(prompt,ensure_ascii=False).encode()) + 64*len(messages)
+    prompt = {k: result[k] for k in ("messages", "tools", "response_format") if k in result}
+    reserve = _cloud_prompt_bound(prompt)
     input_limit = profile.get('max_input_tokens')
     if input_limit is not None and (type(input_limit) is not int or input_limit <= 0):
         raise ValueError('Semantier Model Provider input limit invalid; refresh model configuration.')
-    if input_limit is not None and reserve > input_limit:
-        raise ValueError('Semantier Model Provider input budget exceeded; compact or start a new session.')
-    room = min(output,context-reserve)
-    if room < 1:
-        raise ValueError('Semantier Model Provider context budget exceeded; compact or start a new session.')
+    over_input = input_limit is not None and reserve > input_limit
+    room = min(output, context - reserve)
+    if over_input or room < 1:
+        # Even dropping ALL older exchanges cannot help when the fixed fields and
+        # current turn alone exceed the limit. Leave the live transcript untouched.
+        start = next((i for i in reversed(range(len(messages))) if messages[i].get("role") == "user"), 0)
+        fixed = [m for m in messages[:start] if m.get("role") in ("system", "developer")]
+        minimum = _cloud_prompt_bound({**prompt, "messages": fixed + messages[start:]})
+        can_compact = minimum < context and (input_limit is None or minimum <= input_limit)
+        if over_input:
+            raise CloudPromptTooLarge("input", reserve, input_limit, can_compact)
+        raise CloudPromptTooLarge("context", reserve, context, can_compact)
     cap = result.pop('max_completion_tokens',result.pop('max_tokens',None))
     if cap is not None and (type(cap) is not int or cap <= 0):
         raise ValueError('Invalid Semantier Model Provider output cap.')

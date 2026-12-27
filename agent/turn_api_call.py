@@ -35,12 +35,14 @@ def stop_thinking_spinner(agent: Any, thinking_spinner: Any) -> None:
 @dataclass
 class ApiCallVerdict:
     """``action``: ``"fallthrough"`` (``response`` is ready for verification) or ``"break"``
-    (a redirect crossed the response — rebuild armed on ``_retry`` or ``interrupted``)."""
+    (a redirect crossed the response — rebuild armed on ``_retry`` or ``interrupted``).
+    ``"cloud_prompt_overflow"`` is a local refusal before execution middleware or transport."""
 
     action: str
     response: Any
     thinking_spinner: Any
     interrupted: Any
+    cloud_prompt_compressible: bool = False
 
 
 def _should_stream(agent: Any) -> bool:
@@ -77,10 +79,10 @@ def perform_api_call(
     """Issue the request (see ``_should_stream`` for the streaming decision)."""
     response = None
 
-    def _verdict(action: str) -> ApiCallVerdict:
+    def _verdict(action: str, *, cloud_prompt_compressible: bool = False) -> ApiCallVerdict:
         return ApiCallVerdict(
             action=action, response=response, thinking_spinner=thinking_spinner,
-            interrupted=interrupted,
+            interrupted=interrupted, cloud_prompt_compressible=cloud_prompt_compressible,
         )
 
     def _stop_spinner():
@@ -132,8 +134,21 @@ def perform_api_call(
         request_id=str(api_request_id), settings=agent_cloud_settings(agent),
     )
 
-    from agent.semantier_gateway import configure_cloud_request
-    api_kwargs = configure_cloud_request(api_kwargs,base_url=str(agent.base_url or ''),settings=agent_cloud_settings(agent),expected_revision=getattr(agent,'_semantier_cloud_revision',None))
+    from agent.semantier_gateway import CloudPromptTooLarge, configure_cloud_request
+    try:
+        api_kwargs = configure_cloud_request(
+            api_kwargs, base_url=str(agent.base_url or ""), settings=agent_cloud_settings(agent),
+            expected_revision=getattr(agent, "_semantier_cloud_revision", None),
+        )
+    except CloudPromptTooLarge as exc:
+        # Only this boundary proves the call was never sent. A similar error after
+        # entering execution middleware must retain the Cloud no-replay guarantee.
+        logger.warning("Cloud %s budget exceeded before dispatch (reserve=%d, limit=%d)",
+                       exc.budget, exc.reserve, exc.limit)
+        if agent._interrupt_requested:
+            raise InterruptedError from exc
+        thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
+        return _verdict("cloud_prompt_overflow", cloud_prompt_compressible=exc.can_compact)
 
     from hermes_cli.middleware import run_llm_execution_middleware
 

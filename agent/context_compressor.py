@@ -888,7 +888,9 @@ def _synthetic_user_row(content: str) -> bool:
     return content.lstrip().startswith(_SYNTHETIC_USER_ROW_PREFIXES)
 
 
-def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
+def _build_verbatim_user_section(
+    turns: list[dict[str, Any]], max_chars: int = _LEAN_USER_MESSAGES_BUDGET_CHARS,
+) -> str:
     """Compacted region's REAL user messages verbatim, newest-first under a char budget (straddler truncated); "" if none."""
     collected: list[str] = []
     used = 0
@@ -898,7 +900,7 @@ def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
         content = _content_text_for_contains(msg.get("content"))
         if _synthetic_user_row(content):
             continue
-        remaining = _LEAN_USER_MESSAGES_BUDGET_CHARS - used
+        remaining = max_chars - used
         if remaining <= 0:
             break
         text = content.strip()
@@ -912,7 +914,7 @@ def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
     return (
         "\n\n" + _LEAN_USER_MESSAGES_HEADING + "\n"
         + "\n\n".join(collected)
-        + "\n(Every real user message from the compacted region, quoted "
+        + "\n(User messages from the compacted region, quoted "
         "verbatim. These are the user's actual words and override any "
         "paraphrase of them above.)"
     )
@@ -3524,7 +3526,8 @@ class ContextCompressor(
         }
 
     def _build_static_fallback_summary(
-        self, turns_to_summarize: list[dict[str, Any]], reason: str | None = None,
+        self, turns_to_summarize: list[dict[str, Any]], reason: str | None = None, *,
+        deterministic_only: bool = False,
     ) -> str:
         """Deterministic handoff when the LLM summarizer is unavailable: locally extractable anchors (user asks,
         actions, files, errors) in the normal summary structure so downstream prompts recover gracefully."""
@@ -3540,7 +3543,7 @@ class ContextCompressor(
                 "\n\n## Previous Summary Snapshot\n"
                 f"{previous_summary}\n\n"
                 "The previous compaction summary above remains background "
-                "continuity context because the latest LLM summary update failed."
+                "continuity context for this local summary."
             )
 
         reason_text = f" Summary failure reason: {reason}." if reason else ""
@@ -3548,7 +3551,7 @@ class ContextCompressor(
 {active_task}
 
 ## Goal
-Recovered from a deterministic fallback because the LLM context summarizer was unavailable. Continue from the protected recent messages after this summary and use current file/system state for exact details.{previous_summary_note}
+This local summary preserves selected details from earlier exchanges. Continue from the protected recent messages after this summary and use current file/system state for exact details.{previous_summary_note}
 
 ## Constraints & Preferences
 - This fallback was generated locally without an LLM summary call.
@@ -3577,7 +3580,7 @@ None recoverable from deterministic fallback.
 {_bullets(anchors["last_dropped_turns"], limit=8)}
 
 ## Critical Context
-Summary generation was unavailable, so this is a best-effort deterministic fallback for {len(turns_to_summarize)} compacted message(s).{reason_text}"""
+This is a best-effort local summary of {len(turns_to_summarize)} compacted message(s).{reason_text}"""
         # Per-turn truncation cuts [SKILL_PRUNED] markers; re-derive from raw turns and re-inject.
         # Ghost-skill defense (#32106): the fallback's per-turn truncation (``_FALLBACK_TURN_MAX_CHARS``)
         # routinely cuts [SKILL_PRUNED: ...] markers out of the compacted turns. Re-derive the ghosted
@@ -3589,7 +3592,13 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         summary = elide(summary, _FALLBACK_SUMMARY_MAX_CHARS)
         # Re-inject AFTER the size cap: markers live at the end, where truncation cuts.
         summary = _reinject_pruned_skill_markers(summary, _pruned_names)
-        return self._augment_summary_lean(summary, turns_to_summarize)
+        quote_budget = _LEAN_USER_MESSAGES_BUDGET_CHARS
+        if deterministic_only:
+            # Long voice inputs may dominate a short window. Quoting all of them again
+            # beside the local summary can make it larger than the history it replaces.
+            chars = sum(len(_content_text_for_contains(m.get("content"))) for m in turns_to_summarize)
+            quote_budget = min(quote_budget, int(chars * TAIL_MAX_CONTEXT_FRACTION))
+        return self._augment_summary_lean(summary, turns_to_summarize, quote_budget=quote_budget)
 
     def _demote_stale_tail_tools(self, messages: list[dict[str, Any]], tail_start: int) -> list[dict[str, Any]]:
         """Lean mode: demote tail tool results older than the newest ``_LEAN_TAIL_KEEP_TOOL_ROUNDS`` rounds to
@@ -3619,13 +3628,18 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             logger.info("Lean tail: demoted %d stale tool result(s)", demoted)
         return result
 
-    def _augment_summary_lean(self, summary: str, turns_to_summarize: list[dict[str, Any]]) -> str:
+    def _augment_summary_lean(
+        self, summary: str, turns_to_summarize: list[dict[str, Any]], *,
+        quote_budget: int = _LEAN_USER_MESSAGES_BUDGET_CHARS,
+    ) -> str:
         """Append deterministic lean-mode sections to a summary; no-op in legacy mode."""
         if getattr(self, "tail_mode", "lean") != "lean":
             return summary
         for heading, build in (
             (_LEAN_ANCHOR_HEADING, lambda: _redact_compaction_text(_build_anchor_index(turns_to_summarize))),
-            (_LEAN_USER_MESSAGES_HEADING, lambda: _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize))),
+            (_LEAN_USER_MESSAGES_HEADING, lambda: _redact_compaction_text(
+                _build_verbatim_user_section(turns_to_summarize, quote_budget)
+            )),
             (_LEAN_RECOVERY_HEADING, lambda: _build_recovery_footer(getattr(self, "_session_id", "") or "", len(turns_to_summarize))),
         ):
             if heading not in summary:
@@ -5244,10 +5258,20 @@ Write only the summary body. Do not include any preamble or prefix."""
         blank = self._blank_echo_indices_after(messages, self._find_last_user_message_idx(messages, 0))
         return [m for idx, m in enumerate(messages) if idx not in blank] if blank else messages
 
-    def _compress_window(self, messages: list[dict[str, Any]]) -> tuple[int, int]:
+    def _compress_window(
+        self, messages: list[dict[str, Any]], *, deterministic_only: bool = False,
+    ) -> tuple[int, int]:
         """Return ``(compress_start, compress_end)`` for the summarizable middle."""
         compress_start = self._align_boundary_forward(messages, self._protect_head_size(messages))
-        compress_end = self._find_tail_cut_by_tokens(messages, compress_start)
+        tail_budget = self.tail_token_budget
+        if deterministic_only:
+            # Fixed prompt and tool schemas can leave less room for the entire chat than
+            # the normal tail floor. Apply the existing tail share to the history itself.
+            history_share = int(estimate_messages_tokens_rough(messages) * TAIL_MAX_CONTEXT_FRACTION)
+            tail_budget = min(tail_budget, max(1, history_share))
+        compress_end = self._find_tail_cut_by_tokens(
+            messages, compress_start, token_budget=tail_budget, allow_split_turn=not deterministic_only,
+        )
         # A role collision can merge the summary into the first tail row; keep an actionable user
         # event out of that slot by retaining an older assistant/tool bridge.
         latest_actionable_idx = self._find_last_user_message_idx(messages, 0)
@@ -5331,7 +5355,7 @@ Write only the summary body. Do not include any preamble or prefix."""
 
     def _fallback_summary_for_window(
         self, telemetry: dict[str, Any], turns_to_summarize: list[dict[str, Any]],
-        n_dropped: int, feasibility_skip: bool,
+        n_dropped: int, feasibility_skip: bool, *, deterministic_only: bool = False,
     ) -> str:
         """Deterministic fallback so the model gets recoverable continuity anchors."""
         if not self.quiet_mode and feasibility_skip:
@@ -5349,7 +5373,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         summary = self._build_static_fallback_summary(
             turns_to_summarize,
             # A stale error from an earlier failure must not be embedded in a feasibility-skip fallback.
-            reason=None if feasibility_skip else self._last_summary_error,
+            reason=None if feasibility_skip else self._last_summary_error, deterministic_only=deterministic_only,
         )
         # The fallback row replaces the older handoff in the transcript, and the next compaction drops
         # handoff rows from its window as "already folded into _previous_summary". Publish it like a
@@ -5489,6 +5513,7 @@ Write only the summary body. Do not include any preamble or prefix."""
     def compress(
         self, messages: list[dict[str, Any]], current_tokens: Optional[int] = None, focus_topic: Optional[str] = None,
         force: bool = False, memory_context: str = "", bypass_cooldown: bool = False,
+        deterministic_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Summarize the middle turns: prune tool-result bodies (tool-call args untouched), protect head and a
         token-budget tail from the pruned copy, summarize, then clean orphaned tool pairs. ``force`` clears the failure cooldown and bypasses
@@ -5535,7 +5560,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         messages = self._drop_blank_echoes(messages)
         n_messages = len(messages)
         # Phase 2: Determine boundaries (on the pruned copy so a pressure-demoted tail can compress, #61932)
-        compress_start, compress_end = self._compress_window(messages)
+        compress_start, compress_end = self._compress_window(messages, deterministic_only=deterministic_only)
         if compress_start >= compress_end:
             self._record_compression_regions(
                 head_messages=messages[:compress_start], middle_messages=[], tail_messages=messages[compress_end:],
@@ -5577,10 +5602,16 @@ Write only the summary body. Do not include any preamble or prefix."""
         from agent.conversation_compression import _raise_if_stale_attempt
 
         _raise_if_stale_attempt(self)
-        feasibility_skip = not force and (
-            self._fallback_streak_skip(telemetry)
-            or self._feasibility_skip(telemetry, turns_to_summarize, compress_start, compress_end)
-        )
+        # A local pre-dispatch refusal must not itself cause another Cloud model request.
+        if deterministic_only:
+            # A deliberate local handoff says nothing about the summary model's health.
+            self._last_feasibility_skip = True
+            feasibility_skip = True
+        else:
+            feasibility_skip = not force and (
+                self._fallback_streak_skip(telemetry)
+                or self._feasibility_skip(telemetry, turns_to_summarize, compress_start, compress_end)
+            )
         summary = None  # pre-LLM summary skip (feasibility or benched model): no LLM call; Phase 4 inserts the deterministic fallback
         if not feasibility_skip:
             summary = self._summarize_window(
@@ -5593,6 +5624,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         if not summary:
             summary = self._fallback_summary_for_window(
                 telemetry, turns_to_summarize, compress_end - compress_start, feasibility_skip,
+                deterministic_only=deterministic_only,
             )
         # Phase 4: Assemble compressed message list
         compressed = self._assemble_compressed(messages, compress_start, compress_end, scan, summary)
