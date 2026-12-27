@@ -32,7 +32,8 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
     No --replace, persistence, login changes, elevation, shell, or inherited stdio.
     The gateway runtime's own exclusive ownership fence arbitrates racing starts.
     ``idle_exit``: the daemon ends itself once idle (a chat/TUI/cron client's own start; never
-    Desktop's ``gateway ensure``, which keeps its attached gateway for the app's lifetime).
+    Desktop's ``gateway ensure``, which warms the dashboard and separately arms the watcher only
+    on the disposable daemon it created).
     """
     home = profile_home.resolve()
     root = Path(__file__).resolve().parent.parent

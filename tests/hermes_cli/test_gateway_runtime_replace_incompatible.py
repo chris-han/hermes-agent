@@ -199,5 +199,6 @@ def test_desktop_stop_targets_only_the_launched_instance(home, owner, monkeypatc
     assert stop() == "owner_unverified"
     assert owner.poll() is None
     payload["start_time"] = recorded_start
-    assert stop() is None
-    assert owner.wait(5) is not None
+    # The fake process has no authenticated release handler or idle evidence.
+    assert stop() == "owner_unverified"
+    assert owner.poll() is None

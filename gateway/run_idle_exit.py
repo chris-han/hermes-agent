@@ -14,7 +14,8 @@ it has served nobody and has nothing to do for ``gateway.unmanaged_idle_exit_sec
 
 Every probe fails CLOSED: an unreadable source counts as work, so the gateway stays up. A gateway with
 a supervisor (systemd/launchd/Desktop/external) or started without ``--idle-exit`` (installed services,
-``hermes gateway run`` by hand, ``hermes gateway ensure`` from Desktop) never arms this. The exit
+``hermes gateway run`` by hand) never arms this. A managed Desktop launch with its own instance
+also uses the watcher for crash recovery. Attachments use the same native lease. The exit
 publishes ``draining`` with ``drain_reason: idle_exit`` before anything else, so a client that races it
 waits for the process to go and starts a fresh one instead of failing.
 """
@@ -59,15 +60,21 @@ def note_client_activity(runner) -> None:
 
 
 @contextlib.contextmanager
-def attached_client(runner):
+def attached_client(runner, *, snapshot: bool = True):
     """Count one live client connection for the idle check (and stamp activity on both ends)."""
+    from gateway.run_desktop_service import record_desktop_state
+
     note_client_activity(runner)
     runner._idle_exit_clients = getattr(runner, "_idle_exit_clients", 0) + 1
     try:
+        if snapshot:
+            record_desktop_state(runner, "attached")
         yield
     finally:
         runner._idle_exit_clients -= 1
         note_client_activity(runner)
+        if snapshot:
+            record_desktop_state(runner, "attached" if runner._idle_exit_clients else "detached")
 
 
 def _messaging_busy(runner) -> str | None:
@@ -75,7 +82,9 @@ def _messaging_busy(runner) -> str | None:
     local = {Platform.LOCAL}
     live = [p for p in (getattr(runner, "adapters", None) or {}) if p not in local]
     for adapters in (getattr(runner, "_profile_adapters", None) or {}).values():
-        live.extend(adapters)
+        # A secondary GUI Chat has the same cached LOCAL transport as the
+        # launch profile. Connections and its ledger already hold real leases.
+        live.extend(p for p in adapters if p not in local)
     for pending in (getattr(runner, "_profile_failed_platforms", None) or {}).values():
         live.extend(pending or {})
     live.extend(getattr(runner, "_failed_platforms", None) or {})
@@ -180,11 +189,14 @@ def busy_reason(runner, *, window: float) -> str | None:
 
 def _begin_idle_exit(runner, window: float) -> None:
     """Withdraw admission synchronously (no await between the last idle check and here), then stop."""
+    from gateway.run_desktop_service import record_desktop_state
+
     runner._draining = True
     runner.session_runtime_descriptor.update(state="draining", capabilities=[], drain_reason=IDLE_EXIT_REASON)
     runner._exit_reason = f"{IDLE_EXIT_STOP_PREFIX} for {window:.0f}s (gateway.unmanaged_idle_exit_seconds)"
     logger.info("Exiting: %s; the next client starts a fresh gateway", runner._exit_reason)
     runner._idle_exit_stop_task = asyncio.ensure_future(runner.stop())
+    record_desktop_state(runner, "draining")
 
 
 async def unmanaged_idle_exit_watcher(runner) -> None:
@@ -223,6 +235,8 @@ def arm_unmanaged_idle_exit(runner) -> bool:
     if supervisor != "manual":
         logger.info("Auto-started gateway idle exit not armed: supervised by %s", supervisor)
         return False
+    from gateway.run_desktop_service import record_desktop_state
     note_client_activity(runner)
+    record_desktop_state(runner, "ready")
     runner._spawn_supervised(lambda: unmanaged_idle_exit_watcher(runner), "unmanaged_idle_exit_watcher")
     return True

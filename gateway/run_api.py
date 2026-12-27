@@ -267,10 +267,10 @@ class GatewayRuntimeAPI:
         if scope['type'] == 'http':
             # Capture before Uvicorn's proxy middleware rewrites scope.client.
             scope['hermes.gateway_socket_peer'] = scope.get('client')
-        from gateway.run_idle_exit import attached_client, note_client_activity
+        from gateway.run_idle_exit import attached_client
         if scope['type'] != 'websocket' or scope['path'] != '/api/ws':
-            note_client_activity(self.runner)  # dashboard/API traffic keeps an idle-exit gateway up
-            return await self.app(scope, receive, send)
+            with attached_client(self.runner, snapshot=scope['type'] == 'websocket'):
+                return await self.app(scope, receive, send)
         original_receive = receive
         allow_draining = False
 
@@ -293,7 +293,8 @@ class GatewayRuntimeAPI:
             if draining_socket:
                 await ws.close(code=1013)
                 return
-            return await self.app(scope, receive, send)
+            with attached_client(self.runner):
+                return await self.app(scope, receive, send)
         if (reason != 'ok' or not _embedded_chat_enabled()
                 or ws_host_origin_reason(ws, state) is not None or ws_client_reason(ws, state) is not None
                 or ws.headers.get('origin')

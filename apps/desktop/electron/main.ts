@@ -451,7 +451,6 @@ import {
   withoutInteractiveOauthLogin
 } from './oauth-rest-request'
 import { wireOauthSessionResponse } from './oauth-session-response'
-import { listWindowsProcesses, reapPackageRootedProcesses } from './package-process-reap'
 import { createParentStartMarkerResolver } from './parent-process-identity'
 import { bundledPayload, installIdForRoot, type PayloadInfo, payloadPythonPath, requireBundledPayload } from './payload-backend'
 import { petOverlayClickThrough, shouldPopInOnOverlayClosed } from './pet-overlay'
@@ -12177,63 +12176,16 @@ async function stopAllPoolBackends() {
   backendPool.clear()
 }
 
-/**
- * Last teardown act on Windows: kill orphaned tools still running out of
- * THIS install's artifact root, so no straggler pins the package silo
- * (0x80070020 on the next activation). The managed tool store is NOT a quit
- * root — it is machine-scoped and shared with the surviving gateway and
- * other installs; image locks there are the updater's pause/resume job.
- * Runs after the graceful backend teardown, skips the pids it owned and
- * every live Hermes runtime process, so it is only the net for what
- * detached. Best effort throughout; see package-process-reap.ts.
- */
-function reapInstallRootedStragglers(excludePids: number[]): void {
-  if (!IS_WINDOWS) {
-    return
-  }
-
-  const payloadRoot = installShape() === 'bundled' ? process.resourcesPath : null
-
-  try {
-    reapPackageRootedProcesses({
-      installRoots: [payloadRoot],
-      listProcesses: () =>
-        listWindowsProcesses(
-          (file, args, options) =>
-            execFileSync(file, args, {
-              ...hiddenWindowsChildOptions({ encoding: 'utf8', timeout: options.timeout }),
-              windowsHide: options.windowsHide
-            }) as unknown as string
-        ),
-      killProcess: pid => process.kill(pid, 'SIGKILL'),
-      selfPid: process.pid,
-      excludePids,
-      isWindows: true,
-      log: message => rememberLog(message)
-    })
-  } catch (err) {
-    rememberLog(`[package-reap] skipped: ${(err as Error).message}`)
-  }
-}
-
-// Normal Windows Semantier Quit drains gateway instances launched by this app.
-// Package handoffs drain through their own lifecycle before replacing files.
+// Before-quit still has live windows. Seal admission and drain starts here.
+// A process running from the installation directory is not evidence of a lease.
 const backendShutdown = createBackendShutdownCoordinator(async (): Promise<void> => {
   const ownedChildren = IS_WINDOWS ? collectOwnedBackendChildren() : []
   const localShutdown = localBackendLifecycle.shutdown()
-  const primary = backendConnectionState.getProcess()
   const primaryStop = teardownPrimaryBackendAndWait(backendTeardownOptions('quit'))
   const pooledStops = stopAllPoolBackends()
 
-  const desktopGatewayStops = quitInProgress && !isQuittingForHandoff &&
-    (desktopGatewayInstances.size > 0 || pendingDesktopGatewayEnsures.size > 0)
-    ? stopDesktopGatewayInstances() : undefined
-
-  // Bounded: a backend that ignores SIGTERM must not wedge app quit (main's 7 s teardown budget).
   await waitForTeardown([localShutdown, primaryStop, pooledStops], 7_000)
-  await desktopGatewayStops
-
-  reapInstallRootedStragglers(Number.isInteger(primary?.pid) ? [primary.pid] : [])
+  await Promise.allSettled(pendingDesktopGatewayEnsures)
 
   // Verify last, so a surviving child cannot skip the teardown above.
   const closeStopFailure = windowsCloseStopOwnedBackends(ownedChildren)
@@ -12246,6 +12198,7 @@ const backendShutdown = createBackendShutdownCoordinator(async (): Promise<void>
 })
 
 const quitTeardown = createQuitTeardownCoordinator(() => app.quit())
+const nativeRelease = createQuitTeardownCoordinator(() => app.quit())
 
 const quitFinalization = createQuitFinalization({
   isWindows: IS_WINDOWS,
@@ -17714,7 +17667,16 @@ app.on('before-quit', () => {
 
 // Close the pooled keep-alive sockets on quit so lingering connections can't
 // hold the event loop open or leak FDs past app teardown.
-app.on('will-quit', () => {
+app.on('will-quit', event => {
+  // Electron has now closed every window, including the microphone and
+  // authenticated Chat sockets. Only the Gateway can decide if it is idle.
+  // A retained owner (another client, live work) keeps its normal leases.
+  if (quitInProgress && !isQuittingForHandoff && desktopGatewayInstances.size &&
+      nativeRelease.begin([{ run: stopDesktopGatewayInstances, waitForCompletion: true }])) {
+    event.preventDefault()
+
+    return
+  }
   closeGatewayTicketBridges()
   killTimedGitChildren()
   sshIsolatedKeepalives.stopAll()

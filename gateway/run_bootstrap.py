@@ -330,6 +330,8 @@ async def _start_gateway_start_control_socket(runner, *, home=None):
                            # live adapters' handlers (#87770); tools/prompt still wait for the next session.
                            "reload-plugins": reload_plugins_verb(runner, _main_loop)})
         _control_server.ticket_store = runner.session_ticket_store
+        from gateway.run_desktop_service import bind_desktop_service
+        bind_desktop_service(runner, _control_server)
         if not await _control_server.start():
             _control_server = None
         else:
@@ -814,6 +816,9 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
                 # gateway (chat -q, TUI) only uses the native WebSocket; it mounts on first request.
                 from gateway.run_api import warm_gateway_dashboard
                 warm_gateway_dashboard(runner)
+                if getattr(runner, "_desktop_service", None):
+                    from gateway.run_idle_exit import arm_unmanaged_idle_exit
+                    arm_unmanaged_idle_exit(runner)
             await wait_gateway_runtime(runner)
         finally:
             try:

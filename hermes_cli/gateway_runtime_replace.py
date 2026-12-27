@@ -159,6 +159,43 @@ def _wait_gone(pid: int, seconds: float) -> bool:
     return True
 
 
+def _release_desktop(control: Path, payload: dict, deadline: float) -> str | None:
+    """Retire through the live owner's lease gate only. Never escalate a Desktop release."""
+    from gateway.control_socket import query_gateway_control
+
+    identity = {field: payload.get(field) for field in ("instance_id", "pid", "start_time", "authority_epoch")}
+    if identity["authority_epoch"] is None:
+        return "owner_unverified"
+    while time.monotonic() < deadline:
+        remaining = deadline - time.monotonic()
+        answer = query_gateway_control(control, "desktop-release", params=identity, timeout=min(6.0, remaining))
+        if not answer or any(type(answer.get(k)) is not type(v) or answer[k] != v for k, v in identity.items()):
+            return "owner_unverified"
+        disposition = answer.get("disposition")
+        if disposition == "retained":
+            print("Gateway retained by its native lease or activity checks.")
+            return None
+        if disposition == "draining":
+            break
+        if disposition != "pending":
+            return "owner_unverified"
+        time.sleep(0.1)
+    else:
+        return "owner_unreachable"
+    if not _wait_gone(payload["pid"], deadline - time.monotonic()):
+        return "owner_did_not_exit"
+    from hermes_cli.gateway_runtime_discovery import query_identify
+    try:
+        current = query_identify(control, timeout=max(0.1, min(2.0, deadline - time.monotonic())))
+    except (FileNotFoundError, ConnectionRefusedError):
+        return None
+    except (OSError, TypeError, ValueError):
+        return "owner_unreachable"
+    if current.get("instance_id") == identity["instance_id"]:
+        return "owner_did_not_exit"
+    return None if isinstance(_verified_owner(control, current), tuple) else "owner_unverified"
+
+
 def replace_incompatible_owner(home: Path, *, deadline: float, for_package_update: bool = False,
                                desktop_instance: str | None = None) -> str | None:
     """Stop the verified gateway answering for *home*; None once it is gone, else a refusal code
@@ -209,6 +246,8 @@ def replace_incompatible_owner(home: Path, *, deadline: float, for_package_updat
         return 'owner_unverified'  # This explicit drain never stops an unpackaged owner.
     if native not in (None, 'older', 'same'):
         return native
+    if desktop_instance is not None:
+        return _release_desktop(control, payload, deadline)
     _write_planned_stop(control, pid, start_time)
     graceful = min(_GRACEFUL_STOP_SECONDS, max(deadline - time.monotonic() - _FORCED_STOP_SECONDS, 1.0))
     try:

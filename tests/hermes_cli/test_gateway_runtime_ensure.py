@@ -478,12 +478,23 @@ def test_desktop_launch_and_stop_release_dispatcher_lock(tmp_path):
 
     home = tmp_path / "gateway-home"
     home.mkdir(mode=0o700)
-    (home / "config.yaml").write_text("kanban:\n  dispatch_in_gateway: true\n", encoding="utf-8")
+    # Exercise the real dispatcher without discovering remote tool catalogs
+    # or probing an unrelated execution environment on a cold Windows host.
+    (home / "config.yaml").write_text(json.dumps({
+        "kanban": {"dispatch_in_gateway": True},
+        "agent": {"environment_probe": False},
+        "platform_toolsets": {"cli": []},
+        "model": {"provider": "custom", "default": "local-fixture",
+                  "base_url": "http://127.0.0.1:1/v1", "context_length": 8192},
+    }), encoding="utf-8")
     (home / ".env").write_text(f"{DESKTOP_INSTANCE_ENV}=invalid-profile-setting\n", encoding="utf-8")
     env = {
         **os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path), "HERMES_HOME": str(home),
         "HERMES_KANBAN_HOME": str(home), "HERMES_GATEWAY_LOCK_DIR": str(tmp_path / "locks"),
         "HERMES_GATEWAY_NO_SUPERVISE": "1", "HERMES_KANBAN_DISPATCH_IN_GATEWAY": "1",
+        # This fixture never sends an inference turn. Keep the full native
+        # boot, lock and stop deadlines independent of optional model warmup.
+        "HERMES_STARTUP_WARMUP_TIMEOUT": "0",
         "SEMANTIER_RUNTIME": "0",
     }
     instance, other_instance = token_hex(16), token_hex(16)

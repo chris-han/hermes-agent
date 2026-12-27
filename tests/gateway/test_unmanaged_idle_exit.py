@@ -58,6 +58,19 @@ async def test_idle_auto_started_gateway_exits_and_publishes_why(tmp_path, monke
         db.close()
 
 
+def test_secondary_local_transport_is_not_a_messaging_daemon(tmp_path, monkeypatch):
+    runner, _home, db, _stops = _runner(tmp_path, monkeypatch)
+    try:
+        runner._profile_adapters["lab"] = {Platform.LOCAL: object()}
+        assert run_idle_exit.busy_reason(runner, window=0.2) is None
+        with run_idle_exit.attached_client(runner):
+            assert "attached" in run_idle_exit.busy_reason(runner, window=0)
+        runner._profile_adapters["lab"][Platform.TELEGRAM] = object()
+        assert "messaging" in run_idle_exit.busy_reason(runner, window=0)
+    finally:
+        db.close()
+
+
 @pytest.mark.asyncio
 async def test_queued_work_clients_adapters_and_cron_each_keep_it_up(tmp_path, monkeypatch):
     """Fail-closed predicate: every class of pending work, a live client and a configured adapter
