@@ -263,10 +263,11 @@ def recover_cloud_prompt_overflow(
         before = serialized_messages_bytes(messages)
         v.compression_attempts += 1
         try:
-            v.messages, v.active_system_prompt = agent._compress_context(
-                messages, system_message, approx_tokens=request_pressure_tokens, task_id=effective_task_id,
-                trigger="pre_api", deterministic_only=True,
-            )
+            with agent.context_compressor.local_summary_only():
+                v.messages, v.active_system_prompt = agent._compress_context(
+                    messages, system_message, approx_tokens=request_pressure_tokens, task_id=effective_task_id,
+                    trigger="pre_api",
+                )
         except CompressionCheckpointUnavailable:
             logger.warning("Cloud preflight could not compact without the required checkpoint")
         else:

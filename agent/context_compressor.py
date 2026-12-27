@@ -78,6 +78,12 @@ _SUMMARY_ROUTE_PIN: contextvars.ContextVar[Optional[dict[str, Any]]] = (
     contextvars.ContextVar("hermes_summary_route_pin", default=None)
 )
 
+# Like the summary route, the local-only choice follows the current request into
+# its compression worker. Match the compressor too, so nested conversations are independent.
+_LOCAL_SUMMARY_OWNER: contextvars.ContextVar[Optional["ContextCompressor"]] = (
+    contextvars.ContextVar("hermes_local_summary_owner", default=None)
+)
+
 # ``timeout`` is included so a fallback entry keeps its own deadline.
 _PINNED_ROUTE_FIELDS: tuple[str, ...] = ("provider", "model", "base_url", "api_key", "api_mode", "timeout")
 
@@ -5510,10 +5516,18 @@ Write only the summary body. Do not include any preamble or prefix."""
         self._reset_proactive_prune_rearm()
         return compressed
 
+    @contextlib.contextmanager
+    def local_summary_only(self):
+        """Keep the native compression path and omit the summary model for this request."""
+        token = _LOCAL_SUMMARY_OWNER.set(self)
+        try:
+            yield
+        finally:
+            _LOCAL_SUMMARY_OWNER.reset(token)
+
     def compress(
         self, messages: list[dict[str, Any]], current_tokens: Optional[int] = None, focus_topic: Optional[str] = None,
         force: bool = False, memory_context: str = "", bypass_cooldown: bool = False,
-        deterministic_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Summarize the middle turns: prune tool-result bodies (tool-call args untouched), protect head and a
         token-budget tail from the pruned copy, summarize, then clean orphaned tool pairs. ``force`` clears the failure cooldown and bypasses
@@ -5535,6 +5549,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         from agent.conversation_compression import _raise_if_stale_attempt
 
         _raise_if_stale_attempt(self)
+        deterministic_only = _LOCAL_SUMMARY_OWNER.get() is self
         telemetry = self._begin_compress_attempt(current_tokens, force)
         telemetry["has_focus_topic"] = bool(focus_topic)
         n_messages = len(messages)

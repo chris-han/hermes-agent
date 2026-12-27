@@ -1,5 +1,6 @@
 """Summary preparation has no canonical store; publication owns the only write."""
 import asyncio
+from contextlib import nullcontext
 import json
 
 from hermes_state_runtime import RuntimeStoreError
@@ -87,10 +88,11 @@ async def prepare_compress(authority, live, payload, prepared):
                 min_tail_user_messages=max(1, _parse_config_int(options.get('min_tail_user_messages', 1), 1)),
                 custom_providers=config.get('custom_providers'))
             local = _local_cloud_recovery(messages, runtime, request)
-            compressed = compressor.compress(
-                json.loads(json.dumps(head)), force=True, focus_topic=request.focus_topic,
-                memory_context=memory_context, deterministic_only=local,
-            )
+            with compressor.local_summary_only() if local else nullcontext():
+                compressed = compressor.compress(
+                    json.loads(json.dumps(head)), force=True, focus_topic=request.focus_topic,
+                    memory_context=memory_context,
+                )
             if not any(m.get('_compressed_summary') for m in compressed):
                 return None, compressor
             candidate = rejoin_compressed_head_and_tail(compressed, tail)

@@ -269,3 +269,31 @@ def test_dispatched_cloud_failure_never_compacts_or_replays(cloud):
     assert "private diagnostic" not in result["error"]
     assert "usage" in result["error"].lower() and "refresh" not in result["error"].lower()
     assert result["failure_reason"] == "cloud_request_stopped"
+
+
+def test_local_summary_scope_is_per_compressor_and_unwinds_after_failure(cloud, monkeypatch):
+    """Another conversation and the next manual compression must keep their configured route."""
+    import copy
+    from agent.context_compressor import ContextCompressor
+
+    agent, db, sent, _ = cloud
+    history = _history(db)
+    owner = agent.context_compressor
+    other = ContextCompressor(agent.model, base_url=agent.base_url, api_key=agent.api_key, quiet_mode=True)
+    calls = []
+
+    def summarize(compressor, *args, **kwargs):
+        calls.append(compressor)
+        return "Summary of the earlier exchanges."
+
+    monkeypatch.setattr(ContextCompressor, "_call_summary_llm", summarize)
+    with pytest.raises(RuntimeError, match="cancelled"):
+        with owner.local_summary_only():
+            result = owner.compress(copy.deepcopy(history), force=True)
+            assert any(m.get("_compressed_summary") for m in result) and not calls
+            other.compress(copy.deepcopy(history), force=True)
+            assert calls == [other]
+            raise RuntimeError("cancelled")
+    owner.compress(copy.deepcopy(history), force=True)
+    assert calls == [other, owner]
+    assert not sent
