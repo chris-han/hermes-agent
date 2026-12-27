@@ -62,6 +62,7 @@ test('a linked custody marker fails closed without touching its target', async (
 
 test('version directory cache binds all four package version components', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'channel-version-cache-'))
+
   try {
     const versioned = {...binding, buildId:'1.2.131.4', version:'1.2.131.4'}
     const first = await prepareChannelArtifactCache(root, versioned)

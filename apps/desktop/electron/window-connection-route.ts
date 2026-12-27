@@ -124,6 +124,7 @@ export function activeSelectionProfile(
 ): string {
   if (!id || active?.connectionId !== id) { throw new Error('Connection changed before it could be remembered.') }
   const profile = active.profile || primaryProfileKey()
+
   if (!DESKTOP_PROFILE_NAME_RE.test(profile)) { throw new Error('Invalid active profile.') }
 
   return profile

@@ -241,9 +241,11 @@ async function openStartupConnection(
 
     const { connectionId } = selected
     const target = selected.useSourceProfile ? rememberedSourceProfile(connectionId) : selected.profile
+
     if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(target)) { throw new Error('Invalid saved profile.') }
 
     const conn = await desktop.getConnectionFor({ connectionId, profile: target })
+
     if (conn.connectionId !== connectionId || (conn.profile ?? 'default') !== target) {
       throw new Error('The selected connection or profile is unavailable.')
     }

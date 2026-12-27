@@ -23,6 +23,7 @@ export const coderConn = {
 export function startupWorkspace<T extends { profile: object }>(base: T, state: string) {
   const route = { connectionId: 'office', profile: 'research' }
   const scope = { userId: 'actor-a', workspaceId: 'workspace-a', organizationId: 'org-a' }
+
   const desktop = {
     ...base,
     getConnectionFor: vi.fn(async () => {

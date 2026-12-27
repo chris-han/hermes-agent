@@ -44,6 +44,7 @@ test('a missing saved profile cannot be silently replaced by default or fall thr
 
 test('unavailable runtime defers profile ownership without changing preferences', async () => {
   const remember = vi.fn()
+
   const result = await prepareDesktopStartupProfile({
     preference: { profile: null, defaultRoute: null },
     explicitProfile: null,
@@ -151,6 +152,7 @@ test('a fresh local profile does not become an explicit launch override on eithe
         isLocalConnection: () => true, isRemote: () => false,
         resolve: async profile => {
           assert.equal(profile, previous)
+
           return { profile: 'default', recovered: false }
         },
         remember: prefs.remember, log: () => {}
@@ -171,10 +173,12 @@ test('cold launch selects the last confirmed pair unless the user selected anoth
   assert.notEqual(migrated.primary, 'local')
   assert.equal(desktopStartupRoute(preference, migrated, false, true), null) // v1 owner
   assert.equal(JSON.stringify(v1), original)
+
   for (const connectionId of ['local', migrated.primary, 'cloud']) {
     const registry = normalizeRegistry({ ...migrated, connections: [
       ...migrated.connections, { id: 'cloud', label: 'Office', kind: 'cloud', url: 'https://office.test' }
     ] })
+
     const saved = setLastUsedConnection(registry, connectionId, 'research')
     const cold = normalizeRegistry(JSON.parse(JSON.stringify(saved)))
     assert.deepEqual(desktopStartupRoute(preference, cold, false), { connectionId, profile: 'research' })
@@ -214,6 +218,7 @@ test('legacy automatic primary cannot hide a subsequent successful selection aft
     version: 2, primary: 'local', launchMode: 'primary', lastUsed: 'local',
     connections: [{ id: 'lab', label: 'Lab', kind: 'ssh', host: 'lab.test' }]
   })
+
   const next = normalizeRegistry(JSON.parse(JSON.stringify(setLastUsedConnection(legacy, 'lab', 'work'))))
   assert.equal(next.launchMode, 'primary') // Historical bytes retain the old unmarked setting.
   assert.equal(next.lastSession?.connectionId, 'lab')

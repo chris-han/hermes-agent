@@ -21,6 +21,7 @@ export function HostedProjectSelector() {
   const scope=connection?.workspaceScope
   const scopeKey=JSON.stringify([connection?.connectionId,connection?.baseUrl,scope?.userId,scope?.organizationId,scope?.workspaceId,connection?.profile])
   useEffect(()=>{setAction(null);setInput('');setError(false);void refreshHostedProjects()},[scopeKey])
+
   const options=[
     {value:HOSTED_PROJECT_UNSELECTED,label:zh?'\u9009\u62e9\u9879\u76ee':'Select project',disabled:true},
     {value:HOSTED_PROJECT_ALL,label:zh?'\u6240\u6709\u9879\u76ee':'All Projects'},
@@ -30,10 +31,17 @@ export function HostedProjectSelector() {
     ...(project?[{value:'action:bind',label:zh?'\u7ed1\u5b9a\u9879\u76ee\u6587\u4ef6\u5939':'Bind project folder'}]:[]),
     {value:'action:refresh',label:zh?'\u5237\u65b0':'Refresh projects'}
   ]
+
   return <>
     <AsimovSelect disabled={state.status==='loading'} label={zh?'\u9879\u76ee':'Project'} onValueChange={v=>{
-        if(v==='action:refresh'){void refreshHostedProjects();return}
-        if(v==='action:create'||v==='action:bind'){setAction(v==='action:create'?'create':'bind');setInput('');setError(false);return}
+        if(v==='action:refresh'){void refreshHostedProjects();
+
+return}
+
+        if(v==='action:create'||v==='action:bind'){setAction(v==='action:create'?'create':'bind');setInput('');setError(false);
+
+return}
+
         selectHostedProject(v)
       }} options={options}
       placement="adjacent" value={state.selected}/>

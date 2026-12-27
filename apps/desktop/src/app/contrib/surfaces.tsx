@@ -80,12 +80,15 @@ function CapabilitiesRoute() {
 function FormerOperationsRedirect({ schedules = false }: { schedules?: boolean }) {
   const [search] = useSearchParams()
   const next = new URLSearchParams(search)
+
   if (schedules) {
     next.set('destination', 'schedules')
+
     if (getRendererHost()?.workspaceOperationsView) {
       next.set('schedule-view', 'manage')
     }
   }
+
   return <Navigate replace to={NATIVE_OPERATIONS_ROUTE + (next.size ? '?' + next.toString() : '')} />
 }
 
@@ -250,6 +253,7 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
   )
 
   const WorkspaceOperations = getRendererHost()?.workspaceOperationsView
+
   return (
     <Routes>
       <Route element={chatView} index />

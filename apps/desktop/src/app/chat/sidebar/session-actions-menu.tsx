@@ -649,6 +649,7 @@ function useSessionActions({
         onClose={() => setDelegateOpen(false)}
         openWork={(id, revision) => {
           const path = delegationHost?.operationsPreview?.path
+
           if (!path || !delegationHost?.navigate) {return}
           const query = new URLSearchParams({ view: 'kanban', work: id, 'work-version': String(revision) })
           setDelegateOpen(false)

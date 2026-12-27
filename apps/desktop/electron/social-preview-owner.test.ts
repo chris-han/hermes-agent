@@ -43,22 +43,29 @@ import { SocialDraftEffectOwner } from './social-preview-owner'
 const pin = { accountName: 'Synthetic owner', artifactSha256: 'sha256:' + '1'.repeat(64), byteLength: 42,
   taskRevision: 1, selection: { kind: 'file', projectId: 'p_12345678', bindingRevision: 1, scopeEpoch: 1,
     relativePath: 'draft.docx', name: 'draft.docx' } }
+
 const page = { session_id: 'session', profile_id: 'dev', window_id: 'win', tab_id: 'tab', guest_id: 1, page_epoch: 1, user_selection: 0 }
+
 const source = { accountName: pin.accountName, artifactSha256: pin.artifactSha256, byteLength: pin.byteLength,
   relativePath: pin.selection.relativePath }
+
 const work = 'social-draft-' + '2'.repeat(64)
 const witness = 'sha256:' + '3'.repeat(64)
 const read = (binding = page) => ({ method: 'preview.read', params: { expected_binding: binding, require_live: true, refresh_binding: true } })
 const act = (action: string, binding = page) => ({ method: 'preview.act', params: { action, expected_binding:binding, word_input:pin } })
 const approve = (action: string, binding = page) => ({ method: 'social.approval', id:'once-request', params: { action, expected_binding:binding,word_input:pin } })
+
 const frame = (sequence: number,action:string, binding=page, doc:string|null=null, draft:string|null=null) => ({
   operation:'social.draft.receipt',sequence,payload: {action,expected_page:binding,pin,witness:doc,draft_ref:draft}
 })
+
 const answer = (value: Record<string,unknown>) => ({value:JSON.stringify(value)})
+
 const relay = vi.fn(async (command: Record<string, unknown>) => {
   const payload = command.payload as Record<string, unknown>
   const action = payload.action
   const dispatch = action === 'reserve_import' || action === 'reserve_save'
+
   const status = action === 'reserve_import' ? 'IMPORT_UNKNOWN' : action === 'reserve_save' ? 'SAVE_UNKNOWN'
     : action === 'attest_prefilled' ? 'PREFILLED' : action === 'attest_readback' ? 'DRAFT_SAVED_VERIFIED' : 'SAVE_UNKNOWN'
 

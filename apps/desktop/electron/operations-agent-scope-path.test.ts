@@ -18,6 +18,7 @@ it('limits signed receipt reads to one canonical Demo Work, never an effect look
   const check = (value: string) => desktopOperationsOwnerPath(new URL(value, 'https://workspace.invalid'))
 
   expect(check(path)).toBe(path)
+
   for (const bad of [path + '/', path + '?effect_id=other', path + '#foreign',
     path.replace('demo-', 'work-'), path.replace('demo-', 'demo-%2f'), path + '/foreign']) {
     expect(check(bad)).toBeNull()
@@ -28,6 +29,7 @@ it('uses one signed no-store GET and never substitutes a different owner or foll
   const path = '/api/work-items/demo-' + 'a'.repeat(32) + '/operations-receipt'
   const scope = { userId: 'user', workspaceId: 'workspace', organizationId: 'org' }
   const calls: string[] = []
+
   const client = createSemantierWorkspaceClient('https://workspace.invalid', async (url, init) => {
     calls.push(url)
     expect(init).toMatchObject({ method: 'GET', credentials: 'include', cache: 'no-store', redirect: 'error',
@@ -46,9 +48,11 @@ it.each(['SUCCESS', 'EFFECT_UNKNOWN'])('preserves the signed receipt response %s
   const work = 'demo-' + 'a'.repeat(32)
   const path = '/api/work-items/' + work + '/operations-receipt'
   const effect = 'effect_' + 'b'.repeat(32)
+
   const proof = { schema_version: 'operations_demo_receipt.v1', work_id: work, run_id: 'c'.repeat(32),
     revision: state === 'SUCCESS' ? 1 : 0, effect_id: effect, state,
     receipt_ref: state === 'SUCCESS' ? 'demo:' + effect : null }
+
   const calls: string[] = []
 
   const client = createSemantierWorkspaceClient('https://workspace.invalid', async (url, init) => {
@@ -58,6 +62,7 @@ it.each(['SUCCESS', 'EFFECT_UNKNOWN'])('preserves the signed receipt response %s
 
     return Response.json(proof)
   })
+
   const scope = { userId: 'actor', workspaceId: 'ws', organizationId: 'org' }
 
   await expect(workspaceDesktopRead(client, path, 'default', scope)).resolves.toEqual(proof)

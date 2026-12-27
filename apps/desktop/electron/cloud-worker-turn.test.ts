@@ -181,6 +181,7 @@ print(json.dumps({"type": "hello", "pid": os.getpid()}), flush=True)
     const retireUnstarted = vi.fn().mockResolvedValue(undefined)
     const bootstrap = vi.fn()
     const relay = vi.fn()
+
     const stopped = expect(launchCloudWorkerTurn({
       python: process.env.PYTHON!, cwd, env: { ...process.env, PYTHONPATH: cwd },
       signal: controller.signal, turn: { version: 1 },
@@ -210,6 +211,7 @@ it.skipIf(!process.env.PYTHON).each(['direct', 'via launcher'])('retires the pro
 
   try {
     let python = process.env.PYTHON!
+
     if (mode === 'via launcher') {
       python = join(cwd, 'python-launcher')
       await writeFile(python, '#!/bin/sh\n"$FIXTURE_PYTHON" "$@"\n')
@@ -243,6 +245,7 @@ it.skipIf(!process.env.PYTHON).each(['direct', 'via launcher'])('retires the pro
 
 const socialScope = { session_id: 'ws:chat', execution_id: 'cloud:exec', epoch: 9, generation: 4 }
 const socialId = '1'.repeat(32)
+
 const socialFrame = { type: 'social.preview.request', id: socialId, ...socialScope,
   method: 'preview.context', params: {} }
 
@@ -258,6 +261,7 @@ async function exerciseSocialFrames(requests: Record<string, unknown>[], onSocia
 
   const write = vi.fn().mockResolvedValue(undefined)
   const relay = vi.fn().mockResolvedValue({ type: 'sessiondb.receipt', id: 'terminal', result: { status: 'terminal' } })
+
   const run = driveCloudWorkerTurn({
     stdout: stdout(), write, verifyWorker: async () => true, turn: {},
     worker: { bootstrap: pid => ({ scope: { ...socialScope, pid } }), relay },
@@ -311,6 +315,7 @@ it('refuses replay of the same Social correlation ID and absence of an actual ow
 it('does not let the generic persistence relay forward a Social side-effect operation without its actual owner', async () => {
   const receipt = { type: 'sessiondb.persist', id: '2'.repeat(32), ...socialScope,
     operation:'social.draft.receipt', sequence:1, payload:{} }
+
   const {run, relay} = await exerciseSocialFrames([receipt])
 
   await expect(run).rejects.toThrow('Invalid managed Social receipt request')

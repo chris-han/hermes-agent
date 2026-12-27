@@ -57,11 +57,15 @@ export function AsimovProjectSelector() {
   // visibility is not authorization and must not depend on imperative reads
   // of an asynchronously activated gateway during render.
   const canLink=connection?.mode==='local'&&scopes.has(scope)&&/^p_[0-9a-f]{8}$/.test(scope)
+
   return (<>
     <AsimovSelect
       label={copy.sectionLabel}
       onValueChange={value => {
-        if(value===LINK){setLinkOpen(true);return}
+        if(value===LINK){setLinkOpen(true);
+
+return}
+
         if (value === WORKSPACE) {
           navigate(`${SETTINGS_ROUTE}?tab=gateway&page=workspace-projects`)
 

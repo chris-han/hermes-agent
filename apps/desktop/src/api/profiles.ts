@@ -26,7 +26,9 @@ export async function getAgentProfileMarket(): Promise<{ ok: boolean; profiles: 
 
 export async function installAgentProfile(identifier: string, _scope?: ProfileScope): Promise<string> {
   const result = await window.hermesDesktop.profile.installAgentProfile(identifier)
-  if (!result?.ok || typeof result.name !== 'string') throw new Error('Hermes did not confirm the imported profile')
+
+  if (!result?.ok || typeof result.name !== 'string') {throw new Error('Hermes did not confirm the imported profile')}
+
   return result.name
 }
 

@@ -1238,6 +1238,7 @@ function restoreStartupSelection(
   }
 
   const unavailable = parsed.unavailableLastUsed || (storedLastUsed !== normalized.lastUsed ? storedLastUsed : '')
+
   if (typeof unavailable === 'string' && unavailable) { normalized.unavailableLastUsed = unavailable }
 
   const session = parsed.lastSession as Partial<NonNullable<ConnectionRegistry['lastSession']>> | undefined

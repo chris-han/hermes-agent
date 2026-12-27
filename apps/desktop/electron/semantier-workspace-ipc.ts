@@ -642,6 +642,7 @@ return personal}
         admissionUnconfirmed = false
 
         const socialEffect = new SocialDraftEffectOwner(worker.sessionId, sessionId, worker.socialDraftQualification)
+
         const completed = await launchCloudWorkerTurn({
           python: runtime.python, cwd: runtime.cwd, env: runtime.env,
           signal: stream.controller.signal, worker: { ...worker, retireUnstarted },
@@ -659,10 +660,12 @@ return personal}
             }
 
             const owned = socialEffect.preparePreview(frame)
+
             const request: SocialPreviewRequest = {
               id: String(frame.id), origin: stream.origin, scope: { ...scope },
               sessionId, requestIdentity, method: owned.method, params: owned.params
             }
+
             const answer = await socialOwner.ask(event.sender.id, request, stream.controller.signal,
               current => event.sender.send('hermes:workspace:social-preview', current),
               owned.method === 'approval' ? 180_000 : 20_000).catch(error => {
@@ -672,6 +675,7 @@ return personal}
                 event.sender.send('hermes:workspace:social-preview',
                   { ...request, method: 'request.cancel', params: { id: request.id, reason: 'interrupted' } })
               }
+
               throw error
             })
 
@@ -721,6 +725,7 @@ return personal}
       assertWorkspaceScope(await client.identity(), scope)
       const result = await client.history(sessionId)
       assertWorkspaceScope(await client.identity(), scope)
+
       if (sitrepAction) {assertAgentSitrepHistory(result, requestIdentity)}
 
       if (cloudAnswer !== undefined) {

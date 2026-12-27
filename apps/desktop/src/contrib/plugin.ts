@@ -29,7 +29,7 @@ import { dispatchPluginNativeNotification, type PluginNativeNotificationInput } 
 import { $petActive } from '@/store/pet'
 import { clearPetMessages, type PetSayOptions, sayPetMessage } from '@/store/pet-plugin-messages'
 
-import { hostedProjectOwnerPath, applicationOperation } from '../../../shared/src/hosted-project-transport'
+import { applicationOperation, hostedProjectOwnerPath } from '../../../shared/src/hosted-project-transport'
 import type { WorkspaceScope } from '../../../shared/src/workspace-session'
 
 import { type GatewayEventListener, onGatewayEvent } from './events'
@@ -356,6 +356,7 @@ function nativeProjectResponse(result: unknown): Response {
       'contentType' in result && result.contentType === 'text/markdown') {
     return new Response(result.bytes, { headers: { 'content-type': result.contentType } })
   }
+
   return Response.json(result)
 }
 
@@ -373,11 +374,13 @@ export function createPluginContext(
     if (transport?.application) {
       if (transport.current && !transport.current()) {throw Error('Retired application')}
       const path = (c.data as {path?: unknown} | undefined)?.path
+
       if ((c.area !== ROUTES_AREA && c.area !== SIDEBAR_NAV_AREA) ||
           typeof path !== 'string' || !transport.application.routes.includes(path)) {
         throw new Error('Undeclared application contribution')
       }
     }
+
     if (!transport?.workspaceRoutePaths || (c.area !== ROUTES_AREA && c.area !== SIDEBAR_NAV_AREA)) {return true}
     const { path } = (c.data ?? {}) as { path?: unknown }
 
@@ -396,6 +399,7 @@ export function createPluginContext(
     registerMany: cs => track(registry.registerMany(cs.filter(canRegister).map(scope))),
     registerSettingsPage: page => {
       if (transport?.application) {throw new Error('Undeclared application contribution')}
+
       return track(registry.register(scope(settingsPageContribution(page))))
     },
     onDispose: fn => void track(fn),
@@ -409,18 +413,25 @@ export function createPluginContext(
         const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
         const operation = applicationOperation(path, method)
         const app = transport.application
+
         if (!app || !operation || !app.operations.includes(operation) ||
             hostedProjectOwnerPath(path, method, body) !== url || (init.body != null && typeof init.body !== 'string') ||
             !(await transport.authorize())) {throw new Error('Application request denied')}
+
         init.signal?.throwIfAborted()
+
         if (app.nativeOrigin) {
           const invoke = window.hermesDesktop?.workspace?.applicationProject
+
           if (!invoke) {throw Error('Desktop project transport unavailable')}
           const result = await invoke(app.nativeOrigin, transport.scope, pluginId, app.revision, path, method, body)
+
           if (!(await transport.authorize())) {throw new Error('Application request retired')}
           init.signal?.throwIfAborted()
+
           return nativeProjectResponse(result)
         }
+
         const response = await fetch(url, {
           method, body: body === undefined ? undefined : JSON.stringify(body), signal: init.signal,
           cache: 'no-store', credentials: 'same-origin', redirect: 'error',
@@ -432,7 +443,9 @@ export function createPluginContext(
             'X-Semantier-Application': pluginId, 'X-Semantier-Installation': app.revision
           }
         })
+
         if (!(await transport.authorize())) {throw new Error('Application request retired')}
+
         return response
       }
     } : undefined,

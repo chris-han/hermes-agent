@@ -85,16 +85,19 @@ it('loads a signed contribution only when its host route opens', async () => {
   vi.stubGlobal('hermesDesktop', undefined)
   identity.mockResolvedValue(signed)
   load.mockResolvedValue(tender.id)
+
   const plugin = {
     ...tender,
     rendererModule: { ...tender.rendererModule, contributionRoutes: ['/interaction-workbench'] }
   }
+
   const fetchInventory = vi.fn(async () => Response.json({ plugins: [plugin] }))
   vi.stubGlobal('fetch', fetchInventory)
 
   const { rerender } = renderHook(({ pathname }) => useBrowserPublishedPlugins(pathname), {
     initialProps: { pathname: '/chat' }
   })
+
   await vi.waitFor(() => expect(fetchInventory).toHaveBeenCalledWith(
     '/api/plugins?owner=renderer', expect.objectContaining({ credentials: 'same-origin' })
   ))
@@ -231,10 +234,12 @@ it('reserves the localized application name before opening its first signed rout
 it('loads only an exact first-party-installed Next-Prompt on the real dynamic session route', async () => {
   vi.stubGlobal('hermesDesktop', undefined)
   identity.mockResolvedValue(signed)
+
   const next = {
     ...tender, id:'context_aware_next_prompt',sourceTier:'workspace',
     rendererModule:{...tender.rendererModule,routes:[],contributionRoutes:['/chat'],firstPartyPinned:true}
   }
+
   vi.stubGlobal('fetch',vi.fn(async()=>Response.json({plugins:[next]})))
   const {rerender}=renderHook(({path,chat})=>useBrowserPublishedPlugins(path,chat),{initialProps:{path:'/operations',chat:false}})
   await vi.waitFor(()=>expect(fetch).toHaveBeenCalled())
@@ -248,13 +253,16 @@ it('requires a bound first-party Workspace installation, rechecks registration a
   identity.mockResolvedValue(signed)
   const id = 'review_example'
   const path = '/review-example'
+
   const release = {
     id: 'chris-han/semantier-skills/plugins/' + id, path: 'plugins/' + id,
     source: 'custom-marketplace', package_ref: '1'.repeat(40), content_hash: 'sha256:' + '2'.repeat(64), version: '0.1.0'
   }
+
   const module = {
     ...tender.rendererModule, firstPartyPinned: true, routes: [path], operations: [], generation: 'one', release
   }
+
   const item = { id, sourceTier: 'workspace', enabled: true, rendererModule: module }
   let plugins = [item]
   vi.stubGlobal('fetch', async () => Response.json({ plugins }))
@@ -280,13 +288,16 @@ it('requires a bound first-party Workspace installation, rechecks registration a
 it('discovers only verified signed applications on the native connection and fences a switch', async () => {
   const id = 'review_example'
   const path = '/review-example'
+
   const release = {
     id: 'chris-han/semantier-skills/plugins/' + id, path: 'plugins/' + id,
     source: 'custom-marketplace', package_ref: '1'.repeat(40), content_hash: 'sha256:' + '2'.repeat(64), version: '0.1.0'
   }
+
   const app = { id, sourceTier: 'workspace', enabled: true, rendererModule: {
     ...tender.rendererModule, firstPartyPinned: true, routes: [path], operations: ['geo.read'], generation: 'rev1', release
   } }
+
   const applicationInventory = vi.fn().mockResolvedValue({ plugins: [app, tender] })
   const applicationModule = vi.fn().mockResolvedValue('signed source')
   vi.stubGlobal('hermesDesktop', { workspace: { applicationInventory, applicationModule, applicationProject: vi.fn() } })
@@ -295,9 +306,11 @@ it('discovers only verified signed applications on the native connection and fen
   const connection = { transport: 'semantier-workspace-http', connectionId: 'cloud', baseUrl: origin, workspaceScope } as import('@/global').HermesConnection
   identity.mockResolvedValue(signed)
   load.mockResolvedValue(id)
+
   const { rerender } = renderHook(({ pathname }) => useBrowserPublishedPlugins(pathname, false, connection), {
     initialProps: { pathname: '/tender-law-review' }
   })
+
   await vi.waitFor(() => expect(applicationInventory).toHaveBeenCalledWith(origin, workspaceScope))
   expect(applicationModule).not.toHaveBeenCalled()
   rerender({ pathname: path })

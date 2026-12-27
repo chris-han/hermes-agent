@@ -125,10 +125,12 @@ export function TreeSplit({
   const fitOwner = asimov && rootRow && horizontal && currentRootRow()?.id === node.id
   useLayoutEffect(() => {
     const container = containerRef.current
+
     if (!fitOwner || !container) {return}
     setAsimovDockFitContainer(container)
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(refreshAsimovDockFit) : null
     observer?.observe(container)
+
     return () => {
       observer?.disconnect()
       setAsimovDockFitContainer(null)

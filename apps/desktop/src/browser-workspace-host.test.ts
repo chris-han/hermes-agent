@@ -79,11 +79,15 @@ it('reads the SessionDB owner inventory instead of Core conversations when Task 
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input))
     const { pathname } = url
+
     if (pathname === '/auth/context') {return Response.json(identity)}
+
     if (pathname === '/api/semantier-proxy/api/sessions') {
       expect(url.searchParams.get('owner')).toBe('sessiondb')
+
       return Response.json({ sessions: [{ key: 'work-a', title: 'SessionDB conversation' }] })
     }
+
     throw new Error(`Unexpected request ${pathname}`)
   }))
 
@@ -191,11 +195,14 @@ it('uses the signed Workspace owner for Wingman WeChat tasks when the compositio
   vi.stubEnv('VITE_TASK_RUNTIME', '1')
   vi.stubEnv('VITE_WINMAN', '1')
   let signedIdentity = identity
+
   const fetch = vi.fn(async (input: RequestInfo | URL) => {
     const { pathname } = new URL(String(input))
 
     if (pathname === '/auth/context') {return Response.json(signedIdentity)}
+
     if (pathname === '/api/conversations') {return Response.json({ id: 'conversation' })}
+
     if (pathname === '/api/conversations/conversation/turns') {
       return Response.json({
         id: 'conversation',
@@ -205,12 +212,14 @@ it('uses the signed Workspace owner for Wingman WeChat tasks when the compositio
 
     throw new Error(`Unexpected request ${pathname}`)
   })
+
   vi.stubGlobal('fetch', fetch)
 
   const host = createBrowserWorkspaceHost()
   const connection = await host.getConnection()
   const scope = connection.workspaceScope!
   const workspace = host.workspace!
+
   const start = () => workspace.createWeixinWork!(
     window.location.origin, scope, 'conversation', 'turn', 'WeChat task', 'Prepare a draft',
     { sessionId: 'wingman', bindingId: 'binding' }
@@ -258,12 +267,16 @@ it('keeps the renderer connection owner distinct for signed users in the same wo
 it('reads the existing signed Runtime inventory and drops a response after a Workspace switch', async () => {
   let current = identity
   const inventory = { plugins: [{ id: 'tender_journey', version: '0.4.9' }] }
+
   const fetch = vi.fn(async (input: RequestInfo | URL) => {
     const { pathname } = new URL(String(input))
+
     if (pathname === '/auth/context') {return Response.json(current)}
+
     if (pathname === '/api/semantier-proxy/system/plugins') {return Response.json(inventory)}
     throw new Error(`Unexpected request ${pathname}`)
   })
+
   vi.stubGlobal('fetch', fetch)
   const host = createBrowserWorkspaceHost()
   const connection = await host.getConnection()
@@ -272,6 +285,7 @@ it('reads the existing signed Runtime inventory and drops a response after a Wor
 
   fetch.mockImplementationOnce(async () => Response.json(current)).mockImplementationOnce(async () => {
     current = { ...identity, organization_id: 'org-b' }
+
     return Response.json(inventory)
   })
   await expect(host.api(request)).rejects.toThrow('account or workspace changed')
@@ -288,24 +302,32 @@ it('routes SITREP only to the protected explicit signed Main action, and confirm
   const report = { request_ref: requestIdentity, target: 'all', status: 'partial', scopes: [] }
   const posts: string[] = []
   let oldBackend = false
+
   const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = new URL(String(input)).pathname
+
     if (path === '/auth/context') {return Response.json(identity)}
+
     if (init?.method === 'POST') {
       posts.push(path)
       expect(path).toBe(actionPath)
       expect(JSON.parse(String(init.body))).toEqual({
         message, requestIdentity, tool_action: { name: 'agent_sitrep', arguments: { target: 'all', membership_sha256: digest } }
       })
+
       if (oldBackend) {return Response.json({detail: 'Explicit chat tool unavailable'}, {status:400})}
+
       return Response.json({ok:true,session_id:sessionId,receipt_kind:'agent-sitrep-v1',request_id:requestIdentity,model_ran:false})
     }
+
     if (path.endsWith('/messages')) {return Response.json({session_id:sessionId,messages:[
       {id:1,role:'user',content:message,metadata:{durable_request_id:requestIdentity}},
       {id:2,role:'assistant',content:'Read-only report',metadata:{sitrep_request_id:requestIdentity,model_ran:false,sitrep_report:report}}
     ]})}
+
     throw new Error('Unexpected request '+path)
   })
+
   vi.stubGlobal('fetch',fetch)
   const send = createBrowserWorkspaceHost().workspace!.send!
   await expect(send(window.location.origin,scope,sessionId,message,requestIdentity)).resolves.toMatchObject({sessionId,messages:[{role:'user'},{role:'assistant',metadata:{sitrep_request_id:requestIdentity}}]})
