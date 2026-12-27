@@ -1217,11 +1217,12 @@ DEFAULT_CONFIG = {
     },
 
     "voice": {
-        # chained (STT → Hermes → TTS) and local-duplex (native Desktop) use the selected Chat.
-        # gpt-live delegates to Hermes and needs an OpenAI API key ($0.05/min voice layer).
+        # How the Desktop voice conversation is wired:
+        #   chained  — STT → Hermes turn → TTS (the stt.* / tts.* providers below)
+        #   gpt-live — one full-duplex voice model (OpenAI GPT-Live) owns the mic and speaker and
+        #              DELEGATES every real request to Hermes (any model / provider you have
+        #              selected); needs an OpenAI API key. $0.05/min voice layer billing.
         "voice_chat_mode": "chained",
-        "input_mode": None,  # Default to conversation for local-duplex, dictation otherwise.
-        "local_duplex_language": "follow-ui",
         "gpt_live": {
             "model": "gpt-live-1",
             "voice": "marin",  # marin | quartz | ripple | vesper | willow | stone | gleam | meridian | ...

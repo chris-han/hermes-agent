@@ -177,7 +177,7 @@ async def get_client_voice_config(profile: Optional[str] = None):
 
 @router.get("/api/audio/voice-live/status")
 async def get_voice_live_status(profile: Optional[str] = None):
-    """Which engine the profile selected (chained, gpt-live, local-duplex) and whether GPT-Live
+    """Which voice chat mode the profile selected (``chained`` | ``gpt-live``) and whether GPT-Live
     can start. Non-secret: the desktop decides which conversation engine to mount from this."""
     from tools.voice_live import resolve_gpt_live_status
     with http_failure("GPT-Live status resolution failed", 500, "GPT-Live status failed"):
