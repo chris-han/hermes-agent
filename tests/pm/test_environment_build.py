@@ -753,6 +753,59 @@ def test_real_sync_retains_selection_until_commit(locked_project, tmp_path, monk
     assert config.read_bytes() == config_bytes
 
 
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("length", [245, 246, 249, 256])
+def test_windows_plugin_environment_relocates_wheel_data(locked_project, tmp_path, monkeypatch, length):
+    # A wheel with a platlib member exercises uv's RECORD relocation, even offline.
+    from pm.environments import install_state_dir, selected_venv
+    from pm.packages import Venv
+
+    source, uv, env = locked_project
+    member = "native_support_document_for_windows_platform.txt"
+    _wheel(tmp_path / "wheels", "member_dep", platlib=member)
+    metadata = source / "pyproject.toml"
+    text = metadata.read_text(encoding="utf-8-sig")
+    metadata.write_text(text.replace('[tool.uv.workspace]\nmembers=["member"]\n', ""), encoding="utf-8")
+    _run([str(uv), "lock", "--python", sys.executable], cwd=source, env=env)
+    monkeypatch.setattr("pm.paths.repo_root", lambda: source)
+    monkeypatch.setattr("pm._uv._toolchain", lambda **kwargs: (uv, Path(sys.executable)))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    suffix = Path("environments") / ("a" * 32) / "venv/Lib/site-packages"
+    original = str(install_state_dir(source) / suffix)
+    padding = length - len(original.encode("utf-16-le")) // 2 - 1
+    assert padding > 0
+    home = tmp_path / ("x" * (padding - 1) + ("家" if length == 256 else "z"))
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    parent = install_state_dir(source)
+    assert len(str(parent / suffix).encode("utf-16-le")) // 2 == length
+    prepared = Venv().apply(["chosen"], plugin_dirs=[source / "member"])
+    venv = prepared["environment"]
+    assert venv.parent.parent == parent / "environments"
+    if length == 245:
+        assert len(venv.parent.name) == 32  # Ordinary generation names are unchanged.
+    assert (venv / "Lib/site-packages" / member).read_text(encoding="utf-8") == "relocated"
+    assert (venv.parent / ".lease-managed").is_file()
+    assert selected_venv(source) == source / "venv"
+
+
+def test_environment_name_collision_preserves_existing_generation(locked_project, tmp_path, monkeypatch):
+    from pm.packages import Venv
+
+    source, uv, env = locked_project
+    monkeypatch.setattr("pm.paths.repo_root", lambda: source)
+    monkeypatch.setattr("pm._uv._toolchain", lambda **kwargs: (uv, Path(sys.executable)))
+    monkeypatch.setenv("HERMES_HOME", env["HERMES_HOME"])
+    existing = tmp_path / "occupied"
+    existing.mkdir()
+    marker = existing / ".lease-managed"
+    marker.write_text("retained", encoding="utf-8")
+    monkeypatch.setattr("pm.packages._dependency_generation", lambda _: existing)
+    with pytest.raises(FileExistsError):
+        Venv().apply(["chosen"], plugin_dirs=[])
+    assert marker.read_text(encoding="utf-8") == "retained"
+
+
 def test_live_apply_keeps_selection_on_failed_union(locked_project, tmp_path, monkeypatch):
     from pm.environments import runtime_facts_path, selected_venv
     from pm.lock import Facts

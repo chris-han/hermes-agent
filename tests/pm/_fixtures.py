@@ -19,7 +19,7 @@ import zipfile
 import pytest
 
 
-def _wheel(directory: Path, name: str, version: str = "1.0", requirements=()) -> Path:
+def _wheel(directory: Path, name: str, version: str = "1.0", requirements=(), *, platlib: str = "") -> Path:
     metadata = f"{name}-{version}.dist-info"
     entries = {
         f"{name}/__init__.py": f"__version__ = {version!r}\n",
@@ -27,6 +27,8 @@ def _wheel(directory: Path, name: str, version: str = "1.0", requirements=()) ->
         + "".join(f"Requires-Dist: {requirement}\n" for requirement in requirements),
         f"{metadata}/WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
     }
+    if platlib:
+        entries[f"{name}-{version}.data/platlib/{platlib}"] = "relocated"
     entries[f"{metadata}/RECORD"] = "".join(f"{path},,\n" for path in entries)
     wheel = directory / f"{name}-{version}-py3-none-any.whl"
     with zipfile.ZipFile(wheel, "w") as archive:
