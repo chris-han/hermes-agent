@@ -136,3 +136,55 @@ def test_confirmed_interruption_keeps_correction_and_cuts_old_audio():
     assert frames[-1].audio[:2] == (2, 0)
     assert not c.drained(1)
     c.end()
+
+
+@pytest.mark.parametrize("next_token", [START, TOOL_OPEN])
+def test_independent_delegation_header_follows_spoken_ack_once(next_token):
+    from types import SimpleNamespace
+
+    c, model = conversation({21: START, 22: END, 23: next_token, 24: TOOL_OPEN})
+    input_turn(c)
+    c.ingest(21, SILENCE)
+    c.ingest(22, SILENCE)
+    model.interaction_header = lambda **kw: SimpleNamespace(token=TOOL_OPEN)
+    frame = c.ingest(23, SILENCE)
+    assert frame.interaction[-1].proposal.text == "Look it up"
+    assert frame.audio[:2] == (1, 0)
+    assert not frame.started
+    assert c.take_delegate(20, 23)
+    assert not c.take_delegate(20, 23)
+    assert not c.ingest(24, SILENCE).interaction
+    assert c.receive_delegate_result(20, "Ready")
+    c.end()
+
+
+@pytest.mark.parametrize("next_token", [START, PAD])
+def test_one_ack_never_opens_a_second_answer_or_late_tool(next_token):
+    c, _ = conversation({21: START, 22: END, 23: next_token, 24: TOOL_OPEN})
+    input_turn(c)
+    c.ingest(21, SILENCE)
+    c.ingest(22, SILENCE)
+    for i in (23, 24):
+        frame = c.ingest(i, SILENCE)
+        assert not frame.interaction and not frame.started
+        assert not c.take_delegate(20, i)
+    c.end()
+
+
+def test_user_onset_between_ack_and_tool_invalidates_the_turn():
+    c, _ = conversation({21: START, 22: END, 23: TOOL_OPEN})
+    input_turn(c)
+    c.ingest(21, SILENCE)
+    c.ingest(22, SILENCE)
+    frame = c.ingest(23, SPEECH)
+    assert frame.onset and not frame.interaction and not c.take_delegate(20, 23)
+    c.end()
+
+
+def test_elapsed_silence_cannot_manufacture_an_answer_to_a_fragment():
+    c, _ = conversation({})
+    assert input_turn(c)[-1].complete
+    for i in range(21, 70):
+        frame = c.ingest(i, SILENCE)
+        assert not frame.interaction and not frame.started and not frame.audio
+    c.end()

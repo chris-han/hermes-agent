@@ -116,6 +116,19 @@ class Device:
         """Pinned CPU pages for cold flow state, never exposed as ORT input tensors."""
         return Buffer(self, shape, "bfloat16", host=True)
 
+    def release_pinned(self, pages):
+        """Fence the owner's staging copies and wipe only whole, live host allocations."""
+        pages = tuple(pages)
+        spans = [(page.ptr, page.size) for page in pages]
+        if (any(page.d is not self or not page.host for page in pages)
+                or len(set(spans)) != len(spans) or not set(spans).issubset(self._pinned)):
+            raise ValueError("invalid pinned staging pages")
+        self.sync()
+        for ptr, size in spans:
+            ct.memset(ptr, 0, size)
+            _check(self.cuda.cudaFreeHost(ptr))
+            self._pinned.remove((ptr, size))
+
     def graph(self, name, bank=None, *, bounds=None):
         return Graph(self, name, bank, bounds)
 

@@ -78,6 +78,7 @@ async def test_native_local_audio_while_hermes_work_is_pending(tmp_path, monkeyp
     state = SimpleNamespace(epoch=None, conversation=Conversation(
         model, model, model, model, lambda _: [13, 14]))
     events, audio = [], []
+    submitted = asyncio.Event()
 
     class Device:
         def status(self, key): return "ready"
@@ -90,6 +91,8 @@ async def test_native_local_audio_while_hermes_work_is_pending(tmp_path, monkeyp
             await self.call(key, "end")
         async def send_json(self, msg):
             events.append((msg["type"], msg.get("generation")))
+            if msg["type"] == "voice.delegateSubmitted":
+                submitted.set()
         async def send_bytes(self, data):
             audio.append(struct.unpack_from("<II", data))
     device = Device()
@@ -103,12 +106,6 @@ async def test_native_local_audio_while_hermes_work_is_pending(tmp_path, monkeyp
     async def say():
         for block in [SPEECH] * 8 + [SILENCE] * 13:
             await frame(block)
-    async def wait_for_rows(count):
-        for _ in range(300):
-            if len(rows()) == count:
-                return
-            await asyncio.sleep(.005)
-        raise AssertionError("missing canonical admission")
 
     await stream.control(dict(scope, type="voice.start"), "en")
     try:
@@ -117,7 +114,9 @@ async def test_native_local_audio_while_hermes_work_is_pending(tmp_path, monkeyp
         for _ in range(3):
             await frame(SILENCE)
         if valid_delegate:
-            await wait_for_rows(1)
+            # The DB may become visible before the async receipt returns.
+            await asyncio.wait_for(submitted.wait(), 3)
+            assert len(rows()) == 1
             assert rows()[0]["payload"]["text"] == "Native model task"
             assert rows()[0]["payload"]["surface_v1"]["native_duplex"]["utterance"] == {
                 "start": 0, "last": 7, "end": 20, "frame": 21, "epoch": stream.epoch, "kind": "task"}

@@ -82,6 +82,7 @@ def test_silence_snapshot_is_independent_of_audio_and_resets_each_chunk():
 def test_feedback_decode_is_deferred_to_next_patch_before_next_token():
     s = object.__new__(Talker)
     s.queue = deque()
+    s.flow = SimpleNamespace(advance=lambda *args: Tensor(1), release_tail=lambda: None)
     s.cancel()
     s.embedding = np.zeros((32, 1536), dtype="<u2")
     s.tokens = (11, 12, 13)
@@ -89,7 +90,6 @@ def test_feedback_decode_is_deferred_to_next_patch_before_next_token():
     s._decode = lambda: events.append("decode")
     s.decoder = SimpleNamespace(feed=lambda **kw: events.append("token"))
     s.feedback = SimpleNamespace(i={"patch": Tensor()}, o={"history": Tensor(), "audio": Tensor()})
-    s.flow = SimpleNamespace(advance=lambda *args: Tensor(1))
     s.random = np.random.default_rng(1)
     s._finished = lambda: s.index == 2
     s._return_patch = lambda: events.append("feedback")

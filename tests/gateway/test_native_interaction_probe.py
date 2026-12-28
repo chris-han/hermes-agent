@@ -3,9 +3,6 @@
 No model or device is loaded, no user data/provider or business action.
 """
 import asyncio
-import importlib.util
-from pathlib import Path
-import sys
 
 import numpy as np
 import pytest
@@ -13,17 +10,7 @@ import pytest
 from gateway.native_duplex.device import bf16
 from gateway.native_duplex.floor import PAD, START, END
 
-ROOT = Path(__file__).resolve().parents[2] / "gateway" / "native_duplex"
-def load_candidate(name):
-    module_name = "gateway.native_duplex." + name
-    spec = importlib.util.spec_from_file_location(module_name, ROOT / (name + ".py"))
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-    spec.loader.exec_module(module)
-    return module
-speech = load_candidate("speech")
-interaction = load_candidate("interaction")
-dialog = load_candidate("dialog")
+from gateway.native_duplex import render, speech
 from gateway.native_duplex.interaction import (
     HEADER, VOCAB, TOOL_OPEN, TOOL_CLOSE, LexicalHead, NativeDialogue, choose,
     decode_delegate, native_system_prompt,
@@ -212,7 +199,6 @@ async def test_pending_backend_does_not_block_local_lexical_frames():
 def test_existing_single_render_worker_waits_and_appends_without_new_playback():
     from concurrent.futures import Future
     from threading import get_ident
-    render = load_candidate("render")
 
     class Voice:
         last_timings = ()

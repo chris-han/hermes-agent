@@ -106,3 +106,65 @@ def test_only_warm_fixed_gpu_graphs_can_defer_per_call_synchronization():
         graph.run()
         graph.run()
         assert observed == [{}, {"disable_synchronize_execution_providers": "1"} if captured else {}]
+
+
+def test_tail_is_demand_paged_and_returned_at_stop_and_drain():
+    from collections import deque
+    from gateway.native_duplex.synthesis import AcousticFlow, Talker
+
+    idle = []
+    cold = []
+    hot = []
+    def allocate(pool, shape):
+        assert shape == [72, 16, 128, 64]
+        pool.append(object())
+        return pool[-1]
+
+    dev = SimpleNamespace(
+        allocate=lambda shape: allocate(hot, shape),
+        pinned=lambda shape: allocate(cold, shape),
+        free=lambda: 3 << 30,
+        release_pinned=lambda pages: idle.append(list(pages)),
+    )
+    flow = object.__new__(AcousticFlow)
+    flow.pages, flow.device = [], dev
+    flow._extend()
+    speaker = object.__new__(Talker)
+    speaker.flow, speaker.queue = flow, deque()
+    speaker.cancel()
+    assert not cold and not idle and len(hot) == 10
+    flow._extend()
+    flow._extend()
+    assert speaker.step() is None
+    assert idle == [cold] and flow.pages == [hot]
+    flow._extend()
+    speaker.cancel()
+    speaker.cancel()
+    assert idle == [cold[:20], cold[20:]] and flow.pages == [hot]
+
+
+def test_release_pinned_fences_only_owned_staging_pages_and_wipes_them():
+    import ctypes
+    from gateway.native_duplex.device import Device
+
+    events = []
+    owner = object.__new__(Device)
+    owner.sync = lambda: events.append("sync")
+    def release(ptr):
+        assert not any(ctypes.string_at(ptr, 64))
+        events.append(ptr)
+        return 0
+
+    raw = [ctypes.create_string_buffer(b"x" * 63) for _ in range(2)]
+    addresses = list(map(ctypes.addressof, raw))
+    owner._pinned = [(ptr, 64) for ptr in addresses]
+    owner.cuda = SimpleNamespace(cudaFreeHost=release)
+    pages = [SimpleNamespace(d=owner, host=True, ptr=ptr, size=64) for ptr in addresses]
+    with pytest.raises(ValueError):
+        owner.release_pinned([pages[0], pages[0]])
+    assert not events
+    owner.release_pinned(pages)
+    assert events == ["sync", *addresses]
+    assert not owner._pinned
+    with pytest.raises(ValueError):
+        owner.release_pinned(pages)

@@ -89,10 +89,11 @@ class AcousticFlow:
             raise MemoryError("insufficient cache reserve")
         self.pages.append([allocate([72, 16, 128, 64]) for _ in range(10)])
 
-    def reserve(self):
-        """Commit the bounded 720 MiB pinned tail before the worker announces readiness."""
-        while len(self.pages) < 5:
-            self._extend()
+    def release_tail(self):
+        """Keep the 128-position GPU prefix. Longer speech grows host state on demand."""
+        if len(self.pages) > 1:
+            self.device.release_pinned(buf for page in self.pages[1:] for buf in page)
+            del self.pages[1:]
 
     def _project(self, hidden, first):
         p = self.projector
@@ -197,6 +198,7 @@ class Talker:
         device.sync()
 
     def cancel(self):
+        self.flow.release_tail()
         self.queue.clear()
         self.tokens = ()
         self.streaming = False
@@ -294,6 +296,7 @@ class Talker:
         start = perf_counter()
         if not self.tokens:
             if not self.queue:
+                self.flow.release_tail()
                 return WAIT if self.streaming else None
             self._begin(self.queue.popleft())
         elif self.index:

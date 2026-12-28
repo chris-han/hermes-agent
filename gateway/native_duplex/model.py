@@ -81,7 +81,6 @@ class Model:
 
     @staticmethod
     def _warm_output(speaker):
-        speaker.flow.reserve()
         speaker._prime(PAD)
         speaker.eos.i["hidden"].copy(speaker.hidden)
         speaker.eos.run()

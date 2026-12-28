@@ -170,6 +170,15 @@ class Conversation:
 
     def _interact(self, token, sequence):
         dialogue = self.dialogue
+        # In v5.1 a brief spoken acknowledgment may be followed immediately
+        # by a separate tool-only message while its audio is still playing.
+        follow_up = self.origin is not None and dialogue.previous == END
+        if follow_up and token == START:
+            first = self.thinker.interaction_header(delegate_enabled=True)
+            if first.token != TOOL_OPEN:
+                self.origin = None
+                return (), None
+            token = TOOL_OPEN
         events = list(dialogue.consume(token))
         if events and events[-1].kind == "header":
             self.direct_text = ""
@@ -210,8 +219,8 @@ class Conversation:
             except ValueError:
                 self._local_rejected(event, sequence)
                 events.append(InteractionEvent("invalid_prediction", dialogue.generation))
-        if any(e.kind in ("text_finished", "invalid_prediction", "delegate_proposal",
-                          "delegate_rejected", "yield") for e in events):
+        if follow_up or any(e.kind in ("invalid_prediction", "delegate_proposal",
+                                       "delegate_rejected", "yield") for e in events):
             self.origin = None
         return tuple(events), started
 
@@ -279,20 +288,19 @@ class Conversation:
                      direct_events, started)
 
     def _prediction(self, sequence, dense, writing):
-        # The release preset biases PAD only between turns. Forced onset is
-        # restricted to sustained speech that has received no response.
-        opening = self.origin is not None and self.playing is None and not writing
+        # A pause alone cannot start a reply. Only the checkpoint can open
+        # one, on a completed turn or its single post-acknowledgment slot.
+        follow_up = self.origin is not None and self.dialogue.previous == END
+        opening = self.origin is not None and self.playing is None and not writing and not follow_up
         quiet = sequence - self.turn.last
         choice, score = self.thinker.interaction_step(
             *self.dialogue.input(), dense, delegate_enabled=True,
             pad_bias=-1.5 if opening and 10 <= quiet <= 38 else 0.)
         token = choice.token
         if not writing:
-            if not opening or token not in (START, TOOL_OPEN):
+            if not (opening or follow_up) or token not in (START, TOOL_OPEN):
                 token = PAD
-            if opening and self.origin.voiced >= 5 and quiet >= 20 and token == PAD:
-                token = START
-            if quiet > 38:
+            if quiet > 38 and not follow_up:
                 self.origin = None
                 token = PAD
         elif token == START:
