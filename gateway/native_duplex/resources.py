@@ -7,8 +7,9 @@ from dataclasses import dataclass
 
 _RESOURCE_REASONS = frozenset({"memory", "commit", "vram", "disk", "pressure"})
 _BACKOFF = (2, 5, 15, 30)
-# Windows: peak net host loss 3,528 MiB, 4B worker tree up to 2,624 MiB.
-# Leave the live reserve even through the largest observed cold transient.
+# Windows 4B, 11 starts: up to 2,506 MiB host loss before readiness,
+# 2,624 MiB worker RSS including speech. The 3,584 MiB startup allowance
+# includes margin and covers the earlier 0.6B host drop of 3,528 MiB.
 _LIVE_MIB = 2048
 _COLD_MIB = _LIVE_MIB + 3584
 
@@ -74,7 +75,7 @@ class Guard:
             return "memory"
         if sample.commit < 16384:
             return "commit"
-        # Peak process-owned dedicated memory was 8,596 MiB. Cover the
+        # Peak process-owned dedicated memory was 8,608 MiB. Cover the
         # full live reserve as well, without assuming WDDM oversubscription.
         if sample.vram < (1536 if live else 10240):
             return "vram"

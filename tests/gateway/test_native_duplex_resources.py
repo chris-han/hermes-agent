@@ -115,16 +115,30 @@ def test_four_genuine_faults_do_not_rearm_on_reconnect():
     assert all(guard.observe(OK, live=False, now=t) == "recoveryBlocked" for t in (1000, 1001, 1002))
 
 
-def test_observed_cold_peak_fits_below_revised_gates_and_preserves_reserve():
-    # Keep the original worst net host draw and the higher 4B maxima.
+@pytest.mark.parametrize("ram_drop", [2506, 3528])
+def test_observed_cold_peak_fits_below_revised_gates_and_preserves_reserve(ram_drop):
+    # Bound the current 4B draw and the previous inventory's higher host loss.
     gate = Guard()
     start = replace(OK, available=5632)
     assert [gate.observe(start, live=False, now=i) for i in range(3)] == ["starting", "starting", ""]
-    peak = replace(start, available=start.available - 3528, resident=2624, vram=10240 - 8596)
+    peak = replace(start, available=start.available - ram_drop, resident=2624, vram=10240 - 8608)
     assert not gate.observe(peak, live=True, now=4)
     assert gate.observe(replace(peak, available=2047), live=True, now=5) == "memory"
     gate.failed("memory", 5)
     assert [gate.observe(start, live=False, now=i) for i in range(6,9)] == ["memory", "memory", ""]
+
+
+def test_other_windows_activity_can_still_spend_the_running_reserve():
+    # Host-wide changes are not all worker allocations. Keep the running
+    # stops even if a launch met all minimums and the worker fits its cap.
+    observed = replace(OK, resident=2624)
+    for name, remaining, cause in (
+        ("available", 5632 - 4042, "memory"),
+        ("vram", 10240 - 8817, "vram"),
+        ("commit", 16384 - 12800, "commit"),
+    ):
+        low = replace(observed, **{name: remaining})
+        assert Guard().observe(low, live=True, now=1) == cause
 
 
 def test_boot_page_ins_require_pressure_evidence_and_never_mask_low_headroom():

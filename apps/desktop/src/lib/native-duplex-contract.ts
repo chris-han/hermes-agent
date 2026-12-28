@@ -154,15 +154,14 @@ export class NativeFrames {
   }
 }
 
-/** Playback position in the first patch only. Keep 10 ms ahead of even
- * a -66 dBFS peak. No changes to model PCM, speech or later pauses. */
+/** Trim only the first patch. Preserve up to 60 ms of its existing quiet
+ * for delivery jitter before a -66 dBFS peak. Later pauses are untouched. */
 export function playbackLead(pcm: Float32Array) {
   let quiet = 0
 
   while (quiet < pcm.length && Math.abs(pcm[quiet]) <= 16 / 32768) { quiet++ }
 
-  // Very short leads are better scheduled as they arrive.
-  return quiet < 2400 ? 0 : quiet - 480
+  return Math.max(0, quiet - 2880)
 }
 
 export function decodeVoicePacket(data: ArrayBuffer, generation: number, sequence: number) {
