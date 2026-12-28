@@ -62,8 +62,8 @@ def test_history_is_bounded_and_does_not_alter_admission():
         evidence.observe(BASE, i * 4 + 1)
         evidence.finish("ready", i * 4 + 2)
     assert len(evidence.snapshot()["completed"]) == 8
-    assert Guard().observe(replace(BASE, available=10239), live=False, now=100) == "memory"
-    assert Guard().observe(replace(BASE, available=6143), live=True, now=101) == "memory"
+    assert Guard().observe(replace(BASE, available=8191), live=False, now=100) == "memory"
+    assert Guard().observe(replace(BASE, available=4095), live=True, now=101) == "memory"
 
 
 def test_nonfinite_clock_and_invalid_object_are_censored():

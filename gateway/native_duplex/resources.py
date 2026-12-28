@@ -7,6 +7,11 @@ from dataclasses import dataclass
 
 _RESOURCE_REASONS = frozenset({"memory", "commit", "vram", "disk", "pressure"})
 _BACKOFF = (2, 5, 15, 30)
+# Qualified Windows model. The measured peak loss of host availability
+# includes non-worker activity. Reserve a full 4 GiB for that cold transient.
+_LIVE_MIB = 4096
+_COLD_MIB = _LIVE_MIB + 4096
+_BOOT_PAGING_SAMPLES = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,10 +43,12 @@ class Guard:
         self.failures = 0
         self.resource_retirements = 0
         self.latched = False
+        self.boot_paging = 0
 
     def restart_observations(self):
         """Reconnects cannot erase a backoff or reuse last session's healthy samples."""
         self.window.clear()
+        self.boot_paging = 0
         self.live = False
         self.healthy = 0
         if not self.failures and not self.resource_retirements:
@@ -49,6 +56,7 @@ class Guard:
 
     def failed(self, reason, now, *, retired_ready_job=False):
         self.window.clear()
+        self.boot_paging = 0
         self.previous = reason
         self.healthy = 0
         if reason in _RESOURCE_REASONS:
@@ -65,7 +73,7 @@ class Guard:
         self.latched = unproven or reason in {"device", "unsupported"} or self.failures >= 4
 
     def _reason(self, sample, live):
-        if sample.available < (6144 if live else 10240) or sample.resident > 3072:
+        if sample.available < (_LIVE_MIB if live else _COLD_MIB) or sample.resident > 3072:
             return "memory"
         if sample.commit < 16384:
             return "commit"
@@ -78,7 +86,10 @@ class Guard:
         if not live and sample.paging:
             return "pressure"
         if len(self.window) == 3:
-            if all(s.paging for s in self.window):
+            # File-backed reads during cold loading also count as page-ins.
+            # A short burst gets extra time only with ample host memory.
+            grace = 0 < self.boot_paging < _BOOT_PAGING_SAMPLES and sample.available >= 6144
+            if not grace and all(s.paging for s in self.window):
                 return "pressure"
             if all(s.gpu >= 90 for s in self.window):
                 loss = self.window[0].vram - sample.vram
@@ -86,11 +97,12 @@ class Guard:
                     return "pressure"
         return ""
 
-    def observe(self, sample: Sample, *, live: bool, now: float) -> str:
+    def observe(self, sample: Sample, *, live: bool, now: float, warming: bool = False) -> str:
         if self.live != live:
             self.window.clear()
             self.live = live
             self.healthy = 0
+        self.boot_paging = self.boot_paging + 1 if live and warming and sample.paging else 0
         self.window.append(sample)
         reason = self._reason(sample, live)
         if reason:

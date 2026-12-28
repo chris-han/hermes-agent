@@ -248,7 +248,8 @@ class VoiceService:
             raise
         self.sample_observed_at = time.time()
         self.warmups.observe(self.sample, time.monotonic())
-        reason = self.policy.observe(self.sample, live=child is not None, now=now)
+        reason = self.policy.observe(self.sample, live=child is not None, now=now,
+                                     warming=self.warmups.current is not None)
         phase = "warming" if self.warmups.current else "guard"
         if self.reason == "ready":
             phase = "leased" if self.lease is not None else "ready"
