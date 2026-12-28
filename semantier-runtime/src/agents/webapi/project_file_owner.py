@@ -8,7 +8,7 @@ import os
 import re
 import stat
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -21,7 +21,7 @@ _PRIVATE_FILES = frozenset('''auth.json auth.lock credentials credentials.json c
  .anthropic_oauth.json .git-credentials .npmrc .pypirc google_token.json google_oauth_pending.json
  google_oauth.json webhook_subscriptions.json bws_cache.json bws_cache.enc.json gateway_state.json
  .skills_prompt_snapshot.json feishu_bot_config.json id_rsa id_ed25519 id_ecdsa'''.split())
-_DB = re.compile(r'^(?:(?:eos|kanban|state|hermes|auth|sessions|projects|memory_store|ontology_build)\.db|ontology-builds\.sqlite)(?:[.-].*)?$', re.I)
+_DB = re.compile(r'^(?:(?:eos|kanban|state|hermes|auth|sessions|projects|memory_store|ontology_build)\.db|ontology-builds\.sqlite)(?:[.-].*)?$', re.IGNORECASE)
 _IGNORED = frozenset('node_modules .git .next .turbo .cache __pycache__ .venv dist .DS_Store'.split())
 MAX_BYTES = 12 * 1024 * 1024
 
@@ -173,7 +173,7 @@ def _list_directory(workspace,root_parts,selected,depth,limit):
                     if not is_dir and (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1): continue
                     relative=visible+[entry.name]
                     result={'name':entry.name,'path':'/'.join(relative),'type':'folder' if is_dir else 'file',
-                            'size':info.st_size,'modifiedAt':datetime.fromtimestamp(info.st_mtime,tz=timezone.utc).isoformat()}
+                            'size':info.st_size,'modifiedAt':datetime.fromtimestamp(info.st_mtime,tz=UTC).isoformat()}
                     remaining-=1
                     if is_dir:
                         try:

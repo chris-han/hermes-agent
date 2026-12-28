@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "parent_commit": "dc6d70786d02b84c15547ba81bcbb7e4186943dc",
+  "parent_commit": "cac874f9526b0a70baba9c4c84de086d67e5b05f",
   "files": [
     {
       "path": "MODEL-NOTICE.txt",
@@ -1236,11 +1236,11 @@
     },
     {
       "path": "src/agents/webapi/project_file_owner.py",
-      "sha256": "5a3917ada6a0118c9b7c3633d1f6e446368f3bc3b53fe7fd2482145ac77f8ac0"
+      "sha256": "96d332ce1be089274c2b91091b93607ea16f1c42874fed2fdb5c82c3f683bf32"
     },
     {
       "path": "src/agents/webapi/project_folder_routes.py",
-      "sha256": "3959c8960cb408b33c3b068081ee6866a064eab4eafb07bda39fc86c74d0676f"
+      "sha256": "71fc4ca4ddca4bc7b05f4ca0a12be12ac48aabc0aa1e21bd0f7b038883aead99"
     },
     {
       "path": "src/agents/webapi/router.py",
@@ -7272,7 +7272,7 @@
     },
     {
       "path": "src/storage/workspace_artifact_blob_store.py",
-      "sha256": "6c9e55d36a8af98b550ad21eda3c33a60098d6710c4048523688f456bafce0de"
+      "sha256": "89a956b44ffd4e7a3d2a8d377766391b94c55d04a361f8d12510225126cbfd3b"
     },
     {
       "path": "src/type_system.py",

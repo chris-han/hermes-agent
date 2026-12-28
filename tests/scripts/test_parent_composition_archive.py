@@ -125,7 +125,8 @@ def test_bad_composition_stops_the_isolated_launcher_before_pm_bootstrap(
     assert "PM must not run" not in error
 
 
-def test_native_source_composition_preserves_committed_resource_paths_and_bytes(tmp_path, isolated_git_defaults):
+@pytest.mark.parametrize("provider", [b"ASSETS = {}\n", b"\xef\xbb\xbfASSETS = {}\n"], ids=["plain", "utf8-bom"])
+def test_native_source_composition_preserves_committed_resource_paths_and_bytes(tmp_path, isolated_git_defaults, provider):
     from scripts.build_hermes_windows import stage_parent_composition
 
     source = tmp_path / "Runtime source"
@@ -141,7 +142,7 @@ def test_native_source_composition_preserves_committed_resource_paths_and_bytes(
     ]:
         target = source / key
         target.parent.mkdir(exist_ok=True, parents=True)
-        target.write_bytes(b"ASSETS = {}\n" if key.endswith(".py") else "声音\n".encode())
+        target.write_bytes(provider if key.endswith(".py") else "声音\n".encode())
     revision = _commit(source)
     destination = stage_parent_composition(source, agent)
     metadata = verify(destination)

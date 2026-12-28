@@ -237,10 +237,10 @@ def list_workspace_folder_entries(request: Request,response: Response,path: str 
                                   max_depth: Annotated[int,Query(ge=0,le=6)] = 6,
                                   max_entries: Annotated[int,Query(ge=1,le=20_000)] = 20_000):
     from agents.webapi.project_file_owner import list_workspace_entries
-    with _owner(request,response) as (ctx,pdb,conn):
+    with _owner(request,response) as (ctx, _pdb, _conn):
         workspace=str(ctx.workspace_root)
         root,entries=list_workspace_entries(ctx.workspace_root,path,max_depth,max_entries)
-    with _owner(request,response) as (ctx,pdb,conn):
+    with _owner(request,response) as (ctx, _pdb, _conn):
         if str(ctx.workspace_root)!=workspace:
             raise HTTPException(409,"WORKSPACE_FOLDER_CHANGED")
     return {"root":root,"entries":entries}

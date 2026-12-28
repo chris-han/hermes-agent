@@ -236,6 +236,39 @@ class WorkspaceArtifactBlobStore:
             valid = False
         return valid
 
+    def _valid_html(self, stream: BinaryIO) -> bool:
+        from services.original_html_source import decode
+
+        try:
+            decode(stream.read(self._max_bytes + 1))
+        except (ValueError, UnicodeError, LookupError):
+            return False
+        return True
+
+    @staticmethod
+    def _valid_generated_json(stream: BinaryIO) -> bool:
+        def invalid_constant(value):
+            raise ValueError("INVALID_MEDIA_TYPE")
+
+        try:
+            payload = stream.read().decode("utf-8")
+            return isinstance(json.loads(payload, parse_constant=invalid_constant), dict)
+        except (UnicodeError, ValueError, RecursionError):
+            return False
+
+    def _valid_xlsx(self, stream: BinaryIO) -> bool:
+        try:
+            with zipfile.ZipFile(stream) as archive:
+                names = set(archive.namelist())
+                return (
+                    {"[Content_Types].xml", "xl/workbook.xml"} <= names
+                    and not any("vbaproject" in name.lower() for name in names)
+                    and sum(item.file_size for item in archive.infolist()) <= self._max_bytes * 4
+                    and all(item.file_size <= self._max_bytes for item in archive.infolist())
+                )
+        except zipfile.BadZipFile:
+            return False
+
     def _detect(self, stream: BinaryIO, name: str, declared: str, *, generated_json: bool = False) -> str:
         if not name or any(char in name for char in ("/", "\\", "\x00", ":")):
             raise ValueError("INVALID_MEDIA_TYPE")
@@ -261,36 +294,17 @@ class WorkspaceArtifactBlobStore:
             raise ValueError("INVALID_MEDIA_TYPE")
         magic = stream.read(8)
         stream.seek(0)
-        if suffix in {".html", ".htm"}:
-            from services.original_html_source import decode
-            try:
-                decode(stream.read(self._max_bytes + 1))
-                valid = True
-            except (ValueError, UnicodeError, LookupError):
-                valid = False
-            stream.seek(0)
-        elif suffix == ".json":
-            try:
-                payload = stream.read().decode("utf-8")
-                def invalid_constant(value):
-                    raise ValueError("INVALID_MEDIA_TYPE")
-                valid = isinstance(json.loads(payload, parse_constant=invalid_constant), dict)
-            except (UnicodeError, ValueError, RecursionError):
-                valid = False
-            stream.seek(0)
+        validators = {
+            ".html": self._valid_html,
+            ".htm": self._valid_html,
+            ".json": self._valid_generated_json,
+            ".xlsx": self._valid_xlsx,
+            ".docx": self._valid_docx,
+        }
+        if suffix in validators:
+            valid = validators[suffix](stream)
         elif suffix == ".pdf":
             valid = magic.startswith(b"%PDF-")
-        elif suffix == ".xlsx":
-            try:
-                with zipfile.ZipFile(stream) as archive:
-                    names = set(archive.namelist())
-                    valid = {"[Content_Types].xml", "xl/workbook.xml"} <= names and not any("vbaproject" in name.lower() for name in names)
-                    valid = valid and sum(item.file_size for item in archive.infolist()) <= self._max_bytes * 4
-                    valid = valid and all(item.file_size <= self._max_bytes for item in archive.infolist())
-            except zipfile.BadZipFile:
-                valid = False
-        elif suffix == ".docx":
-            valid = self._valid_docx(stream)
         else:
             valid = not magic.startswith((b"MZ", b"PK", b"%PDF-", b"\x7fELF"))
             try:

@@ -162,7 +162,7 @@ def stage_parent_composition(parent: Path, hermes: Path) -> Path:
             if relative.is_absolute() or '..' in relative.parts or not (member.isfile() or member.isdir()):
                 raise ValueError('parent composition contains an unsafe archive entry')
         stream.extractall(destination, filter="data")
-    provider = ast.parse((destination / 'src/plugins/sensevoice_stt/provider.py').read_text(encoding='utf-8'))
+    provider = ast.parse((destination / 'src/plugins/sensevoice_stt/provider.py').read_text(encoding='utf-8-sig'))
     assets = next(ast.literal_eval(node.value) for node in provider.body
                   if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'ASSETS' for t in node.targets))
     revision = '2365baeacb507f821a0c8120fcee3d484dba7a07'
