@@ -147,3 +147,33 @@ async def test_profile_preflight_shares_single_worker_but_cannot_lease(monkeypat
     assert not live.watchers and not live.passive
     idle.set()
     await boot
+
+
+@pytest.mark.asyncio
+async def test_warmup_observation_finishes_at_real_ready_and_retirement_boundaries(monkeypatch, tmp_path):
+    import asyncio
+    import json
+
+    from gateway.native_duplex import service as module
+    from gateway.native_duplex.resources import Sample
+
+    live = service(tmp_path)
+    sample = Sample(11000, 40000, 10500, 0, 400000, 2, 4, 0)
+    rows = []
+    monkeypatch.setattr(module.log, "info", lambda template, *args: rows.append((template, args)))
+    monkeypatch.setattr(module.time, "monotonic", lambda: 2.0)
+    live.reason = "starting"
+    live.warmups.begin(sample, 0.0)
+    live.warmups.observe(sample, 1.0)
+    boot = asyncio.get_running_loop().create_future()
+    boot.set_result(None)
+    assert await live._check_boot(boot, 2.0, 60.0) is None
+    assert live.reason == "ready" and live.lease is None
+    row, = live.warmups.snapshot()["completed"]
+    assert row["outcome"] == "ready" and row["sample_coverage"]
+    assert any(json.loads(args[-1]) == row for template, args in rows if "cold-start evidence" in template)
+    live.warmups.begin(sample, 1.0)
+    live.worker = None
+    await live._retire("pressure")
+    assert live.warmups.snapshot()["completed"][-1]["outcome"] == "pressure"
+    assert not live.warmups.snapshot()["completed"][-1]["sample_coverage"]

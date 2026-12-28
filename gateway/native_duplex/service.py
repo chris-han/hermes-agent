@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import sys
 import time
@@ -11,6 +12,7 @@ from pathlib import Path
 from .assets import MODEL_ID, Catalog
 from .process import ModelLock, NativeProcess
 from .resources import Guard
+from .warmup_evidence import WarmupEvidence
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +35,7 @@ class VoiceService:
         self.closed = self.fault = False
         self.wake = asyncio.Event()
         self.policy = Guard()
+        self.warmups = WarmupEvidence()
         self._vacant_at = None
 
     def watch(self, client, *, passive=False):
@@ -136,6 +139,7 @@ class VoiceService:
             "start_time": round(child.identity[1] * 100) if child else None,
             "retired": self.retired, "resources": asdict(self.sample) if self.sample else None,
             "sample_observed_at": self.sample_observed_at,
+            "cold_start_evidence": self.warmups.snapshot(),
             "recovery": {
                 "process_failures": self.policy.failures,
                 "resource_retirements": self.policy.resource_retirements,
@@ -151,7 +155,14 @@ class VoiceService:
             self.reason = reason
             self._record()
 
+    def _finish_warmup(self, outcome):
+        row = self.warmups.finish(outcome, time.monotonic())
+        if row is not None:
+            log.info("Native voice cold-start evidence model=%s %s", MODEL_ID,
+                     json.dumps(row, separators=(",", ":")))
+
     async def _retire(self, reason):
+        self._finish_warmup(reason)
         self.reason = reason
         proc, self.worker = self.worker, None
         self.lease, self.epoch = None, ""
@@ -202,6 +213,7 @@ class VoiceService:
         if boot.done():
             await boot
             log.info("Native voice model warmup ready duration_ms=%d", round((now - (deadline - 60)) * 1000))
+            self._finish_warmup("ready")
             self._set("ready")
             return None
         if now >= deadline:
@@ -254,6 +266,7 @@ class VoiceService:
                         telemetry.sample, child.identity if child else None,
                     )
                     self.sample_observed_at = time.time()
+                    self.warmups.observe(self.sample, time.monotonic())
                     reason = policy.observe(self.sample, live=child is not None, now=now)
                     if child is not None:
                         if reason:
@@ -265,6 +278,7 @@ class VoiceService:
                     elif self.watchers and not self.closed and not self.runner._draining:
                         self.preparation = "model"
                         self._set("starting")
+                        self.warmups.begin(self.sample, time.monotonic())
                         self.worker = await asyncio.to_thread(NativeProcess, catalog)
                         self._record()
                         deadline = time.monotonic() + 60
@@ -282,6 +296,7 @@ class VoiceService:
         finally:
             vacant = not self.watchers
             try:
+                self._finish_warmup("cancelled")
                 await self._retire("unsupported" if self.reason == "unsupported" else "offline")
                 if boot:
                     await asyncio.gather(boot, return_exceptions=True)
