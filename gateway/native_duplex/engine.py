@@ -40,6 +40,7 @@ class Conversation:
         self.encode = encode
         self.active = False
         self.features = deque()
+        self.deferred = deque()
 
     def start(self, language, history, persona=""):
         if self.active or language not in ("zh", "en"):
@@ -70,6 +71,7 @@ class Conversation:
         self.abort()
         self.talker.synchronize()
         self.features.clear()
+        self.deferred.clear()
         self.turn = self.echo = self.dialogue = None
         self.listener.reset()
         self.detector.reset()
@@ -179,25 +181,14 @@ class Conversation:
                 self.origin = None
                 return (), None
             token = TOOL_OPEN
-        events = list(dialogue.consume(token))
+        events = list(dialogue.consume(token)) if token is not None else []
         if events and events[-1].kind == "header":
             self.direct_text = ""
             # The fixed assistant header is not an additional microphone tick.
             first = self.thinker.interaction_header(delegate_enabled=True)
             events.extend(dialogue.consume(first.token))
-        # The pinned model writes a complete tool body in nonacoustic slots.
-        # The next physical frame still advances exactly once; parser bounds
-        # every request and a foreign/malformed call has no execution authority.
         if dialogue.call is not None:
-            while dialogue.call is not None:
-                next_choice = self.thinker.interaction_tool_step(dialogue.previous)
-                events.extend(dialogue.consume(next_choice.token))
-            if events[-1].kind == "delegate_proposal":
-                # The v5.1 fused call-after-reply contract consumes closing tool
-                # marker before the next frame's END input.
-                self.thinker.interaction_tool_step(dialogue.previous)
-                dialogue.previous = END
-                dialogue.reply = None
+            events.extend(self._tool_slots())
         started = None
         handlers = {
             "reply_text": self._local_reply_text,
@@ -219,10 +210,54 @@ class Conversation:
             except ValueError:
                 self._local_rejected(event, sequence)
                 events.append(InteractionEvent("invalid_prediction", dialogue.generation))
-        if follow_up or any(e.kind in ("invalid_prediction", "delegate_proposal",
+        if (follow_up and dialogue.call is None) or any(e.kind in ("invalid_prediction", "delegate_proposal",
                                        "delegate_rejected", "yield") for e in events):
             self.origin = None
         return tuple(events), started
+
+    def _tool_slots(self):
+        """Amortize native non-acoustic slots without stalling capture or playback."""
+        dialogue = self.dialogue
+        if len(self.deferred) >= 32:
+            dialogue.interrupt()
+            return (InteractionEvent("delegate_rejected", dialogue.generation),)
+        for _ in range(3):
+            choice = self.thinker.interaction_tool_step(dialogue.previous)
+            events = dialogue.consume(choice.token)
+            if dialogue.call is None:
+                if events[-1].kind == "delegate_proposal":
+                    # Process the close marker, then END on the next acoustic slot.
+                    self.thinker.interaction_tool_step(dialogue.previous)
+                    dialogue.previous = END
+                dialogue.reply = None
+                return events
+        return ()
+
+    def _defer(self, dense):
+        # v5.1 tool slots are contiguous in the model context. Keep the actual
+        # dense frames in order, bounded by the call limit. VAD, echo rejection,
+        # overlap detection and PCM output run on every real microphone tick.
+        if self.dialogue.call is None:
+            for _ in range(min(2, len(self.deferred))):
+                self.thinker.step(*self.dialogue.input(), self.deferred.popleft())
+                self.dialogue.consume(PAD)
+            if not self.deferred:
+                return False
+        self.deferred.append(dense)
+        return True
+
+    def _think(self, sequence, dense):
+        if self._defer(dense):
+            return None, 0., None
+        started = self._refresh_context(sequence)
+        if self.words is None:
+            token, score = self._prediction(sequence, dense, self.dialogue.reply is not None)
+            return token, score, started
+        score = self.thinker.step(*self.words.input(), dense)
+        self.words.advance()
+        if self.words.input()[0] == PAD:
+            self.words = None
+        return PAD, score, started
 
     def ingest(self, sequence, packet):
         if not self.active:
@@ -235,6 +270,8 @@ class Conversation:
         evidence = self.detector.measure(np.zeros_like(samples) if echo else samples)
         onset = not self.turn.active and evidence.audible and not echo
         if onset:
+            if self.dialogue.call is not None:
+                self.dialogue.interrupt()
             self.origin = self.delegate_proposal = None
             self.suppressed = False
         clean = bytes(FRAME_BYTES) if echo else packet
@@ -247,16 +284,8 @@ class Conversation:
             raise RuntimeError("invalid native input clock")
         dense = self.features.popleft()
         interrupted, direct_events = None, ()
-        started = self._refresh_context(sequence)
+        token, score, started = self._think(sequence, dense)
         writing = self.dialogue.reply is not None
-        token = PAD
-        if self.words is not None:
-            score = self.thinker.step(*self.words.input(), dense)
-            self.words.advance()
-            if self.words.input()[0] == PAD:
-                self.words = None
-        else:
-            token, score = self._prediction(sequence, dense, writing)
         if self.floor.update(evidence, score, playing=self.playing is not None or writing):
             if self.playing is not None:
                 interrupted = (self.playing, self.floor.source)

@@ -11,7 +11,7 @@ import numpy as np
 
 from .device import floats
 from .floor import END, PAD, START
-from .speech import trusted_text
+from .speech import task_text, trusted_text
 
 VOCAB = 151936
 TOOL_OPEN, TOOL_CLOSE = 151657, 151658
@@ -118,7 +118,7 @@ def decode_delegate(envelope: str) -> DelegationProposal:
     # The pinned checkpoint's v5.1 serving override requires text only.
     # Absent kind is a task proposal, never an implicit interrupt/cancellation.
     kind = args.get("kind", "task")
-    text = trusted_text(args["text"])
+    text = task_text(args["text"]) if kind == "task" else trusted_text(args["text"])
     if kind not in {"task", "interrupt", "cancel"} or text.startswith(("/", "／")):
         raise ValueError("invalid native delegate proposal")
     return DelegationProposal(text, kind)

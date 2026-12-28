@@ -14,7 +14,7 @@ from gateway.session_surface import valid_native_utterance
 from hermes_state_runtime import get_session_admission
 
 from .history import DialogueHistory
-from .speech import trusted_text
+from .speech import task_text, trusted_text
 
 
 def identity_projection(soul):
@@ -167,9 +167,9 @@ class Chat:
         """Only the server's closed evidence can call this, never a socket payload."""
         self.verify()
         start, last, origin = stamp
-        value = trusted_text(text)
+        value = task_text(text)
         utterance = dict(epoch=self.epoch, start=start, last=last, end=origin, frame=frame, kind="task")
-        if (not self.epoch or self.current or value.startswith(("/", "／"))
+        if (not self.epoch or self.current
                 or not valid_native_utterance(utterance) or self.latest >= start):
             raise ValueError("invalid or replayed utterance")
         key = f"duplex-{self.epoch}-{origin}"

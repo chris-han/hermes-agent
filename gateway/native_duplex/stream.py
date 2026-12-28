@@ -8,7 +8,7 @@ import uuid
 from time import perf_counter_ns
 
 from .speech import FRAME_BYTES, PLAY_BYTES
-from .speech import trusted_text
+from .speech import task_text, trusted_text
 
 _INPUT = struct.Struct("<I")
 _OUTPUT = struct.Struct("<II")
@@ -143,7 +143,8 @@ class VoiceStream:
             return await self.event("delegateRejected")
         self._require_live()
         try:
-            words = trusted_text(proposal["text"])
+            validate = task_text if proposal["kind"] == "task" else trusted_text
+            words = validate(proposal["text"])
         except ValueError:
             return await self.event("delegateRejected")
         if proposal["kind"] in ("cancel", "interrupt") and self.response is not None:

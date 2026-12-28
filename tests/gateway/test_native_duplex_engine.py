@@ -188,3 +188,56 @@ def test_elapsed_silence_cannot_manufacture_an_answer_to_a_fragment():
         frame = c.ingest(i, SILENCE)
         assert not frame.interaction and not frame.started and not frame.audio
     c.end()
+
+
+def slow_tool(c, model, width):
+    from types import SimpleNamespace
+    from gateway.native_duplex.interaction import TOOL_CLOSE
+
+    generated = []
+    def decode(token):
+        generated.append(token)
+        choice = TOOL_CLOSE if len(generated) == width else 28
+        return SimpleNamespace(token=choice)
+
+    model.interaction_tool_step = decode
+    return generated
+
+
+def test_long_native_tool_yields_to_audio_and_commits_only_at_the_actual_completion_frame():
+    c, model = conversation({21: TOOL_OPEN})
+    input_turn(c)
+    generated = slow_tool(c, model, 36)
+    frames = []
+    events = []
+    for i in range(21, 63):
+        before = len(generated)
+        frame = c.ingest(i, SILENCE)
+        assert len(generated) - before <= 4
+        frames.append(frame)
+        for event in frame.interaction:
+            if event.kind == "delegate_proposal":
+                assert i > 21 and c.take_delegate(20, i)
+                events.append((event.kind, event.proposal.text))
+    assert len(generated) == 37 and events == [("delegate_proposal", "Look it up")]
+    assert not c.deferred
+    # Physical frames queued during a non-acoustic call enter the model exactly once.
+    assert len([row for row in model.calls if row[0] in ("physical", "frame")]) == 63
+    c.end()
+
+
+@pytest.mark.parametrize("control", ["onset", "stop", "overflow"])
+def test_pending_tool_has_no_effect_after_barge_stop_or_bounded_decode(control):
+    c, model = conversation({21: TOOL_OPEN})
+    input_turn(c)
+    generated = slow_tool(c, model, 800 if control == "overflow" else 24)
+    first = c.ingest(21, SILENCE)
+    assert len(generated) <= 3 and first.interaction[-1].kind == "tool_started"
+    if control == "stop":
+        c.abort()
+    for i in range(22, 105):
+        frame = c.ingest(i, SPEECH if control == "onset" and i < 27 else SILENCE)
+        assert not any(e.kind == "delegate_proposal" for e in frame.interaction)
+        assert not c.take_delegate(20, i)
+    assert not c.deferred and c.dialogue.call is None
+    c.end()

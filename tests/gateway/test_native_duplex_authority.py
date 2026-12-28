@@ -212,3 +212,17 @@ async def test_typed_successor_invalidates_settled_voice_result(fixture):
     await owner.submit(route.actor, Submission("typed", route.ref, {"text": "新问题。"}, "queue"))
     _settle(db, owner, "新回答。")
     assert await route.answer(turn) is None
+
+
+@pytest.mark.parametrize("proposal", [
+    "先别操作，等我说完。", "请暂时不要搜索。", "我还没有说完", "等一下，先停止。",
+    "Do not look it up.", "Please don't send this yet.", "Wait a second.", "I'm not finished.",
+])
+@pytest.mark.asyncio
+async def test_withheld_or_incomplete_request_never_enters_chat(fixture, proposal):
+    db, _, route, _, _ = fixture
+    route.start("voice", "zh")
+    with pytest.raises(ValueError):
+        await route.submit([1, 17, 30], proposal, frame=31)
+    assert not list_session_admissions(db, session_id="chat")
+    assert route.current is None and route.latest == -1

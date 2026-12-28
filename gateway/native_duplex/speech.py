@@ -25,6 +25,26 @@ def trusted_text(value: object) -> str:
     return value.strip()
 
 
+# A tool prediction can reproduce an explicit request to wait, stop, or
+# withhold action. Reject those proposals before admission. A trailing limit
+# on an affirmative task (e.g. read only, do not send) stays attached to it.
+_WITHHELD = re.compile(
+    r"^(?:(?:好的?|那个|嗯|麻烦|请|你|先|暂时|现在|还是|就|再|给我)[，, ]*)*"
+    r"(?:不要|别|不用|不必|无需|不能|不允许|不需要|请勿|勿|取消|停(?:下|止|一停)|等等|等一?[下会]|稍等)"
+    r"|^(?:please\s+)?(?:don['’]t|do\s+not|never|no\s+need|wait|hold\s+on|stop|cancel|pause)\b"
+    r"|(?:我)?(?:还)?(?:没|没有)(?:说|讲|问|输入|发)完"
+    r"|\bi(?:['’]m| am)\s+not\s+(?:done|finished)\b", re.IGNORECASE,
+)
+
+
+def task_text(value: object) -> str:
+    text = trusted_text(value)
+    normalized = unicodedata.normalize("NFKC", text).lstrip(" ，,。.!！?？")
+    if not normalized or normalized.startswith("/") or _WITHHELD.search(normalized):
+        raise ValueError("withheld or incomplete voice request")
+    return text
+
+
 def ready_sentence(value: str) -> tuple[str, str]:
     """Flush only a stable phrase boundary, never a partial decimal or word."""
     end = 0
