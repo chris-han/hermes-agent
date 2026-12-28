@@ -229,6 +229,85 @@ describe('native voice on the current Composer', () => {
     expect(audio.open).toHaveBeenCalledOnce()
   })
 
+  it('passively observes the selected Chat before the first gesture without starting capture', async () => {
+    const { result } = nativeDesktop()
+    await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+    const [wire] = sockets
+    act(() => wire.ready())
+    const connection = $connection.get()!
+    act(() => $connection.set({ ...connection, logs: ['new presentation snapshot'], isMaximized: true }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(5) })
+    expect(sockets).toHaveLength(1)
+    expect(wire.sent.map(msg => msg.type)).toEqual(['voice.watch'])
+    expect(result.current.view).toMatchObject({ ready: true, active: false })
+    expect(audio.open).not.toHaveBeenCalled()
+  })
+
+  it('keeps the single cold Start across equivalent connection and window descriptor publications', async () => {
+    const { result } = nativeDesktop()
+    const connection = $connection.get()!
+    // The first Start's render and the connection republish can be one batch.
+    act(() => {
+      expect(result.current.start()).toBe(true)
+      $connection.set({ ...connection, logs: ['new snapshot'], isMaximized: true })
+    })
+    expect(result.current.view).toMatchObject({ active: true, ready: false, capturing: false })
+    await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+    const [wire] = sockets
+    act(() => $connection.set({ ...connection, nativeOverlayWidth: 3, windowButtonPosition: { x: 7, y: 4 } }))
+    act(() => wire.ready())
+    expect(sockets).toHaveLength(1)
+    expect(wire.sent.map(msg => msg.type)).toEqual(['voice.watch', 'voice.start'])
+    expect(audio.open).not.toHaveBeenCalled()
+    await act(async () => { wire.message({ type: 'voice.started', language: 'zh' }) })
+    expect(audio.open).toHaveBeenCalledOnce()
+    act(() => $connection.set({ ...connection, logs: ['later snapshot'] }))
+    expect(result.current.view?.capturing).toBe(true)
+    expect(wire.close).not.toHaveBeenCalled()
+  })
+
+  it.each(['instance', 'authority', 'visibility'])(
+    'cancels the earlier cold Start on actual descriptor %s change at the same endpoint', async changed => {
+      const { result } = nativeDesktop()
+      const base = $connection.get()!
+      const gatewayEndpoint = { profile_id: 'work', instance_id: 'alpha', authority_epoch: 7 }
+      const first = { ...base, gatewayEndpoint, isVisible: true }
+      act(() => $connection.set(first))
+      await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+      const oldWire = sockets.at(-1)!
+      const oldStart = result.current.start
+      act(() => { expect(oldStart()).toBe(true) })
+
+      const replacement = changed === 'instance' ? { ...first, gatewayEndpoint: { ...gatewayEndpoint, instance_id: 'beta' } }
+        : changed === 'authority' ? { ...first, gatewayEndpoint: { ...gatewayEndpoint, authority_epoch: 8 } }
+          : { ...first, isVisible: false }
+
+      act(() => $connection.set(replacement))
+      await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+      const newWire = sockets.at(-1)!
+      expect(newWire).not.toBe(oldWire)
+      expect(oldWire.close).toHaveBeenCalledOnce()
+      act(() => newWire.ready())
+      act(() => { expect(oldStart()).toBe(false) })
+      expect(newWire.sent.map(msg => msg.type)).toEqual(['voice.watch'])
+      expect(audio.open).not.toHaveBeenCalled()
+    }
+  )
+
+  it('preserves authority identity when nested IPC descriptor keys are reordered', async () => {
+    const { result } = nativeDesktop()
+    const base = $connection.get()!
+    const first = { ...base, gatewayEndpoint: { profile_id: 'work', instance_id: 'alpha', authority_epoch: 7 } }
+    act(() => $connection.set(first))
+    await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+    const wire = sockets.at(-1)!
+    act(() => { expect(result.current.start()).toBe(true) })
+    act(() => $connection.set({ ...base, gatewayEndpoint: { authority_epoch: 7, instance_id: 'alpha', profile_id: 'work' } } as typeof first))
+    act(() => wire.ready())
+    expect(wire.sent.map(msg => msg.type)).toEqual(['voice.watch', 'voice.start'])
+    expect(audio.open).not.toHaveBeenCalled()
+  })
+
   it('retains one warm restart gesture after End before the new observer view commits', async () => {
     const { result } = nativeDesktop()
     await act(async () => { await vi.advanceTimersByTimeAsync(2) })

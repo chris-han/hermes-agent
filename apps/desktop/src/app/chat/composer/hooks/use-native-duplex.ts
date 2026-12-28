@@ -3,6 +3,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import type { HermesConnection } from '@/global'
 import { inactive, LocalVoice, type NativeView } from '@/lib/local-voice-live'
 import { DesktopAudio } from '@/lib/native-duplex-audio'
 import { nativeDial, nativeVoiceProjection, resolveNativeVoiceLanguage } from '@/lib/native-duplex-contract'
@@ -30,6 +31,35 @@ interface VoiceStart {
   timeout: ReturnType<typeof setTimeout>
 }
 
+// Electron republishes the entire connection descriptor for window/chrome
+// events and refreshes the log snapshot. Those fields do not replace the
+// authenticated backend. Keep all other fields (including unknown future
+// authority fields and the native gatewayEndpoint instance/authority epoch).
+// Window visibility/minimize changes deliberately remain significant.
+const presentationOnlyConnectionFields = new Set([
+  'customWindowControls', 'darwinMajor', 'isFullscreen', 'isMaximized',
+  'logs', 'nativeOverlayWidth', 'windowButtonPosition'
+])
+
+function nativeConnectionIdentity(connection: HermesConnection): string {
+  const authority = Object.fromEntries(Object.entries(connection)
+    .filter(([field]) => !presentationOnlyConnectionFields.has(field)))
+
+  // IPC republishes new objects; key order is not a transport change either.
+  // This identity is local to the renderer and must never be logged or sent.
+  return JSON.stringify(authority, (_field, value: unknown) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, (value as Record<string, unknown>)[key]]))
+      : value)
+}
+
+function nativeTransport(connection: HermesConnection | null) {
+  const address = window.hermesDesktop && isWindowsPlatform() ? nativeEndpoint(connection) : null
+  const transportIdentity = address && connection ? nativeConnectionIdentity(connection) : null
+
+  return { address, transportIdentity }
+}
+
 function useNativeVoiceScope(locale: string, session?: string | null, draft?: FreshVoiceDraft) {
   const visible = usePaneVisible()
   const connection = useStore($connection)
@@ -39,7 +69,7 @@ function useNativeVoiceScope(locale: string, session?: string | null, draft?: Fr
   const connectionId = scope.connectionId || ambient.connectionId
   useStore($voiceLiveStatus)
   const status = currentVoiceStatus()
-  const address = window.hermesDesktop && isWindowsPlatform() ? nativeEndpoint(connection) : null
+  const { address, transportIdentity } = nativeTransport(connection)
   const local = Boolean(address)
   const selected = status?.mode === 'local-duplex'
   const pending = local && !status
@@ -49,8 +79,8 @@ function useNativeVoiceScope(locale: string, session?: string | null, draft?: Fr
   const endpoint = sameOwner ? address : null
   const language = resolveNativeVoiceLanguage(locale, preference)
 
-  const ownerScope = visible && selected && conversation && endpoint && language
-    ? JSON.stringify([endpoint, connectionId, profile, locale, preference])
+  const ownerScope = visible && selected && conversation && endpoint && language && transportIdentity
+    ? JSON.stringify([transportIdentity, connectionId, profile, locale, preference])
     : null
 
   const canAttach = Boolean(ownerScope && !session && draft && scope.target === 'main')
@@ -58,7 +88,7 @@ function useNativeVoiceScope(locale: string, session?: string | null, draft?: Fr
 
   return {
     ambient, canAttach, connection, connectionId, conversation, endpoint, key, language,
-    ownerScope, pending, preference, profile, selected, status
+    ownerScope, pending, preference, profile, selected, status, transportIdentity
   }
 }
 
@@ -84,19 +114,21 @@ function nativeControls(
   return { view, canStart }
 }
 
-/** Keep an authenticated observer only in the selected local Chat. Each transport
- * replacement discards the voice epoch, even if it resolves to the same Chat. */
+/** Keep an authenticated observer only in the selected local Chat. A different
+ * authoritative transport discards the epoch; a presentation-only replay does not. */
 export function useNativeDuplex(
   session: string | null | undefined, locale: string, beforeMicOpen: () => Promise<void>,
   draft?: FreshVoiceDraft
 ) {
   const scope = useNativeVoiceScope(locale, session, draft)
-  const { ambient, canAttach, connection, connectionId, endpoint, key, ownerScope, profile } = scope
+  const { ambient, canAttach, connection, connectionId, endpoint, key, ownerScope, profile, transportIdentity } = scope
+  const refreshIdentity = transportIdentity ?? connection
   const [observed, setObserved] = useState<{ key: string; view: NativeView } | null>(null)
   // Observer state changes synchronously, before React commits the next view.
   // A Start gesture must use the current owner, not a prior render's readiness.
   const latestObserved = useRef<{ key: string; view: NativeView } | null>(null)
   const owner = useRef<LocalVoice | null>(null)
+  const currentOwnerScope = useRef<string | null>(null)
   const stop = useRef<(() => void) | null>(null)
   const release = useRef(beforeMicOpen)
   release.current = beforeMicOpen
@@ -115,11 +147,18 @@ export function useNativeDuplex(
     }
   }, [])
 
-  useLayoutEffect(() => () => cancel('scope-changed'), [cancel, connection, ownerScope])
+  useLayoutEffect(() => {
+    currentOwnerScope.current = ownerScope
+
+    return () => {
+      currentOwnerScope.current = null
+      cancel('scope-changed')
+    }
+  }, [cancel, ownerScope])
 
   useLayoutEffect(() => {
     void refreshVoiceLiveStatus().catch(() => undefined)
-  }, [ambient.profile, ambient.connectionId, connection])
+  }, [ambient.profile, ambient.connectionId, refreshIdentity])
 
   useLayoutEffect(() => {
     if (!key || !endpoint || !session) { return }
@@ -193,7 +232,7 @@ export function useNativeDuplex(
       owner.current = null
       stop.current = null
     }
-  }, [cancel, connection, connectionId, endpoint, key, locale, profile, session])
+  }, [cancel, connectionId, endpoint, key, locale, profile, session])
 
   useLayoutEffect(() => {
     if (!binding || intent.current !== binding.request) { return }
@@ -225,6 +264,12 @@ export function useNativeDuplex(
     window.hermesDesktop?.logLine?.('[native-voice-start] explicit-start-request')
 
     if (intent.current) { return false }
+
+    if (!ownerScope || currentOwnerScope.current !== ownerScope) {
+      window.hermesDesktop?.logLine?.('[native-voice-start] start-rejected reason=scope')
+
+      return false
+    }
 
     if (session) {
       // An old event callback must not Start a different session, even if the
@@ -270,7 +315,7 @@ export function useNativeDuplex(
     })
 
     return true
-  }, [canAttach, cancel, draft, key, session])
+  }, [canAttach, cancel, draft, key, ownerScope, session])
 
   const end = useCallback(() => {
     if (intent.current) { cancel('end') } else { stop.current?.() }
