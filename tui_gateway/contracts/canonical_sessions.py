@@ -104,6 +104,7 @@ class CanonicalSnapshotInfo(SessionInventoryFields):
     profile_name: str | None = None
     cwd: str | None = None
     launch_request: dict[str, JsonValue] | None = None
+    max_turns: int | None = None
     reasoning_effort: str | None = None
     reasoning_effort_wire: str | None = None
     service_tier: str | None = None

@@ -311,6 +311,10 @@ def local_session_info(authority, ref):
         # resuming client can tell "same flags again" from a real override attempt.
         import json
         info['launch_request'] = json.loads(policy.request_json)
+        # This is the cap for the NEXT turn, not the original creation flag
+        # or the gateway-wide default. Null represents an existing unlimited cap.
+        from hermes_cli.config import TURN_LIMIT_UNLIMITED
+        info['max_turns'] = None if policy.max_turns == TURN_LIMIT_UNLIMITED else policy.max_turns
     info.update(_classic_cli_fields(authority, ref, live, agent, policy))
     return info
 

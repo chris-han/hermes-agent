@@ -257,6 +257,11 @@ def check_resume_policy(args, snapshot):
     frozen = dict((info or {}).get("launch_request") or {})
     if info and "cwd" in info:
         frozen["cwd"] = info["cwd"]
+    # A committed /budget is an explicit owner edit. When the owner exposes
+    # the effective finite cap, repeating a resume flag must match that cap,
+    # not a now-superseded creation-time value.
+    if info and type(info.get("max_turns")) is int:
+        frozen["max_turns"] = info["max_turns"]
     if "model" in requested and requested["model"] == frozen.get("model_requested"):
         requested["model"] = frozen.get("model")  # the alias the owner resolved at creation
     elif "model" in requested and requested["model"] != frozen.get("model") and "model_requested" not in frozen:

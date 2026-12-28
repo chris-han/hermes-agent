@@ -1,4 +1,4 @@
-"""Prepare the policy-only session edits: session-scope reasoning and the workspace (Move to project).
+"""Prepare session-scope reasoning, turn budget and workspace policy edits.
 
 Both rewrite the frozen LocalSessionPolicy the next turn runs under, re-bound like a model switch
 (policy identity covers config/cwd, so its config-secret reference is re-fingerprinted).
@@ -30,6 +30,21 @@ async def prepare_reasoning(authority, live, payload, prepared):
     return _rebind(authority, prepared, old, replace(old, config_json=json.dumps(frozen)))
 
 
+async def prepare_turn_budget(authority, live, payload, prepared):
+    """Explicit finite budget for this local session's subsequent turns only."""
+    from gateway.session_policy import restore_policy, SURFACES
+    from hermes_state_mutations import validate_action
+
+    validate_action('turn_budget', payload)
+    old = restore_policy(prepared['snapshot']['receipt']['policy'])
+    if old.source not in SURFACES:
+        # A hosted room/forwarded peer has a separate execution authority.
+        raise RuntimeStoreError('permission_denied')
+    frozen = old.config()
+    frozen.setdefault('agent', {})['max_turns'] = payload['max_turns']
+    return _rebind(authority, prepared, old, replace(old, config_json=json.dumps(frozen)))
+
+
 async def prepare_workspace(authority, live, payload, prepared):
     """Move to project: execution cwd and TERMINAL_CWD move together (restore_policy's invariant)."""
     import os
@@ -51,4 +66,4 @@ async def prepare_workspace(authority, live, payload, prepared):
     return _rebind(authority, prepared, old, policy, git={'branch': branch, 'root': root})
 
 
-PREPARE = {'reasoning': prepare_reasoning, 'workspace': prepare_workspace}
+PREPARE = {'reasoning': prepare_reasoning, 'turn_budget': prepare_turn_budget, 'workspace': prepare_workspace}
