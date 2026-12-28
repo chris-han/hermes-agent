@@ -58,6 +58,7 @@ class NativeProcess:
         from hermes_cli.local_runtime.processes import spawn_server
 
         self.lock = threading.Lock()
+        self.job_stopped = False
         self.proc, self.job = spawn_server(
             [str(catalog.python), "-I", "-B", "-S", "-u",
              str(Path(__file__).with_name("worker.py").resolve()), str(catalog.root), str(catalog.sdk)],
@@ -120,8 +121,12 @@ class NativeProcess:
         finally:
             # Only the Job created for this disposable, suspended child.
             if self.job is not None:
+                running = self.alive
                 self.job.close()
-            self.proc.wait(timeout=5)
+                self.proc.wait(timeout=5)
+                self.job_stopped = running and not self.alive
+            else:
+                self.proc.wait(timeout=5)
             for stream in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
                 stream.close()
         return graceful

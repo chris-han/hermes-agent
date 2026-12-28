@@ -33,6 +33,40 @@ def _check(status):
         raise OSError("native voice telemetry unavailable", status)
 
 
+class _Item(c.Structure):
+    _fields_ = [("name", w.LPWSTR), ("value", _Reading)]
+
+
+def owned_gpu_mib(rows, pids):
+    """WDDM dedicated bytes for this worker tree, summed across adapters only."""
+    prefixes = tuple(f"pid_{pid}_" for pid in pids)
+    seen = set()
+    total = 0
+    for name, status, value in rows:
+        if not name or not name.startswith(prefixes):
+            continue
+        if name in seen or status not in (0, 1) or not 0 <= value < 2**56:
+            return None
+        seen.add(name)
+        total += int(value)
+    return (total + (1 << 20) - 1) >> 20 if seen else None
+
+
+def _process_memory(pdh, counter, pids):
+    size = w.DWORD()
+    count = w.DWORD()
+    read = pdh.PdhGetFormattedCounterArrayW
+    result = read(counter, 0x200, c.byref(size), c.byref(count), None)
+    if c.c_uint(result).value != 0x800007D2 or not 0 < size.value <= 4 << 20:
+        return None
+    data = c.create_string_buffer(size.value)
+    _check(read(counter, 0x200, c.byref(size), c.byref(count), data))
+    if count.value * c.sizeof(_Item) > len(data):
+        return None
+    items = (_Item * count.value).from_buffer(data)
+    return owned_gpu_mib(((i.name, i.value.status, i.value.rate) for i in items), pids)
+
+
 class WindowsResources:
     """Use available device memory, not WDDM's incomplete per-process list.
 
@@ -46,6 +80,7 @@ class WindowsResources:
         self.query = w.HANDLE()
         self.nv = c.WinDLL(str(catalog.system / "nvml.dll"), winmode=0x800)
         self.initialized = False
+        self._owned = ()
         try:
             self._setup()
         except BaseException:
@@ -89,6 +124,21 @@ class WindowsResources:
             self.pdh.PdhCloseQuery(self.query)
             self.query = None
 
+    def owned_dedicated(self):
+        # Optional, separate query. Failure never changes the guard's NVML data.
+        if not self._owned:
+            return None
+        handle, counter = w.HANDLE(), w.HANDLE()
+        _check(self.pdh.PdhOpenQueryW(None, 0, c.byref(handle)))
+        try:
+            _check(self.pdh.PdhAddEnglishCounterW(
+                handle, r"\GPU Process Memory(*)\Dedicated Usage", 0, c.byref(counter),
+            ))
+            _check(self.pdh.PdhCollectQueryData(handle))
+            return _process_memory(self.pdh, counter, self._owned)
+        finally:
+            self.pdh.PdhCloseQuery(handle)
+
     def sample(self, worker=None):
         info = _Info()
         info.size = c.sizeof(info)
@@ -109,11 +159,14 @@ class WindowsResources:
         if gpu.total < gpu.free or gpu.free <= 0 or util[0] > 100:
             raise OSError("invalid GPU metrics")
         rss = 0
+        self._owned = ()
         if worker is not None:
             p = psutil.Process(worker[0])
             if p.create_time() != worker[1] or Path(p.exe()) != self.catalog.python:
                 raise OSError("native owner changed")
-            rss = sum(child.memory_info().rss for child in (p, *p.children(recursive=True)))
+            tree = (p, *p.children(recursive=True))
+            rss = sum(child.memory_info().rss for child in tree)
+            self._owned = tuple(child.pid for child in tree)
         free = min(shutil.disk_usage(p).free for p in {self.catalog.root, self.catalog.system})
         return Sample(
             info.available * info.page_size >> 20,

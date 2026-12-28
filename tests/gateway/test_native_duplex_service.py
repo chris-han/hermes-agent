@@ -177,3 +177,103 @@ async def test_warmup_observation_finishes_at_real_ready_and_retirement_boundari
     await live._retire("pressure")
     assert live.warmups.snapshot()["completed"][-1]["outcome"] == "pressure"
     assert not live.warmups.snapshot()["completed"][-1]["sample_coverage"]
+
+
+@pytest.mark.asyncio
+async def test_trace_covers_guard_warmup_and_natural_worker_stop(monkeypatch, tmp_path):
+    import json
+
+    from gateway.native_duplex import service as module
+    from gateway.native_duplex import windows
+    from gateway.native_duplex.resources import Sample
+    from hermes_cli import config
+
+    monkeypatch.setattr(config, "load_config_readonly", lambda: {"voice": {"local_duplex_memory_trace": True}})
+    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(module.Catalog, "open", lambda path: object())
+    monkeypatch.setattr(module.ModelLock, "acquire", lambda self: True)
+
+    class Resource:
+        def sample(self, worker):
+            return Sample(13000, 30000, 2600 if worker else 10700, 10, 50000, 3, 5, 2100 if worker else 0)
+
+        def owned_dedicated(self):
+            return 8050
+
+        def close(self):
+            pass
+
+    class Worker(Child):
+        def boot(self):
+            pass
+
+        def close(self):
+            self.alive = False
+            return True
+
+    monkeypatch.setattr(windows, "WindowsResources", lambda catalog: Resource())
+    monkeypatch.setattr(module, "NativeProcess", lambda catalog: Worker())
+    live = VoiceService(SimpleNamespace(_running=True, _draining=False), tmp_path)
+    live.watchers.add(object())
+    cycles = []
+
+    async def advance(_):
+        import asyncio
+        await asyncio.sleep(0)
+        cycles.append(live.reason)
+        if live.reason == "ready" or len(cycles) > 12:
+            live.closed = True
+
+    monkeypatch.setattr(live, "_pause", advance)
+    await live._run()
+    report = json.loads((tmp_path / "logs" / "native-voice-memory.json").read_bytes())
+    phases = [row["phase"] for row in report["events"]]
+    assert phases[0] == "inventory" and phases[-1] == "stopped"
+    assert "warming" in phases and "ready" in phases
+    assert report["peak_owned_dedicated_mib"] == 8050
+    assert report["ended_at"] and report["cold_starts"]["completed"][0]["outcome"] == "ready"
+    assert live.retired["graceful"] and not live.trace.enabled
+
+
+@pytest.mark.asyncio
+async def test_trace_censors_unsupported_inventory_without_leaking_error(monkeypatch, tmp_path):
+    from gateway.native_duplex import service as module
+    from hermes_cli import config
+
+    def unavailable(path):
+        raise ValueError("private path")
+
+    monkeypatch.setattr(config, "load_config_readonly", lambda: {"voice": {"local_duplex_memory_trace": True}})
+    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(module.Catalog, "open", unavailable)
+    monkeypatch.setattr(module.ModelLock, "acquire", lambda self: True)
+    live = VoiceService(SimpleNamespace(_running=True, _draining=False), tmp_path)
+    live.watchers.add(object())
+    await live._run()
+    report = (tmp_path / "logs" / "native-voice-memory.json").read_bytes()
+    assert live.reason == "unsupported" and b"unsupported" in report and b"private path" not in report
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("warming,job_stop,recover", [(True, True, True), (True, False, False), (False, True, False)])
+async def test_pressure_during_boot_only_rearms_confirmed_owned_job_stop(tmp_path, warming, job_stop, recover):
+    from gateway.native_duplex.resources import Sample
+
+    class Booting(Child):
+        def close(self):
+            self.alive = False
+            self.job_stopped = job_stop
+            return False
+
+    live = service(tmp_path)
+    sample = Sample(13000, 30000, 10700, 15, 50000, 0, 0, 0)
+    if warming:
+        live.warmups.begin(sample, 0.)
+        live.reason = "starting"
+    live.worker = Booting()
+    await live._retire_resource(live.worker, "pressure", 2.)
+    assert live.retired["exited"] and not live.retired["graceful"]
+    assert live.policy.resource_retirements == int(recover)
+    assert live.policy.failures == int(not recover)
+    results = [live.policy.observe(sample, live=False, now=5+i) for i in range(3)]
+    assert results == (["pressure", "pressure", ""] if recover else ["device"] * 3)
