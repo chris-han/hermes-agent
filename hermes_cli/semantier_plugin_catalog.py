@@ -3,6 +3,8 @@ import json
 import re
 from urllib.request import Request, urlopen
 
+from pm.filesystem import is_junction
+
 
 REPO = "chris-han/semantier-skills"
 INDEX = f"https://api.github.com/repos/{REPO}/contents/marketplace/index.json?ref=main"
@@ -62,7 +64,7 @@ def verify_setup_tree(row, selection, root):
     import hermes_yaml
     operation = setup_operation(row, selection)
     path = root / "plugin.yaml"
-    if root.is_symlink() or path.is_symlink():
+    if root.is_symlink() or is_junction(root) or path.is_symlink() or is_junction(path):
         raise ValueError("Unsafe setup package")
     try:
         manifest = hermes_yaml.safe_load(path.read_bytes())
@@ -152,6 +154,18 @@ def resolve_selected_release(selection, identifier, ref, *, with_operations=Fals
     return (dict(selection), operations) if with_operations else dict(selection)
 
 
+def _release_files(path):
+    # Check before descending. Even a byte-identical redirected tree is mutable
+    # outside the installed package. Windows junctions are not symlinks.
+    if path.is_symlink() or is_junction(path):
+        raise ValueError("Semantier package contains a symbolic link or junction")
+    if path.is_dir():
+        for entry in sorted(path.iterdir(), key=lambda entry: entry.name):
+            yield from _release_files(entry)
+    elif path.is_file():
+        yield path
+
+
 def verify_release_tree(release, manifest, root, *, device_operations=(), strict_manifest=False):
     import hashlib
     if (manifest.get("name") != release["path"].split("/")[-1]
@@ -163,11 +177,9 @@ def verify_release_tree(release, manifest, root, *, device_operations=(), strict
             raise ValueError("Device operations differ from the selected release")
     digest = hashlib.sha256()
     pinned_manifest = None
-    for file in sorted(root.rglob("*"), key=lambda path: path.relative_to(root).parts):
+    for file in _release_files(root):
         relative = file.relative_to(root)
-        if file.is_symlink():
-            raise ValueError("Semantier package contains a symbolic link")
-        if file.is_file() and "__pycache__" not in relative.parts:
+        if "__pycache__" not in relative.parts:
             raw = file.read_bytes()
             if (device_operations or strict_manifest) and relative.as_posix() == "plugin.yaml":
                 pinned_manifest = raw
