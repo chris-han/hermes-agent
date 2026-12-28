@@ -10,15 +10,28 @@ import struct
 from dataclasses import asdict
 from time import perf_counter_ns
 
-from .speech import FRAME_BYTES
+from .speech import FRAME_BYTES, PLAY_BYTES
 
 _HEADER = struct.Struct("<II")
 _MAX_PCM = 750 * FRAME_BYTES
+_MAX_WIRE_PCM = _MAX_PCM + PLAY_BYTES
+
+
+def _pcm_bound(message, count):
+    if count <= _MAX_PCM:
+        return True
+    witness = message.get("complete", message.get("preview"))
+    audio = message.get("audio")
+    return (message.get("op") == "heard" and isinstance(witness, list) and len(witness) == 3
+            and all(type(i) is int for i in witness) and 0 <= witness[0] <= witness[1] <= witness[2]
+            and isinstance(audio, list) and len(audio) == 2 and all(type(i) is int and i >= 0 for i in audio)
+            and (witness[2] - witness[0] + 1 + min(witness[0], 5)) * FRAME_BYTES + PLAY_BYTES == count
+            and count <= _MAX_WIRE_PCM)
 
 
 def send(stream, message: dict, pcm=b""):
     meta = json.dumps(message, allow_nan=False, ensure_ascii=False, separators=(",", ":")).encode()
-    if len(meta) > 32768 or len(pcm) > _MAX_PCM:
+    if len(meta) > 32768 or not _pcm_bound(message, len(pcm)):
         raise ValueError("native message limit")
     stream.write(_HEADER.pack(len(meta), len(pcm)))
     stream.write(meta)
@@ -36,10 +49,10 @@ def _read(stream, n):
 
 def receive(stream):
     length, count = _HEADER.unpack(_read(stream, _HEADER.size))
-    if not 0 < length <= 32768 or count > _MAX_PCM:
+    if not 0 < length <= 32768 or count > _MAX_WIRE_PCM:
         raise ValueError("native message limit")
     message = json.loads(_read(stream, length))
-    if not isinstance(message, dict):
+    if not isinstance(message, dict) or not _pcm_bound(message, count):
         raise ValueError("invalid message")
     return message, _read(stream, count) if count else b""
 
@@ -47,7 +60,7 @@ def receive(stream):
 _CONTROLS = {
     "resolve": lambda call, msg: call.resolve_candidate(msg["origin"], msg["accepted"]),
     "delegate": lambda call, msg: call.take_delegate(msg["origin"], msg["words"]),
-    "interaction_result": lambda call, msg: call.receive_delegate_result(msg["origin"], msg["text"]),
+    "interaction_result": lambda call, msg: call.receive_delegate_result(msg["origin"], msg["text"], msg.get("status", "done")),
     "answer": lambda call, msg: call.answer(msg["generation"], msg["origin"], msg["text"]),
     "drained": lambda call, msg: call.drained(msg["generation"]),
     "abort": lambda call, msg: call.abort(),
@@ -86,9 +99,12 @@ def exchange_frame(state, request, pcm):
             ]
             block = done.pcm
         if frame.audio is not None:
-            if block:
-                raise ValueError("ambiguous native output")
-            number, index, block = frame.audio
+            number, index, audio = frame.audio
+            if len(audio) != PLAY_BYTES:
+                raise ValueError("invalid native output")
+            # The authenticated stamp describes the witness prefix; audio is
+            # a fixed-size suffix. A truly duplex frame may contain both.
+            block += audio
             response["audio"] = [number, index]
             response["synthesis_us"] = round(sum(call.talker.last_timings) * 1000)
         return response, block

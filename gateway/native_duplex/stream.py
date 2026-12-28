@@ -19,6 +19,10 @@ class VoiceStream:
         self.client, self.scope, self.decode = client, scope, decode
         self.direct = direct
         self.witnessed = None
+        self.history_origin = None
+        self.history_reply = ""
+        self.history_written = False
+        self.delegated_origin = None
         self.epoch = self.evidence = self.review = self.stamp = None
         self.recognition = self.response = None
         self.used = False
@@ -54,7 +58,20 @@ class VoiceStream:
         await self._discard_candidate()
         await self._discard_response()
 
+    async def _stage_history(self, *, close=False):
+        if not self.direct or self.history_origin is None:
+            return
+        value = self.history_reply.strip()
+        await self.chat.stage_dialogue(self.history_origin, assistant=value or None, close=close)
+        if close:
+            self.history_origin = None
+            self.history_reply = ""
+            self.history_written = False
+            await self.chat.project_dialogue()
+
     async def stop(self):
+        if self.direct and self.history_origin is not None and self.chat.active():
+            await self._stage_history(close=True)
         self.epoch = None
         self.chat.end()
         await self._discard()
@@ -65,6 +82,8 @@ class VoiceStream:
             raise PermissionError("native voice unavailable")
         self.used = True
         epoch = uuid.uuid4().hex
+        if self.direct:
+            await self.chat.project_dialogue()
         history = self.chat.history()
         if not await self.service.start(self.client, epoch, language, history):
             raise PermissionError("voice already in use")
@@ -114,6 +133,11 @@ class VoiceStream:
             # Normal local speech remains in the interaction model. A complete
             # witness is a prerequisite, never automatically a Hermes input.
             self.witnessed = (stamp, words) if words is not None else None
+            if words is not None:
+                self.history_origin = stamp[2]
+                await self.chat.stage_dialogue(stamp[2], user=words)
+                if self.history_written:
+                    await self._stage_history()
             await self._maybe_delegate()
             if not self.playing:
                 await self.event("listening" if words is not None else rejected)
@@ -132,6 +156,7 @@ class VoiceStream:
         if not meta["accepted"]:
             return
         self.witnessed = None
+        self.delegated_origin = stamp[2]
         # The existing owner still admits/verifies the exact witnessed text.
         # This task is independent of native audio and lexical progression.
         self.response = asyncio.create_task(self._terminal(stamp, words))
@@ -154,9 +179,13 @@ class VoiceStream:
                 turn = task.result()
             except ValueError:
                 self.chat.invalidate()
+                if self.direct and self.delegated_origin is not None:
+                    await self._answer(self.delegated_origin, None)
                 await self.event("unclear")
                 return
             await self._answer(turn.origin, await self.chat.answer(turn))
+            if self.direct:
+                await self.chat.project_dialogue()
             return
         self.recognition = None
         try:
@@ -171,9 +200,12 @@ class VoiceStream:
             await self._resolve(reading.text)
 
     async def _answer(self, origin, words):
-        if self.direct and words:
-            meta, _ = await self.service.call(self.client, "interaction_result", origin=origin, text=words)
-            if not meta["accepted"] and not self.playing:
+        if self.direct:
+            status = "done" if words else "failed"
+            text = words or "The background result is unavailable to voice. Check the chat for its actual outcome."
+            meta, _ = await self.service.call(self.client, "interaction_result", origin=origin, text=text, status=status)
+            self.delegated_origin = None
+            if (not meta["accepted"] or not words) and not self.playing:
                 await self.event("inChat")
             return
         if not words:
@@ -206,6 +238,10 @@ class VoiceStream:
             synthesisUs=result.get("synthesis_us", 0), first="audio" in result and result["audio"][1] == 0,
         )
         if result["onset"]:
+            if self.direct:
+                await self._stage_history(close=True)
+                self.history_reply = ""
+                self.history_written = False
             await self._discard_candidate()
             self.evidence = Evidence(self.decode)
             if not self.playing:
@@ -215,13 +251,25 @@ class VoiceStream:
             if self.playing and generation == self.generation:
                 self.playing = self.finished = False
                 await self.event("yield", generation=generation, reason=reason)
+        witness = result.get("complete", result.get("preview"))
+        # Utterance retains up to five pre-onset acoustic frames for witness.
+        witness_bytes = (witness[2] - witness[0] + 1 + min(witness[0], 5)) * FRAME_BYTES if witness else 0
+        expected = witness_bytes + (PLAY_BYTES if "audio" in result else 0)
+        if witness_bytes < 0 or len(block) != expected:
+            raise ValueError("invalid native duplex packet length")
         if "preview" in result:
-            self.evidence.preview(result["preview"], block)
+            self.evidence.preview(result["preview"], block[:witness_bytes])
         if "complete" in result:
             self.stamp = result["complete"]
-            self.recognition = asyncio.create_task(self.evidence.finish(self.stamp, block))
+            self.recognition = asyncio.create_task(self.evidence.finish(self.stamp, block[:witness_bytes]))
             await self.event("checking")
         if self.direct:
+            for interaction in result.get("interaction", ()):
+                if interaction.get("kind") == "reply_text":
+                    self.history_reply += interaction.get("delta", "")
+                elif interaction.get("kind") in ("tool_started", "text_finished"):
+                    self.history_written = True
+                    await self._stage_history()
             if any(e.get("kind") == "delegate_proposal" for e in result.get("interaction", ())):
                 await self._maybe_delegate()
             if "started" in result:
@@ -231,7 +279,7 @@ class VoiceStream:
                 self.playing, self.finished, self.index = True, False, 0
                 await self.event("reply", generation=self.generation, preparationUs=0)
         if "audio" in result:
-            await self._output(result["audio"], block)
+            await self._output(result["audio"], block[witness_bytes:])
         if self.playing and result["finished"] == self.generation:
             self.finished = True
             await self.event("finished", generation=self.generation)

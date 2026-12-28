@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .acoustic import Completed, EchoGuard, Utterance
-from .floor import Floor, ForcedReply
+from .floor import END, Floor, ForcedReply
 from .interaction import InteractionEvent, NativeDialogue, witnessed_task
 from .speech import FRAME_BYTES, WAIT, SpeechQueue, ready_sentence, speech_chunks, trusted_text
 
@@ -152,12 +152,14 @@ class Conversation:
         self.delegate_origin = origin
         return True
 
-    def receive_delegate_result(self, origin, text):
+    def receive_delegate_result(self, origin, text, status="done"):
         """Keep a matching task result pending; never force it into spoken audio."""
         if (not self.direct or not self.active or type(origin) is not int
                 or origin != self.delegate_origin or self.delegate_result is not None):
             return False
-        self.delegate_result = trusted_text(text)
+        if status not in ("done", "failed", "stopped"):
+            return False
+        self.delegate_result = (trusted_text(text), status)
         return True
 
     def _refresh_context(self):
@@ -165,7 +167,7 @@ class Conversation:
         # at an idle native lexical boundary, never block the microphone loop.
         if (self.delegate_result is not None and not self.turn.active and self.candidate is None
                 and self.playing is None and self.dialogue.reply is None and self.dialogue.call is None):
-            self.thinker.result(self.delegate_result)
+            self.thinker.interaction_result(*self.delegate_result)
             self.delegate_result = self.delegate_origin = None
 
     def _speak_local(self, value, sequence, *, final):
@@ -195,6 +197,19 @@ class Conversation:
             # The fixed assistant header is not an additional microphone tick.
             first = self.thinker.interaction_header(delegate_enabled=self.delegate_enabled)
             events.extend(dialogue.consume(first.token))
+        # The pinned model writes a complete tool body in nonacoustic slots.
+        # The next physical frame still advances exactly once; parser bounds
+        # every request and a foreign/malformed call has no execution authority.
+        if dialogue.call is not None:
+            while dialogue.call is not None:
+                next_choice = self.thinker.interaction_tool_step(dialogue.previous)
+                events.extend(dialogue.consume(next_choice.token))
+            if events[-1].kind == "delegate_proposal":
+                # The v5.1 fused call-after-reply contract consumes closing tool
+                # marker before the next frame's END input.
+                self.thinker.interaction_tool_step(dialogue.previous)
+                dialogue.previous = END
+                dialogue.reply = None
         started = None
         for event in events:
             try:
@@ -272,7 +287,7 @@ class Conversation:
 
         if complete is not None:
             # Unconfirmed fragments during playback cannot acquire a result slot.
-            if self.playing is None and not self.unconfirmed:
+            if (self.direct or self.playing is None) and not self.unconfirmed:
                 self.candidate = complete.completed
             else:
                 complete = None
@@ -291,6 +306,6 @@ class Conversation:
                 # The precomputed second block can follow on the next input
                 # tick. Then resume the 160 ms native sample cadence.
                 self.next_audio = sequence + (1 if self.index == 1 else 2)
-        preview = None if self.unconfirmed or self.playing else self.turn.preview()
+        preview = None if self.unconfirmed or (self.playing and not self.direct) else self.turn.preview()
         return Frame(complete, self.output.pop(), interrupted, finished, onset, echo, score, preview,
                      direct_events, started)

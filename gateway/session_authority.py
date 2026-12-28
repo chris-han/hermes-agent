@@ -224,6 +224,13 @@ class SessionAuthority:
     async def attach(self, actor, ref):
         self.authorize(actor, ref, 'session:read')
         live = self.sessions[ref.session_id]
+        # Existing native receipts were written by the authenticated voice owner.
+        # Reopening the canonical chat projects any idle receipt after a crash.
+        from gateway.native_duplex.history import project_owner_idle
+        from gateway.session_runtime_workers import tracked_write
+        await tracked_write(self, partial(project_owner_idle, self, ref, actor))
+        self.authorize(actor, ref, 'session:read')
+        live = self.sessions[ref.session_id]
         from gateway.session_local_recovery import local_history
         with live.event_stream.lock:
             subscription = next((key for key, member in live.subscribers.items()
@@ -949,6 +956,10 @@ class SessionAuthority:
                 # ``rescan`` on this still-live drain, which must claim it rather than exit.
                 from gateway.session_runtime_workers import tracked_write
                 await tracked_write(self, partial(end_idle_acp_session, self, ref.session_id))
+                # Local conversation may have continued after its own voice
+                # socket closed while this asynchronous task was executing.
+                from gateway.native_duplex.history import project_owner_idle
+                await tracked_write(self, partial(project_owner_idle, self, ref))
                 if live.rescan:
                     continue
                 return

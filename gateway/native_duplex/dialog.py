@@ -176,6 +176,16 @@ class Thinker:
         self._prefill([*_RESULT_HEADER, *words, END])
         return words
 
+    def interaction_result(self, spoken, status):
+        """Insert the checkpoint's real tool-result role, not a forced spoken answer."""
+        if status not in ("done", "failed", "stopped"):
+            raise ValueError("invalid native result control")
+        rendered = "<|im_start|>tool\nresult " + status + "\n" + spoken + "<|im_end|>"
+        ids = self.tokenizer.encode(rendered, add_special_tokens=False).ids
+        if not ids or ids[0] != HEADER[0] or ids[-1] != END:
+            raise ValueError("invalid native result role")
+        self._prefill(ids)
+
     def _room(self, n=1):
         if self.position + n <= _CONTEXT:
             return
@@ -288,6 +298,12 @@ class Thinker:
         for token in HEADER:
             x = self._advance(token, False, False, None)
         return self.lexical.predict(x, delegate_enabled=delegate_enabled, require_word=True)
+
+    def interaction_tool_step(self, token):
+        """Generated tool body occupies nonacoustic slots as upstream v5.1."""
+        if self.lexical is None:
+            raise RuntimeError("native interaction not enabled")
+        return self.lexical.predict(self._advance(token, False, False, None), delegate_enabled=True)
 
     def interaction_step(self, token, yielded, closed, dense, *, pad_bias=0.0, delegate_enabled=False):
         """One physical native frame, genuine lexical and independent yield outputs."""

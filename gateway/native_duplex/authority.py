@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import uuid
 from dataclasses import dataclass, replace
 
 from gateway.config import Platform
@@ -11,6 +10,7 @@ from gateway.session_contract import Submission
 from gateway.session_results import admission_result
 from hermes_state_runtime import get_session_admission
 
+from .history import DialogueHistory
 from .speech import trusted_text
 
 
@@ -33,6 +33,13 @@ class Chat:
         self.active = active
         self.epoch = self.language = self.current = None
         self.latest = -1
+        self.dialogue_history = DialogueHistory(self)
+
+    async def stage_dialogue(self, origin, *, user=None, assistant=None, close=False):
+        return await asyncio.to_thread(self.dialogue_history.stage, origin, user, assistant, close)
+
+    async def project_dialogue(self):
+        return await asyncio.to_thread(self.dialogue_history.project)
 
     def verify(self):
         owner, actor = self.owner, self.actor
@@ -65,7 +72,13 @@ class Chat:
             except ValueError:
                 continue
             recent.append({"role": role, "text": words})
-        return json.dumps(recent, ensure_ascii=False, separators=(",", ":")) if recent else ""
+        # A local pair can be staged while the same session's canonical task
+        # writer is busy; never make the native model forget it on reconnect.
+        for _, pending in self.dialogue_history.pending():
+            for role in ("user", "assistant"):
+                if pending.get(role):
+                    recent.append({"role": role, "text": pending[role]})
+        return json.dumps(recent[-12:], ensure_ascii=False, separators=(",", ":")) if recent else ""
 
     def start(self, epoch, language):
         self.verify()
@@ -97,7 +110,7 @@ class Chat:
                 or not all(type(i) is int for i in stamp)
                 or not self.latest < start <= last or origin - last != 13):
             raise ValueError("invalid or replayed utterance")
-        key = f"duplex-{uuid.uuid4().hex}-{origin}"
+        key = f"duplex-{self.epoch}-{origin}"
         first = self.latest == -1
         self.latest = origin
         turn = self.current = Turn(self.epoch, origin, key)
