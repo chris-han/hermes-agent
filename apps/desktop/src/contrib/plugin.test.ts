@@ -159,15 +159,15 @@ it('fences project calls, undeclared routes, stale results and denied operations
   const scope = { userId: 'u', workspaceId: 'w', organizationId: 'o' }
   const authorize = vi.fn().mockResolvedValue(true)
   const ctx = createPluginContext('example', undefined, {
-    scope, authorize, application: { routes: ['/example'], revision: 'two', operations: ['geo.read'] }
+    scope, authorize, application: { routes: ['/example'], revision: 'two', operations: ['example.read'] }
   })
   expect(() => ctx.register({ id: 'foreign', area: ROUTES_AREA, data: { path: '/foreign' }, render: () => null })).toThrow(/Undeclared/)
   const read = ctx.project!.request
-  const path = '/api/semantier-proxy/api/geo/cases?project=p_12345678&revision=1'
+  const path = '/api/semantier-proxy/api/plugins/example/v1/example.read/cases?project=p_12345678&revision=1'
   const request = vi.fn().mockResolvedValue(Response.json({}))
   vi.stubGlobal('fetch', request)
   try {
-    await expect(read(path.replace('cases', 'send'))).rejects.toThrow(/denied/)
+    await expect(read(path.replace('example.read', 'example.write'))).rejects.toThrow(/denied/)
     await expect(read('https://example.invalid')).rejects.toThrow(/denied/)
     await expect(read(path, { method: 'POST' })).rejects.toThrow(/denied/)
     expect(request).not.toHaveBeenCalled()
