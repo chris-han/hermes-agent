@@ -178,6 +178,26 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
   return handleReplayGapEvent(ctx)
 }
 
+/** Native local speech commits outside the backend model's message.complete lifecycle.
+ *  Reuse authoritative transcript hydration; do not fake an LLM turn or navigate. */
+export function handleNativeHistoryEvent(ctx: GatewayEventContext): boolean {
+  const { deps, event, payload, sessionId, fromActiveSource } = ctx
+
+  if (String(event.type) !== 'session.updated' || (payload as { history_changed?: boolean })?.history_changed !== true) {
+    return false
+  }
+
+  const storedId = String((payload as { session_id?: string })?.session_id ?? '')
+  const bound = sessionId ? deps.sessionStateByRuntimeIdRef.current.get(sessionId)?.storedSessionId : null
+
+  if (sessionId && sessionId === event.session_id && storedId === (bound ?? sessionId) && fromActiveSource() &&
+      sessionId === deps.activeSessionIdRef.current) {
+    void deps.hydrateFromStoredSession(3, storedId, sessionId)
+  }
+
+  return true
+}
+
 /** session.replay_gap: the owner's replay window no longer covers this
  *  viewer, so re-snapshot the matching pane or tile authoritatively. */
 function handleReplayGapEvent(ctx: GatewayEventContext): boolean {

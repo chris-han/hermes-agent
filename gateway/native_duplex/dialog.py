@@ -176,6 +176,13 @@ class Thinker:
         self._prefill([*_RESULT_HEADER, *words, END])
         return words
 
+    def interaction_user(self, words):
+        """Restore the independently witnessed correction after acoustic yield."""
+        header = self.tokenizer.encode("<|im_start|>user\n", add_special_tokens=False).ids
+        if not header or header[0] != HEADER[0]:
+            raise ValueError("invalid native user role")
+        self._prefill([*header, *self.encode(words), END])
+
     def interaction_result(self, spoken, status):
         """Insert the checkpoint's real tool-result role, not a forced spoken answer."""
         if status not in ("done", "failed", "stopped"):

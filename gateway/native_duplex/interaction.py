@@ -14,6 +14,7 @@ import numpy as np
 
 from .device import floats
 from .floor import END, PAD, START
+from .speech import trusted_text
 
 VOCAB = 151936
 TOOL_OPEN, TOOL_CLOSE = 151657, 151658
@@ -38,10 +39,12 @@ def native_system_prompt(language):
     tool_json = json.dumps(_DELEGATE_SCHEMA, ensure_ascii=False)
     tool_text = "You are provided with the following tools:\n\n<tools>\n" + tool_json + "\n</tools>"
     boundary = (
-        "\n\nSpeak directly for ordinary conversation. For delegated work, use only the user's exact spoken words. "
-        "A useful brief acknowledgment may precede a delegate call; do not claim work is complete before a result."
+        "\n\nSpeak directly for ordinary conversation. Delegate complex reasoning, analysis, judgments and "
+        "workspace tasks; the background receives the user's actual request. After interruption, follow the new request, "
+        "not your old reply. Brief acknowledgment is not completion or proof of dispatch."
         if language == "en" else
-        "\n\n普通对话直接回答。委派工作只能使用用户实际说出的原话；必要时先简短口头回应，未收到结果不要声称工作已完成。"
+        "\n\n普通对话直接回答。复杂推理、深入分析、判断和工作区任务必须委派；后台收到用户实际请求。"
+        "被打断后优先理解新请求，不继续原答案。简短回应不代表已经提交或完成。"
     )
     return ("<|im_start|>system\n" + tool_text + "<|im_end|><|im_start|>system\n"
             + _DELEGATION_TEXT[language] + boundary + "<|im_end|>")
@@ -224,13 +227,15 @@ class NativeDialogue:
 
 
 def witnessed_task(proposal: DelegationProposal, words: str):
-    """Conservative first-stage routing: only the actual complete user words.
+    """A native model may propose task routing, never the authorized task text.
 
-    No implied authority to interrupt/cancel current Work or execute model tool
-    data. Those operations require the existing scoped control owner. Caller
-    still verifies the native epoch, origin, principal and exact one-shot lease.
+    The caller consumes the exact current acoustic origin and scoped lease.
+    Independent ASR determines the user input; punctuation or paraphrase in
+    the local proposal cannot alter it. Cancel/interrupt retain their owner.
     """
-    if (proposal.kind != "task" or not isinstance(words, str)
-            or not words.strip() or proposal.text.split() != words.split()):
+    if proposal.kind != "task":
         return None
-    return words.strip()
+    try:
+        return trusted_text(words)
+    except ValueError:
+        return None

@@ -13,6 +13,9 @@ interface NativeCopy {
   discard: string
   unclear: string
   inChat: string
+  delegateSubmitted: string
+  delegateRejected: string
+  delegateBusy: string
   stopReply: string
   opening: string
   startBlocked: string
@@ -27,7 +30,10 @@ const english: NativeCopy = {
   newChat: 'Press the microphone to connect this new chat',
   check: 'Check what I heard before sending', send: 'Send to Fidelis', edit: 'Edit in draft', discard: 'Discard',
   unclear: 'I couldn’t hear that clearly. Please say it again.',
-  inChat: 'See the full reply in Chat.', stopReply: 'Stop the reply and keep listening', opening: 'Opening the microphone',
+  inChat: 'See the full reply in Chat.',
+  delegateSubmitted: 'Sent to Fidelis.', delegateRejected: 'Not sent to Fidelis. Please say it again or use Chat.',
+  delegateBusy: 'Fidelis is still working. Use Chat to steer that task.',
+  stopReply: 'Stop the reply and keep listening', opening: 'Opening the microphone',
   startBlocked: 'Voice start is unavailable in this chat', modelAvailable: 'Model available',
   modelUnavailable: 'Model unavailable', modelUnknown: 'Model availability not verified',
   reason: {
@@ -47,6 +53,8 @@ const chinese: NativeCopy = {
   newChat: '点击麦克风连接新对话',
   check: '请核对听到的内容', send: '发给 Fidelis', edit: '放入草稿修改', discard: '丢弃',
   unclear: '没听清，请再说一次。', inChat: '请在对话中查看完整回复。',
+  delegateSubmitted: '已交给 Fidelis。', delegateRejected: '未提交给 Fidelis，请重新说明或使用对话框。',
+  delegateBusy: 'Fidelis 正在处理任务，请通过对话框调整该任务。',
   stopReply: '停止回复，继续聆听', opening: '正在打开麦克风',
   startBlocked: '当前对话无法启动语音', modelAvailable: '语音模型可用',
   modelUnavailable: '语音模型不可用', modelUnknown: '尚未核验语音模型可用性',

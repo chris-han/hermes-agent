@@ -114,10 +114,28 @@ class DialogueHistory:
                     db._append_messages_in_transaction(conn, target, messages, reject_active_turn_lease=True)
                 _sql(conn, "DELETE FROM state_meta WHERE key=?", "DELETE FROM state_meta WHERE key=%s", (key,))
                 count += 1
+            if count:
+                _sql(conn, "UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?",
+                     "UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=%s", (identity,))
             return count
+        return self._commit_projection(write)
+
+    def _commit_projection(self, write):
+        """A durable transcript commit and its scoped live notification share the owner lock."""
         from hermes_state_errors import SessionActiveWriteGuardError, SessionTurnLeaseLostError
+        chat = self.chat
+        events = chat.owner.sessions[chat.ref.session_id].event_stream
         try:
-            return db._execute_write(write)
+            with events.lock:
+                chat.verify()
+                count = chat.owner.db._execute_write(write)
+                if count:
+                    handle = chat.owner._handle(chat.ref)
+                    events.publish(chat.ref.session_id, {
+                        "session_id": chat.ref.session_id, "revision": handle.revision,
+                        "execution_generation": handle.execution_generation, "history_changed": True,
+                    }, event_type="session.updated")
+                return count
         except (SessionActiveWriteGuardError, SessionTurnLeaseLostError):
             # Existing writer owns it. The receipt remains durable for retry.
             return 0

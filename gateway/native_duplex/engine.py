@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .acoustic import Completed, EchoGuard, Utterance
-from .floor import END, Floor, ForcedReply
+from .floor import END, PAD, Floor, ForcedReply
 from .interaction import InteractionEvent, NativeDialogue, witnessed_task
 from .speech import FRAME_BYTES, WAIT, SpeechQueue, ready_sentence, speech_chunks, trusted_text
 
@@ -63,6 +63,7 @@ class Conversation:
         self.words = ForcedReply()
         self.direct_text = ""
         self.direct_stream = False
+        self.reorient = False
         self.delegate_proposal = self.delegate_origin = self.delegate_result = None
         if self.direct:
             self.dialogue = NativeDialogue(self.thinker.decode_interaction, delegate_enabled=self.delegate_enabled)
@@ -84,13 +85,19 @@ class Conversation:
         self.listener.reset()
         self.detector.reset()
 
-    def resolve_candidate(self, origin, accepted):
+    def resolve_candidate(self, origin, accepted, *, words=None):
         """Only a verified utterance supersedes the preceding answer slot."""
         if (not self.active or self.turn.active or type(origin) is not int
                 or origin != self.candidate or type(accepted) is not bool):
             return False
+        if self.direct and self.reorient and accepted:
+            try:
+                self.thinker.interaction_user(trusted_text(words))
+            except ValueError:
+                return False
         self.candidate = None
         if accepted:
+            self.reorient = False
             self.origin = origin
         return True
 
@@ -119,6 +126,7 @@ class Conversation:
             self.unconfirmed = True
         self.candidate = self.origin = self.next_audio = None
         self.pending = ()
+        self.reorient = self.direct and self.active
         self.talker.cancel()
         self.output.cancel()
         if self.playing is not None:
@@ -289,7 +297,12 @@ class Conversation:
             self.unconfirmed = False
             self.floor.clear()
         elif self.dialogue is not None:
-            direct_events, started = self._interact(choice, sequence)
+            if self.reorient:
+                # Keep acoustic frames live but never resume a cut reply before
+                # the new complete utterance has an independent witness.
+                self.dialogue.consume(PAD)
+            else:
+                direct_events, started = self._interact(choice, sequence)
         else:
             header = self.words.advance()
             if header:

@@ -14,7 +14,7 @@ export interface NativeView extends NativeAvailability {
   elapsedSeconds: number
   canAttach?: boolean
   review?: { origin: number; text: string }
-  notice?: 'unclear' | 'inChat'
+  notice?: 'unclear' | 'inChat' | 'delegateSubmitted' | 'delegateRejected' | 'delegateBusy'
   warning?: 'microphone' | 'overload'
 }
 
@@ -271,8 +271,22 @@ export class LocalVoice {
         break
 
       default:
-        throw new Error('Invalid voice event')
+        this.delegateNotice(msg.type)
     }
+  }
+
+  private delegateNotice(type: unknown) {
+    const notices = new Map<unknown, NativeView['notice']>([
+      ['voice.delegateSubmitted', 'delegateSubmitted'],
+      ['voice.delegateRejected', 'delegateRejected'],
+      ['voice.delegateBusy', 'delegateBusy']
+    ])
+
+    const notice = notices.get(type)
+
+    if (!notice) { throw new Error('Invalid voice event') }
+
+    this.update({ notice })
   }
 
   private listening() {

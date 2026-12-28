@@ -20,7 +20,7 @@ import { setSessionDraftingTool } from '@/store/tool-drafting'
 import { handleDesktopBridgeEvent } from './desktop-bridge'
 import { handleFreeTierEvent } from './free-tier'
 import { handleInputRequestEvent } from './input-requests'
-import { handleLifecycleEvent } from './lifecycle'
+import { handleLifecycleEvent, handleNativeHistoryEvent } from './lifecycle'
 import { handleMessageStreamEvent } from './message-stream'
 import { handleOnboardingEvent } from './onboarding'
 import { handleControlEvent } from './session-control'
@@ -84,6 +84,7 @@ const PROVIDER_WAIT_SUPERSEDING_EVENT_TYPES = new Set([
 // whether it did, so dispatch stops at the first taker.
 const HANDLERS: GatewayEventHandler[] = [
   handleLifecycleEvent,
+  handleNativeHistoryEvent,
   handleFreeTierEvent,
   handleOnboardingEvent,
   handleSessionInfoEvent,

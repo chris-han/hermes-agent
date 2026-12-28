@@ -58,7 +58,7 @@ def receive(stream):
 
 
 _CONTROLS = {
-    "resolve": lambda call, msg: call.resolve_candidate(msg["origin"], msg["accepted"]),
+    "resolve": lambda call, msg: call.resolve_candidate(msg["origin"], msg["accepted"], words=msg.get("words")),
     "delegate": lambda call, msg: call.take_delegate(msg["origin"], msg["words"]),
     "interaction_result": lambda call, msg: call.receive_delegate_result(msg["origin"], msg["text"], msg.get("status", "done")),
     "answer": lambda call, msg: call.answer(msg["generation"], msg["origin"], msg["text"]),

@@ -38,10 +38,13 @@ from tests.gateway.test_native_duplex_engine import Native, SILENCE, SPEECH
 
 class SyntheticInteraction(Native):
     """Produces controlled model token choices, not actual model inference."""
-    def __init__(self, predictions, delegate_words="Look it up"):
+    def __init__(self, predictions, delegate_words="Look it up", kind="task"):
         self.predictions = predictions
         self.frame_id = 0
         self.delegate_words = delegate_words
+        self.delegate_kind = kind
+    def interaction_user(self, words):
+        self.calls.append(("reorient", words))
     def enable_interaction(self, *, delegate_enabled=False):
         self.calls.append(("enable", delegate_enabled))
     def interaction_step(self, *args, **kwargs):
@@ -58,7 +61,8 @@ class SyntheticInteraction(Native):
         return SimpleNamespace(token=25)
     def decode_interaction(self, ids):
         if ids[0] == TOOL_OPEN:
-            return "<tool_call><function=delegate><parameter=text>" + self.delegate_words + "</parameter><parameter=kind>task</parameter></function></tool_call>"
+            return ("<tool_call><function=delegate><parameter=text>" + self.delegate_words
+                    + "</parameter><parameter=kind>" + self.delegate_kind + "</parameter></function></tool_call>")
         return "Local answer."
 
 
@@ -81,7 +85,7 @@ async def test_native_local_audio_while_hermes_work_is_pending(tmp_path, monkeyp
     # First utterance closes at 15; native Thinker proposes work at 18.
     # Second ordinary utterance closes at 34; direct local sentence at 36.
     model = SyntheticInteraction({16: TOOL_OPEN, 35: START, 36: END},
-                                 "Look it up" if valid_delegate else "Different task")
+                                 "Model paraphrase", "task" if valid_delegate else "cancel")
     state = SimpleNamespace(epoch=None, conversation=Conversation(
         model, model, model, model, lambda _: [13, 14], direct=True, delegate_enabled=True))
     events, audio = [], []
@@ -130,11 +134,13 @@ async def test_native_local_audio_while_hermes_work_is_pending(tmp_path, monkeyp
         if valid_delegate:
             await wait_for_rows(1)
             assert rows()[0]["payload"]["text"] == "Look it up"
+            assert ("voice.delegateSubmitted", None) in events
             started = claim_session_input(db, epoch=owner.epoch, session_id=ref.session_id)
             assert started["status"] == "started"
         else:
             await asyncio.sleep(0)
             assert not rows() and stream.response is None
+            assert ("voice.delegateRejected", None) in events
 
         await say("Carry on talking")
         assert len(rows()) == int(valid_delegate)
@@ -211,7 +217,15 @@ async def test_cold_owner_recovers_unclosed_local_receipt_without_duplicate_or_p
         assert not local_history(owner, ref)
         route.end()
         runner._native_voice.lease = None
+        events = owner.sessions[ref.session_id].event_stream
+        epoch, seq = events.watermark()
+        revision = owner._handle(ref).revision
         assert project_owner_idle(owner, ref, actor) == 1
+        assert owner._handle(ref).revision == revision + 1
+        changed = events.since(epoch, seq)["events"]
+        assert len(changed) == 1 and changed[0]["type"] == "session.updated"
+        assert changed[0]["payload"]["history_changed"] is True
+        assert changed[0]["payload"]["session_id"] == ref.session_id
         rows = local_history(owner, ref)
         assert [(row["role"], row["content"]) for row in rows] == [
             ("user", "Original local question"), ("assistant", "Local answer")]
@@ -304,5 +318,20 @@ def test_native_acknowledgment_audio_precedes_delegate_and_backchannel_has_no_ac
         frames = [c.ingest(sequence, SPEECH) for sequence in range(23, 27)]
         assert frames[-1].interrupted == (1, "user_talk_over")
         assert c.ingest(27, SILENCE).audio is None
+        # A new complete, independently verified correction owns the next
+        # lexical response. An old proposal cannot be spent on this origin.
+        for sequence in range(28, 40):
+            frame = c.ingest(sequence, SILENCE)
+        assert frame.complete is not None
+        assert c.resolve_candidate(frame.complete.completed, False)
+        model.predictions[40] = START  # An old model answer tries to resume.
+        assert c.ingest(40, SILENCE).started is None
+        for sequence in range(41, 57):
+            frame = c.ingest(sequence, SPEECH if sequence < 44 else SILENCE)
+        assert frame.complete is not None
+        assert c.resolve_candidate(frame.complete.completed, True,
+                                   words="请不要继续原题，深入判断这个问题。")
+        assert ("reorient", "请不要继续原题，深入判断这个问题。") in model.calls
+        assert not c.take_delegate(15, "Look it up")
     finally:
         c.end()
