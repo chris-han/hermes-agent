@@ -162,6 +162,32 @@ function useModifierHeld(): boolean {
   return held
 }
 
+function useDefaultRailWidth() {
+  const paneContributions = useContributions('panes')
+  const hiddenTreePanes = useStore($hiddenTreePanes)
+
+  return useMemo(() => {
+    const row = rootRow()
+    const workspaceIndex = row?.children.findIndex(child => allPaneIds(child).includes('workspace')) ?? -1
+    const leftTrack = workspaceIndex > 0 ? row?.children[workspaceIndex - 1] : undefined
+    const expandedTrack = leftTrack?.type === 'group' && leftTrack.minimized ? { ...leftTrack, minimized: false } : leftTrack
+
+    if (!expandedTrack) {
+      return ASIMOV_DEFAULT_RAIL_GEOMETRY.fallbackTrackWidth
+    }
+
+    const declaredWidth = fixedTrackSize(expandedTrack, 'row', {
+      paneFor: id => paneContributions.find(pane => pane.id === id),
+      paneGone: id => !paneContributions.some(pane => pane.id === id) || hiddenTreePanes.has(id),
+      overrides: {}
+    })
+
+    const resolvedWidth = declaredWidth ? resolveCssPx(document.documentElement, declaredWidth, true) : null
+
+    return resolvedWidth ?? ASIMOV_DEFAULT_RAIL_GEOMETRY.fallbackTrackWidth
+  }, [hiddenTreePanes, paneContributions])
+}
+
 export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }: TitlebarControlsProps) {
   const { locale, t } = useI18n()
   const { resolvedMode, setMode } = useTheme()
@@ -193,30 +219,9 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   // actively projecting chrome into the band right now.
   const titleBarLeft = useContributions('titleBar.left')
   const titleBarRight = useContributions('titleBar.right')
-  const paneContributions = useContributions('panes')
-  const hiddenTreePanes = useStore($hiddenTreePanes)
   const pageOwnsTitlebar = titleBarLeft.length + titleBarRight.length > 0
 
-  const defaultRailWidth = useMemo(() => {
-    const row = rootRow()
-    const workspaceIndex = row?.children.findIndex(child => allPaneIds(child).includes('workspace')) ?? -1
-    const leftTrack = workspaceIndex > 0 ? row?.children[workspaceIndex - 1] : undefined
-    const expandedTrack = leftTrack?.type === 'group' && leftTrack.minimized ? { ...leftTrack, minimized: false } : leftTrack
-
-    if (!expandedTrack) {
-      return ASIMOV_DEFAULT_RAIL_GEOMETRY.fallbackTrackWidth
-    }
-
-    const declaredWidth = fixedTrackSize(expandedTrack, 'row', {
-      paneFor: id => paneContributions.find(pane => pane.id === id),
-      paneGone: id => !paneContributions.some(pane => pane.id === id) || hiddenTreePanes.has(id),
-      overrides: {}
-    })
-
-    const resolvedWidth = declaredWidth ? resolveCssPx(document.documentElement, declaredWidth, true) : null
-
-    return resolvedWidth ?? ASIMOV_DEFAULT_RAIL_GEOMETRY.fallbackTrackWidth
-  }, [hiddenTreePanes, paneContributions])
+  const defaultRailWidth = useDefaultRailWidth()
 
   // POSITIONAL toggles: each button shows/hides everything on its physical
   // side of the main zone (the layout tree collapses the whole side), so they
@@ -592,6 +597,57 @@ function registeredOperationsWorkbench() {
   return operations && host?.workspaceRoutePaths?.has(operations.path) ? operations : undefined
 }
 
+function resolveOperationsNavigationTarget(
+  next: string, previewPath: string, previewActive: boolean, search: string,
+  previewSearch: string, cockpitChatPath: string | undefined
+): string | undefined {
+  if (routePathname(next) === previewPath) {
+    const query = new URLSearchParams(previewActive ? search : previewSearch)
+    const target = new URLSearchParams(next.split('?')[1]).get('destination')
+
+    if (target !== 'schedules') {
+      query.delete('schedule-view')
+    }
+
+    if (target) {
+      query.set('destination', target)
+    } else {
+      query.delete('destination')
+    }
+
+    return previewPath + (query.size ? `?${query.toString()}` : '')
+  }
+
+  if (next === NEW_CHAT_ROUTE && previewActive && cockpitChatPath) {
+    const query = new URLSearchParams(search)
+    const originalChat = query.get('cockpit-preview')
+    const workspace = query.get('workspace')
+
+    if (originalChat && workspace && query.has('goal')) {
+      return cockpitChatPath + '?' + new URLSearchParams({ 'cockpit-preview': originalChat, workspace })
+    }
+  }
+  return undefined
+}
+
+function functionalNavigationSelection({
+  compact, chat, activeGroup, groupCount, groupLabel, chatLabel, moreLabel
+}: {
+  compact: boolean
+  chat: boolean
+  activeGroup: number
+  groupCount: number
+  groupLabel: string | undefined
+  chatLabel: string
+  moreLabel: string
+}) {
+  const count = compact ? 1 : groupCount + 1
+  const selected = compact ? (chat || activeGroup >= 0 ? 0 : -1) : chat ? 0 : activeGroup < 0 ? -1 : activeGroup + 1
+  const compactLabel = chat ? chatLabel : groupLabel ?? moreLabel
+
+  return { count, selected, compactLabel }
+}
+
 function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string } }) {
   const { locale, t } = useI18n()
   const inventoryCopy = useInventoryCopy()
@@ -699,45 +755,16 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
       recordAction(action, 'click')
     }
 
-    if (routePathname(next) === previewPath) {
-      const query = new URLSearchParams(previewActive ? search : previewSearch.current)
-      const target = new URLSearchParams(next.split('?')[1]).get('destination')
-
-      if (target !== 'schedules') {
-        query.delete('schedule-view')
-      }
-
-      if (target) {
-        query.set('destination', target)
-      } else {
-        query.delete('destination')
-      }
-
-      navigateToWorkspacePage(navigate, previewPath + (query.size ? `?${query.toString()}` : ''))
-
-      return
-    }
-
-    if (next === NEW_CHAT_ROUTE && previewActive && cockpitChatPath) {
-      const query = new URLSearchParams(search)
-      const originalChat = query.get('cockpit-preview')
-      const workspace = query.get('workspace')
-
-      if (originalChat && workspace && query.has('goal')) {
-        navigateToWorkspacePage(navigate, cockpitChatPath + '?' + new URLSearchParams({ 'cockpit-preview': originalChat, workspace }))
-
-        return
-      }
-    }
-
-    navigateToWorkspacePage(navigate, next === NEW_CHAT_ROUTE ? chatPath.current : next)
+    const operationsTarget = resolveOperationsNavigationTarget(next, previewPath, previewActive, search, previewSearch.current, cockpitChatPath)
+    navigateToWorkspacePage(navigate, operationsTarget ?? (next === NEW_CHAT_ROUTE ? chatPath.current : next))
   }
 
   const compact = semantierUi && fit.compact && groups.length > 0
   const activeGroup = groups.findIndex(group => group.items.some(isDestinationActive))
-  const count = compact ? 1 : groups.length + 1
-  const selected = compact ? (chat || activeGroup >= 0 ? 0 : -1) : chat ? 0 : activeGroup < 0 ? -1 : activeGroup + 1
-  const compactLabel = chat ? t.settings.sections.chat : groups[activeGroup]?.label ?? navigationCopy.navigationMore
+  const { count, selected, compactLabel } = functionalNavigationSelection({
+    compact, chat, activeGroup, groupCount: groups.length, groupLabel: groups[activeGroup]?.label,
+    chatLabel: t.settings.sections.chat, moreLabel: navigationCopy.navigationMore
+  })
 
   useLayoutEffect(() => {
     if (!restoreFocus.current) {return}

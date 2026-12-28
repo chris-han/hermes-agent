@@ -189,6 +189,27 @@ class Conversation:
         self.next_audio = sequence + 1
         return self.generation
 
+    def _local_reply_text(self, event, sequence):
+        self.direct_text += event.delta
+        value, remainder = ready_sentence(self.direct_text)
+        if value and (self.playing is None or self.direct_stream):
+            self.direct_text = remainder
+            return self._speak_local(value, sequence, final=False)
+        return None
+
+    def _local_reply_close(self, _event, sequence):
+        # Speak emitted model acknowledgment or completed local text, not tool JSON.
+        value, self.direct_text = self.direct_text, ""
+        return self._speak_local(value, sequence, final=True)
+
+    def _local_delegate(self, event, _sequence):
+        self.delegate_proposal = (self.turn.start, event.proposal)
+
+    def _local_rejected(self, _event, sequence):
+        self.direct_text = ""
+        if self.direct_stream:
+            self._speak_local("", sequence, final=True)
+
     def _interact(self, choice, sequence):
         dialogue = self.dialogue
         events = list(dialogue.consume(choice.token))
@@ -211,31 +232,22 @@ class Conversation:
                 dialogue.previous = END
                 dialogue.reply = None
         started = None
+        handlers = {
+            "reply_text": self._local_reply_text,
+            "tool_started": self._local_reply_close,
+            "delegate_proposal": self._local_delegate,
+            "invalid_prediction": self._local_rejected,
+            "yield": self._local_rejected,
+            "text_finished": self._local_reply_close,
+        }
         for event in events:
+            handler = handlers.get(event.kind)
+            if handler is None:
+                continue
             try:
-                if event.kind == "reply_text":
-                    self.direct_text += event.delta
-                    value, remainder = ready_sentence(self.direct_text)
-                    if value and (self.playing is None or self.direct_stream):
-                        self.direct_text = remainder
-                        started = self._speak_local(value, sequence, final=False) or started
-                elif event.kind == "tool_started":
-                    # Speak already emitted model acknowledgment, not tool JSON.
-                    value, self.direct_text = self.direct_text, ""
-                    started = self._speak_local(value, sequence, final=True) or started
-                elif event.kind == "delegate_proposal":
-                    self.delegate_proposal = (self.turn.start, event.proposal)
-                elif event.kind in ("invalid_prediction", "yield"):
-                    self.direct_text = ""
-                    if self.direct_stream:
-                        self._speak_local("", sequence, final=True)
-                elif event.kind == "text_finished":
-                    value, self.direct_text = self.direct_text, ""
-                    started = self._speak_local(value, sequence, final=True) or started
+                started = handler(event, sequence) or started
             except ValueError:
-                self.direct_text = ""
-                if self.direct_stream:
-                    self._speak_local("", sequence, final=True)
+                self._local_rejected(event, sequence)
                 events.append(InteractionEvent("invalid_prediction", dialogue.generation))
         return tuple(events), started
 

@@ -19,8 +19,8 @@ VOCAB = 151936
 TOOL_OPEN, TOOL_CLOSE = 151657, 151658
 # Exact installed tokenizer assistant header, already used by ForcedReply.
 HEADER = (START, 77091, 198, 151667, 151668)
-_TOOL = re.compile(r"<tool_call>\s*<function=delegate>(.*?)</function>\s*</tool_call>", re.S)
-_PARAM = re.compile(r"<parameter=([^<>]+)>(.*?)</parameter>", re.S)
+_TOOL = re.compile(r"<tool_call>\s*<function=delegate>(.*?)</function>\s*</tool_call>", re.DOTALL)
+_PARAM = re.compile(r"<parameter=([^<>]+)>(.*?)</parameter>", re.DOTALL)
 
 
 # Public checkpoint f0784848138923a679e69e060daf8c04f160c51f and serving contract
