@@ -39,9 +39,7 @@ import { UpdateHoldOverlay } from '@/components/update-hold-overlay'
 import { emitGatewayEvent } from '@/contrib/events'
 import { translateNow } from '@/i18n'
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
-import { isWindowsPlatform } from '@/lib/platform'
 import { isMessagingSource } from '@/lib/session-source'
-import { nativeEndpoint } from '@/lib/sibling-ws-url'
 import { activateWakeIndicator } from '@/lib/wake-indicator'
 import { playWakeSound } from '@/lib/wake-sound'
 import { $billingSettingsRequest } from '@/store/billing-block'
@@ -96,8 +94,7 @@ import {
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { $titlebarAppActionsSide, titlebarAppActionsClusterCounts } from '@/store/titlebar-app-actions'
-import { refreshVoiceLiveStatus } from '@/store/voice-live'
-import { armWakeWord, stopClientCapture } from '@/store/wake-word'
+import { stopClientCapture } from '@/store/wake-word'
 import { isAuxiliaryWindow, isBrowserWindow, isHudWindow, isMainWindow } from '@/store/windows'
 import { useSkinCommand } from '@/themes/use-skin-command'
 import type { SessionInfo } from '@/types/hermes'
@@ -170,6 +167,7 @@ import {
 } from './hooks/use-background-sync'
 import { useDesktopIntegrations } from './hooks/use-desktop-integrations'
 import { useDesktopMetrics } from './hooks/use-desktop-metrics'
+import { useNativeVoicePreflight } from './hooks/use-native-voice-preflight'
 import { usePetBridge } from './hooks/use-pet-bridge'
 import { useQuickEntryBridge } from './hooks/use-quick-entry-bridge'
 import { useSessionTileDelegate } from './hooks/use-session-tile-delegate'
@@ -299,6 +297,30 @@ function useRecoveryRequestToasts(): void {
       navigateToWorkspacePage(navigate, OPERATIONS_SCHEDULES_ROUTE)
     }
   }, [cronReviewRequest, navigate])
+}
+
+function useGatewayOpenIntegrations(
+  open: boolean, profile: string, connectionId: string | null, requestGateway: AmbientGatewayRequest, pathname: string
+) {
+  useNativeVoicePreflight(open, profile, connectionId, requestGateway)
+
+  useEffect(() => {
+    if (!open || isAuxiliaryWindow()) {
+      return
+    }
+
+    const report = () => void reportPendingUpdateRun(requestGateway)
+    report()
+
+    return window.hermesDesktop?.updates?.onPendingRun?.(report)
+  }, [open, requestGateway])
+
+  useDesktopMetrics({
+    enabled: !isAuxiliaryWindow(),
+    gatewayOpen: open,
+    pathname,
+    profile
+  })
 }
 
 export function ContribWiring({ children, globalHeader = false }: { children: ReactNode; globalHeader?: boolean }) {
@@ -865,45 +887,7 @@ export function ContribWiring({ children, globalHeader = false }: { children: Re
     refreshSessions
   })
 
-  useEffect(() => {
-    if (gatewayState !== 'open') { return }
-    const connection = $connection.get()
-
-    if (!isWindowsPlatform() || !nativeEndpoint(connection)) {
-      void armWakeWord(requestGateway)
-
-      return
-    }
-
-    // A reconnect to a native voice profile can establish availability only.
-    // An indeterminate or superseded settings read cannot re-open a microphone.
-    let gone = false
-    void refreshVoiceLiveStatus().then(status => {
-      if (!gone && connection === $connection.get() && status && status.mode !== 'local-duplex') {
-        void armWakeWord(requestGateway)
-      }
-    }).catch(() => undefined)
-
-    return () => { gone = true }
-  }, [gatewayState, requestGateway])
-
-  useEffect(() => {
-    if (gatewayState !== 'open' || isAuxiliaryWindow()) {
-      return
-    }
-
-    const report = () => void reportPendingUpdateRun(requestGateway)
-    report()
-
-    return window.hermesDesktop?.updates?.onPendingRun?.(report)
-  }, [gatewayState, requestGateway])
-
-  useDesktopMetrics({
-    enabled: !isAuxiliaryWindow(),
-    gatewayOpen: gatewayState === 'open',
-    pathname: location.pathname,
-    profile: activeGatewayProfile
-  })
+  useGatewayOpenIntegrations(gatewayState === 'open', activeGatewayProfile, activeConnectionId, requestGateway, location.pathname)
 
   const activeIsMessaging =
     !!selectedStoredSessionId &&

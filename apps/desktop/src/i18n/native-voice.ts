@@ -1,4 +1,4 @@
-import type { NativeAvailability, NativeReason } from '@/lib/native-duplex-contract'
+import type { NativeAvailability, NativePreparation, NativeReason } from '@/lib/native-duplex-contract'
 
 interface NativeCopy {
   engine: string
@@ -17,6 +17,7 @@ interface NativeCopy {
   delegateRejected: string
   delegateBusy: string
   stopReply: string
+  preparing: Record<NativePreparation, string>
   opening: string
   startBlocked: string
   modelAvailable: string
@@ -33,6 +34,7 @@ const english: NativeCopy = {
   inChat: 'See the full reply in Chat.',
   delegateSubmitted: 'Sent to Fidelis.', delegateRejected: 'Not sent to Fidelis. Please say it again or use Chat.',
   delegateBusy: 'Fidelis is still working. Use Chat to steer that task.',
+  preparing: { inventory: 'Checking voice model', resources: 'Checking resources', model: 'Loading voice model', witness: 'Preparing speech recognition' },
   stopReply: 'Stop the reply and keep listening', opening: 'Opening the microphone',
   startBlocked: 'Voice start is unavailable in this chat', modelAvailable: 'Model available',
   modelUnavailable: 'Model unavailable', modelUnknown: 'Model availability not verified',
@@ -55,6 +57,7 @@ const chinese: NativeCopy = {
   unclear: '没听清，请再说一次。', inChat: '请在对话中查看完整回复。',
   delegateSubmitted: '已交给 Fidelis。', delegateRejected: '未提交给 Fidelis，请重新说明或使用对话框。',
   delegateBusy: 'Fidelis 正在处理任务，请通过对话框调整该任务。',
+  preparing: { inventory: '正在校验语音模型', resources: '正在检查资源', model: '正在加载语音模型', witness: '正在准备语音识别' },
   stopReply: '停止回复，继续聆听', opening: '正在打开麦克风',
   startBlocked: '当前对话无法启动语音', modelAvailable: '语音模型可用',
   modelUnavailable: '语音模型不可用', modelUnknown: '尚未核验语音模型可用性',

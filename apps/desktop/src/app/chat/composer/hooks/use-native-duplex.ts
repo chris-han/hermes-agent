@@ -3,13 +3,13 @@ import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
-import type { HermesConnection } from '@/global'
 import { inactive, LocalVoice, type NativeView } from '@/lib/local-voice-live'
 import { DesktopAudio } from '@/lib/native-duplex-audio'
 import { nativeDial, nativeVoiceProjection, resolveNativeVoiceLanguage } from '@/lib/native-duplex-contract'
-import { isWindowsPlatform } from '@/lib/platform'
-import { nativeEndpoint, resolveSiblingWsUrl } from '@/lib/sibling-ws-url'
+import { nativeTransport } from '@/lib/native-voice-transport'
+import { resolveSiblingWsUrl } from '@/lib/sibling-ws-url'
 import { activeGatewayProfileKey } from '@/store/gateway'
+import { $nativeVoiceSupply, nativeSupplyKey } from '@/store/native-voice-preflight'
 import { $connection } from '@/store/session'
 import { $voiceLiveStatus, currentVoiceStatus, refreshVoiceLiveStatus } from '@/store/voice-live'
 
@@ -31,33 +31,12 @@ interface VoiceStart {
   timeout: ReturnType<typeof setTimeout>
 }
 
-// Electron republishes the entire connection descriptor for window/chrome
-// events and refreshes the log snapshot. Those fields do not replace the
-// authenticated backend. Keep all other fields (including unknown future
-// authority fields and the native gatewayEndpoint instance/authority epoch).
-// Window visibility/minimize changes deliberately remain significant.
-const presentationOnlyConnectionFields = new Set([
-  'customWindowControls', 'darwinMajor', 'isFullscreen', 'isMaximized',
-  'logs', 'nativeOverlayWidth', 'windowButtonPosition'
-])
-
-function nativeConnectionIdentity(connection: HermesConnection): string {
-  const authority = Object.fromEntries(Object.entries(connection)
-    .filter(([field]) => !presentationOnlyConnectionFields.has(field)))
-
-  // IPC republishes new objects; key order is not a transport change either.
-  // This identity is local to the renderer and must never be logged or sent.
-  return JSON.stringify(authority, (_field, value: unknown) =>
-    value && typeof value === 'object' && !Array.isArray(value)
-      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, (value as Record<string, unknown>)[key]]))
-      : value)
-}
-
-function nativeTransport(connection: HermesConnection | null) {
-  const address = window.hermesDesktop && isWindowsPlatform() ? nativeEndpoint(connection) : null
-  const transportIdentity = address && connection ? nativeConnectionIdentity(connection) : null
-
-  return { address, transportIdentity }
+function readNativeSupply(
+  supply: ReturnType<typeof $nativeVoiceSupply.get>, transport: string | null, connectionId: string | null,
+  profile: string, locale: string
+) {
+  return transport && supply?.key === nativeSupplyKey(transport, connectionId, profile, locale)
+    ? supply.modelAvailability : 'unknown'
 }
 
 function useNativeVoiceScope(locale: string, session?: string | null, draft?: FreshVoiceDraft) {
@@ -71,6 +50,7 @@ function useNativeVoiceScope(locale: string, session?: string | null, draft?: Fr
   const status = currentVoiceStatus()
   const { address, transportIdentity } = nativeTransport(connection)
   const local = Boolean(address)
+  const supply = useStore($nativeVoiceSupply)
   const selected = status?.mode === 'local-duplex'
   const pending = local && !status
   const conversation = status?.inputMode === 'conversation'
@@ -88,7 +68,8 @@ function useNativeVoiceScope(locale: string, session?: string | null, draft?: Fr
 
   return {
     ambient, canAttach, connection, connectionId, conversation, endpoint, key, language,
-    ownerScope, pending, preference, profile, selected, status, transportIdentity
+    ownerScope, pending, preference, profile, selected, status, transportIdentity,
+    supply: readNativeSupply(supply, transportIdentity, connectionId, profile, locale)
   }
 }
 
@@ -96,13 +77,15 @@ function nativeControls(
   scope: ReturnType<typeof useNativeVoiceScope>, session: string | null | undefined,
   binding: boolean, observed: { key: string; view: NativeView } | null
 ) {
-  const { canAttach, conversation, endpoint, key, language, pending, preference, selected, status } = scope
+  const { canAttach, conversation, endpoint, key, language, pending, preference, selected, status, supply } = scope
   let view: NativeView | undefined
 
   if ((selected && conversation) || pending) {
     const reason = !endpoint ? 'unsupported' : !language ? 'language' : !session ? 'openChat' : 'starting'
-    view = binding ? { ...inactive('starting'), preference, language, active: true }
-      : observed?.key === key && key ? observed.view : { ...inactive(reason), preference, language, canAttach }
+    view = binding ? { ...inactive('starting'), preference, language, active: true,
+      preparation: observed?.key === key ? observed?.view.preparation : undefined }
+      : observed?.key === key && key ? observed.view : { ...inactive(reason), preference, language, canAttach,
+        modelAvailability: !session ? supply : 'unknown' }
   }
 
   const projection = nativeVoiceProjection(view, canAttach)
@@ -300,7 +283,7 @@ export function useNativeDuplex(
       return true
     }
 
-    if (!canAttach || !draft) { return false }
+    if (!canAttach || !draft || scope.supply === 'unavailable') { return false }
 
     const request: VoiceStart = { draft: draft.key, timeout: setTimeout(() => cancel('timeout'), START_DEADLINE_MS) }
     intent.current = request
@@ -315,7 +298,7 @@ export function useNativeDuplex(
     })
 
     return true
-  }, [canAttach, cancel, draft, key, ownerScope, session])
+  }, [canAttach, cancel, draft, key, ownerScope, scope.supply, session])
 
   const end = useCallback(() => {
     if (intent.current) { cancel('end') } else { stop.current?.() }

@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $nativeVoiceSupply } from '@/store/native-voice-preflight'
 import { $connection } from '@/store/session'
 
 import { useNativeDuplex } from './use-native-duplex'
@@ -64,6 +65,7 @@ function nativeDesktop(create?: () => Promise<string | null>) {
 
 afterEach(() => {
   cleanup()
+  $nativeVoiceSupply.set(null)
   pane.visible = true
   pane.draftReady = true
   vi.unstubAllGlobals()
@@ -73,6 +75,27 @@ afterEach(() => {
 })
 
 describe('native voice on the current Composer', () => {
+  it('retains one explicit request across actual cold preparation phases, without capture', async () => {
+    const { result } = nativeDesktop()
+    await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+    const socket = sockets[0]
+    socket.onopen?.()
+
+    const status = { type: 'voice.status', modelAvailability: 'unknown', instance: 'abc', language: 'zh',
+      model: 'test', preference: 'follow-ui', ready: false, reason: 'starting', inputHz: 16000, outputHz: 48000 }
+
+    act(() => socket.message({ ...status, preparation: 'inventory' }))
+    act(() => expect(result.current.start()).toBe(true))
+    expect(result.current.view?.preparation).toBe('inventory')
+    act(() => socket.message({ ...status, modelAvailability: 'available', preparation: 'model' }))
+    expect(result.current.view?.preparation).toBe('model')
+    expect(socket.sent.map(msg => msg.type)).toEqual(['voice.watch'])
+    expect(audio.open).not.toHaveBeenCalled()
+    act(() => socket.message({ ...status, modelAvailability: 'available', ready: true, reason: 'ready' }))
+    expect(socket.sent.map(msg => msg.type)).toEqual(['voice.watch', 'voice.start'])
+    expect(audio.open).not.toHaveBeenCalled()
+  })
+
   it('releases the active epoch and watcher when a mounted pane hides', async () => {
     const { result, rerender } = nativeDesktop()
     await act(async () => { await vi.advanceTimersByTimeAsync(2) })

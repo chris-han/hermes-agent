@@ -18,6 +18,7 @@ from hermes_state_runtime import RuntimeStoreError
 from .assets import MODEL_ID, model_root
 from .authority import Chat
 from .service import VoiceService
+from .preflight import serve_preflight
 from .stream import VoiceStream
 from .witness import open_witness
 
@@ -107,11 +108,13 @@ class Availability:
             # can cross this boundary, even on a same-frame resource recovery.
             await stream.event("ended", reason=reason)
         self.language = language
-        status = (reason, self.preference, language, model_availability)
+        preparation = ("witness" if stream.service.status(stream.client) == "ready" else
+                       getattr(stream.service, "preparation", None)) if reason == "starting" else None
+        status = (reason, self.preference, language, model_availability, preparation)
         if force or status != self.last or now - self.sent >= 3:
             await stream.event("status", ready=reason == "ready", reason=reason, model=MODEL_ID,
                                instance=self.instance, preference=self.preference, language=language,
-                               modelAvailability=model_availability,
+                               modelAvailability=model_availability, preparation=preparation,
                                inputHz=16000, outputHz=48000)
             self.sent, self.last = now, status
 
@@ -178,11 +181,12 @@ class Availability:
 async def _serve(runner, ws, connection):
     owner = connection.authority
     hello = _message(await asyncio.wait_for(ws.receive_text(), timeout=8))
+    if hello.get("type") == "voice.preflight":
+        await serve_preflight(runner, ws, connection, hello, _settings, effective_language, native_service)
+        return
     scope = _watch(hello, owner)
     client = object()
-    service = getattr(runner, "_native_voice", None)
-    if service is None:
-        service = runner._native_voice = VoiceService(runner, model_root())
+    service = native_service(runner)
     chat = Chat(connection, SessionRef(owner.profile_id, scope["session"]),
                 active=lambda: service.lease is client and service.status(client) == "ready")
     chat.verify()
@@ -201,6 +205,13 @@ async def _serve(runner, ws, connection):
             await stream.stop()
         finally:
             await service.unwatch(client)
+
+
+def native_service(runner):
+    service = getattr(runner, "_native_voice", None)
+    if service is None:
+        service = runner._native_voice = VoiceService(runner, model_root())
+    return service
 
 
 async def open_desktop(runner, ws, ticket):

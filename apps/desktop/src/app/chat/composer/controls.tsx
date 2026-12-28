@@ -273,7 +273,9 @@ function conversationLabel(
   status: ConversationStatus, muted: boolean, native: NativeView | undefined,
   c: ReturnType<typeof useI18n>['t']['composer'], copy: ReturnType<typeof nativeCopy>
 ) {
-  if (native && !native.capturing) { return native.reason === 'starting' ? copy.reason.starting : copy.opening }
+  if (native && !native.capturing) {
+    return native.reason === 'starting' ? (native.preparation ? copy.preparing[native.preparation] : copy.reason.starting) : copy.opening
+  }
 
   if (status === 'speaking' || status === 'transcribing' || status === 'thinking') { return c[status] }
 
@@ -337,6 +339,7 @@ function ConversationPill({
         <ComposerActivity
           backdrop={native.capturing && !muted ? <VoiceLevelWaveform backdrop level={native.level} /> : undefined}
           label={label}
+          preparing={!native.capturing}
           thinking={native.capturing && status === 'thinking'}
           timer={native.capturing ? <VoiceElapsedText seconds={native.elapsedSeconds} /> : undefined}
           voice

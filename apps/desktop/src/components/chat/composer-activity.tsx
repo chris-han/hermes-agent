@@ -16,6 +16,7 @@ const PublishAssistantWait = createContext<((owner: string, label: string | null
 export function ComposerActivityProvider({ children }: { children: ReactNode }) {
   const [dock, setDock] = useState<Dock | null>(null)
   const [assistantWait, setAssistantWait] = useState<AssistantWait | null>(null)
+
   // A stale indicator unmount cannot clear a newer wait in the same ChatView.
   const publish = useCallback((owner: string, label: string | null, generic: boolean) => {
     setAssistantWait(current => label !== null ? { owner, label, generic } : current?.owner === owner ? null : current)
@@ -89,6 +90,7 @@ export function ComposerActivity({
   backdrop,
   children,
   label,
+  preparing = false,
   thinking = false,
   timer,
   voice = false
@@ -97,6 +99,7 @@ export function ComposerActivity({
   backdrop?: ReactNode
   children?: ReactNode
   label?: string
+  preparing?: boolean
   thinking?: boolean
   timer?: ReactNode
   voice?: boolean
@@ -142,7 +145,7 @@ export function ComposerActivity({
       role="status"
     >
       {voice && backdrop}
-      {!voice && thinking && <ThreadThinking label={text} size={20} />}
+      {(voice ? preparing : thinking) && <ThreadThinking label={text} size={20} />}
       {voice ? <span className="truncate">{visibleText}</span> : children ?? (
         <span className="truncate" data-activity-label={thinking ? text : undefined}>
           {text}

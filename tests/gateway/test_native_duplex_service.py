@@ -112,3 +112,38 @@ async def test_resource_retirement_requires_confirmed_owned_exit_and_revokes_lea
     await live._retire_resource(child, "pressure", 500)
     assert live.reason == "device" and live.policy.failures == 1 and live.policy.resource_retirements == 4
     assert live.policy.latched
+
+
+@pytest.mark.asyncio
+async def test_profile_preflight_shares_single_worker_but_cannot_lease(monkeypatch, tmp_path):
+    import asyncio
+    from gateway.native_duplex import service as module
+
+    live = service(tmp_path)
+    tasks = []
+    idle = asyncio.Event()
+
+    async def run():
+        tasks.append(True)
+        await idle.wait()
+
+    monkeypatch.setattr(module.sys, "platform", "win32")
+    monkeypatch.setattr(live, "_run", run)
+    preflight, chat = object(), object()
+    live.watch(preflight, passive=True)
+    boot = live.task
+    live.watch(chat)
+    assert live.task is boot
+    await asyncio.sleep(0)
+    assert tasks == [True]
+    live.model_availability = "available"
+    assert not await live.start(preflight, "no", "en", "")
+    assert not live.worker.calls
+    assert await live.start(chat, "yes", "en", "")
+    await live.unwatch(chat)
+    assert live.watchers == {preflight}
+    assert live.task is boot
+    await live.unwatch(preflight)
+    assert not live.watchers and not live.passive
+    idle.set()
+    await boot

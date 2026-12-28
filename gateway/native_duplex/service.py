@@ -21,6 +21,8 @@ class VoiceService:
     def __init__(self, runner, root: Path):
         self.runner, self.root = runner, root
         self.watchers = set()
+        self.passive = set()
+        self.preparation = "inventory"
         self.worker = self.task = self.lease = None
         self.epoch = ""
         self.reason = "starting"
@@ -33,10 +35,12 @@ class VoiceService:
         self.policy = Guard()
         self._vacant_at = None
 
-    def watch(self, client):
+    def watch(self, client, *, passive=False):
         if self.closed or sys.platform != "win32":
             raise PermissionError("native voice unavailable")
         self.watchers.add(client)
+        if passive:
+            self.passive.add(client)
         self._vacant_at = None
         if self.task is None or self.task.done():
             self.model_availability = "unknown"
@@ -48,6 +52,7 @@ class VoiceService:
             await self.end(client)
         finally:
             self.watchers.discard(client)
+            self.passive.discard(client)
             if not self.watchers:
                 self._vacant_at = time.monotonic()
             self._record()
@@ -66,7 +71,7 @@ class VoiceService:
         return "ready"
 
     async def start(self, client, epoch, language, history, *, persona=""):
-        if self.status(client) != "ready" or self.lease is not None:
+        if client in self.passive or self.status(client) != "ready" or self.lease is not None:
             return False
         self.lease, self.epoch = client, epoch
         self._record()
@@ -222,6 +227,7 @@ class VoiceService:
                         self._set("busy")
                         await self._pause(2.)
                         continue
+                    self.preparation = "inventory"
                     self._set("starting")
                     try:
                         inventory_started = time.monotonic()
@@ -236,6 +242,7 @@ class VoiceService:
                     self._record()
                     if self.closed or not self.watchers:
                         break
+                    self.preparation = "resources"
                     telemetry = await asyncio.to_thread(WindowsResources, catalog)
                     await self._pause(1.)
                     continue
@@ -256,6 +263,7 @@ class VoiceService:
                     elif reason:
                         self._set(reason)
                     elif self.watchers and not self.closed and not self.runner._draining:
+                        self.preparation = "model"
                         self._set("starting")
                         self.worker = await asyncio.to_thread(NativeProcess, catalog)
                         self._record()
