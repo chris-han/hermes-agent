@@ -1302,6 +1302,7 @@ function Restore-OwnedSourceResidue($Owner,[string]$Source,[string]$Revision) {
 }
 function Initialize-LocalBuildSource([string]$Source,[string]$Revision) {
   if($WhatIfPreference){return}
+  $preparing=Start-DeploymentTimer
   if($Revision -cnotmatch '^[a-f0-9]{40}$'){throw 'Exact source SHA required.'}
   if($Source -ine $BuildSource){throw 'Stage must be the selected run source.'}
   Assert-NoReparseAncestor $Source
@@ -1363,7 +1364,8 @@ function Initialize-LocalBuildSource([string]$Source,[string]$Revision) {
     $script:sourceRecreated=$true
   }
   $common=Assert-RegisteredSource $Source $Revision
-  Write-RunEvent @{type='source-verified';source=$Source;commit=$Revision;commonDir=$common;binding=$script:SourceBinding}
+  Write-RunEvent @{type='source-verified';source=$Source;commit=$Revision;commonDir=$common;binding=$script:SourceBinding;
+    operation=(Stop-DeploymentTimer $preparing)}
 }
 function Remove-FailedPreparationFiles([string]$Run,[string]$Revision,[switch]$Unpacked) {
   # Reclaim only ignored generated files of an unpublished failed preparation.
@@ -1841,9 +1843,20 @@ function Save-Json($Value, [string]$Path) {
   [IO.File]::WriteAllText($temporary, (ConvertTo-Json -InputObject $Value -Depth 32), $utf8)
   if ([IO.File]::Exists($Path)) {[IO.File]::Replace($temporary,$Path,$Path+'.previous')} else {[IO.File]::Move($temporary,$Path)}
 }
-function Complete-Checkpoint([string]$Stage) {
+function Start-DeploymentTimer {
+  return @{startedAt=[DateTime]::UtcNow.ToString('o');clock=[Diagnostics.Stopwatch]::StartNew()}
+}
+function Stop-DeploymentTimer($Timer) {
+  $Timer.clock.Stop()
+  return @{startedAt=$Timer.startedAt;seconds=[math]::Round($Timer.clock.Elapsed.TotalSeconds,3)}
+}
+function Complete-Checkpoint([string]$Stage,[hashtable]$Operation) {
+  # A checkpoint interval can include earlier build work or a resumed check.
+  # Only time the concrete operation when this invocation executed it.
   $seconds=[math]::Round($script:milestoneClock.Elapsed.TotalSeconds,3)
-  Write-RunEvent @{type='milestone-timing';stage=$Stage;seconds=$seconds;mode=$BuildMode;at=[DateTime]::UtcNow.ToString('o')}
+  $timing=@{type='milestone-timing';stage=$Stage;seconds=$seconds;mode=$BuildMode;at=[DateTime]::UtcNow.ToString('o')}
+  if($Operation){$timing.operation=$Operation}
+  Write-RunEvent $timing
   Report-Status ("Milestone {0}: {1:N3}s since previous checkpoint" -f $Stage,$seconds)
   $script:milestoneClock.Restart()
   Save-Json $receipt (Get-DeploymentPath $Output 'result.json')
@@ -3252,6 +3265,7 @@ Write-RunEvent @{type='checkpoint';stage='resume-ready';binding=$script:runBindi
 try {
   Save-Json $receipt (Get-DeploymentPath $Output 'result.json')
   $signed=Get-DeploymentPath $Output 'SemantierAgent.msix'
+  $signingTime=$null
   Report-Status $(if($ForwardOnly){'Verifying and copying the existing signed MSIX.'}else{'Signing and verifying the distribution MSIX copy.'})
   if($script:checkpoints.ContainsKey('signed')) {
     if($BuildMode -eq 'Prod' -and (Hash $signed) -cne $receipt.sha256){throw 'Checkpoint signed MSIX hash changed.'}
@@ -3261,12 +3275,16 @@ try {
     Require-Signature $Msix
     Copy-Item -LiteralPath $Msix -Destination $signed
     if((Hash $signed) -cne $ExpectedInputSha256){throw 'Copied signed MSIX differs from verified input.'}
-  } else {Sign-Copy $Msix $signed}
+  } else {
+    $signing=Start-DeploymentTimer
+    Sign-Copy $Msix $signed
+    $signingTime=Stop-DeploymentTimer $signing
+  }
   $hash=Hash $signed
   $receipt.signedMsix=$signed; $receipt.sha256=$hash
   $sidecar=$signed+'.sha256'
   [IO.File]::WriteAllText($sidecar, "$hash  $([IO.Path]::GetFileName($signed))`n",[Text.Encoding]::ASCII)
-  Complete-Checkpoint 'signed'
+  Complete-Checkpoint 'signed' $signingTime
 
   # Setup has its own release run; routine MSIX publication never builds it.
   . (Join-Path $PSScriptRoot 'deploy-ecs-channel1.ps1')
@@ -3328,6 +3346,7 @@ try {
   Complete-Checkpoint 'backup'
   }
   Report-Status 'Preparing clean local installation; preserving the backed-up user profile.'
+  $installTime=$null
   if(!$script:checkpoints.ContainsKey('installed')) {
     $existing=@(Get-AppxPackage -Name $identity)
     $volumes=@(Get-AppxVolume)
@@ -3340,12 +3359,15 @@ try {
     if($BuildMode -eq 'Prod' -and (Test-Path -LiteralPath $backup)){Preserve-Databases 'verify'}
     Report-Status ('Installing on explicit AppX volume: '+$installVolume[0].PackageStorePath)
     if($LocalOnly){
+      $installing=Start-DeploymentTimer
       Install-LocalPilotPackage $signed $installVolume[0]
     } else {
       Remove-ExistingAcceptancePackage
       Complete-Checkpoint 'uninstalled'
+      $installing=Start-DeploymentTimer
       Add-AppxPackage -Path $signed -Volume $installVolume[0] -ForceApplicationShutdown -ForceUpdateFromAnyVersion
     }
+    $installTime=Stop-DeploymentTimer $installing
   }
   if($BuildMode -eq 'Prod'){
   $registered=@(Get-AppxPackage -Name $identity)
@@ -3358,7 +3380,7 @@ try {
   } finally {$archive.Dispose()}
   if ((Hash (Join-Path $registered[0].InstallLocation 'AppxSignature.p7x')) -cne $expectedSignature) {throw 'Windows retained different same-version package bytes.'}
   $receipt.installedSignature=$expectedSignature
-  Complete-Checkpoint 'installed'
+  Complete-Checkpoint 'installed' $installTime
   if(!$ExpressLocalUpdate){
   $binding=Get-DeploymentPath $Output 'installed-binding.json';$uiOutput=Join-Path $Output ('acceptance-'+[Guid]::NewGuid().ToString('N'))
   # Isolated credential/profile state needs the same private NTFS DACL as native
@@ -3390,7 +3412,7 @@ try {
   Save-Json $receipt (Get-DeploymentPath $Output 'result.json')
   Complete-Checkpoint 'local'
   } else {
-    $receipt.localAcceptance='SKIPPED_BETA';Complete-Checkpoint 'installed';Complete-Checkpoint 'local'
+    $receipt.localAcceptance='SKIPPED_BETA';Complete-Checkpoint 'installed' $installTime;Complete-Checkpoint 'local'
   }
   } elseif($BuildMode -eq 'Prod') {
     $registered=@(Get-AppxPackage -Name $identity)

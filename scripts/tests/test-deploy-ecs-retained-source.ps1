@@ -83,6 +83,10 @@ try {
   Require (!(Test-Path -LiteralPath (Split-Path -Parent $BuildSource))) 'Retained plan mutated source'
   $WhatIfPreference=$false
   Initialize-LocalBuildSource $BuildSource $Commit
+  $verified=@(Get-Content -LiteralPath $script:statusLog | Where-Object { $_.Trim() } |
+    ForEach-Object { $_ | ConvertFrom-Json } | Where-Object type -eq 'source-verified')
+  Require ($verified.Count -eq 1 -and $verified[0].operation.seconds -ge 0 -and
+           $verified[0].operation.startedAt -and $verified[0].commit -ceq $Commit) 'Missing exact source preparation duration'
   Require ($null -ne $script:retainedLease) 'No cross-run lease'
   $lock=Join-Path (Split-Path -Parent $BuildSource) '.source.lock'
   Reject {[IO.File]::Open($lock,'Open','ReadWrite','None').Dispose()} 'Concurrent stage writer admitted'

@@ -154,6 +154,15 @@ unavailable, not zero. Samples overlap for nested stages; do not sum them.
 Keep the current build checkpoint and signed artifact receipts separately.
 Windows private commit is not interchangeable with Linux RSS or available RAM.
 
+In Windows `checkpoints.jsonl`, compare `operation.seconds` for source preparation
+(`source-verified`), the signing copy including publisher and signature verification
+(`signed`) and package installation (`installed`). The last two appear on
+`milestone-timing` events. Match `operation.startedAt` in UTC to process-tree samples.
+A reused checkpoint or forwarded signed package has no new operation time for
+the skipped action. The outer `seconds` on release checkpoints measures the
+interval since the previous checkpoint or the controller's initial clock start.
+It can include preparation and verification outside the action.
+
 The existing UV cache pruning authority is applied consistently at copy time:
 only identifiable distributions excluded by the locked/runtime selection are
 not copied. Reconcile changed source buckets, then retain the existing
