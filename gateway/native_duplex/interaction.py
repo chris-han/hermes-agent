@@ -21,7 +21,7 @@ _TOOL = re.compile(r"<tool_call>\s*<function=delegate>(.*?)</function>\s*</tool_
 _PARAM = re.compile(r"<parameter=([^<>]+)>(.*?)</parameter>", re.DOTALL)
 
 
-# Public checkpoint f0784848138923a679e69e060daf8c04f160c51f and serving contract
+# Public checkpoint 5fc370e99a6cec1a69800f2159b5104b9fb4f3d6 and serving contract
 # 81cb554eac734f47f0b5236f49af46a12a375551; Apache-2.0.
 # Render the system/tool subset of checkpoint chat_template.jinja (blob c6a37693).
 @lru_cache(maxsize=1)
@@ -74,14 +74,15 @@ def choose(logits, *, pad_bias=0.0, delegate_enabled=False, require_word=False) 
 class LexicalHead:
     """Reuse the exact pinned native graph. Instantiation is caller controlled."""
     def __init__(self, device):
-        graph = self.graph = device.graph("lexical")
-        if (set(graph.i) != {"hidden"} or set(graph.o) != {"logits", "control"}
-                or tuple(graph.i["hidden"].shape) != (1, 1, 1024)
+        projection = device.parameters("projection")
+        graph = self.graph = device.graph("lexical", projection)
+        expected = {"model.embed_tokens.weight", "model.embed_tokens.weight.scale"}
+        if (set(projection) != expected or set(graph.i) != {"hidden", *expected}
+                or set(graph.o) != {"logits"}
+                or tuple(graph.i["hidden"].shape) != (1, 1, 2560)
                 or graph.i["hidden"].dtype != np.dtype("<u2")
                 or tuple(graph.o["logits"].shape) != (1, VOCAB)
-                or graph.o["logits"].dtype != np.dtype("<u2")
-                or tuple(graph.o["control"].shape) != (1, 1, 1)
-                or graph.o["control"].dtype != np.dtype("<u2")):
+                or graph.o["logits"].dtype != np.dtype("<u2")):
             raise ValueError("unqualified lexical graph boundary")
 
     def predict(self, hidden, **kwargs):

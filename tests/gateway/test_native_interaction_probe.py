@@ -37,8 +37,9 @@ class Buffer:
 
 class Graph:
     def __init__(self, scores):
-        self.i = {"hidden": Buffer((1, 1, 1024))}
-        self.o = {"logits": Buffer((1, VOCAB), scores), "control": Buffer((1, 1, 1))}
+        self.i = {"hidden": Buffer((1, 1, 2560)), "model.embed_tokens.weight": Buffer((1,)),
+                  "model.embed_tokens.weight.scale": Buffer((1,))}
+        self.o = {"logits": Buffer((1, VOCAB), scores)}
         self.runs = 0
     def run(self):
         self.runs += 1
@@ -48,7 +49,12 @@ class Device:
     def __init__(self, graph):
         self.value = graph
         self.requests = []
-    def graph(self, name):
+    def parameters(self, name):
+        assert name == "projection"
+        return {k: v for k, v in self.value.i.items() if k != "hidden"}
+
+    def graph(self, name, weights):
+        assert weights == self.parameters("projection")
         self.requests.append(name)
         return self.value
 
@@ -100,11 +106,11 @@ def test_profile_scoped_identity_projection_does_not_copy_full_soul(tmp_path, mo
     assert identity_projection("You are Tester.\n## Private\nUnrelated data") == "You are Tester."
 
 
-def test_original_lexical_shape_and_bf16_prediction():
+def test_packed_lexical_head_shares_checked_parameters_and_emits_bf16():
     graph = Graph(logits(**{str(PAD): 8, "25": 7, str(TOOL_OPEN): 9}))
     device = Device(graph)
     head = LexicalHead(device)
-    hidden = Buffer((1, 1, 1024), "normalized-final-block")
+    hidden = Buffer((1, 1, 2560), "normalized-final-block")
     assert head.predict(hidden).token == PAD
     assert head.predict(hidden, require_word=True).token == 25
     assert head.predict(hidden, delegate_enabled=True).token == TOOL_OPEN
@@ -125,7 +131,7 @@ def test_thinker_observes_real_choice_on_each_physical_frame_and_forced_header()
     thinker = Thinker.__new__(Thinker)
     thinker.device, thinker.lexical = Device(graph), None
     events = []
-    hidden = Buffer((1, 1, 1024), "normalized-final-block")
+    hidden = Buffer((1, 1, 2560), "normalized-final-block")
     thinker._advance = lambda *args: (events.append(args) or hidden)
     thinker._observe_yield = lambda x, closed: .003
     with pytest.raises(RuntimeError): thinker.interaction_step(PAD, False, True, object())

@@ -168,3 +168,55 @@ def test_release_pinned_fences_only_owned_staging_pages_and_wipes_them():
     assert not owner._pinned
     with pytest.raises(ValueError):
         owner.release_pinned(pages)
+
+
+def test_long_scene_preserves_prompt_and_recent_keys_across_eviction():
+    from gateway.native_duplex.dialog import Thinker
+
+    thinker = object.__new__(Thinker)
+    thinker.keep, thinker.position, thinker.offset = 890, 1520, 3
+    read, write = [], []
+    scratch = thinker.scratch = SimpleNamespace(
+        insert=lambda source, start, count, *, skip: read.append((source, start, count, skip)))
+    def view(shape, pos):
+        assert shape == (2, 8, 1536, 128)
+        def insert(source, start, count):
+            assert source is scratch
+            write.append((pos, start, count))
+
+        return SimpleNamespace(insert=insert)
+
+    thinker.past = SimpleNamespace(view=view)
+    thinker._room(32)
+    assert thinker.keep == 890 and thinker.position == 1472
+    assert thinker.offset + thinker.position == 1523
+    assert [entry[1:] for entry in read] == [(0, 582, 938)] * 36
+    assert write == [(i * 2 * 8 * 1536 * 128 * 2, 890, 582) for i in range(36)]
+
+
+def test_batch_visible_positions_match_step_attention():
+    from gateway.native_duplex.dialog import Thinker
+
+    thinker = object.__new__(Thinker)
+    thinker.position, thinker.offset = 2, 40
+    thinker.freq = np.ones(64, "<f4")
+    updates = []
+    thinker.past = SimpleNamespace(insert=lambda *args: updates.append(args))
+    copies, masks = [], []
+    for width in (1, 32):
+        step = SimpleNamespace(
+            i={"x": SimpleNamespace(shape=(1, width, 2560),
+                                    copy=lambda x, **kw: copies.append(kw))},
+            o={"hidden": "values", "delta": "new"},
+            feed=lambda **kw: masks.append(kw), run=lambda: None)
+        thinker.position = 2
+        assert thinker._forward(step, object(), 1, 0) == "values"
+        assert thinker.position == 3
+        valid = np.isfinite(masks[-1]["mask"][0, 0])
+        assert valid.shape == (width, 1536 + width)
+        assert valid[:, :2].all() and not valid[:, 2:1536].any()
+        assert np.array_equal(valid[:, 1536:], np.tri(width, dtype=bool))
+    assert copies == [{"offset": 0, "size": size} for size in (5120, 163840)]
+    assert updates == [("new", 2, 1)] * 2
+    assert np.array_equal(masks[0]["sin"][0], masks[1]["sin"][0])
+    assert np.array_equal(masks[0]["cos"][0], masks[1]["cos"][0])

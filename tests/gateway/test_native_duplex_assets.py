@@ -11,7 +11,7 @@ def digest(value):
 
 
 def test_inventory_is_required_before_opening_any_file(tmp_path):
-    base = tmp_path / "models" / "amphionlive-ort"
+    base = tmp_path / "models" / "amphionlive-ort-4b"
     base.mkdir(parents=True)
     (base / "inventory.json").write_bytes(b'{"schema":1}')
     with pytest.raises(ValueError, match="inventory"):
@@ -43,9 +43,9 @@ def test_machine_model_lives_under_the_selected_platform_or_profile_owner(tmp_pa
     monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda: tmp_path)
     monkeypatch.setattr(boundary, "current_execution_boundary", lambda: None)
     monkeypatch.setenv("SEMANTIER_LOCAL_STATE_DIR", str(tmp_path / "other"))
-    assert assets.model_root() == tmp_path / "models" / "amphionlive-ort"
+    assert assets.model_root() == tmp_path / "models" / "amphionlive-ort-4b"
     monkeypatch.setattr(boundary, "current_execution_boundary", lambda: object())
-    assert assets.model_root() == tmp_path / "other" / "models" / "amphionlive-ort"
+    assert assets.model_root() == tmp_path / "other" / "models" / "amphionlive-ort-4b"
     monkeypatch.delenv("SEMANTIER_LOCAL_STATE_DIR")
     with pytest.raises(ValueError):
         assets.model_root()
