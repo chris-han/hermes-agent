@@ -177,6 +177,13 @@
   block-size: var(--asimov-global-header-control-size, 28px);
 }
 
+/* Global header hover is a transient neutral target cue, independent of the
+   single persistent selection underline. Restrict it to the actual adaptive
+   text buttons, not measurement cells or any workbench tab rail. */
+[data-asimov-allocated-rail='global'][data-presentation] button[data-asimov-rail-cell]:not(:disabled):hover {
+  background: var(--ui-control-hover-background);
+}
+
 /* The global adaptive menu preserves full labels; measured overflow selects
    the cascade. Equal workbench rail allocations remain unchanged. */
 [data-asimov-allocated-rail='global']:is([data-presentation], [data-measure-full-navigation]) [data-asimov-rail-cell] {
