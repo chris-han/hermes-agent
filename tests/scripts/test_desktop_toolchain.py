@@ -35,6 +35,7 @@ def test_bootstrap_environment_isolates_owned_paths_without_mutating_caller(tmp_
         "VIRTUAL_ENV": str(original_home / "venv"),
         "PYTHONHOME": str(original_home / "python-home"),
         "PYTHONPATH": str(original_home / "site"),
+        "UV_LINK_MODE": "hardlink",
         "UV_CACHE_DIR": str(original_home / "uv-cache"),
         "npm_config_cache": str(original_home / "npm-cache"),
         "npm_execpath": str(original_home / "foreign-npm.js"),
@@ -55,6 +56,7 @@ def test_bootstrap_environment_isolates_owned_paths_without_mutating_caller(tmp_
         assert Path(environment[key]).is_relative_to(work)
     assert Path(environment["LOCALAPPDATA"]) == cache / "home/AppData/Local"
     assert Path(environment["HERMES_RUNTIME_DIR"]) == cache / "tools"
+    assert environment["UV_LINK_MODE"] == "copy"
     assert Path(environment["UV_CACHE_DIR"]) == cache / "python/runtime"
     assert Path(environment["npm_config_cache"]) == cache / "npm"
     assert "npm_execpath" not in environment
@@ -439,7 +441,8 @@ def test_python_cargo_build_configuration_changes_do_not_invalidate_node(tmp_pat
     from scripts.bundles import desktop_toolchain
     cargo=tmp_path/'cargo';cargo.mkdir();cfg=cargo/'config.toml';cfg.write_text('[build]\njobs=2\n')
     monkeypatch.setattr(desktop_toolchain.subprocess,'run',lambda *a,**kw:SimpleNamespace(returncode=0,stdout='stable compiler version',stderr=''))
-    env={'PATH':os.defpath,'CARGO_HOME':str(cargo)}
+    monkeypatch.setattr(desktop_toolchain.shutil, 'which', lambda name, **kw: name)
+    env={'PATH':os.defpath,'CARGO_HOME':str(cargo),'WindowsSDKVersion':'fixture-sdk','VCToolsVersion':'fixture-msvc'}
     python=desktop_toolchain.native_cache_path(tmp_path/'cache',env)
     node=desktop_toolchain.native_cache_path(tmp_path/'cache',env,family='node')
     cfg.write_text('[build]\nrustflags=["-C","target-cpu=native"]\n')

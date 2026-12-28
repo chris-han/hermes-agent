@@ -30,6 +30,9 @@ INERT_SNAPSHOT_DIRS = (
 )
 
 
+TUI_RUNTIME_HELPERS = ("ui-tui/scripts/gateway_bootstrap.py", "ui-tui/scripts/clipboard_image.py")
+
+
 def snapshot(repo: Path, ref: str, destination: Path, exclude: tuple[str, ...] = (),
              *, include: tuple[str, ...] = ()) -> None:
     """Archive a resolved git revision without carrying checkout metadata."""
@@ -59,8 +62,7 @@ def snapshot(repo: Path, ref: str, destination: Path, exclude: tuple[str, ...] =
         if not include and "ui-tui" in exclude:
             # The built TUI invokes these Python helpers at runtime. Keep them
             # from the same frozen revision, without shipping the source tree.
-            helpers = ("ui-tui/scripts/gateway_bootstrap.py", "ui-tui/scripts/clipboard_image.py")
-            write_archive(helpers)
+            write_archive(TUI_RUNTIME_HELPERS)
             with tarfile.open(archive) as source:
                 source.extractall(destination, filter="data")
 

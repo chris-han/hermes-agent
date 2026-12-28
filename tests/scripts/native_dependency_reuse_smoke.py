@@ -6,7 +6,7 @@ No application installation, machine trust changes, provider calls, or MSIX buil
 from __future__ import annotations
 import argparse
 from contextlib import ExitStack
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 import hashlib
 import json
 import os
@@ -31,11 +31,12 @@ def main():
     from pm.lock import SCHEMA
     from scripts.build.inputs import AgentInputs, RESOURCE_ENV
     from scripts.bundles import native, runtime_cache
+    from scripts.bundles.payload import TUI_RUNTIME_HELPERS
     from scripts.bundles.native_prepared import publish_prepared, load_prepared
     from scripts.bundles.bytecode import bake_bytecode
     if current_target() != 'win32-x64':
         raise SystemExit('This fixture requires native Windows x64')
-    root = Path(tempfile.mkdtemp(prefix='semantier-dependency-reuse-'))
+    root = Path(tempfile.mkdtemp(prefix='semantier-dependency-reuse-')).resolve()
     print('Fixture root:', root, flush=True)
     def run(*command, cwd=None):
         return subprocess.check_output([str(x) for x in command], cwd=cwd, text=True).strip()
@@ -54,6 +55,10 @@ def main():
         (source / 'pyproject.toml').write_text('[project]\nname="reuse-fixture"\nversion="1.0.0"\ndependencies=["setuptools==83.0.0"]\n')
         (source / 'uv.lock').write_text('version = 1\n')
         (source / 'fixture_backend.py').write_text('VALUE = 1\n')
+        for relative in TUI_RUNTIME_HELPERS:
+            helper = source / relative
+            helper.parent.mkdir(parents=True, exist_ok=True)
+            helper.write_text("# pinned TUI helper\n", encoding="utf-8")
         (source / 'pm').mkdir()
         shutil.copyfile(args.source / 'pm/lock.json', source / 'pm/lock.json')
         for name in RESOURCE_ENV:
@@ -69,7 +74,7 @@ def main():
         print('Creating one real fixture environment and installing the pinned dependency from cache...', flush=True)
         run(uv, 'venv', '--python', python, out / 'venv')
         venv_python = out / 'venv/Scripts/python.exe'
-        run(uv, '--offline', 'pip', 'install', '--python', venv_python, '--cache-dir', args.wheels, 'setuptools==83.0.0')
+        run(uv, '--offline', 'pip', 'install', '--link-mode', 'copy', '--python', venv_python, '--cache-dir', args.wheels, 'setuptools==83.0.0')
         site = out / 'venv/Lib/site-packages'
         sentinel = site / 'reuse-sentinel.txt'; sentinel.write_text('same physical dependency environment')
         inode = sentinel.stat().st_ino
@@ -97,6 +102,7 @@ def main():
                 assert runtime_cache.dependency_key(source, revision, identity, current_target()) == key
                 entry = root / 'cache/native/runtime' / revision
                 prepared = native.prepare_native(out=out, ref=revision, source=source, cache=args.wheels,
+                    env={**os.environ, 'HERMES_DESKTOP_STAGE_DIAGNOSTICS': str(args.output.parent)},
                     runtime_cache=(entry, revision), dependency_identity=key)
                 assert load_prepared(prepared).ref == revision
                 observed = run(venv_python, '-I', '-c', 'import fixture_backend, setuptools, importlib.metadata; print(fixture_backend.VALUE, importlib.metadata.version("setuptools"))')
@@ -109,7 +115,7 @@ def main():
         sentinel.write_text('corrupted dependency environment')
         assert not runtime_cache.admit_dependencies(out, source, key)
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps({'result':'PASS','producedAt':datetime.now(timezone.utc).isoformat(),
+        args.output.write_text(json.dumps({'result':'PASS','producedAt':datetime.now(UTC).isoformat(),
             'platform':sys.platform,'python':sys.version,'fixtureInitialInstalls':1,'sourceRefreshInstalls':0,
             'observations':observations,'dependencyChangeInvalidates':True,'corruptionRejected':True,
             'producerSha256':{n:hashlib.sha256((args.source/n).read_bytes()).hexdigest() for n in
@@ -119,6 +125,8 @@ def main():
     finally:
         def writable(func, path, error):
             os.chmod(path, stat.S_IWRITE); func(path)
+        if root.parent != Path(tempfile.gettempdir()).resolve() or not root.name.startswith('semantier-dependency-reuse-'):
+            raise ValueError("unexpected smoke fixture path")
         shutil.rmtree(root, onexc=writable)
 
 

@@ -57,7 +57,7 @@ def build_environment(
     environment = managed_environment(
         out, python=Path(python) if python is not None else None,
         cache=Path(cache) if cache is not None else None, env=env,
-        offline=offline, explicit=explicit, output=sys.stderr,
+        offline=offline, explicit=explicit, output=sys.stderr, copy_files=sealed,
     )
     with _fresh_build(environment, sealed=sealed):
         environment.sync(source, extras=extras, groups=groups, all_extras=all_extras,

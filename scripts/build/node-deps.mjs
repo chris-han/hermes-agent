@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, mkdirSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, lstatSync, openSync, readSync, mkdirSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { delimiter, dirname, join, resolve, win32 } from 'node:path'
+import { delimiter, dirname, join, resolve, sep, win32 } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 
@@ -69,7 +69,79 @@ function npmManifestVersion(cli) {
   }
 }
 
-function completedInstallReason({ source, receipt, hiddenLock, key, nativeKey }) {
+// Native builds retain the same checkout between revisions. The hidden npm
+// lock records package selection, but cannot attest installed lifecycle bytes.
+const compilerLink = 'apps/desktop/node_modules/.cache/hermes-react-compiler'
+function nativeRoots(source, packages, env) {
+  const roots = new Set(['node_modules'])
+  for (const {link, resolved} of Object.values(packages)) {
+    if (!link) continue
+    if (!resolved || resolved.split(/[\\/]/).some(part => !part || part === '..' || part === '.' || part.includes(':'))) {
+      throw new Error('Invalid native workspace path')
+    }
+    roots.add(resolved + '/node_modules')
+  }
+  for (const root of roots) {
+    let parent = source
+    for (const name of root.split('/')) {
+      parent = join(parent, name)
+      const info = lstatSync(parent, {throwIfNoEntry: false})
+      if (!info) break
+      // npm ci clears these directories on a miss. Never point it at a
+      // borrowed dependency tree, even if its receipt would be valid.
+      if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Refusing redirected dependency root: ' + root)
+    }
+  }
+  // The Windows operator owns this one cache outside the checkout. It is
+  // attached after preparation, so check its exact target but never walk it.
+  const compiler = join(source, compilerLink)
+  if (lstatSync(dirname(compiler), {throwIfNoEntry: false})?.isSymbolicLink()) {
+    throw new Error('Refusing redirected compiler cache parent')
+  }
+  if (lstatSync(compiler, {throwIfNoEntry: false})?.isSymbolicLink()) {
+    const tools = env.HERMES_RUNTIME_DIR
+    if (!tools || realpathSync(compiler) !== resolve(tools, '../react-compiler/desktop')) {
+      throw new Error('Refusing unowned compiler cache')
+    }
+  }
+  return [...roots].sort()
+}
+
+function installedDigest(source, packages, roots) {
+  const hash = createHash('sha256').update(readFileSync(new URL(import.meta.url)))
+  const buffer = Buffer.allocUnsafe(256 * 1024)
+  const prefix = realpathSync(source) + sep
+  function visit(path) {
+    const file = join(source, path)
+    const info = lstatSync(file)
+    if (info.isSymbolicLink()) {
+      if (path === compilerLink) return
+      const target = realpathSync(file)
+      const entry = packages[path]
+      const workspace = entry?.link && target === realpathSync(join(source, entry.resolved))
+      const executable = process.platform !== 'win32' && path.includes('/.bin/')
+      if (!target.startsWith(prefix) || (!workspace && !executable)) throw new Error('Unexpected package link: ' + path)
+      hash.update('link\0').update(path).update('\0').update(target).update('\0')
+    } else if (info.isDirectory()) {
+      for (const name of readdirSync(file).sort()) visit(path + '/' + name)
+    } else {
+      if (!info.isFile() || info.nlink !== 1) throw new Error('Shared or unsupported package file: ' + path)
+      if (path === 'node_modules/.hermes-node-deps' || path === 'node_modules/.hermes-node-deps.native-toolchain') return
+      hash.update('file\0').update(path).update('\0').update(String(info.mode)).update('\0').update(String(info.size)).update('\0')
+      const fd = openSync(file, 'r')
+      try {
+        let count
+        while ((count = readSync(fd, buffer)) > 0) hash.update(buffer.subarray(0, count))
+      } finally {
+        closeSync(fd)
+      }
+    }
+  }
+  for (const root of roots) if (existsSync(join(source, root))) visit(root)
+  return hash.digest('hex')
+}
+
+function completedInstallReason({ source, receipt, hiddenLock, key, nativeKey, packages, roots }) {
   if (!existsSync(receipt)) return 'missing-install-receipt'
   if (!existsSync(hiddenLock)) return 'missing-installed-lock'
   const installed = readFileSync(hiddenLock)
@@ -77,7 +149,9 @@ function completedInstallReason({ source, receipt, hiddenLock, key, nativeKey })
   if (nativeKey !== undefined) {
     const nativeReceipt = `${receipt}.native-toolchain`
     if (!existsSync(nativeReceipt)) return 'missing-native-toolchain-receipt'
-    if (readFileSync(nativeReceipt, 'utf8') !== `${expected}${nativeKey}\n`) return 'native-toolchain-or-install-inputs-changed'
+    const stored = readFileSync(nativeReceipt, 'utf8')
+    if (!stored.startsWith(expected) || !stored.endsWith(`${nativeKey}\n`)) return 'native-toolchain-or-install-inputs-changed'
+    if (stored !== `${expected}${installedDigest(source, packages, roots)}\n${nativeKey}\n`) return 'installed-content-changed'
   }
   // Probe each locked entry's manifest, not its directory: a partial cleanup or
   // snapshot restore can leave gutted directories behind, and product builders
@@ -153,6 +227,7 @@ export function prepareNodeDependencies({ source, workspaces, env = process.env,
   }
   const manifest = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'))
   const lock = JSON.parse(readFileSync(join(source, 'package-lock.json'), 'utf8'))
+  const roots = nativeToolchain === undefined ? [] : nativeRoots(source, lock.packages, env)
   const workspacePaths = Object.values(lock.packages || {})
     .filter(entry => entry.link)
     .map(entry => entry.resolved)
@@ -199,7 +274,7 @@ export function prepareNodeDependencies({ source, workspaces, env = process.env,
   }
   const key = inputs.digest('hex')
   let reason
-  try {reason=completedInstallReason({source,receipt,hiddenLock,key,nativeKey})} catch {reason='unreadable-install-receipt'}
+  try {reason=completedInstallReason({source,receipt,hiddenLock,key,nativeKey,packages:lock.packages,roots})} catch {reason='unreadable-install-receipt'}
   cacheDiagnostic(source,'node-deps',{result:reuse && !reason ? 'hit':'miss',reason:reason || (reuse ? 'verified':'reuse-disabled'),key,
     node:process.versions.node,abi:process.versions.modules,npm:npmVersion,platform:process.platform,arch:process.arch,
     workspaces:selected,nativeToolchain:nativeToolchain === undefined ? null:createHash('sha256').update(nativeKey).digest('hex')})
@@ -216,7 +291,10 @@ export function prepareNodeDependencies({ source, workspaces, env = process.env,
   if (reuse) {
     const completed = `${key}\n${createHash('sha256').update(readFileSync(hiddenLock)).digest('hex')}\n`
     writeFileSync(receipt, completed)
-    if (nativeKey !== undefined) writeFileSync(nativeReceipt, `${completed}${nativeKey}\n`)
+    if (nativeKey !== undefined) {
+      const digest = installedDigest(source, lock.packages, nativeRoots(source, lock.packages, env))
+      writeFileSync(nativeReceipt, `${completed}${digest}\n${nativeKey}\n`)
+    }
   }
   return { source, workspaces: selected }
 }

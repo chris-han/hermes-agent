@@ -145,6 +145,8 @@ def test_public_build_installs_all_extras_at_explicit_destination(installable_pr
     from pm.environments import site_packages
 
     site = site_packages(executable.parent.parent)
+    if sealed:
+        assert all(p.stat().st_nlink == 1 for p in site.rglob("*.py"))
     # Bytecode is written at build time, not by the first user request's import (#100461);
     # checked before anything imports from the environment.
     assert list(site.glob("*/__pycache__/*.pyc")) or list(site.glob("__pycache__/*.pyc")), \

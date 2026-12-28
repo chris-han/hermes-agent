@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, symlinkSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, linkSync, symlinkSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -129,7 +129,7 @@ test('native toolchain admission rejects a changed compiler without breaking ord
   const artifact = join(source, 'node_modules/compiled-output')
   writeFileSync(artifact, 'old compiler')
   prepareNodeDependencies({ ...options, install: false })
-  prepareNodeDependencies({ ...options, nativeToolchain: 'native-first', install: false })
+  expect(() => prepareNodeDependencies({ ...options, nativeToolchain: 'native-first', install: false })).toThrow(/disabled/)
   expect(() => prepareNodeDependencies({ ...options, nativeToolchain: 'native-second', install: false })).toThrow(/disabled/)
   expect(readFileSync(artifact, 'utf8')).toBe('old compiler')
   const cli = [join(repo, 'scripts/build/node-deps.mjs'), '--source', source, '--workspace', 'web', '--reuse', '--native-toolchain', 'native-second']
@@ -137,7 +137,71 @@ test('native toolchain admission rejects a changed compiler without breaking ord
   expect(existsSync(artifact)).toBe(false)
   prepareNodeDependencies({ ...options, nativeToolchain: 'native-second', install: false })
   prepareNodeDependencies({ ...options, install: false })
+}, 90000)
+
+test('native reuse verifies installed bytes, unexpected files, and workspace boundaries', async () => {
+  const { prepareNodeDependencies } = await import('../scripts/build/node-deps.mjs')
+  const source = fixture()
+  const root = join(source, 'node_modules')
+  const manifest = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'))
+  manifest.scripts = { postinstall: `node -e "require('node:fs').writeFileSync('node_modules/native-output', 'real')"` }
+  json(join(source, 'package.json'), manifest)
+  const options = { source, workspaces: ['web'], reuse: true, nativeToolchain: 'fixture',
+    env: { ...process.env, npm_config_offline: 'true', npm_config_cache: join(source, '.npm-cache') } }
+  const verify = () => prepareNodeDependencies({ ...options, install: false })
+  prepareNodeDependencies(options)
+  verify()
+  const payload = join(root, 'native-output')
+  writeFileSync(payload, 'fake')
+  expect(verify).toThrow(/disabled/)
+  prepareNodeDependencies(options)
+  expect(readFileSync(payload, 'utf8')).toBe('real')
+  const alias = join(source, 'outside')
+  linkSync(payload, alias)
+  expect(verify).toThrow(/disabled/)
+  rmSync(alias)
+  verify()
+  const extra = join(source, 'web/node_modules/injected')
+  json(join(extra, 'package.json'), { name: 'extra' })
+  expect(verify).toThrow(/disabled/)
+  rmSync(join(source, 'web/node_modules'), { recursive: true })
+  verify()
+  const web = join(root, 'web')
+  rmSync(web, { recursive: true })
+  symlinkSync(join(source, 'ui-tui'), web, 'junction')
+  expect(verify).toThrow(/disabled/)
+}, 60000)
+
+test('native preparation cannot clean a redirected dependency root', async () => {
+  const { prepareNodeDependencies } = await import('../scripts/build/node-deps.mjs')
+  const source = fixture()
+  const shared = join(source, 'shared')
+  mkdirSync(shared)
+  writeFileSync(join(shared, 'sentinel'), 'unchanged')
+  symlinkSync(shared, join(source, 'node_modules'), 'junction')
+  expect(() => prepareNodeDependencies({ source, workspaces: ['web'], nativeToolchain: 'fixture', reuse: true,
+    env: { ...process.env, npm_config_offline: 'true', npm_config_cache: join(source, '.npm-cache') } })).toThrow(/redirected/)
+  expect(readFileSync(join(shared, 'sentinel'), 'utf8')).toBe('unchanged')
 }, 30000)
+
+test('only the configured React compiler cache can be shared across native builds', async () => {
+  const { prepareNodeDependencies } = await import('../scripts/build/node-deps.mjs')
+  const source = fixture()
+  const compilerCache = join(source, 'cache/react-compiler/desktop')
+  const link = join(source, 'apps/desktop/node_modules/.cache/hermes-react-compiler')
+  const options = { source, workspaces: ['apps/desktop'], reuse: true, nativeToolchain: 'one',
+    env: { ...process.env, HERMES_RUNTIME_DIR: join(source, 'cache/tools'), npm_config_offline: 'true', npm_config_cache: join(source, '.npm-cache') } }
+  prepareNodeDependencies(options)
+  mkdirSync(compilerCache, {recursive: true})
+  mkdirSync(dirname(link), {recursive: true})
+  symlinkSync(compilerCache, link, 'junction')
+  const sentinel = join(compilerCache, 'owned')
+  writeFileSync(sentinel, 'compiled')
+  prepareNodeDependencies({ ...options, install: false })
+  expect(() => prepareNodeDependencies({ ...options, env: { ...options.env, HERMES_RUNTIME_DIR: join(source, 'other/tools') } })).toThrow(/compiler cache/)
+  prepareNodeDependencies({...options, nativeToolchain: 'two'})
+  expect(readFileSync(sentinel, 'utf8')).toBe('compiled')
+}, 90000)
 
 test('one locked preparation retains the requested union without provisioning desktop', async () => {
   const { prepareNodeDependencies } = await import('../scripts/build/node-deps.mjs')

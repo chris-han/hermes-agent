@@ -11,6 +11,7 @@ import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
+from pm.filesystem import remove_tree
 from pm.install import _lockfile
 from pm.lock import Facts
 from pm.registry import get_package, walk
@@ -115,7 +116,7 @@ def compact_uv_cache(cache: Path, *, max_archive_bytes: int = 400_000_000) -> No
     removing loose entries; build-host caches and non-Windows seeds stay intact.
     """
     import zipfile
-    from pm.filesystem import is_junction, remove_tree
+    from pm.filesystem import is_junction
 
     import hashlib
     import json
@@ -254,7 +255,7 @@ def stage_pm_runtime(root: Path, python: Path, repo: Path, *, offline: bool = Fa
 
     destination = root / "pm-runtime"
     if destination.exists():
-        shutil.rmtree(destination)
+        remove_tree(destination)
     stage_manager_runtime(python=python, destination=destination, project=repo / "pm", offline=offline, cache=cache)
     seal_pm_runtime(root, python)
 
@@ -301,7 +302,7 @@ def prune_staged_store(store_dir: Path, names: list[str]) -> None:
     keep = facts.entries_in_use()
     for entry in store_dir.iterdir():
         if entry.is_dir() and not entry.name.startswith(".") and entry.name not in keep:
-            shutil.rmtree(entry)
+            remove_tree(entry)
 
 
 def prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
@@ -344,7 +345,6 @@ def prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
             reuse = (restored is None and owned_candidate and dependency_identity is not None
                      and admit_dependencies(out, Path(source).resolve(), dependency_identity))
             if restored is None and owned_candidate and not reuse:
-                from pm.filesystem import remove_tree
                 from scripts.bundles.runtime_cache import revoke_retention
                 same_key = retained_runtime(out, Path(source).resolve(), key)
                 revoke_retention(out)
@@ -446,7 +446,7 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
         # Build + sync INSIDE the staged repo: the editable project install
         # must point at the payload's own tree, not this checkout.
         if venv_dir.exists():
-            shutil.rmtree(venv_dir)
+            remove_tree(venv_dir)
         env = dict(build_env)
         from pm import build_environment
 
@@ -481,7 +481,7 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
     payload_cache = out / "uv-cache"
     if not reuse_dependencies:
         if payload_cache.exists():
-            shutil.rmtree(payload_cache, ignore_errors=True)
+            remove_tree(payload_cache)
         src_cache = cache
         if src_cache.is_dir():
             print(f"  uv-cache: copying {src_cache} → payload...", flush=True)

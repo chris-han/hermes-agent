@@ -32,6 +32,7 @@ $utf8=[Text.UTF8Encoding]::new($false)
 $WhatIfPreference=$false
 $BuildMode='Prod'
 $script:sourceLease=$null;$script:sourceOwner=$null;$script:sourceRecreated=$false
+$script:retainedLease=$null
 $script:statusLog=$null
 $script:SourceBinding=@{runtimeHead='fixture';hermesGitlink='fixture';toolingHermesHead='fixture'}
 New-Item -ItemType Directory -Path $Repository,$BuildCache | Out-Null
@@ -435,7 +436,12 @@ try {
   if(!$native){Write-Output 'WINDOWS_NATIVE: NOT_RUN (portable Git algorithm only)'}
 } finally {
   if($script:sourceLease){$script:sourceLease.Dispose()}
+  if($script:retainedLease){$script:retainedLease.Dispose()}
   # This fixture owns the entire unique temp root, unlike deployment cleanup.
+  if(!(Split-Path -Leaf $root).StartsWith('semantier-worktree-') -or
+    [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($root)) -ine [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath())){
+    throw 'Fixture directory changed'
+  }
   & git.exe -C $Repository worktree remove --force (Join-Path $root 'run-one/source') 2>$null
   Remove-Item -LiteralPath $root -Recurse -Force
 }

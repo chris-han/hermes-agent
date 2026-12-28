@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 import pytest
 from scripts.bundles.runtime_cache import runtime_key, publish_cache, restore_cache
+from tests.scripts.native_links import directory_link
 
 
 def git(repo, *args):
@@ -20,6 +21,12 @@ def test_key_reuses_ui_and_invalidates_backend_recipe_toolchain(tmp_path):
         return runtime_key(tmp_path,git(tmp_path,'rev-parse','HEAD'),toolchain,'win32-x64')
     first=key(); (tmp_path/'apps/desktop/view.tsx').write_text('UI/logo/version')
     assert key()==first
+    helpers = tmp_path / 'ui-tui/scripts'
+    helpers.mkdir(parents=True)
+    for name in ('gateway_bootstrap.py', 'clipboard_image.py'):
+        before = key()
+        (helpers / name).write_text('runtime helper')
+        assert key() != before
     (tmp_path/'entry.py').write_text('backend change'); second=key(); assert second!=first
     assert key('new compiler')!=second
     (tmp_path/'scripts/bundles/native.py').write_text('new recipe'); assert key()!=second
@@ -194,6 +201,7 @@ def test_clean_preserves_only_guarded_owned_runtime_and_restores_receipt(tmp_pat
     assert not (source/'apps/desktop/build/products').exists()
     assert not (source/'apps/desktop/dist').exists() and not (source/'apps/desktop/release').exists()
     assert out.exists()==(not corrupt)
+    assert prepared.exists() == (not corrupt)
     restored=restore_cache(entry,'key',out,source,'b'*40)
     assert load_prepared(restored).ref=='b'*40
     assert (out/'hermes-agent/entry.py').read_text()=='unchanged backend'
@@ -227,8 +235,7 @@ def test_foreign_retention_sidecar_is_not_overwritten(tmp_path):
 def test_empty_linked_restore_output_cannot_write_outside_owner(tmp_path):
     out,prepared=payload(tmp_path);cache=tmp_path/'native/runtime/key';publish_cache(cache,'key',out,prepared)
     shutil.rmtree(out);outside=tmp_path/'outside';outside.mkdir()
-    try:out.symlink_to(outside,target_is_directory=True)
-    except (OSError,NotImplementedError):pytest.skip('directory symlink unavailable')
+    directory_link(out, outside)
     with pytest.raises(ValueError,match='symlinked native output'):
         restore_cache(cache,'key',out,tmp_path,'b'*40)
     assert not list(outside.iterdir())
@@ -261,7 +268,10 @@ def test_dependency_key_ignores_application_source_but_tracks_install_inputs(tmp
     assert key() == first
     assert key('other interpreter/compiler') != first
     assert key(target='win32-arm64') != first
-    for name in ['uv.lock', 'pyproject.toml', 'pm/lock.json', 'scripts/bundles/native.py']:
+    for name in ['uv.lock', 'pyproject.toml', 'pm/lock.json', 'scripts/bundles/native.py',
+                 'scripts/build/agent.py', 'scripts/bundles/desktop_prepare.py',
+                 'scripts/bundles/desktop_toolchain.py']:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         before = key(); (tmp_path / name).write_text('changed dependency or recipe')
         assert key() != before
 
@@ -371,3 +381,52 @@ def test_completed_dependencies_survive_interrupted_desktop_build_without_archiv
     monkeypatch.setattr(native, '_prepare_native', warm)
     native.prepare_native(out=out, ref='b' * 40, source=tmp_path, cache=tmp_path / 'wheels',
                           runtime_cache=(entry, 'key'), dependency_identity='deps')
+
+
+@pytest.mark.parametrize('component', ['hermes-agent', 'venv/Lib/site-packages', 'pm-runtime/site', 'tools'])
+def test_retained_bytecode_changes_never_enter_a_prepared_payload(tmp_path, component):
+    from scripts.bundles.native_prepared import load_prepared, publish_prepared
+    from scripts.bundles.runtime_cache import publish_dependencies, admit_dependencies
+
+    out, prepared = payload(tmp_path)
+    obj = load_prepared(prepared)
+    cache = out / component / '__pycache__'
+    cache.mkdir()
+    pyc = cache / 'module.cpython-314.pyc'
+    pyc.write_bytes(b'first')
+    publish_prepared(out, tmp_path, 'a' * 40, obj)
+    publish_dependencies(prepared, 'deps')
+    assert admit_dependencies(out, tmp_path, 'deps')
+    assert load_prepared(prepared).code == obj.code
+    pyc.write_bytes(b'other')
+    assert admit_dependencies(out, tmp_path, 'deps') == (component == 'hermes-agent')
+    with pytest.raises(ValueError, match='prepared bytes changed'):
+        load_prepared(prepared)
+
+
+def test_same_bytes_linked_to_an_external_file_are_not_private_dependencies(tmp_path):
+    from scripts.bundles.native_prepared import load_prepared
+    from scripts.bundles.runtime_cache import publish_dependencies, admit_dependencies
+
+    out, prepared = payload(tmp_path)
+    publish_dependencies(prepared, 'deps')
+    outside = tmp_path / 'mutable'
+    outside.hardlink_to(out / 'tools/python/python.exe')
+    assert not admit_dependencies(out, tmp_path, 'deps')
+    with pytest.raises(ValueError, match='hard.link'):
+        load_prepared(prepared)
+    assert outside.read_bytes() == b'native fixture'
+
+
+def test_cache_lock_excludes_other_builds_and_recovers_on_failure(tmp_path):
+    from scripts.bundles.runtime_cache import cache_lock
+
+    entry = tmp_path / 'cache'
+    with pytest.raises(RuntimeError):
+        with cache_lock(entry):
+            with pytest.raises(ValueError, match='active'):
+                with cache_lock(entry):
+                    pytest.fail('parallel writer')
+            raise RuntimeError('interrupted')
+    with cache_lock(entry):
+        assert entry.is_dir()

@@ -162,15 +162,31 @@ sdist wheels are retained. A cold preparation still proves the full frozen
 offline environment rebuild; the shared source cache is never edited by this
 optimization.
 
-Cross-version dependency reuse must not infer path independence from a matching
-lock. Native editable environments and Node workspace links can encode the
-absolute path of the selected run. The existing native cache key includes that
-layout; a different run is a miss until a path-independent layer is qualified.
-A serial-cache diagnostic switch is not permission to share a mutable build
-directory. A cache hit must admit exact toolchain/ABI/target, distribution
-selection and dependency/recipe identity, links and full bytes, then assemble
-and verify the selected application's exact source and version. An incomplete
-toolchain is a cold build, never an identity shortcut.
+For an exact local Windows build, use the approved version ledger and output
+with `scripts/deploy-ecs.ps1 -Commit <Agent SHA> -ExpectedRuntimeCommit <Runtime SHA> -LocalOnly -BuildMode Prod`.
+Resume with the same `-Output`, `-VersionState`, commit and mode. Ordinary local
+Prod commit builds and Prod `-BuildOnly` use one detached checkout under
+`D:\repo\deliverables\work\desktop-native-x64\source`. The run keeps its own
+checkpoints, packaging, acceptance evidence and version reservation. The
+controller holds the run lock and the checkout lock until all use has ended.
+A successful handoff records `RETAINED` and an idle owner in the checkout's
+parent. A dirty, redirected, foreign or active checkout stops the transfer.
+Resume an interrupted owner on its exact run before changing revisions.
+Other modes keep their existing run-specific staging and retirement.
+
+At a handoff Git checks out the exact detached revision while preserving the
+absolute paths used by editable environments and npm workspace links. The
+driver cleans prior application outputs, revalidates each prepared component
+and refreshes source and bundled TUI helpers from the selected Git revision.
+Native dependency reuse binds the checkout, target, Python and Node ABIs,
+toolchain, feature selection, lockfiles and build recipes. The installed
+Node tree includes lifecycle output and workspace links. The operator's
+React compiler cache has its own verified destination and content keys.
+Sealed Python and PM environments use private files, including all baked
+bytecode. A missing toolchain identity prevents a hit. A stale prepared build
+fails verification. Repeat preparation under the same reservation to rebuild
+invalid dependencies. Verify the final source, package, signature, actual
+installation, PTY and profile databases independently for every delivery.
 
 Before starting a new local build, preflight free disk and memory and protect
 the current installed version, in-flight run, and its recovery artifacts.

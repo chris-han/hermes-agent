@@ -68,7 +68,7 @@ runs, with CI's pinned tools; `--install-hook pre-push` runs it on every push (r
 pulling to refresh the hook). `# noqa` does not waive a ratchet finding:
 `# health: allow <RULE> -- <why>` does.
 
-Windows: [deploy-ecs.ps1](scripts/deploy-ecs.ps1) `-Commit <A> -ExpectedRuntimeCommit <R> -LocalOnly -BuildMode Prod`; resume with the same `-Output` and `-VersionState`.
+For Windows builds use [deploy-ecs.ps1](scripts/deploy-ecs.ps1) and follow [BUILDING.md](apps/desktop/BUILDING.md#local-windows-build-performance-and-evidence).
 
 ## Project Structure
 

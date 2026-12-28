@@ -16,6 +16,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.scripts.native_links import directory_link
+
 from scripts.bundles import native
 
 
@@ -88,7 +90,10 @@ def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_pat
     source = Path(__file__).resolve().parents[2]
     shutil.copytree(source / "pm", repo / "pm", ignore=shutil.ignore_patterns("__pycache__"))
     (repo / "hermes_cli").mkdir()
-    for name in ("__init__.py", "runtime_state.py"):
+    # The relocated Windows console launcher imports the real bootstrap.
+    shutil.copy2(source / "hermes_bootstrap.py", repo / "hermes_bootstrap.py")
+    for name in ("__init__.py", "runtime_state.py", "_parser.py", "_early_recovery.py",
+                 "venv_sync.py", "steward.py", "_launchers.py"):
         shutil.copy2(source / "hermes_cli" / name, repo / "hermes_cli" / name)
     shutil.copy2(source / "hermes_constants.py", repo / "hermes_constants.py")
     wheels = repo / "wheels"
@@ -104,6 +109,10 @@ def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_pat
         '[project]\nname="fixture"\nversion="1.0.0"\nrequires-python=">=3.11"\n'
         '[project.scripts]\nprobe="entry:main"\n[project.optional-dependencies]\npayloadtest=["bundle-probe==1.0"]\n'
         '[tool.uv]\npackage=false\nno-index=true\nfind-links=["wheels"]\n', encoding="utf-8")
+    # The native snapshot includes the two required TUI helpers from Git.
+    (repo / "ui-tui/scripts").mkdir(parents=True)
+    for name in ("clipboard_image.py", "gateway_bootstrap.py"):
+        (repo / "ui-tui/scripts" / name).write_text("# fixture\n", encoding="utf-8")
     selected = {"agent-browser", "chromium", "uv", "python"}
     stale = {"chromium-headless-shell", "retired-tool"}
     user_store = tmp_path / "user-tools"
@@ -184,6 +193,14 @@ def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_pat
         assert "uv" not in kwargs
         assert kwargs["sealed"] is True
         assert kwargs["python"] == target_python
+        if kwargs.get("offline"):
+            # Windows also performs a real rebuild in an isolated repair workspace.
+            workspace = kwargs["source"]
+            assert workspace.parent.name.startswith(".offline-cache-check-")
+            assert kwargs["cache"] == output / "uv-cache"
+            assert kwargs["out"] == workspace.parent / "venv"
+            assert (workspace / "uv.lock").read_bytes() == (output / "hermes-agent/uv.lock").read_bytes()
+            return real_build(**kwargs)
         assert kwargs["source"] == output / "hermes-agent"
         assert kwargs.get("timeout", install_timeout) > install_timeout
         calls.append(kwargs)
@@ -239,15 +256,18 @@ def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_pat
     moved = output / "hermes-agent"
     outside = tmp_path / "substituted-source"
     moved.rename(outside)
-    moved.symlink_to(outside, target_is_directory=True)
+    directory_link(moved, outside)
     with pytest.raises(ValueError, match="run preparation again"):
         load_prepared(prepared)
-    moved.unlink()
+    moved.rmdir() if os.name == "nt" else moved.unlink()
     outside.rename(moved)
     # A source entry linked outside the payload must never be admitted, even
     # when its link text itself is freshly covered by the stored digest.
     linked = moved / "escape"
-    linked.symlink_to(witness)
+    if os.name == "nt":
+        linked.hardlink_to(witness)
+    else:
+        linked.symlink_to(witness)
     from scripts.bundles.native_prepared import _source_digest
     inventory["digests"]["hermes-agent"] = _source_digest(moved)
     prepared.write_text(json.dumps(inventory), encoding="utf-8")
@@ -628,7 +648,7 @@ def test_native_preparation_refuses_symlinked_output_before_writing(tmp_path, mo
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "keep").write_text("untouched", encoding="utf-8")
-    (output / "hermes-agent").symlink_to(outside, target_is_directory=True)
+    directory_link(output / "hermes-agent", outside)
     with pytest.raises(ValueError, match="symlink|escaped"):
         native.prepare_native(out=output, ref="HEAD", source=Path(__file__).resolve().parents[2],
                               cache=tmp_path / "cache")

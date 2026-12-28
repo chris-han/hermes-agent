@@ -300,6 +300,7 @@ def clean_outputs(request: BuildRequest) -> None:
     from pm.filesystem import remove_tree
 
     from pm.filesystem import is_junction
+    from scripts.bundles.native_prepared import prepared_path
     from scripts.bundles.runtime_cache import retained_runtime, retention_path, dependencies_path
     require_output_roots(request.source)
     build = request.source / "apps/desktop/build"
@@ -310,7 +311,8 @@ def clean_outputs(request: BuildRequest) -> None:
     if keep:
         print(f"desktop build: retaining owned runtime candidate {payload}; admission follows", flush=True)
         for child in build.iterdir():
-            if child in (payload, retention_path(payload), dependencies_path(payload), payload.with_name(payload.name + ".prepare.lock")):
+            if child in (payload, prepared_path(payload), retention_path(payload),
+                         dependencies_path(payload), payload.with_name(payload.name + ".prepare.lock")):
                 continue
             if child.is_symlink():
                 child.unlink()
