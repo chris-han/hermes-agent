@@ -2,6 +2,7 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { routeSessionId, SIDEBAR_NAV_AREA } from '@/app/routes'
+import type { HermesConnection } from '@/global'
 
 import { useBrowserPublishedPlugins } from './browser-plugins'
 import { registry } from './registry'
@@ -285,14 +286,14 @@ it('discovers only verified signed applications on the native connection and fen
     source: 'custom-marketplace', package_ref: '1'.repeat(40), content_hash: 'sha256:' + '2'.repeat(64), version: '0.1.0'
   }
   const app = { id, sourceTier: 'workspace', enabled: true, rendererModule: {
-    ...tender.rendererModule, firstPartyPinned: true, routes: [path], operations: ['geo.read'], generation: 'rev1', release
+    ...tender.rendererModule, firstPartyPinned: true, routes: [path], operations: ['review.read'], generation: 'rev1', release
   } }
   const applicationInventory = vi.fn().mockResolvedValue({ plugins: [app, tender] })
   const applicationModule = vi.fn().mockResolvedValue('signed source')
   vi.stubGlobal('hermesDesktop', { workspace: { applicationInventory, applicationModule, applicationProject: vi.fn() } })
   const origin = 'https://cloud.example'
   const workspaceScope = { userId: 'signed-user', workspaceId: 'signed-workspace', organizationId: 'signed-org' }
-  const connection = { transport: 'semantier-workspace-http', connectionId: 'cloud', baseUrl: origin, workspaceScope } as import('@/global').HermesConnection
+  const connection = { transport: 'semantier-workspace-http', connectionId: 'cloud', baseUrl: origin, workspaceScope } as HermesConnection
   identity.mockResolvedValue(signed)
   load.mockResolvedValue(id)
   const { rerender } = renderHook(({ pathname }) => useBrowserPublishedPlugins(pathname, false, connection), {

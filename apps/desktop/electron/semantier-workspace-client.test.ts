@@ -276,6 +276,14 @@ it.each([401, 403])('preserves profile authority refusal %s despite optional Nat
   await expect(workspaceDesktopRead(client, '/api/profiles')).rejects.toMatchObject({ statusCode: status })
 })
 
+it('keeps retired application-specific device proof methods out of the Workspace client', () => {
+  const transport = vi.fn<typeof fetch>()
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport, new AbortController().signal)
+
+  expect(client).not.toHaveProperty('geoChallenge')
+  expect(client).not.toHaveProperty('geoExchange')
+})
+
 it('uses the existing authenticated session for managed-device consent and replacement', async () => {
   const transport = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ status: 'fixture' }))
   const client = createSemantierWorkspaceClient('https://cloud.example', transport)
