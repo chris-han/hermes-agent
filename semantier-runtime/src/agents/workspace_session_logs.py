@@ -19,6 +19,7 @@ from semantier.cognitive_context import (
     LearningProposalProvider,
     LearningTelemetryAdapter,
 )
+from storage.governed_file_io import exclusive_file_lock, sync_directory
 
 
 @dataclass(frozen=True)
@@ -101,12 +102,6 @@ def commit_workspace_session_learning_outcome(
         step.step_id, result.evidence_id, result.candidate_id, result.item_id, result.error_code,
     )
 
-try:
-    import fcntl
-except Exception:  # pragma: no cover - non-POSIX fallback
-    fcntl = None
-
-
 def _sessions_dir(hermes_home: Path) -> Path:
     path = hermes_home / "sessions"
     path.mkdir(parents=True, exist_ok=True)
@@ -150,7 +145,7 @@ def _require_safe_session_paths(hermes_home: Path, session_id: str) -> None:
     session = sessions / _session_segment(root, session_id)
     for path in (sessions, sessions / 'sessions.json', sessions / 'sessions.json.lock', session, session / 'logs'):
         try:
-            if path.is_symlink() or not path.resolve().is_relative_to(root):
+            if path.is_symlink() or path.is_junction() or not path.resolve().is_relative_to(root):
                 raise WorkspaceSessionResolutionError('unsafe session directory')
         except (OSError, RuntimeError):
             raise WorkspaceSessionResolutionError('unsafe session directory') from None
@@ -190,6 +185,7 @@ def _session_jsonl_path(hermes_home: Path, session_id: str) -> Path:
 
 
 def _session_trajectory_path(hermes_home: Path, session_id: str) -> Path:
+    _require_safe_session_paths(hermes_home, session_id)
     segment = _session_segment(hermes_home, session_id)
     filename = f"{segment}.trajectory.jsonl" if segment.startswith("session_") else f"session_{segment}.trajectory.jsonl"
     return _session_logs_dir(hermes_home, session_id) / filename
@@ -365,26 +361,10 @@ def _existing_session_trajectory_path(hermes_home: Path, session_id: str) -> Pat
     return _session_trajectory_path(hermes_home, session_id)
 
 
-class _AdvisoryFileLock:
-    def __init__(self, path: Path) -> None:
-        self._path = path
-        self._handle = None
-
-    def __enter__(self):
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._handle = self._path.open("a+", encoding="utf-8")
-        if fcntl is not None:
-            fcntl.flock(self._handle.fileno(), fcntl.LOCK_EX)
-        return self._handle
-
-    def __exit__(self, exc_type, exc, tb) -> None:
-        if self._handle is None:
-            return
-        try:
-            if fcntl is not None:
-                fcntl.flock(self._handle.fileno(), fcntl.LOCK_UN)
-        finally:
-            self._handle.close()
+def _session_writer_lock(path: Path):
+    """Create the sidecar directory before acquiring the shared Windows/POSIX lock."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return exclusive_file_lock(path)
 
 
 def _read_json(path: Path, default: Any) -> Any:
@@ -415,11 +395,7 @@ def _atomic_create_json(path: Path, payload: Any) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.link(temporary, path, follow_symlinks=False)
-        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        sync_directory(path.parent)
     finally:
         os.unlink(temporary)
 
@@ -1565,7 +1541,7 @@ def create_workspace_session_log(
     if development_projection_nonce is not None and not re.fullmatch(r'[0-9a-f]{64}', development_projection_nonce):
         raise WorkspaceSessionResolutionError('invalid development projection nonce')
     lock_path = _session_index_lock_path(hermes_home)
-    with _AdvisoryFileLock(lock_path):
+    with _session_writer_lock(lock_path):
         index = _load_session_index(hermes_home)
         path = _session_log_path(hermes_home, session_id)
         if not path.resolve().is_relative_to(Path(hermes_home).resolve()) or path.is_symlink():
@@ -1638,7 +1614,7 @@ def bind_workspace_session_alias(
     if normalized_alias is None:
         raise ValueError("alias and session_id are required")
     lock_path = _session_index_lock_path(hermes_home)
-    with _AdvisoryFileLock(lock_path):
+    with _session_writer_lock(lock_path):
         index = _load_session_index(hermes_home)
         resolved_session_id = _bind_workspace_session_aliases_unlocked(
             hermes_home,
@@ -1702,7 +1678,7 @@ def resolve_or_create_workspace_session_id(
     bind_aliases = [candidate for candidate in alias_candidates if candidate != normalized_workspace_id]
 
     lock_path = _session_index_lock_path(hermes_home)
-    with _AdvisoryFileLock(lock_path):
+    with _session_writer_lock(lock_path):
         index = _load_session_index(hermes_home)
 
         # When gateway already minted a fresh preferred session id (for
@@ -1854,7 +1830,7 @@ def resolve_or_create_workspace_session_id(
 
 def update_workspace_session_title(hermes_home: Path, requested: str, title: str | None) -> dict[str, Any] | None:
     lock_path = _session_index_lock_path(hermes_home)
-    with _AdvisoryFileLock(lock_path):
+    with _session_writer_lock(lock_path):
         index = _load_session_index(hermes_home)
         session_id = _resolve_workspace_session_id_from_index(hermes_home, index, requested)
         if session_id is None:
@@ -1899,7 +1875,7 @@ def replace_workspace_session_log_messages(
 ) -> dict[str, Any] | None:
     """Persist the already-bounded transcript projection for a child session."""
     lock_path = _session_index_lock_path(hermes_home)
-    with _AdvisoryFileLock(lock_path):
+    with _session_writer_lock(lock_path):
         index = _load_session_index(hermes_home)
         session_id = _resolve_workspace_session_id_from_index(hermes_home, index, requested)
         if session_id is None:
@@ -1926,7 +1902,7 @@ def update_workspace_session_sandbox_key(
     sandbox_key: str | None,
 ) -> dict[str, Any] | None:
     lock_path = _session_index_lock_path(hermes_home)
-    with _AdvisoryFileLock(lock_path):
+    with _session_writer_lock(lock_path):
         index = _load_session_index(hermes_home)
         session_id = _resolve_workspace_session_id_from_index(hermes_home, index, requested)
         if session_id is None:
@@ -2016,7 +1992,7 @@ def _legacy_flat_snapshot_matches(path: Path, related_ids: set[str]) -> bool:
 
 def delete_workspace_session_log(hermes_home: Path, requested: str, *, exact: bool = False) -> str | None:
     lock_path = _session_index_lock_path(hermes_home)
-    with _AdvisoryFileLock(lock_path):
+    with _session_writer_lock(lock_path):
         index = _load_session_index(hermes_home)
         session_id = _resolve_workspace_session_id_from_index(hermes_home, index, requested, exact=exact)
         if session_id is None or (exact and session_id != requested):
@@ -2092,7 +2068,7 @@ def append_workspace_session_trajectory(
     path = _session_trajectory_path(hermes_home, session_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_suffix(path.suffix + ".lock")
-    with _AdvisoryFileLock(lock_path):
+    with _session_writer_lock(lock_path):
         if before_append is not None:
             before_append()
         if if_absent and record in list_workspace_session_trajectory(hermes_home, session_id):
@@ -2113,7 +2089,7 @@ def append_workspace_procedure_receipt(hermes_home: Path, *, receipt):
         raise PermissionError("CROSS_WORKSPACE_PRODUCER_SESSION")
     path = _session_trajectory_path(hermes_home, receipt.session_id)
     key = occurrence_id(receipt)
-    with _AdvisoryFileLock(path.with_suffix(path.suffix + ".lock")):
+    with _session_writer_lock(path.with_suffix(path.suffix + ".lock")):
         if path.exists():
             for line in path.read_text(encoding="utf-8").splitlines():
                 row = json.loads(line)
@@ -2186,7 +2162,7 @@ def link_workspace_session_trajectory(
                                      branch_point_message_id, boundary_message_sequence, parent_ref)
     child_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = child_path.with_suffix(child_path.suffix + ".lock")
-    with _AdvisoryFileLock(lock_path):
+    with _session_writer_lock(lock_path):
         child_path.write_text(
             json.dumps(record, ensure_ascii=False) + "\n",
             encoding="utf-8",

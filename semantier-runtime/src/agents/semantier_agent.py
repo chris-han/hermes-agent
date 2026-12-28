@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, Generator, Optional
 
+from agents.adapter import SemantierAdapter
 from agents.governed_context import build_governed_runtime_context_prompt
 from agents.sandbox_scope import SandboxScope, bind_sandbox_scope
 from agents.launcher import (
@@ -157,9 +158,6 @@ class SemantierAgent:
         api_key: Optional[str] = None,
         model: str = "anthropic/claude-sonnet-4-5",
     ):
-        # Profile/Marketplace binding must not initialize unrelated domain stores.
-        from agents.adapter import SemantierAdapter
-
         self.adapter = SemantierAdapter()
         self._base_url = base_url
         self._api_key = api_key

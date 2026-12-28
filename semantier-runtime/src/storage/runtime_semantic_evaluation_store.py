@@ -1240,8 +1240,8 @@ class RuntimeSemanticEvaluationStore:
     def _validate_context_request(self, organization, workspace, request):
         if not isinstance(request, RuntimeContextReasoningRequestV1):
             raise RuntimeContextError("INTEGRITY_UNPROVABLE")
-        loaded = {}
-        for pin in dict.fromkeys((request.context, request.case)):
+        graphs = []
+        for pin in (request.context, request.case):
             graph = self._build_store.get(
                 organization_id=organization,
                 workspace_id=workspace,
@@ -1285,8 +1285,8 @@ class RuntimeSemanticEvaluationStore:
             )
             if ontology is None or ontology.pin() != graph.ontology:
                 raise RuntimeContextError("INTEGRITY_UNPROVABLE")
-            loaded.update({pin: graph, proposed.pin(): proposed, decision.pin(): decision, ontology.pin(): ontology})
-        graph, case = loaded[request.context], loaded[request.case]
+            graphs.append(graph)
+        graph, case = graphs
         if (request.world_basis, request.intent, request.source_inputs) != (
             graph.world,
             graph.intent,
@@ -1297,16 +1297,41 @@ class RuntimeSemanticEvaluationStore:
             RuntimeSemanticaReasoningService,
         )
 
+        RuntimeSemanticaReasoningService(
+            build_store=self._build_store
+        )._validate_working_context(
+            working_context=request.working_context, context=graph
+        )
         wc = request.working_context
-        reasoner = RuntimeSemanticaReasoningService(build_store=self._build_store)
-        selected = reasoner._validate_working_context(working_context=wc, context=graph, loaded=loaded)
-        if wc.qualification is None and wc.selected_assertion_ids != tuple(
-            sorted(a.assertion_id for a in graph.assertions)
+        assertions = sorted(graph.assertions, key=lambda item: item.assertion_id)
+        facts = tuple(
+            f"{a.predicate}({a.subject_ref}, {a.object_ref})" for a in assertions
+        )
+        selected_evidence = tuple(
+            sorted(
+                {p for a in assertions for p in a.evidence},
+                key=lambda p: (p.artifact_kind, p.artifact_ref, p.artifact_hash),
+            )
+        )
+        if (
+            wc.ontology != graph.ontology
+            or wc.selected_assertion_ids != tuple(a.assertion_id for a in assertions)
+            or request.facts != facts
+            or wc.evidence != selected_evidence
+            or request.target.evidence != case.evidence
         ):
             raise RuntimeContextError("INTEGRITY_UNPROVABLE")
-        facts, _ = reasoner._working_facts(context=graph, working_context=wc, selected=selected, loaded=loaded)
-        if request.facts != facts or request.target.evidence != case.evidence:
-            raise RuntimeContextError("INTEGRITY_UNPROVABLE")
+        for pin in selected_evidence:
+            from contracts.semantic_kernel import Evidence
+
+            item = self._build_store.get(
+                organization_id=organization,
+                workspace_id=workspace,
+                artifact_ref=pin.artifact_ref,
+                contract_type=Evidence,
+            )
+            if item is None or item.pin() != pin:
+                raise RuntimeContextError("INTEGRITY_UNPROVABLE")
 
     @staticmethod
     def _validate_attempt_transition(admission, previous, state):

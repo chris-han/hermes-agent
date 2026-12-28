@@ -92,7 +92,6 @@ else:
             native_meeting_task = None
             persistent_work_task = None
             china_law_task = None
-            platform_public_data_task = None
             managed_model_listener = None
             weixin_meeting_task = None
             if _embedded_gateway_enabled():
@@ -142,12 +141,6 @@ else:
                         bounded_poll(china_law_schedule.tick, interval=1),
                         name="china-law-scheduled-work",
                     )
-                platform_public_data = getattr(_app.state, "platform_public_data", None)
-                if platform_public_data is not None:
-                    from services.core_one_shot_timer_service import bounded_poll
-                    platform_public_data_task = asyncio.create_task(
-                        bounded_poll(platform_public_data.tick, interval=1), name="platform-public-data-worker",
-                    )
                 if gateway_service is not None and os.environ.get('SEMANTIER_STORAGE_BACKEND') == 'postgresql':
                     from services.native_meeting_continuation_service import NativeMeetingLifecycle
                     from services.core_one_shot_timer_service import bounded_poll
@@ -156,10 +149,6 @@ else:
                                                               name='native-meeting-continuations')
                 yield
             finally:
-                if platform_public_data_task is not None:
-                    platform_public_data_task.cancel()
-                    await asyncio.gather(platform_public_data_task, return_exceptions=True)
-                    await asyncio.to_thread(platform_public_data.executor.shutdown)
                 if china_law_task is not None:
                     china_law_task.cancel()
                     await asyncio.gather(china_law_task, return_exceptions=True)
@@ -286,10 +275,8 @@ else:
 
             china_law_binding = os.environ.get("SEMANTIER_CHINA_LAW_SCHEDULE")
             protected_scheduler_enabled = os.environ.get("SEMANTIER_DEV_PERSISTENT_WORK") == "1"
-            # Resolve this factory only inside the signed Workspace scheduler
-            # scope. The combined app's identity login cannot read that store.
             scheduled_work = (
-                (lambda: CoreScheduledWorkService(None))
+                CoreScheduledWorkService(None)
                 if protected_scheduler_enabled and not china_law_binding
                 else None
             )
@@ -330,14 +317,6 @@ else:
                 schedule = CloudChinaLawSchedule(json.loads(china_law_binding))
                 runtime_app.state.china_law_schedule = schedule
                 runtime_app.include_router(china_law_router(schedule))
-            if os.environ.get("SEMANTIER_PLATFORM_PUBLIC_DATA_PIPELINES") == "1":
-                from agents.webapi.platform_public_data_routes import (
-                    router as platform_public_data_router, consumer_router,
-                )
-                from services.platform_data_scheduler import PlatformDataScheduler
-                runtime_app.state.platform_public_data = PlatformDataScheduler()
-                runtime_app.include_router(platform_public_data_router(runtime_app.state.platform_public_data))
-                runtime_app.include_router(consumer_router(runtime_app.state.platform_public_data.pipelines))
             for router in PUBLIC_INGRESS_ROUTERS:
                 runtime_app.include_router(router)
             return runtime_app

@@ -18,14 +18,7 @@ from eos.legal_corpus_store import (
 )
 from eos.artifact_hashing import content_hash
 from eos.legal_source_acquisition import FetchSource, OfficialSourceAcquisitionAdapter
-from eos.legal_text_normalization import (
-    GII_COMPARISON_PROFILE,
-    GII_NORMALIZATION_PROFILE,
-    normalize_gii_source,
-    normalize_legal_html,
-    normalize_legal_text,
-    normalize_authoritative_pdf_pages,
-)
+from eos.legal_text_normalization import normalize_legal_html, normalize_legal_text, normalize_authoritative_pdf_pages
 
 
 @dataclass(frozen=True)
@@ -33,18 +26,6 @@ class RegulatoryMonitorRun:
     scan_run: dict[str, Any]
     scan_items: list[dict[str, Any]]
     resolution_errors: list[dict[str, Any]]
-
-
-@dataclass(frozen=True)
-class RegulatorySourceSelection:
-    """Exact internal dispatch target, not a grant or public-sharing declaration."""
-    source_id: str
-    policy_version_ref: str
-
-    def __post_init__(self) -> None:
-        for value in (self.source_id, self.policy_version_ref):
-            if not isinstance(value, str) or not value.strip() or value != value.strip():
-                raise ValueError("REGULATORY_SOURCE_SELECTION_INVALID")
 
 
 class LegalRegulatoryMonitor:
@@ -63,28 +44,6 @@ class LegalRegulatoryMonitor:
         self._store = store or LegalCorpusStore()
         self._official_fetcher = official_fetcher
 
-    def _checked_selection(
-        self, *, organization_id: str, workspace_id: str | None,
-        scheduled_at: str, selection: RegulatorySourceSelection,
-    ) -> dict[str, Any]:
-        # Server-selected organization-level source only. This does not confer
-        # authority to call the store or distribute its data.
-        try:
-            source = self._store.get_source(selection.source_id)
-        except KeyError:
-            raise PermissionError("REGULATORY_SOURCE_SELECTION_NOT_BOUND") from None
-        if (workspace_id is not None or source["workspace_id"] is not None
-                or source["organization_id"] != organization_id):
-            raise PermissionError("REGULATORY_SOURCE_SELECTION_NOT_BOUND")
-        resolution = self._store.resolve_monitor_policy(
-            organization_id=organization_id, source_ref=selection.source_id,
-            workspace_id=None, scheduled_at=scheduled_at, require_workspace=True,
-        )
-        if (not resolution["ok"]
-                or resolution["policy"]["policy_version_ref"] != selection.policy_version_ref):
-            raise PermissionError("REGULATORY_SOURCE_SELECTION_POLICY_CHANGED")
-        return resolution
-
     def execute_tick(
         self,
         *,
@@ -95,7 +54,6 @@ class LegalRegulatoryMonitor:
         lease_owner: str = "regulatory-source-monitor",
         limit: int | None = None,
         offset: int = 0,
-        selection: RegulatorySourceSelection | None = None,
     ) -> dict[str, Any]:
         """Execute a finite refresh in the runtime owner shared by triggers."""
         if not organization_id.strip() or trigger not in {"SCHEDULED", "MANUAL", "SKILL"}:
@@ -105,17 +63,9 @@ class LegalRegulatoryMonitor:
         run = self.create_or_resume_run(
             organization_id=organization_id, workspace_id=workspace_id,
             scheduled_at=scheduled_at, trigger=trigger, limit=limit, offset=offset,
-            selection=selection,
         )
         completed_items = []
         for item in run.scan_items:
-            if selection is not None:
-                if item["source_id"] != selection.source_id:
-                    raise PermissionError("REGULATORY_SOURCE_SELECTION_NOT_BOUND")
-                self._checked_selection(
-                    organization_id=organization_id, workspace_id=workspace_id,
-                    scheduled_at=scheduled_at, selection=selection,
-                )
             actual_run = self._store.get_scan_run(organization_id=organization_id, scan_run_id=item["scan_run_id"])["scan_run"]
             if actual_run.get("completed_at") or item["status"] in {"SUCCEEDED", "FAILED"}:
                 completed_items.append(item)
@@ -148,13 +98,8 @@ class LegalRegulatoryMonitor:
             try:
                 if policy["monitor_policy_version"] != item["monitor_policy_version"]:
                     raise ValueError("POLICY_CHANGED_DURING_RUN")
-                profile_pair = (policy["normalization_profile"], policy["comparison_profile"])
-                if profile_pair not in {
-                    ("legal_text.v1", "stable_anchor.v1"),
-                    (GII_NORMALIZATION_PROFILE, GII_COMPARISON_PROFILE),
-                }:
+                if policy["normalization_profile"] != "legal_text.v1" or policy["comparison_profile"] != "stable_anchor.v1":
                     raise ValueError("UNSUPPORTED_COMPARISON_PROFILE")
-                gii_profile = profile_pair[0] == GII_NORMALIZATION_PROFILE
                 if claimed["attempt_count"] > int(policy["retry_policy"].get("max_attempts", 3)):
                     raise ValueError("RETRY_LIMIT_EXHAUSTED")
                 observation = self._store.scan_item_observation(organization_id=organization_id,
@@ -168,18 +113,10 @@ class LegalRegulatoryMonitor:
                                  "baseline_normalized_hash": baseline["normalized_hash"]})
                 uri = baseline["uri"]
                 if not observation:
-                    if selection is not None:
-                        self._checked_selection(
-                            organization_id=organization_id, workspace_id=workspace_id,
-                            scheduled_at=scheduled_at, selection=selection,
-                        )
                     adapter = OfficialSourceAcquisitionAdapter(fetcher=self._official_fetcher,
                         official_domain_allowlist=policy["official_domain_allowlist"],
                         max_artifact_bytes=int(policy["max_artifact_bytes"]), redirect_policy=policy["redirect_policy"],
-                        mime_allowlist=(
-                            ["application/xml", "application/zip"] if gii_profile
-                            else policy.get("mime_allowlist")
-                        ), require_official_https=gii_profile or selection is not None)
+                        mime_allowlist=policy.get("mime_allowlist"))
                     acquired = adapter.acquire(store=self._store, source_id=item["source_id"], version_id=None,
                         uri=uri, storage_ref="artifacts/legal/" + item["scan_item_id"], actor_ref=lease_owner,
                         organization_id=organization_id, correlation_id=item["scan_item_id"], baseline=baseline)
@@ -195,8 +132,7 @@ class LegalRegulatoryMonitor:
                                  "acquired_content_hash": observation["content_hash"],
                                  "observed_ref": observation["artifact_id"], "observed_version_id": None,
                                  "retrieved_at": observation["retrieved_at"]})
-                normalized, normalizer = self.normalize_observation(
-                    observation, normalization_profile=profile_pair[0])
+                normalized, normalizer = self.normalize_observation(observation)
                 evidence["normalizer"] = normalizer
                 evidence["normalized_text"] = normalized
                 evidence["normalized_content_hash"] = content_hash({"text": normalized})
@@ -206,12 +142,10 @@ class LegalRegulatoryMonitor:
                         raise ValueError("BASELINE_NORMALIZATION_MISSING")
                     base_artifact = self._store.read_preserved_artifact(artifact_id=baseline["artifact_id"],
                         organization_id=organization_id, source_id=item["source_id"])
-                    baseline_normalized, _ = self.normalize_observation(
-                        base_artifact, normalization_profile=profile_pair[0])
+                    baseline_normalized, _ = self.normalize_observation(base_artifact)
                 comparison = self._store.compare_source_versions(prior_version_id=baseline["version_id"],
                     acquired_observation={**observation, "organization_id": organization_id}, normalized_text=normalized,
-                    baseline_normalized_text=baseline_normalized,
-                    normalization_profile=profile_pair[0], comparison_profile=profile_pair[1])
+                    baseline_normalized_text=baseline_normalized)
                 evidence["comparison"] = comparison
                 result_class = comparison["comparison_class"]
                 if result_class in {"SEMANTICALLY_UNCHANGED", "REPRESENTATION_CHANGED"}:
@@ -259,26 +193,13 @@ class LegalRegulatoryMonitor:
         trigger: str = "SCHEDULED",
         limit: int | None = None,
         offset: int = 0,
-        selection: RegulatorySourceSelection | None = None,
     ) -> RegulatoryMonitorRun:
-        if selection is not None:
-            if trigger != "SCHEDULED" or limit is not None or offset:
-                raise ValueError("REGULATORY_SOURCE_SELECTION_REQUIRES_EXACT_SCHEDULE")
-            self._checked_selection(
-                organization_id=organization_id, workspace_id=workspace_id,
-                scheduled_at=scheduled_at, selection=selection,
-            )
-            due_sources = self._store.due_refresh_sources(
-                organization_id=organization_id, as_of=scheduled_at,
-                selected_source_id=selection.source_id,
-            )
-        else:
-            due_sources = self.list_due_sources(
-                organization_id=organization_id,
-                as_of=scheduled_at,
-                limit=limit,
-                offset=offset,
-            )
+        due_sources = self.list_due_sources(
+            organization_id=organization_id,
+            as_of=scheduled_at,
+            limit=limit,
+            offset=offset,
+        )
         scan_items: list[dict[str, Any]] = []
         resolution_errors: list[dict[str, Any]] = []
         scan_run: dict[str, Any] | None = None
@@ -298,20 +219,12 @@ class LegalRegulatoryMonitor:
                     }
                 )
                 continue
-            if selection is not None:
-                if due["source_id"] != selection.source_id:
-                    raise PermissionError("REGULATORY_SOURCE_SELECTION_NOT_BOUND")
-                resolution = self._checked_selection(
-                    organization_id=organization_id, workspace_id=workspace_id,
-                    scheduled_at=scheduled_at, selection=selection,
-                )
             policy = resolution["policy"]
             window = resolution["canonical_scheduled_window"]
             scan_run = self._store.create_or_resume_scan_run(
                 organization_id=organization_id,
                 workspace_id=workspace_id,
-                monitor_policy_version=(selection.policy_version_ref if selection is not None
-                                        else policy["monitor_policy_version"]),
+                monitor_policy_version=policy["monitor_policy_version"],
                 scheduled_window=window,
                 trigger=trigger,
             )
@@ -327,7 +240,6 @@ class LegalRegulatoryMonitor:
         if not due_sources:
             for item in self._store.completed_scan_items_at(
                 organization_id=organization_id, workspace_id=workspace_id, scheduled_at=scheduled_at,
-                **({"selected_source_id": selection.source_id} if selection is not None else {}),
             ):
                 resolution = self._store.resolve_monitor_policy(
                     organization_id=organization_id, source_ref=item["source_id"],
@@ -491,16 +403,9 @@ class LegalRegulatoryMonitor:
         }
 
     @staticmethod
-    def normalize_observation(
-        observation: dict[str, Any], *, normalization_profile: str = "legal_text.v1",
-    ) -> tuple[str, str]:
+    def normalize_observation(observation: dict[str, Any]) -> tuple[str, str]:
         raw = bytes.fromhex(observation["content_hex"])
         mime = observation["mime_type"].split(";")[0].strip().lower()
-        if normalization_profile == GII_NORMALIZATION_PROFILE:
-            text, _ = normalize_gii_source(raw, media_type=mime)
-            return text, GII_NORMALIZATION_PROFILE + "/" + mime
-        if normalization_profile != "legal_text.v1":
-            raise ValueError("UNSUPPORTED_COMPARISON_PROFILE")
         if mime == "application/pdf":
             from semantier.document_extraction.parsers.pymupdf_native import parse_bytes_bound
             try:
@@ -546,14 +451,10 @@ class LegalRegulatoryMonitor:
         observed_version_id: str,
         checked_uri: str | None = None,
         checked_at: str | None = None,
-        cellar_eli_evidence: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        if cellar_eli_evidence is not None and (checked_uri is not None or checked_at is not None):
-            raise ValueError("CELLAR_ELI_REFERENCE_ONLY_NO_REFRESH")
         comparison = self._store.compare_source_versions(
             prior_version_id=prior_version_id,
             observed_version_id=observed_version_id,
-            **({"cellar_eli_evidence": cellar_eli_evidence} if cellar_eli_evidence is not None else {}),
         )
         if checked_uri:
             status = (

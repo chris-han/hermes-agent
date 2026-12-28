@@ -432,17 +432,9 @@ def request_context_from_request(
     )
 
 
-def background_identity_context(*, user_id, workspace_id, workspace_slug, organization_id,
-                                include_dataset_context=True):
-    """Resolve a persisted, server-issued work binding through current identity owners.
-
-    Callers already holding a governed data transaction may request identity-only
-    enrichment; current account, workspace and organization checks still apply.
-    """
-    ctx = _context_from_identity_payload(
-        AuthSessionMetadata(user_id, workspace_id, workspace_slug),
-        check_session=False, include_dataset_context=include_dataset_context,
-    )
+def background_identity_context(*, user_id, workspace_id, workspace_slug, organization_id):
+    """Resolve a persisted, server-issued work binding through current identity owners."""
+    ctx = _context_from_identity_payload(AuthSessionMetadata(user_id, workspace_id, workspace_slug), check_session=False)
     if not ctx.authenticated or ctx.organization_id != organization_id:
         raise PermissionError('background work identity unavailable or changed')
     return ctx

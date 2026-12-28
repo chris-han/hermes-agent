@@ -114,14 +114,11 @@ sources = {"src" = ""}
 
 [project.scripts]
 semantier = "agents.launcher:run_hermes_cli"
-semantier-cli = "hermes_cli.main:main"
+semantier-core = "agents.core_cli:main"
 semantier-api = "agents.launcher:run_api"
 semantier-agent = "agents.launcher:run_agent_cli"
 semantier-gateway = "agents.launcher:run_gateway_cli"
 semantier-industry-sim = "agents.launcher:run_industry_sim"
-
-[project.entry-points."hermes_agent.plugins"]
-semantier-core-local = "semantier.hermes_core_plugin:register"
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "hermes-agent"]

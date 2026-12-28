@@ -394,13 +394,13 @@ async def import_published_tender_knowledge_pack(request: Request):
             workspace_id=ctx.workspace_id, package=package,
         )
 
-async def _command(request, model, *, max_bytes=262144, query_fields=()):
+async def _command(request, model):
     from agents.webapi.ontology_workbench_context_routes import _unique_json_object
-    _query(request, query_fields)
+    _query(request, ())
     body = bytearray()
     async for chunk in request.stream():
         body.extend(chunk)
-        if len(body) > max_bytes:
+        if len(body) > 262144:
             raise HTTPException(400, "REQUEST_TOO_LARGE")
     try:
         return model.model_validate(json.loads(body, object_pairs_hook=_unique_json_object))
@@ -952,149 +952,3 @@ def review_history(request: Request, response: Response):
     finally:
         if store is not None:
             store.close()
-
-
-@router.get("/api/tender-review/custom-review/catalogue")
-def custom_pack_catalogue(request: Request, response: Response):
-    """Discover only the current signed actor's authorized review sessions."""
-    from agents.webapi.ontology_workbench_context_routes import (
-        OntologyBuildStore, ontology_build_store_path, RuntimeAuthorityResolver, _PROVIDER_REGISTRY,
-    )
-    from services.tender_pack_service import catalogue
-    _query(request, ())
-    ctx = require_route_authorization(request, authorization_class=RouteAuthorizationClass.SELF_ONLY,
-                                      route_hint=f"{request.method} {request.url.path}")
-    response.headers["Cache-Control"] = "private, no-store"
-    store = OntologyBuildStore(ontology_build_store_path(ctx.workspace_root))
-    try:
-        authority = RuntimeAuthorityResolver(graph_intent_store=None, ontology_build_store=store,
-            runtime_context_store=None, authority_store=None, provider_registry=_PROVIDER_REGISTRY)
-        return catalogue(ctx, store, authority)
-    except (RuntimeContextError, PermissionError) as exc:
-        raise HTTPException(403, "ACCESS_DENIED") from exc
-    except ValueError as exc:
-        raise HTTPException(409, "CATALOGUE_UNAVAILABLE") from exc
-    finally:
-        store.close()
-
-
-@contextmanager
-def _custom_review(request):
-    import re
-    from services.tender_pack_service import TenderPackService
-    case_id = request.query_params.get("case", "0" * 32)
-    if not re.fullmatch(r"[a-f0-9]{32}", case_id):
-        raise HTTPException(400, "INVALID_CASE")
-    with _owner(request) as (ctx, review):
-        try:
-            yield TenderPackService(ctx, review, case_id)
-        except (RuntimeContextError, PermissionError) as exc:
-            if isinstance(exc, PermissionError) and exc.errno is not None:
-                raise HTTPException(503, "ARTIFACT_STORE_UNAVAILABLE") from exc
-            raise HTTPException(403, "ACCESS_DENIED") from exc
-        except OSError as exc:
-            raise HTTPException(503, "ARTIFACT_STORE_UNAVAILABLE") from exc
-        except ValueError as exc:
-            code = str(exc) if re.fullmatch(r'[A-Z_0-9]{1,100}', str(exc)) else 'INVALID_DOCUMENTARY_REQUEST'
-            raise HTTPException(409, code) from exc
-
-
-@router.get("/api/tender-review/custom-review")
-def custom_review(request: Request, response: Response):
-    _query(request, ("case",))
-    response.headers["Cache-Control"] = "private, no-store"
-    with _custom_review(request) as service:
-        return service.read()
-
-
-@router.post("/api/tender-review/custom-review")
-async def custom_review_action(request: Request, response: Response):
-    from starlette.concurrency import run_in_threadpool
-    from agents.model_gateway.auth import csrf
-    from contracts.tender_pack import TenderPackCommandV1
-    csrf(request)
-    command = await _command(request, TenderPackCommandV1, max_bytes=16 * 1024 * 1024 + 8192, query_fields=("case",))
-    response.headers["Cache-Control"] = "private, no-store"
-
-    def execute():
-        with _custom_review(request) as service:
-            return service.run(command)
-    return await run_in_threadpool(execute)
-
-
-@router.get("/api/tender-review/custom-review/project-deliveries")
-def custom_review_project_deliveries(request: Request, response: Response):
-    query = _query(request, ("case", "limit"))
-    raw = query.get("limit", "50")
-    if not raw.isascii() or not raw.isdigit() or not 1 <= int(raw) <= 100:
-        raise HTTPException(400, "INVALID_LIMIT")
-    response.headers["Cache-Control"] = "private, no-store"
-    with _custom_review(request) as service:
-        return service.project_deliveries(int(raw))
-
-
-@router.post("/api/tender-review/custom-review/reference")
-async def custom_review_reference(request: Request, response: Response):
-    from starlette.concurrency import run_in_threadpool
-    from agents.model_gateway.auth import csrf
-    from contracts.tender_pack import TenderPackReferenceCommandV1
-    csrf(request)
-    command = await _command(request, TenderPackReferenceCommandV1, max_bytes=16 * 1024 * 1024 + 8192, query_fields=("case",))
-    response.headers["Cache-Control"] = "private, no-store"
-
-    def execute():
-        with _custom_review(request) as service:
-            return service.attach_reference(command)
-    return await run_in_threadpool(execute)
-
-
-@router.get("/api/tender-review/custom-review/reference")
-def custom_review_reference_bytes(request: Request):
-    from services.tender_pack_service import MIME, digest
-    query = _query(request, ("case", "ref", "hash"), required=("ref", "hash"))
-    with _custom_review(request) as service:
-        data = service.project_reference_bytes(query["ref"], query["hash"])
-    return Response(content=data, media_type=MIME, headers={
-        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
-        "Content-Disposition": 'attachment; filename="reference.docx"', "X-Content-SHA256": digest(data),
-    })
-
-
-@router.post("/api/tender-review/custom-review/export")
-async def custom_review_export(request: Request, response: Response):
-    from starlette.concurrency import run_in_threadpool
-    from agents.model_gateway.auth import csrf
-    from contracts.tender_pack import TenderPackExportCommandV1
-    csrf(request)
-    command = await _command(request, TenderPackExportCommandV1, query_fields=("case",))
-    response.headers["Cache-Control"] = "private, no-store"
-
-    def execute():
-        with _custom_review(request) as service:
-            return service.export(command.revision, command.report, command.format)
-    return await run_in_threadpool(execute)
-
-
-@router.get("/api/tender-review/custom-review/export")
-def custom_review_retained_export(request: Request):
-    from services.tender_pack_service import digest
-    query = _query(request, ("case", "revision", "report", "format"), required=("revision", "report", "format"))
-    with _custom_review(request) as service:
-        data, media_type = service.download_export(query["revision"], query["report"], query["format"])
-    extension = "json" if media_type == "application/json" else "docx"
-    return Response(content=data, media_type=media_type, headers={
-        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
-        "Content-Disposition": f'attachment; filename="tender.{extension}"', "X-Content-SHA256": digest(data),
-    })
-
-
-@router.get("/api/tender-review/custom-review/file")
-def custom_review_file(request: Request):
-    from services.tender_pack_service import MIME, digest
-    query = _query(request, ("ref", "report", "case"), required=("ref",))
-    with _custom_review(request) as service:
-        data = service.file(query["ref"], query.get("report"))
-    return Response(content=data, media_type=MIME, headers={
-        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
-        "Content-Disposition": 'attachment; filename="tender.docx"', "X-Content-SHA256": digest(data),
-    })

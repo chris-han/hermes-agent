@@ -723,7 +723,6 @@ class WorkspaceArtifactService:
         ctx: RequestContext,
         command: UploadWorkspaceArtifactCommandV1,
         byte_stream: BinaryIO,
-        generated_json: bool = False,
     ) -> WorkspaceArtifactOperationReceiptV1:
         self._access(ctx)
         command = UploadWorkspaceArtifactCommandV1.model_validate(
@@ -736,7 +735,6 @@ class WorkspaceArtifactService:
             expected_size=command.byte_length,
             original_name=command.original_name,
             declared_media_type=command.declared_media_type,
-            generated_json=generated_json,
         )
         try:
             for attempt in range(2):
@@ -943,7 +941,7 @@ class WorkspaceArtifactService:
                         "INSERT INTO workspace_artifact_collection_heads "
                         "(organization_id,workspace_id,revision,head_ref,head_hash,recorded_at) "
                         "VALUES (%s,%s,%s,%s,%s,%s) "
-                        "ON CONFLICT ON CONSTRAINT workspace_artifact_collection_heads_pkey DO UPDATE SET "
+                        "ON CONFLICT(source_store_id,organization_id,workspace_id) DO UPDATE SET "
                         "revision=excluded.revision,head_ref=excluded.head_ref,head_hash=excluded.head_hash,recorded_at=excluded.recorded_at",
                     ),
                     (

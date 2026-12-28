@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
+import sqlite3
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -438,7 +439,7 @@ def fenced_native_delivery_intake(ctx,source_session: str,target_session: str):
             try:
                 conn.execute("PRAGMA busy_timeout=3000")
                 lease.enter_context(pdb.write_txn(conn))
-            except Exception:
+            except sqlite3.Error:
                 raise HTTPException(503,"PROJECT_NATIVE_FENCE_UNAVAILABLE") from None
 
         def read_pair():

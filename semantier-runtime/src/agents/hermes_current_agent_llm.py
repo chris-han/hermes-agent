@@ -18,7 +18,6 @@ import yaml
 from agent.auxiliary_client import async_call_llm, _scoped_key_env
 from agent.plugin_llm import PluginLlm, PluginLlmTextInput, _extract_text
 
-from agents.hermes_embedded_api import bootstrap_embedded_hermes
 from contracts.ai_grounding import StructuredGenerationError, StructuredGenerationResult, NoCompatibleModelError
 
 from contracts.model_gateway import CONTEXTGRAPH_AUXILIARY_TASK
@@ -129,7 +128,6 @@ class HermesCurrentAgentStructuredLlm:
             extra_body = dict(binding.get("extra_body") or {})
             extra_body.update(kwargs.get("extra_body") or {})
             route_info: dict[str, str] = {}
-            bootstrap_embedded_hermes()
             response = await async_call_llm(
                 task=self._AUXILIARY_TASK,
                 provider=binding["provider"],
@@ -319,8 +317,6 @@ class HermesCurrentAgentStructuredLlm:
                     retain(dict(schema_version="complete_request_compatibility.v1",
                         profile=profile, outcome="NO_COMPATIBLE_MODEL", reason="CREDENTIAL_UNAVAILABLE"))
                     continue
-                # Client construction lazily imports agent.process_bootstrap.
-                bootstrap_embedded_hermes()
                 client, model = resolve_provider_client(profile["provider"], profile["model"],
                     explicit_base_url=profile["base_url"], explicit_api_key=credential,
                     api_mode="anthropic_messages")

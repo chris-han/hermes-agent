@@ -17,8 +17,6 @@ from agents.webapi.auth_routes import (
     protected_weixin_login_status,
 )
 from agents.webapi.billing_commerce_routes import save_protected_model_preference
-from agents.webapi.organization_routes import protected_organization_switch
-from storage.project_continuity_fence import project_fence_enabled
 from agents.webapi.wingman_identity import (
     DESIRED_STATE_PATH, PROFILE_MATERIALIZATION_PATH, SCHEDULED_ARMING_PATH,
     authorize_scheduled_arming, materialize_profile, write_desired_state,
@@ -65,8 +63,6 @@ def create_app() -> FastAPI:
     app.add_api_route("/auth/profile/complete", auth_profile_complete, methods=["POST"])
     app.add_api_route("/auth/settings", auth_settings_get, methods=["GET"])
     app.add_api_route("/auth/settings", auth_settings_patch, methods=["PATCH"])
-    if project_fence_enabled():
-        app.add_api_route("/organizations/switch", protected_organization_switch, methods=["POST"])
     app.add_api_route(DESIRED_STATE_PATH, write_desired_state, methods=["PUT"])
     app.add_api_route(PROFILE_MATERIALIZATION_PATH, materialize_profile, methods=["POST"])
     app.add_api_route(SCHEDULED_ARMING_PATH, authorize_scheduled_arming, methods=["POST"])

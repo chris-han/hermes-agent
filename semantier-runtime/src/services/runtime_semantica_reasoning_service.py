@@ -29,9 +29,6 @@ from eos.artifact_hashing import content_hash
 from semantier.knowledge_feature_packs.semantica_adapter import (
     _ensure_vendored_semantica_importable,
 )
-from services.qualified_assertion_facts import (
-    QualifiedAssertionProjection, QualifiedFact, ordinary_fact, project_assertion_qualifications,
-)
 from services.runtime_context_transition_service import RuntimeAuthorityResolver
 from storage.ontology_build_store import OntologyBuildStore
 
@@ -118,7 +115,6 @@ class RuntimeSemanticaReasoningService:
         *,
         working_context: WorkingContext,
         context: ContextGraph,
-        loaded=None,
     ) -> tuple[ContextAssertion, ...]:
         from services.working_context_projection_service import WorkingContextProjectionService
 
@@ -154,7 +150,7 @@ class RuntimeSemanticaReasoningService:
         )
         expected_evidence = self._verify_evidence(
             context=context,
-            assertions=selected_assertions, loaded=loaded,
+            assertions=selected_assertions,
         )
         if expected_evidence != working_context.evidence:
             raise ValueError("WORKING_CONTEXT_EVIDENCE_MISMATCH")
@@ -185,44 +181,11 @@ class RuntimeSemanticaReasoningService:
             raise ValueError("AMBIGUOUS_CONTEXT_FACTS")
         return tuple(fact_index), fact_index
 
-    def qualified_facts(self, *, working_context: WorkingContext,
-                        actor_context: RuntimeContextDTO) -> QualifiedAssertionProjection:
-        """Read selected role witnesses under the same scoped admission as the projector."""
-        from services.working_context_projection_service import WorkingContextProjectionService
-
-        if self._authority_resolver is None:
-            raise ValueError("QUALIFIED_READ_AUTHORITY_RESOLVER_REQUIRED")
-        projector = WorkingContextProjectionService(build_store=self._store, authority_resolver=self._authority_resolver,
-                                                   runtime_actor_id=working_context.responsibility.delegated_actor_id)
-        graph = projector._load_context(actor_context=actor_context, pin=working_context.context_graph)
-        loaded = {}
-        selected = self._validate_working_context(working_context=working_context, context=graph, loaded=loaded)
-        return project_assertion_qualifications(store=self._store, graph=graph, working_context=working_context,
-                                                selected=selected, loaded=loaded)
-
-    def _working_facts(self, *, context: ContextGraph, working_context: WorkingContext,
-                       selected: tuple[ContextAssertion, ...], loaded=None):
-        if working_context.qualification is None:
-            return self._facts(context=context, assertion_ids=tuple(a.assertion_id for a in selected))
-        result = project_assertion_qualifications(store=self._store, graph=context,
-                                                  working_context=working_context, selected=selected, loaded=loaded)
-        index: dict[str, ContextAssertion | QualifiedFact] = {fact.atom: fact for fact in result.facts}
-        qualified_ids = set(working_context.qualification.assertion_ids)
-        for assertion in selected:
-            if assertion.assertion_id in qualified_ids:
-                continue
-            atom = ordinary_fact(assertion)
-            if atom in index:
-                raise ValueError("AMBIGUOUS_CONTEXT_FACTS")
-            index[atom] = assertion
-        return tuple(index), index
-
     def _verify_evidence(
         self,
         *,
         context: ContextGraph,
-        assertions: tuple[ContextAssertion | QualifiedFact, ...],
-        loaded=None,
+        assertions: tuple[ContextAssertion, ...],
     ) -> tuple[ArtifactPinV1, ...]:
         context_keys = {
             (pin.artifact_kind, pin.artifact_ref, pin.artifact_hash) for pin in context.evidence
@@ -243,8 +206,6 @@ class RuntimeSemanticaReasoningService:
             )
             if evidence is None or evidence.pin() != pin:
                 raise ValueError("UNRESOLVABLE_REASONING_EVIDENCE")
-            if loaded is not None:
-                loaded[pin] = evidence
         return tuple(selected[key] for key in sorted(selected))
 
     @staticmethod
@@ -282,7 +243,7 @@ class RuntimeSemanticaReasoningService:
         native,
         explanation: str,
         rules: tuple[str, ...],
-        fact_index: dict[str, ContextAssertion | QualifiedFact],
+        fact_index: dict[str, ContextAssertion],
         recorded_at: datetime,
         observation: ArtifactPinV1 | None = None,
         request: ArtifactPinV1 | None = None,
@@ -376,10 +337,13 @@ class RuntimeSemanticaReasoningService:
         from semantica.reasoning import ExplanationGenerator, Reasoner
 
         graph = self._context(working_context.context_graph)
-        loaded = {} if working_context.qualification is not None else None
-        selected_assertions = self._validate_working_context(working_context=working_context, context=graph, loaded=loaded)
-        facts, fact_index = self._working_facts(
-            context=graph, working_context=working_context, selected=selected_assertions, loaded=loaded,
+        selected_assertions = self._validate_working_context(
+            working_context=working_context,
+            context=graph,
+        )
+        facts, fact_index = self._facts(
+            context=graph,
+            assertion_ids=tuple(item.assertion_id for item in selected_assertions),
         )
         reasoner = Reasoner()
         for rule in rules:
@@ -425,10 +389,13 @@ class RuntimeSemanticaReasoningService:
         from semantica.reasoning import ExplanationGenerator
 
         graph = self._context(working_context.context_graph)
-        loaded = {} if working_context.qualification is not None else None
-        selected_assertions = self._validate_working_context(working_context=working_context, context=graph, loaded=loaded)
-        facts, fact_index = self._working_facts(
-            context=graph, working_context=working_context, selected=selected_assertions, loaded=loaded,
+        selected_assertions = self._validate_working_context(
+            working_context=working_context,
+            context=graph,
+        )
+        facts, fact_index = self._facts(
+            context=graph,
+            assertion_ids=tuple(item.assertion_id for item in selected_assertions),
         )
         evidence = self._verify_evidence(
             context=graph,
@@ -527,26 +494,11 @@ class RuntimeSemanticaReasoningService:
         working_context = decision.reasoning.working_context
         if working_context is None:
             raise ValueError("REPLAY_WORKING_CONTEXT_REQUIRED")
-        if (working_context.organization_id, working_context.workspace_id) != (
-            actor_context.organization_id, actor_context.workspace_id,
-        ):
-            raise ValueError("REPLAY_SCOPE_MISMATCH")
         graph = self._context(working_context.context_graph)
-        selected = self._validate_working_context(working_context=working_context, context=graph)
-        if working_context.qualification is not None:
-            _, index = self._working_facts(context=graph, working_context=working_context, selected=selected)
-            for invocation in decision.reasoning.invocations:
-                if decision.epistemic_status == "UNKNOWN":
-                    expected = working_context.evidence
-                else:
-                    premises = [step.removeprefix("premise:") for step in invocation.proof_steps
-                                if step.startswith("premise:")]
-                    if not premises or any(atom not in index for atom in premises):
-                        raise ValueError("UNBOUND_QUALIFIED_REPLAY_PREMISE")
-                    expected = self._verify_evidence(context=graph,
-                        assertions=tuple(index[atom] for atom in premises))
-                if invocation.evidence != expected or decision.evidence != expected:
-                    raise ValueError("QUALIFIED_REPLAY_WITNESS_MISMATCH")
+        self._validate_working_context(
+            working_context=working_context,
+            context=graph,
+        )
         if decision.context != graph.pin() or decision.ontology != graph.ontology:
             raise ValueError("REPLAY_CONTEXT_MISMATCH")
         if decision.actor_id != working_context.responsibility.delegated_actor_id:

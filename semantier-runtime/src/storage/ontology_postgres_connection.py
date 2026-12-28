@@ -122,15 +122,6 @@ class OntologyConnection(psycopg.Connection):
         # Likewise accept only the leading SET of the owned UPDATE grammar.
         structure=re.sub(r'\bON\s+CONFLICT\s*(?:\([^()]+\))?\s+DO\s+(?:UPDATE\s+SET|NOTHING)\b',
                          ' ',text,flags=re.I)
-        # The native pooled allocator preserves the name of each primary key,
-        # while adding source_store_id to its columns. Only the INSERT target's
-        # own named primary key is accepted; arbitrary constraint names remain
-        # outside the finite callback grammar.
-        insert_target=re.match(r'^\s*INSERT\s+INTO\s+([A-Za-z_][A-Za-z_0-9]*)\b',text,re.I)
-        if insert_target:
-            primary=re.escape(insert_target[1]+'_pkey')
-            structure=re.sub(r'\bON\s+CONFLICT\s+ON\s+CONSTRAINT\s+'+primary+r'\s+DO\s+(?:UPDATE\s+SET|NOTHING)\b',
-                             ' ',structure,flags=re.I)
         structure=re.sub(r'^(\s*UPDATE\s+[A-Za-z_][A-Za-z_0-9.]*\s+)SET\b',
                          r'\1',structure,flags=re.I)
         words=re.findall(r'[A-Za-z_][A-Za-z_0-9]*',structure)

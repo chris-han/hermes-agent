@@ -22,12 +22,6 @@ EOS_CORE_SCHEMA_SENTINELS = frozenset(
         "policy_candidates",
         "tender_detection_runs",
         "governed_rule_versions",
-        "platform_public_data_grants",
-        "platform_public_data_releases",
-        "platform_public_data_policy_events",
-        "platform_public_data_occurrences",
-        "platform_public_data_snapshots",
-        "platform_public_data_derivations",
     }
 )
 LEGACY_KNOWLEDGE_BUILDER_GRAPH_TABLES = (
@@ -4021,17 +4015,6 @@ def _init_db_unlocked(db_path: str | Path | None = None) -> None:
             conn.execute(
                 "ALTER TABLE external_audit_exports ADD COLUMN export_lineage_json TEXT NOT NULL DEFAULT '[]'"
             )
-        conn.executescript((Path(__file__).with_name("platform_public_data.sql")).read_text(encoding="utf-8"))
-        for table in ("platform_public_data_releases", "platform_public_data_policy_events",
-                      "platform_public_data_occurrences",
-                      "platform_public_data_snapshots",
-                      "platform_public_data_derivations"):
-            for action in ("UPDATE", "DELETE"):
-                conn.execute(
-                    f"CREATE TRIGGER IF NOT EXISTS trg_{table}_{action.lower()}_immutable "
-                    f"BEFORE {action} ON {table} FOR EACH ROW BEGIN "
-                    "SELECT RAISE(ABORT, 'platform public data history is immutable'); END"
-                )
         conn.execute(
             """
             INSERT INTO semantier_schema_versions (schema_name, schema_version, updated_at)

@@ -53,15 +53,12 @@ class OfficialSourceAcquisitionAdapter:
         redirect_policy: str = "same_host",
         mime_allowlist: list[str] | None = None,
         timeout_seconds: int = 20,
-        require_official_https: bool = False,
     ) -> None:
         self._fetcher = fetcher or (lambda uri: _fetch_url(
             uri, timeout_seconds=timeout_seconds, max_artifact_bytes=self._max_artifact_bytes,
             redirect_validator=self._validate_redirect, max_redirects=self._max_redirects,
         ))
         self._official_domain_allowlist = _normalize_hosts(official_domain_allowlist or [])
-        # Explicit strict source profile only; preserve all incumbent modes.
-        self._require_official_https = require_official_https
         self._max_artifact_bytes = max_artifact_bytes
         self._max_redirects = max_redirects
         self._redirect_policy = str(redirect_policy or "same_host").strip()
@@ -228,37 +225,12 @@ class OfficialSourceAcquisitionAdapter:
             )
 
     def _assert_allowed_host(self, uri: str, *, reason_code: str) -> None:
-        if self._require_official_https:
-            # An approved GII URL is an ordinary HTTPS source, never an
-            # embedded credential, nonstandard port, or fragment address.
-            try:
-                parsed = urlparse(uri)
-                unsafe = (
-                    parsed.username is not None or parsed.password is not None
-                    or parsed.port not in (None, 443) or bool(parsed.fragment)
-                )
-            except ValueError:
-                unsafe = True
-            if unsafe:
-                raise OfficialSourceAcquisitionError(
-                    reason_code,
-                    LEGAL_ACQUISITION_PROVENANCE_CONFLICT,
-                    "official HTTPS source URL is not a canonical transport address",
-                )
         host = _hostname(uri)
-        scheme = urlparse(uri).scheme.lower()
-        allowed_schemes = {"https"} if self._require_official_https else {"http", "https"}
-        if scheme not in allowed_schemes or not host:
+        if urlparse(uri).scheme.lower() not in {"http", "https"} or not host:
             raise OfficialSourceAcquisitionError(
                 reason_code,
                 LEGAL_ACQUISITION_PROVENANCE_CONFLICT,
                 "official source URI must include a host",
-            )
-        if self._require_official_https and not self._official_domain_allowlist:
-            raise OfficialSourceAcquisitionError(
-                reason_code,
-                LEGAL_ACQUISITION_PROVENANCE_CONFLICT,
-                "official HTTPS source requires an explicit domain allowlist",
             )
         if self._official_domain_allowlist and host not in self._official_domain_allowlist:
             raise OfficialSourceAcquisitionError(

@@ -206,27 +206,9 @@ async def serve(path, admitted_gateway, private_gateway, *, core_execution=None,
                             _SelectedTenderChannel(reader, writer)
                             if isinstance(options, dict) and options.get("selected_tender") is True else None
                         )
-                        # One terminal reply for a single, non-streaming text decision.
-                        # Runtime owns the native write even if subsequent worker cleanup fails.
-                        delivered = False
-                        loop = asyncio.get_running_loop()
-
-                        def deliver(text, usage):
-                            nonlocal delivered
-                            frame = json.dumps(dict(status="completed", response=text, usage=usage),
-                                               ensure_ascii=False).encode()
-                            if not delivered and not writer.is_closing() and len(frame) < _RESPONSE_LIMIT * 6:
-                                writer.write(frame + b"\n")
-                                delivered = True
-
-                        def capture(text, usage):
-                            loop.call_soon_threadsafe(deliver, text, usage)
-
                         turn = asyncio.create_task(handle_main_inference(
                             packet, on_delta=delta if packet.get("stream") is True else None,
                             **({"on_tender_action": tender_channel.invoke} if tender_channel else {}),
-                            **({"on_text_response": capture} if isinstance(options, dict)
-                               and options.get("selected_text") and options.get("max_model_requests") == 1 else {}),
                         ))
                         disconnected = asyncio.create_task(
                             tender_channel.receive() if tender_channel else reader.read(1)
@@ -240,8 +222,6 @@ async def serve(path, admitted_gateway, private_gateway, *, core_execution=None,
                             turn.cancel()
                             disconnected.cancel()
                             await asyncio.gather(turn, disconnected, return_exceptions=True)
-                        if delivered:
-                            return
                     elif packet["kind"] != KIND or len(frame) > 16384:
                         result = {"status": "denied"}
                     else:

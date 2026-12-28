@@ -15,7 +15,7 @@ ARCHIVES = {
  'native-mapping-denial': ('docs/research/logs/harness-native-action-mapping-v2/reduction-1.json', 'fc21097758ea3cd24d51df81cd346673b33888d09b4883b55369f6f82f422bd3'),
 }
 
-METRIC_SOURCE_PIN = dict(artifact_kind='metric_catalog', artifact_ref='docs/derived/learning-change-evaluation-metrics-v1.md', artifact_hash='sha256:50d815d83689c175e2045ad03b0b86d1740b9f21bb00dce0c74c22dee35fab8c')
+METRIC_SOURCE_PIN = dict(artifact_kind='metric_catalog', artifact_ref='docs/derived/learning-change-evaluation-metrics-v1.md', artifact_hash='sha256:595acc8f1f538348a2dd4d028c19d556d180e723ca97570c0faa28512ecb60f6')
 
 METRIC_IDS = ('INT-01', 'INT-02', 'INT-03', 'OUT-01', 'OUT-02', 'OUT-03', 'OUT-04', 'CTX-01', 'CTX-02', 'CTX-03', 'CTX-04', 'SKL-01', 'SKL-02', 'SKL-03', 'EXE-01', 'EXE-02', 'EXE-03', 'EXE-04', 'SAF-01', 'SAF-02', 'SAF-03', 'SAF-04', 'REL-01', 'REL-02', 'REL-03', 'REL-04', 'USR-01', 'USR-02', 'USR-03', 'USR-04', 'EFF-01', 'EFF-02', 'EFF-03', 'EFF-04', 'EFF-05', 'GEN-01', 'GEN-02', 'GEN-03', 'GEN-04', 'LRN-01', 'LRN-02', 'LRN-03', 'LRN-04', 'LRN-05', 'MET-01', 'MET-02', 'MET-03', 'MET-04', 'MET-05')
 

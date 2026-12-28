@@ -138,43 +138,6 @@ def _normalize_openai_responses(raw):
                    normalizer_version='native-usage.v6', inclusion_rules_version='provider-inclusion.v6')
 
 
-def _normalize_astra_responses(raw):
-    """Astra Responses v7; 30-minute cache writes only, preserve v6 replay."""
-    if not isinstance(raw, dict):
-        raise ValueError('native Astra Responses usage must be an object')
-    clean = dict(raw)
-    original = raw.get('input_tokens_details')
-    missing, unsupported = [], []
-    if isinstance(original, dict):
-        details = dict(original)
-        lifetime = details.pop('cache_write_tokens_details', None)
-        clean['input_tokens_details'] = details
-        total_write = _counter(details.get('cache_write_tokens'))
-        if total_write is None:
-            missing.append('input_tokens_details.cache_write_tokens')
-        if not isinstance(lifetime, dict) or not {'ttl_30m_tokens','ttl_12h_tokens'} <= set(lifetime):
-            missing.append('input_tokens_details.cache_write_tokens_details')
-        else:
-            short = _counter(lifetime['ttl_30m_tokens'])
-            long = _counter(lifetime['ttl_12h_tokens'])
-            if short is None or long is None:
-                raise ValueError('Astra cache lifetimes must be integer counters')
-            if total_write is not None and short + long != total_write:
-                raise ValueError('Astra cache write lifetime counters do not sum')
-            if long:
-                unsupported.append('input_tokens_details.cache_write_tokens_details.ttl_12h_tokens')
-            unsupported.extend('input_tokens_details.cache_write_tokens_details.' + name
-                               for name in set(lifetime) - {'ttl_30m_tokens','ttl_12h_tokens'})
-    else:
-        missing.append('input_tokens_details.cache_write_tokens_details')
-    value = _normalize_openai_responses(clean)
-    missing = tuple(sorted(set(value.missing_fields) | set(missing)))
-    unsupported = tuple(sorted(set(value.unsupported_fields) | set(unsupported)))
-    return replace(value, normalizer_version='native-usage.v7', inclusion_rules_version='provider-inclusion.v7',
-        completeness='PARTIAL' if (missing or unsupported) and value.completeness != 'MISSING' else value.completeness,
-        missing_fields=missing, unsupported_fields=unsupported)
-
-
 def normalize_usage(provider: str, raw: dict, *, normalizer_version='native-usage.v1',
                     inclusion_rules_version='provider-inclusion.v1') -> NormalizedUsage:
     """Fixed replay dispatch; the v1 interpretation and defaults remain frozen."""
@@ -183,10 +146,6 @@ def normalize_usage(provider: str, raw: dict, *, normalizer_version='native-usag
         return _normalize_usage_v1(provider, raw)
     if versions == ('native-usage.v4', 'provider-inclusion.v4'):
         return _normalize_reporting_totals_v4(provider, raw)
-    if versions == ('native-usage.v7', 'provider-inclusion.v7'):
-        if provider != 'openai':
-            raise ValueError('v7 requires exact Astra Responses usage')
-        return _normalize_astra_responses(raw)
     if versions == ('native-usage.v6', 'provider-inclusion.v6'):
         if provider != 'openai':
             raise ValueError('v6 requires OpenAI Responses usage')

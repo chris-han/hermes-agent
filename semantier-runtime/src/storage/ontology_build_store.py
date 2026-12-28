@@ -14,7 +14,6 @@ from pathlib import Path
 import sqlite3
 from storage.hosted_postgres import enabled,require_tables,sql_query,begin_write,in_transaction,integrity_errors
 from threading import RLock
-from contracts.tender_pack import TenderPackEventV1, TenderProjectFileReferenceV1
 
 _HR_ATTEMPT_LOCK = RLock()
 _HR_ACTIVE_ATTEMPTS: set[str] = set()
@@ -355,8 +354,6 @@ from contracts.tender_review import TenderScopedReviewContextV1, TenderScopedRev
 from contracts.tender_dev_preview import SavedTenderScenarioComparisonV1, TenderDevPreviewV1
 
 _WORKSPACE_ARTIFACT_MODELS = {
-    "tender_pack_event.v1": (TenderPackEventV1, "artifact_ref", "artifact_hash"),
-    "tender_project_file_reference.v1": (TenderProjectFileReferenceV1, "artifact_ref", "artifact_hash"),
     "ma_diligence_record.v1": (DiligenceRecordV1, "record_ref", "record_hash"),
     "semantic_continuation_basis.v1": (SemanticContinuationBasisV1, "projection_ref", "projection_hash"),
     "continuation_working_context_formation.v1": (
@@ -1971,7 +1968,6 @@ class OntologyBuildStore:
         request_hash: str,
         result_pin: ArtifactPinV1,
         verify_before_commit=None,
-        verify_before_result: Callable[[], None] | None = None,
         project_fence_scope: str | None = None,
     ) -> ArtifactPinV1:
         """Atomically publish artifacts and bind one idempotent operation result.
@@ -1986,9 +1982,6 @@ class OntologyBuildStore:
         ):
             raise ValueError("protected operation requires matching scope and authorization verifier")
 
-        if verify_before_result is not None and (not callable(verify_before_result) or not callable(verify_before_commit)):
-            raise ValueError("strict operation result requires both result and commit verifiers")
-
         winner = result_pin
 
         def validate_before_insert(connection):
@@ -1997,10 +1990,6 @@ class OntologyBuildStore:
                 # Retry returns before the insert/commit callback. Authenticate
                 # under the shared fence before revealing any receipt or conflict.
                 verify_before_commit()
-            if verify_before_result is not None:
-                # An independently held current owner fence must reauthorize
-                # before lookup/conflict/replay as well as before new commit.
-                verify_before_result()
             row = connection.execute(
                 sql_query("SELECT request_hash,receipt_ref,receipt_hash FROM workspace_operation_request_index "
                 "WHERE organization_id=? AND workspace_id=? AND actor_ref=? AND operation=? AND request_id=?",'SELECT request_hash,receipt_ref,receipt_hash FROM workspace_operation_request_index WHERE organization_id=%s AND workspace_id=%s AND actor_ref=%s AND operation=%s AND request_id=%s'),

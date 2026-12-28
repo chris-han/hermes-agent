@@ -23,27 +23,19 @@ from billing.native_evidence import final_native_observation
 from contracts.billing import DASHSCOPE_REPORTING_TOTALS_V4_MODELS
 from billing.rating import FxQuote, PriceVersion, normalize_usage, rate_usage, standard_usd_rates, effective_usd_per_million, resolve_price
 from contracts.billing import BillingError, currency_code, decimal_amount
-from contracts.model_gateway import (OPENAI_RESPONSES, OPENAI_RESPONSES_ASTRA_MODEL, OPENAI_RESPONSES_USAGE_PINS,
-    OPENAI_RESPONSES_ASTRA_USAGE_PINS, OPENAI_RESPONSES_MODEL_BY_PINS)
+from contracts.model_gateway import OPENAI_RESPONSES, OPENAI_RESPONSES_SOL_MODEL, OPENAI_RESPONSES_USAGE_PINS
 
 
 def _require_openai_responses_binding(attribution):
     binding = attribution.get('physical_binding')
-    pins = (attribution.get('normalizer_version'), attribution.get('inclusion_rules_version'))
-    model = OPENAI_RESPONSES_MODEL_BY_PINS.get(pins)
-    if (attribution.get('provider') != 'openai' or not model
-            or attribution.get('provider_model_id') != model
-            or attribution.get('model_version') != model.removeprefix('openai/')
+    if (attribution.get('provider') != 'openai'
+            or (attribution.get('normalizer_version'), attribution.get('inclusion_rules_version'))
+            != OPENAI_RESPONSES_USAGE_PINS
+            or attribution.get('provider_model_id') != OPENAI_RESPONSES_SOL_MODEL
+            or attribution.get('model_version') != 'gpt-6.1-sol'
             or attribution.get('version_status') != 'PINNED'
             or not isinstance(binding, dict) or binding.get('native_protocol') != OPENAI_RESPONSES
-            or binding.get('provider_model_id') != model):
-        raise BillingError('invalid_native_normalization_binding')
-    if model == OPENAI_RESPONSES_ASTRA_MODEL and (
-            binding.get('api_base') != 'https://api.openai.com/v1'
-            or binding.get('expected_reasoning_effort') != 'max'
-            or type(binding.get('expected_max_output_tokens')) is not int
-            or binding['expected_max_output_tokens'] <= 0
-            or not attribution.get('supplier_price_version')):
+            or binding.get('provider_model_id') != OPENAI_RESPONSES_SOL_MODEL):
         raise BillingError('invalid_native_normalization_binding')
 
 
@@ -128,7 +120,7 @@ class BillingStore:
                 ('dashscope','native-usage.v4','provider-inclusion.v4'),
                 ('openai','native-usage.v3','provider-inclusion.v3'),
                 ('openai','native-usage.v5','provider-inclusion.v5'),
-                ('openai',*OPENAI_RESPONSES_USAGE_PINS),('openai',*OPENAI_RESPONSES_ASTRA_USAGE_PINS)}:
+                ('openai',*OPENAI_RESPONSES_USAGE_PINS)}:
             raise BillingError('unsupported_normalization_pair')
         if pins[0]=='native-usage.v4' and attribution.get('provider_model_id') not in DASHSCOPE_REPORTING_TOTALS_V4_MODELS:
             raise BillingError('unsupported_model_normalization_binding')
@@ -147,7 +139,7 @@ class BillingStore:
             return await self._admit_locked(conn,organization_id,account_id,operation,idempotency_key,request_hash,deployment_id,funding,currency,cap,attribution)
 
     async def _admit_locked(self,conn,organization_id,account_id,operation,idempotency_key,request_hash,deployment_id,funding,currency,cap,attribution,*,inherit_task=False,inherited_task=None):
-        if attribution.get('normalizer_version') in {OPENAI_RESPONSES_USAGE_PINS[0], OPENAI_RESPONSES_ASTRA_USAGE_PINS[0]}:
+        if attribution.get('normalizer_version') == OPENAI_RESPONSES_USAGE_PINS[0]:
             _require_openai_responses_binding(attribution)
         from billing.offer_catalog import check_admission
         await check_admission(self,conn,attribution,currency)
@@ -182,8 +174,6 @@ class BillingStore:
         if attribution.get('provider') in ('dashscope','alibaba'):
             attribution['usage_normalization_policy'] = ('dashscope-reporting-totals.v4'
                 if attribution.get('normalizer_version')=='native-usage.v4' else 'dashscope-openai-details.v2')
-        elif attribution.get('normalizer_version') == OPENAI_RESPONSES_ASTRA_USAGE_PINS[0]:
-            attribution['usage_normalization_policy'] = 'openai-astra-responses-30m.v7'
         elif attribution.get('normalizer_version') == OPENAI_RESPONSES_USAGE_PINS[0]:
             attribution['usage_normalization_policy'] = 'openai-responses-details.v6'
         elif attribution.get('provider')=='openai':
@@ -607,7 +597,7 @@ class BillingStore:
         async with self.connection() as conn:
             i=await self._one(conn,'SELECT i.*,a.dispatched_at,a.native_send_claimed_at FROM invocations i JOIN attempts a USING(invocation_id) WHERE i.organization_id=%s AND a.attempt_id=%s',(organization_id,attempt_id))
         policy = i['attribution'].get('usage_normalization_policy')
-        if policy not in (None, 'dashscope-openai-details.v2','dashscope-reporting-totals.v4','openai-chat-details.v3','openai-chat-details.v5','openai-responses-details.v6','openai-astra-responses-30m.v7'):
+        if policy not in (None, 'dashscope-openai-details.v2','dashscope-reporting-totals.v4','openai-chat-details.v3','openai-chat-details.v5'):
             raise BillingError('unsupported_normalization_policy')
         versions = ({'normalizer_version':'native-usage.v2',
                      'inclusion_rules_version':'provider-inclusion.v2'}
@@ -617,14 +607,9 @@ class BillingStore:
         pins=(i['attribution'].get('normalizer_version'),i['attribution'].get('inclusion_rules_version'))
         if policy=='dashscope-reporting-totals.v4' and (provider,*pins)!=('dashscope','native-usage.v4','provider-inclusion.v4'):
             raise BillingError('invalid_native_normalization_binding')
-        if policy in {'openai-responses-details.v6','openai-astra-responses-30m.v7'}:
+        if policy == 'openai-responses-details.v6':
             _require_openai_responses_binding(i['attribution'])
-            expected = OPENAI_RESPONSES_ASTRA_USAGE_PINS if policy == 'openai-astra-responses-30m.v7' else OPENAI_RESPONSES_USAGE_PINS
-            if provider != 'openai' or pins != expected:
-                raise BillingError('invalid_native_normalization_binding')
-            if policy == 'openai-astra-responses-30m.v7' and (
-                    supplier_price_version != i['attribution'].get('supplier_price_version')
-                    or customer_price_version != i['attribution'].get('customer_price_version')):
+            if provider != 'openai':
                 raise BillingError('invalid_native_normalization_binding')
         elif provider=='openai' or policy in ('openai-chat-details.v3','openai-chat-details.v5'):
             if (provider,policy,*pins) not in {
@@ -1026,10 +1011,9 @@ class BillingStore:
                     ('dashscope','native-usage.v4','provider-inclusion.v4','dashscope-reporting-totals.v4'),
                     ('openai','native-usage.v3','provider-inclusion.v3','openai-chat-details.v3'),
                     ('openai','native-usage.v5','provider-inclusion.v5','openai-chat-details.v5'),
-                    ('openai', *OPENAI_RESPONSES_USAGE_PINS, 'openai-responses-details.v6'),
-                    ('openai', *OPENAI_RESPONSES_ASTRA_USAGE_PINS, 'openai-astra-responses-30m.v7')}:
+                    ('openai', *OPENAI_RESPONSES_USAGE_PINS, 'openai-responses-details.v6')}:
                 raise BillingError('invalid_native_normalization_binding')
-            if pins[0] in {OPENAI_RESPONSES_USAGE_PINS[0], OPENAI_RESPONSES_ASTRA_USAGE_PINS[0]}:
+            if pins[0] == OPENAI_RESPONSES_USAGE_PINS[0]:
                 _require_openai_responses_binding(row['attribution'])
             claim=await self._one(conn,"UPDATE attempts SET native_send_claimed_at=now() WHERE attempt_id=%s AND invocation_id=%s AND outbound_intent='POSSIBLY_SENT' AND native_send_claimed_at IS NULL RETURNING attempt_id,invocation_id,native_send_claimed_at",(attempt_id,invocation_id),required=False)
             if claim is None: raise BillingError('native_send_already_claimed')

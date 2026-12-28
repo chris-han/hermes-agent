@@ -3,7 +3,7 @@ import * as pluginSdk from '@hermes/plugin-sdk'
 import {
   Button, Input, Textarea, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
   useTheme,
-  host, useValue, usePluginI18n, ROUTES_AREA, SIDEBAR_NAV_AREA
+  host, useValue, usePluginI18n, ROUTES_AREA, SIDEBAR_NAV_AREA, PALETTE_AREA
 } from '@hermes/plugin-sdk'
 export function useTenderApi(cloudOrigin, managed, session, rest) {
   return useCallback((path, options = {}) => {
@@ -166,6 +166,7 @@ const LOCALES = {
     "reportReopened": "Exact immutable saved report reopened; its original pins and derivative remain unchanged.",
     "passageCount": n => `${n} retained source passages`,
     "tenderLawReview": "Tender Law Review",
+    "openTenderLawReview": "Open Tender Law Review",
     "advisoryNotALegalFinding": "ADVISORY / NOT A LEGAL FINDING",
     "runTheExactPublishedAdmittedKnowledge": "Run the exact published, admitted Knowledge Pack in the embedded Semantier Runtime. Missing facts remain UNKNOWN; this is not a legal finding.",
     "working": "Working…",
@@ -461,6 +462,7 @@ const LOCALES = {
     "reportReopened": "已重新打开指定的不可变报告。原有版本引用和衍生文档保持不变。",
     "passageCount": n => `${n} 处保留的来源段落`,
     "tenderLawReview": "招标法律审阅",
+    "openTenderLawReview": "打开招标法律审阅",
     "advisoryNotALegalFinding": "仅供参考，不构成法律认定",
     "runTheExactPublishedAdmittedKnowledge": "在内置 Semantier Runtime 中运行已发布且获准使用的确切知识包。缺失事实仍为未知，此结果不构成法律认定。",
     "working": "处理中…",
@@ -2373,7 +2375,9 @@ export default {
       },
       { id: 'assets-nav', area: SIDEBAR_NAV_AREA, data: { icon: 'law', label: t('assets'), path: '/knowledge-assets' } },
       { id: 'documents-nav', area: SIDEBAR_NAV_AREA, data: { icon: 'file', label: t('documents'), path: '/knowledge-documents' } },
-      { id: 'law-packs-nav', area: SIDEBAR_NAV_AREA, data: { icon: 'law', label: t('packs'), path: '/knowledge-law-packs' } }
+      { id: 'law-packs-nav', area: SIDEBAR_NAV_AREA, data: { icon: 'law', label: t('packs'), path: '/knowledge-law-packs' } },
+      { id: 'nav', area: SIDEBAR_NAV_AREA, data: { icon: 'law', label: t('tenderLawReview'), path: '/tender-law-review' } },
+      { id: 'open', area: PALETTE_AREA, data: { id: 'tender-law-review.open', label: t('openTenderLawReview'), keywords: ['tender', 'law', 'knowledge pack', 'review'], run: () => host.navigate('/tender-law-review') } }
     ])
     let disposeLabels = registerLabels()
     ctx.i18n.onLocaleChange(() => {

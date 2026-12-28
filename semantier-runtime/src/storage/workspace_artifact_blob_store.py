@@ -192,6 +192,50 @@ class WorkspaceArtifactBlobStore:
             raise ValueError("ARTIFACT_PIN_MISMATCH")
         stream.seek(0)
 
+    def _valid_docx(self, stream: BinaryIO) -> bool:
+        try:
+            with zipfile.ZipFile(stream) as archive:
+                names = set(archive.namelist())
+                valid = {
+                    "[Content_Types].xml",
+                    "word/document.xml",
+                } <= names and not any(
+                    "vbaproject" in name.lower() for name in names
+                )
+                if valid:
+
+                    class NoDoctype(ElementTree.TreeBuilder):
+                        def doctype(self, name, pubid, system):
+                            raise ValueError("INVALID_MEDIA_TYPE")
+
+                    roots = []
+                    for member in ("[Content_Types].xml", "word/document.xml"):
+                        if archive.getinfo(member).file_size > self._max_bytes:
+                            raise ValueError("INVALID_BYTE_LENGTH")
+                        parser = ElementTree.XMLParser(target=NoDoctype())
+                        roots.append(
+                            ElementTree.fromstring(
+                                archive.read(member), parser=parser
+                            )
+                        )
+                    types, document = roots
+                    package_ns = "http://schemas.openxmlformats.org/package/2006/content-types"
+                    valid = (
+                        types.tag == f"{{{package_ns}}}Types"
+                        and document.tag
+                        == "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document"
+                        and any(
+                            item.tag == f"{{{package_ns}}}Override"
+                            and item.get("PartName") == "/word/document.xml"
+                            and item.get("ContentType")
+                            == "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+                            for item in types
+                        )
+                    )
+        except (zipfile.BadZipFile, ElementTree.ParseError, RuntimeError):
+            valid = False
+        return valid
+
     def _detect(self, stream: BinaryIO, name: str, declared: str, *, generated_json: bool = False) -> str:
         if not name or any(char in name for char in ("/", "\\", "\x00", ":")):
             raise ValueError("INVALID_MEDIA_TYPE")
@@ -208,9 +252,6 @@ class WorkspaceArtifactBlobStore:
             ".csv": ("text/csv", "application/csv", "application/vnd.ms-excel"),
             ".xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",),
             ".ipynb": ("application/x-ipynb+json",),
-            # Bounded GII law inputs only; this does not admit arbitrary XML/ZIP.
-            ".xml": ("application/xml",),
-            ".zip": ("application/zip",),
         }
         if generated_json:
             if suffix != ".json" or declared != "application/json":
@@ -237,25 +278,6 @@ class WorkspaceArtifactBlobStore:
             except (UnicodeError, ValueError, RecursionError):
                 valid = False
             stream.seek(0)
-        elif suffix in {".xml", ".zip"}:
-            from semantier.knowledge_feature_packs.gii_source_ir_adapter import (
-                MAX_GII_XML_BYTES,
-                MAX_GII_ZIP_BYTES,
-                validate_gii_source,
-            )
-
-            limit = min(
-                self._max_bytes,
-                MAX_GII_XML_BYTES if suffix == ".xml" else MAX_GII_ZIP_BYTES,
-            )
-            try:
-                payload = stream.read(limit + 1)
-                if len(payload) > limit:
-                    raise ValueError("INVALID_BYTE_LENGTH")
-                validate_gii_source(payload, media_type=declared)
-                valid = True
-            except ValueError:
-                valid = False
         elif suffix == ".pdf":
             valid = magic.startswith(b"%PDF-")
         elif suffix == ".xlsx":
@@ -268,47 +290,7 @@ class WorkspaceArtifactBlobStore:
             except zipfile.BadZipFile:
                 valid = False
         elif suffix == ".docx":
-            try:
-                with zipfile.ZipFile(stream) as archive:
-                    names = set(archive.namelist())
-                    valid = {
-                        "[Content_Types].xml",
-                        "word/document.xml",
-                    } <= names and not any(
-                        "vbaproject" in name.lower() for name in names
-                    )
-                    if valid:
-
-                        class NoDoctype(ElementTree.TreeBuilder):
-                            def doctype(self, name, pubid, system):
-                                raise ValueError("INVALID_MEDIA_TYPE")
-
-                        roots = []
-                        for member in ("[Content_Types].xml", "word/document.xml"):
-                            if archive.getinfo(member).file_size > self._max_bytes:
-                                raise ValueError("INVALID_BYTE_LENGTH")
-                            parser = ElementTree.XMLParser(target=NoDoctype())
-                            roots.append(
-                                ElementTree.fromstring(
-                                    archive.read(member), parser=parser
-                                )
-                            )
-                        types, document = roots
-                        package_ns = "http://schemas.openxmlformats.org/package/2006/content-types"
-                        valid = (
-                            types.tag == f"{{{package_ns}}}Types"
-                            and document.tag
-                            == "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document"
-                            and any(
-                                item.tag == f"{{{package_ns}}}Override"
-                                and item.get("PartName") == "/word/document.xml"
-                                and item.get("ContentType")
-                                == "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
-                                for item in types
-                            )
-                        )
-            except (zipfile.BadZipFile, ElementTree.ParseError, RuntimeError):
-                valid = False
+            valid = self._valid_docx(stream)
         else:
             valid = not magic.startswith((b"MZ", b"PK", b"%PDF-", b"\x7fELF"))
             try:

@@ -14,12 +14,8 @@ from agents.durable_responsibility import (
 )
 from agents.timer_occurrence import TimerOccurrenceStore
 from contracts.meeting_delivery import instant, utc
-from contracts.platform_data_pipeline import (
-    WORK_KIND as PLATFORM_WORK_KIND, validate_work as validate_platform_work,
-    validate_series_recurrence, retain_occurrence,
-)
 from contracts.operations_schedule import (
-    ACCEPTED_RESULT_CHECK, OPERATIONS_CHAT, OPERATIONS_DEV_ATTACH, OPERATIONS_DEV_RESULT_CHECK, is_operations_dev_schedule,
+    OPERATIONS_CHAT, OPERATIONS_DEV_ATTACH, OPERATIONS_DEV_RESULT_CHECK, is_operations_dev_schedule,
     operations_chat_task, operations_plan_edit, operations_result_check, operations_schedule_action,
 )
 from services.core_work_service import CoreWorkService, canonical, lock, _ID
@@ -29,18 +25,10 @@ KIND = 'managed_work.v1'
 PURPOSE = 'managed_once_execute'
 
 
-
-def _platform_work(work):
-    return isinstance(work, dict) and work.get('kind') == PLATFORM_WORK_KIND
-
-
 def _valid_work_input(work):
     if isinstance(work, dict) and set(work) == {"instruction"}:
         return (isinstance(work["instruction"], str) and bool(work["instruction"].strip())
                 and len(work["instruction"].encode()) <= 32768)
-    if _platform_work(work):
-        validate_platform_work(work)
-        return True
     if isinstance(work, dict) and work.get("kind") in ("china_law_etl.v1", "china_law_catalog_etl.v1"):
         from services.china_law_scheduled_work import validate_input
         validate_input(work)
@@ -65,7 +53,7 @@ def live_context(scope, *, hosted=False):
 class CoreScheduledWorkService:
     @scheduler_operation()
     def __init__(self, executor, *, clock=utc, resolve_context=live_context,
-                 allows_protected_catalog=None, platform_pipelines=None):
+                 allows_protected_catalog=None):
         self.core = CoreWorkService()
         self.responsibilities = self.core.responsibilities
         self.timers = TimerOccurrenceStore(job_store._db_path())
@@ -73,7 +61,6 @@ class CoreScheduledWorkService:
         self.clock = clock
         self.resolve_context = resolve_context
         self.allows_protected_catalog = allows_protected_catalog
-        self.platform_pipelines = platform_pipelines
         self.provider = CoreOneShotTimerProvider(self.timers, self._validate_arm)
         self.driver = CoreOneShotDueDriver(
             self.timers, self.accept_timer, clock=clock, workflow_type=KIND,
@@ -89,25 +76,13 @@ class CoreScheduledWorkService:
     def _catalog_allowed(self, ctx, ident, work):
         return self.allows_protected_catalog is not None and self.allows_protected_catalog(ctx, ident, work)
 
-    def _platform_bound(self, ctx, series_id, work, *, active=False):
-        if self.platform_pipelines is None:
-            raise PermissionError("configured platform pipeline owner required")
-        self.platform_pipelines.require_schedule_binding(ctx, series_id, work, active=active)
-
     @scheduler_operation(owned=True)
     def _load(self, ctx, ident):
         row = self.core._load(ctx, ident)
         schedule = row.get('schedule')
         if not schedule:
             raise KeyError(ident)
-        if _platform_work(row['input']):
-            series_id = schedule.get('series_id')
-            self._platform_bound(ctx, series_id, row['input'])
-            series, series_schedule = self._series_load(ctx, series_id)
-            if (row['input'] != series['input'] or schedule['scope'] != series_schedule['scope']
-                    or ident not in series_schedule['occurrences']):
-                raise KeyError(ident)
-        elif operations_action := operations_schedule_action(schedule):
+        if operations_action := operations_schedule_action(schedule):
             if (not _operations_dev_owner(ctx)
                     or not operations_chat_task(
                         ident, row['input'], planned=operations_action == OPERATIONS_DEV_RESULT_CHECK)
@@ -132,11 +107,7 @@ class CoreScheduledWorkService:
     @scheduler_operation(owned=True)
     def create(self, ctx, data, *, catalog_session=None):
         is_series = isinstance(data, dict) and 'recurrence' in data
-        if isinstance(data, dict) and _platform_work(data.get('input')):
-            if not is_series or catalog_session is not None:
-                raise PermissionError("platform input requires its exact recurring series")
-            self._platform_bound(ctx, data.get('request_id'), data['input'], active=True)
-        elif scheduler_owner() and not (catalog_session and is_series
+        if scheduler_owner() and not (catalog_session and is_series
                                       and self._catalog_allowed(ctx, data.get('request_id'), data.get('input'))):
             raise PermissionError("protected CoreWork requires a Main-delegated reminder")
         if is_series:
@@ -148,14 +119,7 @@ class CoreScheduledWorkService:
         if not isinstance(data, dict) or set(data) != {'request_id','title','input','scheduled_at'}:
             raise ValueError('once work requires request_id, title, input and scheduled_at')
         ident, title, work = data['request_id'], data['title'], data['input']
-        if _platform_work(work):
-            if reminder is not None or scheduled_arming is not None:
-                raise PermissionError("platform pipeline cannot arm unrelated work")
-            self._platform_bound(ctx, series, work, active=True)
-            series_row, series_schedule = self._series_load(ctx, series)
-            if ident != series_schedule['current_work_id'] or work != series_row['input']:
-                raise PermissionError("exact platform occurrence required")
-        elif reminder is None and (scheduler_owner() or scheduled_arming is not None):
+        if reminder is None and (scheduler_owner() or scheduled_arming is not None):
             if scheduled_arming is not None or not self._catalog_allowed(ctx, series, work):
                 raise PermissionError("protected CoreWork requires a Main-delegated reminder")
             series_row, series_schedule = self._series_load(ctx, series)
@@ -172,8 +136,6 @@ class CoreScheduledWorkService:
         schedule={'kind':'once','version':1,'revision':1,'scheduled_at':due,'phase':'ARM_PENDING',
                   'checkpoint':0,'paused':False,'scope':scope,'requests':[]}
         if series is not None: schedule['series_id']=series
-        if _platform_work(work):
-            schedule['platform_occurrence_ordinal'] = series_schedule['occurrence_count']
         if reminder is not None:
             schedule['winman_reminder'] = reminder
             digest = hashlib.sha256(canonical({'request': digest, 'reminder': reminder}).encode()).hexdigest()
@@ -214,15 +176,8 @@ class CoreScheduledWorkService:
                 raise PermissionError('this task is reserved for a manual Running handoff')
             with lock(ctx, plan.source_work):
                 source = self.core._load(ctx, plan.source_work)
-                if not source.get('responsibility_id') or source['input'].get('conversation_id'):
-                    raise PermissionError('an independent retained business Work is required')
-                if plan.operation == ACCEPTED_RESULT_CHECK:
-                    # Only an incumbent typed result-check schedule owns this
-                    # bounded acceptance property. A generic Work's result
-                    # text/hash cannot assert its own acceptance authority.
-                    if self._typed_acceptance_source(source) is None:
-                        raise PermissionError('an existing owner-bound acceptance source is required')
-                elif source['input'].get('kind') == OPERATIONS_CHAT:
+                if (not source.get('responsibility_id') or source['input'].get('conversation_id')
+                        or source['input'].get('kind') == OPERATIONS_CHAT):
                     raise PermissionError('an independent retained business Work is required')
             return self._attach(ctx, work_id, {
                 **{key: data[key] for key in ('request_id', 'expected_checkpoint_version')},
@@ -450,17 +405,13 @@ class CoreScheduledWorkService:
         with lock(ctx, work_id):
             row = self.core._load(ctx, work_id)
             work = row.get('input')
-            plan = None
             if action == OPERATIONS_DEV_ATTACH:
                 if not operations_chat_task(work_id, work):
                     raise PermissionError("exact inert Operations Chat Work required")
             elif action == OPERATIONS_DEV_RESULT_CHECK:
                 # Revalidate under the exact Work lock; its retained plan is immutable.
-                plan = operations_result_check(work_id, work)
-                if plan.not_before != instant(due):
+                if operations_result_check(work_id, work).not_before != instant(due):
                     raise DurableResponsibilityError('retained typed scheduling window changed')
-                if plan.assurance is not None and handoff != 'running':
-                    raise PermissionError('assurance impact requires current manual owner admission')
             elif not isinstance(work, dict) or set(work) != {'instruction'} or not _valid_work_input(work):
                 raise ValueError('existing schedulable Work input required')
             current = row.get('schedule')
@@ -485,16 +436,6 @@ class CoreScheduledWorkService:
                     'request_id': ref, 'hash': digest, 'action': action, 'at': utc(), 'version': 1,
                 }],
             }
-            if plan is not None and plan.assurance is not None:
-                input_hash = hashlib.sha256(canonical({'title': row['title'], 'input': work}).encode()).hexdigest()
-                if input_hash != row.get('request_hash'):
-                    raise DurableResponsibilityError('retained owner goal input changed')
-                # Persist the exact accepted Work revision and input digest with
-                # the existing owner-scoped schedule admission, not a new ledger.
-                schedule['assurance_basis'] = {
-                    'work_id': work_id, 'input_hash': input_hash,
-                    'checkpoint': checkpoint, 'request_id': ref,
-                }
             self.responsibilities.retain_at_ready(
                 record.responsibility_id, expected_checkpoint_version=checkpoint,
                 retain=lambda conn, basis: job_store.attach_managed_schedule(
@@ -863,14 +804,10 @@ class CoreScheduledWorkService:
                 )
                 return
 
-            acceptance = None
             if source_state.lifecycle_state != TERMINAL or instant(source_state.updated_at) > plan.deadline:
                 disposition = 'deadline_before_receipt'
             elif source_state.checkpoint_version < plan.minimum_checkpoint or not source.get('result_hash'):
                 disposition = 'source_result_unavailable'
-            elif plan.operation == ACCEPTED_RESULT_CHECK:
-                acceptance = self._verified_operations_acceptance(ctx, source, source_state)
-                disposition = 'accepted' if acceptance is not None else 'source_acceptance_unqualified'
             else:
                 disposition = 'accepted'
             result = {
@@ -879,8 +816,6 @@ class CoreScheduledWorkService:
             }
             if disposition == 'accepted':
                 result['source_result_hash'] = source['result_hash']
-                if acceptance is not None:
-                    result['source_acceptance'] = acceptance
             digest = hashlib.sha256(canonical(result).encode()).hexdigest()
             self.responsibilities.commit(
                 claim, continuation_disposition=TERMINAL, lifecycle_state=TERMINAL, require_unexpired=True,
@@ -888,47 +823,6 @@ class CoreScheduledWorkService:
                     conn, context=ctx, work_id=ident, result=result, result_hash=digest, attempt_hash=run['id'],
                 ),
             )
-
-    @staticmethod
-    def _typed_acceptance_source(source):
-        """An existing scheduled typed check, never a caller-supplied result claim."""
-        if operations_schedule_action(source.get('schedule')) != OPERATIONS_DEV_RESULT_CHECK:
-            return None
-        try:
-            return operations_result_check(source['id'], source['input'])
-        except (KeyError, ValueError):
-            return None
-
-    def _verified_operations_acceptance(self, ctx, source, checkpoint):
-        """Bind the source owner-run, exact current terminal receipt and accepted property."""
-        plan = self._typed_acceptance_source(source)
-        if plan is None or not source.get('responsibility_id'):
-            return None
-        # Reuse the Work owner's exact principal/workspace/identity binding
-        # check. The existing non-null reference means this read cannot repair
-        # or create a responsibility.
-        source, current = self.core._bind(ctx, source)
-        if current != checkpoint:
-            return None
-        run = source['schedule'].get('result_check_run')
-        if (not isinstance(run, dict) or run.get('source') != 'core-work-result-checked'
-                or not isinstance(run.get('id'), str) or source.get('result_attempt_hash') != run['id']):
-            return None
-        # Work projection verifies the existing stored result hash and
-        # RESPONSIBILITY_CHECKPOINT_COMMITTED history. Do not repair a missing
-        # binding or infer business acceptance merely because Work is terminal.
-        projected = self.core.project(source, checkpoint)
-        result = projected.get('result')
-        if (projected['status'] != 'completed' or not isinstance(result, dict)
-                or projected.get('result_ref') != {'work_id': source['id'], 'revision': checkpoint.checkpoint_version}
-                or result.get('kind') != 'operations_result_check.v1' or result.get('outcome') != 'accepted'
-                or result.get('source_work') != plan.source_work
-                or type(result.get('source_checkpoint')) is not int
-                or result['source_checkpoint'] < plan.minimum_checkpoint
-                or not isinstance(result.get('source_result_hash'), str)
-                or len(result['source_result_hash']) != 64):
-            return None
-        return {'kind': result['kind'], 'outcome': 'accepted', 'run_id': run['id']}
 
     def _read_operations_source(self, ctx, source_work):
         source = self.core._load(ctx, source_work)
@@ -942,11 +836,6 @@ class CoreScheduledWorkService:
             raise PermissionError("Operations Development timer has no dispatch authority")
         work = self.core._load(ctx, ident)["input"]
         resolve_context = lambda: self.resolve_context(schedule["scope"])
-        if _platform_work(work):
-            self._platform_bound(ctx, schedule.get("series_id"), work, active=True)
-            from services.platform_data_scheduler import submit
-            return submit(self.executor, self.platform_pipelines, ctx, ident,
-                          schedule=schedule, resolve_context=resolve_context)
         if work.get("kind") in ("china_law_etl.v1", "china_law_catalog_etl.v1"):
             from services.china_law_scheduled_work import submit
 
@@ -1031,15 +920,13 @@ class CoreScheduledWorkService:
 
     @scheduler_operation(owned=True)
     def _series_load(self,ctx,ident):
+        if scheduler_owner() and self.allows_protected_catalog is None:
+            raise KeyError(ident)
         row=job_store.get_job(user_id=ctx.user_id,workspace_id=ctx.workspace_id,job_id=ident)
         if not row or row.get('kind')!='managed_schedule.v1': raise KeyError(ident)
         s=row['schedule']
         if any(s['scope'][k]!=getattr(ctx,k) for k in ('user_id','workspace_id','organization_id')): raise KeyError(ident)
-        if _platform_work(row['input']):
-            self._platform_bound(ctx, ident, row['input'])
-            if s['scope'].get('workspace_slug') != getattr(ctx, 'workspace_slug', None):
-                raise KeyError(ident)
-        elif scheduler_owner() and (not self._catalog_allowed(ctx, ident, row['input'])
+        if scheduler_owner() and (not self._catalog_allowed(ctx, ident, row['input'])
                                   or s['scope'].get('workspace_slug') != getattr(ctx, 'workspace_slug', None)):
             raise KeyError(ident)
         return row,s
@@ -1048,10 +935,10 @@ class CoreScheduledWorkService:
         if set(data)!={'request_id','title','input','scheduled_at','recurrence'}:
             raise ValueError('unsupported recurring work fields')
         recurrence=data['recurrence']
-        platform = _platform_work(data['input'])
-        if platform:
-            self._platform_bound(ctx, data['request_id'], data['input'], active=True)
-        validate_series_recurrence(recurrence, platform=platform)
+        if (not isinstance(recurrence,dict) or set(recurrence)!={'interval_seconds','times','timezone'}
+            or type(recurrence['interval_seconds']) is not int or not 60<=recurrence['interval_seconds']<=31536000
+            or type(recurrence['times']) is not int or not 2<=recurrence['times']<=100 or recurrence['timezone']!='UTC'):
+            raise ValueError('recurrence requires UTC interval_seconds 60..31536000 and times 2..100')
         ident,title,work=data['request_id'],data['title'],data['input']
         due=instant(data['scheduled_at']).isoformat()
         if (not isinstance(ident,str) or not _ID.fullmatch(ident) or not isinstance(title,str)
@@ -1070,8 +957,6 @@ class CoreScheduledWorkService:
                'repeat':{'times':recurrence['times'],'completed':0},'phase':'SERIES_ACTIVE',
                'paused':False,'scope':scope,'requests':[],'occurrences':[child],
                'current_work_id':child,'skipped_slots':0}
-            if platform:
-                s['occurrence_count'] = 1
             if catalog_session is not None:
                 s['catalog_session']=catalog_session
             row,created=job_store.claim_managed_work(context=ctx,work_id=ident,request_hash=digest,
@@ -1113,11 +998,6 @@ class CoreScheduledWorkService:
             self._apply_series_action(ctx,ident,row,s)
             row,s=self._series_load(ctx,ident)
         if s['phase']!='SERIES_ACTIVE': return
-        if _platform_work(row['input']):
-            try:
-                self._platform_bound(ctx, ident, row['input'], active=True)
-            except PermissionError:
-                return
         child=s['current_work_id']
         current=job_store.get_job(user_id=ctx.user_id,workspace_id=ctx.workspace_id,job_id=child)
         if current is None:
@@ -1132,7 +1012,7 @@ class CoreScheduledWorkService:
         if current.get('result_hash'):
             # Core projection verifies result hash and terminal history before a successor exists.
             current,r=self.core._bind(ctx,current);self.core.project(current,r)
-            s['repeat']['completed']=s.get('occurrence_count', len(s['occurrences']))
+            s['repeat']['completed']=len(s['occurrences'])
             if s['repeat']['completed']==s['repeat']['times']:
                 s['phase']='SERIES_COMPLETE';s['version']+=1;self._save(ctx,ident,s);return
             if s['paused']:
@@ -1143,67 +1023,12 @@ class CoreScheduledWorkService:
             if next_due<=now:
                 skipped=int((now-next_due).total_seconds()//interval)+1
                 s['skipped_slots']+=skipped;next_due+=timedelta(seconds=skipped*interval)
-            ordinal=s.get('occurrence_count', len(s['occurrences']))+1
+            ordinal=len(s['occurrences'])+1
             child=self._occurrence_id(ctx,ident,s['revision'],ordinal)
             s.update(current_work_id=child,scheduled_at=next_due.isoformat(),version=s['version']+1)
-            retain_occurrence(s, child)
+            s['occurrences'].append(child)
             self._save(ctx,ident,s);self._cut('after_series_next_intent')
             self._series_repair(ctx,ident)
-
-    def platform_history(self, ctx, series_id, *, after_ordinal=0, limit=50):
-        root, _ = self._series_load(ctx, series_id)
-        self._platform_bound(ctx, series_id, root["input"])
-        rows = job_store.platform_series_history(context=ctx, series_id=series_id,
-                                                 after_ordinal=after_ordinal, limit=limit)
-        items = []
-        for stored in rows:
-            value = self.core._load(ctx, stored["job_id"])
-            if value["input"] != root["input"] or value["schedule"]["series_id"] != series_id:
-                raise PermissionError("platform occurrence history scope changed")
-            row, responsibility = self.core._bind(ctx, value)
-            item = self.core.project(row, responsibility)
-            item["ordinal"] = value["schedule"]["platform_occurrence_ordinal"]
-            items.append(item)
-        return items
-
-    def tick_registered_series(self, ctx, series_id, validate_input):
-        """Drive one selected series through the existing persisted timer and Work owners."""
-        from services.core_one_shot_timer_service import PREFIX
-
-        with lock(ctx, series_id):
-            try:
-                root, _ = self._series_load(ctx, series_id)
-            except KeyError:
-                return
-            validate_input(root["input"])
-            self._series_repair(ctx, series_id)
-            _, series = self._series_load(ctx, series_id)
-            scope = {key: getattr(ctx, key) for key in (
-                "user_id", "organization_id", "workspace_id", "workspace_slug")}
-            if series["scope"] != scope:
-                raise PermissionError("registered series scope changed")
-            if series["phase"] != "SERIES_ACTIVE" or series["paused"]:
-                return
-            if _platform_work(root["input"]):
-                self._platform_bound(ctx, series_id, root["input"], active=True)
-            child = series["current_work_id"]
-            row, _, schedule = self._load(ctx, child)
-            if schedule.get("series_id") != series_id or row["input"] != root["input"]:
-                raise PermissionError("registered occurrence scope changed")
-            if schedule["phase"] == "WAITING":
-                timer_id = schedule["timer_id"]
-                timer, binding = self._timer_row(timer_id)
-                if binding["scope"] != series["scope"] or binding["work_id"] != child:
-                    raise PermissionError("registered timer scope changed")
-                if timer["provider_ref"] is None:
-                    self.timers.arm(timer_id=timer_id, provider=self.provider)
-                elif timer["provider_ref"] != PREFIX + timer_id:
-                    raise PermissionError("registered timer provider changed")
-                self.accept_timer(timer_id)
-                row, _, schedule = self._load(ctx, child)
-            if schedule["phase"] == "WOKEN" and (not row.get("execution_reservation")
-                    or _platform_work(row["input"])):
-                self._submit_input(ctx, child, schedule)
 
     def _series_action(self,ctx,ident,data):
         required={'request_id','expected_version','action'}

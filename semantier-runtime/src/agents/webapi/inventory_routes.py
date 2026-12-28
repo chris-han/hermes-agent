@@ -169,7 +169,7 @@ async def system_plugin_ui_module(name: str, sha256: str, request: Request):
     )
     declaration = plugin.get("rendererModule") if isinstance(plugin, dict) else None
     scoped_application = isinstance(declaration, dict) and "release" in declaration
-    pinned_workspace = ((name == "context_aware_next_prompt" or scoped_application) and isinstance(plugin,dict)
+    pinned_workspace = (scoped_application and isinstance(plugin,dict)
         and plugin.get("sourceTier") == "workspace" and isinstance(declaration,dict)
         and declaration.get("firstPartyPinned") is True)
     if (
@@ -205,13 +205,6 @@ async def system_plugin_ui_module(name: str, sha256: str, request: Request):
             if declaration != current_module:
                 raise HTTPException(404, "Plugin module unavailable")
             shared_plugins = root.parent
-        elif pinned_workspace:
-            from agents.runtime_inventory import _repo_marketplace_root, pinned_next_prompt_renderer
-            installed = ctx.hermes_home / "plugins" / name
-            if pinned_next_prompt_renderer(installed) != declaration:
-                raise HTTPException(404,"Plugin module unavailable")
-            shared_plugins = (_repo_marketplace_root() / "plugins").resolve(strict=True)
-            root = (shared_plugins / name).resolve(strict=True)
         else:
             root = Path(str(plugin.get("sourcePath") or "")).resolve(strict=True)
             shared_plugins = (platform_runtime_root() / "plugins").resolve(strict=True)

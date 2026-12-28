@@ -1,14 +1,10 @@
 """Durable Main-turn admission using the existing execution outbox and native transcript."""
 import hashlib
-import logging
 import json
 from uuid import uuid4
 from fastapi import HTTPException
 from agents.effect_outbox import AtomicEffectOutbox, InvalidEffectTransition, derive_effect_identity
 from storage import hosted_postgres as pg
-
-
-_logger = logging.getLogger(__name__)
 
 
 def _canonical(value):
@@ -145,49 +141,25 @@ class ChatRequestEffect:
         if effect.state == 'COMPLETED':
             return self._read_receipt(effect.receipt_ref)
         if effect.state in ('DISPATCHING', 'EFFECT_UNKNOWN') and effect.provider_correlation_ref:
-            return self._recover_pinned(effect)
+            result = self._read_receipt(effect.provider_correlation_ref)
+            try:
+                if effect.state == 'DISPATCHING':
+                    self.box.mark_effect_unknown(effect_id=self.effect_id, attempt_id=effect.dispatch_attempt_id,
+                                                 failure_detail='native_result_acknowledgement_lost')
+                self.box.reconcile_unknown_completed(effect_id=self.effect_id,
+                                                     receipt_ref=effect.provider_correlation_ref)
+            except InvalidEffectTransition:
+                settled = self.box.get(self.effect_id)
+                if settled.state != 'COMPLETED' or settled.receipt_ref != effect.provider_correlation_ref:
+                    # Another observer may have changed DISPATCHING to UNKNOWN.
+                    if settled.state != 'EFFECT_UNKNOWN':
+                        raise
+                    return self.claim_or_replay()
+            return result
         self.reconciled_not_applied = effect.state == 'READY' and effect.failure_detail == 'g3_reconciled_not_applied'
         if effect.state != 'READY' or not self.box.claim_dispatch(effect_id=self.effect_id, attempt_id=self.attempt_id):
             raise HTTPException(409, 'Chat request pending or execution uncertain; recover original history')
         return None
-
-    def _recover_pinned(self, effect):
-        """Finish an acknowledged native write. This path can never claim a new dispatch."""
-        receipt = effect.provider_correlation_ref
-        pin = json.loads(receipt)
-        if "text_capture" in pin:
-            rows = self.db.get_messages(self.session_id)
-            starts = [i for i, row in enumerate(rows) if self._request_row(row)]
-            if len(starts) != 1 or starts[0] + 1 >= len(rows):
-                raise HTTPException(409, "No captured native response")
-            user, row = rows[starts[0]:starts[0]+2]
-            metadata = row.get("display_metadata") or row.get("metadata") or {}
-            original = user.get("display_metadata") or user.get("metadata") or {}
-            if (pin["text_capture"] != effect.dispatch_attempt_id
-                    or metadata.get("text_capture") != pin["text_capture"]
-                    or original.get("durable_request_hash") != self.metadata["durable_request_hash"]
-                    or row.get("tool_calls") or row.get("role") != "assistant"):
-                raise HTTPException(409, "Native capture binding changed")
-            pin.pop("text_capture")
-            pin["message_id"] = str(row["id"])
-            if self.scope_identity is not None:
-                pin["message_uid"] = row.get("message_uid")
-            receipt = _canonical(pin).decode()
-        result = self._read_receipt(receipt)
-        try:
-            if effect.state == 'DISPATCHING':
-                self.box.mark_effect_unknown(effect_id=self.effect_id, attempt_id=effect.dispatch_attempt_id,
-                                             failure_detail='native_result_acknowledgement_lost')
-            self.box.reconcile_unknown_completed(effect_id=self.effect_id, receipt_ref=receipt)
-        except InvalidEffectTransition:
-            current = self.box.get(self.effect_id)
-            if current.state == "EFFECT_UNKNOWN" and effect.state == "DISPATCHING" and (
-                    current.provider_correlation_ref == effect.provider_correlation_ref):
-                return self._recover_pinned(current)
-            if current.state != "COMPLETED" or current.receipt_ref != receipt:
-                raise
-        _logger.info("Native request receipt recovered effect=%s", self.effect_id)
-        return result
 
     @property
     def _isolated_turn_holder(self):
@@ -202,29 +174,12 @@ class ChatRequestEffect:
     def release_isolated_turn(self):
         self.db.release_session_turn_lease(self.session_id, self._isolated_turn_holder)
 
-    def finish_isolated_turn(self, text, usage, *, selected_text=False):
-        completion_id = "chatcmpl-" + uuid4().hex
-        if selected_text:
-            if not isinstance(text, str) or not text.strip():
-                raise ValueError("Empty decision response")
-            current = self.box.get(self.effect_id)
-            if current.state != "DISPATCHING" or current.dispatch_attempt_id != self.attempt_id:
-                raise InvalidEffectTransition("Decision capture requires its admitted attempt")
-            pin = dict(text_capture=self.attempt_id, session_id=self.session_id,
-                       sessiondb_scope=self.scope_identity, content_hash=hashlib.sha256(text.encode()).hexdigest(),
-                       completion_id=completion_id, usage=usage or {})
-            self.box.pin_provider_correlation(effect_id=self.effect_id, correlation_ref=_canonical(pin).decode())
-            self.assistant_metadata = {**(self.assistant_metadata or {}), "text_capture": self.attempt_id}
-            _logger.info("Decision response received effect=%s", self.effect_id)
+    def finish_isolated_turn(self, text, usage):
         self.db.append_message(
             self.session_id, "assistant", text, turn_lease_holder=self._isolated_turn_holder,
             **({"display_metadata": self.assistant_metadata} if self.assistant_metadata is not None else {}),
         )
-        if selected_text:
-            _logger.info("Decision response stored effect=%s", self.effect_id)
-        self.complete(text, completion_id=completion_id, usage=usage, captured=selected_text)
-        if selected_text:
-            _logger.info("Decision receipt completed effect=%s", self.effect_id)
+        self.complete(text, completion_id="chatcmpl-" + uuid4().hex, usage=usage)
         return self.claim_or_replay()
 
     def prepare_isolated_user_message(self, message, *, source_history_message_ids=None):
@@ -250,7 +205,7 @@ class ChatRequestEffect:
                                display_metadata=self.metadata, turn_lease_holder=self._isolated_turn_holder)
         return history
 
-    def complete(self, text, *, completion_id=None, usage=None, captured=False):
+    def complete(self, text, *, completion_id=None, usage=None):
         rows = self.db.get_messages(self.session_id)
         starts = [i for i, row in enumerate(rows) if self._request_row(row)]
         if len(starts) != 1:
@@ -276,8 +231,7 @@ class ChatRequestEffect:
                 raise RuntimeError('scoped native message UID required')
             fields.update(sessiondb_scope=self.scope_identity, message_uid=uid)
         receipt = _canonical(fields).decode()
-        if not captured:
-            self.box.pin_provider_correlation(effect_id=self.effect_id, correlation_ref=receipt)
+        self.box.pin_provider_correlation(effect_id=self.effect_id, correlation_ref=receipt)
         try:
             self.box.mark_completed(effect_id=self.effect_id, attempt_id=self.attempt_id, receipt_ref=receipt)
         except InvalidEffectTransition:
@@ -304,9 +258,6 @@ class ChatRequestEffect:
     def completed_native_row(self):
         """Return only the assistant row bound by this request's completed receipt."""
         effect = self.box.get(self.effect_id)
-        if effect.state in ("DISPATCHING", "EFFECT_UNKNOWN") and effect.provider_correlation_ref:
-            self._recover_pinned(effect)
-            effect = self.box.get(self.effect_id)
         if effect.state != 'COMPLETED' or not effect.receipt_ref:
             raise HTTPException(409, 'Completed native chat receipt required')
         self._read_receipt(effect.receipt_ref)
