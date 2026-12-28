@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack, contextmanager, nullcontext
 import os
+from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -131,13 +132,18 @@ def commit_project_head(project_ref: str, body: ProjectCommit, request: Request,
 def replay_project_head(
     project_ref: str, head_ref: str, request: Request, response: Response,
     head_hash: str = Query(alias="hash", pattern=r"^sha256:[0-9a-f]{64}$"),
+    include_case_binding: bool = False,
+    case_work_id: Annotated[str | None, Query(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")] = None,
 ):
-    with _owner(request, response, read_only=True) as projects:
-        head, decision = projects.replay(
-            request, project_ref=project_ref, head_pin=ArtifactPinV1(
-                artifact_kind=ProjectSemanticHead.ARTIFACT_KIND, artifact_ref=head_ref, artifact_hash=head_hash,
-            ),
+    # A joint Work observation has its own lock-bearing Identity owner.
+    # The service brackets both Project phases with read-only Identity scopes.
+    with _owner(request, response, read_only=case_work_id is None) as projects:
+        pin = ArtifactPinV1(
+            artifact_kind=ProjectSemanticHead.ARTIFACT_KIND, artifact_ref=head_ref, artifact_hash=head_hash,
         )
+        if include_case_binding or case_work_id is not None:
+            return projects.replay_case_work(request, project_ref=project_ref, head_pin=pin, work_id=case_work_id)
+        head, decision = projects.replay(request, project_ref=project_ref, head_pin=pin)
         return {"head": head, "decision": decision}
 
 @router.get("/{project_ref}/tutor/progress")

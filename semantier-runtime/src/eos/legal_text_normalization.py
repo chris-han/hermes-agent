@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any
 
-from eos.artifact_hashing import content_hash
+from eos.artifact_hashing import canonical_json, content_hash
 
 
 _ARTICLE_RE = re.compile(r"^第([一二三四五六七八九十百千万零〇两\d]+)条(?:\s*(.*))?$")
@@ -211,6 +211,74 @@ def generate_legal_section_anchors(text: str, *, preceding_articles: int = 0) ->
             ),
         )
     return sections
+
+
+# Explicit source-profile contract; no automatic authority or law activation.
+GII_NORMALIZATION_PROFILE = "legal_gii.v1"
+GII_COMPARISON_PROFILE = "gii_stable_norm.v1"
+
+
+def normalize_gii_source(
+    data: bytes, *, media_type: str
+) -> tuple[str, list[LegalSectionAnchor]]:
+    """Derive stable native law anchors from the bounded GII source adapter.
+
+    Fingerprint the exact XML member and annex identities conservatively: a ZIP
+    repack with identical members is representation-only, but any XML/annex
+    edit requires review even when the projected legal body is unchanged.
+    """
+    from hashlib import sha256
+    from semantier.knowledge_feature_packs.canonical_source_ir_adapter import (
+        resolve_unique_mapping,
+    )
+    from semantier.knowledge_feature_packs.gii_source_ir_adapter import (
+        adapt_gii_source_bytes,
+    )
+
+    document = adapt_gii_source_bytes(
+        data, source_identity_ref="gii-monitor:sha256:" + sha256(data).hexdigest(),
+        media_type=media_type,
+    )
+    bodies = {block.block_id: block for block in document.blocks}
+    sections = []
+    for block in document.blocks:
+        if block.block_type != "legal_article":
+            continue
+        locator = resolve_unique_mapping(document, block.block_id)
+        metadata = locator.native_metadata
+        parent = bodies.get(block.parent_block_id)
+        if parent is None or parent.block_type != "section" or not isinstance(parent.content, dict):
+            raise ValueError("GII_SOURCE_NORM_PARENT_REQUIRED")
+        sections.append(_section(
+            stable_locator=f"gii:{metadata['giiDocumentId']}:{locator.section_id}:{locator.paragraph_id}",
+            section_type="article", ordinal=locator.section_id,
+            title=parent.content.get("title"), text=normalize_legal_text(block.content),
+            anchor={
+                "source_identity_ref": locator.source_identity_ref,
+                "source_hash": locator.source_hash,
+                "gii_document_id": metadata["giiDocumentId"],
+                "gii_xml_member_hash": metadata["giiXmlMemberHash"],
+                "norm_id": locator.section_id, "relative_path": locator.paragraph_id,
+            },
+        ))
+    if not sections or len(sections) != len({section.stable_locator for section in sections}):
+        raise ValueError("GII_SOURCE_ANCHOR_IDENTITY_REQUIRED")
+    sections.sort(key=lambda section: section.stable_locator)
+    identity = document.source_map.mappings[0].source_locators[0].native_metadata
+    fingerprint = canonical_json({
+        "profile": GII_NORMALIZATION_PROFILE,
+        "document_id": identity["giiDocumentId"],
+        "xml_member_hash": identity["giiXmlMemberHash"],
+        "assets": [
+            {key: asset[key] for key in ("packagePart", "contentHash", "byteLength")}
+            for asset in sorted(document.assets, key=lambda asset: asset["packagePart"])
+        ],
+        "sections": [
+            {"locator": section.stable_locator, "hash": section.local_hash}
+            for section in sections
+        ],
+    })
+    return fingerprint, sections
 
 
 def diff_legal_sections(

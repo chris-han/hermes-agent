@@ -1,7 +1,5 @@
 """Native Wingman history projection used by the signed read transaction."""
 
-from pathlib import Path
-
 
 def project_wingman_history(db, owner, requested, *, roster=False):
     """Project only the qualified canonical Bot Chat and its compression lineage."""
@@ -39,7 +37,7 @@ def project_wingman_history(db, owner, requested, *, roster=False):
         "canonical_session": {"id": root["id"], "resolved_id": tip},
         "lineage": lineage,
         "messages": history,
-        "display_messages": display_projection(history, Path("/tmp") / db.scope.workspace_id),
+        "display_messages": display_projection(history, db.home),
         "message_count": len(history),
     }
 

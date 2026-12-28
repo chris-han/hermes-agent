@@ -88,7 +88,9 @@ def _read_yaml_file(path: Path) -> dict[str, Any]:
 
 def _directory_content_hash(root: Path) -> str:
     digest = hashlib.sha256()
-    for path in sorted(item for item in root.rglob("*") if item.is_file()):
+    # Match the native installer's host-independent relative path ordering.
+    for path in sorted((item for item in root.rglob("*") if item.is_file()),
+                       key=lambda item: item.relative_to(root).parts):
         if "__pycache__" in path.parts:
             continue
         try:
@@ -125,6 +127,48 @@ def _pinned_plugin_release(source_dir: Path, identifier: str, selection: dict | 
     return expected
 
 
+def bundled_plugin_catalog() -> dict[str, Any]:
+    """Project the exact shipped Marketplace; Hosted Workspace has no public egress.
+
+    This is a read-only view of the existing package owner, not an additional
+    catalog or a network fallback. Pinned rows must verify against the deployed
+    source using the same release validator used by installation. Preserve the
+    already-supported unpinned bundled entries without manufacturing a pin.
+    """
+    try:
+        root = _repo_local_marketplace_root()
+        catalog = json.loads((root / "marketplace" / "index.json").read_text(encoding="utf-8"))
+        if catalog.get("source") != "static-index" or not isinstance(catalog.get("skills"), list):
+            raise ValueError("Invalid bundled Marketplace index")
+        rows = []
+        seen = set()
+        for row in catalog["skills"]:
+            if not isinstance(row, dict):
+                raise ValueError("Invalid Marketplace row")
+            if row.get("type") != "plugin":
+                continue
+            name = row.get("name")
+            if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", name)
+                    or row.get("source") != "custom-marketplace"
+                    or row.get("repo") != "https://github.com/chris-han/semantier-skills"
+                    or row.get("path") != f"plugins/{name}"
+                    or row.get("id") != f"chris-han/semantier-skills/plugins/{name}"
+                    or name in seen):
+                raise ValueError("Invalid bundled plugin identity")
+            source_dir, resolved_name = _resolve_repo_local_plugin_source(row["id"], row["path"])
+            if resolved_name != name:
+                raise ValueError("Bundled plugin source identity differs")
+            if "package_ref" in row or "content_hash" in row:
+                selection = {key: row.get(key) for key in ("id", "source", "path", "version", "package_ref", "content_hash")}
+                if _pinned_plugin_release(source_dir, row["id"], selection) != selection:
+                    raise ValueError("Bundled plugin release differs")
+            seen.add(name)
+            rows.append(row)
+        return {"ok": True, "skills": rows}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException):
+        raise HTTPException(503, "Bundled Semantier plugin catalog unavailable") from None
+
+
 def _read_install_lock(target_home: Path) -> dict[str, Any]:
     lock_path = target_home / _INSTALL_LOCK_RELATIVE_PATH
     try:
@@ -156,6 +200,7 @@ def _record_repo_local_plugin_install(
     identifier: str,
     package_path: str,
     release: dict | None = None,
+    application_scope=None,
 ) -> None:
     manifest = _read_yaml_file(source_dir / "plugin.yaml")
     now = datetime.now(timezone.utc).isoformat()
@@ -171,6 +216,8 @@ def _record_repo_local_plugin_install(
     }
     if release is not None:
         entry["release"] = release
+    if application_scope:
+        entry.update(application_scope)
     lock["plugins"][plugin_name] = {
         key: value for key, value in entry.items() if value is not None
     }
@@ -350,45 +397,163 @@ def _preserve_pinned_install(home: Path, target: Path, source: Path):
 
 
 def install_repo_local_plugin_transaction(
-    *, target_home: Path, source_dir: Path, plugin_name: str, force: bool,
-    workspace_id: str | None, identifier: str, package_path: str, selection: dict | None = None,
+    *,
+    target_home: Path,
+    source_dir: Path,
+    plugin_name: str,
+    force: bool,
+    workspace_id: str | None,
+    identifier: str,
+    package_path: str,
+    selection: dict | None = None,
+    actor=None,
+    action="install",
 ) -> dict | None:
     from agents.launcher import _workspace_bootstrap_lock
 
     with _workspace_bootstrap_lock(target_home):
-        release = _pinned_plugin_release(source_dir, identifier, selection)
         target = target_home / "plugins" / plugin_name
-        if release and target.exists() and _directory_content_hash(target) != release["content_hash"] and not force:
+        app = _application_row(plugin_name)
+        scope = None
+        if app:
+            _check_application_paths(target_home, plugin_name)
+            source_dir, _ = _application_source(app, selection, actor)
+            if (
+                identifier != app["id"]
+                or package_path != app["path"]
+                or force
+                or actor.hermes_home != target_home
+                or actor.workspace_id != workspace_id
+                or actor.member_role not in {"owner", "admin"}
+                or action not in {"install", "update", "enable", "disable"}
+            ):
+                raise HTTPException(403, "Application installation denied")
+            release = selection
+            scope = dict(
+                workspace_id=workspace_id, organization_id=actor.organization_id
+            )
+            if target.exists() or action in {"enable", "disable"}:
+                incumbent = _read_install_lock(target_home)["plugins"].get(
+                    plugin_name, {}
+                )
+                if (
+                    any(incumbent.get(k) != v for k, v in scope.items())
+                    or not target.is_dir()
+                    or target.is_symlink()
+                    or target.parent.is_symlink()
+                    or any(p.is_symlink() for p in target.rglob("*"))
+                    or _directory_content_hash(target) != incumbent.get("content_hash")
+                ):
+                    raise HTTPException(409, "Application incumbent differs")
+                if action in {"enable", "disable"}:
+                    if release != incumbent.get("release"):
+                        raise HTTPException(409, "Application selection changed")
+                    from agents.semantier_agent import _hermes_home_bound
+                    from hermes_cli.plugins_cmd import (
+                        dashboard_set_agent_plugin_enabled,
+                    )
+
+                    with (
+                        _preserve_pinned_install(target_home, target, source_dir),
+                        _hermes_home_bound(target_home),
+                    ):
+                        if not dashboard_set_agent_plugin_enabled(
+                            plugin_name, enabled=action == "enable"
+                        ).get("ok"):
+                            raise HTTPException(
+                                409, "Application enablement unavailable"
+                            )
+                        _record_repo_local_plugin_install(
+                            target_home=target_home,
+                            plugin_name=plugin_name,
+                            source_dir=source_dir,
+                            identifier=identifier,
+                            package_path=package_path,
+                            release=release,
+                            application_scope=scope,
+                        )
+                        persist_runtime_config_to_workspace_db(
+                            workspace_id=workspace_id, target_home=target_home
+                        )
+                    return release
+                force = True
+        else:
+            # A retired application must never fall through to legacy package copy.
+            prior = _read_install_lock(target_home)["plugins"].get(plugin_name, {})
+            if (not isinstance(prior, dict) or prior.get("workspace_id")
+                    or action not in {"install", "update"}):
+                raise HTTPException(409, "Application selection unavailable")
+            release = _pinned_plugin_release(source_dir, identifier, selection)
+        if (
+            release
+            and target.exists()
+            and _directory_content_hash(target) != release["content_hash"]
+            and not force
+        ):
             raise HTTPException(409, "Installed plugin differs from selected package")
-        with _preserve_pinned_install(target_home, target, source_dir) if release else nullcontext():
+        with (
+            _preserve_pinned_install(target_home, target, source_dir)
+            if release
+            else nullcontext()
+        ):
             _install_repo_local_plugin(
-                target_home=target_home, source_dir=source_dir,
-                plugin_name=plugin_name, force=force,
+                target_home=target_home,
+                source_dir=source_dir,
+                plugin_name=plugin_name,
+                force=force,
             )
             if release and _directory_content_hash(target) != release["content_hash"]:
-                raise HTTPException(409, "Installed plugin content differs from selected package")
+                raise HTTPException(
+                    409, "Installed plugin content differs from selected package"
+                )
             _record_repo_local_plugin_install(
-                target_home=target_home, plugin_name=plugin_name, source_dir=source_dir,
-                identifier=identifier, package_path=package_path, release=release,
+                target_home=target_home,
+                plugin_name=plugin_name,
+                source_dir=source_dir,
+                identifier=identifier,
+                package_path=package_path,
+                release=release,
+                application_scope=scope,
             )
             persist_runtime_config_to_workspace_db(
-                workspace_id=workspace_id, target_home=target_home,
+                workspace_id=workspace_id,
+                target_home=target_home,
             )
         return release
 
 
 def uninstall_repo_local_plugin_transaction(
-    *, target_home: Path, plugin_name: str, workspace_id: str | None,
+    *,
+    target_home: Path,
+    plugin_name: str,
+    workspace_id: str | None,
+    actor=None,
 ) -> None:
     from agents.launcher import _workspace_bootstrap_lock
 
     with _workspace_bootstrap_lock(target_home):
+        existing = _read_install_lock(target_home)["plugins"].get(plugin_name, {})
+        if existing.get("workspace_id") or _application_row(plugin_name):
+            _check_application_paths(target_home, plugin_name)
+            if (
+                not actor
+                or not actor.authenticated
+                or not actor.session_token_hash
+                or actor.hermes_home != target_home
+                or actor.membership_status != "active"
+                or actor.member_role not in {"owner", "admin"}
+                or actor.workspace_id != existing.get("workspace_id")
+                or actor.organization_id != existing.get("organization_id")
+            ):
+                raise HTTPException(403, "Application removal denied")
         _uninstall_repo_local_plugin(target_home=target_home, plugin_name=plugin_name)
         _remove_repo_local_plugin_install_record(
-            target_home=target_home, plugin_name=plugin_name,
+            target_home=target_home,
+            plugin_name=plugin_name,
         )
         persist_runtime_config_to_workspace_db(
-            workspace_id=workspace_id, target_home=target_home,
+            workspace_id=workspace_id,
+            target_home=target_home,
         )
 
 
@@ -487,3 +652,177 @@ def _remove_materialized_plugin_skill(*, target_home: Path, plugin_dir: Path) ->
     target_dir = _materialized_plugin_skill_dir(target_home, skill_name=skill_name)
     if target_dir.exists():
         shutil.rmtree(target_dir)
+
+
+def _check_application_paths(home, name):
+    for path in (
+        home / "plugins",
+        home / "plugins" / name,
+        home / "config.yaml",
+        home / ".semantier",
+        home / _INSTALL_LOCK_RELATIVE_PATH,
+    ):
+        if path.is_symlink() or not path.resolve().is_relative_to(home.resolve()):
+            raise HTTPException(409, "Unsafe application path")
+
+
+def _application_row(name):
+    root = _repo_local_marketplace_root()
+    index = root / "marketplace/index.json"
+    if not index.exists():
+        return None
+    doc = json.loads(index.read_bytes())
+    rows = [
+        r
+        for r in doc["skills"]
+        if r.get("path") == f"plugins/{name}"
+        or (r.get("type") == "plugin" and r.get("name") == name)
+    ]
+    if not any("application" in r for r in rows):
+        return None
+    if (
+        len(rows) != 1
+        or doc.get("source") != "static-index"
+        or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name)
+        or index.is_symlink()
+        or index.parent.is_symlink()
+    ):
+        raise HTTPException(409, "Invalid application catalog")
+    row = rows[0]
+    if (
+        row.get("repo") != "https://github.com/chris-han/semantier-skills"
+        or row.get("id") != "chris-han/semantier-skills/" + row["path"]
+        or row.get("name") != name
+        or row.get("type") != "plugin"
+        or row.get("source") != "custom-marketplace"
+        or not isinstance(row["application"], dict)
+    ):
+        raise HTTPException(409, "Invalid application owner")
+    return row
+
+
+def _application_source(row, selection, ctx):
+    """Only local snapshots from the incumbent publisher. No request chooses a URL or directory."""
+    from agents.runtime_inventory import _renderer_module_descriptor
+
+    _ensure_repo_hermes_agent_on_path()
+    from hermes_cli.semantier_plugin_catalog import verify_release_tree
+
+    policy = row["application"]
+    if (
+        not ctx
+        or not ctx.authenticated
+        or not ctx.session_token_hash
+        or not ctx.user_id
+        or not ctx.organization_id
+        or not ctx.workspace_id
+        or ctx.membership_status != "active"
+        or not isinstance(policy.get("roles"), list)
+        or ctx.member_role not in policy["roles"]
+    ):
+        raise HTTPException(403, "Application scope unavailable")
+    from hermes_cli.semantier_plugin_catalog import approved_application_releases
+    try:
+        releases, device_declarations = approved_application_releases(row, with_operations=True)
+        if selection not in releases:
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(409, "Selected application release unavailable") from None
+    root = _repo_local_marketplace_root()
+    source = root
+    for part in ("releases", selection["package_ref"], "plugins", row["name"]):
+        source = source / part
+        if source.is_symlink() or not source.is_dir():
+            raise HTTPException(409, "Missing approved package")
+    try:
+        manifest = _read_yaml_file(source / "plugin.yaml")
+        verify_release_tree(
+            selection, manifest, source, strict_manifest=True,
+            device_operations=device_declarations.get(selection["package_ref"], ()),
+        )
+        module = _renderer_module_descriptor(source, manifest)
+        operations = policy.get("operations")
+        if (
+            manifest.get("exact_market_release") is not True
+            or not module
+            or module["sdkContract"] != "hermes.plugin-sdk.v1"
+            or not module["routes"]
+            or module["routes"] != policy.get("routes")
+            or module.get("contributionRoutes")
+            or not isinstance(operations, list)
+            or operations != manifest.get("operations", [])
+            or any(
+                not isinstance(x, str) or not re.fullmatch("[a-z][a-z0-9_.-]*", x)
+                for x in operations
+            )
+        ):
+            raise ValueError
+    except (KeyError, ValueError, TypeError, OSError) as exc:
+        raise HTTPException(409, "Invalid application release") from exc
+    return source, dict(
+        module, release=selection, operations=operations, firstPartyPinned=True
+    )
+
+
+def installed_application(ctx, name):
+    from agents.runtime_inventory import _plugin_enabled_names
+
+    _ensure_repo_hermes_agent_on_path()
+    from hermes_cli.semantier_plugin_catalog import verify_release_tree
+
+    home = ctx.hermes_home
+    row = _application_row(name)
+    if not row:
+        return None
+    _check_application_paths(home, name)
+    lock = _read_install_lock(home)["plugins"].get(name, {})
+    selection = lock.get("release")
+    source, module = _application_source(row, selection, ctx)
+    installed = home / "plugins" / name
+    config = _read_yaml_file(home / "config.yaml")
+    if (
+        lock.get("identifier") != row["id"]
+        or lock.get("source") != "repo-local-marketplace"
+        or lock.get("path") != row["path"]
+        or lock.get("content_hash") != selection["content_hash"]
+        or lock.get("version") != selection["version"]
+        or lock.get("workspace_id") != ctx.workspace_id
+        or lock.get("organization_id") != ctx.organization_id
+        or installed.is_symlink()
+        or installed.parent.is_symlink()
+        or name not in _plugin_enabled_names(config)
+        or name in config["plugins"].get("disabled", [])
+    ):
+        raise ValueError("Application disabled or scope changed")
+    from hermes_cli.semantier_plugin_catalog import approved_application_releases
+    _, device_declarations = approved_application_releases(row, with_operations=True)
+    verify_release_tree(
+        selection, _read_yaml_file(installed / "plugin.yaml"), installed,
+        device_operations=device_declarations.get(selection["package_ref"], ()),
+        strict_manifest=True,
+    )
+    return source, dict(module, generation=lock["updated_at"])
+
+
+def require_application_operation(request, actor, operation):
+    """An SDK declaration is an extra constraint. Existing owner checks still apply."""
+    headers = request.headers
+    name = headers.get("x-semantier-application", "")
+    try:
+        if not re.fullmatch("[a-z0-9][a-z0-9_-]*", name):
+            raise ValueError
+        source, module = installed_application(actor, name)
+        expected = {
+            "x-semantier-application": name,
+            "x-semantier-installation": module["generation"],
+            "x-semantier-user-id": actor.user_id,
+            "x-semantier-workspace-id": actor.workspace_id,
+            "x-semantier-organization-id": actor.organization_id,
+        }
+        if operation not in module["operations"] or any(
+            headers.getlist(key) != [value] for key, value in expected.items()
+        ):
+            raise ValueError
+        return source, module
+    except (HTTPException, OSError, KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(403, "Application operation unavailable") from exc

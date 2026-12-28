@@ -33,6 +33,7 @@ from services.runtime_errors import RuntimeContextError
 from services.runtime_semantica_reasoning_service import (
     RuntimeSemanticaReasoningService,
 )
+from services.qualified_assertion_facts import project_assertion_qualifications
 from services.working_context_projection_service import WorkingContextProjectionService
 from storage.runtime_semantic_evaluation_store import (
     RuntimeSemanticEvaluationStore,
@@ -60,7 +61,7 @@ class RuntimeContextReasoningEvaluationService:
         self._projector = projection_service
 
     @staticmethod
-    def _source_pin(cls, kind):
+    def _source_pin(cls, kind, *, qualified=False):
         import inspect
         from hashlib import sha256
 
@@ -73,6 +74,8 @@ class RuntimeContextReasoningEvaluationService:
                     inspect.getsourcefile(RuntimeSemanticaReasoningService)
                 ).read_bytes()
             )
+        if qualified and kind == "reasoning_adapter":
+            payload += b"\0" + Path(inspect.getsourcefile(project_assertion_qualifications)).read_bytes()
         digest = sha256(payload).hexdigest()
         return ArtifactPinV1(
             artifact_kind=kind,
@@ -80,27 +83,38 @@ class RuntimeContextReasoningEvaluationService:
             artifact_hash=f"sha256:{digest}",
         )
 
+    def _adapter_pin(self, qualification):
+        if qualification is None:
+            return self._source_pin(type(self), "reasoning_adapter")
+        return self._source_pin(type(self), "reasoning_adapter", qualified=True)
+
     def prepare_request(
-        self, *, actor_context, case, context, task_ref, goal, rules, max_dispatches=2
+        self, *, actor_context, case, context, task_ref, goal, rules, max_dispatches=2, qualification=None,
+        selected_assertion_ids=None
     ):
         organization, workspace, _ = self._store._base_access(actor_context)
         graph = self._projector._load_context(actor_context=actor_context, pin=context)
         case_graph = self._projector._load_context(
             actor_context=actor_context, pin=case
         )
+        if qualification is None and selected_assertion_ids is not None:
+            raise ValueError("EXPLICIT_SELECTION_REQUIRES_QUALIFICATION_RECIPE")
+        if selected_assertion_ids is None:
+            selected_assertion_ids = (qualification.assertion_ids if qualification is not None
+                                      else tuple(a.assertion_id for a in graph.assertions))
         wc = self._projector.project_for_reasoning(
             actor_context=actor_context,
             context=context,
             task_ref=task_ref,
             task_goal=goal,
-            selected_assertion_ids=tuple(a.assertion_id for a in graph.assertions),
+            selected_assertion_ids=selected_assertion_ids,
+            qualification=qualification,
             delegated_operation="CONTEXT_REASONING",
             commitment_mode="AUTO",
             formed_at=self._store._now(),
         )
-        facts, _ = self._reasoner._facts(
-            context=graph, assertion_ids=wc.selected_assertion_ids
-        )
+        selected = self._reasoner._validate_working_context(working_context=wc, context=graph)
+        facts, _ = self._reasoner._working_facts(context=graph, working_context=wc, selected=selected)
         target = GovernedTargetPinV1(
             schema_version="governed_target_pin.v1",
             organization_id=organization,
@@ -126,9 +140,10 @@ class RuntimeContextReasoningEvaluationService:
             rules=rules,
             goal=goal,
             executable=self._reasoner._engine_pin(),
-            adapter=self._source_pin(type(self), "reasoning_adapter"),
+            adapter=self._adapter_pin(qualification),
             projector=self._source_pin(type(self._projector), "context_projector"),
-            projection_recipe="all_declared_assertions.v1",
+            projection_recipe=("selected_assertion_qualifications.v1" if qualification is not None
+                               else "all_declared_assertions.v1"),
             max_depth=10,
             max_dispatches=max_dispatches,
         )
@@ -147,13 +162,10 @@ class RuntimeContextReasoningEvaluationService:
             or responsibility.delegated_operation != "CONTEXT_REASONING"
         ):
             raise RuntimeContextError("FORBIDDEN_SCOPE")
-        graph = self._projector._load_context(actor_context=actor, pin=request.context)
-        self._reasoner._validate_working_context(
-            working_context=request.working_context, context=graph
-        )
+        self._projector._load_context(actor_context=actor, pin=request.context)
         if live and (
             request.executable != self._reasoner._engine_pin()
-            or request.adapter != self._source_pin(type(self), "reasoning_adapter")
+            or request.adapter != self._adapter_pin(request.working_context.qualification)
             or request.projector
             != self._source_pin(type(self._projector), "context_projector")
         ):
@@ -187,6 +199,7 @@ class RuntimeContextReasoningEvaluationService:
                 for field in protected
             )
             or baseline.working_context.task_ref != successor.working_context.task_ref
+            or baseline.working_context.qualification != successor.working_context.qualification
         ):
             raise ValueError("PROTECTED_BASIS_CHANGED")
         return (
@@ -380,9 +393,10 @@ class RuntimeContextReasoningEvaluationService:
         graph = self._reasoner._context(request.context)
         wc = request.working_context
         native = capture.native_output
-        _, index = self._reasoner._facts(
-            context=graph, assertion_ids=wc.selected_assertion_ids
-        )
+        selected = self._reasoner._validate_working_context(working_context=wc, context=graph)
+        facts, index = self._reasoner._working_facts(context=graph, working_context=wc, selected=selected)
+        if wc.qualification is not None and facts != request.facts:
+            raise RuntimeContextError("QUALIFIED_REQUEST_FACT_MISMATCH")
         if native is not None:
             native = SimpleNamespace(**native)
             if native.rule_used is not None:
@@ -576,7 +590,7 @@ class RuntimeContextReasoningEvaluationService:
             capture = self._store.get_capture(
                 actor_context=actor_context, pin=state.capture
             )
-            if req.adapter != self._source_pin(type(self), "reasoning_adapter"):
+            if req.adapter != self._adapter_pin(req.working_context.qualification):
                 raise RuntimeContextError("CONVERSION_BASIS_CHANGED")
             try:
                 decision = self._decision_from_capture(request=req, capture=capture)
@@ -618,6 +632,11 @@ class RuntimeContextReasoningEvaluationService:
                 contract_type=DecisionRecord,
             )
         )
+        if request.working_context.qualification is not None:
+            self._request(actor_context, admission.provider_request)
+            if decision is not None and (capture is None or decision.pin() != state.decisions[0]
+                    or decision != self._decision_from_capture(request=request, capture=capture)):
+                raise RuntimeContextError("QUALIFIED_CAPTURE_REPLAY_MISMATCH")
         return {
             "request": request,
             "state": state,

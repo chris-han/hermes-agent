@@ -849,7 +849,7 @@ class WorkspaceArtifactPreparationService:
                 "INSERT INTO workspace_artifact_preparation_heads "
                 "(organization_id,workspace_id,artifact_ref,purpose,revision,head_ref,head_hash,recorded_at) "
                 "VALUES (%s,%s,%s,%s,%s,%s,%s,%s) "
-                "ON CONFLICT(source_store_id,organization_id,workspace_id,artifact_ref,purpose) DO UPDATE SET "
+                "ON CONFLICT ON CONSTRAINT workspace_artifact_preparation_heads_pkey DO UPDATE SET "
                 "revision=excluded.revision,head_ref=excluded.head_ref,head_hash=excluded.head_hash,recorded_at=excluded.recorded_at",
             ),
             (
@@ -870,7 +870,7 @@ class WorkspaceArtifactPreparationService:
                 "INSERT INTO workspace_artifact_preparation_catalog_heads "
                 "(organization_id,workspace_id,revision,head_ref,head_hash,recorded_at) "
                 "VALUES (%s,%s,%s,%s,%s,%s) "
-                "ON CONFLICT(source_store_id,organization_id,workspace_id) DO UPDATE SET "
+                "ON CONFLICT ON CONSTRAINT workspace_artifact_preparation_catalog_heads_pkey DO UPDATE SET "
                 "revision=excluded.revision,head_ref=excluded.head_ref,head_hash=excluded.head_hash,recorded_at=excluded.recorded_at",
             ),
             (*scope, catalog.revision, catalog.catalog_ref, catalog.catalog_hash, now),
@@ -1085,17 +1085,28 @@ class KnowledgeDesignSourcePreparationAdapter:
             raise ValueError("ARTIFACT_PIN_MISMATCH")
         identity_pin = ir_pin = None
         outcome, failure = "UNSUPPORTED", "UNSUPPORTED_SOURCE_PREPARATION"
+        # Recognise the already validated GII law formats only for DESIGN_SOURCE.
+        from semantier.knowledge_feature_packs.gii_source_ir_adapter import (
+            GII_MEDIA_TYPES,
+            adapt_gii_source_bytes,
+        )
+
         if artifact.media_type in {
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "application/pdf",
             "text/html",
             "text/plain",
+            *GII_MEDIA_TYPES,
         }:
             source_id = self._source_id(ctx, correlation_ref, pin)
             identity_ref = "governed-source:" + source_id
             try:
                 document = (
-                    adapt_html_bytes(data, source_identity_ref=identity_ref,
+                    adapt_gii_source_bytes(
+                        data, source_identity_ref=identity_ref, media_type=artifact.media_type
+                    )
+                    if artifact.media_type in GII_MEDIA_TYPES
+                    else adapt_html_bytes(data, source_identity_ref=identity_ref,
                                      prefer_legal_sections=prefer_legal_sections)
                     if artifact.media_type == "text/html" else adapt_text_bytes(
                         data,

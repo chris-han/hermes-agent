@@ -16,7 +16,7 @@ from services.effective_restriction_runtime_context_service import (
 )
 from services.runtime_semantic_hypothesis_prompt import (
     assemble_runtime_semantic_hypothesis_prompt,
-    projection_schema_contract,
+    projection_frame_vocabulary,
 )
 from services.runtime_semantic_retrieval_service import (
     RETRIEVAL_POLICY_HASH, PERCEPTION_RETRIEVAL_POLICY_REF, PERCEPTION_RETRIEVAL_POLICY_HASH,
@@ -47,11 +47,37 @@ _OUTPUT_KEYS = {
 _SEMANTIC_FRAME_FIELDS = set(_FRAME_REF_FIELDS) | {"value_constraint"}
 
 
-def hypothesis_generation_output_schema() -> dict[str, Any]:
+def _governed_key(key: str) -> bool:
+    return key.endswith("_ref") or key in {"schema_version", "value_kind"}
+
+
+def _vocabulary_properties(rows: list[Mapping[str, Any]]) -> dict[str, Any]:
+    """Constrain governed identifiers at their own path, leaving observed literals free."""
+    properties = {}
+    for key in sorted({key for row in rows for key in row}):
+        values = [row.get(key) for row in rows]
+        nested = [value for value in values if isinstance(value, Mapping)]
+        if nested:
+            properties[key] = {
+                "type": ["object", "null"] if None in values else "object",
+                "properties": _vocabulary_properties(nested),
+            }
+        elif _governed_key(key):
+            identifiers = sorted({value for value in values if value is not None})
+            properties[key] = {"enum": identifiers + ([None] if None in values else [])}
+    return properties
+
+
+def hypothesis_generation_output_schema(
+    *, allowed_frame_refs: Mapping[str, list[str]], allowed_candidate_frames: list[dict[str, Any]]
+) -> dict[str, Any]:
     frame_properties: dict[str, Any] = {
-        field: {"type": "string"} for field in _FRAME_REF_FIELDS
+        field: {"type": "string", "enum": allowed_frame_refs[field]} for field in _FRAME_REF_FIELDS
     }
-    frame_properties["value_constraint"] = {"type": "object"}
+    frame_properties["value_constraint"] = {
+        "type": "object",
+        "properties": _vocabulary_properties([frame["value_constraint"] for frame in allowed_candidate_frames]),
+    }
     return {
         "type": "object",
         "additionalProperties": False,
@@ -136,10 +162,7 @@ def _validate_provider_output(
 def _collect_nested_vocabulary(value: Any, target: dict[str, set[str]]) -> None:
     if isinstance(value, Mapping):
         for key, nested in value.items():
-            if (
-                isinstance(nested, str)
-                and (key.endswith("_ref") or key in {"schema_version", "value_kind"})
-            ):
+            if isinstance(nested, str) and _governed_key(key):
                 target.setdefault(key, set()).add(nested)
             _collect_nested_vocabulary(nested, target)
     elif isinstance(value, (list, tuple)):
@@ -152,8 +175,7 @@ def _validate_nested_vocabulary(
 ) -> None:
     if isinstance(value, Mapping):
         for key, nested in value.items():
-            governed_key = key.endswith("_ref") or key in {"schema_version", "value_kind"}
-            if governed_key:
+            if _governed_key(key):
                 if nested is not None and not isinstance(nested, str):
                     raise ValueError("candidate frame nested governed vocabulary must be a string or null")
                 if isinstance(nested, str) and nested not in allowed_nested_vocabulary.get(key, set()):
@@ -250,11 +272,11 @@ class RuntimeSemanticHypothesisGenerationService:
 
         selected_pairs = [(item.ref, item.hash) for item in snapshot.ordered_material
                           if item.kind == "canonical_pattern" and item.ref == projection.canonical_pattern_ref]
-        schema = hypothesis_generation_output_schema()
-        schema_contract = projection_schema_contract(projection, schema)
-        allowed_refs = {field: set(values) for field, values in schema_contract["allowed_frame_refs"].items()}
+        vocabulary = projection_frame_vocabulary(projection)
+        schema = hypothesis_generation_output_schema(**vocabulary)
+        allowed_refs = {field: set(values) for field, values in vocabulary["allowed_frame_refs"].items()}
         allowed_nested_vocabulary: dict[str, set[str]] = {}
-        for frame in schema_contract["allowed_candidate_frames"]:
+        for frame in vocabulary["allowed_candidate_frames"]:
             _collect_nested_vocabulary(frame["value_constraint"], allowed_nested_vocabulary)
         prompt = assemble_runtime_semantic_hypothesis_prompt(
             projection=projection,

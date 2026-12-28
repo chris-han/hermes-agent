@@ -24,7 +24,12 @@ from eos.authority_validation import (
 )
 from eos.db import get_conn, now_iso
 from eos.legal_candidate_compilation import LegalSemanticCandidate, validate_candidate
-from eos.legal_text_normalization import LegalSectionAnchor
+from eos.legal_text_normalization import (
+    GII_COMPARISON_PROFILE,
+    GII_NORMALIZATION_PROFILE,
+    LegalSectionAnchor,
+    normalize_gii_source,
+)
 
 
 LEGAL_DEMO_ARTIFACT_NOT_CERTIFIABLE = "LEGAL_DEMO_ARTIFACT_NOT_CERTIFIABLE"
@@ -978,17 +983,24 @@ class LegalCorpusStore:
         return dict(updated)
 
     def completed_scan_items_at(self, *, organization_id: str, workspace_id: str | None,
-                                scheduled_at: str) -> list[dict[str, Any]]:
+                                scheduled_at: str,
+                                selected_source_id: str | None = None) -> list[dict[str, Any]]:
         """Return completed work in this scope/window; never schedule or refetch."""
         _parse_aware_utc(scheduled_at, field_name="scheduled_at")
         with self._connect() as conn:
+            params = [organization_id, workspace_id, scheduled_at, scheduled_at]
+            selected_clause = ""
+            if selected_source_id is not None:
+                selected_clause = hosted.sql_query("AND i.source_id = ?", "AND i.source_id = %s")
+                params.append(selected_source_id)
             rows = conn.execute(
                 hosted.sql_query("SELECT i.* FROM legal_scan_items i JOIN legal_scan_runs r ON r.scan_run_id = i.scan_run_id "
                 "WHERE i.organization_id = ? AND r.workspace_id IS ? AND r.completed_at IS NOT NULL "
                 "AND julianday(substr(i.scheduled_window, 1, instr(i.scheduled_window, '/') - 1)) <= julianday(?) "
                 "AND julianday(substr(i.scheduled_window, instr(i.scheduled_window, '/') + 1)) > julianday(?) "
-                "ORDER BY i.source_id, i.scan_item_id", "SELECT i.* FROM legal_scan_items i JOIN legal_scan_runs r ON r.scan_run_id = i.scan_run_id WHERE i.organization_id = %s AND r.workspace_id IS NOT DISTINCT FROM %s AND r.completed_at IS NOT NULL AND split_part(i.scheduled_window, '/', 1)::timestamptz <= %s::timestamptz AND split_part(i.scheduled_window, '/', 2)::timestamptz > %s::timestamptz ORDER BY i.source_id, i.scan_item_id"),
-                (organization_id, workspace_id, scheduled_at, scheduled_at),
+                f"{selected_clause} ORDER BY i.source_id, i.scan_item_id", "SELECT i.* FROM legal_scan_items i JOIN legal_scan_runs r ON r.scan_run_id = i.scan_run_id WHERE i.organization_id = %s AND r.workspace_id IS NOT DISTINCT FROM %s AND r.completed_at IS NOT NULL AND split_part(i.scheduled_window, '/', 1)::timestamptz <= %s::timestamptz AND split_part(i.scheduled_window, '/', 2)::timestamptz > %s::timestamptz "
+                f"{selected_clause} ORDER BY i.source_id, i.scan_item_id"),
+                params,
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -1815,6 +1827,9 @@ class LegalCorpusStore:
             {"source_provenance": source_provenance},
             prefix="legal source version",
         )
+        from eos.legal_cellar_eli import CELLAR_ELI_PROFILE
+        if source_provenance["source_type"] == CELLAR_ELI_PROFILE and lifecycle_state != "REGISTERED":
+            raise ValueError("CELLAR_ELI_REGISTERED_BINDING_REQUIRED")
         experimental = source_provenance["source_type"] == EXPERIMENTAL_TENDER_SOURCE_PROFILE
         provenance_scope = (source_provenance.get("organization_id"), source_provenance.get("workspace_id"))
         if experimental != allow_experimental_review or (
@@ -2559,6 +2574,7 @@ class LegalCorpusStore:
         limit: int | None = None,
         offset: int = 0,
         include_retry_pending: bool = True,
+        selected_source_id: str | None = None,
     ) -> list[dict[str, Any]]:
         validate_effectivity_window(
             {"effective_from": as_of, "effective_to": None},
@@ -2572,8 +2588,15 @@ class LegalCorpusStore:
             params: list[Any] = [organization_id, as_of]
             retry_clause = ""
             if include_retry_pending:
-                retry_clause = hosted.sql_query("AND (sched.retry_after IS NULL OR sched.retry_after <= ?)", 'AND (sched.retry_after IS NULL OR sched.retry_after <= %s)')
+                retry_clause = hosted.sql_query(
+                    "AND (sched.retry_after IS NULL OR julianday(sched.retry_after) <= julianday(?))",
+                    "AND (sched.retry_after IS NULL OR sched.retry_after::timestamptz <= %s::timestamptz)",
+                )
                 params.append(as_of)
+            selected_clause = ""
+            if selected_source_id is not None:
+                selected_clause = hosted.sql_query("AND src.source_id = ?", "AND src.source_id = %s")
+                params.append(selected_source_id)
             if limit is not None:
                 limit_clause = hosted.sql_query("LIMIT ? OFFSET ?", 'LIMIT %s OFFSET %s')
                 params.extend([limit, offset])
@@ -2586,11 +2609,11 @@ class LegalCorpusStore:
                 JOIN legal_sources src ON src.source_id = sched.source_id
                 WHERE src.organization_id = ?
                   AND sched.lifecycle_state = 'ACTIVE'
-                  AND sched.next_check_at <= ?
-                  {retry_clause}
-                ORDER BY sched.priority ASC, sched.next_check_at ASC, sched.source_id ASC
+                  AND julianday(sched.next_check_at) <= julianday(?)
+                  {retry_clause} {selected_clause}
+                ORDER BY sched.priority ASC, julianday(sched.next_check_at) ASC, sched.source_id ASC
                 {limit_clause}
-                """, f"\n                SELECT sched.*, src.organization_id\n                FROM legal_source_refresh_schedules sched\n                JOIN legal_sources src ON src.source_id = sched.source_id\n                WHERE src.organization_id = %s\n                  AND sched.lifecycle_state = 'ACTIVE'\n                  AND sched.next_check_at <= %s\n                  {retry_clause}\n                ORDER BY sched.priority ASC, sched.next_check_at ASC, sched.source_id ASC\n                {limit_clause}\n                "),
+                """, f"\n                SELECT sched.*, src.organization_id\n                FROM legal_source_refresh_schedules sched\n                JOIN legal_sources src ON src.source_id = sched.source_id\n                WHERE src.organization_id = %s\n                  AND sched.lifecycle_state = 'ACTIVE'\n                  AND sched.next_check_at::timestamptz <= %s::timestamptz\n                  {retry_clause} {selected_clause}\n                ORDER BY sched.priority ASC, sched.next_check_at::timestamptz ASC, sched.source_id ASC\n                {limit_clause}\n                "),
                 params,
             ).fetchall()
         return [dict(row) for row in rows]
@@ -2683,22 +2706,135 @@ class LegalCorpusStore:
     def activate_source_version_directly(self, *, version_id: str) -> None:
         raise ValueError(LEGAL_VERSION_AUTO_ACTIVATION_FORBIDDEN)
 
+    def _prepare_registered_cellar_eli(
+        self, *, row: dict[str, Any], organization_id: str,
+        source_id: str, content: bytes, notice_artifact_id: str,
+        edition_notice_artifact_id: str | None = None,
+    ):
+        """Prepare one fully bound reference edition; no authority mutation."""
+        from eos.legal_cellar_eli import (
+            CELLAR_ELI_PROFILE, CELLAR_NOTICE_ARTIFACT_KIND, CellarEliBinding, normalize_cellar_eli,
+        )
+        provenance = json.loads(row["source_provenance_json"])
+        data = provenance.get("cellar_eli_binding")
+        base_keys = {"work_celex", "edition_celex", "notice_uri", "notice_sha256", "language"}
+        own_required = isinstance(data, dict) and data.get("edition_celex") != data.get("work_celex")
+        keys = base_keys | ({"edition_notice_uri", "edition_notice_sha256"} if own_required else set())
+        if (row["lifecycle_state"] != "REGISTERED" or provenance.get("source_type") != CELLAR_ELI_PROFILE
+            or not isinstance(data, dict) or set(data) != keys
+            or not all(isinstance(v, str) and v for v in data.values())
+            or row["document_number"] != data["work_celex"]
+            or row["version_identity"] != data["edition_celex"]):
+            raise ValueError("CELLAR_ELI_REGISTERED_BINDING_REQUIRED")
+        notice = self.read_preserved_artifact(
+            artifact_id=notice_artifact_id, organization_id=organization_id, source_id=source_id)
+        if (notice["artifact_kind"] != CELLAR_NOTICE_ARTIFACT_KIND or notice["uri"] != data["notice_uri"]
+            or notice["mime_type"].split(";")[0].strip().lower() not in {"application/xml", "text/xml"}):
+            raise ValueError("CELLAR_ELI_NOTICE_EVIDENCE_MISMATCH")
+        own_raw = None
+        if own_required:
+            if not edition_notice_artifact_id:
+                raise ValueError("CELLAR_ELI_EDITION_NOTICE_EVIDENCE_REQUIRED")
+            own = self.read_preserved_artifact(artifact_id=edition_notice_artifact_id,
+                organization_id=organization_id, source_id=source_id)
+            if (own["artifact_kind"] != CELLAR_NOTICE_ARTIFACT_KIND or own["uri"] != data["edition_notice_uri"]
+                or own["version_id"] != row["version_id"]
+                or own["mime_type"].split(";")[0].strip().lower() not in {"application/xml", "text/xml"}):
+                raise ValueError("CELLAR_ELI_EDITION_NOTICE_EVIDENCE_MISMATCH")
+            own_raw = bytes.fromhex(own["content_hex"])
+        elif edition_notice_artifact_id is not None:
+            raise ValueError("CELLAR_ELI_UNEXPECTED_EDITION_NOTICE")
+        return normalize_cellar_eli(content, bytes.fromhex(notice["content_hex"]), binding=CellarEliBinding(
+            work_celex=data["work_celex"], edition_celex=data["edition_celex"],
+            source_uri=provenance["source_ref"], raw_sha256=row["content_hash"].removeprefix("sha256:"),
+            notice_uri=data["notice_uri"], notice_sha256=data["notice_sha256"], language=data["language"],
+            edition_notice_uri=data.get("edition_notice_uri"), edition_notice_sha256=data.get("edition_notice_sha256"),
+        ), edition_notice_raw=own_raw)
+
+    def _verify_registered_cellar_eli_comparison(
+        self, *, prior: dict[str, Any], observed: dict[str, Any], evidence: dict[str, str],
+        prior_sections: list[Any], observed_sections: list[Any],
+    ) -> None:
+        """Cold rederive both referenced editions and all exact section evidence."""
+        from eos.legal_cellar_eli import CELLAR_ELI_PROFILE
+        required = {"organization_id", "workspace_id", "prior_artifact_id", "observed_artifact_id", "notice_artifact_id"}
+        allowed = required | {"prior_edition_notice_artifact_id", "observed_edition_notice_artifact_id"}
+        if (not isinstance(evidence, dict) or not required <= set(evidence) <= allowed
+            or not all(isinstance(v, str) and v and len(v) <= 512 for v in evidence.values())):
+            raise ValueError("CELLAR_ELI_COMPARISON_EVIDENCE_REQUIRED")
+        org, workspace, sid = evidence["organization_id"], evidence["workspace_id"], prior["source_id"]
+        with self._connect() as conn:
+            source = conn.execute(hosted.sql_query(
+                "SELECT document_number FROM legal_sources WHERE source_id=? AND organization_id=? AND workspace_id=?",
+                "SELECT document_number FROM legal_sources WHERE source_id=%s AND organization_id=%s AND workspace_id=%s"),
+                (sid, org, workspace)).fetchone()
+        if source is None or observed["source_id"] != sid:
+            raise ValueError("CELLAR_ELI_COMPARISON_SCOPE")
+        work_keys = []
+        for row, label, own_label, snapshot in (
+            (prior, "prior_artifact_id", "prior_edition_notice_artifact_id", prior_sections),
+            (observed, "observed_artifact_id", "observed_edition_notice_artifact_id", observed_sections),
+        ):
+            provenance = json.loads(row["source_provenance_json"])
+            if provenance.get("source_type") != CELLAR_ELI_PROFILE:
+                raise ValueError("CELLAR_ELI_PROFILE_MISMATCH")
+            artifact = self.read_preserved_artifact(
+                artifact_id=evidence[label], organization_id=org, source_id=sid)
+            if (artifact["version_id"] != row["version_id"] or artifact["artifact_kind"] != "official_xhtml"
+                or artifact["mime_type"].split(";")[0].strip().lower() != "application/xhtml+xml"
+                or artifact["uri"] != provenance.get("source_ref")):
+                raise ValueError("CELLAR_ELI_VERSION_ARTIFACT_MISMATCH")
+            document = self._prepare_registered_cellar_eli(
+                row={**dict(row), "document_number": source["document_number"]}, organization_id=org,
+                source_id=sid, content=bytes.fromhex(artifact["content_hex"]),
+                notice_artifact_id=evidence["notice_artifact_id"],
+                edition_notice_artifact_id=evidence.get(own_label))
+            if row["normalized_hash"] != content_hash({"text": document.normalized_text}):
+                raise ValueError("CELLAR_ELI_NORMALIZATION_MISMATCH")
+            with self._connect() as conn:
+                rows = conn.execute(hosted.sql_query(
+                    "SELECT stable_locator,section_type,ordinal,title,text_hash,local_hash,anchor_json FROM legal_source_sections WHERE version_id=?",
+                    "SELECT stable_locator,section_type,ordinal,title,text_hash,local_hash,anchor_json FROM legal_source_sections WHERE version_id=%s"),
+                    (row["version_id"],)).fetchall()
+            actual = {}
+            for item in rows:
+                locator = item["stable_locator"]
+                if locator in actual:
+                    raise ValueError("CELLAR_ELI_ANCHOR_MISMATCH")
+                actual[locator] = (item["section_type"], item["ordinal"], item["title"],
+                                   item["text_hash"], item["local_hash"], json.loads(item["anchor_json"]))
+            expected = {a.stable_locator: (a.section_type, a.ordinal, a.title, a.text_hash, a.local_hash,
+                        {**a.anchor, "retained_text": a.text}) for a in document.anchors}
+            original_snapshot = {s["stable_locator"]: (s["section_type"], s["text_hash"], s["local_hash"]) for s in snapshot}
+            expected_snapshot = {k: (v[0], v[3], v[4]) for k, v in expected.items()}
+            if (not expected or actual != expected or len(original_snapshot) != len(snapshot)
+                or original_snapshot != expected_snapshot):
+                raise ValueError("CELLAR_ELI_ANCHOR_MISMATCH")
+            work_keys.append(document.work_key)
+        if len(set(work_keys)) != 1:
+            raise ValueError("CELLAR_ELI_FOREIGN_WORK")
+
     def prepare_exact_html_section(
         self, *, organization_id: str, workspace_id: str, version_id: str,
         source_uri: str, content: bytes, stable_locator: str,
+        cellar_notice_artifact_id: str | None = None,
+        cellar_edition_notice_artifact_id: str | None = None,
     ) -> LegalSectionAnchor:
         """Resolve one exact source citation; never amends the version or grants authority."""
         from hashlib import sha256
 
         from eos.legal_text_normalization import generate_legal_section_anchors, normalize_legal_html
+        from eos.legal_cellar_eli import CELLAR_ELI_PROFILE
 
         with self._connect() as conn:
             row = conn.execute(
                 hosted.sql_query(
-                    "SELECT v.content_hash, v.source_provenance_json, v.lifecycle_state "
+                    "SELECT v.content_hash, v.source_provenance_json, v.lifecycle_state, "
+                    "v.version_id, v.version_identity, s.source_id, s.document_number "
                     "FROM legal_source_versions v JOIN legal_sources s ON s.source_id=v.source_id "
                     "WHERE v.version_id=? AND s.organization_id=? AND s.workspace_id=?",
-                    "SELECT v.content_hash, v.source_provenance_json, v.lifecycle_state "
+                    "SELECT v.content_hash, v.source_provenance_json, v.lifecycle_state, "
+                    "v.version_id, v.version_identity, s.source_id, s.document_number "
                     "FROM legal_source_versions v JOIN legal_sources s ON s.source_id=v.source_id "
                     "WHERE v.version_id=%s AND s.organization_id=%s AND s.workspace_id=%s",
                 ),
@@ -2710,8 +2846,22 @@ class LegalCorpusStore:
             raise ValueError("LEGAL_SOURCE_REGISTERED_VERSION_REQUIRED")
         if sha256(content).hexdigest() != row["content_hash"].removeprefix("sha256:"):
             raise ValueError("LEGAL_SOURCE_ORIGINAL_HASH_MISMATCH")
-        if source_uri != json.loads(row["source_provenance_json"]).get("source_ref"):
+        provenance = json.loads(row["source_provenance_json"])
+        if source_uri != provenance.get("source_ref"):
             raise ValueError("LEGAL_SOURCE_ORIGINAL_URI_MISMATCH")
+        if provenance.get("source_type") == CELLAR_ELI_PROFILE:
+            if not cellar_notice_artifact_id:
+                raise ValueError("CELLAR_ELI_NOTICE_EVIDENCE_REQUIRED")
+            document = self._prepare_registered_cellar_eli(
+                row=dict(row), organization_id=organization_id, source_id=row["source_id"],
+                content=content, notice_artifact_id=cellar_notice_artifact_id,
+                edition_notice_artifact_id=cellar_edition_notice_artifact_id)
+            selected = [a for a in document.anchors if a.stable_locator == stable_locator]
+            if len(selected) != 1:
+                raise ValueError("LEGAL_SOURCE_EXACT_SECTION_REQUIRED")
+            return selected[0]
+        if cellar_notice_artifact_id is not None or cellar_edition_notice_artifact_id is not None:
+            raise ValueError("CELLAR_ELI_PROFILE_MISMATCH")
         try:
             normalized = normalize_legal_html(content.decode("utf-8"))
         except UnicodeError as error:
@@ -2821,9 +2971,26 @@ class LegalCorpusStore:
         acquired_observation: dict[str, Any] | None = None,
         normalized_text: str | None = None,
         baseline_normalized_text: str | None = None,
+        normalization_profile: str = "legal_text.v1",
+        comparison_profile: str = "stable_anchor.v1",
+        cellar_eli_evidence: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         if (observed_version_id is None) == (acquired_observation is None):
             raise ValueError("exactly one observed version or acquired observation is required")
+        profile_pair = (normalization_profile, comparison_profile)
+        if profile_pair not in {
+            ("legal_text.v1", "stable_anchor.v1"),
+            (GII_NORMALIZATION_PROFILE, GII_COMPARISON_PROFILE),
+        }:
+            raise ValueError("UNSUPPORTED_COMPARISON_PROFILE")
+        gii_profile = normalization_profile == GII_NORMALIZATION_PROFILE
+        # ELI is selected explicitly by retained evidence and governed source
+        # provenance, not a GII/ordinary acquired-observation profile pair.
+        if gii_profile and cellar_eli_evidence is not None:
+            raise ValueError("CELLAR_ELI_PROFILE_CONFLICT")
+        if gii_profile and acquired_observation is None:
+            raise ValueError("GII_ACQUIRED_OBSERVATION_REQUIRED")
+        acquired_org = None
         with self._connect() as conn:
             prior = conn.execute(
                 hosted.sql_query("SELECT * FROM legal_source_versions WHERE version_id = ?", 'SELECT * FROM legal_source_versions WHERE version_id = %s'),
@@ -2838,9 +3005,10 @@ class LegalCorpusStore:
             if acquired_observation is not None:
                 from dataclasses import asdict
                 from eos.legal_text_normalization import generate_legal_section_anchors
+                acquired_org = acquired_observation["organization_id"]
                 acquired_observation = self.read_acquired_observation(
                     artifact_id=acquired_observation["artifact_id"],
-                    organization_id=acquired_observation["organization_id"], source_id=prior["source_id"])
+                    organization_id=acquired_org, source_id=prior["source_id"])
                 observed = {"source_id": acquired_observation["source_id"],
                             "content_hash": acquired_observation["content_hash"],
                             "normalized_hash": content_hash({"text": normalized_text}) if normalized_text else None}
@@ -2896,7 +3064,102 @@ class LegalCorpusStore:
                 """),
                 (prior_version_id, observed_version_id, observed_version_id, prior_version_id),
             ).fetchall()
-        if acquired_observation is not None:
+        from eos.legal_cellar_eli import CELLAR_ELI_PROFILE
+        def is_cellar(row: Any) -> bool:
+            if row is None or "source_provenance_json" not in row.keys():
+                return False
+            try:
+                payload = json.loads(row["source_provenance_json"])
+            except (TypeError, ValueError):
+                return False
+            return isinstance(payload, dict) and payload.get("source_type") == CELLAR_ELI_PROFILE
+        cellar_profile = is_cellar(prior) or is_cellar(observed)
+        if cellar_profile or cellar_eli_evidence is not None:
+            if gii_profile:
+                raise ValueError("CELLAR_ELI_PROFILE_CONFLICT")
+            if (acquired_observation is not None or not is_cellar(prior) or not is_cellar(observed)
+                or cellar_eli_evidence is None):
+                raise ValueError("CELLAR_ELI_REGISTERED_PROFILE_EVIDENCE_REQUIRED")
+            self._verify_registered_cellar_eli_comparison(
+                prior=dict(prior), observed=dict(observed), evidence=cellar_eli_evidence,
+                prior_sections=prior_sections, observed_sections=observed_sections)
+        if acquired_observation is not None and not gii_profile:
+            actual_mime = str(acquired_observation.get("mime_type") or "").split(";")[0].strip().lower()
+            if actual_mime in {"application/xml", "application/zip"}:
+                # These are opt-in GII acquisition formats; the incumbent generic
+                # normalizer cannot produce a valid fingerprint for them. Never
+                # let omission of the selected pair take the equal-raw shortcut.
+                raise ValueError("ACQUIRED_PROFILE_MIME_MISMATCH")
+            # A mislabeled observation may still be byte-identical to an exact
+            # GII baseline. Establish the prior format from retained owner
+            # evidence bound to this source/version/hash, not the new header
+            # or caller-supplied baseline metadata. Ordinary legacy formats
+            # are unchanged, including the existing same-raw comparison.
+            with self._connect() as conn:
+                prior_artifacts = conn.execute(hosted.sql_query(
+                    "SELECT a.artifact_id, a.mime_type FROM legal_source_artifacts a "
+                    "JOIN source_ingestion_events e ON e.ingestion_event_id = a.artifact_id "
+                    "AND e.event_type = 'ARTIFACT_BYTES_PRESERVED' "
+                    "WHERE a.version_id = ? AND a.content_hash = ? AND e.organization_id = ? AND e.source_id = ?",
+                    "SELECT a.artifact_id, a.mime_type FROM legal_source_artifacts a "
+                    "JOIN source_ingestion_events e ON e.ingestion_event_id = a.artifact_id "
+                    "AND e.event_type = 'ARTIFACT_BYTES_PRESERVED' "
+                    "WHERE a.version_id = %s AND a.content_hash = %s AND e.organization_id = %s AND e.source_id = %s"),
+                    (prior_version_id, prior["content_hash"], acquired_org, prior["source_id"])).fetchall()
+            for candidate in prior_artifacts:
+                prior_mime = str(candidate["mime_type"] or "").split(";")[0].strip().lower()
+                if prior_mime in {"application/xml", "application/zip"}:
+                    # The retained artifact reader verifies the exact owner
+                    # event's raw bytes against its stored content hash.
+                    retained = self.read_preserved_artifact(artifact_id=candidate["artifact_id"],
+                        organization_id=acquired_org, source_id=prior["source_id"])
+                    if retained["version_id"] != prior_version_id or retained["content_hash"] != prior["content_hash"]:
+                        raise ValueError("BASELINE_HASH_MISMATCH")
+                    raise ValueError("ACQUIRED_PROFILE_MIME_MISMATCH")
+        if acquired_observation is not None and gii_profile:
+            # The actual retained bytes are the authority for this comparison,
+            # not a caller-supplied text or set of anchors. Reverify even if
+            # the raw content hash is unchanged.
+            baseline = acquired_observation.get("baseline") or {}
+            if (baseline.get("version_id") != prior_version_id
+                    or baseline.get("content_hash") != prior["content_hash"]
+                    or baseline.get("normalized_hash") != prior["normalized_hash"]
+                    or not baseline.get("artifact_id") or not acquired_org):
+                raise ValueError("BASELINE_NORMALIZATION_MISSING")
+            retained = self.read_preserved_artifact(
+                artifact_id=baseline["artifact_id"], organization_id=acquired_org,
+                source_id=prior["source_id"],
+            )
+            if (retained["version_id"] != prior_version_id
+                    or retained["content_hash"] != prior["content_hash"]):
+                raise ValueError("BASELINE_HASH_MISMATCH")
+            previous_text, previous_anchors = normalize_gii_source(
+                bytes.fromhex(retained["content_hex"]),
+                media_type=retained["mime_type"].split(";")[0].strip().lower(),
+            )
+            current_text, current_anchors = normalize_gii_source(
+                bytes.fromhex(acquired_observation["content_hex"]),
+                media_type=acquired_observation["mime_type"].split(";")[0].strip().lower(),
+            )
+            if json.loads(previous_text)["document_id"] != json.loads(current_text)["document_id"]:
+                raise ValueError("GII_SOURCE_IDENTITY_MISMATCH")
+            if (content_hash({"text": previous_text}) != prior["normalized_hash"]
+                    or baseline_normalized_text is not None and previous_text != baseline_normalized_text):
+                raise ValueError("BASELINE_NORMALIZATION_HASH_MISMATCH")
+            if current_text != normalized_text:
+                raise ValueError("OBSERVED_NORMALIZATION_HASH_MISMATCH")
+            expected = {
+                anchor.stable_locator: (anchor.local_hash, anchor.text_hash, anchor.section_type)
+                for anchor in previous_anchors
+            }
+            stored = {
+                row["stable_locator"]: (row["local_hash"], row["text_hash"], row["section_type"])
+                for row in prior_sections
+            }
+            if len(stored) != len(prior_sections) or expected != stored:
+                raise ValueError("BASELINE_ANCHOR_MISMATCH")
+            observed_sections = [asdict(anchor) for anchor in current_anchors]
+        elif acquired_observation is not None:
             observed_sections = [asdict(anchor) for anchor in generate_legal_section_anchors(normalized_text or "")]
             if prior["content_hash"] != observed["content_hash"] and (not prior["normalized_hash"] or not prior_sections or not normalized_text):
                 raise ValueError("BASELINE_NORMALIZATION_MISSING")
@@ -2967,6 +3230,10 @@ class LegalCorpusStore:
             comparison_class = "SEMANTICALLY_UNCHANGED"
         else:
             comparison_class = "UNKNOWN_REVIEW_REQUIRED"
+        # Raw ELI changes without a text/anchor delta have not qualified as harmless
+        # representation changes; retain review rather than imply authority parity.
+        if cellar_profile and comparison_class == "REPRESENTATION_CHANGED":
+            comparison_class = "UNKNOWN_REVIEW_REQUIRED"
         changed_anchors = [
             row["stable_locator"]
             for row in [*added, *removed, *modified]
@@ -2978,7 +3245,8 @@ class LegalCorpusStore:
             "observed_content_hash": observed["content_hash"],
             "prior_normalized_hash": prior["normalized_hash"],
             "observed_normalized_hash": observed["normalized_hash"],
-            "authority_comparison": "UNAVAILABLE" if acquired_observation is not None else "GOVERNED_VERSIONS",
+            "authority_comparison": ("CELLAR_REGISTERED_REFERENCE_ONLY" if cellar_profile else
+                                     ("UNAVAILABLE" if acquired_observation is not None else "GOVERNED_VERSIONS")),
             "source_id": prior["source_id"],
             "comparison_class": comparison_class,
             "section_diff": section_diff,
@@ -3458,6 +3726,7 @@ class LegalCorpusStore:
         certification_event_ids: list[str],
         lifecycle_state: str = "CERTIFIED",
     ) -> dict[str, Any]:
+        from eos.legal_cellar_eli import CELLAR_ELI_PROFILE
         if not source_version_ids:
             raise ValueError("source_version_ids are required")
         if not certification_event_ids:
@@ -3474,8 +3743,8 @@ class LegalCorpusStore:
             for version_id in source_version_ids:
                 version = conn.execute(
                     hosted.sql_query(
-                        "SELECT lifecycle_state FROM legal_source_versions WHERE version_id = ?",
-                        "SELECT lifecycle_state FROM legal_source_versions WHERE version_id = %s",
+                        "SELECT lifecycle_state, source_provenance_json FROM legal_source_versions WHERE version_id = ?",
+                        "SELECT lifecycle_state, source_provenance_json FROM legal_source_versions WHERE version_id = %s",
                     ),
                     (version_id,),
                 ).fetchone()
@@ -3483,6 +3752,12 @@ class LegalCorpusStore:
                     raise KeyError(f"Unknown version_id: {version_id}")
                 if version["lifecycle_state"] == EXPERIMENTAL_TENDER_VERSION_STATE:
                     raise PermissionError("experimental Tender source cannot enter a certified registry snapshot")
+                try:
+                    provenance = json.loads(version["source_provenance_json"])
+                except (TypeError, ValueError):
+                    provenance = None
+                if isinstance(provenance, dict) and provenance.get("source_type") == CELLAR_ELI_PROFILE:
+                    raise PermissionError("CELLAR_ELI_REFERENCE_ONLY: registry snapshot forbidden")
             for event_id in certification_event_ids:
                 self._assert_ref_exists(
                     conn,
@@ -4868,6 +5143,9 @@ class LegalCorpusStore:
             if version is None or artifact is None:
                 raise KeyError("LEGAL_EVIDENCE_CHAIN_NOT_FOUND")
             provenance = json.loads(version["source_provenance_json"])
+            from eos.legal_cellar_eli import CELLAR_ELI_PROFILE
+            if provenance.get("source_type") == CELLAR_ELI_PROFILE:
+                raise PermissionError("CELLAR_ELI_REFERENCE_ONLY: certification evidence forbidden")
             experimental = provenance.get("source_type") == EXPERIMENTAL_TENDER_SOURCE_PROFILE
             if experimental and not experimental_review_hash:
                 raise PermissionError("experimental Tender provenance cannot support ordinary certification")

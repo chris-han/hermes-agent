@@ -148,39 +148,9 @@ class CloudChinaLawSchedule:
             return owner.get(ctx, work_id)
 
     def tick(self):
-        from services.core_one_shot_timer_service import PREFIX
-        from services.core_work_service import lock
-
         ctx = self.current_context(self.scope)
         with _work_storage(ctx):
-            owner = self._owner()
-            with lock(ctx, self.work_id):
-                try:
-                    root, _ = owner._series_load(ctx, self.work_id)
-                except KeyError:
-                    return
-                validate_input(root["input"])
-                owner._series_repair(ctx, self.work_id)
-                _, series = owner._series_load(ctx, self.work_id)
-                if series["phase"] != "SERIES_ACTIVE" or series["paused"]:
-                    return
-                child = series["current_work_id"]
-                row, _, schedule = owner._load(ctx, child)
-                if schedule.get("series_id") != self.work_id or row["input"] != root["input"]:
-                    raise PermissionError("China law occurrence scope changed")
-                if schedule["phase"] == "WAITING":
-                    timer_id = schedule["timer_id"]
-                    timer, binding = owner._timer_row(timer_id)
-                    if binding["scope"] != self.scope or binding["work_id"] != child:
-                        raise PermissionError("China law timer scope changed")
-                    if timer["provider_ref"] is None:
-                        owner.timers.arm(timer_id=timer_id, provider=owner.provider)
-                    elif timer["provider_ref"] != PREFIX + timer_id:
-                        raise PermissionError("China law timer provider changed")
-                    owner.accept_timer(timer_id)
-                    row, _, schedule = owner._load(ctx, child)
-                if schedule["phase"] == "WOKEN" and not row.get("execution_reservation"):
-                    owner._submit_input(ctx, child, schedule)
+            self._owner().tick_registered_series(ctx, self.work_id, validate_input)
 
 
 def submit(executor, context, work_id, *, resolve_context, schedule_version, catalog_session=None):

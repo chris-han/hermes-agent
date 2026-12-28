@@ -4,7 +4,7 @@ from decimal import Decimal
 import hashlib
 import os
 from contracts.model_gateway import (
-    Deployment, OPENAI_RESPONSES_SOL_MODEL, OPENAI_RESPONSES_USAGE_PINS, native_fingerprint,
+    Deployment, OPENAI_RESPONSES_MODEL_BY_PINS, native_fingerprint,
 )
 from agents.model_gateway.runtime import stores,proxy_client
 
@@ -99,8 +99,8 @@ async def provision(config,operation,body):
             raise ValueError('unique organization-scoped native model name required')
         prefix={'azure':'azure/','bedrock':'bedrock/','ark':'volcengine/','dashscope':'dashscope/'}.get(data.get('provider'))
         model=row.get('litellm_params',{}).get('model','')
-        if (data.get('provider') == 'openai' and model == OPENAI_RESPONSES_SOL_MODEL
-                and (data.get('normalizer_version'), data.get('inclusion_rules_version')) == OPENAI_RESPONSES_USAGE_PINS
+        if (data.get('provider') == 'openai' and isinstance(model, str)
+                and model == OPENAI_RESPONSES_MODEL_BY_PINS.get((data.get('normalizer_version'), data.get('inclusion_rules_version')))
                 and config.execution_backend == 'embedded_sdk' and os.environ.get('SEMANTIER_ENVIRONMENT') == 'development'):
             prefix = 'openai/'
         if not prefix or not isinstance(model,str) or not model.startswith(prefix):

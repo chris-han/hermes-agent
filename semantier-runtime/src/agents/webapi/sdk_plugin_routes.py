@@ -36,15 +36,17 @@ class WorkspacePlugins:
                     raise RuntimeError("SDK_CONFIG_MIGRATION_REQUIRED")
                 worker = ProfileSdk(profile=profile)
                 try:
-                    if snapshot is not None:
-                        if not isinstance(snapshot, dict):
-                            raise ValueError("SDK_CONFIG_INVALID")
-                        worker.call("profile.configure", config=snapshot)
-                    else:
+                    initial = snapshot is None
+                    if initial:
+                        snapshot = worker.call("profile.config")
+                    if not isinstance(snapshot, dict):
+                        raise ValueError("SDK_CONFIG_INVALID")
+                    if initial:
                         merge_workspace_config(
                             ctx.workspace_id,
-                            {"sdk_profile_config": worker.call("profile.config")},
+                            {"sdk_profile_config": snapshot},
                         )
+                    worker.call("profile.configure", config=snapshot)
                 except BaseException:
                     worker.close()
                     raise

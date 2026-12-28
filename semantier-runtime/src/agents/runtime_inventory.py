@@ -985,6 +985,32 @@ def _plugin_category(
     return "Support Plugin"
 
 
+def pinned_next_prompt_renderer(installed: Path) -> dict | None:
+    """Trust only the shipped first-party bytes for this optional workspace package."""
+    trusted = _repo_marketplace_root() / "plugins" / "context_aware_next_prompt"
+    try:
+        if installed.is_symlink() or trusted.is_symlink():
+            return None
+        required = ("plugin.yaml","__init__.py","native.py","prompt.md","webapi.py","dashboard/manifest.json","dashboard/plugin_api.py","desktop/plugin.js","LICENSE")
+        for relative in required:
+            a,b=installed / relative,trusted / relative
+            for root, path in ((installed,a),(trusted,b)):
+                current = root
+                for part in Path(relative).parts:
+                    current = current / part
+                    if current.is_symlink():
+                        return None
+                if not path.is_file() or not path.resolve().is_relative_to(root.resolve()):
+                    return None
+            if a.read_bytes() != b.read_bytes():
+                return None
+        manifest = _read_yaml_file(trusted / "plugin.yaml")
+        descriptor = _renderer_module_descriptor(trusted,manifest)
+        return {**descriptor,"firstPartyPinned":True} if descriptor else None
+    except (OSError,ValueError,RuntimeError):
+        return None
+
+
 def list_plugins_inventory(*, workspace_hermes_home: Path | None) -> dict[str, Any]:
     shared_root = platform_runtime_root()
     seen: dict[str, dict[str, Any]] = {}
@@ -1074,6 +1100,16 @@ def list_plugins_inventory(*, workspace_hermes_home: Path | None) -> dict[str, A
                 **package_meta,
             }
             renderer_module = plugin_meta.get("renderer_module")
+            if name == "context_aware_next_prompt":
+                # Not a global default: the signed current profile owns enable/install.
+                if source_kind == "application":
+                    continue
+                pinned = pinned_next_prompt_renderer(plugin_dir)
+                if pinned:
+                    record["rendererModule"] = pinned
+                    record["label"] = pinned.get("labels", {}).get("en",record["label"])
+                record["enabled"] = bool(pinned and name in enabled_names and
+                    name not in _normalize_string_list((config.get("plugins") or {}).get("disabled")))
             if source_kind == "application" and isinstance(renderer_module, dict):
                 record["rendererModule"] = renderer_module
                 record["label"] = renderer_module.get("labels", {}).get("en", record["label"])

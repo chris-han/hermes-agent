@@ -8,7 +8,7 @@ import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 import uuid
 from urllib.parse import quote, unquote
 
@@ -2086,11 +2086,17 @@ def append_workspace_session_trajectory(
     *,
     session_id: str,
     record: dict[str, Any],
+    if_absent: bool = False,
+    before_append: Callable[[], None] | None = None,
 ) -> None:
     path = _session_trajectory_path(hermes_home, session_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_suffix(path.suffix + ".lock")
     with _AdvisoryFileLock(lock_path):
+        if before_append is not None:
+            before_append()
+        if if_absent and record in list_workspace_session_trajectory(hermes_home, session_id):
+            return
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
             handle.flush()

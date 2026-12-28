@@ -119,6 +119,12 @@ class RepositoryWorkspaceWorkers:
         except AuthorityRefusal as exc:
             raise WorkerRequestError(exc.reason) from exc
 
+    def persist_social_draft(self, *, session_id, claim, command, retain, replay):
+        # Same verified database, private worker claim and native sequence
+        # fence as persist(); only the exact Social operation has this handler.
+        return apply_worker_receipt(self.db, session_id=session_id, adoption_secret=claim,
+                                    handlers={"social.draft.receipt": retain}, replay_result=replay, **command)
+
     def completion(self, *, session_id: str, execution_id: str) -> dict | None:
         with self.db._read_ctx() as conn:
             return cloud_completion_on_connection(

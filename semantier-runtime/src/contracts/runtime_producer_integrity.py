@@ -47,13 +47,13 @@ class RuntimeContextReasoningRequestV1(_AddressedRuntimeIdentity):
     source_inputs: tuple[ArtifactPinV1, ...]
     target: GovernedTargetPinV1
     working_context: WorkingContext
-    facts: tuple[str, ...] = Field(min_length=1)
+    facts: tuple[str, ...]
     rules: tuple[str, ...] = Field(min_length=1)
     goal: str = Field(min_length=1)
     executable: ArtifactPinV1
     adapter: ArtifactPinV1
     projector: ArtifactPinV1
-    projection_recipe: Literal["all_declared_assertions.v1"]
+    projection_recipe: Literal["all_declared_assertions.v1", "selected_assertion_qualifications.v1"]
     max_depth: Literal[10]
     max_dispatches: _Budget
 
@@ -90,8 +90,11 @@ class RuntimeContextReasoningRequestV1(_AddressedRuntimeIdentity):
             or self.target.scope_bridge is not None
         ):
             raise ValueError("INVALID_PRODUCER_BASIS")
-        if len(self.facts) != len(wc.selected_assertion_ids):
-            raise ValueError("FACT_SELECTION_MISMATCH")
+        if self.projection_recipe == "all_declared_assertions.v1":
+            if wc.qualification is not None or not self.facts or len(self.facts) != len(wc.selected_assertion_ids):
+                raise ValueError("FACT_SELECTION_MISMATCH")
+        elif wc.qualification is None:
+            raise ValueError("QUALIFIED_FACT_SELECTION_MISMATCH")
         return self
 
 

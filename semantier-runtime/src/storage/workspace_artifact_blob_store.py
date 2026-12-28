@@ -1,19 +1,43 @@
 """Workspace-stable original bytes; callers supply governed context and limits."""
 
-from contextlib import contextmanager
-from datetime import datetime, timedelta
 import hashlib
+import json
 import os
-from pathlib import Path
 import re
 import stat
+import zipfile
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from pathlib import Path
 from typing import BinaryIO
 from uuid import uuid4
-import zipfile
 from xml.etree import ElementTree
 
 from agents.auth_session import RequestContext
 from contracts.ontology_workbench_context import StagedWorkspaceArtifactV1
+
+
+def _regular_file(metadata):
+    return stat.S_ISREG(metadata.st_mode) and not (
+        os.name == "nt" and metadata.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def _sync_parent(parent, name):
+    if parent is None:
+        from storage.governed_file_io import sync_directory
+
+        sync_directory(name.parent)
+    else:
+        os.fsync(parent)
+
+
+def _read_fd(parent, name):
+    if parent is None:
+        from storage.governed_file_io import open_windows_entry
+
+        return open_windows_entry(name, directory=False)
+    return os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
 
 
 class WorkspaceArtifactBlobStore:
@@ -45,10 +69,10 @@ class WorkspaceArtifactBlobStore:
         try:
             with self._parent(stage_ref) as (parent, name):
                 metadata = os.stat(name, dir_fd=parent, follow_symlinks=False)
-                if not stat.S_ISREG(metadata.st_mode):
+                if not _regular_file(metadata):
                     raise ValueError("staging reference is not a regular file")
                 os.unlink(name, dir_fd=parent)
-                os.fsync(parent)
+                _sync_parent(parent, name)
         except FileNotFoundError:
             return
 
@@ -64,18 +88,20 @@ class WorkspaceArtifactBlobStore:
         try:
             with self._parent("artifacts/workspace-originals/.staging/scan") as (
                 parent,
-                _,
+                scan,
             ):
-                for name in os.listdir(parent):
+                for name in os.listdir(parent if parent is not None else scan.parent):
                     if (
                         name in referenced
                         or re.fullmatch(r"[0-9a-f]{32}", name) is None
                     ):
                         continue
+                    if parent is None:
+                        name = scan.parent / name
                     try:
                         metadata = os.stat(name, dir_fd=parent, follow_symlinks=False)
                         if (
-                            not stat.S_ISREG(metadata.st_mode)
+                            not _regular_file(metadata)
                             or metadata.st_nlink != 1
                             or metadata.st_mtime >= older_than.timestamp()
                         ):
@@ -99,7 +125,7 @@ class WorkspaceArtifactBlobStore:
                     except FileNotFoundError:
                         continue
                 if removed:
-                    os.fsync(parent)
+                    _sync_parent(parent, scan)
         except FileNotFoundError:
             return 0
         return removed
@@ -114,6 +140,16 @@ class WorkspaceArtifactBlobStore:
             or any(part in ("", ".", "..") for part in parts)
         ):
             raise ValueError("invalid governed byte reference")
+        if os.name == "nt":
+            from storage.governed_file_io import pinned_windows_directory
+
+            # dir_fd is unavailable. Supply a verified full name under the
+            # pinned chain. Keep both the source and destination pinned for link.
+            with pinned_windows_directory(
+                self._root, parts[:-1], create=create, allow_flush=True,
+            ) as (_, folder):
+                yield None, folder / parts[-1]
+            return
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         fd = os.open(self._root, flags)
         try:
@@ -149,14 +185,14 @@ class WorkspaceArtifactBlobStore:
     @staticmethod
     def _verify(stream: BinaryIO, expected_hash: str, expected_size: int):
         metadata = os.fstat(stream.fileno())
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size != expected_size:
+        if not _regular_file(metadata) or metadata.st_size != expected_size:
             raise ValueError("ARTIFACT_PIN_MISMATCH")
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
         if "sha256:" + digest != expected_hash:
             raise ValueError("ARTIFACT_PIN_MISMATCH")
         stream.seek(0)
 
-    def _detect(self, stream: BinaryIO, name: str, declared: str) -> str:
+    def _detect(self, stream: BinaryIO, name: str, declared: str, *, generated_json: bool = False) -> str:
         if not name or any(char in name for char in ("/", "\\", "\x00", ":")):
             raise ValueError("INVALID_MEDIA_TYPE")
         suffix = Path(name).suffix.lower()
@@ -172,7 +208,14 @@ class WorkspaceArtifactBlobStore:
             ".csv": ("text/csv", "application/csv", "application/vnd.ms-excel"),
             ".xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",),
             ".ipynb": ("application/x-ipynb+json",),
+            # Bounded GII law inputs only; this does not admit arbitrary XML/ZIP.
+            ".xml": ("application/xml",),
+            ".zip": ("application/zip",),
         }
+        if generated_json:
+            if suffix != ".json" or declared != "application/json":
+                raise ValueError("INVALID_MEDIA_TYPE")
+            allowed[".json"] = ("application/json",)
         if declared not in allowed.get(suffix, ()):
             raise ValueError("INVALID_MEDIA_TYPE")
         magic = stream.read(8)
@@ -185,6 +228,34 @@ class WorkspaceArtifactBlobStore:
             except (ValueError, UnicodeError, LookupError):
                 valid = False
             stream.seek(0)
+        elif suffix == ".json":
+            try:
+                payload = stream.read().decode("utf-8")
+                def invalid_constant(value):
+                    raise ValueError("INVALID_MEDIA_TYPE")
+                valid = isinstance(json.loads(payload, parse_constant=invalid_constant), dict)
+            except (UnicodeError, ValueError, RecursionError):
+                valid = False
+            stream.seek(0)
+        elif suffix in {".xml", ".zip"}:
+            from semantier.knowledge_feature_packs.gii_source_ir_adapter import (
+                MAX_GII_XML_BYTES,
+                MAX_GII_ZIP_BYTES,
+                validate_gii_source,
+            )
+
+            limit = min(
+                self._max_bytes,
+                MAX_GII_XML_BYTES if suffix == ".xml" else MAX_GII_ZIP_BYTES,
+            )
+            try:
+                payload = stream.read(limit + 1)
+                if len(payload) > limit:
+                    raise ValueError("INVALID_BYTE_LENGTH")
+                validate_gii_source(payload, media_type=declared)
+                valid = True
+            except ValueError:
+                valid = False
         elif suffix == ".pdf":
             valid = magic.startswith(b"%PDF-")
         elif suffix == ".xlsx":
@@ -267,6 +338,7 @@ class WorkspaceArtifactBlobStore:
         expected_size: int,
         original_name: str,
         declared_media_type: str,
+        generated_json: bool = False,
     ) -> StagedWorkspaceArtifactV1:
         self._digest(expected_hash)
         if type(expected_size) is not int or not 0 <= expected_size <= self._max_bytes:
@@ -275,7 +347,7 @@ class WorkspaceArtifactBlobStore:
         with self._parent(ref, create=True) as (parent, name):
             fd = os.open(
                 name,
-                os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW,
+                os.O_CREAT | os.O_EXCL | os.O_RDWR | (os.O_BINARY if parent is None else os.O_NOFOLLOW),
                 0o600,
                 dir_fd=parent,
             )
@@ -290,9 +362,9 @@ class WorkspaceArtifactBlobStore:
                     stream.flush()
                     stream.seek(0)
                     self._verify(stream, expected_hash, expected_size)
-                    media = self._detect(stream, original_name, declared_media_type)
+                    media = self._detect(stream, original_name, declared_media_type, generated_json=generated_json)
                     os.fsync(stream.fileno())
-                os.fsync(parent)
+                _sync_parent(parent, name)
             except BaseException:
                 os.unlink(name, dir_fd=parent)
                 raise
@@ -319,12 +391,7 @@ class WorkspaceArtifactBlobStore:
         ):
             raise ValueError("ARTIFACT_PIN_MISMATCH")
         with self._parent(byte_owner_ref) as (parent, name):
-            stream = os.fdopen(
-                os.open(
-                    name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent
-                ),
-                "rb",
-            )
+            stream = os.fdopen(_read_fd(parent, name), "rb")
         try:
             self._verify(stream, expected_hash, expected_size)
             return stream
@@ -339,14 +406,7 @@ class WorkspaceArtifactBlobStore:
         digest = self._digest(stage.content_hash)
         ref = self._published_ref(digest)
         with self._parent(stage.stage_ref) as (source_parent, source_name):
-            with os.fdopen(
-                os.open(
-                    source_name,
-                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                    dir_fd=source_parent,
-                ),
-                "rb",
-            ) as source:
+            with os.fdopen(_read_fd(source_parent, source_name), "rb") as source:
                 self._verify(source, stage.content_hash, stage.byte_size)
             with self._parent(ref, create=True) as (target_parent, target_name):
                 try:
@@ -365,7 +425,7 @@ class WorkspaceArtifactBlobStore:
                     expected_size=stage.byte_size,
                 ):
                     pass
-                os.fsync(target_parent)
+                _sync_parent(target_parent, target_name)
             os.unlink(source_name, dir_fd=source_parent)
-            os.fsync(source_parent)
+            _sync_parent(source_parent, source_name)
         return ref

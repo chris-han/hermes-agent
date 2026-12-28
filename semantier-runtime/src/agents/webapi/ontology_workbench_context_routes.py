@@ -32,7 +32,6 @@ from contracts.ontology_workbench_context import (
     WorkbenchRepresentationV2,
     serialize_unified_workbench_context_v3,
     WorkbenchArtifactReadRequestV2,
-    WorkbenchArtifactProjectionV2,
     TemporalActionEnvelopeV1,
     TemporalActionResultV1,
 )
@@ -339,6 +338,14 @@ def _workbench_owner_context(
             runtime_context_store=None,
             authority_store=None,
             provider_registry=_PROVIDER_REGISTRY,
+        )
+        # The precheck deliberately uses the class-level actor check before
+        # tenant storage is opened. Downstream services require the same
+        # concrete authority instance for all governed session resolution.
+        session_resolver = GovernedRuntimeSessionResolver(
+            authority_resolver=authority_resolver,
+            request_context=ctx,
+            scheduled_session=scheduled_session,
         )
         actor = runtime_context_dto_from_request_context(
             ctx=ctx,

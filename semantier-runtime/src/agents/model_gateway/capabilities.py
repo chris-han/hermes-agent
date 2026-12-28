@@ -5,7 +5,8 @@ from copy import deepcopy
 from functools import lru_cache
 from types import SimpleNamespace
 from fastapi import HTTPException
-from contracts.model_gateway import OPENAI_RESPONSES, OPENAI_RESPONSES_USAGE_PINS, canonical_hash
+from contracts.model_gateway import (OPENAI_RESPONSES, OPENAI_RESPONSES_USAGE_PINS,
+    OPENAI_RESPONSES_ASTRA_MODEL, OPENAI_RESPONSES_ASTRA_USAGE_PINS, canonical_hash)
 
 CAPABILITIES = {'tools':'supports_function_calling', 'vision':'supports_vision',
     'reasoning':'supports_reasoning', 'stream':'supports_streaming',
@@ -43,7 +44,7 @@ def project_profile(deployment, native):
               'capability_profile', 'capabilities', 'revision', 'config_fingerprint',
               'account_id', 'currency', 'funding')
     declared = {key: getattr(deployment, key) for key in fields}
-    if getattr(deployment, 'normalizer_version', None) == OPENAI_RESPONSES_USAGE_PINS[0]:
+    if getattr(deployment, 'normalizer_version', None) in {OPENAI_RESPONSES_USAGE_PINS[0], OPENAI_RESPONSES_ASTRA_USAGE_PINS[0]}:
         declared['native_protocol'] = OPENAI_RESPONSES
     names = ('context_window', 'max_input_tokens', 'max_output_tokens',
              *CAPABILITIES.values(), 'supported_openai_params')
@@ -144,6 +145,10 @@ def managed_chat_request(body: dict, profile: dict, *, revision: str) -> dict:
     controls = parameters.get("reasoning_controls", []) if caps.get("reasoning") is True else []
     if not isinstance(controls, list):
         raise ValueError("Invalid reasoning controls")
+    if body.get('reasoning_effort') == 'max' and (
+            profile.get('id') != OPENAI_RESPONSES_ASTRA_MODEL.removeprefix('openai/')
+            or profile.get('native_protocol') != OPENAI_RESPONSES or 'reasoning_effort' not in controls):
+        raise ValueError('Astra max must not be silently removed or routed as Chat')
     for field in ("reasoning_effort", "enable_thinking"):
         if field not in controls:
             request.pop(field, None)
@@ -203,6 +208,24 @@ def validate_profile_request(body, profile, expected_revision=None):
 
 
 def validate_sol_responses_request(body, *, structured_output=False):
+    _validate_responses_request(body, structured_output=structured_output, efforts={'low','medium','high','xhigh'},
+                                label='GPT-6.1 Sol')
+
+
+def validate_astra_responses_request(body, *, structured_output=False):
+    if (body.get('reasoning_effort') != 'max' or 'max_completion_tokens' not in body
+            or set(body) - {'model','messages','max_completion_tokens','stream','reasoning_effort','response_format'}
+            or not structured_output or body.get('response_format') is None
+            or not isinstance(body.get('messages'), list) or not body['messages']
+            or any(not isinstance(m, dict) or set(m) != {'role','content'}
+                   or m['role'] not in {'system','developer','user','assistant'} or not m['content'] for m in body['messages'])
+            or not messages_have_bounded_text_content(body['messages'])
+            or type(body.get('max_completion_tokens')) is not int or body['max_completion_tokens'] <= 0):
+        raise HTTPException(422, 'exact Astra max bounded text structured Responses required')
+    _validate_responses_request(body, structured_output=True, efforts={'max'}, label='GPT-6.3 Astra')
+
+
+def _validate_responses_request(body, *, structured_output, efforts, label):
     allowed = {'model', 'messages', 'max_tokens', 'max_completion_tokens', 'stream',
                'tools', 'tool_choice', 'parallel_tool_calls', 'reasoning_effort'}
     response_format = body.get('response_format')
@@ -219,24 +242,74 @@ def validate_sol_responses_request(body, *, structured_output=False):
         )
         temperature = body.get('temperature')
         if not valid or (temperature is not None and (type(temperature) not in (int, float) or temperature != 0)):
-            raise HTTPException(422, 'unsupported GPT-6.1 Sol structured Responses request')
+            raise HTTPException(422, 'unsupported '+label+' structured Responses request')
         # Structured producers express a zero sampling preference; native reasoning
         # Responses does not accept this parameter. Other temperatures remain invalid.
         allowed |= {'response_format', 'temperature'}
     tools = body.get('tools', [])
     if (any(key not in allowed and value is not None for key, value in body.items())
             or body.get('stream')
-            or body.get('reasoning_effort', 'medium') not in {'low', 'medium', 'high', 'xhigh'}
+            or body.get('reasoning_effort', 'medium') not in efforts
             or not isinstance(tools, list)
             or any(not isinstance(tool, dict) or tool.get('type') != 'function'
                    for tool in tools)):
-        raise HTTPException(422, 'unsupported GPT-6.1 Sol Responses request')
+        raise HTTPException(422, 'unsupported '+label+' Responses request')
+
+
+def messages_have_bounded_text_content(messages):
+    """Preserve old plain-content accounting; recognize strict text-part requests."""
+    has_parts = any(isinstance(message, dict) and isinstance(message.get('content'), list)
+                    for message in messages)
+    if not has_parts:
+        return all(isinstance(message, dict)
+                   and (message.get('content') is None or isinstance(message.get('content'), str))
+                   for message in messages)
+    # A list-bearing request is newly eligible only when every message has a
+    # known text-only shape. Extra/empty/unknown/other-media attributes keep
+    # the prior conservative path, including in a sibling string message.
+    for message in messages:
+        if (not isinstance(message, dict) or set(message) != {'role', 'content'}
+                or message['role'] not in ('system', 'developer', 'user', 'assistant')):
+            return False
+        content = message['content']
+        if isinstance(content, str):
+            if not content:
+                return False
+        elif not (isinstance(content, list) and content and all(
+                isinstance(part, dict) and set(part) == {'type', 'text'}
+                and part['type'] == 'text'
+                and isinstance(part['text'], str) and bool(part['text'])
+                for part in content)):
+            return False
+    return True
+
+
+def astra_responses_input_bound(body):
+    # Native SDK adds a message envelope and input_text labels; the additional
+    # per-part and per-request allowance is deliberately conservative.
+    parts = sum(len(m['content']) if isinstance(m.get('content'), list) else 1 for m in body['messages'])
+    return len(json.dumps(body, ensure_ascii=False).encode()) + 64 * len(body['messages']) + 64 * parts + 512
 
 
 def task_token_reservation_bound(body,profile):
     """Reuse the existing conservative text framing bound; refuse unknown hard cases."""
     if not profile.get('context_window') or not profile.get('max_output_tokens'):
         return None
+    if body.get('reasoning_effort') == 'max':
+        if (profile.get('id') != OPENAI_RESPONSES_ASTRA_MODEL.removeprefix('openai/')
+                or profile.get('native_protocol') != OPENAI_RESPONSES
+                or profile.get('capabilities', {}).get('reasoning') is not True
+                or profile.get('request_parameters', {}).get('reasoning_controls') != ['reasoning_effort']
+                or not messages_have_bounded_text_content(body['messages'])):
+            return None
+        cap = body.get('max_completion_tokens')
+        if type(cap) is not int or not 0 < cap <= profile['max_output_tokens']:
+            return None
+        input_bound = astra_responses_input_bound(body)
+        if profile.get('max_input_tokens') is not None and input_bound > profile['max_input_tokens']:
+            return None
+        bound = input_bound + cap
+        return bound if bound <= profile['context_window'] else None
     if 'reasoning_effort' in body:
         return None
     reasoning = profile['capabilities']['reasoning']
@@ -246,7 +319,7 @@ def task_token_reservation_bound(body,profile):
     elif (reasoning is not True or body.get('enable_thinking') is not False
           or 'enable_thinking' not in profile['request_parameters']['reasoning_controls']):
         return None
-    if any(not isinstance(m,dict) or m.get('content') is not None and not isinstance(m.get('content'),str) for m in body['messages']):
+    if not messages_have_bounded_text_content(body['messages']):
         return None
     cap=body.get('max_completion_tokens',body.get('max_tokens'))
     bound=len(json.dumps(body,ensure_ascii=False).encode())+64*len(body['messages'])+cap

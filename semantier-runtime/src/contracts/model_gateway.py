@@ -11,6 +11,12 @@ CONTEXTGRAPH_AUXILIARY_TASK = "contextgraph_ai_ground"
 OPENAI_RESPONSES = 'openai_responses'
 OPENAI_RESPONSES_SOL_MODEL = 'openai/gpt-6.1-sol'
 OPENAI_RESPONSES_USAGE_PINS = ('native-usage.v6', 'provider-inclusion.v6')
+OPENAI_RESPONSES_ASTRA_MODEL = 'openai/gpt-6.3-astra'
+OPENAI_RESPONSES_ASTRA_USAGE_PINS = ('native-usage.v7', 'provider-inclusion.v7')
+OPENAI_RESPONSES_MODEL_BY_PINS = {
+    OPENAI_RESPONSES_USAGE_PINS: OPENAI_RESPONSES_SOL_MODEL,
+    OPENAI_RESPONSES_ASTRA_USAGE_PINS: OPENAI_RESPONSES_ASTRA_MODEL,
+}
 
 PERMISSIONS = frozenset({'model:invoke', 'usage:read_self', 'usage:read_org', 'billing:read',
                          'billing:manage', 'provider_credentials:manage', 'budgets:manage'})
@@ -45,7 +51,12 @@ def validate_chat(body: dict) -> dict:
         raise ValueError('choose one output cap')
     if not isinstance(body.get('stream', False), bool):
         raise ValueError('stream must be boolean')
-    if 'reasoning_effort' in body and (not isinstance(body['reasoning_effort'],str) or body['reasoning_effort'] not in {'none','minimal','low','medium','high','xhigh'}):
+    if body.get('reasoning_effort') == 'max':
+        if (body['model'] != OPENAI_RESPONSES_ASTRA_MODEL.removeprefix('openai/')
+                or 'max_completion_tokens' not in body or body.get('stream', False)
+                or set(body) & {'temperature', 'top_p', 'tools', 'tool_choice', 'parallel_tool_calls', 'enable_thinking'}):
+            raise ValueError('max requires exact nonstreaming Astra Responses request')
+    elif 'reasoning_effort' in body and (not isinstance(body['reasoning_effort'],str) or body['reasoning_effort'] not in {'none','minimal','low','medium','high','xhigh'}):
         raise ValueError('unsupported reasoning_effort')
     if 'enable_thinking' in body and type(body['enable_thinking']) is not bool:
         raise ValueError('enable_thinking must be boolean')
@@ -97,7 +108,8 @@ class Deployment:
                     ('dashscope','native-usage.v4','provider-inclusion.v4'),
                     ('openai','native-usage.v3','provider-inclusion.v3'),
                     ('openai','native-usage.v5','provider-inclusion.v5'),
-                    ('openai', *OPENAI_RESPONSES_USAGE_PINS)}:
+                    ('openai', *OPENAI_RESPONSES_USAGE_PINS),
+                    ('openai', *OPENAI_RESPONSES_ASTRA_USAGE_PINS)}:
                 raise ValueError('unsupported deployment normalization pair')
         if self.normalizer_version=='native-usage.v4' and self.provider_model_id not in DASHSCOPE_REPORTING_TOTALS_V4_MODELS:
             raise ValueError('v4 normalization requires a qualified DashScope model')
@@ -111,6 +123,16 @@ class Deployment:
         if (self.normalizer_version == OPENAI_RESPONSES_USAGE_PINS[0] and
                 'structured_output' in self.capabilities and (self.capability_profile or {}).get('structured_output') is not True):
             raise ValueError('Sol Responses structured output requires an explicit deployment capability')
+        if self.normalizer_version == OPENAI_RESPONSES_ASTRA_USAGE_PINS[0]:
+            approved = self.capability_profile or {}
+            if (self.provider_model_id != OPENAI_RESPONSES_ASTRA_MODEL
+                    or self.alias != OPENAI_RESPONSES_ASTRA_MODEL.removeprefix('openai/')
+                    or self.model_version != self.alias or self.version_status != 'PINNED'
+                    or set(self.capabilities) != {'chat', 'reasoning', 'structured_output'}
+                    or approved.get('reasoning') is not True or approved.get('structured_output') is not True
+                    or not self.supplier_price_version
+                    or self.funding == 'SEMANTIER_CREDITS' and not self.customer_price_version):
+                raise ValueError('exact priced Astra max Responses deployment required')
         if self.tokens_per_minute is not None and (type(self.tokens_per_minute) is not int or not 1 <= self.tokens_per_minute <= 1000000):
             raise ValueError('tokens_per_minute must be an integer in 1..1000000')
         for identifier in (self.deployment_id,self.alias,self.revision,self.account_id,self.provider,self.protocol,self.native_model_id):

@@ -434,7 +434,9 @@ async def dispatch_main_chat(request, context, session_id, request_id, message, 
                 packet, on_delta=delta, timeout=timeout + (10 if text_binding else 2),
                 **({"on_tender_action": tender_action} if tender_action is not None else {}),
             ))
-        except (OSError, RuntimeError, ValueError):
+        except (OSError, RuntimeError, ValueError) as exc:
+            if text_binding:
+                _logger.warning("Decision worker handoff failed category=%s", type(exc).__name__)
             raise HTTPException(503, "Hosted Workspace execution unavailable") from None
         if presend:
             from agents.protected_tender_turn import TOOL
@@ -479,6 +481,13 @@ async def dispatch_main_chat(request, context, session_id, request_id, message, 
         **({"branch_selection": branch_selection} if branch_selection is not None else {}),
         **({"workbench_suggestions": True} if suggestion_prompt is not None else {}),
     )
+    # Optional advisory producer runs only at the actual signed native completion.
+    # A plugin error cannot alter the committed chat or its retry semantics.
+    try:
+        from agents.context_aware_next_prompt import after_hosted_completion
+        await after_hosted_completion(context, request, session_id, request_id, message, result, grant, resolved_context)
+    except Exception as error:
+        _logger.info("Next-Prompt unavailable category=%s", type(error).__name__)
     if resolved_context is None or not isinstance(result, dict) or not result.get("choices"):
         return result
 
@@ -504,6 +513,8 @@ async def dispatch_main_chat(request, context, session_id, request_id, message, 
             resolved_context.working_context, message,
         )
         result["continuation_basis"] = basis.pin().model_dump(mode="json")
+        if text_binding:
+            _logger.info("Decision basis published request=%s", request_id)
         if resolved_context.formation_pin is not None:
             result["decision_context_formation"] = resolved_context.formation_pin.model_dump(mode="json")
     except Exception as error:
@@ -514,7 +525,7 @@ async def dispatch_main_chat(request, context, session_id, request_id, message, 
     return result
 
 
-async def handle_main_inference(packet, *, on_delta=None, on_tender_action=None):
+async def handle_main_inference(packet, *, on_delta=None, on_tender_action=None, on_text_response=None):
     """Execute an admitted Main turn without opening a session store."""
     from dataclasses import replace
     from agents.hermes_boundary_provider import SemantierExecutionBoundaryProvider
@@ -600,6 +611,8 @@ async def handle_main_inference(packet, *, on_delta=None, on_tender_action=None)
             **({"selected_tender_action": call_selected} if selected_tender else {}),
             **({"capture_presend": True} if presend else {}),
             **({"selected_text": True} if selected_text else {}),
+            **({"on_text_response": on_text_response}
+               if selected_text and not presend and on_text_response else {}),
             **options,
         ))
         try:

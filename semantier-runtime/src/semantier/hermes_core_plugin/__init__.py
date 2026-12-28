@@ -1,4 +1,4 @@
-"""Opt-in native Hermes adapter, not installed or enabled by managed Runtime."""
+"""Opt-in Hermes CLI and Agent-tool adapters, not enabled by managed Runtime."""
 
 import json
 from pathlib import Path
@@ -15,6 +15,15 @@ def register(ctx):
 
     if ctx.get_config("standalone_local", False) is not True or hosted_storage():
         return
+    from agents.core_cli import setup_native_core_command
+
+    ctx.register_cli_command(
+        "core", "Semantier Core deterministic knowledge, decision, operations and learning",
+        setup_native_core_command,
+    )
+    if ctx.get_config("cli_only", False) is True:
+        return  # A shell-only profile must not expose an Agent tool.
+
     from services.core_local_application import _repo_root
 
     repo = _repo_root(Path(ctx.get_config("repository_root")).resolve(strict=True))

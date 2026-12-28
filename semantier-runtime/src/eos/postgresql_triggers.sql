@@ -55,3 +55,23 @@ DROP TRIGGER IF EXISTS trg_ksa_active_dataset_role_update ON knowledge_source_ac
 CREATE TRIGGER trg_ksa_active_dataset_role_update
 BEFORE UPDATE OF organization_id,scope_key,activation_status,dataset_asset_version_id ON knowledge_source_activation
 FOR EACH ROW EXECUTE FUNCTION eos_require_unique_dataset_role();
+
+DROP TRIGGER IF EXISTS trg_platform_public_data_releases_append_only ON platform_public_data_releases;
+CREATE TRIGGER trg_platform_public_data_releases_append_only BEFORE UPDATE OR DELETE ON platform_public_data_releases
+FOR EACH ROW EXECUTE FUNCTION eos_reject_history_mutation('platform public data history is immutable');
+
+DROP TRIGGER IF EXISTS trg_platform_public_data_policy_events_append_only ON platform_public_data_policy_events;
+CREATE TRIGGER trg_platform_public_data_policy_events_append_only BEFORE UPDATE OR DELETE ON platform_public_data_policy_events
+FOR EACH ROW EXECUTE FUNCTION eos_reject_history_mutation('platform public data history is immutable');
+
+DROP TRIGGER IF EXISTS trg_platform_public_data_occurrences_append_only ON platform_public_data_occurrences;
+CREATE TRIGGER trg_platform_public_data_occurrences_append_only BEFORE UPDATE OR DELETE ON platform_public_data_occurrences
+FOR EACH ROW EXECUTE FUNCTION eos_reject_history_mutation('platform public data history is immutable');
+
+DROP TRIGGER IF EXISTS trg_platform_public_data_snapshots_append_only ON platform_public_data_snapshots;
+CREATE TRIGGER trg_platform_public_data_snapshots_append_only BEFORE UPDATE OR DELETE ON platform_public_data_snapshots
+FOR EACH ROW EXECUTE FUNCTION eos_reject_history_mutation('platform public data history is immutable');
+
+DROP TRIGGER IF EXISTS trg_platform_public_data_derivations_append_only ON platform_public_data_derivations;
+CREATE TRIGGER trg_platform_public_data_derivations_append_only BEFORE UPDATE OR DELETE ON platform_public_data_derivations
+FOR EACH ROW EXECUTE FUNCTION eos_reject_history_mutation('platform public data history is immutable');

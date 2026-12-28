@@ -4,7 +4,7 @@ import json
 import re
 from urllib.parse import parse_qsl,unquote,urlsplit
 import httpx
-from contracts.model_gateway import OPENAI_RESPONSES
+from contracts.model_gateway import OPENAI_RESPONSES, OPENAI_RESPONSES_ASTRA_MODEL
 
 _FIELDS=('api_base','api_version','aws_region_name','aws_bedrock_runtime_endpoint')
 _PREFIXES={'azure':'azure/','bedrock':'bedrock/','ark':'volcengine/','dashscope':'dashscope/','openai':'openai/'}
@@ -94,6 +94,12 @@ def verify_native_request(binding,provider,request:httpx.Request):
     """
     if not isinstance(binding,dict) or request.method!='POST':
         raise ValueError('admitted native physical binding and POST required')
+    astra = binding.get('provider_model_id') == OPENAI_RESPONSES_ASTRA_MODEL
+    if astra and (provider != 'openai' or binding.get('native_protocol') != OPENAI_RESPONSES
+            or binding.get('expected_reasoning_effort') != 'max'
+            or type(binding.get('expected_max_output_tokens')) is not int
+            or binding['expected_max_output_tokens'] <= 0):
+        raise ValueError('exact admitted Astra Responses max binding required')
     target=_target(binding,provider)
     actual=_url(str(request.url))
     if _origin(actual)!=_origin(target):
@@ -126,3 +132,8 @@ def verify_native_request(binding,provider,request:httpx.Request):
             raise ValueError('native model body unavailable') from exc
         if not isinstance(body,dict) or body.get('model')!=model:
             raise ValueError('native model changed after admission')
+        if astra and (body.get('reasoning') != {'effort':'max'}
+                or body.get('max_output_tokens') != binding['expected_max_output_tokens']
+                or body.get('store') is not False or body.get('service_tier') != 'default'
+                or set(body) & {'previous_response_id','tools','temperature','top_p','prompt_cache_options','background'}):
+            raise ValueError('Astra max or bounded independent Responses wire changed after admission')

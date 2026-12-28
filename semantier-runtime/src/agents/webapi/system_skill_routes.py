@@ -25,7 +25,11 @@ from runtime_paths import platform_runtime_root
 from agents.webapi.deps import ensure_repo_hermes_agent_on_path as _ensure_repo_hermes_agent_on_path
 from agents.webapi.inventory_service import list_plugins_inventory, list_skills_inventory
 from agents.webapi.system_skill_service import (
+    _application_row,
+    _read_install_lock,
+    _application_source,
     _infer_marketplace_package_type,
+    bundled_plugin_catalog,
     install_repo_local_plugin_transaction,
     _plugin_name_from_marketplace_path,
     _resolve_repo_local_plugin_source,
@@ -33,6 +37,29 @@ from agents.webapi.system_skill_service import (
 )
 
 router = APIRouter(tags=["webapi-gateway"])
+
+
+@router.get("/system/skills/plugin-catalog")
+def system_plugin_catalog(request: Request):
+    ctx = require_authenticated_context(request)
+    catalog = bundled_plugin_catalog()
+    for row in catalog["skills"]:
+        if "application" not in row:
+            continue
+        row.pop("activeRelease", None)
+        row.pop("activeEnabled", None)
+        locked = _read_install_lock(ctx.hermes_home)["plugins"].get(row["name"])
+        if not locked or locked.get("workspace_id") != ctx.workspace_id or locked.get("organization_id") != ctx.organization_id:
+            continue
+        try:
+            from agents.webapi.system_skill_service import installed_application
+            _application_source(row, locked.get("release"), ctx)
+            row["activeRelease"] = locked["release"]
+            row["activeEnabled"] = False
+            row["activeEnabled"] = bool(installed_application(ctx, row["name"]))
+        except (OSError, HTTPException, ValueError, TypeError, KeyError):
+            continue
+    return catalog
 
 
 @router.get("/system/skills/agent-profiles")
@@ -85,7 +112,7 @@ async def system_skills_install(request: Request):
             raise HTTPException(status_code=400, detail="Agent Profile installation does not replace an existing profile")
         from starlette.concurrency import run_in_threadpool
 
-        return await run_in_threadpool(install_agent_profile, profile_context.hermes_home, identifier)
+        return await run_in_threadpool(install_agent_profile, profile_context, identifier)
 
     resolved_package_type = _infer_marketplace_package_type(identifier, package_type)
 
@@ -119,6 +146,8 @@ async def system_skills_install(request: Request):
 
     if resolved_package_type == "plugin":
         source_dir, plugin_name = _resolve_repo_local_plugin_source(identifier, package_path)
+        if _application_row(plugin_name):
+            csrf(request)
         release = install_repo_local_plugin_transaction(
             target_home=target_home,
             source_dir=source_dir,
@@ -127,7 +156,7 @@ async def system_skills_install(request: Request):
             workspace_id=ctx.workspace_id,
             identifier=identifier,
             package_path=package_path or f"plugins/{plugin_name}",
-            selection=body.get("release"),
+            selection=body.get("release"), actor=ctx, action=body.get("action","install"),
         )
         after_inventory = list_plugins_inventory(
             workspace_hermes_home=workspace_hermes_home,
@@ -321,9 +350,13 @@ async def system_skills_uninstall(request: Request):
             for item in before_inventory.get("plugins", [])
             if isinstance(item, dict)
         }
+        if (_application_row(normalized_plugin_name) or _read_install_lock(target_home)["plugins"].get(normalized_plugin_name,{}).get("workspace_id")):
+            csrf(request)
+            if not ctx.authenticated or ctx.member_role not in {"owner","admin"} or ctx.membership_status!="active":
+                raise HTTPException(403,"Application removal denied")
         uninstall_repo_local_plugin_transaction(
             target_home=target_home,
-            plugin_name=normalized_plugin_name,
+            plugin_name=normalized_plugin_name, actor=ctx,
             workspace_id=ctx.workspace_id,
         )
         after_inventory = list_plugins_inventory(

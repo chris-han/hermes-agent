@@ -28,6 +28,7 @@ def schema_assets():
     """Dependency-ordered, owner-authored migration assets; never runtime DDL."""
     storage = Path(__file__).parents[1] / 'storage'
     return (Path(__file__).with_name('postgresql.sql'),
+            Path(__file__).with_name('platform_public_data.sql'),
             storage / 'hosted_eos_extensions.sql',
             storage / 'hosted_eos_workflow.sql',
             storage / 'knowledge_extraction_postgres.sql',

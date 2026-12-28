@@ -12,7 +12,8 @@ from decimal import Decimal
 import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
-from contracts.model_gateway import OPENAI_RESPONSES, OPENAI_RESPONSES_USAGE_PINS, canonical_hash, validate_chat, task_context
+from contracts.model_gateway import (OPENAI_RESPONSES, OPENAI_RESPONSES_USAGE_PINS,
+    OPENAI_RESPONSES_ASTRA_MODEL, OPENAI_RESPONSES_ASTRA_USAGE_PINS, canonical_hash, validate_chat, task_context)
 from billing.native_evidence import final_native_observation
 from billing.visibility import customer_projection
 
@@ -235,11 +236,12 @@ class GatewayService:
         """Reserve bounded priced exposure before either admission path."""
         from billing.offer_catalog import WINGMAN_DOCUMENT_ALIAS, managed_route
         require_supplier_price = (require_supplier_price or getattr(deployment, 'alias', None) == WINGMAN_DOCUMENT_ALIAS
-                                  or getattr(deployment, 'normalizer_version', None) == OPENAI_RESPONSES_USAGE_PINS[0])
+                                  or getattr(deployment, 'normalizer_version', None) in {OPENAI_RESPONSES_USAGE_PINS[0], OPENAI_RESPONSES_ASTRA_USAGE_PINS[0]})
         if not (require_supplier_price or deployment.funding == 'CUSTOMER_CLOUD' or
                 getattr(self, 'offer_catalog_enabled', False) and managed_route(deployment)
                 and deployment.funding == 'SEMANTIER_CREDITS'):
             return deployment.max_cost
+        from agents.model_gateway.capabilities import messages_have_bounded_text_content
         from billing.rating import conservative_reservation, resolve_price
         from datetime import datetime, timezone
         from decimal import ROUND_CEILING, localcontext
@@ -248,10 +250,15 @@ class GatewayService:
         if type(context) is not int or type(cap) is not int or not 0 < cap <= context:
             raise HTTPException(422, 'request_reservation_unavailable')
         input_bound = len(json.dumps(body, ensure_ascii=False).encode()) + 64 * len(body['messages'])
-        media = any(isinstance(m.get('content'), list) for m in body['messages'])
+        astra = getattr(deployment, 'normalizer_version', None) == OPENAI_RESPONSES_ASTRA_USAGE_PINS[0]
+        if astra:
+            from agents.model_gateway.capabilities import astra_responses_input_bound
+            input_bound = astra_responses_input_bound(body)
+        media = (any(isinstance(m.get('content'), list) for m in body['messages'])
+                 and not messages_have_bounded_text_content(body['messages']))
         if media:
-            # Image/audio tokenization is provider-owned: reserve the declared
-            # input context rather than treating media URLs as token counts.
+            # Unknown/media tokenization is provider-owned: retain the declared
+            # input-context reservation unless every content shape is bounded text.
             input_bound = context
         # validate_profile_request already gates the token-bearing prompt and output.
         # Keep the larger full-wire bound for cost reservation without treating
@@ -272,6 +279,8 @@ class GatewayService:
                 raise ValueError('reservation price required')
             fx = None
             for kind, price in prices:
+                if astra and (price.provider != 'openai' or price.model != OPENAI_RESPONSES_ASTRA_MODEL.removeprefix('openai/')):
+                    raise ValueError('exact Astra tariff binding required')
                 resolve_price([price], input_bound, at=datetime.now(timezone.utc).isoformat())
                 amount = conservative_reservation(input_bound, cap, price)
                 if price.currency != deployment.currency:
@@ -311,7 +320,23 @@ class GatewayService:
             d,physical_binding,profile=await self.resolve(actor,body['model'],with_profile=True,account_id=account_id)
         else:
             d,physical_binding,profile=await self.resolve(actor,body['model'],with_profile=True)
-        if physical_binding and physical_binding.get('native_protocol') == OPENAI_RESPONSES:
+        astra = (getattr(d,'normalizer_version',None), getattr(d,'inclusion_rules_version',None)) == OPENAI_RESPONSES_ASTRA_USAGE_PINS
+        if astra or body.get('reasoning_effort') == 'max':
+            if (not astra or d.provider_model_id != OPENAI_RESPONSES_ASTRA_MODEL
+                    or body.get('model') != OPENAI_RESPONSES_ASTRA_MODEL.removeprefix('openai/')
+                    or not expected_profile_revision or expected_profile_revision != profile.get('revision')
+                    or getattr(self.proxy,'execution_backend',None) != 'embedded_sdk'
+                    or not physical_binding or physical_binding.get('native_protocol') != OPENAI_RESPONSES
+                    or physical_binding.get('provider_model_id') != OPENAI_RESPONSES_ASTRA_MODEL
+                    or physical_binding.get('api_base') != 'https://api.openai.com/v1'):
+                raise HTTPException(422, 'exact signed current Astra Responses max route required')
+            from agents.model_gateway.capabilities import validate_astra_responses_request, task_token_reservation_bound
+            validate_astra_responses_request(body, structured_output=profile.get('capabilities', {}).get('structured_output'))
+            if task_token_reservation_bound(body, profile) is None:
+                raise HTTPException(422, 'bounded Astra reasoning and visible-output reservation required')
+            physical_binding={**physical_binding, 'expected_reasoning_effort':'max',
+                              'expected_max_output_tokens':body['max_completion_tokens']}
+        elif physical_binding and physical_binding.get('native_protocol') == OPENAI_RESPONSES:
             from agents.model_gateway.capabilities import validate_sol_responses_request
             validate_sol_responses_request(body, structured_output=profile.get('capabilities', {}).get('structured_output'))
         if _routing_decision is not None:

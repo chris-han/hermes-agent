@@ -245,6 +245,24 @@ def checked_role_environments():
     return roles
 
 
+def bootstrap_development_owner() -> int:
+    """Fixed private operator child under the existing Identity UID/role packet."""
+    verify_key = os.environ.get(VERIFY_KEY, "").lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", verify_key):
+        raise ValueError("canonical Compose verification key required")
+    common = {name: os.environ[name] for name in COMMON_KEYS if name in os.environ}
+    environment = role_environment("identity", common, read_role_packet("identity"))
+    if environment[VERIFY_KEY].lower() != verify_key:
+        raise ValueError("hosted role verification key mismatch")
+    uid = ROLES["identity"][0]
+    result = subprocess.run(
+        (sys.executable, "-m", "agents.development_owner_bootstrap"),
+        cwd="/app", env=environment, close_fds=True, user=uid, group=uid,
+        extra_groups=[], umask=0o077, check=False,
+    )
+    return result.returncode
+
+
 def main() -> int:
     # Avoid echoing configuration values in startup errors.
     shutdown = False
@@ -288,6 +306,11 @@ def main() -> int:
 if __name__ == "__main__":
     if sys.argv[1:] == ["--readiness"]:
         raise SystemExit(readiness())
+    if sys.argv[1:] == ["--bootstrap-development-owner"]:
+        try:
+            raise SystemExit(bootstrap_development_owner())
+        except (OSError, ValueError):
+            raise SystemExit("Protected DEVELOPMENT owner launcher refused") from None
     if sys.argv[1:] == ["--check-role-packets"]:
         try:
             checked_role_environments()

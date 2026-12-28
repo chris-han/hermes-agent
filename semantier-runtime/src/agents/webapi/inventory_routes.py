@@ -128,8 +128,24 @@ async def system_tools(request: Request):
 @router.get("/system/plugins")
 async def system_plugins(request: Request):
     ctx = request_context(request)
-    workspace_hermes_home = ctx.hermes_home if ctx.authenticated else None
-    return list_plugins_inventory(workspace_hermes_home=workspace_hermes_home)
+    return _scoped_plugins(ctx)
+
+
+def _scoped_plugins(ctx):
+    from agents.webapi.system_skill_service import installed_application
+
+    payload = list_plugins_inventory(workspace_hermes_home=ctx.hermes_home if ctx.authenticated else None)
+    if ctx.authenticated:
+        for item in payload.get("plugins", []):
+            if item.get("sourceTier") != "workspace" or item.get("rendererModule"):
+                continue
+            try:
+                app = installed_application(ctx, item["id"])
+                if app:
+                    item.update(enabled=True, rendererModule=app[1])
+            except (HTTPException, ValueError, KeyError, OSError, TypeError):
+                item.update(enabled=False)
+    return payload
 
 
 @router.get("/system/plugins/{name}/ui-module/{sha256}")
@@ -142,7 +158,7 @@ async def system_plugin_ui_module(name: str, sha256: str, request: Request):
     if not re.fullmatch(r"[a-f0-9]{64}", sha256):
         raise HTTPException(404, "Plugin module unavailable")
 
-    payload = list_plugins_inventory(workspace_hermes_home=ctx.hermes_home)
+    payload = _scoped_plugins(ctx)
     plugin = next(
         (
             item
@@ -152,9 +168,13 @@ async def system_plugin_ui_module(name: str, sha256: str, request: Request):
         None,
     )
     declaration = plugin.get("rendererModule") if isinstance(plugin, dict) else None
+    scoped_application = isinstance(declaration, dict) and "release" in declaration
+    pinned_workspace = ((name == "context_aware_next_prompt" or scoped_application) and isinstance(plugin,dict)
+        and plugin.get("sourceTier") == "workspace" and isinstance(declaration,dict)
+        and declaration.get("firstPartyPinned") is True)
     if (
         not isinstance(plugin, dict)
-        or plugin.get("sourceTier") != "application"
+        or (plugin.get("sourceTier") != "application" and not pinned_workspace)
         or plugin.get("enabled") is not True
         or not isinstance(declaration, dict)
         or not hmac.compare_digest(str(declaration.get("sha256") or ""), sha256)
@@ -176,8 +196,25 @@ async def system_plugin_ui_module(name: str, sha256: str, request: Request):
     ):
         raise HTTPException(404, "Plugin module unavailable")
     try:
-        root = Path(str(plugin.get("sourcePath") or "")).resolve(strict=True)
-        shared_plugins = (platform_runtime_root() / "plugins").resolve(strict=True)
+        if scoped_application:
+            from agents.webapi.system_skill_service import installed_application
+            try:
+                root, current_module = installed_application(ctx, name)
+            except (HTTPException, TypeError, KeyError) as exc:
+                raise HTTPException(404, "Plugin module unavailable") from exc
+            if declaration != current_module:
+                raise HTTPException(404, "Plugin module unavailable")
+            shared_plugins = root.parent
+        elif pinned_workspace:
+            from agents.runtime_inventory import _repo_marketplace_root, pinned_next_prompt_renderer
+            installed = ctx.hermes_home / "plugins" / name
+            if pinned_next_prompt_renderer(installed) != declaration:
+                raise HTTPException(404,"Plugin module unavailable")
+            shared_plugins = (_repo_marketplace_root() / "plugins").resolve(strict=True)
+            root = (shared_plugins / name).resolve(strict=True)
+        else:
+            root = Path(str(plugin.get("sourcePath") or "")).resolve(strict=True)
+            shared_plugins = (platform_runtime_root() / "plugins").resolve(strict=True)
         module_path = root / relative_path
         current = root
         for part in relative_path.parts:

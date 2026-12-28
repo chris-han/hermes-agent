@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 import json
-import fcntl
 import os
 from pathlib import Path
 import select
@@ -22,6 +21,8 @@ def reserve_host():
     path = os.environ.get("SEMANTIER_SDK_QUALIFICATION_LEDGER")
     if not path:
         return
+    import fcntl
+
     with open(path, "r+") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         data = json.load(f)
@@ -40,6 +41,10 @@ class ProfileSdk:
     """One worker/home for its whole lifetime; parent environment never changes."""
 
     def __init__(self, *, profile: Path, installation=None):
+        # Only this POSIX worker uses flock. Route discovery on Windows must
+        # not initialize a worker, weaken its lease or mutate the profile.
+        import fcntl
+
         self.installation = installation or UpstreamInstallation.from_environment()
         self.installation.verify()
         self.profile = Path(profile).absolute()

@@ -407,6 +407,17 @@ class TimerOccurrenceStore:
             AND provider_ref='core-one-shot:v1:'||timer_id AND core_binding_json IS NOT NULL
             AND scheduled_at::timestamptz<=%s::timestamptz"""
         args = [workflow_type, now]
+        if workflow_type == "managed_work.v1":
+            # The Admin platform wrapper drives only selected registered timers
+            # using this same provider; generic scans cannot consume them.
+            query += """ AND NOT EXISTS (
+                SELECT 1 FROM semantier_jobs j
+                WHERE j.job_id=t.core_binding_json::jsonb->>'work_id'
+                AND j.user_id=t.core_binding_json::jsonb#>>'{scope,user_id}'
+                AND j.workspace_id=t.core_binding_json::jsonb#>>'{scope,workspace_id}'
+                AND j.organization_id=t.core_binding_json::jsonb#>>'{scope,organization_id}'
+                AND j.payload_json::jsonb#>>'{input,kind}'='platform_public_data_refresh.v1'
+            )"""
         owner = scheduler_owner()
         if owner:
             query += """ AND EXISTS (

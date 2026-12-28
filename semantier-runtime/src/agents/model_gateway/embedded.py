@@ -10,7 +10,8 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import HTTPException
 from contracts.model_gateway import (
-    OPENAI_RESPONSES, OPENAI_RESPONSES_SOL_MODEL, OPENAI_RESPONSES_USAGE_PINS, canonical_hash, native_fingerprint,
+    OPENAI_RESPONSES, OPENAI_RESPONSES_SOL_MODEL, OPENAI_RESPONSES_ASTRA_MODEL, OPENAI_RESPONSES_ASTRA_USAGE_PINS,
+    OPENAI_RESPONSES_MODEL_BY_PINS, canonical_hash, native_fingerprint,
 )
 from agents.model_gateway.account_sync_store import AccountSyncStore
 from agents.model_gateway.embedded_registry import EmbeddedRegistry,PLATFORM_OWNER
@@ -221,11 +222,15 @@ class EmbeddedClient:
             raise HTTPException(409,'physical model changed; rebind required')
         if row['model_info'].get('blocked'):raise HTTPException(403,'physical model is blocked')
         self.supplier_secret(deployment,row)
-        responses = deployment.normalizer_version == OPENAI_RESPONSES_USAGE_PINS[0]
+        expected_model = OPENAI_RESPONSES_MODEL_BY_PINS.get((deployment.normalizer_version, deployment.inclusion_rules_version))
+        responses = expected_model is not None
         if responses and (self.env.get('SEMANTIER_ENVIRONMENT') != 'development'
-                          or row['litellm_params'].get('model') != OPENAI_RESPONSES_SOL_MODEL
-                          or row['model_info'].get('model_version') != deployment.model_version):
-            raise HTTPException(409, 'exact DEVELOPMENT Sol Responses binding required')
+                          or row['litellm_params'].get('model') != expected_model
+                          or row['model_info'].get('model_version') != deployment.model_version
+                          or expected_model == OPENAI_RESPONSES_ASTRA_MODEL
+                             and row['litellm_params'].get('api_base') != 'https://api.openai.com/v1'):
+            label = 'Astra' if expected_model == OPENAI_RESPONSES_ASTRA_MODEL else 'Sol'
+            raise HTTPException(409, 'exact DEVELOPMENT '+label+' Responses binding required')
         return {**row, 'physical_binding': extract_physical_binding(
             row['litellm_params'], deployment.provider, native_protocol=OPENAI_RESPONSES if responses else None,
         )}
@@ -274,6 +279,17 @@ class EmbeddedClient:
         if body.get('model')!=deployment.proxy_model:
             raise HTTPException(409,'embedded model binding mismatch')
         row=await self.verify_binding(deployment)
+        physical_binding=row['physical_binding']
+        astra=(deployment.normalizer_version,deployment.inclusion_rules_version)==OPENAI_RESPONSES_ASTRA_USAGE_PINS
+        if astra or body.get('reasoning_effort') == 'max':
+            if (not astra or physical_binding.get('provider_model_id') != OPENAI_RESPONSES_ASTRA_MODEL
+                    or physical_binding.get('native_protocol') != OPENAI_RESPONSES):
+                raise HTTPException(422,'exact Astra Responses max physical binding required')
+            from agents.model_gateway.capabilities import validate_astra_responses_request
+            validate_astra_responses_request({k:v for k,v in body.items() if k != 'semantier_task_context'},
+                structured_output=(deployment.capability_profile or {}).get('structured_output'))
+            physical_binding={**physical_binding,'expected_reasoning_effort':'max',
+                              'expected_max_output_tokens':body['max_completion_tokens']}
         secret=self.supplier_secret(deployment,row)
         params=row['litellm_params']
         context = self._openai_account_headers(row) if deployment.provider == 'openai' else {}
@@ -311,7 +327,7 @@ class EmbeddedClient:
                   'module_sha256':sha256(Path(litellm.__file__).read_bytes()).hexdigest()}
         attempt=AttemptCapture(attempt_id,invocation_id=invocation_id,provider=deployment.provider,
             transformation_identity=identity,
-            physical_binding=row['physical_binding'])
+            physical_binding=physical_binding)
         request={k:v for k,v in body.items() if k not in {'model','semantier_task_context'}}
         # OpenAI-compatible streaming APIs omit final usage unless requested.
         # Keep an explicit caller option intact; Bedrock reports native usage.
@@ -323,7 +339,11 @@ class EmbeddedClient:
             if row['physical_binding'].get('native_protocol') == OPENAI_RESPONSES:
                 from agents.model_gateway.capabilities import project_profile
                 approval = project_profile(deployment, row).get('capabilities', {}).get('structured_output')
-                result = await _sol_responses(client, request, attempt_id, structured_output=approval)
+                if astra:
+                    result = await _native_responses(client, request, attempt_id,
+                        model=OPENAI_RESPONSES_ASTRA_MODEL.removeprefix('openai/'), structured_output=approval)
+                else:
+                    result = await _sol_responses(client, request, attempt_id, structured_output=approval)
             else:
                 result=await litellm.acompletion(**request,model=params['model'],api_base=params['api_base'],
                     api_key=secret,num_retries=0,timeout=params['timeout'],client=client,caching=False,**provider_args)
@@ -344,6 +364,11 @@ class EmbeddedClient:
 
 
 async def _sol_responses(client, request, attempt_id, *, structured_output=False):
+    return await _native_responses(client,request,attempt_id,
+        model=OPENAI_RESPONSES_SOL_MODEL.removeprefix('openai/'),structured_output=structured_output)
+
+
+async def _native_responses(client, request, attempt_id, *, model, structured_output=False):
     """Use the SDK converter and the existing capture-bound OpenAI client."""
     from datetime import datetime, timezone
     from litellm.completion_extras.litellm_responses_transformation.transformation import (
@@ -352,10 +377,14 @@ async def _sol_responses(client, request, attempt_id, *, structured_output=False
     from litellm.litellm_core_utils.litellm_logging import Logging
     from litellm.types.llms.openai import ResponsesAPIResponse
     from litellm.types.utils import ModelResponse
-    from agents.model_gateway.capabilities import validate_sol_responses_request
+    from agents.model_gateway.capabilities import validate_astra_responses_request, validate_sol_responses_request
 
-    validate_sol_responses_request(request, structured_output=structured_output)
-    model = OPENAI_RESPONSES_SOL_MODEL.removeprefix('openai/')
+    if model == OPENAI_RESPONSES_ASTRA_MODEL.removeprefix('openai/'):
+        validate_astra_responses_request(request, structured_output=structured_output)
+    elif model == OPENAI_RESPONSES_SOL_MODEL.removeprefix('openai/'):
+        validate_sol_responses_request(request, structured_output=structured_output)
+    else:
+        raise ValueError('unsupported exact native Responses model')
     messages = request['messages']
     optional = {key: value for key, value in request.items()
                 if key not in ('messages', 'stream', 'temperature') and value is not None}
@@ -365,9 +394,11 @@ async def _sol_responses(client, request, attempt_id, *, structured_output=False
     conversion = LiteLLMResponsesTransformationHandler()
     wire = conversion.transform_request(model, messages, optional, {}, {}, logging)
     del wire['litellm_logging_obj'], wire['client']
+    if model == OPENAI_RESPONSES_ASTRA_MODEL.removeprefix('openai/'):
+        wire['service_tier'] = 'default'  # Pin Standard tariff, not auto/Fast; reasoning remains max.
     native = await client.responses.create(**wire, store=False, include=['reasoning.encrypted_content'])
     if native.model != model or native.status not in ('completed', 'incomplete'):
-        raise ValueError('exact terminal GPT-6.1 Sol response required')
+        raise ValueError('exact terminal '+model+' response required')
     return conversion.transform_response(
         model, ResponsesAPIResponse.model_validate(native.model_dump()), ModelResponse(), logging,
         wire, messages, optional, {}, None,
