@@ -139,25 +139,30 @@ def stage_parent_composition(parent: Path, hermes: Path) -> Path:
     import io
     import tarfile
 
+    git = "git.exe" if os.name == "nt" else "/usr/bin/git"
+
     paths = ['src', 'bootstrap/common_knowledge', 'docs/workshop/materials', 'pyproject.toml']
     licenses = 'docs/operational/evidence/windows-cpu-sensevoice-package-v1'
     paths += [f'{licenses}/{name}' for name in
               ('FunASR-MODEL-LICENSE.txt', 'export-LICENSE.txt', 'SenseVoice-model-card.md', 'license-provenance.json')]
-    if run('/usr/bin/git', '-C', str(parent), '--work-tree=' + str(parent), 'status', '--porcelain', '--untracked-files=all', '--', *paths):
+    if run(git, '-C', str(parent), '--work-tree=' + str(parent), 'status', '--porcelain', '--untracked-files=all', '--', *paths):
         raise ValueError('parent composition inputs must be committed and clean')
-    commit = run('/usr/bin/git', '-C', str(parent), '--work-tree=' + str(parent), 'rev-parse', 'HEAD')
+    commit = run(git, '-C', str(parent), '--work-tree=' + str(parent), 'rev-parse', 'HEAD')
     destination = hermes / 'semantier-runtime'
     if destination.exists():
         raise ValueError('composition destination already exists; preserve/reconcile it before restaging')
-    archive = subprocess.check_output(['/usr/bin/git', '-C', str(parent), '--work-tree=' + str(parent), 'archive', commit, '--', *paths])
+    archive = subprocess.check_output([
+        git, '-C', str(parent), '-c', 'core.autocrlf=false', '-c', 'core.eol=lf',
+        '--work-tree=' + str(parent), 'archive', commit, '--', *paths,
+    ], timeout=180)
     destination.mkdir()
     with tarfile.open(fileobj=io.BytesIO(archive)) as stream:
         for member in stream.getmembers():
             relative = Path(member.name)
             if relative.is_absolute() or '..' in relative.parts or not (member.isfile() or member.isdir()):
                 raise ValueError('parent composition contains an unsafe archive entry')
-        stream.extractall(destination)
-    provider = ast.parse((destination / 'src/plugins/sensevoice_stt/provider.py').read_text())
+        stream.extractall(destination, filter="data")
+    provider = ast.parse((destination / 'src/plugins/sensevoice_stt/provider.py').read_text(encoding='utf-8'))
     assets = next(ast.literal_eval(node.value) for node in provider.body
                   if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'ASSETS' for t in node.targets))
     revision = '2365baeacb507f821a0c8120fcee3d484dba7a07'
@@ -166,17 +171,17 @@ def stage_parent_composition(parent: Path, hermes: Path) -> Path:
     notice.write_text('SenseVoice Small — FunAudioLLM / Alibaba Group.\n'
         'INT8 ONNX export: ' + model_repo + ' at ' + revision + '.\n'
         'Model weights use the retained FunASR Model Open Source License Agreement1.1, not Apache2.0.\n'
-        'Full model terms, attribution and upstream model card: ' + licenses + '/\n', encoding='utf-8')
-    files = [{'path': str(p.relative_to(destination)), 'sha256': hashlib.sha256(p.read_bytes()).hexdigest()}
-             for p in sorted(destination.rglob('*')) if p.is_file()]
+        'Full model terms, attribution and upstream model card: ' + licenses + '/\n', encoding='utf-8', newline='\n')
+    files = [{'path': p.relative_to(destination).as_posix(), 'sha256': hashlib.sha256(p.read_bytes()).hexdigest()}
+             for p in sorted(destination.rglob('*'), key=lambda entry: entry.parts) if p.is_file()]
     manifest = dict(schema=1, parent_commit=commit, files=files,
                     models=[dict(name=name, bytes=size, sha256=digest,
                         url=f'https://huggingface.co/{model_repo}/resolve/{revision}/{name}')
                         for name, (size,digest) in assets.items()])
-    (destination / 'composition.json').write_text(json.dumps(manifest, indent=2)+'\n', encoding='utf-8')
+    (destination / 'composition.json').write_text(json.dumps(manifest, indent=2)+'\n', encoding='utf-8', newline='\n')
     # Some parent resources match ignore patterns in Hermes. Stage the exact
     # generated snapshot so its committed tree cannot omit manifest entries.
-    run('/usr/bin/git', '-C', str(hermes), 'add', '-f', '--', 'semantier-runtime')
+    run(git, '-C', str(hermes), 'add', '-f', '--', 'semantier-runtime')
     from scripts.bundles.parent_composition import verify as verify_parent_composition
     verified = verify_parent_composition(destination)
     if verified['parent_commit'] != commit:

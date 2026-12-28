@@ -123,3 +123,34 @@ def test_bad_composition_stops_the_isolated_launcher_before_pm_bootstrap(
     error = capfd.readouterr().err
     assert "parent composition integrity mismatch: MODEL-NOTICE.txt" in error
     assert "PM must not run" not in error
+
+
+def test_native_source_composition_preserves_committed_resource_paths_and_bytes(tmp_path, isolated_git_defaults):
+    from scripts.build_hermes_windows import stage_parent_composition
+
+    source = tmp_path / "Runtime source"
+    agent = tmp_path / "Agent source"
+    agent.mkdir()
+    _git(agent, "init", "-q")
+    licenses = "docs/operational/evidence/windows-cpu-sensevoice-package-v1/"
+    for key in [
+        "src/plugins/sensevoice_stt/provider.py", "src/prompts/chat/voice.json",
+        "bootstrap/common_knowledge/a", "docs/workshop/materials/b", "pyproject.toml",
+        *(licenses + name for name in ("FunASR-MODEL-LICENSE.txt", "export-LICENSE.txt",
+                                       "SenseVoice-model-card.md", "license-provenance.json")),
+    ]:
+        target = source / key
+        target.parent.mkdir(exist_ok=True, parents=True)
+        target.write_bytes(b"ASSETS = {}\n" if key.endswith(".py") else "声音\n".encode())
+    revision = _commit(source)
+    destination = stage_parent_composition(source, agent)
+    metadata = verify(destination)
+    assert metadata["parent_commit"] == revision
+    assert not (destination / "composition.json").read_bytes().count(b"\r")
+    for entry in metadata["files"]:
+        name = entry["path"]
+        assert "\\" not in name
+        staged = _git(agent, "show", ":semantier-runtime/" + name)
+        assert staged == (destination / name).read_bytes()
+        if name != "MODEL-NOTICE.txt":
+            assert staged == _git(source, "show", revision + ":" + name)
