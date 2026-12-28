@@ -9,7 +9,7 @@ from .resources import Sample
 
 _MAX_GAP_MS = 2500
 _MINIMUM = ("available", "commit", "vram", "disk")
-_MAXIMUM = ("resident", "gpu", "reads", "pages")
+_MAXIMUM = ("resident", "gpu", "reads", "pages", "pages_out")
 
 
 def resource_values(sample):

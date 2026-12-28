@@ -9,7 +9,7 @@ OK = Sample(13762, 40000, 10519, 38, 419123, 5, 11, 0)
 
 
 @pytest.mark.parametrize(("change", "cause"), [
-    ({"available": 8191}, "memory"), ({"commit": 16383}, "commit"),
+    ({"available": 6143}, "memory"), ({"commit": 16383}, "commit"),
     ({"vram": 8191}, "vram"), ({"disk": 35839}, "disk"),
     ({"reads": 129, "pages": 4097}, "pressure"),
 ])
@@ -33,11 +33,11 @@ def test_shared_gpu_at_high_utilization_is_eligible_only_with_stable_headroom():
 
 def test_stop_hysteresis_and_real_pressure_not_utilization_alone():
     g = Guard()
-    ok = replace(OK, available=4096, vram=1536, gpu=100, resident=3072)
+    ok = replace(OK, available=2048, vram=1536, gpu=100, resident=3072)
     for i in range(4):
         assert not g.observe(ok, live=True, now=i)
     for key, value, reason in [
-        ("available", 4095, "memory"), ("commit", 16383, "commit"),
+        ("available", 2047, "memory"), ("commit", 16383, "commit"),
         ("vram", 1535, "vram"), ("disk", 35839, "disk"), ("resident", 3073, "memory"),
     ]:
         assert Guard().observe(replace(ok, **{key: value}), live=True, now=5) == reason
@@ -118,24 +118,29 @@ def test_four_genuine_faults_do_not_rearm_on_reconnect():
 def test_observed_cold_peak_fits_below_revised_gates_and_preserves_reserve():
     # Largest successful Windows cold-start host draw in the initial A/B.
     gate = Guard()
-    start = replace(OK, available=8192)
+    start = replace(OK, available=6144)
     assert [gate.observe(start, live=False, now=i) for i in range(3)] == ["starting", "starting", ""]
     peak = replace(start, available=start.available - 3528, resident=2335, vram=2646)
     assert not gate.observe(peak, live=True, now=4)
-    assert gate.observe(replace(peak, available=4095), live=True, now=5) == "memory"
+    assert gate.observe(replace(peak, available=2047), live=True, now=5) == "memory"
     gate.failed("memory", 5)
     assert [gate.observe(start, live=False, now=i) for i in range(6,9)] == ["memory", "memory", ""]
 
 
-def test_boot_file_fault_bursts_remain_bounded_and_never_mask_low_headroom():
-    # Windows Memory/Page Reads includes mapped files. During a verified cold
-    # boot distinguish a short burst from sustained pressure with low reserves.
-    reads = replace(OK, reads=14078, pages=16107, available=11327, resident=443)
+def test_boot_page_ins_require_pressure_evidence_and_never_mask_low_headroom():
+    # The native trace showed >8 consecutive high page-in samples while
+    # mapping the checkpoint, with zero pages output and adequate reserves.
+    reads = replace(OK, reads=14078, pages=16107, available=4608, resident=443, pages_out=0)
     gate = Guard()
-    assert [gate.observe(reads, live=True, warming=True, now=i) for i in range(8)] == [""]*7 + ["pressure"]
-    assert gate.observe(replace(OK, available=6000), live=True, warming=True, now=9) == ""
-    low = replace(reads, available=6000)
-    assert [gate.observe(low, live=True, warming=True, now=i) for i in range(10,13)] == ["", "", "pressure"]
-    for key, val, why in [("available", 4095, "memory"), ("commit", 16383, "commit"),
+    for i in range(14):
+        assert not gate.observe(reads, live=True, warming=True, now=i)
+    assert gate.observe(replace(reads, pages_out=10), live=True, warming=True, now=14) == "pressure"
+    assert not gate.observe(OK, live=True, warming=True, now=15)
+    low = replace(reads, available=3071)
+    assert [gate.observe(low, live=True, warming=True, now=i) for i in range(16, 19)] == ["", "", "pressure"]
+    assert Guard().observe(replace(reads, available=6400), live=False, now=0) == "pressure"
+    gate = Guard()
+    assert [gate.observe(reads, live=True, now=i) for i in range(3)] == ["", "", "pressure"]
+    for key, val, why in [("available", 2047, "memory"), ("commit", 16383, "commit"),
                           ("vram", 1535, "vram"), ("resident", 3073, "memory")]:
         assert Guard().observe(replace(reads, **{key: val}), live=True, warming=True, now=0) == why

@@ -90,7 +90,7 @@ class WindowsResources:
     def _setup(self):
         _check(self.pdh.PdhOpenQueryW(None, 0, c.byref(self.query)))
         self.counters = []
-        for label in ("Page Reads/sec", "Pages Input/sec"):
+        for label in ("Page Reads/sec", "Pages Input/sec", "Pages Output/sec"):
             value = w.HANDLE()
             _check(self.pdh.PdhAddEnglishCounterW(
                 self.query, "\\Memory\\" + label, 0, c.byref(value),
@@ -171,6 +171,6 @@ class WindowsResources:
         return Sample(
             info.available * info.page_size >> 20,
             (info.limit - info.commit) * info.page_size >> 20,
-            gpu.free >> 20, util[0], free >> 20, *rates,
-            (rss + (1 << 20) - 1) >> 20,
+            gpu.free >> 20, util[0], free >> 20, rates[0], rates[1],
+            (rss + (1 << 20) - 1) >> 20, pages_out=rates[2],
         )

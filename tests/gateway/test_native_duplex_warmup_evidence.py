@@ -12,7 +12,7 @@ def test_complete_observations_keep_only_baseline_and_extrema():
     evidence = WarmupEvidence()
     evidence.begin(BASE, 0)
     evidence.observe(replace(BASE, available=7200, resident=2800, commit=34000,
-                             vram=1900, gpu=43, reads=150, pages=5000), 1)
+                             vram=1900, gpu=43, reads=150, pages=5000, pages_out=170), 1)
     evidence.observe(replace(BASE, available=8400, resident=2300, vram=2200), 2)
     evidence.finish("ready", 2.1)
     row, = evidence.snapshot()["completed"]
@@ -23,6 +23,7 @@ def test_complete_observations_keep_only_baseline_and_extrema():
     assert row["extrema"]["vram"] == 1900
     assert row["extrema"]["gpu"] == 43
     assert row["extrema"]["reads"] == 150
+    assert row["extrema"]["pages_out"] == 170
     assert row["extrema"]["pages"] == 5000
     assert row["samples"] == 3 and row["sample_coverage"]
 
@@ -62,8 +63,8 @@ def test_history_is_bounded_and_does_not_alter_admission():
         evidence.observe(BASE, i * 4 + 1)
         evidence.finish("ready", i * 4 + 2)
     assert len(evidence.snapshot()["completed"]) == 8
-    assert Guard().observe(replace(BASE, available=8191), live=False, now=100) == "memory"
-    assert Guard().observe(replace(BASE, available=4095), live=True, now=101) == "memory"
+    assert Guard().observe(replace(BASE, available=6143), live=False, now=100) == "memory"
+    assert Guard().observe(replace(BASE, available=2047), live=True, now=101) == "memory"
 
 
 def test_nonfinite_clock_and_invalid_object_are_censored():

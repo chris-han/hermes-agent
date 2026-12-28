@@ -78,6 +78,7 @@ class MemoryTrace:
             "schema": 1, "model": MODEL_ID, "started_at": stamp, "ended_at": None,
             "units": {"memory": "MiB", "gpu": "utilization_percent",
                       "reads": "page_reads_per_second", "pages": "pages_input_per_second",
+                      "pages_out": "pages_output_per_second",
                       "first_audio_ms": "last_voice_frame_received_to_first_worker_pcm_ms"},
             "sample_count": 0, "invalid_samples": 0, "missing_owned_gpu": 0,
             "dropped": 0, "gaps": 0, "max_gap_ms": 0, "extrema": {},
