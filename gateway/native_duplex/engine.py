@@ -48,7 +48,7 @@ class Conversation:
         self.output = SpeechQueue()
         self.features = deque()
 
-    def start(self, language, history):
+    def start(self, language, history, persona=""):
         if self.active or language not in ("zh", "en"):
             raise ValueError("invalid voice start")
         self.features.clear()
@@ -56,7 +56,10 @@ class Conversation:
         self.detector.reset()
         if self.direct:
             self.thinker.enable_interaction(delegate_enabled=self.delegate_enabled)
-        self.thinker.start(language, history)
+        if persona:
+            self.thinker.start(language, history, persona)
+        else:
+            self.thinker.start(language, history)
         self.turn = Utterance()
         self.unconfirmed = False
         self.floor = Floor()

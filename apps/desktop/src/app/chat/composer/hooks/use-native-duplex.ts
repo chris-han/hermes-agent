@@ -19,6 +19,11 @@ export interface FreshVoiceDraft {
   create(): Promise<string | null>
 }
 
+// The native worker's bootstrap deadline alone is 60s, after resource and
+// inventory qualification. Retain one explicit, cancellable intent for the
+// bounded full startup rather than requiring a second click during warmup.
+const START_DEADLINE_MS = 90_000
+
 interface VoiceStart {
   draft?: string
   attached?: string
@@ -208,13 +213,16 @@ export function useNativeDuplex(
   }, [binding, cancel, draft, key, observed, session])
 
   const start = useCallback(() => {
+    window.hermesDesktop?.logLine?.('[native-voice-start] explicit-start-request')
     if (intent.current) { return false }
 
     if (session) {
       if (owner.current?.start()) { return true }
-      if (!key || observed?.key !== key || observed.view.reason !== 'starting' ||
-          observed.view.modelAvailability === 'unavailable') { return false }
-      const request: VoiceStart = { attached: session, timeout: setTimeout(cancel, 45_000) }
+      const current = observed?.key === key ? observed.view : undefined
+
+      if (!key || (current && (current.reason !== 'starting' ||
+          current.modelAvailability === 'unavailable'))) { return false }
+      const request: VoiceStart = { attached: session, timeout: setTimeout(cancel, START_DEADLINE_MS) }
       intent.current = request
       setBinding({ request, created: session })
 
@@ -222,7 +230,7 @@ export function useNativeDuplex(
     }
     if (!canAttach || !draft) { return false }
 
-    const request: VoiceStart = { draft: draft.key, timeout: setTimeout(cancel, 45_000) }
+    const request: VoiceStart = { draft: draft.key, timeout: setTimeout(cancel, START_DEADLINE_MS) }
     intent.current = request
     setBinding({ request })
     void draft.create().then(created => {

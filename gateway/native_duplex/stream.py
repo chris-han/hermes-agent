@@ -89,14 +89,19 @@ class VoiceStream:
         if self.used or language not in ("zh", "en") or self.service.status(self.client) != "ready":
             raise PermissionError("native voice unavailable")
         self.used = True
+        started = perf_counter_ns()
+        logging.getLogger(__name__).info("Native voice scoped start accepted")
         epoch = uuid.uuid4().hex
         if self.direct:
             await self.chat.project_dialogue()
         history = self.chat.history()
-        if not await self.service.start(self.client, epoch, language, history):
+        persona = await asyncio.to_thread(self.chat.persona) if self.direct else ""
+        identity = {"persona": persona} if persona else {}
+        if not await self.service.start(self.client, epoch, language, history, **identity):
             raise PermissionError("voice already in use")
         self.chat.start(epoch, language)
         self.epoch = epoch
+        logging.getLogger(__name__).info("Native voice epoch ready duration_ms=%d", (perf_counter_ns() - started) // 1000000)
         await self.event("started", language=language)
 
     def _require_live(self):
@@ -256,6 +261,8 @@ class VoiceStream:
         if result["frame"] != self.sequence:
             raise ValueError("foreign microphone response")
         self.sequence += 1
+        if self.sequence == 1:
+            logging.getLogger(__name__).info("Native voice first microphone frame processed")
         # The renderer measures end-to-end queueing on its own monotonic
         # clock. Only relative durations cross the loopback boundary.
         await self.event(

@@ -136,6 +136,7 @@ export class LocalVoice {
 
   start(): boolean {
     if (!this.view.ready || this.view.modelAvailability !== 'available' || this.view.active || !this.send('start')) { return false }
+    window.hermesDesktop?.logLine?.('[native-voice-start] start-sent')
     this.update({ active: true, phase: 'idle' })
 
     return true
@@ -295,6 +296,7 @@ export class LocalVoice {
 
   private async open() {
     const audio = this.options.audio()
+    const started = performance.now()
     this.device = audio
 
     try {
@@ -304,6 +306,7 @@ export class LocalVoice {
       await audio.open(pcm => this.capture(pcm), reason => this.disconnect(reason ?? 'microphone'))
 
       if (this.closed) { return }
+      window.hermesDesktop?.logLine?.('[native-voice-start] capture-open durationMs=' + Math.round(performance.now() - started))
       this.update({ phase: 'listening', capturing: true })
     } catch {
       this.disconnect('microphone')

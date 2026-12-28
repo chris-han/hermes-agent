@@ -280,6 +280,59 @@ async def test_voice_status_keeps_model_supply_separate_from_start_eligibility(t
     assert not host.calls
 
 
+@pytest.mark.asyncio
+async def test_cold_witness_keeps_authorized_status_heartbeat_and_never_claims_ready(monkeypatch):
+    import threading
+    from gateway.native_duplex.session import Availability
+
+    host, stream = create()
+    stream.decode = None
+    gate = Availability(stream, "zh", "current")
+    release = threading.Event()
+    decoder = lambda _: "test"
+    def load():
+        release.wait(2)
+        return decoder
+    monkeypatch.setattr("gateway.native_duplex.session.open_witness", load)
+    ticks = []
+    async def refresh():
+        assert stream.decode is None
+        ticks.append(True)
+        if len(ticks) == 3:
+            release.set()
+    gate.refresh = refresh
+    try:
+        await gate.prepare_witness(timeout=.5, interval=.01)
+        assert len(ticks) >= 3 and stream.decode is decoder
+        assert not host.calls
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
+async def test_cold_witness_timeout_does_not_grant_capture(monkeypatch):
+    import threading
+    from gateway.native_duplex.session import Availability
+
+    host, stream = create()
+    stream.decode = None
+    gate = Availability(stream, "zh", "current")
+    release = threading.Event()
+    def load():
+        release.wait(2)
+        return lambda _: "late"
+    monkeypatch.setattr("gateway.native_duplex.session.open_witness", load)
+    async def refresh():
+        assert stream.decode is None
+    gate.refresh = refresh
+    try:
+        with pytest.raises(TimeoutError, match="witness bootstrap deadline"):
+            await gate.prepare_witness(timeout=.03, interval=.01)
+        assert stream.decode is None and not host.calls
+    finally:
+        release.set()
+
+
 async def _pending_turn():
     host, stream = create("first question")
     host.done.clear()

@@ -161,7 +161,7 @@ describe('native voice on the current Composer', () => {
 
       if (cause === 'different') { rerender('other') }
 
-      if (cause === 'timeout') { await act(async () => { await vi.advanceTimersByTimeAsync(60_000) }) }
+      if (cause === 'timeout') { await act(async () => { await vi.advanceTimersByTimeAsync(90_001) }) }
       rerender('created')
       await act(async () => { await vi.advanceTimersByTimeAsync(5) })
       const wire = sockets.at(-1)!
@@ -203,6 +203,28 @@ describe('native voice on the current Composer', () => {
     act(() => sockets[1].ready())
     expect(sockets[1].sent).toHaveLength(1)
     expect(sockets[1].sent[0]).toMatchObject({ type: 'voice.watch', session: 'b' })
+    expect(audio.open).toHaveBeenCalledOnce()
+  })
+
+  it('keeps one explicit cold Start through sixty seconds of authenticated readiness heartbeats', async () => {
+    const { result } = nativeDesktop()
+    act(() => { expect(result.current.start()).toBe(true) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+    const [wire] = sockets
+    wire.onopen?.()
+
+    for (let i = 0; i < 21; i++) {
+      await act(async () => {
+        wire.message({ type: 'voice.status', modelAvailability: 'available', instance: 'abc', language: 'zh', model: 'test',
+          preference: 'follow-ui', ready: false, reason: 'starting', inputHz: 16000, outputHz: 48000 })
+        await vi.advanceTimersByTimeAsync(3000)
+      })
+      expect(result.current.view?.active).toBe(true)
+    }
+    expect(audio.open).not.toHaveBeenCalled()
+    act(() => wire.ready())
+    expect(wire.sent.filter(msg => msg.type === 'voice.start')).toHaveLength(1)
+    await act(async () => { wire.message({ type: 'voice.started', language: 'zh' }) })
     expect(audio.open).toHaveBeenCalledOnce()
   })
 

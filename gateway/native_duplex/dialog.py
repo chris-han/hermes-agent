@@ -147,11 +147,11 @@ class Thinker:
     def decode_interaction(self, ids):
         return self.tokenizer.decode(ids, skip_special_tokens=False)
 
-    def start(self, language, history=""):
+    def start(self, language, history="", persona=""):
         if language not in ("zh", "en"):
             raise ValueError("unsupported language")
         if getattr(self, 'delegation', False):
-            ids = self.tokenizer.encode(native_system_prompt(language), add_special_tokens=False).ids
+            ids = self.tokenizer.encode(native_system_prompt(language, persona), add_special_tokens=False).ids
             if not ids or ids[0] != HEADER[0] or ids[-1] != END or len(ids) > 640:
                 raise ValueError("invalid native delegation prompt")
         else:

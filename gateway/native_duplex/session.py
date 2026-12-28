@@ -115,6 +115,25 @@ class Availability:
                                inputHz=16000, outputHz=48000)
             self.sent, self.last = now, status
 
+    async def prepare_witness(self, *, timeout=60., interval=.75):
+        """Keep authenticated heartbeat visible while the cold local decoder loads."""
+        started = time.monotonic()
+        task = asyncio.create_task(asyncio.to_thread(open_witness))
+        try:
+            while not task.done():
+                remaining = timeout - (time.monotonic() - started)
+                if remaining <= 0:
+                    raise TimeoutError("local voice witness bootstrap deadline")
+                done, _ = await asyncio.wait({task}, timeout=min(interval, remaining))
+                if not done:
+                    await self.refresh()
+            self.stream.decode = task.result()
+            log.info("Native voice witness ready duration_ms=%d", round((time.monotonic() - started) * 1000))
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
     async def handle(self, message):
         stream = self.stream
         if message.get("bytes") is not None:
@@ -175,7 +194,7 @@ async def _serve(runner, ws, connection):
     service.watch(client)
     try:
         await status.refresh(force=True)
-        stream.decode = await asyncio.to_thread(open_witness)
+        await status.prepare_witness()
         await status.serve()
     finally:
         try:

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 from gateway.config import Platform
 from gateway.session_contract import Submission
@@ -12,6 +14,29 @@ from hermes_state_runtime import get_session_admission
 
 from .history import DialogueHistory
 from .speech import trusted_text
+
+
+def identity_projection(soul):
+    """Bounded declarative identity, not the full agent prompt or policy."""
+    if not isinstance(soul, str):
+        return ""
+    for line in soul.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        # Only explicit identity and conversational-voice declarations cross
+        # this seam, not free-form instructions, code, links or role markers.
+        match = re.fullmatch(
+            r"(?:You are [^.!?<>`\[\]{}]{1,160}\.(?: Your voice is [^.!?<>`\[\]{}]{1,80}\.)?"
+            r"|你是[^。！？<>`\[\]{}]{1,160}。(?:你的语气是[^。！？<>`\[\]{}]{1,80}。)?)",
+            line.strip(),
+        )
+        if match:
+            try:
+                return trusted_text(match.group())
+            except ValueError:
+                return ""
+        break
+    return ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +104,23 @@ class Chat:
                 if pending.get(role):
                     recent.append({"role": role, "text": pending[role]})
         return json.dumps(recent[-12:], ensure_ascii=False, separators=(",", ":")) if recent else ""
+
+    def persona(self):
+        """Same scanned SOUL authority as Hermes, pinned to this Chat's profile."""
+        from agent.prompt_builder import DEFAULT_AGENT_IDENTITY, load_soul_md
+        from hermes_cli.profiles import read_profile_meta
+
+        self.verify()
+        home = Path(self.ref.profile_id)
+        identity = identity_projection(load_soul_md(home_override=home))
+        if identity:
+            return identity
+        # Unstructured SOUL cannot be projected wholesale. The existing
+        # profile display name is presentation metadata, not a new authority.
+        name = read_profile_meta(home).get("display_name", "")
+        if isinstance(name, str) and re.fullmatch(r"[^.!?。！？<>`\[\]{}\r\n]{1,80}", name):
+            return trusted_text(f"You are {name}.")
+        return identity_projection(DEFAULT_AGENT_IDENTITY)
 
     def start(self, epoch, language):
         self.verify()

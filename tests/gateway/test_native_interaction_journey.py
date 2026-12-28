@@ -44,7 +44,7 @@ class SyntheticInteraction(Native):
         self.delegate_words = delegate_words
         self.delegate_kind = kind
     def start(self, *args):
-        if len(args) == 2:  # Thinker epoch, not the synthetic Talker
+        if len(args) >= 2:  # Thinker epoch, not the synthetic Talker
             self.frame_id = 0
         super().start(*args)
     def interaction_user(self, words):
@@ -96,8 +96,8 @@ async def test_native_local_audio_while_hermes_work_is_pending(tmp_path, monkeyp
 
     class Device:
         def status(self, key): return "ready"
-        async def start(self, key, epoch, language, history):
-            reply, _ = exchange_frame(state, dict(op="start", epoch=epoch, language=language, history=history), b"")
+        async def start(self, key, epoch, language, history, **identity):
+            reply, _ = exchange_frame(state, dict(op="start", epoch=epoch, language=language, history=history, **identity), b"")
             return reply["op"] == "started"
         async def call(self, key, op, data=b"", **fields):
             return exchange_frame(state, dict(epoch=state.epoch, op=op, **fields), data)
