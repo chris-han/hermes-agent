@@ -587,6 +587,24 @@ function revealNarrowPane(id: string, mode: 'close' | 'open' | 'toggle'): boolea
   return true
 }
 
+// A global toggle is an explicit user choice, unlike an automatic resize.
+// If the newly requested lane cannot coexist with the opposite dock, close
+// that opposite lane before settling the selected lane. At the media floor
+// the selected lane still needs the existing overlay owner. Do not dispatch
+// a reveal event here: the fit change can precede the overlay's effect.
+function finishAsimovLaneOpen(side: TreeSide, paneId: string) {
+  if (!usesAsimovPaneLayout() || !$narrowViewport.get()) {
+    return
+  }
+
+  if (side === 'left') {
+    recordRightPaneChoice('closed')
+  }
+
+  setTreeSideCollapsed(side === 'left' ? 'right' : 'left', true)
+  setNarrowPaneReveal($narrowViewport.get() ? { id: paneId, pinned: true } : null)
+}
+
 // An edge belongs to the pane that sits on it: the flip (⌘\ / a mirrored
 // layout) puts the sessions sidebar on the right, and ⌘B keeps meaning the
 // sidebar, ⌘J the file tree — never "whatever is on the left".
@@ -622,6 +640,28 @@ export function toggleSidebarOpen() {
 // side: the outermost root-row column left of main, then fold/unfold it
 // through the tree's zone minimize (round-trips like the zone chevron).
 export function toggleLeftSide() {
+  if (usesAsimovPaneLayout() && $narrowViewport.get()) {
+    const group = leftSideGroup()
+
+    if (group) {
+      const shown = $narrowPaneReveal.get()?.id
+
+      if (shown && asimovPaneSide(shown) === 'left') {
+        setTreeSideCollapsed('left', true)
+        setNarrowPaneReveal(current => current?.id === shown ? null : current)
+
+        return
+      }
+
+      const pane = group.active ?? group.panes[0]
+      setTreeSideCollapsed('left', false)
+      restoreTreePane(pane)
+      finishAsimovLaneOpen('left', pane)
+
+      return
+    }
+  }
+
   if (revealNarrowPane(CHAT_SIDEBAR_PANE_ID, 'toggle')) {
     return
   }
@@ -656,6 +696,7 @@ export function toggleLeftSide() {
   }
 
   restoreTreePane(pane)
+  finishAsimovLaneOpen('left', pane)
 }
 
 /** ⌘-positional-left's dispatch gate: something foldable lives left of main. */
@@ -773,11 +814,12 @@ export function toggleAsimovRightLane() {
     restoreTreePane('files')
   }
 
-  const panes = track ? allPaneIds(track).filter(id => !$hiddenTreePanes.get().has(id)) : []
-  const active = track?.type === 'group' && panes.includes(track.active) ? track.active : panes[0]
+  const currentTrack = asimovRightTrack()
+  const panes = currentTrack ? allPaneIds(currentTrack).filter(id => !$hiddenTreePanes.get().has(id)) : []
+  const active = currentTrack?.type === 'group' && panes.includes(currentTrack.active) ? currentTrack.active : panes[0]
 
   recordRightPaneChoice((active ?? 'files') === 'files' ? 'files' : 'other')
-  revealAsimovPaneOnNarrow(active ?? 'files')
+  finishAsimovLaneOpen('right', active ?? 'files')
 }
 
 export function toggleRightSide() {
@@ -880,7 +922,7 @@ function leftSideShown(group: GroupNode): boolean {
 // to the semantic sidebar flag whenever no leaf column lives left of main
 // (nested split, main leftmost) — the same fallback toggleLeftSide presses.
 export const $leftSideOpen: ReadableAtom<boolean> = computed(
-  [$layoutTree, $collapsedTreeSides, $hiddenTreePanes, $sidebarOpen],
+  [$layoutTree, $collapsedTreeSides, $hiddenTreePanes, $sidebarOpen, $narrowViewport],
   () => {
     const group = leftSideGroup()
 

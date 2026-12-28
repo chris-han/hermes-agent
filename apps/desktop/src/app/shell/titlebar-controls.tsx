@@ -15,7 +15,7 @@ import { OrganizationBrand } from '@/components/organization-brand'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
 import { allPaneIds } from '@/components/pane-shell/tree/model'
 import { fixedTrackSize, resolveCssPx } from '@/components/pane-shell/tree/renderer/track-model'
-import { $hiddenTreePanes, $narrowPaneReveal, $narrowViewport, resetLayoutTree, rootRow, setTreeGroupMinimized } from '@/components/pane-shell/tree/store'
+import { $hiddenTreePanes, $narrowPaneReveal, $narrowViewport, asimovPaneSide, resetLayoutTree, rootRow, setTreeGroupMinimized } from '@/components/pane-shell/tree/store'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
@@ -188,6 +188,10 @@ function useDefaultRailWidth() {
   }, [hiddenTreePanes, paneContributions])
 }
 
+function isNarrowLeftRevealed(reveal: ReturnType<typeof $narrowPaneReveal.get>) {
+  return !!reveal && asimovPaneSide(reveal.id) === 'left'
+}
+
 export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }: TitlebarControlsProps) {
   const { locale, t } = useI18n()
   const { resolvedMode, setMode } = useTheme()
@@ -235,7 +239,7 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
 
   const leftEdge = browserEdge && browserRail?.side === 'left'
     ? browserEdge
-    : { open: asimov && narrowViewport ? narrowPaneReveal?.id === 'sessions' : leftSideOpen, toggle: toggleLeftSide }
+    : { open: asimov && narrowViewport ? isNarrowLeftRevealed(narrowPaneReveal) : leftSideOpen, toggle: toggleLeftSide }
 
   const rightEdge = asimov ? { open: contextualLaneOpen, toggle: toggleAsimovRightLane } : browserEdge && browserRail?.side === 'right'
     ? browserEdge
