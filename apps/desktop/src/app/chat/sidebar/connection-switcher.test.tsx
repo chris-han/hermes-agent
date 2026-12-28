@@ -289,7 +289,7 @@ describe('Semantier execution environment', () => {
     const view = render(<ConnectionSwitcher compact environmentTone="neutral" footer onConnect={onConnect} readiness="Ready" />)
     const healthy = screen.getByRole('button', { name: 'Execution environment: This device · Ready' })
     const glyphMarkup = healthy.querySelector('[data-slot="connection-glyph"]')?.outerHTML
-    const chevronMarkup = healthy.querySelector('[data-slot="statusbar-chevron"]')?.outerHTML
+    expect(healthy.querySelector('[data-slot="statusbar-chevron"]')).toBeNull()
 
     for (const [tone, status] of [
       ['neutral', 'Ready'],
@@ -309,7 +309,7 @@ describe('Semantier execution environment', () => {
       expect(label.classList.contains('text-destructive')).toBe(tone === 'error')
       expect(label.classList.contains('semantier-environment-connecting')).toBe(false)
       expect(trigger.querySelector('[data-slot="connection-glyph"]')?.outerHTML).toBe(glyphMarkup)
-      expect(trigger.querySelector('[data-slot="statusbar-chevron"]')?.outerHTML).toBe(chevronMarkup)
+      expect(trigger.querySelector('[data-slot="statusbar-chevron"]')).toBeNull()
     }
   })
 
@@ -317,6 +317,7 @@ describe('Semantier execution environment', () => {
     $connectionsRegistry.set(registry([connection('local', 'Local', 'local')]))
     const view = render(<ConnectionSwitcher compact environmentTone="neutral" onConnect={onConnect} readiness="Ready" />)
     const healthy = screen.getByRole('button', { name: 'Execution environment: This device · Ready' })
+    expect(healthy.querySelector('[data-slot="statusbar-chevron"]')).not.toBeNull()
     const glyph = healthy.querySelector('[data-slot="connection-glyph"]')!
     const glyphMarkup = glyph.outerHTML
 

@@ -24,7 +24,7 @@ export function useShowChatBar({
   resumeExhausted,
   routedSessionId,
   routedSessionView
-}: ShowChatBarOptions): boolean {
+}: ShowChatBarOptions, voiceCreationPending = false): boolean {
   const settledRoutedSessionRef = useRef<null | string>(null)
 
   if (!loadingSession && routedSessionView) {
@@ -37,8 +37,14 @@ export function useShowChatBar({
     hideComposer: resumeExhausted || isWatchWindow(),
     loadingSession,
     routedSessionId,
-    settledRoutedSessionId: settledRoutedSessionRef.current
+    settledRoutedSessionId: settledRoutedSessionRef.current,
+    voiceCreationPending
   })
+}
+
+/** The retained creation composer owns only its draft, not a mismatched loaded session. */
+export function isChatBarDisabled(gatewayOpen: boolean, loadingSession: boolean, routeMismatch: boolean): boolean {
+  return !gatewayOpen || (loadingSession && routeMismatch)
 }
 
 // While a session drag targets one of the surface's EDGES or a tab strip, the

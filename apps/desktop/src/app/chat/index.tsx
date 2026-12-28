@@ -60,7 +60,7 @@ import { primaryRouteSelectedSessionId, routeSessionId } from '../routes'
 import { titlebarHeaderBaseClass, titlebarHeaderShadowClass, titlebarHeaderTitleClass } from '../shell/titlebar'
 
 import { ChatDropOverlay } from './chat-drop-overlay'
-import { dropOverlayKind, useShowChatBar } from './chat-surface-state'
+import { dropOverlayKind, isChatBarDisabled, useShowChatBar } from './chat-surface-state'
 import { ChatSwapOverlay, ChatSyncBadge } from './chat-swap-overlay'
 import { ChatBar, ChatBarFallback } from './composer'
 import { FloatingComposerSurface } from './composer/floating-surface'
@@ -502,11 +502,20 @@ function useChatDraft(
   const gatewaySwapTarget = useStore($gatewaySwapTarget)
   const hydrationSyncProfile = useStore($hydrationSyncProfile)
   const gatewayOpen = gatewayState === 'open'
+  const [voiceCreationPending, setVoiceCreationPending] = useState(false)
+  const createVoice = useCallback(async () => {
+    setVoiceCreationPending(true)
+    try {
+      return await create?.() ?? null
+    } finally {
+      setVoiceCreationPending(false)
+    }
+  }, [create])
   const canCreate = primary && gatewayOpen && freshDraftReady && !gatewaySwapTarget && !stored && !active && !routed
 
   return {
     freshDraftKey, freshDraftReady, gatewayOpen, gatewaySwapTarget, hydrationSyncProfile,
-    createVoiceSession: canCreate ? create : undefined
+    voiceCreationPending, createVoiceSession: canCreate && create ? createVoice : undefined
   }
 }
 
@@ -660,7 +669,7 @@ const ChatViewContent = memo(function ChatViewContent({
   const routedSessionId = isPrimary ? routeSessionId(location.pathname) : selectedSessionId
   const isRoutedSessionView = Boolean(routedSessionId)
 
-  const { freshDraftKey, freshDraftReady, gatewayOpen, gatewaySwapTarget, hydrationSyncProfile, createVoiceSession } =
+  const { freshDraftKey, freshDraftReady, gatewayOpen, gatewaySwapTarget, hydrationSyncProfile, createVoiceSession, voiceCreationPending } =
     useChatDraft(isPrimary, storedId, activeSessionId, routedSessionId, onCreateVoiceSession)
 
   // The URL points at a session the store hasn't loaded yet (sidebar / cmd-K /
@@ -725,7 +734,7 @@ const ChatViewContent = memo(function ChatViewContent({
     resumeExhausted,
     routedSessionId,
     routedSessionView: isRoutedSessionView
-  })
+  }, voiceCreationPending)
 
   const threadKey = selectedSessionId || activeSessionId || (isRoutedSessionView ? location.pathname : 'new')
 
@@ -894,7 +903,7 @@ const ChatViewContent = memo(function ChatViewContent({
               <ChatBar
                 busy={busy}
                 cwd={currentCwd}
-                disabled={!gatewayOpen}
+                disabled={isChatBarDisabled(gatewayOpen, loadingSession, routeSessionMismatch)}
                 focusKey={activeSessionId}
                 freshDraftKey={freshDraftKey}
                 gateway={gateway}

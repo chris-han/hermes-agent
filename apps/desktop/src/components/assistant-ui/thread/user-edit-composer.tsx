@@ -13,6 +13,7 @@ import {
   useState
 } from 'react'
 
+import { PRIMARY_ICON_BTN } from '@/app/chat/composer/control-classes'
 import { ComposerDirectiveActions } from '@/app/chat/composer/directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from '@/app/chat/composer/drop-affordance'
 import {
@@ -62,10 +63,9 @@ import { hermesDirectiveFormatter } from '@/components/assistant-ui/directive-te
 import {
   StickyHumanMessageContainer,
   StopGlyph,
-  USER_ACTION_ICON_BUTTON_CLASS,
-  USER_ACTION_ICON_SIZE,
   USER_BUBBLE_BASE_CLASS
 } from '@/components/assistant-ui/thread/user-message'
+import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -875,7 +875,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
               // Match the main composer: allow macOS replacements, not spellcheck.
               autoCorrect={isMacPlatform() ? 'on' : 'off'}
               className={cn(
-                'ui-prompt-input-editor__input max-h-48 w-full resize-none overflow-y-auto bg-transparent p-0 pr-7 text-[length:var(--conversation-text-font-size)] text-foreground/95 outline-none',
+                'ui-prompt-input-editor__input max-h-48 w-full min-w-0 resize-none overflow-y-auto bg-transparent p-0 pr-[calc(var(--composer-control-primary-size,var(--composer-control-size))_+_var(--composer-control-gap))] text-[length:var(--conversation-text-font-size)] text-foreground/95 outline-none',
                 '**:data-ref-text:cursor-default',
                 expanded ? 'min-h-16' : 'min-h-[1.25rem]'
               )}
@@ -934,9 +934,10 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
                 {copy.attachingFile}
               </span>
             )}
-            <button
+            <Button
               aria-label={copy.sendEdited}
-              className={cn('absolute right-2 bottom-2 size-5', USER_ACTION_ICON_BUTTON_CLASS)}
+              className={cn(PRIMARY_ICON_BTN, 'absolute right-2 bottom-2 min-w-(--composer-control-primary-size,var(--composer-control-size)) min-h-(--composer-control-primary-size,var(--composer-control-size))')}
+              data-shape="round"
               disabled={!canSubmit || submitting || staging}
               onClick={() => {
                 const editor = editorRef.current
@@ -945,17 +946,15 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
                   submitEdit(editor)
                 }
               }}
-              // Keep focus in the editor on click: macOS doesn't focus a button
-              // on mousedown, so without this the arrow-click blurs the editor,
-              // the blur timer cancels the edit (tearing down the composer
-              // core), and the click's send() then throws against a dead core —
-              // the edit silently never sends. The restore button guards the
-              // same way.
+              // macOS does not focus buttons on mousedown. Preserve editor
+              // focus so blur cancellation cannot tear down the composer
+              // before send(); the restore button guards the same race.
               onPointerDown={event => event.preventDefault()}
+              size="icon"
               type="button"
             >
-              {submitting ? StopGlyph : <Codicon name="arrow-up" size={USER_ACTION_ICON_SIZE} />}
-            </button>
+              {submitting ? StopGlyph : <Codicon name="arrow-up" size="0.875rem" />}
+            </Button>
           </div>
         </div>
       </StickyHumanMessageContainer>

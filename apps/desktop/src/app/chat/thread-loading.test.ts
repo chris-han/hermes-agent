@@ -80,6 +80,13 @@ describe('composerStaysMounted', () => {
     ).toBe(true)
   })
 
+  it('keeps the explicit voice creation draft mounted through its route transition', () => {
+    const creation = { loadingSession: true, routedSessionId: 'created',
+      settledRoutedSessionId: null, voiceCreationPending: true }
+    expect(composerStaysMounted({ ...creation, hideComposer: false })).toBe(true)
+    expect(composerStaysMounted({ ...creation, hideComposer: true })).toBe(false)
+  })
+
   it('hides the composer while a different route is still loading', () => {
     expect(
       composerStaysMounted({

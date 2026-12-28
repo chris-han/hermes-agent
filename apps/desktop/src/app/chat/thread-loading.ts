@@ -44,18 +44,22 @@ export function composerStaysMounted({
   hideComposer,
   loadingSession,
   routedSessionId,
-  settledRoutedSessionId
+  settledRoutedSessionId,
+  voiceCreationPending = false
 }: {
   hideComposer: boolean
   loadingSession: boolean
   routedSessionId: null | string
   settledRoutedSessionId: null | string
+  voiceCreationPending?: boolean
 }): boolean {
   if (hideComposer) {
     return false
   }
 
-  if (!loadingSession) {
+  // The explicit voice-start draft owns its composer until session.create
+  // resolves; scope/readiness checks still fence capture.
+  if (!loadingSession || voiceCreationPending) {
     return true
   }
 

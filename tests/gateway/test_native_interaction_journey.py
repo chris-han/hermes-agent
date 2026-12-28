@@ -43,6 +43,10 @@ class SyntheticInteraction(Native):
         self.frame_id = 0
         self.delegate_words = delegate_words
         self.delegate_kind = kind
+    def start(self, *args):
+        if len(args) == 2:  # Thinker epoch, not the synthetic Talker
+            self.frame_id = 0
+        super().start(*args)
     def interaction_user(self, words):
         self.calls.append(("reorient", words))
     def enable_interaction(self, *, delegate_enabled=False):
@@ -232,6 +236,53 @@ async def test_cold_owner_recovers_unclosed_local_receipt_without_duplicate_or_p
         assert project_owner_idle(owner, ref, actor) == 0
         assert not route.dialogue_history.pending()
         assert not list_session_admissions(db, session_id=ref.session_id, pending_only=False)
+
+        # A second canonical session on the same owner/profile cannot inherit
+        # the preceding conversation, even when reusing the native worker.
+        new_ref = create_local_session(owner, actor, dict(
+            request_id="new-native", source="gui", cwd=str(tmp_path), model="thinking-model", toolsets=[]))
+        assert new_ref.session_id != ref.session_id
+        owner.sessions[new_ref.session_id].subscribers["window"] = replace(actor, transport_id="desktop")
+        other = Chat(SimpleNamespace(actor=actor, native_owner=True, authority=owner), new_ref)
+        assert "Original local question" in route.history() and "Local answer" in route.history()
+        assert other.history() == ""
+        model = SyntheticInteraction({0: START, 1: END, 20: START, 21: END})
+        state = SimpleNamespace(epoch=None, conversation=Conversation(
+            model, model, model, model, lambda _: [13, 14], direct=True))
+        for target, epoch in ((route, "reopen"), (other, "different")):
+            target.start(epoch, "en")
+            meta, _ = exchange_frame(state, dict(op="start", epoch=epoch,
+                                                  language="en", history=target.history()), b"")
+            assert meta["epoch"] == epoch
+            if epoch == "different":
+                with pytest.raises(ValueError, match="inactive native epoch"):
+                    exchange_frame(state, dict(op="listen", epoch="reopen", frame=0), SILENCE)
+            for sequence in range(4):
+                meta, _ = exchange_frame(state, dict(op="listen", epoch=epoch, frame=sequence), SILENCE)
+                assert "audio" not in meta and "interaction" not in meta
+            # Ordinary text in the SAME session uses its canonical queue
+            # independent of the live native microphone and never grants a
+            # different epoch permission to speak.
+            if epoch == "different":
+                from gateway.session_contract import Submission
+                owner._schedule = lambda ref: None
+                receipt = await owner.submit(actor, Submission(
+                    "typed-during-native", new_ref, {"text": "Typed request"}, "queue"))
+                assert receipt.ref == new_ref and receipt.status == "queued"
+                assert len(list_session_admissions(db, session_id=new_ref.session_id, pending_only=False)) == 1
+            for sequence in range(4, 20):
+                meta, _ = exchange_frame(state, dict(op="listen", epoch=epoch, frame=sequence),
+                                         SPEECH if sequence < 7 else SILENCE)
+            origin = meta["complete"][-1]
+            meta, _ = exchange_frame(state, dict(op="resolve", epoch=epoch, origin=origin,
+                                                  accepted=True, words="New question"), b"")
+            assert meta["accepted"] is True
+            for sequence in range(20, 23):
+                meta, _ = exchange_frame(state, dict(op="listen", epoch=epoch, frame=sequence), SILENCE)
+            assert meta["audio"] == [1, 0]
+            meta, _ = exchange_frame(state, dict(op="end", epoch=epoch), b"")
+            assert meta["op"] == "ended" and state.epoch is None
+            target.end()
     finally:
         db.close()
 
@@ -253,7 +304,7 @@ def test_private_channel_preserves_simultaneous_complete_witness_and_audio():
 
     # The caller finishes a physical utterance while the native model is
     # independently playing a direct reply. Previously this packet was lost.
-    model = SyntheticInteraction({13: START, 14: END})
+    model = SyntheticInteraction({29: START, 30: END})
     state = SimpleNamespace(epoch=None, conversation=Conversation(
         model, model, model, model, lambda _: [13, 14], direct=True))
     exchange_frame(state, dict(op="start", epoch="overlap", language="en", history=""), b"")
@@ -261,9 +312,17 @@ def test_private_channel_preserves_simultaneous_complete_witness_and_audio():
         for sequence in range(16):
             value = SPEECH if sequence < 3 else SILENCE
             meta, block = exchange_frame(state, dict(op="listen", epoch="overlap", frame=sequence), value)
-        assert meta["complete"] == [0, 2, 15]
+        assert meta["complete"] == [0, 2, 15] and "audio" not in meta
+        assert state.conversation.resolve_candidate(15, True, words="First question.")
+        for sequence in range(16, 32):
+            value = SPEECH if sequence < 19 else SILENCE
+            meta, block = exchange_frame(state, dict(op="listen", epoch="overlap", frame=sequence), value)
+        assert meta["complete"] == [16, 18, 31]
         assert meta["audio"] == [1, 0]
-        assert block == SPEECH * 3 + SILENCE * 13 + bytes(PLAY_BYTES)
+        assert len(block) == 21 * FRAME_BYTES + PLAY_BYTES
+        assert block[:5 * FRAME_BYTES] == SILENCE * 5
+        assert block[5 * FRAME_BYTES:-PLAY_BYTES] == SPEECH * 3 + SILENCE * 13
+        assert block[-PLAY_BYTES:] == bytes(PLAY_BYTES)
     finally:
         exchange_frame(state, dict(op="end", epoch="overlap"), b"")
 
@@ -298,7 +357,7 @@ def test_native_acknowledgment_audio_precedes_delegate_and_backchannel_has_no_ac
         for sequence in range(16):
             frame = c.ingest(sequence, SPEECH if sequence < 3 else SILENCE)
             assert frame.audio is None and not frame.interaction
-        assert c.resolve_candidate(frame.complete.completed, True)
+        assert c.resolve_candidate(frame.complete.completed, True, words="Look it up")
         opening = c.ingest(16, SILENCE)
         assert opening.started == 1 and opening.audio is None
         first = c.ingest(17, SILENCE)
@@ -333,5 +392,29 @@ def test_native_acknowledgment_audio_precedes_delegate_and_backchannel_has_no_ac
                                    words="请不要继续原题，深入判断这个问题。")
         assert ("reorient", "请不要继续原题，深入判断这个问题。") in model.calls
         assert not c.take_delegate(15, "Look it up")
+    finally:
+        c.end()
+
+
+@pytest.mark.parametrize("history", ["previous assistant response", ""])
+def test_fresh_native_epoch_never_speaks_until_current_input_is_witnessed(history):
+    # Simulate hostile stale lexical START/END predictions on silent input,
+    # independently of whether the correct scoped history is nonempty.
+    model = SyntheticInteraction({0: START, 1: END, 20: START, 21: END})
+    c = Conversation(model, model, model, model, lambda _: [13, 14], direct=True)
+    c.start("zh", history)
+    try:
+        assert ("start", "zh", history) in model.calls
+        for sequence in range(4):
+            frame = c.ingest(sequence, SILENCE)
+            assert frame.audio is None and frame.started is None and not frame.interaction
+        for sequence in range(4, 20):
+            frame = c.ingest(sequence, SPEECH if sequence < 7 else SILENCE)
+        assert frame.complete is not None
+        assert c.resolve_candidate(frame.complete.completed, True, words="新的问题。")
+        assert ("reorient", "新的问题。") in model.calls
+        for sequence in range(20, 23):
+            frame = c.ingest(sequence, SILENCE)
+        assert frame.audio is not None and frame.audio[:2] == (1, 0)
     finally:
         c.end()

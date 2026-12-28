@@ -23,6 +23,7 @@ import { MicrophoneButton } from './microphone-button'
 import { ModelPill } from './model-pill'
 import { ReasoningPill } from './reasoning-pill'
 import type { ChatBarState, VoiceStatus } from './types'
+import { VoiceElapsedText, VoiceLevelWaveform } from './voice-activity'
 import { VoiceMenu } from './voice-menu'
 
 // Re-exported: `context-menu.tsx` and other row neighbours have always reached
@@ -333,7 +334,13 @@ function ConversationPill({
     // Socket teardown owns discard/release; an extra abort would resume listening.
     return (
       <div className="ml-auto flex min-w-0 shrink items-center gap-(--composer-control-gap)">
-        <ComposerActivity label={label} thinking={native.capturing && status === 'thinking'} voice />
+        <ComposerActivity
+          backdrop={native.capturing && !muted ? <VoiceLevelWaveform backdrop level={native.level} /> : undefined}
+          label={label}
+          thinking={native.capturing && status === 'thinking'}
+          timer={native.capturing ? <VoiceElapsedText seconds={native.elapsedSeconds} /> : undefined}
+          voice
+        />
         {native.capturing ? muteControl : <span aria-hidden className="size-(--composer-control-size) shrink-0" />}
         <ComposerPrimaryAction
           canSubmit

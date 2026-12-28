@@ -28,6 +28,14 @@ export function errorCardText(
 ): ErrorCardText {
   const provider = errorProviderName(thread, surface)
 
+  // The canonical resolver sends this stable code before any model request.
+  // Use only its fixed remediation, never raw provider error details.
+  if (surface?.code === 'route_unconfigured' && surface.layer === 'provider') {
+    return { title: thread.errorLayers.provider,
+      body: 'The selected custom provider has no configured endpoint or credential. ' +
+        'Select a configured provider in the model menu, then send again.' }
+  }
+
   // A credential rejection is worded by HOW the provider is credentialed
   // (key vs sign-in), which the code alone (`auth`) cannot tell.
   if (surface?.layer === 'auth' && surface.authKind === 'oauth') {

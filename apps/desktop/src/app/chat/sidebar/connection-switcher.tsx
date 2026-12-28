@@ -395,9 +395,13 @@ function ConnectionSwitcherTrigger({
         )}
       </span>
       {!footer && readiness && !environmentTone && <span className="shrink-0 px-1 text-muted-foreground">{readiness}</span>}
-      <span className="inline-grid size-3 shrink-0 place-items-center" data-slot="statusbar-chevron"><Codicon aria-hidden="true" className="shrink-0 opacity-60" name="chevron-down" size={12} /></span>
+      <ConnectionTriggerChevron footer={footer} />
     </Button>
   )
+}
+
+function ConnectionTriggerChevron({ footer }: { footer: boolean }) {
+  return footer ? null : <span className="inline-grid size-3 shrink-0 place-items-center" data-slot="statusbar-chevron"><Codicon aria-hidden="true" className="shrink-0 opacity-60" name="chevron-down" size={12} /></span>
 }
 
 function ManageGatewaysLabel({ label }: { label: string }) {

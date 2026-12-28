@@ -90,6 +90,32 @@ describe('statusbar item visibility', () => {
     expect(Array.from(groups, group => group.getAttribute('data-footer-group'))).toEqual(['execution', 'interface'])
   })
 
+  it('keeps the labelled global footer menu actionable without a trailing chevron', async () => {
+    render(
+      <MemoryRouter>
+        <AsimovIconContext.Provider value={true}>
+          <StatusbarControls leftItems={[
+            item('layout-menu', 'Layout editor', {
+              accessibleLabel: 'Layout editor',
+              lockedVisible: true,
+              menuItems: [{ id: 'reset', label: 'Reset layout' }],
+              variant: 'menu'
+            })
+          ]} />
+        </AsimovIconContext.Provider>
+      </MemoryRouter>
+    )
+
+    const trigger = screen.getByRole('button', { name: 'Layout editor' })
+    expect(trigger.querySelector('[data-slot="statusbar-chevron"]')).toBeNull()
+    expect(trigger.getAttribute('aria-haspopup')).toBe('menu')
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    expect(await screen.findByRole('menuitem', { name: 'Reset layout' })).toBeTruthy()
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+  })
+
   it('shows an item once the user enables it from the bar context menu', async () => {
     const statusbar = bar([item('cron', 'Cron'), item('gateway-health', 'Gateway')])
 

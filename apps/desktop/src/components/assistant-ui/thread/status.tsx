@@ -190,13 +190,13 @@ export const ResponseLoadingIndicator: FC = () => {
   const elapsed = useElapsedSeconds(!awaitingInput && !dock?.voiceActive, undefined, turnStartedAt)
   const hint = useStatusHint(compacting, drafting, providerWait)
 
-  if (awaitingInput || dock?.voiceActive) {
+  if (awaitingInput) {
     return null
   }
 
   if (dock) {
     return (
-      <ComposerActivity label={hint} thinking timer={<ActivityTimerText aria-hidden={true} seconds={elapsed} />}>
+      <ComposerActivity assistantWait label={hint} thinking timer={<ActivityTimerText aria-hidden={true} seconds={elapsed} />}>
         {hint ? <WaitHint hint={hint} /> : null}
       </ComposerActivity>
     )

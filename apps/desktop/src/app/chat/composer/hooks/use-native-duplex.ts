@@ -20,7 +20,7 @@ export interface FreshVoiceDraft {
 }
 
 interface VoiceStart {
-  draft: string
+  draft?: string
   attached?: string
   timeout: ReturnType<typeof setTimeout>
 }
@@ -73,6 +73,7 @@ function nativeControls(
   const projection = nativeVoiceProjection(view, canAttach)
 
   const canStart = selected ? projection.canStart || projection.canAttach
+    || Boolean(key && !binding && view?.reason === 'starting' && view.modelAvailability !== 'unavailable')
     : status?.mode === 'gpt-live' ? status.available : undefined
 
   return { view, canStart }
@@ -92,8 +93,8 @@ export function useNativeDuplex(
   const release = useRef(beforeMicOpen)
   release.current = beforeMicOpen
 
-  // Only the blank composer's explicit click may span session creation. Match
-  // its returned runtime ID against the visible pane before spending it once.
+  // One deliberate click may wait for the exact session's authenticated
+  // readiness, including while a blank composer creates that session.
   const intent = useRef<VoiceStart | null>(null)
   const [binding, setBinding] = useState<{ request: VoiceStart; created?: string } | null>(null)
 
@@ -188,7 +189,7 @@ export function useNativeDuplex(
     const { request, created } = binding
 
     if (!session) {
-      if (request.attached || !canAttach || draft?.key !== request.draft) { cancel() }
+      if (request.attached || (draft && draft.key !== request.draft)) { cancel() }
 
       return
     }
@@ -201,16 +202,25 @@ export function useNativeDuplex(
       return
     }
 
-    if (created === session && observed?.key === key && observed.view.ready) {
+    if (created === session && observed?.key === key && observed.view.ready && owner.current?.start()) {
       cancel()
-      owner.current?.start()
     }
-  }, [binding, canAttach, cancel, draft?.key, key, observed, session])
+  }, [binding, cancel, draft, key, observed, session])
 
   const start = useCallback(() => {
     if (intent.current) { return false }
 
-    if (!canAttach || !draft) { return owner.current?.start() ?? false }
+    if (session) {
+      if (owner.current?.start()) { return true }
+      if (!key || observed?.key !== key || observed.view.reason !== 'starting' ||
+          observed.view.modelAvailability === 'unavailable') { return false }
+      const request: VoiceStart = { attached: session, timeout: setTimeout(cancel, 45_000) }
+      intent.current = request
+      setBinding({ request, created: session })
+
+      return true
+    }
+    if (!canAttach || !draft) { return false }
 
     const request: VoiceStart = { draft: draft.key, timeout: setTimeout(cancel, 45_000) }
     intent.current = request
@@ -224,7 +234,7 @@ export function useNativeDuplex(
     })
 
     return true
-  }, [canAttach, cancel, draft])
+  }, [canAttach, cancel, draft, key, observed, session])
 
   const end = useCallback(() => {
     if (intent.current) { cancel() } else { stop.current?.() }

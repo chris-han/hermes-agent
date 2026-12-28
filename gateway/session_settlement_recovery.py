@@ -49,6 +49,11 @@ def completion_payload(row, settled, response, captured):
     # Only the agent's reuse site sets this (never inferred from equal text): the
     # final repeats a reply the viewer already painted, so it settles in place.
     captured_result = (captured or {}).get('result') or {}
+    if settled['outcome'] == 'failed' and captured_result.get('failure_reason') == 'auth_permanent':
+        from agent.error_surface import build_error_surface_from_result
+        surface = build_error_surface_from_result(captured_result)
+        if surface and surface.get('code') == 'route_unconfigured':
+            complete['error_surface'] = surface
     if response and captured_result.get('response_reused'):
         complete['response_reused'] = True
     # The committed row addresses of the turn: a viewer binds the streamed reply to

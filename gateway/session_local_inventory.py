@@ -117,6 +117,20 @@ def _cli_skills():
     return grouped
 
 
+def _routable_provider(view):
+    """Expose the actual cloud selection, not the shared custom wire class.
+
+    A bound managed route records its own endpoint; use that exact witness.
+    Unbound or distinct custom endpoints retain their original identity.
+    """
+    provider = getattr(view, "provider", "") or ""
+    endpoint = str(getattr(view, "base_url", "") or "").rstrip("/")
+    binding = getattr(view, "_semantier_cloud_settings", None)
+    if provider == "custom" and endpoint and endpoint == str(getattr(binding, "base_url", "") or "").rstrip("/"):
+        return "semantier-cloud"
+    return provider
+
+
 def session_inventory(authority, policy, agent, cwd):
     """Main's banner/status fields for one session. Each section degrades to main's empty value on
     its own, so one failing builder never blanks the others (main wrapped each in ``suppress``)."""
@@ -130,7 +144,7 @@ def session_inventory(authority, policy, agent, cwd):
         if agent is not None:
             from agent.voice_turn_route import session_runtime_view
             view = session_runtime_view(agent)
-            info["provider"] = getattr(view, "provider", "") or ""
+            info["provider"] = _routable_provider(view)
             info["tools"] = _grouped(getattr(agent, "tools", None))
             info["system_prompt"] = getattr(agent, "_cached_system_prompt", "") or ""
             compressor = getattr(agent, "context_compressor", None)
@@ -197,7 +211,7 @@ def agent_inventory(agent) -> dict:
     info: dict = {}
     with contextlib.suppress(Exception):
         from agent.voice_turn_route import session_runtime_view
-        info["provider"] = getattr(session_runtime_view(agent), "provider", "") or ""
+        info["provider"] = _routable_provider(session_runtime_view(agent))
     with contextlib.suppress(Exception):
         info["tools"] = _grouped(getattr(agent, "tools", None))
     info["system_prompt"] = getattr(agent, "_cached_system_prompt", "") or ""

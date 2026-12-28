@@ -68,3 +68,12 @@ it('does not blame a slow reply when the provider could not be reached', () => {
   expect(copy.title).toBe('Could not reach the AI service')
   expect(copy.body).toContain('OpenCode Go could not be reached')
 })
+
+it('shows fixed actionable remediation for a missing custom route before any model request', () => {
+  const surface = parseErrorSurface({ layer: 'provider', code: 'route_unconfigured',
+    provider: 'custom', retryable: false, message: 'private diagnostic must not be rendered' })
+  const copy = errorCardText(TRANSLATIONS.en.assistant.thread, surface)
+  expect(copy.body).toContain('Select a configured provider in the model menu')
+  expect(copy.body).not.toContain('private diagnostic')
+  expect(surface?.retryable).toBe(false)
+})

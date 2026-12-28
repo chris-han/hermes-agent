@@ -2215,6 +2215,35 @@ body.guest-pointer-lock :is(webview, iframe) {
   white-space: nowrap;
 }
 
+/* Live duplex keeps the same text editor and one compact activity dock.
+   The passive meter never owns foreground state, focus or a hit target. */
+[data-slot='composer-activity'] > [data-slot='composer-voice-status'] {
+  position: relative;
+  isolation: isolate;
+  inline-size: 100%;
+  justify-content: center;
+  background: transparent;
+  color: var(--ui-text-primary);
+}
+
+[data-slot='composer-voice-status'] > [data-slot='duplex-level-backdrop'] {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  margin-inline: auto;
+  inline-size: 25%;
+  block-size: 20px;
+  z-index: 0;
+  color: var(--ui-text-tertiary);
+  opacity: 0.24;
+  pointer-events: none;
+}
+
+[data-slot='composer-voice-status'] > span {
+  position: relative;
+  z-index: 1;
+}
+
 [data-activity-label] {
   position: relative;
 }
@@ -4754,16 +4783,6 @@ html[data-hud-window] [data-slot='popover-content'] {
   block-size: 14px;
 }
 
-:root[data-hermes-design='asimov'] [data-slot='statusbar'] [data-slot='statusbar-chevron'] {
-  flex: none;
-  line-height: 1;
-  transition: transform 150ms ease;
-}
-
-:root[data-hermes-design='asimov'] [data-slot='statusbar'] [data-state='open'] [data-slot='statusbar-chevron'] {
-  transform: rotate(180deg);
-}
-
 :root[data-hermes-design='asimov'] [data-icon-face='avatar']::after {
   content: '';
   position: absolute;
@@ -5433,10 +5452,6 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 @media (max-width: 740px) {
   [data-slot='statusbar']:has([data-slot='shell-workbench-status']:not(:empty)) [data-slot='browser-status']:not(:has([aria-live], [data-state='active'])) {
-    display: none;
-  }
-
-  [data-slot='statusbar']:has([data-slot='shell-workbench-status']:not(:empty)) [data-slot='statusbar-chevron'] {
     display: none;
   }
 }

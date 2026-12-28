@@ -16,7 +16,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Tip, TipKeybindLabel, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { ContribRender } from '@/contrib/react/boundary'
 import { useI18n } from '@/i18n'
-import { AsimovIconContext, ChevronDown } from '@/lib/icons'
+import { AsimovIconContext } from '@/lib/icons'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { cn } from '@/lib/utils'
 import { $rightRailActiveTabId } from '@/store/layout'
@@ -349,7 +349,6 @@ const StatusbarItemView = memo(function StatusbarItemView({
           type="button"
         >
           {content}
-          {asimov && item.label && <ChevronDown aria-hidden className="size-3 shrink-0" data-slot="statusbar-chevron" />}
         </button>
       </DropdownMenuTrigger>
     )

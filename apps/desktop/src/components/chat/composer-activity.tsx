@@ -1,4 +1,4 @@
-import { createContext, type FC, type ReactNode, useCallback, useContext, useState } from 'react'
+import { createContext, type FC, type ReactNode, useCallback, useContext, useId, useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 import { useI18n } from '@/i18n'
@@ -7,15 +7,27 @@ import { useTheme } from '@/themes'
 type Dock = { element: HTMLDivElement; voiceActive: boolean }
 const ActivityDock = createContext<Dock | null>(null)
 const ConnectDock = createContext<((dock: Dock | null) => void) | null>(null)
+type AssistantWait = { owner: string; label: string; generic: boolean }
+const AssistantWaitContext = createContext<AssistantWait | null>(null)
+const PublishAssistantWait = createContext<((owner: string, label: string | null, generic: boolean) => void) | null>(null)
 
 // Belongs to one ChatView, even if two panes show the same stored session.
 // Portals follow the same dock when the user pops the composer out.
 export function ComposerActivityProvider({ children }: { children: ReactNode }) {
   const [dock, setDock] = useState<Dock | null>(null)
+  const [assistantWait, setAssistantWait] = useState<AssistantWait | null>(null)
+  // A stale indicator unmount cannot clear a newer wait in the same ChatView.
+  const publish = useCallback((owner: string, label: string | null, generic: boolean) => {
+    setAssistantWait(current => label !== null ? { owner, label, generic } : current?.owner === owner ? null : current)
+  }, [])
 
   return (
     <ConnectDock.Provider value={setDock}>
-      <ActivityDock.Provider value={dock}>{children}</ActivityDock.Provider>
+      <ActivityDock.Provider value={dock}>
+        <PublishAssistantWait.Provider value={publish}>
+          <AssistantWaitContext.Provider value={assistantWait}>{children}</AssistantWaitContext.Provider>
+        </PublishAssistantWait.Provider>
+      </ActivityDock.Provider>
     </ConnectDock.Provider>
   )
 }
@@ -70,15 +82,19 @@ export const ThreadThinking: FC<{ label: string; size?: 20 | 64 }> = ({ label, s
   )
 }
 
-// A single source supplies both the spoken label and the visible status.
-// A live voice session owns this position until its controls are released.
+// One dock owns visible and accessible status. A real independent assistant
+// wait may contribute its label while native voice owns the same surface.
 export function ComposerActivity({
+  assistantWait = false,
+  backdrop,
   children,
   label,
   thinking = false,
   timer,
   voice = false
 }: {
+  assistantWait?: boolean
+  backdrop?: ReactNode
   children?: ReactNode
   label?: string
   thinking?: boolean
@@ -86,8 +102,25 @@ export function ComposerActivity({
   voice?: boolean
 }) {
   const dock = useActivityDock()
+  const wait = useContext(AssistantWaitContext)
+  const publish = useContext(PublishAssistantWait)
+  const owner = useId()
+  const element = dock?.element
   const { locale, t } = useI18n()
-  const text = label || (locale === 'zh' ? '正在思考…' : `${t.composer.thinking}…`)
+  const generic = locale === 'zh' ? '正在思考' : t.composer.thinking
+  const text = label || `${generic}…`
+  const waitLabel = label || generic
+
+  useLayoutEffect(() => {
+    if (!assistantWait || !element || !publish) { return }
+    publish(owner, waitLabel, !label)
+
+    return () => publish(owner, null, false)
+  }, [assistantWait, element, label, owner, publish, waitLabel])
+
+  const visibleText = voice && wait && wait.label !== text && !(thinking && wait.generic)
+    ? `${text} · ${wait.label}`
+    : text
 
   if (!dock) {
     return voice ? (
@@ -103,13 +136,14 @@ export function ComposerActivity({
 
   return createPortal(
     <div
-      aria-label={text}
+      aria-label={visibleText}
       aria-live="polite"
       data-slot={voice ? 'composer-voice-status' : 'aui_response-loading'}
       role="status"
     >
-      {thinking && <ThreadThinking label={text} size={20} />}
-      {children ?? (
+      {voice && backdrop}
+      {!voice && thinking && <ThreadThinking label={text} size={20} />}
+      {voice ? <span className="truncate">{visibleText}</span> : children ?? (
         <span className="truncate" data-activity-label={thinking ? text : undefined}>
           {text}
         </span>

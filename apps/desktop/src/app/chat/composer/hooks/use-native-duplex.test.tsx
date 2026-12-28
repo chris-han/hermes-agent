@@ -9,7 +9,7 @@ const audio = vi.hoisted(() => ({
   close: vi.fn(), open: vi.fn(), mute: vi.fn(), play: vi.fn(), stop: vi.fn(), drain: vi.fn()
 }))
 
-const pane = vi.hoisted(() => ({ visible: true }))
+const pane = vi.hoisted(() => ({ visible: true, draftReady: true }))
 vi.mock('@/components/pane-shell/pane-visibility', () => ({ usePaneVisible: () => pane.visible }))
 vi.mock('@/lib/native-duplex-audio', () => ({ DesktopAudio: class { constructor() { return audio } } }))
 vi.mock('@/api/client', async () => ({
@@ -59,12 +59,13 @@ function nativeDesktop(create?: () => Promise<string | null>) {
   $connection.set(conn as NonNullable<ReturnType<typeof $connection.get>>)
 
   return renderHook((session: string) => useNativeDuplex(session, 'zh-CN', async () => {},
-    create && !session ? { key: 'new', create } : undefined), { initialProps: create ? '' : 'a' })
+    create && !session && pane.draftReady ? { key: 'new', create } : undefined), { initialProps: create ? '' : 'a' })
 }
 
 afterEach(() => {
   cleanup()
   pane.visible = true
+  pane.draftReady = true
   vi.unstubAllGlobals()
   vi.useRealTimers()
   vi.clearAllMocks()
@@ -117,6 +118,21 @@ describe('native voice on the current Composer', () => {
     expect(audio.open).toHaveBeenCalledOnce()
   })
 
+  it('retains the explicit draft Start across the creation-route transient', async () => {
+    let complete!: (id: string) => void
+    const { result, rerender } = nativeDesktop(() => new Promise(resolve => { complete = resolve }))
+    act(() => { expect(result.current.start()).toBe(true) })
+    pane.draftReady = false
+    rerender('')
+    expect(result.current.view?.active).toBe(true)
+    await act(async () => { complete('created') })
+    rerender('created')
+    await act(async () => { await vi.advanceTimersByTimeAsync(3) })
+    act(() => sockets[0].ready())
+    expect(sockets[0].sent.map(msg => msg.type)).toEqual(['voice.watch', 'voice.start'])
+    expect(audio.open).not.toHaveBeenCalled()
+  })
+
   it('waits for both the real owner and the matching route when session creation resolves last', async () => {
     let complete!: (id: string) => void
     const { result, rerender } = nativeDesktop(() => new Promise(resolve => { complete = resolve }))
@@ -165,16 +181,18 @@ describe('native voice on the current Composer', () => {
     }
   )
 
-  it('cannot start until the authenticated handshake and cannot follow a chat change with an open mic', async () => {
+  it('one deliberate click waits for one authenticated handshake and cannot follow a chat change with an open mic', async () => {
     const { result, rerender } = nativeDesktop()
-    expect(result.current.start()).toBe(false)
+    expect(result.current.canStart).toBe(true)
+    act(() => { expect(result.current.start()).toBe(true) })
+    expect(audio.open).not.toHaveBeenCalled()
     await act(async () => { await vi.advanceTimersByTimeAsync(2) })
     const [first] = sockets
     act(() => first.ready())
     expect(first.sent[0]).toMatchObject({ session: 'a', profile: 'work', locale: 'zh-CN' })
+    expect(first.sent.map(msg => msg.type)).toEqual(['voice.watch', 'voice.start'])
     expect(audio.open).not.toHaveBeenCalled()
     await act(async () => {
-      expect(result.current.start()).toBe(true)
       first.message({ type: 'voice.started', language: 'zh' })
     })
     expect(audio.open).toHaveBeenCalledOnce()

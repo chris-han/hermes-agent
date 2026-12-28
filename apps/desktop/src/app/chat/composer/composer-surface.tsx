@@ -41,7 +41,8 @@ export function AdaptiveComposer({ approval, input, controls, leading, hintId, v
   hasText: boolean
 }) {
   const { t } = useI18n()
-  const active = voice.status !== 'idle'
+  // Native duplex owns the existing floating activity dock, never the editor.
+  const active = !voice.native && voice.status !== 'idle'
   // Chat restores focus on mount and after dictation. Only a direct pointer
   // interaction with the prompt should turn on the writing guide.
   const [showGuide, setShowGuide] = useState(false)

@@ -44,9 +44,13 @@ function formatElapsed(seconds: number) {
   return `${minutes}:${remainingSeconds.toString().padStart(2, '0')}`
 }
 
+export function VoiceElapsedText({ seconds }: { seconds: number }) {
+  return <span aria-hidden="true" className="font-mono text-xs tabular-nums text-muted-foreground">{formatElapsed(seconds)}</span>
+}
+
 // The recorder already owns the audio stream. Keep just a few seconds of
 // peak levels and paint them without re-rendering the editor on every tick.
-function DictationWaveform({ level }: { level: number }) {
+export function VoiceLevelWaveform({ level, backdrop = false }: { level: number; backdrop?: boolean }) {
   const path = useRef<SVGPathElement>(null)
   const readLevel = useEffectEvent(() => level)
 
@@ -67,8 +71,8 @@ function DictationWaveform({ level }: { level: number }) {
 
       for (let i = 0; i < count; i++) {
         const sample = motion?.matches ? 0 : (history[history.length - 1 - i] ?? 0)
-        const height = 0.25 + 9 * sample
-        line += 'M' + ((count - i) * 5 - 3) + ' ' + (11 - height) + 'v' + (height * 2)
+        const height = 0.25 + (backdrop ? 8 : 9) * sample
+        line += 'M' + ((count - i) * 5 - 3) + ' ' + ((backdrop ? 10 : 11) - height) + 'v' + (height * 2)
       }
 
       trace.setAttribute('d', line)
@@ -78,10 +82,10 @@ function DictationWaveform({ level }: { level: number }) {
     const timer = window.setInterval(paint, 55)
 
     return () => window.clearInterval(timer)
-  }, [])
+  }, [backdrop])
 
   return (
-    <svg aria-hidden="true" className="h-[22px] min-w-0 flex-1" data-slot="dictation-waveform">
+    <svg aria-hidden="true" className={backdrop ? undefined : 'h-[22px] min-w-0 flex-1'} data-slot={backdrop ? 'duplex-level-backdrop' : 'dictation-waveform'}>
       <path ref={path} stroke="currentColor" strokeLinecap="round" strokeWidth="2.25" />
     </svg>
   )
@@ -185,26 +189,25 @@ function PlaybackWaveform({ audioElement }: { audioElement: HTMLAudioElement | n
 export function VoiceActivity({ state }: { state: VoiceActivityState }) {
   const { t } = useI18n()
 
-  if (state.status === 'idle') {
+  if (state.native || state.status === 'idle') {
     return null
   }
 
   const recording = state.status === 'recording'
-  const title = state.native ? t.composer.listening : recording ? t.composer.dictating : t.composer.transcribing
+  const title = recording ? t.composer.dictating : t.composer.transcribing
 
   return (
     <div
-      aria-hidden={state.native ? true : undefined}
-      aria-live={state.native ? undefined : 'polite'}
+      aria-live="polite"
       className="flex min-w-0 items-center gap-2 px-1 text-xs text-foreground"
-      role={state.native ? undefined : 'status'}
+      role="status"
     >
       <span className="sr-only">{title}</span>
       <span aria-hidden="true" className="shrink-0 font-mono text-xs tabular-nums">
         {formatElapsed(state.elapsedSeconds)}
       </span>
       {recording ? (
-        <DictationWaveform level={state.level} />
+        <VoiceLevelWaveform level={state.level} />
       ) : (
         <span aria-hidden="true" className="truncate text-muted-foreground">{title}</span>
       )}

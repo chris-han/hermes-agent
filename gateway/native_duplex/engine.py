@@ -63,7 +63,10 @@ class Conversation:
         self.words = ForcedReply()
         self.direct_text = ""
         self.direct_stream = False
-        self.reorient = False
+        # A new epoch may carry read-only history, never an instruction to
+        # speak it. The same current-user witness gate as barge-in applies
+        # before the first lexical output of every epoch.
+        self.reorient = self.direct
         self.delegate_proposal = self.delegate_origin = self.delegate_result = None
         if self.direct:
             self.dialogue = NativeDialogue(self.thinker.decode_interaction, delegate_enabled=self.delegate_enabled)
@@ -79,6 +82,10 @@ class Conversation:
     def end(self):
         self.active = False
         self.abort()
+        # A new session must not inherit a retiring synthesis future. Cuts
+        # during a live conversation remain asynchronous; ending the epoch is
+        # the hard boundary before another lease can reuse this worker.
+        self.talker.synchronize()
         self.features.clear()
         self.turn = self.echo = self.words = self.dialogue = None
         self.delegate_proposal = self.delegate_origin = self.delegate_result = None

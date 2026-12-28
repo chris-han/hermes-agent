@@ -89,7 +89,7 @@ it('places a loading history cue at the same compact dock and yields to voice', 
 
   rerender(<Surface loading="session" messages={[]} voice voiceLabel="Thinking" />)
   expect(await within(dock).findByRole('status', { name: 'Thinking' })).toBeTruthy()
-  expect(container.querySelectorAll('[data-slot="aui_thread-thinking"]')).toHaveLength(1)
+  expect(container.querySelectorAll('[data-slot="aui_thread-thinking"]')).toHaveLength(0)
   expect(dock.querySelectorAll('[role="status"]')).toHaveLength(1)
 })
 
@@ -126,7 +126,7 @@ it('marks the responding agent once across a continued reply without relabelling
   expect(container.querySelector(avatar)).toBeNull()
 })
 
-it('gives a live voice session its own label and never announces two activities', async () => {
+it('combines a real assistant wait with voice text in one status and no second animation', async () => {
   const messages = [question, waiting]
   const { container, rerender } = render(<Surface messages={messages} />)
   const dock = container.querySelector<HTMLElement>(floating)!
@@ -134,14 +134,17 @@ it('gives a live voice session its own label and never announces two activities'
 
   for (const label of ['Listening', 'Thinking', 'Speaking', 'Muted']) {
     rerender(<Surface messages={messages} voice voiceLabel={label} />)
-    const status = await within(dock).findByRole('status', { name: label })
-    expect(status.textContent).toBe(label)
+    const combined = label === 'Thinking' ? label : label + ' · Thinking'
+    const status = await within(dock).findByRole('status', { name: combined })
+    expect(status.textContent).toBe(combined)
     expect(dock.querySelectorAll('[role="status"]')).toHaveLength(1)
     expect(container.querySelector('[data-slot="aui_response-loading"]')).toBeNull()
-    expect(container.querySelectorAll('[data-slot="aui_thread-thinking"]')).toHaveLength(label === 'Thinking' ? 1 : 0)
-    expect(within(container).getByRole('button', { name: 'Stop' }).parentElement?.textContent).toBe(label + 'Stop')
+    expect(container.querySelectorAll('[data-slot="aui_thread-thinking"]')).toHaveLength(0)
+    expect(within(container).getByRole('button', { name: 'Stop' }).parentElement?.textContent).toBe(combined + 'Stop')
   }
 
+  rerender(<Surface messages={[question, assistantMessage()]} voice voiceLabel="Listening" />)
+  expect(await within(dock).findByRole('status', { name: 'Listening' })).toBeTruthy()
   rerender(<Surface messages={[question, assistantMessage()]} />)
   await waitFor(() => expect(dock.childElementCount).toBe(0))
   expect(container.querySelector('[data-slot="composer-voice-status"]')).toBeNull()

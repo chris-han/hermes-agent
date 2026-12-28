@@ -188,6 +188,15 @@ def build_error_surface_from_result(result: Any, provider: str = "", model: str 
         retryable = result.get("failure_retryable")
         if not isinstance(retryable, bool):
             retryable = reason not in _NON_RETRYABLE_REASONS
+        # The runtime resolver's standardized preflight refusal is not an
+        # HTTP sign-in rejection. The canonical result marks it auth_permanent
+        # and zero API calls; only this exact message family receives route
+        # remediation. Never infer a provider from model name or copy raw error.
+        if (reason == "auth_permanent" and result.get("api_calls") == 0 and
+                error_text.startswith("provider 'custom' resolved without credentials (no endpoint or API key configured).")):
+            return {"layer": LAYER_PROVIDER, "code": "route_unconfigured", "retryable": False,
+                    "provider": "custom", "message": "The selected custom provider has no configured endpoint or credential. "
+                    "Select a configured provider in the model menu, then send again."}
         surface = _surface(_result_layer(reason, error_text, provider), reason, retryable, provider, model)
         # When the provider named the moment its limit lifts (Retry-After / ``resets_at``,
         # ``agent/turn_recovery.py::_stamp_limit_reset``) the card can say "Limit resets at HH:mm"

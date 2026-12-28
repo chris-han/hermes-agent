@@ -44,6 +44,9 @@ class Native:
     def cancel(self):
         pass
 
+    def synchronize(self):
+        pass
+
 
 @pytest.fixture
 def live():

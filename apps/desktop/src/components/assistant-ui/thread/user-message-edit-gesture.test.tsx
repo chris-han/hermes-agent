@@ -79,6 +79,12 @@ describe('edit send arrow — macOS click gesture (blur races cancel)', () => {
       })
 
       const send = await screen.findByRole('button', { name: 'Send edited message' })
+      expect(send.getAttribute('data-shape')).toBe('round')
+      expect(send.className).toContain('size-(--composer-control-primary-size,var(--composer-control-size))')
+      expect(send.className).toContain('shrink-0')
+      expect(send.className).toContain('min-w-(--composer-control-primary-size,var(--composer-control-size))')
+      expect(send.className).toContain('min-h-(--composer-control-primary-size,var(--composer-control-size))')
+      expect((send as HTMLButtonElement).disabled).toBe(false)
 
       // The real gesture: mousedown on the arrow (no focus on macOS) blurs the
       // editor to <body>, then the click fires the send, then the blur's 80ms
