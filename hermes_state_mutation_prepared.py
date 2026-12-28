@@ -59,6 +59,23 @@ def reasoning_in_transaction(db, conn, session_id, payload, prepared):
     return {session_id, snapshot['target']}, {'effort': payload['effort'], 'execution_generation': generation}
 
 
+def turn_budget_in_transaction(db, conn, session_id, payload, prepared):
+    """Return the actual read-back cap and its prior value in the durable CAS receipt."""
+    from gateway.session_policy import restore_policy
+
+    current = validate_prepared(db, conn, session_id, prepared)
+    previous = restore_policy(current['receipt']['policy']).max_turns
+    effective = restore_policy(prepared['policy']).max_turns
+    if effective != payload['max_turns']:
+        raise RuntimeStoreError('invalid_params')
+    snapshot, generation = _commit_policy(db, conn, session_id, prepared)
+    from hermes_cli.config import TURN_LIMIT_UNLIMITED
+    return {session_id, snapshot['target']}, {
+        'previous_max_turns': None if previous == TURN_LIMIT_UNLIMITED else previous,
+        'max_turns': effective, 'execution_generation': generation,
+    }
+
+
 def workspace_in_transaction(db, conn, session_id, payload, prepared):
     """The policy (execution cwd + TERMINAL_CWD) and every row of the conversation move together:
     the sidebar groups by the row's cwd/git identity, which a move REPLACES (main's update_session_cwd
@@ -75,4 +92,4 @@ def workspace_in_transaction(db, conn, session_id, payload, prepared):
 
 
 POLICY_HANDLERS = {'model': model_in_transaction, 'reasoning': reasoning_in_transaction,
-                   'workspace': workspace_in_transaction}
+                   'workspace': workspace_in_transaction, 'turn_budget': turn_budget_in_transaction}

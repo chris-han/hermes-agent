@@ -11,7 +11,7 @@ from hermes_state_runtime import RuntimeStoreError, mutate_runtime_session
 
 _METADATA = frozenset({'rename', 'archive', 'sidebar'})
 # Prepared off the commit like model, then published as a new frozen policy.
-_POLICY = frozenset({'model', 'reasoning', 'workspace'})
+_POLICY = frozenset({'model', 'reasoning', 'workspace', 'turn_budget'})
 _FIELDS = frozenset({'session_id', 'request_id', 'expected_revision', 'operation', 'payload'})
 
 
@@ -230,7 +230,7 @@ def _project_committed(authority, ref, operation, result):
     if operation == 'reasoning':
         # The picked level is the policy's now; a typed /reasoning override must not shadow it.
         authority.runner._set_session_reasoning_override(authority.sessions[ref.session_id].route, None)
-    if operation in {'reasoning', 'workspace'}:
+    if operation in {'reasoning', 'workspace', 'turn_budget'}:
         # Every viewer repaints its reasoning pill / workspace from the published policy, as main's
         # _emit_session_info did after the live change.
         from gateway.session_local import local_session_info
