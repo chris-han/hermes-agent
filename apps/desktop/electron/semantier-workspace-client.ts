@@ -381,10 +381,6 @@ export function desktopOperationsOwnerPath(url: URL): string | null {
 
 import { applicationOwnerPath, decodeApplicationResponse, decodeHostedProjectFileResponse, hostedProjectOwnerPath } from '../../shared/src/hosted-project-transport'
 
-function deviceProofHeaders(proof?: { ref: string; signature: string }): Record<string, string> {
-  return proof ? { 'X-Semantier-Device-Request': proof.ref, 'X-Semantier-Device-Signature': proof.signature } : {}
-}
-
 function workspaceTimeoutMs(path: string, hasBody: boolean, workbenchSession?: string) {
   return hasBody ? 120_000
     : path.startsWith('/auth/weixin/login/status?') ? 25_000
@@ -400,7 +396,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
   async function request(path: string, body?: Record<string, unknown>, method = 'POST', signal?: AbortSignal, scope?: WorkspaceScope,
                          workbenchSession?: string,
-                         worker?: { claim: string; executionRef?: string; localTurn?: boolean }, returnStatus = false, multipart?:FormData, application?: {id:string; revision:string}, deviceProof?: {ref:string;signature:string}) {
+                         worker?: { claim: string; executionRef?: string; localTurn?: boolean }, returnStatus = false, multipart?:FormData, application?: {id:string; revision:string}) {
     const hasBody=body!==undefined||multipart!==undefined
     const timeout = AbortSignal.timeout(workspaceTimeoutMs(path, hasBody, workbenchSession))
 
@@ -412,7 +408,6 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
       headers: {
         ...(hasBody ? { Origin:base.origin, 'X-Semantier-CSRF':'1' } : {}),
         ...(body ? { 'Content-Type': 'application/json' } : {}),
-        ...deviceProofHeaders(deviceProof),
         ...(application ? { 'X-Semantier-Application': application.id, 'X-Semantier-Installation': application.revision } : {}),
         ...(workbenchSession ? { 'X-Workbench-Session-Ref': workbenchSession } : {}),
         ...(worker ? { 'X-Semantier-Worker-Claim': worker.claim } : {}),
@@ -780,46 +775,6 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     },
     async personalLearningAction(command: Record<string, unknown>) {
       return (await request('/api/learning/action', command)).json()
-    },
-    async geoChallenge(scope: WorkspaceScope, command: Record<string,string>): Promise<Record<string,string>> {
-      const reply = await request('/api/cloud-provider/device/managed/operation-challenge', command, 'POST', undefined, scope)
-
-      return (await reply.json()).context
-    },
-    async geoExchange(scope: WorkspaceScope, path: string, body: Record<string,unknown>, ref: string, signature: string, deviceId: string) {
-      const result = path.endsWith('/result')
-      const { binding, receipt } = body
-      const digest = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
-
-      if (!partitionIdentity || partitionIdentity.aborted || base.protocol !== 'https:' || !/^\/api\/personal-capabilities\/geo\/(collect|inspect_turn)\/(pull|claim|start|result|reconcile)$/.test(path) ||
-          !/^mdr_[\w-]{32}$/.test(ref) || !/^[\w.:-]{1,256}$/.test(deviceId) ||
-          !signature || signature.length > 112 || !digest(binding) ||
-          (result ? !digest(receipt) : receipt !== undefined) ||
-          Object.keys(body).join(',') !== (result ? 'binding,receipt' : 'binding')) {
-        throw new Error('Invalid GEO proof')
-      }
-
-      // Both requests use the existing origin-bound Electron session. Only
-      // Inference receives the device signature. Never retry a partial pair.
-      const abort = new AbortController()
-      const signal = AbortSignal.any([partitionIdentity, abort.signal, AbortSignal.timeout(5000)])
-      const pair = { binding, device_id: deviceId, path, receipt: receipt ?? '', request_ref: ref }
-      const payload = result ? { binding, receipt } : { binding }
-
-      try {
-        const outcomes = await Promise.all([
-          request('/api/geo/device-pair', pair, 'POST', signal, scope),
-          request(path, payload, 'POST', signal, scope, undefined, undefined, false, undefined, undefined, {ref, signature}),
-        ].map(async response => (await response).json()))
-
-        if (signal.aborted || !outcomes.every(value => value?.state === 'RECORDED' && Object.keys(value).length === 1)) {
-          throw new Error('GEO proof outcome unknown')
-        }
-
-        return { state: 'RECORDED' as const }
-      } finally {
-        abort.abort()
-      }
     },
     async managedDevices(): Promise<ManagedDeviceInventory> {
       return (await request('/api/cloud-provider/device/managed')).json()
