@@ -221,12 +221,105 @@ describe('native voice on the current Composer', () => {
       })
       expect(result.current.view?.active).toBe(true)
     }
+
     expect(audio.open).not.toHaveBeenCalled()
     act(() => wire.ready())
     expect(wire.sent.filter(msg => msg.type === 'voice.start')).toHaveLength(1)
     await act(async () => { wire.message({ type: 'voice.started', language: 'zh' }) })
     expect(audio.open).toHaveBeenCalledOnce()
   })
+
+  it('retains one warm restart gesture after End before the new observer view commits', async () => {
+    const { result } = nativeDesktop()
+    await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+    const [first] = sockets
+    await act(async () => {
+      first.ready()
+      result.current.start()
+      first.message({ type: 'voice.started', language: 'zh' })
+    })
+    expect(audio.open).toHaveBeenCalledOnce()
+
+    // The previously rendered callback still sees ready until React commits
+    // End. The actual LocalVoice owner has already been synchronously retired.
+    const oldStart = result.current.start
+    act(() => {
+      result.current.end()
+      expect(oldStart()).toBe(true)
+      expect(oldStart()).toBe(false)
+    })
+    expect(first.close).toHaveBeenCalledOnce()
+    expect(result.current.view).toMatchObject({ active: true, ready: false, capturing: false })
+    await act(async () => { await vi.advanceTimersByTimeAsync(205) })
+    const second = sockets[1]
+    act(() => second.ready())
+    expect(second.sent.map(msg => msg.type)).toEqual(['voice.watch', 'voice.start'])
+    expect(audio.open).toHaveBeenCalledOnce()
+    await act(async () => { second.message({ type: 'voice.started', language: 'zh' }) })
+    expect(audio.open).toHaveBeenCalledTimes(2)
+  })
+
+  it('refuses an old session Start callback after another Chat becomes ready', async () => {
+    const { result, rerender } = nativeDesktop()
+    await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+    act(() => sockets[0].ready())
+    const oldStart = result.current.start
+
+    rerender('b')
+    await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+    const second = sockets[1]
+    act(() => second.ready())
+    act(() => { expect(oldStart()).toBe(false) })
+    expect(second.sent.map(msg => msg.type)).toEqual(['voice.watch'])
+    expect(audio.open).not.toHaveBeenCalled()
+
+    act(() => { expect(result.current.start()).toBe(true) })
+    expect(second.sent.map(msg => msg.type)).toEqual(['voice.watch', 'voice.start'])
+    expect(second.sent[1].session).toBe('b')
+  })
+
+  it.each(['end', 'memory', 'transport'])(
+    'clears a queued warm restart on %s without auto-capture on a later ready', async cause => {
+      const { result } = nativeDesktop()
+      await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+      const [first] = sockets
+      await act(async () => {
+        first.ready()
+        result.current.start()
+        first.message({ type: 'voice.started', language: 'zh' })
+      })
+      expect(audio.open).toHaveBeenCalledOnce()
+
+      act(() => {
+        const readyStart = result.current.start
+        result.current.end()
+        expect(readyStart()).toBe(true)
+      })
+
+      if (cause === 'end') { act(() => result.current.end()) }
+
+      if (cause === 'transport') {
+        const conn = $connection.get()
+        act(() => $connection.set(null))
+        act(() => $connection.set(conn))
+      }
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(205) })
+      const wire = sockets.at(-1)!
+
+      if (cause === 'memory') {
+        act(() => {
+          wire.onopen?.()
+          wire.message({ type: 'voice.status', modelAvailability: 'available', instance: 'abc', language: 'zh', model: 'test',
+            preference: 'follow-ui', ready: false, reason: 'memory', inputHz: 16000, outputHz: 48000 })
+        })
+      }
+
+      act(() => wire.ready())
+      expect(wire.sent.some(msg => msg.type === 'voice.start')).toBe(false)
+      expect(audio.open).toHaveBeenCalledOnce()
+    }
+  )
 
   it('keeps a microphone refusal visible on passive recovery until a deliberate Start', async () => {
     const { result } = nativeDesktop()

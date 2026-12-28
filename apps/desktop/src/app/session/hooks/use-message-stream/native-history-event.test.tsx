@@ -11,7 +11,7 @@ it('hydrates committed native dialogue on the same fresh routed chat without wai
   const stream = renderMessageStream('voice-chat', { hydrateFromStoredSession: hydrate })
 
   const send = (sessionId: string, payload: Record<string, unknown>) =>
-    act(() => stream.handleEvent({ type: 'session.updated', session_id: sessionId, payload } as GatewayEvent))
+    act(() => stream.handleEvent({ type: 'session.updated', session_id: sessionId, payload } as unknown as GatewayEvent))
 
   send('other-chat', { session_id: 'voice-chat', history_changed: true, revision: 4 })
   send('voice-chat', { session_id: 'other-chat', history_changed: true, revision: 4 })

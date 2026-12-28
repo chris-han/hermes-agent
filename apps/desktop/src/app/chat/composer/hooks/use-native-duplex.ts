@@ -93,6 +93,9 @@ export function useNativeDuplex(
   const scope = useNativeVoiceScope(locale, session, draft)
   const { ambient, canAttach, connection, connectionId, endpoint, key, ownerScope, profile } = scope
   const [observed, setObserved] = useState<{ key: string; view: NativeView } | null>(null)
+  // Observer state changes synchronously, before React commits the next view.
+  // A Start gesture must use the current owner, not a prior render's readiness.
+  const latestObserved = useRef<{ key: string; view: NativeView } | null>(null)
   const owner = useRef<LocalVoice | null>(null)
   const stop = useRef<(() => void) | null>(null)
   const release = useRef(beforeMicOpen)
@@ -103,15 +106,16 @@ export function useNativeDuplex(
   const intent = useRef<VoiceStart | null>(null)
   const [binding, setBinding] = useState<{ request: VoiceStart; created?: string } | null>(null)
 
-  const cancel = useCallback(() => {
+  const cancel = useCallback((reason: string) => {
     if (intent.current) {
+      window.hermesDesktop?.logLine?.('[native-voice-start] intent-cleared reason=' + reason)
       clearTimeout(intent.current.timeout)
       intent.current = null
       setBinding(null)
     }
   }, [])
 
-  useLayoutEffect(() => cancel, [cancel, connection, ownerScope])
+  useLayoutEffect(() => () => cancel('scope-changed'), [cancel, connection, ownerScope])
 
   useLayoutEffect(() => {
     void refreshVoiceLiveStatus().catch(() => undefined)
@@ -127,14 +131,16 @@ export function useNativeDuplex(
     const changed = (view: NativeView) => {
       if (disposed) { return }
 
-      if (!view.ready && view.reason !== 'starting') { cancel() }
+      if (!view.ready && view.reason !== 'starting') { cancel(view.reason) }
 
       if (view.ready) { delay = 1000 }
 
       if (view.active) { warning = undefined }
 
       if (view.reason === 'microphone' || view.reason === 'overload') { warning = view.reason }
-      setObserved({ key, view: warning && view.ready ? { ...view, warning } : view })
+      const next = { key, view: warning && view.ready ? { ...view, warning } : view }
+      latestObserved.current = next
+      setObserved(next)
     }
 
     const observe = () => {
@@ -181,6 +187,7 @@ export function useNativeDuplex(
 
     return () => {
       disposed = true
+      latestObserved.current = null
       clearTimeout(timer)
       owner.current?.close()
       owner.current = null
@@ -194,7 +201,7 @@ export function useNativeDuplex(
     const { request, created } = binding
 
     if (!session) {
-      if (request.attached || (draft && draft.key !== request.draft)) { cancel() }
+      if (request.attached || (draft && draft.key !== request.draft)) { cancel('draft-changed') }
 
       return
     }
@@ -202,50 +209,71 @@ export function useNativeDuplex(
     request.attached ??= session
 
     if (request.attached !== session || (created && created !== session)) {
-      cancel()
+      cancel('session-changed')
 
       return
     }
 
-    if (created === session && observed?.key === key && observed.view.ready && owner.current?.start()) {
-      cancel()
+    const current = latestObserved.current
+
+    if (created === session && current?.key === key && current.view.ready && owner.current?.start()) {
+      cancel('start-sent')
     }
   }, [binding, cancel, draft, key, observed, session])
 
   const start = useCallback(() => {
     window.hermesDesktop?.logLine?.('[native-voice-start] explicit-start-request')
+
     if (intent.current) { return false }
 
     if (session) {
-      if (owner.current?.start()) { return true }
-      const current = observed?.key === key ? observed.view : undefined
+      // An old event callback must not Start a different session, even if the
+      // new observer is ready. Before queueing, re-read after any synchronous
+      // send failure, which can itself disconnect and revoke readiness.
+      if (!key || latestObserved.current?.key !== key) {
+        window.hermesDesktop?.logLine?.('[native-voice-start] start-rejected reason=scope')
 
-      if (!key || (current && (current.reason !== 'starting' ||
-          current.modelAvailability === 'unavailable'))) { return false }
-      const request: VoiceStart = { attached: session, timeout: setTimeout(cancel, START_DEADLINE_MS) }
+        return false
+      }
+
+      if (owner.current?.start()) { return true }
+
+      const current = latestObserved.current
+
+      if (current?.key !== key || current.view.reason !== 'starting' ||
+          current.view.modelAvailability === 'unavailable') {
+        window.hermesDesktop?.logLine?.('[native-voice-start] start-rejected reason=' + (current?.view.reason ?? 'scope'))
+
+        return false
+      }
+
+      const request: VoiceStart = { attached: session, timeout: setTimeout(() => cancel('timeout'), START_DEADLINE_MS) }
       intent.current = request
       setBinding({ request, created: session })
+      window.hermesDesktop?.logLine?.('[native-voice-start] intent-queued')
 
       return true
     }
+
     if (!canAttach || !draft) { return false }
 
-    const request: VoiceStart = { draft: draft.key, timeout: setTimeout(cancel, START_DEADLINE_MS) }
+    const request: VoiceStart = { draft: draft.key, timeout: setTimeout(() => cancel('timeout'), START_DEADLINE_MS) }
     intent.current = request
     setBinding({ request })
+    window.hermesDesktop?.logLine?.('[native-voice-start] intent-queued')
     void draft.create().then(created => {
       if (intent.current !== request) { return }
 
-      if (created) { setBinding({ request, created }) } else { cancel() }
+      if (created) { setBinding({ request, created }) } else { cancel('draft-create-failed') }
     }).catch(() => {
-      if (intent.current === request) { cancel() }
+      if (intent.current === request) { cancel('draft-create-failed') }
     })
 
     return true
-  }, [canAttach, cancel, draft, key, observed, session])
+  }, [canAttach, cancel, draft, key, session])
 
   const end = useCallback(() => {
-    if (intent.current) { cancel() } else { stop.current?.() }
+    if (intent.current) { cancel('end') } else { stop.current?.() }
   }, [cancel])
 
   const toggleMute = useCallback(() => owner.current?.toggleMute(), [])
