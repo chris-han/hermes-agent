@@ -180,8 +180,12 @@ driver cleans prior application outputs, revalidates each prepared component
 and refreshes source and bundled TUI helpers from the selected Git revision.
 Native dependency reuse binds the checkout, target, Python and Node ABIs,
 toolchain, feature selection, lockfiles and build recipes. The installed
-Node tree includes lifecycle output and workspace links. The operator's
-React compiler cache has its own verified destination and content keys.
+Node tree includes lifecycle output and workspace links. During shared
+renderer preparation the controller selects the cached Windows npm CLI at
+the version in the pinned Agent's `pm/lock.json`. It restores the process
+setting after the dependency driver exits. A missing or mismatched cache
+stops preparation. The operator's React compiler cache has its own verified
+destination and content keys.
 Sealed Python and PM environments use private files, including all baked
 bytecode. A missing toolchain identity prevents a hit. A stale prepared build
 fails verification. Repeat preparation under the same reservation to rebuild

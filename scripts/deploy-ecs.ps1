@@ -2569,7 +2569,25 @@ function Initialize-PinnedWorkspaceAgentDependencies {
   if($LASTEXITCODE -ne 0 -or $tracked){throw 'Shared renderer Agent checkout has tracked changes.'}
   $driver=Join-Path $agent 'scripts/build/node-deps.mjs'
   if(!(Test-Path -LiteralPath $driver -PathType Leaf)){throw 'Pinned Agent dependency driver is missing.'}
-  Run $Node @($driver,'--source',$agent,'--reuse','--workspace','apps/desktop','--workspace','ui-tui','--workspace','web')
+  # VS replaces PATH. Use the same PM-pinned npm as the isolated builder.
+  $lock=Get-Content -LiteralPath (Join-Path $agent 'pm\lock.json') -Raw | ConvertFrom-Json
+  $npmVersion=$lock.packages.npm.version
+  $npm=Join-Path $BuildCache "tools\npm-$npmVersion-win32-x64\node_modules\npm"
+  $cli=Join-Path $npm 'bin\npm-cli.js'
+  $manifest=Join-Path $npm 'package.json'
+  Assert-NoReparseAncestor $cli
+  Assert-NoReparseAncestor $manifest
+  if(!(Test-Path -LiteralPath $cli -PathType Leaf) -or !(Test-Path -LiteralPath $manifest -PathType Leaf) -or
+     (Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).version -cne $npmVersion){
+    throw "Pinned npm $npmVersion is missing or inconsistent in the Desktop tool cache."
+  }
+  $savedNpm=$env:NPM_EXECPATH
+  try{
+    $env:NPM_EXECPATH=$cli
+    Run $Node @($driver,'--source',$agent,'--reuse','--workspace','apps/desktop','--workspace','ui-tui','--workspace','web')
+  }finally{
+    $env:NPM_EXECPATH=$savedNpm
+  }
   # Probe the actual cross-checkout importer rather than the build working dir.
   $probe="const p=require('node:path'),root=process.argv[1],resolved=require('node:module').createRequire(p.join(root,'apps/desktop/src/components/asimov/asimov-allocated-rail.tsx')).resolve('@phosphor-icons/react'),rel=p.relative(root,resolved);if(p.isAbsolute(rel)||rel.split(p.sep)[0]==='..')throw Error('Shared renderer dependency escaped pinned Agent checkout')"
   Run $Node @('-e',$probe,$agent)
