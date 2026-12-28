@@ -29,7 +29,7 @@ import { dispatchPluginNativeNotification, type PluginNativeNotificationInput } 
 import { $petActive } from '@/store/pet'
 import { clearPetMessages, type PetSayOptions, sayPetMessage } from '@/store/pet-plugin-messages'
 
-import { hostedProjectOwnerPath, applicationOperation } from '../../../shared/src/hosted-project-transport'
+import { applicationOperation, applicationOwnerPath } from '../../../shared/src/hosted-project-transport'
 import type { WorkspaceScope } from '../../../shared/src/workspace-session'
 
 import { type GatewayEventListener, onGatewayEvent } from './events'
@@ -353,8 +353,8 @@ function createPluginLifetime(track: (dispose: () => void) => () => void) {
 
 function nativeProjectResponse(result: unknown): Response {
   if (result && typeof result === 'object' && 'bytes' in result && result.bytes instanceof ArrayBuffer &&
-      'contentType' in result && result.contentType === 'text/markdown') {
-    return new Response(result.bytes, { headers: { 'content-type': result.contentType } })
+      'contentType' in result && typeof result.contentType === 'string' && 'hash' in result && typeof result.hash === 'string') {
+    return new Response(result.bytes, { headers: { 'content-type': result.contentType, 'x-content-sha256': result.hash } })
   }
   return Response.json(result)
 }
@@ -407,10 +407,10 @@ export function createPluginContext(
         const path = url.slice('/api/semantier-proxy'.length)
         const method = init.method ?? 'GET'
         const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
-        const operation = applicationOperation(path, method)
+        const operation = applicationOperation(pluginId, path, method, body)
         const app = transport.application
         if (!app || !operation || !app.operations.includes(operation) ||
-            hostedProjectOwnerPath(path, method, body) !== url || (init.body != null && typeof init.body !== 'string') ||
+            applicationOwnerPath(pluginId, path, method, body) !== url || (init.body != null && typeof init.body !== 'string') ||
             !(await transport.authorize())) {throw new Error('Application request denied')}
         init.signal?.throwIfAborted()
         if (app.nativeOrigin) {

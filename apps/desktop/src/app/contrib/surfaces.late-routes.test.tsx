@@ -19,8 +19,9 @@ import type { WiringActions } from './types'
 
 vi.mock('@/store/connections', () => ({ $activeConnectionId: atom('local') }))
 vi.mock('@/store/gateway', () => ({ $gateway: atom<unknown>(null) }))
-vi.mock('@/store/profile', () => ({ $activeGatewayProfile: atom('default') }))
+vi.mock('@/store/profile', () => ({ $activeGatewayProfile: atom('default'), $showAllProfiles: atom(false) }))
 vi.mock('@/store/session', () => ({
+  $currentProvider: atom(null),
   $freshDraftReady: atom(false),
   $gatewayState: atom('open')
 }))

@@ -379,7 +379,7 @@ export function desktopOperationsOwnerPath(url: URL): string | null {
     : null
 }
 
-import { applicationOperation, decodeHostedProjectFileResponse, hostedProjectOwnerPath } from '../../shared/src/hosted-project-transport'
+import { applicationOwnerPath, decodeApplicationResponse, decodeHostedProjectFileResponse, hostedProjectOwnerPath } from '../../shared/src/hosted-project-transport'
 
 function deviceProofHeaders(proof?: { ref: string; signature: string }): Record<string, string> {
   return proof ? { 'X-Semantier-Device-Request': proof.ref, 'X-Semantier-Device-Signature': proof.signature } : {}
@@ -515,12 +515,12 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     },
     async applicationProject(scope: WorkspaceScope, id: string, revision: string, path: string,
                              method: string, body?: Record<string, unknown>) {
-      const resource = hostedProjectOwnerPath(path, method, body)
-      if (!resource || !applicationOperation(path, method) || !/^[a-z0-9][a-z0-9_-]*$/.test(id) ||
+      const resource = applicationOwnerPath(id, path, method, body)
+      if (!resource || !/^[a-z0-9][a-z0-9_-]*$/.test(id) ||
           !/^[a-zA-Z0-9.:+_-]{1,128}$/.test(revision)) {throw Error('Unsupported application operation')}
       const response = await request(resource, body, method, undefined, scope, undefined,
         undefined, false, undefined, { id, revision })
-      return decodeHostedProjectFileResponse(resource,method,response)
+      return decodeApplicationResponse(method,response)
     },
     async hostedProjectOperation(path: string, method: string, scope: WorkspaceScope, body?: Record<string, unknown>) {
       const resource = hostedProjectOwnerPath(path, method, body)

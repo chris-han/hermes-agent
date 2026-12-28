@@ -54,7 +54,7 @@ export function isHostedProjectId(v: unknown): v is string { return typeof v ===
 export function isHostedProjectEndpoint(path: string): boolean {
   try {
     const p = new URL(path, 'https://desktop.invalid').pathname
-    return p.startsWith('/api/geo/') || p === '/api/workspace/projects' || p.startsWith('/api/workspace/projects/') || p === '/api/files' &&
+    return p === '/api/workspace/projects' || p.startsWith('/api/workspace/projects/') || p === '/api/files' &&
       new URL(path, 'https://desktop.invalid').searchParams.has('project')
   } catch { return false }
 }
@@ -70,39 +70,12 @@ function validSession(session: string) {
   return SESSION.test(session) && session !== '.' && session !== '..'
 }
 
-function reviewOwnerPath(body: Record<string, unknown>, resource: string): string | null {
-  const {version, selected, decision, channel, note} = body
-  if (typeof version !== 'string' || typeof selected !== 'string' || !/^[a-f0-9]{64}$/.test(version) ||
-      !/^[a-f0-9]{64}$/.test(selected) || typeof note !== 'string' || [...note].length > 8000) {return null}
-  if (decision === 'draft') {
-    return note.trim() && (channel === 'website' || channel === 'community' || channel === 'editorial') ? resource : null
-  }
-  return (decision === 'observe' || decision === 'gather') && channel === null ? resource : null
-}
-
-function geoOwnerPath(u: URL, method: string, body: unknown): string | null {
-  const p = u.pathname, get = method === 'GET', post = method === 'POST'
-  const q = u.searchParams
-  if (!isHostedProjectId(q.get('project')) || !revision(q.get('revision'))) {return null}
-  const resource = '/api/semantier-proxy' + u.pathname + u.search
-  if (p === '/api/geo/cases') {
-    return get && body === undefined && query(u, ['project', 'revision']) ? resource : null
-  }
-  const session = q.get('session') || ''
-  if (!query(u, ['project','revision','session','task_revision']) || !revision(q.get('task_revision')) ||
-      !validSession(session)) {return null}
-  if (get && body === undefined && (p === '/api/geo/observations' || /^\/api\/geo\/reviews\/[a-f0-9]{64}$/.test(p))) {return resource}
-  if (p !== '/api/geo/reviews' || !post || !exactBody(body, ['version','selected','decision','channel','note'])) {return null}
-  return reviewOwnerPath(body, resource)
-}
-
 /** Return only a permitted direct BFF or Runtime-proxy owner path. */
 export function hostedProjectOwnerPath(path: string, method: string, body?: unknown): string | null {
   if (!path.startsWith('/api/') || path.startsWith('//') || path.includes('#') || /[\\]/.test(path)) {return null}
   const u = new URL(path, 'https://desktop.invalid')
   if (path !== u.pathname + u.search) {return null}
   const p = u.pathname, get = method === 'GET', post = method === 'POST', head = method === 'HEAD'
-  if (p.startsWith('/api/geo/')) {return geoOwnerPath(u, method, body)}
   if (p === '/api/files') {
     const action=u.searchParams.get('action')
     const common=body===undefined && isHostedProjectId(u.searchParams.get('project')) && revision(u.searchParams.get('bindingRevision'))
@@ -179,23 +152,47 @@ async function readProjectBytes(response: Response) {
 
 export async function decodeHostedProjectFileResponse(resource:string, method:string, response:Response):Promise<unknown> {
   const url=new URL(resource,'https://desktop.invalid')
-  const geo = /^\/api\/semantier-proxy\/api\/geo\/reviews\/([a-f0-9]{64})$/.exec(url.pathname)
-  if (geo && response.headers.get('content-type')?.split(';')[0] !== 'text/markdown') {throw Error('Review type mismatch')}
-  if(!geo && (url.pathname!=='/api/files'||url.searchParams.get('action')!=='download')) {return response.json()}
-  const hash=response.headers.get(geo ? 'x-content-sha256' : 'x-source-hash')||''
+  if(url.pathname!=='/api/files'||url.searchParams.get('action')!=='download') {return response.json()}
+  const hash=response.headers.get('x-source-hash')||''
   if(!/^sha256:[a-f0-9]{64}$/.test(hash)) {throw new Error('Project file hash missing')}
-  if(!geo && method==='HEAD') {return {hash}}
-  if(method!=='GET'||hash!=='sha256:'+(geo?.[1] ?? url.searchParams.get('expectedSha256'))) {throw new Error('Project file hash mismatch')}
+  if(method==='HEAD') {return {hash}}
+  if(method!=='GET'||hash!=='sha256:'+url.searchParams.get('expectedSha256')) {throw new Error('Project file hash mismatch')}
   const raw = await readProjectBytes(response)
   const digest='sha256:'+Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',raw)),x=>x.toString(16).padStart(2,'0')).join('')
   if(digest!==hash){throw new Error('Project file bytes mismatch')}
-  return {hash,bytes:raw.buffer,contentType:geo ? 'text/markdown' : response.headers.get('content-type')||'application/octet-stream'}
+  return {hash,bytes:raw.buffer,contentType:response.headers.get('content-type')||'application/octet-stream'}
 }
 
-/** Operation names for the existing owner transport. Full request validation remains mandatory. */
-export function applicationOperation(path: string, method: string): string | null {
-  const endpoint = path.split('?')[0]
-  if (method === 'GET' && (endpoint === '/api/geo/cases' || endpoint === '/api/geo/observations' ||
-      /^\/api\/geo\/reviews\/[a-f0-9]{64}$/.test(endpoint))) {return 'geo.read'}
-  return method === 'POST' && endpoint === '/api/geo/reviews' ? 'geo.review' : null
+/** Application transport is limited to its own reviewed Hermes namespace.
+ * Operation-specific data validation and side-effect admission remain in the
+ * exact verified plugin and its existing owner services. */
+export function applicationOperation(id: string, path: string, method: string, body?: unknown): string | null {
+  if (!/^[a-z0-9][a-z0-9_-]*$/.test(id) || !path.startsWith('/api/plugins/') ||
+      path.includes('#') || path.includes('\\') || !['GET', 'HEAD', 'POST'].includes(method)) {return null}
+  let url: URL
+  try {url = new URL(path, 'https://desktop.invalid')} catch {return null}
+  if (path !== url.pathname + url.search) {return null}
+  const parts = url.pathname.split('/')
+  if (parts[3] !== id || parts[4] !== 'v1' || !/^[a-z][a-z0-9_.-]*$/.test(parts[5] || '') || parts.length < 7 ||
+      !parts.slice(6).every(p => /^[A-Za-z0-9_~.:-]+$/.test(p) && p !== '.' && p !== '..')) {return null}
+  if (method === 'POST' ? (!body || typeof body !== 'object' || Array.isArray(body)) : body !== undefined) {return null}
+  return parts[5]
+}
+
+export function applicationOwnerPath(id: string, path: string, method: string, body?: unknown): string | null {
+  return applicationOperation(id, path, method, body) ? '/api/semantier-proxy' + path : null
+}
+
+/** Immutable non-JSON artifacts can cross the native IPC only with verified bytes. */
+export async function decodeApplicationResponse(method: string, response: Response): Promise<unknown> {
+  const contentType = response.headers.get('content-type')?.split(';')[0] || ''
+  if (contentType === 'application/json' || contentType.endsWith('+json')) {return response.json()}
+  const hash = response.headers.get('x-content-sha256') || ''
+  if (!/^sha256:[a-f0-9]{64}$/.test(hash)) {throw Error('Application artifact hash missing')}
+  if (method === 'HEAD') {return {hash}}
+  if (method !== 'GET' || !/^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/i.test(contentType)) {throw Error('Application artifact unavailable')}
+  const raw = await readProjectBytes(response)
+  const digest = 'sha256:'+Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',raw)),x=>x.toString(16).padStart(2,'0')).join('')
+  if (digest !== hash) {throw Error('Application artifact bytes mismatch')}
+  return {hash, bytes:raw.buffer, contentType}
 }

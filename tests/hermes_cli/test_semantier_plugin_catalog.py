@@ -166,3 +166,33 @@ def test_local_setup_is_bound_to_only_one_exact_release(tmp_path, monkeypatch):
         claim=dict(row,**release,local_setup=[dict(rule,release=release)])
         with pytest.raises(ValueError):
             catalog.verify_setup_tree(claim,release,tmp_path)
+
+
+@pytest.mark.parametrize("redirect", [".", "desktop", "__pycache__"])
+def test_release_tree_rejects_redirected_directories_with_unchanged_bytes(tmp_path, redirect):
+    import os
+
+    root = tmp_path / "package"
+    (root / "desktop").mkdir(parents=True)
+    (root / "__pycache__").mkdir()
+    (root / "desktop" / "plugin.js").write_bytes(b"export {}")
+    digest = hashlib.sha256(b"desktop/plugin.js\0export {}\0").hexdigest()
+    release = dict(path="plugins/example", version="1.0.0", content_hash="sha256:" + digest)
+    manifest = dict(name="example", version="1.0.0")
+    catalog.verify_release_tree(release, manifest, root)
+    location, original = root / redirect, tmp_path / "original"
+    location.rename(original)
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(original), str(location))
+    else:
+        location.symlink_to(original, target_is_directory=True)
+    try:
+        assert (root / "desktop" / "plugin.js").read_bytes() == b"export {}"
+        with pytest.raises(ValueError, match="symbolic link|junction"):
+            catalog.verify_release_tree(release, manifest, root)
+    finally:
+        if os.name == "nt":
+            location.rmdir()
+        else:
+            location.unlink()
