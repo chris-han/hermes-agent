@@ -252,3 +252,55 @@ def test_existing_single_render_worker_waits_and_appends_without_new_playback():
         assert speech.ready_sentence("您好。继续") == ("您好。", "继续")
     finally:
         rendering.close()
+
+
+@pytest.mark.parametrize("evicted", [0, 428])
+def test_only_completed_tool_only_header_leaves_live_physical_context_intact(evicted):
+    from types import SimpleNamespace
+    thinker = Thinker.__new__(Thinker)
+    history = Buffer((1, 36, 1024), "last live frame")
+    thinker.fusion = SimpleNamespace(i={"history": history})
+    thinker.tool_history = Buffer(history.shape)
+    thinker.keep, thinker.position, thinker.offset, thinker.physical = 320, 1490, 80, 108
+    thinker.lexical = SimpleNamespace(predict=lambda *a, **kw: SimpleNamespace(token=TOOL_OPEN))
+
+    def advance(token, yielded, closed, dense):
+        assert not yielded and not closed and dense is None
+        thinker.position += 1
+        history.payload = token
+
+    thinker._advance = advance
+    assert thinker.interaction_header(delegate_enabled=True).token == TOOL_OPEN
+    thinker.interaction_tool_step(TOOL_OPEN)
+    # A sliding eviction moves the same RoPE positions within the retained suffix.
+    thinker.offset += evicted
+    thinker.position -= evicted
+    thinker.interaction_tool_step(42)
+    assert history.payload == 42
+    assert thinker.finish_tool() == PAD
+    assert history.payload == "last live frame"
+    assert thinker.position == 1490 - evicted
+    assert thinker.offset == 80 + evicted and thinker.physical == 108
+    # An inline call after spoken text has no independent header to discard.
+    thinker.interaction_tool_step(TOOL_OPEN)
+    assert thinker.finish_tool() == END
+    assert history.payload == TOOL_CLOSE
+    assert thinker.position == 1492 - evicted
+
+
+def test_interrupt_and_real_input_cannot_roll_back_an_abandoned_tool():
+    from types import SimpleNamespace
+    thinker = Thinker.__new__(Thinker)
+    history = Buffer((1, 36, 1024), "prior")
+    thinker.fusion = SimpleNamespace(i={"history": history})
+    thinker.tool_history = Buffer(history.shape)
+    thinker.keep, thinker.position, thinker.offset = 200, 245, 0
+    thinker.lexical = SimpleNamespace(predict=lambda *a, **kw: SimpleNamespace(token=TOOL_OPEN))
+    thinker._observe_yield = lambda *a: .001
+    thinker._advance = lambda *args: None
+    thinker.interaction_header(delegate_enabled=True)
+    thinker.interaction_tool_step(TOOL_OPEN)
+    thinker.step(PAD, True, False, "user correction")
+    history.payload = "new corrected turn"
+    assert thinker.finish_tool() == END
+    assert history.payload == "new corrected turn"

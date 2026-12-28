@@ -7,7 +7,7 @@ import numpy as np
 
 from .device import bf16, floats
 from .floor import END, PAD
-from .interaction import HEADER, LexicalHead, native_system_prompt
+from .interaction import HEADER, TOOL_CLOSE, TOOL_OPEN, LexicalHead, native_system_prompt
 
 _CONTEXT = 1536
 _BATCH = 32
@@ -102,6 +102,8 @@ class Thinker:
         self.freq = np.float32(1.) / np.float32(1e6) ** (np.arange(64, dtype="<f4") / 64)
         weights = device.parameters("fusion", banks["fusion"])
         self.fusion = device.graph("fusion", weights)
+        self.tool_history = device.allocate(self.fusion.i["history"].shape)
+        self.tool_start = None
         self.text = [TextProjection(device, spec, weights, k) for k in ("message", "first")]
         self.yield_head = device.graph("auxiliary")
         self.lexical = None
@@ -129,6 +131,7 @@ class Thinker:
             scene = self.encode(history)
             ids = [*ids[:-1], *_SCENE_SEPARATOR, *scene[-256:], END]
         self.keep = len(ids)
+        self.tool_start = None
         self.position = self.physical = self.offset = 0
         self.past.zero()
         self.fusion.i["history"].zero()
@@ -218,9 +221,18 @@ class Thinker:
         """The trained assistant prefix is non-acoustic; choose its real first word."""
         if self.lexical is None:
             raise RuntimeError("native interaction not enabled")
+        # A tool-only message is a proposal to Chat. Leaving its non-acoustic
+        # suffix in the listening context makes the model wait for a result
+        # through the next user turn. Preserve the live state on device.
+        start = None
+        if delegate_enabled:
+            self.tool_history.copy(self.fusion.i["history"])
+            start = self.position + self.offset
         for token in HEADER:
             x = self._advance(token, False, False, None)
-        return self.lexical.predict(x, delegate_enabled=delegate_enabled, require_word=True)
+        choice = self.lexical.predict(x, delegate_enabled=delegate_enabled, require_word=True)
+        self.tool_start = start if choice.token == TOOL_OPEN else None
+        return choice
 
     def interaction_tool_step(self, token):
         """Generated tool body occupies nonacoustic slots as upstream v5.1."""
@@ -228,10 +240,27 @@ class Thinker:
             raise RuntimeError("native interaction not enabled")
         return self.lexical.predict(self._advance(token, False, False, None), delegate_enabled=True)
 
+    def finish_tool(self):
+        """Return the next physical input after a complete, decoded proposal."""
+        start, self.tool_start = self.tool_start, None
+        if start is None:
+            # Inline calls belong to an already spoken response.
+            self._advance(TOOL_CLOSE, False, False, None)
+            return END
+        # _room may have slid the KV window during the bounded tool decode.
+        # Truncating its visible length masks discarded slots until overwritten.
+        position = start - self.offset
+        if not self.keep <= position <= self.position:
+            raise RuntimeError("native tool prefix outside retained context")
+        self.position = position
+        self.fusion.i["history"].copy(self.tool_history)
+        return PAD
+
     def interaction_step(self, token, yielded, closed, dense, *, pad_bias=0.0, delegate_enabled=False):
         """One physical native frame, genuine lexical and independent yield outputs."""
         if self.lexical is None or dense is None:
             raise RuntimeError("native interaction not enabled")
+        self.tool_start = None
         x = self._advance(token, yielded, closed, dense)
         score = self._observe_yield(x, closed)
         choice = self.lexical.predict(x, pad_bias=pad_bias, delegate_enabled=delegate_enabled)
@@ -241,6 +270,8 @@ class Thinker:
         """Advance the acoustic clock during correlated, verbatim result speech."""
         if dense is None:
             raise ValueError("missing native acoustic position")
+        # A yield or deferred physical input makes an interrupted call final.
+        self.tool_start = None
         return self._observe_yield(self._advance(token, yielded, closed, dense), closed)
 
     def _observe_yield(self, x, closed):

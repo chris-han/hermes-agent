@@ -309,3 +309,36 @@ def test_local_presentation_only_replaces_unverified_speaker_claims(message, exp
         assert reply == speech.copy[expect]
     speech.reset()
     assert not speech.pending and not speech.replaced
+
+
+@pytest.mark.parametrize("pending", ["partial", "in_chat"])
+def test_silence_never_forces_a_correction_and_resume_bias_is_turn_scoped(pending):
+    c, model = conversation({21: TOOL_OPEN})
+    if pending == "partial":
+        slow_tool(c, model, 48)
+    input_turn(c)
+    c.ingest(21, SILENCE)
+    if pending == "in_chat":
+        assert c.take_delegate(20, 21)
+    else:
+        assert c.dialogue.call is not None
+    biases = []
+    original = model.interaction_step
+
+    def predict(*args, **kwargs):
+        biases.append(kwargs["pad_bias"])
+        return original(*args, **kwargs)
+
+    model.interaction_step = predict
+    assert input_turn(c)[-1].complete is not None
+    assert not c.receive_delegate_result(20, "obsolete")
+    assert all(b == 0 for b in biases)
+    assert not c.ingest(c.turn.sequence, SILENCE).interaction
+    assert biases[-1] == -3.5
+    for _ in range(40):
+        assert not c.ingest(c.turn.sequence, SILENCE).interaction
+    assert biases[-1] == 0
+    assert input_turn(c)[-1].complete
+    assert not c.ingest(c.turn.sequence, SILENCE).interaction
+    assert biases[-1] == -1.5
+    c.end()

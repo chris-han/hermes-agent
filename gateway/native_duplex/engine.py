@@ -63,7 +63,7 @@ class Conversation:
         self.dialogue = NativeDialogue(self.thinker.decode_interaction, delegate_enabled=True)
         self.words = None
         self.direct_text = ""
-        self.direct_stream = self.suppressed = False
+        self.direct_stream = self.suppressed = self.resuming = False
         self.origin = self.delegate_proposal = self.delegate_origin = self.delegate_result = None
         self.playing = self.next_audio = None
         self.generation = self.index = 0
@@ -84,6 +84,7 @@ class Conversation:
         # An acoustic cut preserves the incoming correction. An explicit Stop
         # also withdraws the fragment already in the microphone queue.
         self.suppressed = self.turn.active and not barge
+        self.resuming = barge and (self.resuming or self.delegate_origin is not None)
         self.origin = self.delegate_proposal = self.delegate_origin = self.delegate_result = None
         self.talker.cancel()
         self.output.cancel()
@@ -232,9 +233,7 @@ class Conversation:
             events = dialogue.consume(choice.token)
             if dialogue.call is None:
                 if events[-1].kind == "delegate_proposal":
-                    # Process the close marker, then END on the next acoustic slot.
-                    self.thinker.interaction_tool_step(dialogue.previous)
-                    dialogue.previous = END
+                    dialogue.previous = self.thinker.finish_tool()
                 dialogue.reply = None
                 return events
         return ()
@@ -277,6 +276,7 @@ class Conversation:
         onset = not self.turn.active and evidence.audible and not echo
         if onset:
             if self.dialogue.call is not None:
+                self.resuming = True
                 self.dialogue.interrupt()
             self.origin = self.delegate_proposal = None
             self.suppressed = False
@@ -284,7 +284,9 @@ class Conversation:
         complete = self.turn.observe(sequence, clean, evidence)
         if self.turn.active and self.turn.voiced >= 8:
             # A substantial new voice turn defers the previous result to Chat.
-            self.delegate_result = self.delegate_origin = None
+            if self.delegate_origin is not None:
+                self.resuming = True
+                self.delegate_result = self.delegate_origin = None
         self.features.extend(self.listener.push(clean))
         if len(self.features) not in (1, 2):
             raise RuntimeError("invalid native input clock")
@@ -328,13 +330,19 @@ class Conversation:
         follow_up = self.origin is not None and self.dialogue.previous == END
         opening = self.origin is not None and self.playing is None and not writing and not follow_up
         quiet = sequence - self.turn.last
+        # Resume only a substantial new turn after a background request.
+        # Bias against PAD, never force a token or retry an expired origin.
+        resume = opening and self.resuming and self.origin.voiced >= 8
+        bias = -3.5 if resume else -1.5
         choice, score = self.thinker.interaction_step(
             *self.dialogue.input(), dense, delegate_enabled=True,
-            pad_bias=-1.5 if opening and 10 <= quiet <= 38 else 0.)
+            pad_bias=bias if opening and 10 <= quiet <= 38 else 0.)
         token = choice.token
         if not writing:
             if not (opening or follow_up) or token not in (START, TOOL_OPEN):
                 token = PAD
+            if opening and (quiet > 38 or token != PAD):
+                self.resuming = False
             if quiet > 38 and not follow_up:
                 self.origin = None
                 token = PAD
