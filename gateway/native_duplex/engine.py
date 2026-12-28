@@ -51,8 +51,8 @@ class Conversation:
         self.detector.reset()
         self.thinker.enable_interaction(delegate_enabled=True)
         self.speech = LocalSpeech(language, backend)
-        if backend:
-            persona = self.speech.context(persona)
+        # Present the verified model labels at the output boundary. Provider
+        # metadata in the acoustic prompt displaced language preferences.
         if persona:
             self.thinker.start(language, history, persona)
         else:

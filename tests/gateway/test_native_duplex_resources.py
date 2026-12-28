@@ -158,3 +158,15 @@ def test_active_read_only_file_paging_needs_pressure_evidence_with_cold_headroom
         for i, row in enumerate(rows):
             value = g.observe(replace(row, available=5631 if i == low else 5632), live=True, now=i)
         assert value == "pressure"
+
+
+def test_file_reads_with_replenishing_memory_after_startup_do_not_expire_a_lease():
+    # Windows cold lease while a separate managed package was being installed.
+    rows = [replace(OK, available=a, reads=r, pages=p, resident=1910, vram=2391)
+            for a, r, p in ((3485, 2108, 10283), (3779, 1466, 5285), (3953, 665, 5545))]
+    g = Guard()
+    assert [g.observe(row, live=True, now=i) for i, row in enumerate(rows)] == ["", "", ""]
+    for unsafe in (rows[::-1], [replace(rows[0], available=3071), *rows[1:]],
+                   [replace(rows[0], pages_out=1), *rows[1:]]):
+        g = Guard()
+        assert [g.observe(row, live=True, now=i) for i, row in enumerate(unsafe)] == ["", "", "pressure"]

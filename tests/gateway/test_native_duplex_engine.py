@@ -266,7 +266,8 @@ def test_untrusted_speech_and_history_cannot_report_identity_capability_or_succe
     model = Claim({21: START, **{i: 25 for i in range(22, 38)}, 38: END})
     model.spoken = []
     c = Conversation(model, model, model, model, lambda _: [13, 14])
-    c.start("zh", "", backend="gpt-test")
+    c.start("zh", "", persona="You are Semantier.", backend="gpt-test")
+    assert ("start", "zh", "", "You are Semantier.") in model.calls
     input_turn(c)
     turns = [c.ingest(i, SILENCE) for i in range(21, 40)]
     retained = "".join(e.delta for f in turns for e in f.interaction if e.kind == "reply_text")

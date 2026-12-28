@@ -55,9 +55,6 @@ class LocalSpeech:
         self.pending = ""
         self.replaced = False
 
-    def context(self, persona):
-        return "\n".join(part for part in (persona, self.identity, self.copy["identity_rule"]) if part)
-
     def _check(self, text):
         normalized = unicodedata.normalize("NFKC", trusted_text(text))
         if _STATUS.search(normalized):

@@ -83,10 +83,13 @@ class Guard:
         if not live and sample.paging:
             return "pressure"
         if len(self.window) == 3:
-            # File mapping on Windows counts as page input even with abundant
-            # free RAM. During playback require full cold headroom throughout
-            # that window. Never excuse concurrent page output or low memory.
-            floor = _LIVE_MIB + 1024 if warming else _COLD_MIB
+            # Windows also counts mapped file reads as page input. With
+            # zero output throughout, permit those reads during cold loading,
+            # with full cold headroom, or when RAM is being replenished on
+            # both intervals. Always retain a GiB above the live stop line.
+            first, middle, last = self.window
+            recovering = first.available < middle.available < last.available
+            floor = _LIVE_MIB + 1024 if warming or recovering else _COLD_MIB
             read_only = live and all(s.available >= floor and not s.pages_out for s in self.window)
             if not read_only and all(s.paging for s in self.window):
                 return "pressure"
