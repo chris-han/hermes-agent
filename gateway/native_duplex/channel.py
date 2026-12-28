@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import struct
+from dataclasses import asdict
 from time import perf_counter_ns
 
 from .speech import FRAME_BYTES
@@ -45,6 +46,8 @@ def receive(stream):
 
 _CONTROLS = {
     "resolve": lambda call, msg: call.resolve_candidate(msg["origin"], msg["accepted"]),
+    "delegate": lambda call, msg: call.take_delegate(msg["origin"], msg["words"]),
+    "interaction_result": lambda call, msg: call.receive_delegate_result(msg["origin"], msg["text"]),
     "answer": lambda call, msg: call.answer(msg["generation"], msg["origin"], msg["text"]),
     "drained": lambda call, msg: call.drained(msg["generation"]),
     "abort": lambda call, msg: call.abort(),
@@ -71,6 +74,10 @@ def exchange_frame(state, request, pcm):
             "interrupted": frame.interrupted, "finished": frame.finished, "echo": frame.echo,
             "processing_us": (perf_counter_ns() - started) // 1000,
         }
+        if frame.interaction:
+            response["interaction"] = [asdict(event) for event in frame.interaction]
+        if frame.started is not None:
+            response["started"] = frame.started
         block = b""
         done = frame.complete or frame.preview
         if done is not None:

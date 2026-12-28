@@ -14,9 +14,11 @@ _OUTPUT = struct.Struct("<II")
 
 
 class VoiceStream:
-    def __init__(self, ws, service, chat, client, scope, decode):
+    def __init__(self, ws, service, chat, client, scope, decode, *, direct=False):
         self.ws, self.service, self.chat = ws, service, chat
         self.client, self.scope, self.decode = client, scope, decode
+        self.direct = direct
+        self.witnessed = None
         self.epoch = self.evidence = self.review = self.stamp = None
         self.recognition = self.response = None
         self.used = False
@@ -39,6 +41,7 @@ class VoiceStream:
             self.recognition.cancel()
             await asyncio.gather(self.recognition, return_exceptions=True)
         self.evidence = self.recognition = self.review = self.stamp = None
+        self.witnessed = None
 
     async def _discard_response(self):
         self.chat.invalidate()
@@ -107,10 +110,31 @@ class VoiceStream:
         if not meta["accepted"]:
             raise PermissionError("expired microphone candidate")
         await self._discard_candidate()
+        if self.direct:
+            # Normal local speech remains in the interaction model. A complete
+            # witness is a prerequisite, never automatically a Hermes input.
+            self.witnessed = (stamp, words) if words is not None else None
+            await self._maybe_delegate()
+            if not self.playing:
+                await self.event("listening" if words is not None else rejected)
+            return
         if words is not None:
             await self._discard_response()
             self.response = asyncio.create_task(self._terminal(stamp, words))
         await self.event("thinking" if self.response else rejected)
+
+    async def _maybe_delegate(self):
+        if not self.direct or self.response is not None or self.witnessed is None:
+            return
+        stamp, words = self.witnessed
+        self._require_live()
+        meta, _ = await self.service.call(self.client, "delegate", origin=stamp[2], words=words)
+        if not meta["accepted"]:
+            return
+        self.witnessed = None
+        # The existing owner still admits/verifies the exact witnessed text.
+        # This task is independent of native audio and lexical progression.
+        self.response = asyncio.create_task(self._terminal(stamp, words))
 
     async def _terminal(self, stamp, words):
         turn = await self.chat.submit(stamp, words)
@@ -147,6 +171,11 @@ class VoiceStream:
             await self._resolve(reading.text)
 
     async def _answer(self, origin, words):
+        if self.direct and words:
+            meta, _ = await self.service.call(self.client, "interaction_result", origin=origin, text=words)
+            if not meta["accepted"] and not self.playing:
+                await self.event("inChat")
+            return
         if not words:
             await self.event("inChat")
             return
@@ -192,6 +221,15 @@ class VoiceStream:
             self.stamp = result["complete"]
             self.recognition = asyncio.create_task(self.evidence.finish(self.stamp, block))
             await self.event("checking")
+        if self.direct:
+            if any(e.get("kind") == "delegate_proposal" for e in result.get("interaction", ())):
+                await self._maybe_delegate()
+            if "started" in result:
+                if self.playing or result["started"] != self.generation + 1:
+                    raise ValueError("unexpected native local generation")
+                self.generation += 1
+                self.playing, self.finished, self.index = True, False, 0
+                await self.event("reply", generation=self.generation, preparationUs=0)
         if "audio" in result:
             await self._output(result["audio"], block)
         if self.playing and result["finished"] == self.generation:

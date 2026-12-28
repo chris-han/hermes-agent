@@ -168,7 +168,9 @@ async def _serve(runner, ws, connection):
                 active=lambda: service.lease is client and service.status(client) == "ready")
     chat.verify()
     await asyncio.to_thread(_settings)
-    stream = VoiceStream(ws, service, chat, client, scope, None)
+    # _settings already requires explicit local-duplex conversation selection.
+    # Never silently fall back to half-duplex terminal text on this route.
+    stream = VoiceStream(ws, service, chat, client, scope, None, direct=True)
     status = Availability(stream, hello["locale"], owner.instance_id)
     service.watch(client)
     try:

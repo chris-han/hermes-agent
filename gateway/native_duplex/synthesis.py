@@ -13,7 +13,7 @@ from time import perf_counter
 import numpy as np
 
 from .device import Device, bf16, floats
-from .speech import ACOUSTIC_END, SpeechChunk
+from .speech import ACOUSTIC_END, SpeechChunk, WAIT
 
 
 def _attention_mask(valid, capacity, previous, current):
@@ -199,6 +199,7 @@ class Talker:
     def cancel(self):
         self.queue.clear()
         self.tokens = ()
+        self.streaming = False
         self.index = 0
         self.pos = 0
         self.hidden = None
@@ -208,6 +209,17 @@ class Talker:
         self.queue.extend(chunks)
         if not self.queue:
             raise ValueError("empty native speech")
+
+    def start_stream(self, chunks):
+        self.start(chunks)
+        self.streaming = True
+
+    def append_stream(self, chunks, *, final=False):
+        if not self.streaming:
+            raise ValueError("native text stream closed")
+        self.queue.extend(chunks)
+        if final:
+            self.streaming = False
 
     def _begin(self, chunk: SpeechChunk):
         self.tokens = chunk.tokens
@@ -282,7 +294,7 @@ class Talker:
         start = perf_counter()
         if not self.tokens:
             if not self.queue:
-                return None
+                return WAIT if self.streaming else None
             self._begin(self.queue.popleft())
         elif self.index:
             # The next token consumes the feedback. The preceding audio

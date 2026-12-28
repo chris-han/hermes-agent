@@ -61,6 +61,7 @@ class Model:
         self.conversation = Conversation(
             ear, vad, thinker, talker,
             lambda text: voice.encode(text, add_special_tokens=False).ids,
+            direct=True, delegate_enabled=True,
         )
 
     def warm(self):

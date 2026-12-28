@@ -1,0 +1,227 @@
+"""Synthetic qualification of the actual compiled graph adapter and lexical state.
+
+No model or device is loaded, no user data/provider or business action.
+"""
+import asyncio
+import importlib.util
+from pathlib import Path
+import sys
+
+import numpy as np
+import pytest
+
+from gateway.native_duplex.device import bf16
+from gateway.native_duplex.floor import PAD, START, END
+
+ROOT = Path(__file__).resolve().parents[2] / "gateway" / "native_duplex"
+def load_candidate(name):
+    module_name = "gateway.native_duplex." + name
+    spec = importlib.util.spec_from_file_location(module_name, ROOT / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+speech = load_candidate("speech")
+interaction = load_candidate("interaction")
+dialog = load_candidate("dialog")
+from gateway.native_duplex.interaction import (
+    HEADER, VOCAB, TOOL_OPEN, TOOL_CLOSE, LexicalHead, NativeDialogue, choose,
+    decode_delegate, witnessed_task, native_system_prompt,
+)
+from gateway.native_duplex.dialog import Thinker
+
+def logits(**kwargs):
+    raw = np.zeros((1, VOCAB), dtype=np.float32)
+    for key, score in kwargs.items():
+        raw[0, int(key)] = score
+    return bf16(raw)
+
+
+class Buffer:
+    def __init__(self, shape, payload=None):
+        self.shape, self.dtype = shape, np.dtype("<u2")
+        self.payload = payload
+    def copy(self, other):
+        assert other.shape == self.shape and other.dtype == self.dtype
+        self.payload = other.payload
+    def get(self):
+        return self.payload
+
+
+class Graph:
+    def __init__(self, scores):
+        self.i = {"hidden": Buffer((1, 1, 1024))}
+        self.o = {"logits": Buffer((1, VOCAB), scores), "control": Buffer((1, 1, 1))}
+        self.runs = 0
+    def run(self):
+        self.runs += 1
+
+
+class Device:
+    def __init__(self, graph):
+        self.value = graph
+        self.requests = []
+    def graph(self, name):
+        self.requests.append(name)
+        return self.value
+
+
+def test_pinned_delegate_prompt_contains_only_the_scoped_v5_1_tool():
+    import json
+    for language in ("en", "zh"):
+        text = native_system_prompt(language)
+        assert text.startswith("<|im_start|>system\n")
+        assert text.count("<|im_start|>system\n") == 2 and text.endswith("<|im_end|>")
+        tool_json = text.split("<tools>\n", 1)[1].split("\n</tools>", 1)[0]
+        tool = json.loads(tool_json)["function"]
+        assert tool["name"] == "delegate"
+        assert tool["parameters"]["required"] == ["text"]
+        assert tool["parameters"]["additionalProperties"] is False
+        assert set(tool["parameters"]["properties"]) == {"text", "kind"}
+
+
+def test_original_lexical_shape_and_bf16_prediction():
+    graph = Graph(logits(**{str(PAD): 8, "25": 7, str(TOOL_OPEN): 9}))
+    device = Device(graph)
+    head = LexicalHead(device)
+    hidden = Buffer((1, 1, 1024), "normalized-final-block")
+    assert head.predict(hidden).token == PAD
+    assert head.predict(hidden, require_word=True).token == 25
+    assert head.predict(hidden, delegate_enabled=True).token == TOOL_OPEN
+    assert graph.i["hidden"].payload == "normalized-final-block"
+    assert graph.runs == 3 and device.requests == ["lexical"]
+
+
+def test_reject_malformed_graph_or_nonfinite_logits():
+    graph = Graph(logits(**{"1": 3}))
+    graph.o["logits"].shape = (1, VOCAB - 1)
+    with pytest.raises(ValueError): LexicalHead(Device(graph))
+    with pytest.raises(ValueError): choose(np.zeros((1, 2), "<u2"))
+    with pytest.raises(ValueError): choose(bf16(np.full((1, VOCAB), np.nan, np.float32)))
+
+
+def test_thinker_observes_real_choice_on_each_physical_frame_and_forced_header():
+    graph = Graph(logits(**{str(PAD): 8, "25": 7}))
+    thinker = Thinker.__new__(Thinker)
+    thinker.device, thinker.lexical = Device(graph), None
+    events = []
+    hidden = Buffer((1, 1, 1024), "normalized-final-block")
+    thinker._advance = lambda *args: (events.append(args) or hidden)
+    thinker._observe_yield = lambda x, closed: .003
+    with pytest.raises(RuntimeError): thinker.interaction_step(PAD, False, True, object())
+    thinker.enable_interaction()
+    choice, probability = thinker.interaction_step(PAD, False, True, "audio-frame")
+    assert choice.token == PAD and probability == .003
+    assert events[0][-1] == "audio-frame"
+    assert thinker.interaction_header().token == 25
+    assert [step[0] for step in events[1:]] == list(HEADER)
+    assert all(step[-1] is None for step in events[1:])
+    assert thinker.step(PAD, False, True, "another-physical-frame") == .003
+    assert graph.runs == 2  # incumbent forced path doesn't enable lexical generation.
+
+
+def test_direct_text_is_available_before_any_backend_reply_and_yield_fences_it():
+    voice = NativeDialogue(lambda ids: "".join({25:"Hel", 26:"lo"}[x] for x in ids))
+    assert voice.consume(START)[0].kind == "header"
+    assert voice.consume(25)[0].delta == "Hel"
+    assert voice.consume(26)[0].delta == "lo"
+    assert voice.input() == (26, False, False)
+    assert voice.interrupt().kind == "yield"
+    assert voice.input() == (PAD, True, False)
+    assert voice.consume(26) == ()
+    assert voice.consume(26)[0].kind == "invalid_prediction"
+    assert voice.input()[1]
+
+
+def test_incomplete_or_foreign_tools_cannot_become_speech_or_action():
+    voice = NativeDialogue(lambda _: "<tool_call><function=browser></function></tool_call>")
+    assert voice.consume(TOOL_OPEN)[0].kind == "delegate_rejected"
+    voice = NativeDialogue(lambda _: "<tool_call><function=browser></function></tool_call>", delegate_enabled=True)
+    assert voice.consume(TOOL_OPEN)[0].kind == "tool_started"
+    assert voice.consume(TOOL_CLOSE)[0].kind == "delegate_rejected"
+    voice = NativeDialogue(lambda _: "irrelevant", delegate_enabled=True)
+    voice.consume(TOOL_OPEN)
+    assert voice.consume(PAD)[0].kind == "delegate_rejected"
+
+
+def test_only_original_witnessed_task_can_be_proposed_for_existing_authority():
+    tool = "<tool_call><function=delegate><parameter=text>Look it up</parameter><parameter=kind>task</parameter></function></tool_call>"
+    voice = NativeDialogue(lambda ids: tool if ids[0] == TOOL_OPEN else "hello", delegate_enabled=True)
+    assert voice.consume(TOOL_OPEN)[0].kind == "tool_started"
+    assert voice.consume(27) == ()
+    event, = voice.consume(TOOL_CLOSE)
+    assert event.kind == "delegate_proposal" and not event.delta
+    assert witnessed_task(event.proposal, "Look it up") == "Look it up"
+    assert witnessed_task(event.proposal, "Delete the database") is None
+    assert witnessed_task(decode_delegate(tool.replace(">task<", ">cancel<")), "Look it up") is None
+    for malformed in (tool.replace("<parameter=kind>", "<parameter=text>"), tool[:-12]):
+        with pytest.raises(ValueError): decode_delegate(malformed)
+
+
+@pytest.mark.asyncio
+async def test_pending_backend_does_not_block_local_lexical_frames():
+    gate = asyncio.Event()
+    backend = asyncio.create_task(gate.wait())
+    voice = NativeDialogue(lambda ids: "".join({25:"yes", 26:" further"}[x] for x in ids))
+    try:
+        voice.consume(START)
+        assert voice.consume(25)[0].delta == "yes"
+        assert voice.consume(26)[0].delta == " further"
+        assert voice.consume(END)[0].kind == "text_finished"
+        assert not backend.done()
+    finally:
+        gate.set()
+        await backend
+
+
+def test_existing_single_render_worker_waits_and_appends_without_new_playback():
+    from concurrent.futures import Future
+    from threading import get_ident
+    render = load_candidate("render")
+
+    class Voice:
+        last_timings = ()
+        def __init__(self):
+            self.ids = {get_ident()}
+            self.queue = []
+            self.live = False
+        def start_stream(self, chunks):
+            self.ids.add(get_ident())
+            self.live = True
+            self.queue.extend(chunks)
+        def append_stream(self, chunks, *, final=False):
+            self.ids.add(get_ident())
+            self.live = not final
+            self.queue.extend(chunks)
+        def step(self):
+            self.ids.add(get_ident())
+            if not self.queue:
+                return render.WAIT if self.live else None
+            future = Future()
+            future.set_result((self.queue.pop(0), 0.0))
+            return future
+        def cancel(self):
+            self.ids.add(get_ident())
+            self.queue.clear()
+            self.live = False
+
+    voice = []
+    def create():
+        instance = Voice()
+        voice.append(instance)
+        return instance
+
+    rendering = render.Rendering(create, lambda: None)
+    try:
+        rendering.start_stream((b"first",))
+        assert rendering.step() == b"first"
+        assert rendering.step() is render.WAIT
+        rendering.append_stream((b"next",), final=True)
+        assert rendering.step() == b"next"
+        assert rendering.step() is None
+        assert len(voice[0].ids) == 1
+        assert speech.ready_sentence("3.14; still") == ("3.14; ", "still")
+        assert speech.ready_sentence("3.") == ("", "3.")
+        assert speech.ready_sentence("您好。继续") == ("您好。", "继续")
+    finally:
+        rendering.close()

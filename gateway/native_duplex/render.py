@@ -4,6 +4,8 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
 
+from .speech import WAIT
+
 
 class WaveQueue:
     """A single causal vocoder stream, fed only by completed acoustic patches.
@@ -63,6 +65,8 @@ class Rendering:
         self._release = release
         self._first = self._pending = None
         self._retiring = None
+        self._streaming = False
+        self._append_jobs = []
         self.last_timings = ()
         try:
             self._voice = self._pool.submit(create).result()
@@ -83,13 +87,34 @@ class Rendering:
         return data, self._voice.last_timings
 
     def start(self, chunks):
-        if self._pending is not None:
+        if self._pending is not None or self._streaming:
             raise RuntimeError("native reply in progress")
         self.synchronize()
         # The first block is held at the result-insertion fence. Start its
         # single successor as soon as possible on the same CUDA stream.
         self._first = self._pool.submit(self._produce, chunks)
         self._pending = self._pool.submit(self._following, self._first)
+
+    def _begin_stream(self, chunks):
+        self._voice.start_stream(chunks)
+        return self._produce()
+
+    def start_stream(self, chunks):
+        if self._pending is not None or self._streaming:
+            raise RuntimeError("native reply in progress")
+        self.synchronize()
+        self._streaming = True
+        self._first = self._pool.submit(self._begin_stream, chunks)
+        self._pending = self._pool.submit(self._following, self._first)
+
+    def append_stream(self, chunks, *, final=False):
+        if not self._streaming:
+            raise RuntimeError("native text stream closed")
+        self._append_jobs.append(self._pool.submit(self._voice.append_stream, chunks, final=final))
+
+    def _check_appends(self, *, wait=False):
+        while self._append_jobs and (wait or self._append_jobs[0].done()):
+            self._append_jobs.pop(0).result()
 
     def _following(self, first):
         if first.result()[0] is None:
@@ -99,8 +124,8 @@ class Rendering:
     @staticmethod
     def _read(job):
         audio, stages = job.result()
-        if audio is None:
-            return None, ()
+        if audio is None or audio is WAIT:
+            return audio, stages
         pcm, latency = audio.result()
         return pcm, (*stages, latency)
 
@@ -111,33 +136,45 @@ class Rendering:
             if block is None:
                 self._read(self._pending)
                 self._pending = None
+                self._streaming = False
+            self._check_appends()
             return block
         current = self._pending
         if current is None:
-            raise RuntimeError("inactive native reply")
+            if not self._streaming:
+                raise RuntimeError("inactive native reply")
+            current = self._pool.submit(self._produce)
         self._pending = None
         block, self.last_timings = self._read(current)
-        if block is not None:
+        self._check_appends()
+        if block is None:
+            self._streaming = False
+        elif block is not WAIT:
             self._pending = self._pool.submit(self._produce)
         return block
 
-    def _discard(self, *outstanding):
+    def _discard(self, appends, *outstanding):
         try:
             # Preserve a real synthesis fault even if its PCM is no longer wanted.
             for job in outstanding:
                 if job is not None and not job.cancelled():
                     self._read(job)
+            for job in appends:
+                job.result()
         finally:
             self._voice.cancel()
 
     def cancel(self):
         first, current = self._first, self._pending
         self._first = self._pending = None
-        if current is not None:
-            current.cancel()
+        appends, self._append_jobs = self._append_jobs, []
+        if current is not None or self._streaming or appends:
+            self._streaming = False
+            if current is not None:
+                current.cancel()
             if first is not None:
                 first.cancel()
-            self._retiring = self._pool.submit(self._discard, first, current)
+            self._retiring = self._pool.submit(self._discard, appends, first, current)
 
     def synchronize(self):
         if self._retiring is not None:
@@ -147,6 +184,7 @@ class Rendering:
             self._read(self._first)
         if self._pending is not None:
             self._read(self._pending)
+        self._check_appends(wait=True)
 
     def _close(self):
         del self._voice

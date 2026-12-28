@@ -7,6 +7,7 @@ import numpy as np
 
 from .device import floats
 from .floor import END, PAD
+from .interaction import HEADER, LexicalHead, native_system_prompt
 
 _CONTEXT = 1536
 _BATCH = 32
@@ -131,6 +132,9 @@ class Thinker:
         self.fusion = device.graph("fusion", weights)
         self.text = [TextProjection(device, spec, weights, k) for k in ("message", "first")]
         self.yield_head = device.graph("auxiliary")
+        # Qualification explicitly enables the reused existing lexical graph.
+        # The incumbent protected forced-reply path remains unchanged.
+        self.lexical = None
         self.mask = np.empty((1, 1, _CONTEXT), "<f4")
         self.position = self.physical = self.keep = self.offset = 0
 
@@ -140,10 +144,18 @@ class Thinker:
             raise ValueError("control token in lexical content")
         return ids
 
+    def decode_interaction(self, ids):
+        return self.tokenizer.decode(ids, skip_special_tokens=False)
+
     def start(self, language, history=""):
         if language not in ("zh", "en"):
             raise ValueError("unsupported language")
-        ids = list(self.languages[language])
+        if getattr(self, 'delegation', False):
+            ids = self.tokenizer.encode(native_system_prompt(language), add_special_tokens=False).ids
+            if not ids or ids[0] != HEADER[0] or ids[-1] != END or len(ids) > 640:
+                raise ValueError("invalid native delegation prompt")
+        else:
+            ids = list(self.languages[language])
         if history:
             scene = self.encode(history)
             ids = [*ids[:-1], *_SCENE_SEPARATOR, *scene[-256:], END]
@@ -263,11 +275,36 @@ class Thinker:
         # Output remains fenced on successful native insertion.
         self.device.sync()
 
+    def enable_interaction(self, *, delegate_enabled=False):
+        """Load the existing lexical graph only inside the model owner."""
+        self.delegation = delegate_enabled
+        if self.lexical is None:
+            self.lexical = LexicalHead(self.device)
+
+    def interaction_header(self, *, delegate_enabled=False):
+        """The trained assistant prefix is non-acoustic; choose its real first word."""
+        if self.lexical is None:
+            raise RuntimeError("native interaction not enabled")
+        for token in HEADER:
+            x = self._advance(token, False, False, None)
+        return self.lexical.predict(x, delegate_enabled=delegate_enabled, require_word=True)
+
+    def interaction_step(self, token, yielded, closed, dense, *, pad_bias=0.0, delegate_enabled=False):
+        """One physical native frame, genuine lexical and independent yield outputs."""
+        if self.lexical is None or dense is None:
+            raise RuntimeError("native interaction not enabled")
+        x = self._advance(token, yielded, closed, dense)
+        score = self._observe_yield(x, closed)
+        choice = self.lexical.predict(x, pad_bias=pad_bias, delegate_enabled=delegate_enabled)
+        return choice, score
+
     def step(self, token, yielded, closed, dense):
-        """Honor every acoustic position, without generating untrusted lexical choices."""
+        """Compatibility of existing terminal-answer qualification; no lexical proposal."""
         if dense is None:
             raise ValueError("missing native acoustic position")
-        x = self._advance(token, yielded, closed, dense)
+        return self._observe_yield(self._advance(token, yielded, closed, dense), closed)
+
+    def _observe_yield(self, x, closed):
         y = self.yield_head
         y.i["dense"].copy(self.fusion.i["dense"])
         y.i["hidden"].copy(x)

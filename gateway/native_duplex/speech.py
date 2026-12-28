@@ -10,6 +10,8 @@ from typing import Callable, Iterator
 FRAME_BYTES = 1280 * 2  # 80 ms at 16 kHz, mono, signed little-endian PCM.
 PLAY_BYTES = 7680 * 2  # 160 ms at 48 kHz.
 ACOUSTIC_END = 151671
+# Internal worker-only marker: wait for more local text, not a PCM block.
+WAIT = object()
 _CONTROL = re.compile(r"<\s*(?:\||/?(?:tool(?:_call|_response)?|function|parameter|agent_event|think)\b)", re.IGNORECASE)
 _BOUNDARY = re.compile(r"[。！？；.!?;](?:[”’\"]|\s)*")
 
@@ -21,6 +23,17 @@ def trusted_text(value: object) -> str:
     if any(unicodedata.category(c) in ("Cc", "Cs", "Cf") and c not in "\r\n\t" for c in value):
         raise ValueError("non-printable voice text")
     return value.strip()
+
+
+def ready_sentence(value: str) -> tuple[str, str]:
+    """Flush only a stable phrase boundary, never a partial decimal or word."""
+    end = 0
+    for boundary in _BOUNDARY.finditer(value):
+        punctuation = value[boundary.start()]
+        if punctuation == "." and (boundary.end() == len(value) or not value[boundary.start()+1].isspace()):
+            continue
+        end = boundary.end()
+    return value[:end], value[end:]
 
 
 @dataclass(frozen=True)

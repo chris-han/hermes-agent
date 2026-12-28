@@ -8,7 +8,8 @@ import numpy as np
 
 from .acoustic import Completed, EchoGuard, Utterance
 from .floor import Floor, ForcedReply
-from .speech import FRAME_BYTES, SpeechQueue, speech_chunks, trusted_text
+from .interaction import InteractionEvent, NativeDialogue, witnessed_task
+from .speech import FRAME_BYTES, WAIT, SpeechQueue, ready_sentence, speech_chunks, trusted_text
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,6 +22,8 @@ class Frame:
     echo: bool = False
     probability: float = 0.
     preview: Completed | None = None
+    interaction: tuple[InteractionEvent, ...] = ()
+    started: int | None = None
 
 
 class Conversation:
@@ -31,12 +34,16 @@ class Conversation:
     can supply words. Model text and control proposals never leave this process.
     """
 
-    def __init__(self, listener, detector, thinker, talker, encode):
+    def __init__(self, listener, detector, thinker, talker, encode, *, direct=False, delegate_enabled=False):
         self.listener = listener
         self.detector = detector
         self.thinker = thinker
         self.talker = talker
         self.encode = encode
+        self.direct = direct
+        self.delegate_enabled = delegate_enabled
+        self.dialogue = None
+        self.direct_text = ""
         self.active = False
         self.output = SpeechQueue()
         self.features = deque()
@@ -47,11 +54,20 @@ class Conversation:
         self.features.clear()
         self.listener.reset()
         self.detector.reset()
+        if self.direct:
+            self.thinker.enable_interaction(delegate_enabled=self.delegate_enabled)
         self.thinker.start(language, history)
         self.turn = Utterance()
         self.unconfirmed = False
         self.floor = Floor()
         self.words = ForcedReply()
+        self.direct_text = ""
+        self.direct_stream = False
+        self.delegate_proposal = self.delegate_origin = self.delegate_result = None
+        if self.direct:
+            self.dialogue = NativeDialogue(self.thinker.decode_interaction, delegate_enabled=self.delegate_enabled)
+        else:
+            self.dialogue = None
         self.echo = EchoGuard()
         self.candidate = self.origin = self.playing = self.next_audio = None
         self.generation = self.index = 0
@@ -63,7 +79,8 @@ class Conversation:
         self.active = False
         self.abort()
         self.features.clear()
-        self.turn = self.echo = self.words = None
+        self.turn = self.echo = self.words = self.dialogue = None
+        self.delegate_proposal = self.delegate_origin = self.delegate_result = None
         self.listener.reset()
         self.detector.reset()
 
@@ -79,7 +96,7 @@ class Conversation:
 
     def answer(self, generation, origin, text):
         """Consume the exact one-shot physical origin delivered to the Gateway."""
-        if (not self.active or self.playing is not None or self.turn.active
+        if (self.direct or not self.active or self.playing is not None or self.turn.active
                 or self.candidate is not None or type(origin) is not int or self.origin != origin
                 or type(generation) is not int or generation != self.generation + 1):
             return False
@@ -107,6 +124,11 @@ class Conversation:
         if self.playing is not None:
             self.words.cancel()
         self.playing = None
+        if self.dialogue is not None:
+            self.dialogue.interrupt()
+            self.direct_text = ""
+            self.direct_stream = False
+            self.delegate_proposal = None
         return True
 
     def drained(self, generation):
@@ -115,6 +137,92 @@ class Conversation:
         self.playing = None
         self.output.cancel()
         return True
+
+    def take_delegate(self, origin, words):
+        """Only a current, complete spoken witness may consume a model proposal."""
+        if (not self.direct or not self.active or self.turn.active
+                or self.delegate_origin is not None or type(origin) is not int or origin != self.origin
+                or self.delegate_proposal is None or self.delegate_proposal[0] != self.turn.start):
+            return False
+        _, proposal = self.delegate_proposal
+        self.delegate_proposal = None
+        if witnessed_task(proposal, words) is None:
+            return False
+        self.origin = None
+        self.delegate_origin = origin
+        return True
+
+    def receive_delegate_result(self, origin, text):
+        """Keep a matching task result pending; never force it into spoken audio."""
+        if (not self.direct or not self.active or type(origin) is not int
+                or origin != self.delegate_origin or self.delegate_result is not None):
+            return False
+        self.delegate_result = trusted_text(text)
+        return True
+
+    def _refresh_context(self):
+        # A completed result may arrive while the user is talking. Consume only
+        # at an idle native lexical boundary, never block the microphone loop.
+        if (self.delegate_result is not None and not self.turn.active and self.candidate is None
+                and self.playing is None and self.dialogue.reply is None and self.dialogue.call is None):
+            self.thinker.result(self.delegate_result)
+            self.delegate_result = self.delegate_origin = None
+
+    def _speak_local(self, value, sequence, *, final):
+        chunks = tuple(speech_chunks(value, self.encode)) if value.strip() else ()
+        if self.direct_stream:
+            self.talker.append_stream(chunks, final=final)
+            if final:
+                self.direct_stream = False
+            return None
+        if not chunks or self.playing is not None:
+            return None
+        if final:
+            self.talker.start(chunks)
+        else:
+            self.talker.start_stream(chunks)
+            self.direct_stream = True
+        self.generation = self.playing = self.output.open()
+        self.index = 0
+        self.next_audio = sequence + 1
+        return self.generation
+
+    def _interact(self, choice, sequence):
+        dialogue = self.dialogue
+        events = list(dialogue.consume(choice.token))
+        if events and events[-1].kind == "header":
+            self.direct_text = ""
+            # The fixed assistant header is not an additional microphone tick.
+            first = self.thinker.interaction_header(delegate_enabled=self.delegate_enabled)
+            events.extend(dialogue.consume(first.token))
+        started = None
+        for event in events:
+            try:
+                if event.kind == "reply_text":
+                    self.direct_text += event.delta
+                    value, remainder = ready_sentence(self.direct_text)
+                    if value and (self.playing is None or self.direct_stream):
+                        self.direct_text = remainder
+                        started = self._speak_local(value, sequence, final=False) or started
+                elif event.kind == "tool_started":
+                    # Speak already emitted model acknowledgment, not tool JSON.
+                    value, self.direct_text = self.direct_text, ""
+                    started = self._speak_local(value, sequence, final=True) or started
+                elif event.kind == "delegate_proposal":
+                    self.delegate_proposal = (self.turn.start, event.proposal)
+                elif event.kind in ("invalid_prediction", "yield"):
+                    self.direct_text = ""
+                    if self.direct_stream:
+                        self._speak_local("", sequence, final=True)
+                elif event.kind == "text_finished":
+                    value, self.direct_text = self.direct_text, ""
+                    started = self._speak_local(value, sequence, final=True) or started
+            except ValueError:
+                self.direct_text = ""
+                if self.direct_stream:
+                    self._speak_local("", sequence, final=True)
+                events.append(InteractionEvent("invalid_prediction", dialogue.generation))
+        return tuple(events), started
 
     def ingest(self, sequence, packet):
         if not self.active:
@@ -129,19 +237,32 @@ class Conversation:
         if onset:
             # Hold the confirmed origin across noise and a possible correction.
             self.candidate = None
+            if self.direct:
+                self.delegate_proposal = None
             self.unconfirmed = self.playing is not None
         complete = self.turn.observe(sequence, bytes(FRAME_BYTES) if echo else packet, evidence)
 
         self.features.extend(self.listener.push(packet))
         if len(self.features) not in (1, 2):
             raise RuntimeError("invalid native input clock")
-        score = self.thinker.step(*self.words.input(), self.features.popleft())
+        dense = self.features.popleft()
+        direct_events, started = (), None
+        if self.dialogue is None:
+            score = self.thinker.step(*self.words.input(), dense)
+        else:
+            self._refresh_context()
+            choice, score = self.thinker.interaction_step(
+                *self.dialogue.input(), dense, delegate_enabled=self.delegate_enabled)
         interrupted = None
-        if self.floor.update(evidence, score, playing=self.playing is not None):
-            interrupted = (self.playing, self.floor.source)
+        writing = bool(self.dialogue and self.dialogue.reply is not None and self.dialogue.sent)
+        if self.floor.update(evidence, score, playing=self.playing is not None or writing):
+            if self.playing is not None:
+                interrupted = (self.playing, self.floor.source)
             self.abort()
             self.unconfirmed = False
             self.floor.clear()
+        elif self.dialogue is not None:
+            direct_events, started = self._interact(choice, sequence)
         else:
             header = self.words.advance()
             if header:
@@ -161,6 +282,8 @@ class Conversation:
             if pcm is None:
                 finished = self.playing
                 self.next_audio = None
+            elif pcm is WAIT:
+                self.next_audio = sequence + 1
             else:
                 self.output.push(self.playing, self.index, pcm)
                 self.echo.rendered(pcm)
@@ -169,4 +292,5 @@ class Conversation:
                 # tick. Then resume the 160 ms native sample cadence.
                 self.next_audio = sequence + (1 if self.index == 1 else 2)
         preview = None if self.unconfirmed or self.playing else self.turn.preview()
-        return Frame(complete, self.output.pop(), interrupted, finished, onset, echo, score, preview)
+        return Frame(complete, self.output.pop(), interrupted, finished, onset, echo, score, preview,
+                     direct_events, started)
