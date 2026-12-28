@@ -184,3 +184,37 @@ def test_file_reads_with_replenishing_memory_after_startup_do_not_expire_a_lease
                    [replace(rows[0], pages_out=1), *rows[1:]]):
         g = Guard()
         assert [g.observe(row, live=True, now=i) for i, row in enumerate(unsafe)] == ["", "", "pressure"]
+
+
+def test_first_live_read_does_not_reclassify_the_two_checkpoint_load_samples():
+    # First live tick after the measured 4B retry, with no page output.
+    trace = [
+        replace(OK, available=a, reads=r, pages=p, vram=v, resident=m, gpu=g)
+        for a, r, p, v, m, g in (
+            (6138, 2541, 26479, 2429, 1802, 24),
+            (5857, 4234, 34292, 2102, 1898, 7),
+            (5554, 3177, 27620, 2008, 1901, 25),
+        )
+    ]
+    guard = Guard()
+    for i, sample in enumerate(trace):
+        assert guard.observe(sample, live=True, warming=i < 2, now=i) == ""
+    # Three consecutive running samples still trip the usual paging rule.
+    assert guard.observe(trace[-1], live=True, now=3) == ""
+    assert guard.observe(trace[-1], live=True, now=4) == "pressure"
+    for changed, reason in (
+        ({"available": 3071}, "pressure"),
+        ({"pages_out": 1}, "pressure"),
+        ({"resident": 3073}, "memory"),
+        ({"commit": 16383}, "commit"),
+        ({"vram": 1535}, "vram"),
+    ):
+        guard = Guard()
+        for i, sample in enumerate(trace[:2]):
+            assert not guard.observe(sample, live=True, warming=True, now=i)
+        assert guard.observe(replace(trace[-1], **changed), live=True, now=2) == reason
+
+    guard = Guard()
+    for i, sample in enumerate(trace):
+        result = guard.observe(replace(sample, gpu=97), live=True, warming=i < 2, now=i)
+    assert result == "pressure"

@@ -37,6 +37,7 @@ class Guard:
 
     def __init__(self):
         self.window = deque(maxlen=3)
+        self.running_samples = 0
         self.live = False
         self.previous = "starting"
         self.healthy = 0
@@ -70,7 +71,7 @@ class Guard:
         unproven = reason == "offline" and not retired_ready_job
         self.latched = unproven or reason in {"device", "unsupported"} or self.failures >= 4
 
-    def _reason(self, sample, live, warming):
+    def _reason(self, sample, live):
         if sample.available < (_LIVE_MIB if live else _COLD_MIB) or sample.resident > 3072:
             return "memory"
         if sample.commit < 16384:
@@ -90,7 +91,11 @@ class Guard:
             # both intervals. Always retain a GiB above the live stop line.
             first, middle, last = self.window
             recovering = first.available < middle.available < last.available
-            floor = _LIVE_MIB + 1024 if warming or recovering else _COLD_MIB
+            # Do not reclassify earlier load samples on the first ready
+            # tick. Pressure with page output and GPU losses still spans
+            # the transition. Three running samples end the load exception.
+            loading = self.running_samples < self.window.maxlen
+            floor = _LIVE_MIB + 1024 if loading or recovering else _COLD_MIB
             read_only = live and all(s.available >= floor and not s.pages_out for s in self.window)
             if not read_only and all(s.paging for s in self.window):
                 return "pressure"
@@ -106,7 +111,11 @@ class Guard:
             self.live = live
             self.healthy = 0
         self.window.append(sample)
-        reason = self._reason(sample, live, warming)
+        if warming or not live:
+            self.running_samples = 0
+        else:
+            self.running_samples = min(self.running_samples + 1, len(self.window))
+        reason = self._reason(sample, live)
         if reason:
             self.previous = reason
             self.healthy = 0
