@@ -1,8 +1,7 @@
 import { Button } from '@/components/ui/button'
-import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { iconSize, Loader2 } from '@/lib/icons'
+import { iconSize, Loader2, Mic } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 import { PRIMARY_ICON_BTN } from './control-classes'
@@ -42,7 +41,7 @@ export function MicrophoneButton({ disabled, onPress, conversation, voiceStatus,
         ) : transcribing ? (
           <Loader2 className={cn('motion-safe:animate-spin', iconSize.sm)} />
         ) : (
-          <Codicon name="mic" size="1rem" />
+          <Mic className={iconSize.sm} />
         )}
       </Button>
   )

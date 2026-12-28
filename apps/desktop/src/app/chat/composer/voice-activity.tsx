@@ -194,9 +194,10 @@ export function VoiceActivity({ state }: { state: VoiceActivityState }) {
 
   return (
     <div
-      aria-live="polite"
+      aria-hidden={state.native ? true : undefined}
+      aria-live={state.native ? undefined : 'polite'}
       className="flex min-w-0 items-center gap-2 px-1 text-xs text-foreground"
-      role="status"
+      role={state.native ? undefined : 'status'}
     >
       <span className="sr-only">{title}</span>
       <span aria-hidden="true" className="shrink-0 font-mono text-xs tabular-nums">

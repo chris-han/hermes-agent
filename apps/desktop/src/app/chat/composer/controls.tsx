@@ -1,12 +1,13 @@
 import { useStore } from '@nanostores/react'
 
+import { ComposerActivity } from '@/components/chat/composer-activity'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { nativeCopy, nativeLabel } from '@/i18n/native-voice'
 import { triggerHaptic } from '@/lib/haptics'
-import { Ear, EarOff, iconSize, Layers3, Loader2, Square } from '@/lib/icons'
+import { AudioLines, Ear, EarOff, iconSize, Layers3, Loader2, Square } from '@/lib/icons'
 import type { NativeView } from '@/lib/local-voice-live'
 import { nativeVoiceProjection } from '@/lib/native-duplex-contract'
 import { cn } from '@/lib/utils'
@@ -318,7 +319,11 @@ function ConversationPill({
         type="button"
         variant="ghost"
       >
-        <Codicon name={muted ? 'mic-off' : 'mic'} size="1rem" />
+        {native ? (
+          <AudioLines className={iconSize.sm} data-slot="voice-settings-waveform" />
+        ) : (
+          <Codicon name={muted ? 'mic-off' : 'mic'} size="1rem" />
+        )}
       </Button>
     </Tip>
   )
@@ -328,8 +333,8 @@ function ConversationPill({
     // Socket teardown owns discard/release; an extra abort would resume listening.
     return (
       <div className="ml-auto flex min-w-0 shrink items-center gap-(--composer-control-gap)">
-        {statusLabel}
-        {native.capturing ? muteControl : null}
+        <ComposerActivity label={label} thinking={native.capturing && status === 'thinking'} voice />
+        {native.capturing ? muteControl : <span aria-hidden className="size-(--composer-control-size) shrink-0" />}
         <ComposerPrimaryAction
           canSubmit
           disabled={disabled}

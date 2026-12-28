@@ -337,10 +337,68 @@ describe('TitlebarControls fixed clusters', () => {
 
     expect(nav?.classList.contains('mx-auto')).toBe(false)
     expect(nav?.getAttribute('data-asimov-allocated-rail')).toBe('global')
-    expect(nav?.parentElement?.parentElement?.nextElementSibling?.hasAttribute('data-asimov-global-nav-divider')).toBe(true)
+    expect(nav?.closest('[data-asimov-nav-allocation]')?.parentElement?.parentElement?.nextElementSibling?.hasAttribute('data-asimov-global-nav-divider')).toBe(true)
     expect(nav?.getAttribute('style') ?? '').not.toContain('--asimov-global-rail-preferred')
     expect(nav?.querySelector('[data-intrinsic-rail-indicator]')).not.toBeNull()
     expect(nav?.parentElement?.classList.contains('flex')).toBe(true)
+  })
+
+  it('changes the same global navigation from full labels to a cascade when the allocated container shrinks, then restores it', async () => {
+    const originalBridge = window.hermesDesktop
+    window.hermesDesktop = { ...originalBridge, semantierUi: true }
+    let available = 800
+    const allocationResize: ResizeObserverCallback[] = []
+    const clientWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-asimov-nav-allocation') ? available : 0
+    })
+    const scrollWidth = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-measure-full-navigation') ? 400 : 0
+    })
+    const priorObserver = globalThis.ResizeObserver
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        if (target.hasAttribute('data-asimov-nav-allocation')) {
+          allocationResize.push(this.callback)
+        }
+      }
+      unobserve() {}
+      disconnect() {}
+    })
+    try {
+      renderControls('/capabilities?tab=toolsets', { asimov: true })
+      const nav = screen.getByRole('navigation')
+      const active = within(nav).getByRole('button', { name: 'Capabilities' })
+      expect(nav.getAttribute('data-presentation')).toBe('tabs')
+      active.focus()
+      const resize = (width: number) => act(() => {
+        available = width
+        allocationResize.forEach(callback => callback([], {} as ResizeObserver))
+      })
+      resize(250)
+      expect(nav.getAttribute('data-presentation')).toBe('dropdown')
+      const trigger = within(nav).getByRole('button', { name: 'Capabilities' })
+      expect(within(nav).getAllByRole('button')).toHaveLength(1)
+      expect(document.activeElement).toBe(trigger)
+      fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+      const menu = await screen.findByRole('menu')
+      const group = within(menu).getByRole('menuitem', { name: 'Capabilities' })
+      expect(group.getAttribute('aria-haspopup')).toBe('menu')
+      group.focus()
+      fireEvent.keyDown(group, { key: 'ArrowRight' })
+      const tools = await screen.findByRole('menuitem', { name: 'Tools' })
+      expect(tools.getAttribute('aria-current')).toBe('page')
+      fireEvent.keyDown(tools, { key: 'Escape' })
+      resize(800)
+      expect(nav.getAttribute('data-presentation')).toBe('tabs')
+      expect(within(nav).getByRole('button', { name: 'Capabilities' }).getAttribute('aria-current')).toBe('page')
+    } finally {
+      cleanup()
+      clientWidth.mockRestore()
+      scrollWidth.mockRestore()
+      vi.stubGlobal('ResizeObserver', priorObserver)
+      window.hermesDesktop = originalBridge
+    }
   })
 
   it('keeps Settings in the footer instead of the global product navigation', () => {

@@ -1404,7 +1404,6 @@ export function ChatBar({
           ref={composerDockRef}
           style={poppedOut ? floatingDockStyle(popoutPosition) : undefined}
         >
-          <ComposerActivityAnchor voiceActive={voiceConversationActive} />
           {/* Aligned to the composer SURFACE, which sits inside the composer's
               5px transparent grab margin — so both strips carry the same inset
               and share one left edge with it. */}
@@ -1448,6 +1447,7 @@ export function ChatBar({
               sessionId={statusSessionId}
             />
           </StatusDrawerContent>
+          <ComposerActivityAnchor voiceActive={voiceConversationActive} />
           <ComposerPrimitive.Root
             className={cn(
               'group/composer relative w-full overflow-visible',

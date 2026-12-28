@@ -468,8 +468,13 @@ export function useComposerVoice({
     handleToggleAutoSpeak,
     native,
     startConversation,
-    voiceActivityState: native.view?.capturing && !native.view.muted
-      ? { elapsedSeconds: native.view.elapsedSeconds, level: native.view.level, native: true, status: 'recording' as const }
+    voiceActivityState: native.view?.active
+      ? {
+        elapsedSeconds: native.view.elapsedSeconds,
+        level: native.view.capturing && native.view.phase === 'listening' && !native.view.muted ? native.view.level : 0,
+        native: true,
+        status: 'recording' as const
+      }
       : voiceActivityState,
     voiceConversationActive,
     voiceStatus

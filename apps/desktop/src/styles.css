@@ -2188,24 +2188,22 @@ body.guest-pointer-lock :is(webview, iframe) {
   padding-inline: 5px;
 }
 
-/* A transient cue uses the existing clearance above this pane's dock.
-   Its arrival, removal and text length never resize the input or controls. */
+/* The bottom-anchored dock measures this compact cue as part of itself.
+   Keep it directly beside the composer even when the queue is expanded;
+   the input and controls never move as the status appears or disappears. */
 [data-slot='composer-activity'] {
-  position: absolute;
-  bottom: 100%;
-  inset-inline: 5px;
   display: flex;
   justify-content: center;
+  margin-inline: 5px;
   pointer-events: none;
 }
 
-/* Fade scrolling history into the chat surface before it crosses the cue. */
 [data-slot='composer-activity']:not(:empty) {
-  padding-block: 9px;
-  background: linear-gradient(transparent, var(--ui-chat-surface-background) 9px);
+  padding-block: 2px 4px;
 }
 
 [data-slot='composer-activity'] > [role='status'] {
+  background: var(--ui-chat-surface-background);
   display: flex;
   align-items: center;
   gap: 6px;

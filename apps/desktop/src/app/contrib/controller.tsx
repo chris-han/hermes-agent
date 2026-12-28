@@ -36,7 +36,6 @@ import {
 } from '@/components/pane-shell/tree/store'
 import { $workspaceOwnerLabels, workspaceOwnerTitle } from '@/components/pane-shell/workspace-scope'
 import { SidebarProvider } from '@/components/ui/sidebar'
-import { $connection } from '@/store/session'
 import { useBrowserPublishedPlugins } from '@/contrib/browser-plugins'
 import { discoverBundledPlugins } from '@/contrib/plugins'
 import { Slot } from '@/contrib/react/slot'
@@ -57,7 +56,6 @@ import {
   Zap
 } from '@/lib/icons'
 import { type KeybindContribution, KEYBINDS_AREA } from '@/lib/keybinds/actions'
-import { isWindowsPlatform } from '@/lib/platform'
 import { TRANSCRIPT_DIRECTIVE_AREA, type TranscriptDirectiveContribution } from '@/lib/transcript-directives'
 import { setYoloEnabled } from '@/lib/yolo-session'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -88,6 +86,7 @@ import {
   REVIEW_PANE_ID
 } from '@/store/review'
 import {
+  $connection,
   $cronSessions,
   $currentCwd,
   $messagingSessions,
@@ -103,7 +102,6 @@ import { watchUnreadWriteGuard } from '@/store/session-unread-remote'
 import { $statusbarVisible } from '@/store/statusbar-prefs'
 import { isBrowserWindow, isHudWindow } from '@/store/windows'
 
-import { asimovTitlebarCssHeight } from '../../../electron/window-controls'
 import { BrowserPopoutShell } from '../chat/browser-popout-shell'
 import type { SessionDragPayload } from '../chat/composer/inline-refs'
 import { watchPreviewTiles } from '../chat/preview-tile'
@@ -848,7 +846,7 @@ export function ContribController() {
       <ContribWiring globalHeader={globalHeader}>
         <AppContextMenu />
         <div
-          className="flex h-screen min-h-0 w-screen flex-col text-(--ui-text-primary)"
+          className={`flex min-h-0 w-screen flex-col text-(--ui-text-primary) ${globalHeader ? "flex-1" : "h-screen"}`}
           data-asimov-header={globalHeader || undefined}
           // Window-glass hook: this div and the sidebar-wrapper above it are
           // the app shell's two full-window opaque painters; the
@@ -857,8 +855,7 @@ export function ContribController() {
           // vibrancy material.
           data-contrib-shell=""
           style={{
-            '--titlebar-height': '0px',
-            paddingTop: globalHeader ? asimovTitlebarCssHeight(isWindowsPlatform()) : undefined
+            '--titlebar-height': '0px'
           } as CSSProperties}
         >
           <LayoutTreeRoot globalHeader={globalHeader} titlebar />

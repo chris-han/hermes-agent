@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ChatBarState } from '@/app/chat/composer/types'
+import { ComposerActivityAnchor, ComposerActivityProvider } from '@/components/chat/composer-activity'
 import { I18nProvider } from '@/i18n'
 import { inactive, type NativeView } from '@/lib/local-voice-live'
 import { $hudMode } from '@/store/hud'
@@ -21,7 +22,9 @@ const state: ChatBarState = {
 function renderControls(overrides: Partial<React.ComponentProps<typeof ComposerControls>> = {}) {
   return render(
     <I18nProvider configClient={null} initialLocale="en">
-      <ComposerControls
+      <ComposerActivityProvider>
+        <ComposerActivityAnchor voiceActive={Boolean(overrides.conversation?.active)} />
+        <ComposerControls
         autoSpeak={false}
         busy={false}
         busyAction="stop"
@@ -44,7 +47,8 @@ function renderControls(overrides: Partial<React.ComponentProps<typeof ComposerC
         state={state}
         voiceStatus="idle"
         {...overrides}
-      />
+        />
+      </ComposerActivityProvider>
     </I18nProvider>
   )
 }
@@ -231,7 +235,11 @@ describe('native voice controls', () => {
     expect(stop.querySelector('[class*="animate-"]')).toBeNull()
     expect(screen.getAllByRole('button')).toHaveLength(2)
     expect(screen.queryByRole('button', { name: /Stop the reply|End voice|Wake word/i })).toBeNull()
-    expect(screen.getByRole('status').textContent).toBe(phase[0].toUpperCase() + phase.slice(1))
+    const activity = screen.getByRole('status')
+    expect(activity.textContent).toBe(phase[0].toUpperCase() + phase.slice(1))
+    expect(activity.closest('[data-slot="composer-activity"]')).not.toBeNull()
+    expect(activity.querySelector('[data-slot="aui_thread-thinking"]') !== null).toBe(phase === 'thinking')
+    expect(stop.parentElement?.textContent).not.toContain(activity.textContent!)
     expect(mic.disabled).toBe(false)
     fireEvent.click(mic)
     expect(conversation.onToggleMute).toHaveBeenCalledOnce()

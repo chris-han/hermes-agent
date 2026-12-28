@@ -59,6 +59,7 @@ export function AsimovProjectSelector() {
   const canLink=connection?.mode==='local'&&scopes.has(scope)&&/^p_[0-9a-f]{8}$/.test(scope)
   return (<>
     <AsimovSelect
+      className="w-fit"
       label={copy.sectionLabel}
       onValueChange={value => {
         if(value===LINK){setLinkOpen(true);return}

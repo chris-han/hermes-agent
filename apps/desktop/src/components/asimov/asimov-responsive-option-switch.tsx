@@ -1,7 +1,39 @@
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 
 import { AsimovLineTabs } from './asimov-line-tabs'
 import { AsimovSelect, type AsimovSelectOption } from './asimov-select'
+
+/** Observe allocated width and an always-mounted intrinsic measurement. */
+export function useAsimovIntrinsicFit(onChange?: () => void) {
+  const rootRef = useRef<HTMLDivElement>(null)
+  const measureRef = useRef<HTMLDivElement>(null)
+  const [compact, setCompact] = useState(false)
+  const last = useRef(false)
+
+  useLayoutEffect(() => {
+    const container = rootRef.current
+    const intrinsic = measureRef.current
+    if (!container || !intrinsic) {return}
+    const update = () => {
+      const available = container.clientWidth
+      const required = Math.max(intrinsic.scrollWidth, intrinsic.getBoundingClientRect().width)
+      if (!available || !required) {return}
+      const next = available < required
+      if (next !== last.current) {
+        last.current = next
+        onChange?.()
+        setCompact(next)
+      }
+    }
+    update()
+    if (typeof ResizeObserver === 'undefined') {return}
+    const observer = new ResizeObserver(update)
+    observer.observe(container)
+    observer.observe(intrinsic)
+    return () => observer.disconnect()
+  }, [onChange])
+  return { rootRef, measureRef, compact }
+}
 
 /** Adapted from Workspace AsimovResponsiveOptionSwitch. The intrinsic list
  * stays measurable in compact mode so the switch can grow back into tabs. */
@@ -16,26 +48,7 @@ export function AsimovResponsiveOptionSwitch({
   value: string
   onValueChange: (value: string) => void
 }) {
-  const rootRef = useRef<HTMLDivElement>(null)
-  const measureRef = useRef<HTMLDivElement>(null)
-  const [compact, setCompact] = useState(false)
-
-  useEffect(() => {
-    const container = rootRef.current
-    const intrinsic = measureRef.current
-
-    if (!container || !intrinsic) {
-      return
-    }
-
-    const update = () => setCompact(container.clientWidth < intrinsic.scrollWidth)
-    update()
-    const observer = new ResizeObserver(update)
-    observer.observe(container)
-    observer.observe(intrinsic)
-
-    return () => observer.disconnect()
-  }, [])
+  const { rootRef, measureRef, compact } = useAsimovIntrinsicFit()
 
   return (
     <div

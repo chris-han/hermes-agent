@@ -177,6 +177,17 @@
   block-size: var(--asimov-global-header-control-size, 28px);
 }
 
+/* The global adaptive menu preserves full labels; measured overflow selects
+   the cascade. Equal workbench rail allocations remain unchanged. */
+[data-asimov-allocated-rail='global']:is([data-presentation], [data-measure-full-navigation]) [data-asimov-rail-cell] {
+  flex: 0 0 auto;
+  min-inline-size: max-content;
+}
+[data-asimov-allocated-rail='global']:is([data-presentation], [data-measure-full-navigation]) [data-asimov-rail-cell] > [data-slot='line-tab-label'] {
+  overflow: visible;
+  text-overflow: clip;
+}
+
 [data-asimov-allocated-rail='global'] > [data-intrinsic-rail-indicator] {
   inset-block-end: calc((var(--asimov-global-header-control-size, 28px) - var(--asimov-select-height, 24px)) / 2);
   inset-inline: auto;

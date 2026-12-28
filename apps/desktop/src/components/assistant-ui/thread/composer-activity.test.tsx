@@ -27,16 +27,18 @@ const floating = '[data-slot="composer-activity"]'
 function Surface({
   messages,
   voice = false,
-  voiceLabel
+  voiceLabel,
+  loading
 }: {
   messages: ThreadMessage[]
   voice?: boolean
   voiceLabel?: string
+  loading?: 'session' | 'response'
 }) {
   return (
     <ComposerActivityProvider>
       <ThreadRuntime messages={messages}>
-        <Thread />
+        <Thread loading={loading} />
         <div data-slot="composer-dock">
           <ComposerActivityAnchor voiceActive={voice} />
           {voiceLabel && <ComposerActivity label={voiceLabel} thinking={voiceLabel === 'Thinking'} voice />}
@@ -71,6 +73,24 @@ it('shows one compact wait over its own composer and removes it on handback and 
     expect(face?.getAttribute('width')).toBe('26')
     expect(face?.closest('[data-role="assistant"]')).toBeTruthy()
   }
+})
+
+it('places a loading history cue at the same compact dock and yields to voice', async () => {
+  const { container, rerender } = render(<Surface loading="session" messages={[]} />)
+  const dock = container.querySelector<HTMLElement>(floating)!
+  const status = await within(dock).findByRole('status')
+  expect(status.querySelector(paired ? '[data-thinking-activity-size="20"]' : '[data-slot="aui_static-thinking"]')).toBeTruthy()
+  expect(container.querySelector('[data-slot="thread"] [data-slot="aui_thread-thinking"]')).toBeNull()
+
+  rerender(<Surface loading="session" messages={[]} voice voiceLabel="Listening" />)
+  expect(await within(dock).findByRole('status', { name: 'Listening' })).toBeTruthy()
+  expect(container.querySelectorAll('[data-slot="aui_thread-thinking"]')).toHaveLength(0)
+  expect(dock.querySelectorAll('[role="status"]')).toHaveLength(1)
+
+  rerender(<Surface loading="session" messages={[]} voice voiceLabel="Thinking" />)
+  expect(await within(dock).findByRole('status', { name: 'Thinking' })).toBeTruthy()
+  expect(container.querySelectorAll('[data-slot="aui_thread-thinking"]')).toHaveLength(1)
+  expect(dock.querySelectorAll('[role="status"]')).toHaveLength(1)
 })
 
 it('never sends waits to a sibling composer or keeps an old placeholder active', async () => {

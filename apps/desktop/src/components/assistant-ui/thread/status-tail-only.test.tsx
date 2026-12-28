@@ -60,7 +60,7 @@ function expectSingleThinkingMark(status: HTMLElement) {
 
   if (paired) {
     expect(
-      marks[0].querySelectorAll('[data-thinking-activity-kind="shaping"][data-thinking-activity-size="64"]')
+      marks[0].querySelectorAll('[data-thinking-activity-kind="shaping"][data-thinking-activity-size="20"]')
     ).toHaveLength(1)
   } else {
     // A standalone Agent checkout has no Workspace adapter.

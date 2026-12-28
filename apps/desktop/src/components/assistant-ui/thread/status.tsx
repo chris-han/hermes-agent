@@ -160,6 +160,17 @@ function useStatusHint(compacting: boolean, drafting: DraftingTool | null, provi
 
 export const CenteredThreadSpinner: FC = () => {
   const { t } = useI18n()
+  const dock = useActivityDock()
+
+  // Loading history is not Agent thinking, and must not compete with a
+  // live voice phase. Use the same compact dock when a composer is present.
+  if (dock?.voiceActive) {
+    return null
+  }
+
+  if (dock) {
+    return <ComposerActivity label={t.assistant.thread.loadingSession} thinking />
+  }
 
   return (
     <div
@@ -167,7 +178,7 @@ export const CenteredThreadSpinner: FC = () => {
       className="pointer-events-none absolute inset-0 z-1 grid place-items-center"
       role="status"
     >
-      <ThreadThinking label={t.assistant.thread.loadingSession} />
+      <ThreadThinking label={t.assistant.thread.loadingSession} size={20} />
     </div>
   )
 }
@@ -193,7 +204,7 @@ export const ResponseLoadingIndicator: FC = () => {
 
   return (
     <StatusRow data-slot="aui_response-loading" label={hint || t.assistant.thread.loadingResponse}>
-      <ThreadThinking label={hint || t.assistant.thread.loadingResponse} />
+      <ThreadThinking label={hint || t.assistant.thread.loadingResponse} size={20} />
       {hint ? <WaitHint hint={hint} /> : null}
       <ActivityTimerText aria-hidden={true} seconds={elapsed} />
     </StatusRow>

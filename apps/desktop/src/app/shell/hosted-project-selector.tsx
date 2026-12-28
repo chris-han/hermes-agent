@@ -31,7 +31,7 @@ export function HostedProjectSelector() {
     {value:'action:refresh',label:zh?'\u5237\u65b0':'Refresh projects'}
   ]
   return <>
-    <AsimovSelect disabled={state.status==='loading'} label={zh?'\u9879\u76ee':'Project'} onValueChange={v=>{
+    <AsimovSelect className="w-fit" disabled={state.status==='loading'} label={zh?'\u9879\u76ee':'Project'} onValueChange={v=>{
         if(v==='action:refresh'){void refreshHostedProjects();return}
         if(v==='action:create'||v==='action:bind'){setAction(v==='action:create'?'create':'bind');setInput('');setError(false);return}
         selectHostedProject(v)
