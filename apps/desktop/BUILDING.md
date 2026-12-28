@@ -134,6 +134,71 @@ Use the epoch from ONE claim for both architectures. The tag is already deleted,
 without the epoch the bundle step finds no release timestamp. On Windows, use a
 short checkout path such as `C:\hsb`.
 
+
+### Local Windows build performance and evidence
+
+Use the existing `scripts/deploy-ecs.ps1` controller for Semantier local
+commit builds. It owns the selected version, exact Agent/Runtime parents,
+run output, signature and installed acceptance. Resume the same failed run
+through its documented continuation; do not reserve a substitute version
+just to resume. Do not use a second packaging entry point or turn off Prod
+checks to obtain a fast number.
+
+The build driver records elapsed time and sampled process-tree resource metrics
+per preparation/packaging stage in the selected run's
+`diagnostics/runtime.jsonl`. RSS/private commit are simultaneous aggregate
+sampled peaks (not a sum of per-process lifetime maxima); I/O is the observed
+process-counter delta (general process I/O, not physical disk throughput)
+and may miss short-lived workers. A null metric means
+unavailable, not zero. Samples overlap for nested stages; do not sum them.
+Keep the current build checkpoint and signed artifact receipts separately.
+Windows private commit is not interchangeable with Linux RSS or available RAM.
+
+The existing UV cache pruning authority is applied consistently at copy time:
+only identifiable distributions excluded by the locked/runtime selection are
+not copied. Reconcile changed source buckets, then retain the existing
+post-copy prune as a safety check on the owned staging copy. Declared build requirements, unknown cache layouts and built
+sdist wheels are retained. A cold preparation still proves the full frozen
+offline environment rebuild; the shared source cache is never edited by this
+optimization.
+
+Cross-version dependency reuse must not infer path independence from a matching
+lock. Native editable environments and Node workspace links can encode the
+absolute path of the selected run. The existing native cache key includes that
+layout; a different run is a miss until a path-independent layer is qualified.
+A serial-cache diagnostic switch is not permission to share a mutable build
+directory. A cache hit must admit exact toolchain/ABI/target, distribution
+selection and dependency/recipe identity, links and full bytes, then assemble
+and verify the selected application's exact source and version. An incomplete
+toolchain is a cold build, never an identity shortcut.
+
+Before starting a new local build, preflight free disk and memory and protect
+the current installed version, in-flight run, and its recovery artifacts.
+After a replacement is installed and accepted, retain only the latest
+continuable local compile version; keep signed artifact/receipt evidence,
+source history, and user/profile data. Use the controller's verified ownership
+and retirement rules; do not delete arbitrary worktrees or shared input
+caches. No retention policy may delete a still-needed recovery stage.
+
+Qualification matrix for any additional cross-run reuse mechanism:
+
+| Change or condition | Required behavior |
+| --- | --- |
+| Same dependency identity, different UI source | A demonstrated dependency hit only for relocatable or same-layout admitted inputs; fresh committed source, UI build and complete package/sign/acceptance |
+| Lock, build recipe, distribution feature or toolchain/ABI change | Miss or independently qualified new key; no fallback to stale dependency bytes |
+| Missing toolchain facts, receipt, member, digest or escaped link | Reject cache or safely cold-build; no unverified execution |
+| Interrupted producer or competing producer | No partial publication; preserve usable recovery evidence, isolate or serialize only publication under its key |
+| Same-version continuation | Exact reserved source, version and artifact identity; resume completed checkpoints after current validation |
+| Prior unsupported absolute editable/workspace path | No relocation by guesswork; retain independent run binding |
+| Signed distribution and installed acceptance | All existing normal gates remain unchanged |
+
+Compare repeated cold and warm runs using the same exact workload and resource
+conditions; record stage elapsed time, sample coverage, observed process I/O,
+available memory and actual cache hit/miss reason. Do not claim a portable
+fixture speedup as an end-to-end Windows result. Require a reused-vs-cold
+composition equivalence check and negative identity/tamper cases before using
+an additional shared dependency layer in a signed build.
+
 ## Complete native build
 
 From a clean checkout whose `HEAD` equals the release tag, run:

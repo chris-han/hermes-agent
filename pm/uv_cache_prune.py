@@ -42,12 +42,12 @@ def _build_package_names(source_repo: Path) -> set[str]:
     return names
 
 
-def prune_uv_cache_to_lock(cache: Path, source_repo: Path, *, selected_packages: set[str] | None = None) -> int:
-    """Delete cache entries for dists the lock cannot resolve.
+def uv_cache_exclusions(cache: Path, source_repo: Path, *, selected_packages: set[str] | None = None) -> set[Path]:
+    """Identify cache entries for dists the lock cannot resolve.
 
     Unidentifiable buckets (no dist-info) survive — pruning fails open for
     unknown layouts, never for identifiable stale pins. Returns the pruned
-    entry count for the build log.
+    entry paths, relative to the owned cache root.
     """
     runtime = lock_package_names(source_repo) if selected_packages is None else {_name_key(n) for n in selected_packages}
     keep = runtime | _build_package_names(source_repo)
@@ -60,7 +60,7 @@ def prune_uv_cache_to_lock(cache: Path, source_repo: Path, *, selected_packages:
                 return _name_key(match.group(1))
         return None
 
-    pruned = 0
+    excluded = set()
     archive = cache / "archive-v0"
     if archive.is_dir():
         for bucket in archive.iterdir():
@@ -68,13 +68,18 @@ def prune_uv_cache_to_lock(cache: Path, source_repo: Path, *, selected_packages:
                 continue
             name = dist_name(bucket)
             if name is not None and name not in keep:
-                shutil.rmtree(bucket, ignore_errors=True)
-                pruned += 1
+                excluded.add(bucket.relative_to(cache))
     for family_dir in (*cache.glob("wheels-v*/pypi"), *cache.glob("sdists-v*/pypi")):
         if not family_dir.is_dir():
             continue
         for entry in family_dir.iterdir():
             if entry.is_dir() and _name_key(entry.name) not in keep:
-                shutil.rmtree(entry, ignore_errors=True)
-                pruned += 1
-    return pruned
+                excluded.add(entry.relative_to(cache))
+    return excluded
+
+
+def prune_uv_cache_to_lock(cache: Path, source_repo: Path, *, selected_packages: set[str] | None = None) -> int:
+    excluded = uv_cache_exclusions(cache, source_repo, selected_packages=selected_packages)
+    for relative in excluded:
+        shutil.rmtree(cache / relative, ignore_errors=True)
+    return len(excluded)

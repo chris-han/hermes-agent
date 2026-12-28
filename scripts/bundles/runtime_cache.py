@@ -1,7 +1,7 @@
 """Sealed native preparation cache; final composition remains source-commit bound."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 import hashlib
 import json
@@ -29,14 +29,33 @@ def diagnostic(root: Path, **values) -> None:
 def measure(root: Path | None, stage: str):
     started = time.monotonic()
     result = "PASS"
+    resources = None
+    if root is not None:
+        try:
+            from scripts.bundles.build_resources import StageResources
+            resources = StageResources()
+            resources.start()
+        except Exception:  # health: allow BLE001 -- Optional observer startup failure becomes an unavailable metric.
+            resources = None
     try:
         yield
     except BaseException:
         result = "FAIL"
         raise
     finally:
+        elapsed = round(time.monotonic()-started, 3)
         if root is not None:
-            diagnostic(root, stage=stage, result=result, elapsedSeconds=round(time.monotonic()-started, 3))
+            try:
+                metrics = resources.finish() if resources else {"resourceMethod":"unavailable"}
+            except Exception:  # health: allow BLE001 -- Optional observer failure is reported without masking the stage result.
+                metrics = {"resourceMethod":"unavailable"}
+            try:
+                diagnostic(root, stage=stage, result=result, elapsedSeconds=elapsed, **metrics)
+            except Exception:  # health: allow BLE001 -- Optional diagnostics must not mask a build failure such as ENOSPC.
+                # Write only a fixed message to stderr; if the OS cannot write
+                # it, there is no remaining safe reporting channel here.
+                with suppress(OSError):
+                    os.write(2, b"[TIMING] stage diagnostics unavailable\n")
 
 
 def runtime_key(source: Path, revision: str, toolchain: str, target: str) -> str:

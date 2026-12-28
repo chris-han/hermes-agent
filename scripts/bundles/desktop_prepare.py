@@ -388,9 +388,10 @@ def prepare_in_worker(request: BuildRequest) -> Path:
     require_source(request.source, request.commit)
     from scripts.bundles.desktop_inputs import identity_environment
     request.validate_channel()
-    with measure(request.cache, "tools.bootstrap"):
+    with measure(request.work.parent, "tools.bootstrap"):
         python, node, env = prepare_tools(request.source, request.work, request.cache, os.environ)
     env = identity_environment(request, request.variant, env)
+    env["HERMES_DESKTOP_STAGE_DIAGNOSTICS"] = str(request.work.parent)
     if requires_filex(request):
         cached_filex = request.cache / "filex-v0.61.1/filex.exe"
         run([str(node), "apps/desktop/scripts/prepare-filex.mjs",

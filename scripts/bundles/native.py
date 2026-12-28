@@ -62,7 +62,8 @@ from pm.uv_cache_prune import lock_package_names, prune_uv_cache_to_lock
 __all__ = ["lock_package_names", "prune_uv_cache_to_lock", "stage_uv_cache"]
 
 
-def stage_uv_cache(source: Path, destination: Path) -> None:
+def stage_uv_cache(source: Path, destination: Path, *, source_repo: Path | None = None,
+                   selected_packages: set[str] | None = None) -> int:
     """Ship everything a per-install venv rebuild resolves from offline.
 
     sdist source trees (including Rust target/ outputs) are build-only bulk —
@@ -71,19 +72,39 @@ def stage_uv_cache(source: Path, destination: Path) -> None:
     beside sdist metadata.msgpack shards) ship: without them an offline
     rebuild falls back to wanting the sdist download and fails closed.
     """
+    from pm.uv_cache_prune import uv_cache_exclusions
+    excluded = (uv_cache_exclusions(source, source_repo, selected_packages=selected_packages)
+                if source_repo is not None else set())
+
     def ignore(directory: str, names: list[str]) -> set[str]:
         path = Path(directory)
         parts = path.relative_to(source).parts
+        ignored = {name for name in names if (path / name).relative_to(source) in excluded}
         if not parts or not parts[0].startswith("sdists-v"):
-            return set()
+            return ignored
         # Source trees live under a revision selected by a sibling pointer.
         if "src" in names and (path / "src").is_dir() and any(
             (path.parent / pointer).is_file() for pointer in ("revision.http", "revision.rev")
         ):
-            return {"src"}
-        return set()
+            ignored.add("src")
+        return ignored
 
     shutil.copytree(source, destination, ignore=ignore)
+    if source_repo is None:
+        return 0
+    # The host UV cache can be updated by other native preparations. If a
+    # formerly excluded opaque archive bucket changed to required/unknown
+    # while copying, admit its current bytes into this job's own cache.
+    current = uv_cache_exclusions(source, source_repo, selected_packages=selected_packages)
+    for relative in sorted(excluded - current):
+        candidate = source / relative
+        if candidate.is_dir():
+            shutil.copytree(candidate, destination / relative, ignore=ignore)
+    # Keep the authoritative post-copy prune for any newly stale bucket
+    # actually copied during concurrent source activity. Full offline repair
+    # validation still follows, just as on the original cold path.
+    return len(excluded & current) + prune_uv_cache_to_lock(
+        destination, source_repo, selected_packages=selected_packages)
 
 
 
@@ -305,7 +326,8 @@ def prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
             raise ValueError('nonempty native output has no admitted retention ownership')
         (out / "manifest.json").unlink(missing_ok=True)
         from scripts.bundles.runtime_cache import measure
-        log_root = Path(env["HERMES_DESKTOP_SERIAL_CACHE"]) if env and env.get("HERMES_DESKTOP_SERIAL_CACHE") else None
+        diagnostic_root = (env.get("HERMES_DESKTOP_STAGE_DIAGNOSTICS") or env.get("HERMES_DESKTOP_SERIAL_CACHE")) if env else None
+        log_root = Path(diagnostic_root) if diagnostic_root else None
         def cold(reuse_dependencies=False):
             prepared_path(out).unlink(missing_ok=True)
             with measure(log_root, "runtime.prepare"):
@@ -359,7 +381,8 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
     from pm.package import InstallError
 
     from scripts.bundles.runtime_cache import measure
-    log_root = Path(env["HERMES_DESKTOP_SERIAL_CACHE"]) if env and env.get("HERMES_DESKTOP_SERIAL_CACHE") else None
+    diagnostic_root = (env.get("HERMES_DESKTOP_STAGE_DIAGNOSTICS") or env.get("HERMES_DESKTOP_SERIAL_CACHE")) if env else None
+    log_root = Path(diagnostic_root) if diagnostic_root else None
     store_dir = out / "tools"
     store_dir.mkdir(parents=True, exist_ok=True)
     repo_dir = out / "hermes-agent"
@@ -463,9 +486,9 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
         if src_cache.is_dir():
             print(f"  uv-cache: copying {src_cache} → payload...", flush=True)
             with measure(log_root, "runtime.uv-cache"):
-                stage_uv_cache(src_cache, payload_cache)
                 resolved = installed_package_names(venv_dir, python_exe=python_bin) if selected is not None else None
-                pruned = prune_uv_cache_to_lock(payload_cache, repo_dir, selected_packages=resolved)
+                pruned = stage_uv_cache(src_cache, payload_cache, source_repo=repo_dir,
+                                        selected_packages=resolved)
             print(f"✓ uv-cache (lock-scoped: pruned {pruned} stale entries; offline rebuilds resolve from shipped wheels)", flush=True)
         else:
             raise InstallError("uv-cache", "runtime dependency cache is missing")

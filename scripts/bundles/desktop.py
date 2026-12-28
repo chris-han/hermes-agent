@@ -84,7 +84,7 @@ class BuildCheckpoints:
 def run(argv: list[str], *, cwd: Path, env: dict[str, str]) -> None:
     print("bundle: " + subprocess.list2cmdline(argv), flush=True)
     from scripts.bundles.runtime_cache import measure
-    cache = env.get("HERMES_DESKTOP_SERIAL_CACHE")
+    cache = env.get("HERMES_DESKTOP_STAGE_DIAGNOSTICS") or env.get("HERMES_DESKTOP_SERIAL_CACHE")
     stage = next((Path(arg).name for arg in argv[1:] if arg.endswith((".py", ".mjs"))), Path(argv[0]).stem)
     with measure(Path(cache) if cache else None, stage):
         subprocess.run(argv, cwd=cwd, env=env, check=True)
@@ -173,6 +173,7 @@ def _build_prepared(prepared, builder_args: list[str], variant: str | None,
             raise ValueError("Beta requires the external packaging controller")
         runner.append('--beta')
     env = build_environment(prepared, variant, os.environ, verify=verify)
+    env["HERMES_DESKTOP_STAGE_DIAGNOSTICS"] = str(request.work.parent)
     if request.release_epoch is not None:
         env["HERMES_RELEASE_EPOCH"] = str(request.release_epoch)
     desktop = repo / "apps/desktop"
