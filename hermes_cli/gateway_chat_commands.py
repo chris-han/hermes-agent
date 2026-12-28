@@ -88,6 +88,31 @@ async def _rewind(view, turns_back, *, retry=False):
     return content if isinstance(content, str) else "", result["rewound_count"]
 
 
+async def _budget(view, rest):
+    """Explicitly edit the next-turn cap via the native session owner, never profile config."""
+    if not rest:
+        info = await view.client.rpc("session.info", session_id=view.session_id)
+        if "max_turns" not in info:
+            raise GatewayClientError("Gateway does not report the effective turn budget; update the gateway")
+        cap = info["max_turns"]
+        print(f"Session next-turn budget: {cap if cap is not None else 'unlimited (existing policy)'}")
+        return
+    from hermes_state_mutations import MAX_EXPLICIT_TURN_BUDGET
+    if not rest.isascii() or not rest.isdigit() or len(rest) > 16 or not 1 <= int(rest) <= MAX_EXPLICIT_TURN_BUDGET:
+        raise GatewayClientError("Usage: /budget <positive finite integer>")
+    payload = {"max_turns": int(rest)}
+    result = await view.mutations.apply(view.client, view.session_id, "turn_budget", payload)
+    # Read the owner back before acknowledging the prepared control. This updates
+    # the view's generation, so a subsequent /stop addresses the right execution.
+    snapshot = await view.client.rpc("session.resume", session_id=view.session_id)
+    cap = (snapshot.get("info") or {}).get("max_turns")
+    if cap != payload["max_turns"] or result.get("max_turns") != cap:
+        raise GatewayClientError("Turn budget changed concurrently; resume to refresh")
+    await view.adopt(snapshot)
+    view.mutations.acknowledge(view.session_id, "turn_budget", payload)
+    print(f"Session next-turn budget: {cap}")
+
+
 async def _title(view, rest):
     if not rest:
         return await forward(view, "title", "")
@@ -198,7 +223,7 @@ async def forward(view, name, rest):
 _VIEW_CONTROLS = frozenset({"quit", "stop", "approve", "branch", "model", "compress", "yolo", "help"})
 # /clear is main's "new session + clear screen"; the gateway view keeps scrollback and starts fresh.
 _HANDLERS = {"title": _title, "undo": _undo, "retry": _retry, "new": _new, "clear": _new, "usage": _usage,
-             "tools": _tools}
+             "tools": _tools, "budget": _budget}
 
 
 async def run_command(view, command, rest):
@@ -224,4 +249,4 @@ def help_text():
     return ("/stop, /approve <id> <choice>, /answer <id> <text>, /discard <admission_id> (turn lost during "
             "restart), /yolo [on|off], /quit (detach). /branch [title], /model <model> [--provider name], "
             "/compress [here [N] | <focus>] [--preview]. /title [name], /undo [N], /retry, /new [title] "
-            f"(/reset), /usage, /tools.\nReports run by the gateway: {reports}.\nParity table: {PARITY_DOC}")
+            f"(/reset), /usage, /tools, /budget [N].\nReports run by the gateway: {reports}.\nParity table: {PARITY_DOC}")

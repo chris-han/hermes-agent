@@ -80,9 +80,10 @@ canonical_method("prompt.resolve_unknown", params=PromptResolveUnknownParams, re
 
 class SessionMutateParams(Params):
     """``operation`` + ``payload`` are validated by ``hermes_state_mutations.validate_action``;
-    ``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace.
+    ``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace/turn_budget.
     ``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite
-    the session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project."""
+    the session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project.
+    ``turn_budget`` (``{max_turns}``) sets an explicit positive finite next-turn cap."""
 
     session_id: str
     request_id: str
@@ -104,7 +105,7 @@ class SessionMutateResult(OpenModel):
 
 canonical_method("session.mutate", params=SessionMutateParams, result=SessionMutateResult,
                  doc="Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, "
-                     "delete, rewind, reset, model, reasoning, workspace, compress, import).")
+                     "delete, rewind, reset, model, reasoning, turn_budget, workspace, compress, import).")
 
 
 class SessionPruneParams(Params):
@@ -165,6 +166,7 @@ class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
     profile_name: str
     cwd: str | None = None
     launch_request: dict[str, JsonValue] | None = None
+    max_turns: int | None = None  # effective next-turn cap; null for unlimited
     reasoning_effort: str | None = None
     reasoning_effort_wire: str | None = None
     service_tier: str | None = None

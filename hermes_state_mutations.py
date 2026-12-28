@@ -4,6 +4,9 @@ from hermes_state_sql import statement as _storage_statement, is_postgres
 from hermes_state_runtime import RuntimeStoreError
 
 METADATA_FIELDS = {'title': str, 'archived': bool, 'hidden': bool, 'pinned': bool, 'unread': bool}
+# Native RPC uses JSON; stay within its exact integer range and exclude all
+# unlimited/default spellings. This explicit edit never creates an unlimited cap.
+MAX_EXPLICIT_TURN_BUDGET = (1 << 53) - 1
 
 
 def validate_action(operation, payload):
@@ -21,6 +24,11 @@ def validate_action(operation, payload):
         from hermes_constants import parse_reasoning_effort
         if parse_reasoning_effort(payload['effort']) is not None:
             return
+    if operation == 'turn_budget':
+        if (set(payload) == {'max_turns'} and type(payload['max_turns']) is int
+                and 1 <= payload['max_turns'] <= MAX_EXPLICIT_TURN_BUDGET):
+            return
+        raise RuntimeStoreError('invalid_params')
     if operation == 'workspace' and set(payload) == {'cwd'} and isinstance(payload['cwd'], str) and payload['cwd'].strip():
         return
     if operation == 'compress' and _valid_compress_payload(payload):
@@ -71,7 +79,7 @@ def apply_action(db, conn, session_id, operation, payload, *, prepared=None):
     if operation == 'compress':
         from hermes_state_mutation_compress import compress_in_transaction
         return compress_in_transaction(db, conn, session_id, payload, prepared)
-    if operation in {'model', 'reasoning', 'workspace'}:
+    if operation in {'model', 'reasoning', 'workspace', 'turn_budget'}:
         from hermes_state_mutation_prepared import POLICY_HANDLERS
         return POLICY_HANDLERS[operation](db, conn, session_id, payload, prepared)
     from hermes_state_mutation_reset import reset_in_transaction
