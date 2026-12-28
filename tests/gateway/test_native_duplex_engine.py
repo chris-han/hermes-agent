@@ -241,3 +241,70 @@ def test_pending_tool_has_no_effect_after_barge_stop_or_bounded_decode(control):
         assert not c.take_delegate(20, i)
     assert not c.deferred and c.dialogue.call is None
     c.end()
+
+
+@pytest.mark.parametrize(("candidate", "fragment"), [
+    ("我现在用的是虚构厂商的语言模型。", "AmphionLive 4B"),
+    ("我这边用的是通义千问，是阿里巴巴的模型。", "AmphionLive 4B"),
+    ("好的，已取消。", "聊天"),
+    ("后台任务已经提交了。", "聊天"),
+    ("我可以直接控制你的电脑。", "权限"),
+])
+def test_untrusted_speech_and_history_cannot_report_identity_capability_or_success(candidate, fragment):
+    from tests.gateway.test_native_interaction_journey import SyntheticInteraction
+
+    class Claim(SyntheticInteraction):
+        def decode_interaction(self, ids):
+            return candidate[:len(ids) * 3]
+
+        def start_stream(self, chunks):
+            self.spoken.extend(chunk.text for chunk in chunks)
+
+        def append_stream(self, chunks, *, final):
+            self.spoken.extend(chunk.text for chunk in chunks)
+
+    model = Claim({21: START, **{i: 25 for i in range(22, 38)}, 38: END})
+    model.spoken = []
+    c = Conversation(model, model, model, model, lambda _: [13, 14])
+    c.start("zh", "", backend="gpt-test")
+    input_turn(c)
+    turns = [c.ingest(i, SILENCE) for i in range(21, 40)]
+    retained = "".join(e.delta for f in turns for e in f.interaction if e.kind == "reply_text")
+    assert retained == "".join(model.spoken)
+    assert fragment in retained and candidate not in retained
+    if "AmphionLive" in fragment:
+        assert "gpt-test" in retained
+    c.end()
+
+
+@pytest.mark.parametrize(("message", "expect"), [
+    ("I'll leave that to you.", None),
+    ("I can directly access your computer.", "scope"),
+    ("I am powered by someone else's model.", "local"),
+    ("I use a private model.", "local"),
+    ("I have already submitted your request.", "pending"),
+    ("I can't confirm the order.", None),
+    ("我来查一下。", "listening"),
+    ("你发过来吧。", "listening"),
+    ("火车可以直接到市中心。", None),
+    ("我刚说的是三和七。", None),
+    ("The concert finished at 9.", None),
+    ("He sent the letter yesterday.", None),
+    ("现在的火车已经可以直接到达。", None),
+])
+def test_local_presentation_only_replaces_unverified_speaker_claims(message, expect):
+    from gateway.native_duplex.presentation import LocalSpeech
+    from gateway.native_duplex.interaction import InteractionEvent
+
+    speech = LocalSpeech("en" if message.isascii() else "zh", "")
+    events = [InteractionEvent("header", 1), *[InteractionEvent("reply_text", 1, c) for c in message],
+              InteractionEvent("text_finished", 1)]
+    reply = "".join(v.delta for v in speech.present(events))
+    if expect is None:
+        assert reply == message
+    elif expect == "local":
+        assert "AmphionLive 4B" in reply and "background" not in reply
+    else:
+        assert reply == speech.copy[expect]
+    speech.reset()
+    assert not speech.pending and not speech.replaced

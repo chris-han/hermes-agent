@@ -1,0 +1,96 @@
+"""Present local model output once to both speech and Chat history."""
+from __future__ import annotations
+
+import re
+import unicodedata
+
+from .assets import MODEL_LABEL
+from .interaction import InteractionEvent, prompts
+from .speech import ready_sentence, trusted_text
+
+# Checks on generated statements only. They cannot create a task, select a
+# provider, interpret microphone input, or alter actual terminal receipts.
+_IDENTITY = re.compile(
+    r"(?:我|本地|后台|当前|语音|助手|系统).{0,14}(?:用的?是|使用|运行|基于|搭载|模型|训练|开发)"
+    r"|我是.{0,30}(?:助手|智能|机器人|开发|训练|AI|GPT)|(?:模型|引擎|后台)是"
+    r"|\b(?:i['’]?m|i am|i use|i was|we use|my|this (?:assistant|model))\b.{0,60}"
+    r"\b(?:model|trained|powered|based|developed|assistant|gpt|ai|running|using)\b",
+    re.IGNORECASE,
+)
+_ACCESS = re.compile(
+    r"(?:我|助手|系统).{0,10}(?:可以|能够?|会|支持|有权).{0,14}"
+    r"(?:直接|控制|联网|上网|搜索|访问|读写|操作|执行|发送|登录|调用|权限|电脑|文件|设备|数据)"
+    r"|\b(?:i|we)\s+(?:can|will|have access)\b.{0,36}"
+    r"\b(?:browse|search|control|access|execute|read|send|files?|device|computer|internet)\b",
+    re.IGNORECASE,
+)
+_STATUS = re.compile(
+    r"(?:已(?:经)?|正在|成功|帮你|为你|给你).{0,10}"
+    r"(?:取[消回]|提交|完成|处理|执行|发送|停止|查|派发|通知|安排|发给|交给|转交|启动|解决|中止)"
+    r"|(?:任务|请求|后台).{0,12}(?:成功|完成|结束|取消|中止|停止|失败|提交)"
+    r"|(?:取消|提交|发送|执行|完成|处理|停止|办好)(?:成功|了|完毕)"
+    r"|(?:^|\b(?:i|we|task|request|job|it|that)\b.{0,25}\b)"
+    r"(?:cancelled|canceled|submitted|dispatched|sent|stopped|completed|finished|done)\b",
+    re.IGNORECASE,
+)
+_PROMISE = re.compile(
+    r"(?:马上|这就|我先|我来).{0,6}(?:查|搜索|提交|执行|发给|通知|启动|安排)"
+    r"|(?:你|请|等你).{0,6}发(?:给我|过来)"
+    r"|\b(?:i|we)(?:['’]ll| will)\s+(?:look (?:it|that) up|submit|send|cancel)\b",
+    re.IGNORECASE,
+)
+
+
+class LocalSpeech:
+    """Hold unstable lexical prefixes until they can be checked as a phrase."""
+
+    def __init__(self, language, backend):
+        self.copy = prompts()["languages"][language]
+        self.identity = self.copy["local"].format(local=MODEL_LABEL)
+        if backend:
+            self.identity += " " + self.copy["backend"].format(backend=trusted_text(backend))
+        self.reset()
+
+    def reset(self):
+        self.pending = ""
+        self.replaced = False
+
+    def context(self, persona):
+        return "\n".join(part for part in (persona, self.identity, self.copy["identity_rule"]) if part)
+
+    def _check(self, text):
+        normalized = unicodedata.normalize("NFKC", trusted_text(text))
+        if _STATUS.search(normalized):
+            return self.copy["pending"]
+        if _PROMISE.search(normalized):
+            return self.copy["listening"]
+        if _IDENTITY.search(normalized):
+            return self.identity
+        if _ACCESS.search(normalized):
+            return self.copy["scope"]
+        return text
+
+    def present(self, events):
+        for event in events:
+            if event.kind in ("header", "invalid_prediction", "yield"):
+                self.reset()
+            text = ""
+            if event.kind == "reply_text" and not self.replaced:
+                self.pending += event.delta
+                text, self.pending = ready_sentence(self.pending)
+            if event.kind in ("text_finished", "tool_started"):
+                text, self.pending = self.pending, ""
+            if text.strip():
+                try:
+                    approved = self._check(text)
+                except ValueError:
+                    self.replaced = True
+                    self.pending = ""
+                    yield InteractionEvent("invalid_prediction", event.generation)
+                    continue
+                if approved != text:
+                    self.replaced = True
+                    self.pending = ""
+                yield InteractionEvent("reply_text", event.generation, delta=approved)
+            if event.kind != "reply_text":
+                yield event

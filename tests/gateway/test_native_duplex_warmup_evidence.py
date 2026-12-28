@@ -63,7 +63,7 @@ def test_history_is_bounded_and_does_not_alter_admission():
         evidence.observe(BASE, i * 4 + 1)
         evidence.finish("ready", i * 4 + 2)
     assert len(evidence.snapshot()["completed"]) == 8
-    assert Guard().observe(replace(BASE, available=6143), live=False, now=100) == "memory"
+    assert Guard().observe(replace(BASE, available=5631), live=False, now=100) == "memory"
     assert Guard().observe(replace(BASE, available=2047), live=True, now=101) == "memory"
 
 

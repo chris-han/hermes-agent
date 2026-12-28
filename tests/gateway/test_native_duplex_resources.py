@@ -9,7 +9,7 @@ OK = Sample(13762, 40000, 10519, 38, 419123, 5, 11, 0)
 
 
 @pytest.mark.parametrize(("change", "cause"), [
-    ({"available": 6143}, "memory"), ({"commit": 16383}, "commit"),
+    ({"available": 5631}, "memory"), ({"commit": 16383}, "commit"),
     ({"vram": 8191}, "vram"), ({"disk": 35839}, "disk"),
     ({"reads": 129, "pages": 4097}, "pressure"),
 ])
@@ -24,11 +24,11 @@ def test_recovery_needs_three_consecutive_fresh_observations(change, cause):
 
 
 def test_shared_gpu_at_high_utilization_is_eligible_only_with_stable_headroom():
-    healthy = replace(OK, vram=9984, gpu=100)
+    healthy = replace(OK, vram=10240, gpu=100)
     g = Guard()
     assert not g.observe(healthy, live=True, now=0)
     assert [g.observe(healthy, live=False, now=i) for i in (1, 2, 3)] == ["starting", "starting", ""]
-    assert g.observe(replace(healthy, vram=9983), live=False, now=4) == "vram"
+    assert g.observe(replace(healthy, vram=10239), live=False, now=4) == "vram"
 
 
 def test_stop_hysteresis_and_real_pressure_not_utilization_alone():
@@ -95,7 +95,7 @@ def test_new_observer_batch_requires_fresh_resources_and_keeps_the_failure_budge
 
 def test_four_normal_resource_retirements_do_not_spend_crash_budget():
     guard = Guard()
-    severe = replace(OK, reads=129, pages=4097)
+    severe = replace(OK, reads=129, pages=4097, pages_out=1)
     for cycle in range(4):
         at = cycle * 100
         assert [guard.observe(severe, live=True, now=at + i) for i in range(3)] == ["", "", "pressure"]
@@ -116,11 +116,11 @@ def test_four_genuine_faults_do_not_rearm_on_reconnect():
 
 
 def test_observed_cold_peak_fits_below_revised_gates_and_preserves_reserve():
-    # Largest successful Windows cold-start host draw in the initial A/B.
+    # Keep the original worst net host draw and the higher 4B maxima.
     gate = Guard()
-    start = replace(OK, available=6144)
+    start = replace(OK, available=5632)
     assert [gate.observe(start, live=False, now=i) for i in range(3)] == ["starting", "starting", ""]
-    peak = replace(start, available=start.available - 3528, resident=2335, vram=2646)
+    peak = replace(start, available=start.available - 3528, resident=2624, vram=10240 - 8596)
     assert not gate.observe(peak, live=True, now=4)
     assert gate.observe(replace(peak, available=2047), live=True, now=5) == "memory"
     gate.failed("memory", 5)
@@ -144,3 +144,17 @@ def test_boot_page_ins_require_pressure_evidence_and_never_mask_low_headroom():
     for key, val, why in [("available", 2047, "memory"), ("commit", 16383, "commit"),
                           ("vram", 1535, "vram"), ("resident", 3073, "memory")]:
         assert Guard().observe(replace(reads, **{key: val}), live=True, warming=True, now=0) == why
+
+
+def test_active_read_only_file_paging_needs_pressure_evidence_with_cold_headroom():
+    # Windows 4B playback alongside a separate checkout on the same host.
+    rows = [replace(OK, available=a, reads=r, pages=p, resident=1915, vram=2345)
+            for a, r, p in ((14901, 773, 5873), (14751, 603, 19745), (14648, 615, 12689))]
+    g = Guard()
+    assert [g.observe(row, live=True, now=i) for i, row in enumerate(rows)] == ["", "", ""]
+    assert g.observe(replace(rows[0], pages_out=1), live=True, now=4) == "pressure"
+    for low in (0, 1, 2):
+        g = Guard()
+        for i, row in enumerate(rows):
+            value = g.observe(replace(row, available=5631 if i == low else 5632), live=True, now=i)
+        assert value == "pressure"

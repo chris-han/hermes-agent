@@ -7,10 +7,10 @@ from dataclasses import dataclass
 
 _RESOURCE_REASONS = frozenset({"memory", "commit", "vram", "disk", "pressure"})
 _BACKOFF = (2, 5, 15, 30)
-# Qualified Windows model. The measured peak loss of host availability
-# includes non-worker activity. Reserve a full 4 GiB for that cold transient.
+# Windows: peak net host loss 3,528 MiB, 4B worker tree up to 2,624 MiB.
+# Leave the live reserve even through the largest observed cold transient.
 _LIVE_MIB = 2048
-_COLD_MIB = _LIVE_MIB + 4096
+_COLD_MIB = _LIVE_MIB + 3584
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,20 +74,21 @@ class Guard:
             return "memory"
         if sample.commit < 16384:
             return "commit"
-        # In addition to the 8 GiB device gate cover measured joint usage
-        # (~8.2 GiB) plus the live reserve. Never rely on WDDM oversubscription.
-        if sample.vram < (1536 if live else 9984):
+        # Peak process-owned dedicated memory was 8,596 MiB. Cover the
+        # full live reserve as well, without assuming WDDM oversubscription.
+        if sample.vram < (1536 if live else 10240):
             return "vram"
         if sample.disk < 35 * 1024:
             return "disk"
         if not live and sample.paging:
             return "pressure"
         if len(self.window) == 3:
-            # Page-ins include mapping the checkpoint and CUDA libraries.
-            # Only the time-limited warmup may tolerate read-only bursts.
-            loading = (live and warming and sample.available >= _LIVE_MIB + 1024
-                       and not any(s.pages_out for s in self.window))
-            if not loading and all(s.paging for s in self.window):
+            # File mapping on Windows counts as page input even with abundant
+            # free RAM. During playback require full cold headroom throughout
+            # that window. Never excuse concurrent page output or low memory.
+            floor = _LIVE_MIB + 1024 if warming else _COLD_MIB
+            read_only = live and all(s.available >= floor and not s.pages_out for s in self.window)
+            if not read_only and all(s.paging for s in self.window):
                 return "pressure"
             if all(s.gpu >= 90 for s in self.window):
                 loss = self.window[0].vram - sample.vram

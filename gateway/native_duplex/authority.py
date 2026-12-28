@@ -106,6 +106,17 @@ class Chat:
                     recent.append({"role": role, "text": pending[role]})
         return json.dumps(recent[-12:], ensure_ascii=False, separators=(",", ":")) if recent else ""
 
+    def backend_model(self):
+        """Only the selected model label from this authenticated Chat may cross."""
+        from gateway.session_local import local_session_info
+
+        self.verify()
+        name = local_session_info(self.owner, self.ref).get("model")
+        if isinstance(name, str) and re.fullmatch(
+                r"(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,40}/)?[A-Za-z0-9][A-Za-z0-9._:-]{0,95}", name):
+            return name
+        return ""
+
     def persona(self):
         """Same scanned SOUL authority as Hermes, pinned to this Chat's profile."""
         from agent.prompt_builder import DEFAULT_AGENT_IDENTITY, load_soul_md

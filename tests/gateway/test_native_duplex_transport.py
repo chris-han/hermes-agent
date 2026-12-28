@@ -51,6 +51,9 @@ class Owner:
     async def end(self, key):
         self.calls.append(("end", key))
 
+    def backend_model(self):
+        return ""
+
     def persona(self):
         return ""
 

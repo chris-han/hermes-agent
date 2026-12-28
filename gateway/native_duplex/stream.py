@@ -79,7 +79,10 @@ class VoiceStream:
         await self.chat.project_dialogue()
         history = self.chat.history()
         persona = await asyncio.to_thread(self.chat.persona)
+        backend = await asyncio.to_thread(self.chat.backend_model)
         identity = {"persona": persona} if persona else {}
+        if backend:
+            identity["backend"] = backend
         if not await self.service.start(self.client, epoch, language, history, **identity):
             raise PermissionError("voice already in use")
         self.chat.start(epoch, language)

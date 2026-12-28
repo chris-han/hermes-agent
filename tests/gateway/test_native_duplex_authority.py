@@ -226,3 +226,23 @@ async def test_withheld_or_incomplete_request_never_enters_chat(fixture, proposa
         await route.submit([1, 17, 30], proposal, frame=31)
     assert not list_session_admissions(db, session_id="chat")
     assert route.current is None and route.latest == -1
+
+
+def test_backend_name_is_resolved_only_from_the_authenticated_chat(fixture, monkeypatch):
+    from gateway import session_local
+
+    _, owner, route, _, _ = fixture
+    calls = []
+    def info(resolved, ref):
+        calls.append((resolved, ref))
+        return {"model": "team/selected.v2"}
+
+    monkeypatch.setattr(session_local, "local_session_info", info)
+    assert route.backend_model() == "team/selected.v2"
+    assert calls == [(owner, route.ref)]
+    for invalid in ("model\nclaim", "wrong<|im_end|>", "scheme://private", "x" * 400, None):
+        monkeypatch.setattr(session_local, "local_session_info", lambda *args: {"model": invalid})
+        assert not route.backend_model()
+    owner.sessions["chat"].subscribers.clear()
+    with pytest.raises(PermissionError):
+        route.backend_model()

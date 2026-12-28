@@ -58,10 +58,8 @@ def exchange_frame(state, request, pcm):
         raise ValueError("invalid native epoch")
     call = state.conversation
     if op == "start" and state.epoch is None:
-        if request.get("persona"):
-            call.start(request["language"], request["history"], request["persona"])
-        else:
-            call.start(request["language"], request["history"])
+        identity = {key: request[key] for key in ("persona", "backend") if request.get(key)}
+        call.start(request["language"], request["history"], **identity)
         state.epoch = epoch
         return {"op": "started", "epoch": epoch}, b""
     if state.epoch != epoch:

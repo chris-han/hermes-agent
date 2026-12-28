@@ -36,7 +36,8 @@ async def test_watchers_share_readiness_but_not_capture_or_release_rights(tmp_pa
     live.watchers.update((a, b))
     assert live.status(a) == live.status(b) == "ready"
     assert live.worker.calls == []
-    assert await live.start(a, "one", "zh", "一")
+    assert await live.start(a, "one", "zh", "一", backend="team/selected")
+    assert live.worker.calls[0][0]["backend"] == "team/selected"
     assert live.status(b) == "busy"
     assert not await live.start(b, "two", "en", "")
     await live.end(b)
@@ -277,3 +278,19 @@ async def test_pressure_during_boot_only_rearms_confirmed_owned_job_stop(tmp_pat
     assert live.policy.failures == int(not recover)
     results = [live.policy.observe(sample, live=False, now=5+i) for i in range(3)]
     assert results == (["pressure", "pressure", ""] if recover else ["device"] * 3)
+
+
+@pytest.mark.asyncio
+async def test_slow_4b_warmup_has_a_finite_deadline_and_cannot_rearm_itself(tmp_path):
+    import asyncio
+    from gateway.native_duplex.service import BOOT_SECONDS
+
+    live = service(tmp_path)
+    pending = asyncio.get_running_loop().create_future()
+    try:
+        assert 75 <= BOOT_SECONDS <= 90
+        assert await live._check_boot(pending, 61., BOOT_SECONDS) is pending
+        with pytest.raises(TimeoutError):
+            await live._check_boot(pending, BOOT_SECONDS, BOOT_SECONDS)
+    finally:
+        pending.cancel()

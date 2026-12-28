@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "parent_commit": "95695d8c1e1b6889c6ee00d78835f4fc861340cd",
+  "parent_commit": "e2ffc94074d57a7b506c8cc811820483b0b96292",
   "files": [
     {
       "path": "MODEL-NOTICE.txt",
@@ -3892,7 +3892,7 @@
     },
     {
       "path": "src/prompts/chat/native-duplex-interaction.json",
-      "sha256": "fb4ea77eb69af90c2168cc8fee88136600068daeccc59a6590a8499ee677468d"
+      "sha256": "13fd93ab55abb5655e26e49ec4a5c2ed3c00dfba6c73b90188c376215ad52042"
     },
     {
       "path": "src/prompts/chat/native-duplex-voice.json",

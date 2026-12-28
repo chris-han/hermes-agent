@@ -16,6 +16,9 @@ from .resources import Guard
 from .warmup_evidence import WarmupEvidence
 
 log = logging.getLogger(__name__)
+# Includes serial 4B graph creation under a low free-memory load. All live
+# resource limits continue to apply on every observation during warmup.
+BOOT_SECONDS = 90
 
 
 class VoiceService:
@@ -76,13 +79,15 @@ class VoiceService:
             return "busy"
         return "ready"
 
-    async def start(self, client, epoch, language, history, *, persona=""):
+    async def start(self, client, epoch, language, history, *, persona="", backend=""):
         if client in self.passive or self.status(client) != "ready" or self.lease is not None:
             return False
         self.lease, self.epoch = client, epoch
         self._record()
         try:
             identity = {"persona": persona} if persona else {}
+            if backend:
+                identity["backend"] = backend
             answer, data = await self.call(client, "start", language=language, history=history, **identity)
             if data or answer["op"] != "started":
                 raise ValueError("native session did not start")
@@ -231,7 +236,7 @@ class VoiceService:
     async def _check_boot(self, boot, now, deadline):
         if boot.done():
             await boot
-            log.info("Native voice model warmup ready duration_ms=%d", round((now - (deadline - 60)) * 1000))
+            log.info("Native voice model warmup ready duration_ms=%d", round((now - (deadline - BOOT_SECONDS)) * 1000))
             self._finish_warmup("ready")
             await self._trace("ready")
             self._set("ready")
@@ -315,7 +320,7 @@ class VoiceService:
                         self.warmups.begin(self.sample, time.monotonic())
                         self.worker = await asyncio.to_thread(NativeProcess, catalog)
                         self._record()
-                        deadline = time.monotonic() + 60
+                        deadline = time.monotonic() + BOOT_SECONDS
                         log.info("Native voice resource guard passed; model warmup started")
                         boot = asyncio.create_task(asyncio.to_thread(self.worker.boot))
                 except Exception as exc:  # health: allow BLE001 -- The supervisor logs only the type in _failed to keep voice payloads private.

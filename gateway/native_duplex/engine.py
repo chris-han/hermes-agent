@@ -9,6 +9,7 @@ import numpy as np
 from .acoustic import Completed, EchoGuard, Utterance
 from .floor import END, PAD, START, Floor, ForcedReply
 from .interaction import TOOL_OPEN, InteractionEvent, NativeDialogue
+from .presentation import LocalSpeech
 from .speech import FRAME_BYTES, WAIT, SpeechQueue, ready_sentence, speech_chunks, trusted_text
 
 
@@ -42,13 +43,16 @@ class Conversation:
         self.features = deque()
         self.deferred = deque()
 
-    def start(self, language, history, persona=""):
+    def start(self, language, history, persona="", *, backend=""):
         if self.active or language not in ("zh", "en"):
             raise ValueError("invalid voice start")
         self.features.clear()
         self.listener.reset()
         self.detector.reset()
         self.thinker.enable_interaction(delegate_enabled=True)
+        self.speech = LocalSpeech(language, backend)
+        if backend:
+            persona = self.speech.context(persona)
         if persona:
             self.thinker.start(language, history, persona)
         else:
@@ -72,7 +76,7 @@ class Conversation:
         self.talker.synchronize()
         self.features.clear()
         self.deferred.clear()
-        self.turn = self.echo = self.dialogue = None
+        self.turn = self.echo = self.dialogue = self.speech = None
         self.listener.reset()
         self.detector.reset()
 
@@ -84,6 +88,7 @@ class Conversation:
         self.talker.cancel()
         self.output.cancel()
         self.dialogue.interrupt()
+        self.speech.reset()
         self.floor.clear()
         self.direct_text = ""
         self.direct_stream = False
@@ -190,6 +195,7 @@ class Conversation:
         if dialogue.call is not None:
             events.extend(self._tool_slots())
         started = None
+        events = list(self.speech.present(events))
         handlers = {
             "reply_text": self._local_reply_text,
             "tool_started": self._local_reply_close,
